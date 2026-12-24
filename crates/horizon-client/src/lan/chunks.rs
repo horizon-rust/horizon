@@ -1101,111 +1101,14 @@ impl Bodies {
     }
 }
 
-/// What the warm-up threads take.
-#[derive(Clone)]
-enum Job {
-    Warm(Arc<Warm>),
-    Bodies(Arc<Bodies>),
-}
-impl Job {
-    fn run(&self) {
-        match self {
-            Self::Warm(job) => job.run(),
-            Self::Bodies(job) => job.run(),
-        }
-    }
-    /// Whether this is the job behind `ptr`.
-    fn is(&self, ptr: *const ()) -> bool {
-        match self {
-            Self::Warm(job) => Arc::as_ptr(job).cast::<()>() == ptr,
-            Self::Bodies(job) => Arc::as_ptr(job).cast::<()>() == ptr,
-        }
-    }
+/// A batch runs on the persistent tick-helper lanes. The calling thread
+/// participates as one lane, so synchronous encoding keeps making progress.
+fn run_on_helpers(run: impl Fn() + Send + Sync) {
+    let lanes = crate::parallel::helper_lanes();
+    let mut participants = vec![(); lanes];
+    crate::parallel::par_chunks_mut_on(&mut participants, 1, lanes, |_| run());
 }
 
-/// The warm-up threads (one per core besides the tick's) and the job they
-/// take: its number, and the job while it has work left to take.
-struct WarmPool {
-    job: std::sync::Mutex<(u64, Option<Job>)>,
-    ready: std::sync::Condvar,
-}
-impl WarmPool {
-    /// Hand `job` to the threads.
-    fn post(&self, job: Job) {
-        {
-            let mut slot = self.job.lock().unwrap();
-            slot.0 += 1;
-            slot.1 = Some(job);
-        }
-        self.ready.notify_all();
-    }
-    /// Everything of the job behind `ptr` is claimed: it leaves the slot.
-    fn clear(&self, ptr: *const ()) {
-        let mut slot = self.job.lock().unwrap();
-        if slot.1.as_ref().is_some_and(|j| j.is(ptr)) {
-            slot.1 = None;
-        }
-    }
-}
-
-/// The warm-up threads, started the first time; none on a single core or
-/// when no thread could start.
-fn warm_pool() -> Option<&'static WarmPool> {
-    static POOL: OnceLock<Option<Arc<WarmPool>>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let threads = horizon_threads::sizing::for_pool(horizon_threads::sizing::Pool::ChunkEncode);
-        let pool = Arc::new(WarmPool {
-            job: Default::default(),
-            ready: Default::default(),
-        });
-        let started = (0..threads)
-            .filter(|i| {
-                let pool = pool.clone();
-                std::thread::Builder::new()
-                    .name(format!("horizon-chunk-encode-{i}"))
-                    .spawn(move || {
-                        let mut done = 0;
-                        let mut release_seen = horizon_threads::release_seen();
-                        loop {
-                            let job = {
-                                let mut slot = pool.job.lock().unwrap();
-                                while slot.0 == done {
-                                    // Between jobs, give back what the server
-                                    // freed into this thread's heap when it
-                                    // asks (`release_everywhere`).
-                                    let (next, wait) = pool
-                                        .ready
-                                        .wait_timeout(slot, horizon_threads::RELEASE_POLL)
-                                        .unwrap();
-                                    slot = next;
-                                    if wait.timed_out()
-                                        && horizon_threads::release_asked(&mut release_seen)
-                                    {
-                                        drop(slot);
-                                        horizon_threads::release_free_memory();
-                                        slot = pool.job.lock().unwrap();
-                                    }
-                                }
-                                done = slot.0;
-                                slot.1.clone()
-                            };
-                            if let Some(job) = job {
-                                job.run();
-                            }
-                            // Asked while jobs keep coming (no gap for the
-                            // timed check above): give it back between two.
-                            if horizon_threads::release_asked(&mut release_seen) {
-                                horizon_threads::release_free_memory();
-                            }
-                        }
-                    })
-                    .is_ok()
-            })
-            .count();
-        (started > 0).then_some(pool)
-    })
-    .as_deref()
-}
 impl ChunkEncoder {
     /// `biome_names`: the internal biome list in order; `biome_registry`:
     /// the synchronized biome entries in network order.
@@ -1966,13 +1869,8 @@ impl ChunkEncoder {
         let Some(job) = self.job(columns) else {
             return;
         };
-        let Some(pool) = warm_pool() else {
-            return;
-        };
         let job = Arc::new(job);
-        pool.post(Job::Warm(job.clone()));
-        job.run();
-        pool.clear(Arc::as_ptr(&job).cast());
+        run_on_helpers(|| job.run());
         self.keep(&job);
     }
 
@@ -2119,22 +2017,15 @@ impl ChunkEncoder {
             .iter()
             .map(|c| self.prepare(c, &world.block_entities, self.around(c, world, protos)))
             .collect();
-        let pool = if columns.len() >= BODIES_MIN {
-            warm_pool()
-        } else {
-            None
-        };
-        let Some(pool) = pool else {
+        if columns.len() < BODIES_MIN {
             return columns.iter().map(Prepared::write).collect();
-        };
+        }
         let job = Arc::new(Bodies {
             done: columns.iter().map(|_| OnceLock::new()).collect(),
             columns,
             next: AtomicUsize::new(0),
         });
-        pool.post(Job::Bodies(job.clone()));
-        job.run();
-        pool.clear(Arc::as_ptr(&job).cast());
+        run_on_helpers(|| job.run());
         job.columns
             .iter()
             .zip(&job.done)

@@ -7,6 +7,7 @@ use crate::{
     world::World,
 };
 use horizon_core::nbt::Tag;
+use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source as JobSource};
 use mod_api::{BlockState, TerrainPattern, TerrainView, TerrainViewError};
 use std::{
     collections::VecDeque,
@@ -33,7 +34,6 @@ pub(super) const FACES: [Pos; 6] = [
 const HORIZONTAL: [Column; 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 /// The columns one hub has with the encoders at a time.
 const IN_FLIGHT: usize = 32;
-const MAX_ENCODERS: usize = 4;
 /// How long a column whose encoding panicked waits before it is tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
 const CACHE_BYTES: usize = 32 << 20;
@@ -774,66 +774,91 @@ struct Task {
     hub: Weak<()>,
 }
 
-/// The encoder threads every hub shares: each region has a hub, and threads of a hub's own grew with
-/// the regions, nearly all of them asleep. None if no thread could start; the next column asks again.
-fn encoders() -> Option<mpsc::Sender<Task>> {
-    static POOL: Mutex<Option<mpsc::Sender<Task>>> = Mutex::new(None);
-    let mut pool = POOL.lock().unwrap_or_else(PoisonError::into_inner);
-    if pool.is_none() {
-        let (jobs, work) = mpsc::channel::<Task>();
-        let work = Arc::new(Mutex::new(work));
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_ENCODERS));
-        let started = (0..threads)
-            .filter(|index| {
-                let work = work.clone();
-                std::thread::Builder::new()
-                    .name(format!("Terrain view encoder #{index}"))
-                    .spawn(move || encode_loop(&work))
-                    .is_ok()
-            })
-            .count();
-        if started > 0 {
-            *pool = Some(jobs);
-        }
-    }
-    pool.clone()
+struct EncoderJobs {
+    queue: Mutex<VecDeque<Task>>,
+    sections: PerWorker<TerrainSections>,
 }
 
-fn encode_loop(work: &Mutex<mpsc::Receiver<Task>>) {
-    let mut sections = TerrainSections::default();
-    horizon_threads::release_if_asked();
-    loop {
-        let task = work
+impl JobSource for EncoderJobs {
+    fn next(&self) -> Option<Rank> {
+        (!self.queue.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+            .then_some(Rank::new(Class::Far, 0))
+    }
+
+    fn run(&self, worker: usize) -> bool {
+        let Some(task) = self
+            .queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(horizon_threads::RELEASE_POLL);
-        match task {
-            // Its region is gone: leave the thread to the others.
-            Ok(task) if task.hub.strong_count() == 0 => {}
-            Ok(Task { job, reply, .. }) => {
-                let key = job.key.clone();
-                // A panic is one column's: the other hubs still need this thread.
-                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    job.run(&mut sections)
-                }));
-                let done = done.map_or_else(
-                    |_| {
-                        sections = TerrainSections::default();
-                        (key, None)
-                    },
-                    |(key, cached)| (key, Some(cached)),
-                );
-                let _ = reply.send(done);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            .pop_front()
+        else {
+            return false;
+        };
+        if task.hub.strong_count() == 0 {
+            let _ = task.reply.send((task.job.key, None));
+            return true;
         }
-        horizon_threads::release_if_asked();
+        let key = task.job.key.clone();
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.sections.with(worker, Default::default, |sections| {
+                task.job.run(sections)
+            })
+        }));
+        let done = done.map_or_else(
+            |_| {
+                self.sections.clear(worker);
+                (key, None)
+            },
+            |(key, cached)| (key, Some(cached)),
+        );
+        let _ = task.reply.send(done);
+        true
     }
+
+    fn idle(&self, worker: usize) {
+        self.sections.clear(worker);
+    }
+
+    fn label(&self) -> &'static str {
+        "lan.terrain_view"
+    }
+}
+
+struct EncoderPool {
+    jobs: Arc<EncoderJobs>,
+    registration: Registration,
+}
+
+impl EncoderPool {
+    fn push(&self, task: Task) {
+        self.jobs
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(task);
+        self.registration.notify();
+    }
+}
+
+/// The encoder source shared by every resident region hub.
+fn encoders() -> Option<&'static Arc<EncoderPool>> {
+    static POOL: std::sync::OnceLock<Option<Arc<EncoderPool>>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let pool = horizon_threads::jobs::pool();
+        let jobs = Arc::new(EncoderJobs {
+            queue: Mutex::default(),
+            sections: PerWorker::new(pool.threads()),
+        });
+        Some(Arc::new(EncoderPool {
+            registration: pool.register(jobs.clone()),
+            jobs,
+        }))
+    })
+    .as_ref()
 }
 
 struct Worker {
-    jobs: mpsc::Sender<Task>,
+    pool: Arc<EncoderPool>,
     reply: mpsc::Sender<Done>,
     done: mpsc::Receiver<Done>,
     /// Gone with the hub: its queued jobs are skipped.
@@ -844,7 +869,7 @@ impl Worker {
     fn start() -> Option<Self> {
         let (reply, done) = mpsc::channel();
         Some(Self {
-            jobs: encoders()?,
+            pool: encoders()?.clone(),
             reply,
             done,
             hub: Arc::new(()),
@@ -1040,12 +1065,11 @@ impl Resident {
             reply: worker.reply.clone(),
             hub: Arc::downgrade(&worker.hub),
         };
-        if worker.jobs.send(task).is_ok() {
-            self.pending.insert(key.clone());
-            #[cfg(test)]
-            {
-                self.submitted += 1;
-            }
+        worker.pool.push(task);
+        self.pending.insert(key.clone());
+        #[cfg(test)]
+        {
+            self.submitted += 1;
         }
         None
     }

@@ -16,15 +16,15 @@ mod mesh;
 pub(crate) use mesh::{far_look, far_top_vertex};
 pub mod packed;
 mod samples;
+use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source as JobSource};
 use horizon_world::registry::BlockStateId;
 use std::{
     collections::VecDeque,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
-    thread,
 };
 
 const CELLS: usize = 16;
@@ -2976,15 +2976,386 @@ struct Shared {
     detail_widths: std::sync::atomic::AtomicU8,
     /// On small machines, hold queued far meshing while near terrain loads.
     mesh_held: AtomicBool,
+    /// A frame asks the coordinator sampler to drain asynchronous detail.
+    detail_poll: AtomicBool,
     /// The near terrain is loading: the far threads step behind it
     /// (`horizon_threads::far_terrain_behind`) and, on macOS, come back once
     /// it is in.
     near_loading: AtomicBool,
 }
+/// The coordinator sampler handles detail requests and observed summaries.
+struct Coordinator {
+    sampler: Box<dyn LodSampler>,
+    asked: u64,
+}
+
+/// Per-worker sampler state. Sources that cannot fork use the coordinator
+/// sampler for sampling, just as the old coordinator worker did.
+struct SamplerSlot {
+    sampler: Option<Box<dyn LodSampler>>,
+}
+
+/// The renderer's far work as one source of the process-wide jobs pool.
+struct FarJobs {
+    shared: Arc<Shared>,
+    context: Arc<WorkerContext>,
+    tx: mpsc::Sender<Done>,
+    coordinator: Mutex<Coordinator>,
+    coordinator_running: AtomicBool,
+    samplers: PerWorker<SamplerSlot>,
+    initial_samplers: Mutex<VecDeque<Box<dyn LodSampler>>>,
+    meshers: PerWorker<mesh::Mesher>,
+    sample_cap: usize,
+    mesh_cap: usize,
+    samples_running: AtomicUsize,
+    meshes_running: AtomicUsize,
+}
+
+struct CountGuard<'a>(&'a AtomicUsize);
+
+struct FlagGuard<'a>(&'a AtomicBool);
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for CountGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl FarJobs {
+    fn new(
+        pool: &horizon_threads::jobs::Pool,
+        shared: Arc<Shared>,
+        source: Arc<dyn LodSource>,
+        context: Arc<WorkerContext>,
+        tx: mpsc::Sender<Done>,
+        sample_cap: usize,
+        mesh_cap: usize,
+    ) -> Arc<Self> {
+        let coordinator_sampler = source.clone().sampler();
+        let first = coordinator_sampler.fork();
+        let forkable = first.is_some();
+        let mut initial_samplers: VecDeque<_> = first.into_iter().collect();
+        if forkable {
+            for _ in 1..sample_cap.max(1) {
+                let Some(sampler) = coordinator_sampler.fork() else {
+                    break;
+                };
+                initial_samplers.push_back(sampler);
+            }
+        }
+        Arc::new(Self {
+            coordinator: Mutex::new(Coordinator {
+                sampler: coordinator_sampler,
+                asked: 0,
+            }),
+            samplers: PerWorker::new(pool.threads()),
+            initial_samplers: Mutex::new(initial_samplers),
+            meshers: PerWorker::new(pool.threads()),
+            shared,
+            context,
+            tx,
+            coordinator_running: AtomicBool::new(false),
+            sample_cap: sample_cap.max(1),
+            mesh_cap: mesh_cap.max(1),
+            samples_running: AtomicUsize::new(0),
+            meshes_running: AtomicUsize::new(0),
+        })
+    }
+
+    fn coordinator_ready(&self) -> bool {
+        !self.coordinator_running.load(Ordering::Acquire)
+            && self.shared.jobs.lock().unwrap().iter().any(|job| {
+                !matches!(job, Job::Sample(_))
+            })
+    }
+
+    fn sample_ready(&self) -> bool {
+        self.samples_running.load(Ordering::Acquire) < self.sample_cap
+            && self
+                .shared
+                .jobs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|job| matches!(job, Job::Sample(_)))
+    }
+
+    fn mesh_ready(&self) -> bool {
+        !self.shared.mesh_held.load(Ordering::Acquire)
+            && self.meshes_running.load(Ordering::Acquire) < self.mesh_cap
+            && !self.shared.mesh_jobs.lock().unwrap().is_empty()
+    }
+
+    fn pop_coordinator(&self) -> Option<Job> {
+        let mut jobs = self.shared.jobs.lock().unwrap();
+        let index = jobs.iter().position(|job| !matches!(job, Job::Sample(_)))?;
+        jobs.remove(index)
+    }
+
+    fn pop_sample(&self) -> Option<TileKey> {
+        let mut jobs = self.shared.jobs.lock().unwrap();
+        let index = jobs.iter().position(|job| matches!(job, Job::Sample(_)))?;
+        match jobs.remove(index) {
+            Some(Job::Sample(key)) => Some(key),
+            _ => unreachable!(),
+        }
+    }
+
+    fn run_coordinator(&self, job: Job) {
+        let mut coordinator = self.coordinator.lock().unwrap();
+        match job {
+            Job::Observe(key) => {
+                if let Some(done) = summarize_observed(
+                    &self.shared,
+                    coordinator.sampler.as_mut(),
+                    key,
+                ) && self.tx.send(done).is_err()
+                {
+                    self.shared.stop.store(true, Ordering::Release);
+                    return;
+                }
+            }
+            Job::RequestDetail {
+                chunks,
+                center,
+                refreshes,
+            } => {
+                coordinator.asked = refreshes;
+                coordinator.sampler.request_detail(&chunks, center);
+                if self.tx.send(Done::DetailRequested).is_err() {
+                    self.shared.stop.store(true, Ordering::Release);
+                    return;
+                }
+            }
+            Job::Sample(_) => unreachable!(),
+        }
+        for (key, columns) in coordinator.sampler.drain_details() {
+            let done = Done::Detail(
+                key,
+                ReducedColumns::new(columns)
+                    .warm(self.shared.detail_widths.load(Ordering::Relaxed)),
+                coordinator.asked,
+            );
+            if self.tx.send(done).is_err() {
+                self.shared.stop.store(true, Ordering::Release);
+                break;
+            }
+        }
+    }
+
+    fn poll_details(&self) {
+        let mut coordinator = self.coordinator.lock().unwrap();
+        for (key, columns) in coordinator.sampler.drain_details() {
+            let done = Done::Detail(
+                key,
+                ReducedColumns::new(columns)
+                    .warm(self.shared.detail_widths.load(Ordering::Relaxed)),
+                coordinator.asked,
+            );
+            if self.tx.send(done).is_err() {
+                self.shared.stop.store(true, Ordering::Release);
+                break;
+            }
+        }
+    }
+
+    fn run_sample(&self, worker: usize, key: TileKey) {
+        let [x, _, z] = key.origin();
+        let approximate = self.shared.approximate.load(Ordering::Acquire);
+        let sampled = self.samplers.with(
+            worker,
+            || SamplerSlot {
+                sampler: self.initial_samplers.lock().unwrap().pop_front(),
+            },
+            |slot| {
+                let sampler = slot.sampler.as_mut()?;
+                sampler.set_approximate(approximate);
+                let samples = sampler.grid(x, z, key.size() / CELLS as i32, CELLS);
+                Some(
+                    (samples.len() == CELLS * CELLS)
+                        .then(|| TileColumns::from_columns(&samples)),
+                )
+            },
+        );
+        let tile = match sampled {
+            Some(tile) => tile,
+            None => {
+                let mut coordinator = self.coordinator.lock().unwrap();
+                coordinator.sampler.set_approximate(approximate);
+                let samples = coordinator
+                    .sampler
+                    .grid(x, z, key.size() / CELLS as i32, CELLS);
+                (samples.len() == CELLS * CELLS).then(|| TileColumns::from_columns(&samples))
+            }
+        };
+        if self.shared.stop.load(Ordering::Acquire) {
+            return;
+        }
+        if self.tx.send(Done::Sample { key, tile }).is_err() {
+            self.shared.stop.store(true, Ordering::Release);
+        }
+    }
+
+    fn run_mesh(&self, worker: usize, job: MeshJob) {
+        if job.canceled.load(Ordering::Acquire) {
+            let _ = self.tx.send(Done::MeshCanceled {
+                key: job.key,
+                version: job.version,
+            });
+            return;
+        }
+        let keep_finer = !job.finer.is_empty();
+        self.meshers.with(worker, mesh::Mesher::default, |mesher| {
+            let input = job.snapshot.mesh_input(job.key, job.finer);
+            let columns = input.columns();
+            let edges = input.edges();
+            mesher.looks = self.shared.looks.load(Ordering::Relaxed);
+            mesher.shader_pack = self.shared.shader_pack.load(Ordering::Relaxed);
+            let mut mesh = mesher.mesh(
+                job.key,
+                &columns,
+                &job.covered,
+                job.bounds,
+                &self.context,
+                &edges,
+                &input.finer,
+            );
+            mesh.sort_solid_for_lod();
+            crate::lod::packed::lay_out(&mut mesh);
+            mesh.keep = keep_finer || tile_overlaps_covered(job.key, &job.covered, job.bounds);
+            if job.canceled.load(Ordering::Acquire) {
+                let _ = self.tx.send(Done::MeshCanceled {
+                    key: job.key,
+                    version: job.version,
+                });
+            } else if self
+                .tx
+                .send(Done::Mesh {
+                    key: job.key,
+                    version: job.version,
+                    mesh,
+                    canceled: job.canceled,
+                })
+                .is_err()
+            {
+                self.shared.stop.store(true, Ordering::Release);
+            }
+        });
+    }
+}
+
+impl JobSource for FarJobs {
+    fn next(&self) -> Option<Rank> {
+        if self.shared.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        if self.shared.detail_poll.load(Ordering::Acquire)
+            && !self.coordinator_running.load(Ordering::Acquire)
+        {
+            return Some(Rank::new(Class::Far, 0));
+        }
+        (self.coordinator_ready() || self.sample_ready() || self.mesh_ready())
+            .then_some(Rank::new(Class::Far, 0))
+    }
+
+    fn run(&self, worker: usize) -> bool {
+        if self.shared.stop.load(Ordering::Acquire) {
+            return false;
+        }
+        if self
+            .coordinator_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            if self.shared.detail_poll.swap(false, Ordering::AcqRel) {
+                let _coordinator = FlagGuard(&self.coordinator_running);
+                self.poll_details();
+                return true;
+            }
+            self.coordinator_running.store(false, Ordering::Release);
+        }
+        if self.coordinator_ready()
+            && self
+                .coordinator_running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            let _coordinator = FlagGuard(&self.coordinator_running);
+            if let Some(job) = self.pop_coordinator() {
+                self.run_coordinator(job);
+                return true;
+            }
+        }
+        if self.mesh_ready() {
+            let mut running = self.meshes_running.load(Ordering::Acquire);
+            while running < self.mesh_cap {
+                match self.meshes_running.compare_exchange_weak(
+                    running,
+                    running + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        let job = self.shared.mesh_jobs.lock().unwrap().pop();
+                        if let Some(job) = job {
+                            let _guard = CountGuard(&self.meshes_running);
+                            self.run_mesh(worker, job.job);
+                            return true;
+                        }
+                        self.meshes_running.fetch_sub(1, Ordering::Release);
+                        break;
+                    }
+                    Err(actual) => running = actual,
+                }
+            }
+        }
+        if self.sample_ready() {
+            let mut running = self.samples_running.load(Ordering::Acquire);
+            while running < self.sample_cap {
+                match self.samples_running.compare_exchange_weak(
+                    running,
+                    running + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        let key = self.pop_sample();
+                        if let Some(key) = key {
+                            let _guard = CountGuard(&self.samples_running);
+                            self.run_sample(worker, key);
+                            return true;
+                        }
+                        self.samples_running.fetch_sub(1, Ordering::Release);
+                        break;
+                    }
+                    Err(actual) => running = actual,
+                }
+            }
+        }
+        false
+    }
+
+    fn idle(&self, worker: usize) {
+        self.samplers.clear(worker);
+        self.meshers.clear(worker);
+    }
+
+    fn queued(&self) -> usize {
+        self.shared.jobs.lock().unwrap().len() + self.shared.mesh_jobs.lock().unwrap().len()
+    }
+
+    fn label(&self) -> &'static str {
+        "lod.far"
+    }
+}
+
 /// Pops the next far-terrain mesh job from `shared.mesh_jobs`, waiting up to
 /// `poll` when none is ready or meshing is held, and calling `release` only
-/// after dropping the queue lock so `Lod` callers on the render thread never
-/// wait on a worker's heap collection (#19332).
 fn take_mesh_job(
     shared: &Shared,
     poll: std::time::Duration,
@@ -3106,9 +3477,8 @@ fn summarize_observed(
 pub struct Lod {
     shared: Arc<Shared>,
     source: Option<Arc<dyn LodSource>>,
-    thread: Option<thread::JoinHandle<()>>,
-    mesh_threads: Vec<thread::JoinHandle<()>>,
     results: mpsc::Receiver<Done>,
+    registration: Option<Registration>,
     #[cfg(test)]
     context: Option<Arc<WorkerContext>>,
     /// A finished mesh job may have changed the selection of its ancestors.
@@ -3130,6 +3500,7 @@ pub struct Lod {
     refreshes: u64,
     refreshed: VecDeque<(u64, [i32; 4])>,
     detail_request_at: std::time::Instant,
+    detail_poll_at: std::time::Instant,
     /// Four threads or fewer: far work waits for the near terrain (`hold`).
     small: bool,
     /// Sample jobs that may be queued or running at once.
@@ -3265,6 +3636,12 @@ pub struct Counters {
     pub mesh_jobs: u64,
 }
 impl Lod {
+    fn notify_jobs(&self) {
+        if let Some(registration) = &self.registration {
+            registration.notify_all();
+        }
+    }
+
     /// Tiles meshed from now on carry their quads' looks for a shader pack that reads them
     /// (`Mesher::looks`), with the Nether's face shades where `nether`.
     pub fn set_looks(&self, looks: bool, nether: bool) {
@@ -3319,236 +3696,36 @@ impl Lod {
             shader_pack: AtomicBool::new(false),
             detail_widths: std::sync::atomic::AtomicU8::new(0),
             mesh_held: AtomicBool::new(false),
+            detail_poll: AtomicBool::new(false),
             near_loading: AtomicBool::new(false),
         });
         let worker = shared.clone();
         let (tx, results) = mpsc::channel();
         #[cfg(test)]
         let lod_context = context.clone();
-        // Meshing runs on its own pool: one worker serialized every dirty
-        // tile of a batch, however many cores the machine had.
-        let mut mesh_threads = Vec::new();
-        let mut handle = None;
-        if workers {
+        let registration = if workers {
             let source = source.expect("workers need a terrain source");
-            for _ in 0..meshing_threads(cores) {
-                let shared = shared.clone();
-                let tx = tx.clone();
-                let context = context.clone().expect("mesh workers need a context");
-                mesh_threads.push(
-                    thread::Builder::new()
-                        .name("Far meshing".into())
-                        .spawn(move || {
-                            horizon_threads::far_terrain_current();
-                            let mut behind = true;
-                            let mut mesher = mesh::Mesher::default();
-                            loop {
-                                let Some(job) = take_mesh_job(
-                                    &shared,
-                                    horizon_threads::RELEASE_POLL,
-                                    horizon_threads::release_if_asked,
-                                ) else {
-                                    return;
-                                };
-                                if job.canceled.load(Ordering::Acquire) {
-                                    if tx
-                                        .send(Done::MeshCanceled {
-                                            key: job.key,
-                                            version: job.version,
-                                        })
-                                        .is_err()
-                                    {
-                                        return;
-                                    }
-                                    continue;
-                                }
-                                step_behind(&shared, &mut behind);
-                                let keep_finer = !job.finer.is_empty();
-                                let input = job.snapshot.mesh_input(job.key, job.finer);
-                                let columns = input.columns();
-                                let edges = input.edges();
-                                mesher.looks = shared.looks.load(Ordering::Relaxed);
-                                mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
-                                let mut mesh = mesher.mesh(
-                                    job.key,
-                                    &columns,
-                                    &job.covered,
-                                    job.bounds,
-                                    &context,
-                                    &edges,
-                                    &input.finer,
-                                );
-                                // Sorts the quads by facing side without
-                                // building near-section compact records or
-                                // unused meshlets: `Renderer::upload_lod`
-                                // never consumes `mesh.meshlets`, and far-tile
-                                // compact records (`lod::packed`) are laid out
-                                // immediately below.
-                                mesh.sort_solid_for_lod();
-                                crate::lod::packed::lay_out(&mut mesh);
-                                mesh.keep = keep_finer
-                                    || tile_overlaps_covered(job.key, &job.covered, job.bounds);
-                                if job.canceled.load(Ordering::Acquire) {
-                                    if tx
-                                        .send(Done::MeshCanceled {
-                                            key: job.key,
-                                            version: job.version,
-                                        })
-                                        .is_err()
-                                    {
-                                        return;
-                                    }
-                                    continue;
-                                }
-                                if tx
-                                    .send(Done::Mesh {
-                                        key: job.key,
-                                        version: job.version,
-                                        mesh,
-                                        canceled: job.canceled,
-                                    })
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                                // The mesher keeps its scratch between tiles, and a tile's
-                                // buffers are large: an ask between two of them is when this
-                                // worker can give the peak's pages back (#19332).
-                                horizon_threads::release_if_asked();
-                            }
-                        })
-                        .expect("far meshing worker"),
-                );
-            }
-            handle = Some(
-                thread::Builder::new()
-                    .name("Far terrain".into())
-                    .spawn(move || {
-                        // Ticks and frames come first (horizon_threads).
-                        horizon_threads::far_terrain_current();
-                        let mut behind = true;
-                        let mut sampler = source.sampler();
-                        let count = sampler_threads;
-                        let mut sampling = Vec::new();
-                        for _ in 0..count {
-                            let Some(mut sample) = sampler.fork() else {
-                                break;
-                            };
-                            let shared = worker.clone();
-                            let tx = tx.clone();
-                            sampling.push(
-                                thread::Builder::new()
-                                    .name("Far sampling".into())
-                                    .spawn(move || {
-                                        horizon_threads::far_terrain_current();
-                                        let mut behind = true;
-                                        loop {
-                                            let Some(key) = take_sample_job(
-                                                &shared,
-                                                horizon_threads::RELEASE_POLL,
-                                                horizon_threads::release_if_asked,
-                                            ) else {
-                                                return;
-                                            };
-                                            step_behind(&shared, &mut behind);
-                                            let [x, _, z] = key.origin();
-                                            sample.set_approximate(
-                                                shared.approximate.load(Ordering::Relaxed),
-                                            );
-                                            let samples =
-                                                sample.grid(x, z, key.size() / CELLS as i32, CELLS);
-                                            if shared.stop.load(Ordering::Relaxed) {
-                                                return;
-                                            }
-                                            let tile = (samples.len() == CELLS * CELLS)
-                                                .then(|| TileColumns::from_columns(&samples));
-                                            if tx.send(Done::Sample { key, tile }).is_err() {
-                                                return;
-                                            }
-                                            horizon_threads::release_if_asked();
-                                        }
-                                    })
-                                    .expect("far sampling worker"),
-                            );
-                        }
-                        let mut asked = 0;
-                        'work: loop {
-                            for (key, columns) in sampler.drain_details() {
-                                if tx
-                                    .send(Done::Detail(
-                                        key,
-                                        ReducedColumns::new(columns)
-                                            .warm(worker.detail_widths.load(Ordering::Relaxed)),
-                                        asked,
-                                    ))
-                                    .is_err()
-                                {
-                                    break 'work;
-                                }
-                            }
-                            let Ok(job) = take_worker_job(
-                                &worker,
-                                !sampling.is_empty(),
-                                std::time::Duration::from_millis(100),
-                                horizon_threads::release_if_asked,
-                            ) else {
-                                break;
-                            };
-                            let Some(job) = job else { continue };
-                            step_behind(&worker, &mut behind);
-                            let done = match job {
-                                Job::Observe(key) => {
-                                    let Some(done) =
-                                        summarize_observed(&worker, sampler.as_mut(), key)
-                                    else {
-                                        continue;
-                                    };
-                                    done
-                                }
-                                Job::RequestDetail {
-                                    chunks,
-                                    center,
-                                    refreshes,
-                                } => {
-                                    asked = refreshes;
-                                    sampler.request_detail(&chunks, center);
-                                    Done::DetailRequested
-                                }
-                                Job::Sample(key) => {
-                                    let [x, _, z] = key.origin();
-                                    sampler.set_approximate(
-                                        worker.approximate.load(Ordering::Relaxed),
-                                    );
-                                    let samples =
-                                        sampler.grid(x, z, key.size() / CELLS as i32, CELLS);
-                                    let tile = (samples.len() == CELLS * CELLS)
-                                        .then(|| TileColumns::from_columns(&samples));
-                                    Done::Sample { key, tile }
-                                }
-                            };
-                            if tx.send(done).is_err() {
-                                break;
-                            }
-                            horizon_threads::release_if_asked();
-                        }
-                        let jobs = worker.jobs.lock();
-                        worker.stop.store(true, Ordering::Relaxed);
-                        drop(jobs);
-                        worker.wake.notify_all();
-                        for handle in sampling {
-                            let _ = handle.join();
-                        }
-                    })
-                    .expect("far terrain worker"),
+            let context = context.expect("far jobs need a worker context");
+            let pool = horizon_threads::jobs::pool();
+            let jobs = FarJobs::new(
+                pool,
+                shared.clone(),
+                source,
+                context,
+                tx.clone(),
+                sampler_threads,
+                meshing_threads(cores),
             );
-        }
+            Some(pool.register(jobs))
+        } else {
+            None
+        };
 
         Self {
             shared,
             source: source_for_status,
-            thread: handle,
-            mesh_threads,
             results,
+            registration,
             #[cfg(test)]
             context: lod_context,
             reselect: true,
@@ -3562,6 +3739,7 @@ impl Lod {
             refreshes: 0,
             refreshed: VecDeque::new(),
             detail_request_at: std::time::Instant::now(),
+            detail_poll_at: std::time::Instant::now(),
             small: cores <= 4,
             sample_jobs: queued_samples(cores, waiting),
             near_loading: false,
@@ -3778,6 +3956,7 @@ impl Lod {
         if let Some(token) = self.mesh_cancel.remove(&key) {
             token.store(true, Ordering::Release);
             self.shared.mesh_wake.notify_all();
+            self.notify_jobs();
         }
     }
     fn mark_mesh(&mut self, key: TileKey) {
@@ -4125,12 +4304,8 @@ impl Lod {
         if !already_queued {
             // One `Done::Observed` comes back per job queued here.
             *self.summarizing.entry(key).or_default() += 1;
-            self.shared
-                .jobs
-                .lock()
-                .unwrap()
-                .push_back(Job::Observe(key));
             self.shared.wake.notify_all();
+            self.notify_jobs();
         }
     }
     /// Whether every resident chunk is summarized as it arrives and as it
@@ -4537,6 +4712,7 @@ impl Lod {
         let held = self.held();
         if self.shared.mesh_held.swap(held, Ordering::Release) && !held {
             self.shared.mesh_wake.notify_all();
+            self.notify_jobs();
         }
     }
     /// On small machines, far work waits while the near terrain loads: one
@@ -4648,7 +4824,9 @@ impl Lod {
         drop(jobs);
         self.detail_request_at = std::time::Instant::now();
         self.detail_request_pending = true;
+        self.shared.detail_poll.store(true, Ordering::Release);
         self.shared.wake.notify_all();
+        self.notify_jobs();
     }
     /// `aim` asks the tiles a zoomed view magnifies for finer detail
     /// ([`ZoomAim`]); `None` plans exactly as before.
@@ -4685,6 +4863,11 @@ impl Lod {
             });
         } else if self.kept.due() {
             self.kept.trim();
+        }
+        if self.detail_poll_at.elapsed() >= std::time::Duration::from_millis(50) {
+            self.detail_poll_at = std::time::Instant::now();
+            self.shared.detail_poll.store(true, Ordering::Release);
+            self.notify_jobs();
         }
         let mut meshes = Vec::new();
         crate::spans::time("lod_results", || self.receive(&mut meshes));
@@ -5326,6 +5509,7 @@ impl Lod {
         self.outstanding_meshes += count;
         self.counters.mesh_jobs += count as u64;
         self.shared.mesh_wake.notify_all();
+        self.notify_jobs();
     }
     /// Brings `mesh_samples` up to date for `key` after its `active` or `ready` changed.
     fn sync_sample(&mut self, key: TileKey) {
@@ -5456,6 +5640,7 @@ impl Lod {
         if issued > 0 {
             self.mesh_turn = self.limited();
             self.shared.wake.notify_all();
+            self.notify_jobs();
         }
     }
     /// Sampled, and not since `refresh`ed.
@@ -5639,13 +5824,7 @@ impl Drop for Lod {
         drop(mesh_jobs);
         drop(jobs);
         self.shared.wake.notify_all();
-        self.shared.mesh_wake.notify_all();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        for thread in self.mesh_threads.drain(..) {
-            let _ = thread.join();
-        }
+        self.registration.take();
     }
 }
 /// The columns of a tile's `detail_masks` entry that have their detail.
@@ -7966,7 +8145,6 @@ mod tests {
         // one job at a time must still let both loading queues make progress.
         lod.shared.stop.store(true, Ordering::Relaxed);
         lod.shared.wake.notify_all();
-        lod.thread.take().unwrap().join().unwrap();
         while lod.results.try_recv().is_ok() {}
         lod.shared.jobs.lock().unwrap().clear();
         lod.plan = Plan::new([-256, -256], 2, 64);

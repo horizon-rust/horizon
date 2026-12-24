@@ -15,11 +15,12 @@ use crate::{
     lan::brake::{Brake, Pace},
     lan::terrain_view::Faces,
 };
+use horizon_threads::jobs::{Class, Rank, Registration, Source as JobSource};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -296,10 +297,8 @@ pub enum Found {
 
 pub struct Pool {
     state: Mutex<State>,
-    wake: Condvar,
-    /// Readers that may not read now wait here.
-    parked: Condvar,
     pub threads: usize,
+    running: AtomicUsize,
     allowed: AtomicUsize,
     /// Whether the last second left time to spare ([`Pool::spare`]).
     spare: AtomicBool,
@@ -312,6 +311,7 @@ pub struct Pool {
     pub rings: AtomicUsize,
     ids: AtomicUsize,
     pace: Mutex<Speed>,
+    registration: Mutex<Option<Registration>>,
 }
 
 /// What moves the number of readers, once a second.
@@ -324,15 +324,90 @@ struct Speed {
     cpu: Option<(u64, u64)>,
 }
 
+struct ReaderJobs {
+    pool: Weak<Pool>,
+    read_one: Reader,
+}
+
+impl JobSource for ReaderJobs {
+    fn next(&self) -> Option<Rank> {
+        let Some(pool) = self.pool.upgrade() else {
+            return None;
+        };
+        let state = pool.lock();
+        (state.players.values().any(|d| !d.wants.is_empty())
+            && pool.allowed.load(Ordering::Relaxed) > 0
+            && pool.running.load(Ordering::Relaxed) < pool.allowed.load(Ordering::Relaxed))
+            .then_some(Rank::new(Class::Far, 0))
+    }
+
+    fn run(&self, _worker: usize) -> bool {
+        let pool = match self.pool.upgrade() {
+            Some(pool) => pool,
+            None => return false,
+        };
+        struct Running(Arc<Pool>);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                self.0.running.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let want = {
+            let mut state = pool.lock();
+            if state.stop
+                || pool.running.load(Ordering::Relaxed) >= pool.allowed.load(Ordering::Relaxed)
+            {
+                return false;
+            }
+            let job = state.next();
+            if job.is_some() {
+                pool.running.fetch_add(1, Ordering::SeqCst);
+            }
+            job
+        };
+        let Some(Job(want)) = want else {
+            return false;
+        };
+        let _running = Running(pool.clone());
+        let (_, x, z) = want.column;
+        let body = (self.read_one)(&want.source, x, z, want.view.as_ref());
+        if let Some((body, _)) = &body {
+            // A running mean, roughly: the share needs no better.
+            let mean = pool.body.load(Ordering::Relaxed);
+            pool.body
+                .store(mean - mean / 16 + body.len() / 16, Ordering::Relaxed);
+        }
+        let mut state = pool.lock();
+        state.read(want.column, want.variant, body);
+        state.trim(BYTES.saturating_sub(pool.protected.load(Ordering::Relaxed)));
+        true
+    }
+
+    fn queued(&self) -> usize {
+        self.pool
+            .upgrade()
+            .map_or(0, |pool| {
+                pool.lock()
+                    .players
+                    .values()
+                    .map(|demand| demand.wants.len())
+                    .sum()
+            })
+    }
+
+    fn label(&self) -> &'static str {
+        "lan.far_reader"
+    }
+}
+
 impl Pool {
     pub fn start(read_one: Reader) -> Arc<Self> {
         let threads = (horizon_threads::available_parallelism().map_or(1, |n| n.get()) / 2)
             .clamp(MIN_READERS, MAX_READERS);
         let pool = Arc::new(Self {
             state: Default::default(),
-            wake: Condvar::new(),
-            parked: Condvar::new(),
             threads,
+            running: AtomicUsize::new(0),
             allowed: AtomicUsize::new(threads),
             spare: AtomicBool::new(false),
             protected: AtomicUsize::new(0),
@@ -346,49 +421,18 @@ impl Pool {
                 brake: Brake::default(),
                 cpu: cpu_times().map(|(idle, total, _)| (idle, total)),
             }),
+            registration: Mutex::new(None),
         });
-        for n in 0..threads {
-            let (pool, read_one) = (pool.clone(), read_one.clone());
-            // Encoding a chunk asks the mods for their block entities' update tags
-            // (`block_entity_update_tag`), which can enter a wasm mod: it needs the guest stack.
-            let _ = horizon_guest_stack::spawn(format!("Far chunk reader #{n}"), move || {
-                while let Some(Job(want)) = pool.take(n) {
-                    let (_, x, z) = want.column;
-                    let body = read_one(&want.source, x, z, want.view.as_ref());
-                    if let Some((body, _)) = &body {
-                        // A running mean, roughly: the share needs no better.
-                        let mean = pool.body.load(Ordering::Relaxed);
-                        pool.body
-                            .store(mean - mean / 16 + body.len() / 16, Ordering::Relaxed);
-                    }
-                    let mut state = pool.lock();
-                    state.read(want.column, want.variant, body);
-                    state.trim(BYTES.saturating_sub(pool.protected.load(Ordering::Relaxed)));
-                }
-            });
-        }
+        let source = Arc::new(ReaderJobs {
+            pool: Arc::downgrade(&pool),
+            read_one,
+        });
+        *pool.registration.lock().unwrap() = Some(horizon_threads::jobs::pool().register(source));
         pool
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn take(&self, n: usize) -> Option<Job> {
-        let mut state = self.lock();
-        loop {
-            if state.stop {
-                return None;
-            }
-            let wait = if n >= self.allowed.load(Ordering::Relaxed) {
-                &self.parked
-            } else if let Some(job) = state.next() {
-                return Some(job);
-            } else {
-                &self.wake
-            };
-            state = wait.wait(state).unwrap_or_else(PoisonError::into_inner);
-        }
     }
 
     pub fn id(&self) -> u32 {
@@ -410,8 +454,8 @@ impl Pool {
         let mut state = self.lock();
         state.stop = true;
         state.players.clear();
-        self.wake.notify_all();
-        self.parked.notify_all();
+        drop(state);
+        self.registration.lock().unwrap().take();
     }
 
     /// A batch for `player` begins: what was listed for it is listed anew.
@@ -477,7 +521,11 @@ impl Pool {
                 view,
             });
         }
-        self.wake.notify_one();
+        self.registration
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(Registration::notify_all);
     }
 
     /// [`Self::forget`], and the columns listed to be read from `source` are read no more. Under one lock: a
@@ -608,8 +656,11 @@ impl Pool {
         self.allowed.store(next, Ordering::Relaxed);
         self.spare
             .store(has_spare(allowed, next), Ordering::Relaxed);
-        self.wake.notify_all();
-        self.parked.notify_all();
+        self.registration
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(Registration::notify_all);
     }
 
     /// Whether the last second left the server time to spare. Not before the first is over.

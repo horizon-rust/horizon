@@ -20,8 +20,6 @@ use horizon_client_lib::{
     save::{Backend, BackendChunk, BackendContext, BackendRecord, LevelShape},
 };
 use horizon_core::{nbt::NamedTag, provenance};
-use horizon_threads::sizing::{self, Pool};
-use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use registries::RegistryStore;
 use std::{
     collections::BTreeMap,
@@ -38,52 +36,8 @@ type Pair = (Vec<u8>, Option<Vec<u8>>);
 const MIN_PARALLEL_RECORDS: usize = 4;
 const MAINTENANCE_BYTES: u64 = 1 << 20;
 
-fn encode_pool() -> Option<&'static ThreadPool> {
-    static POOL: OnceLock<ThreadPool> = OnceLock::new();
-    static SERIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static START: Mutex<()> = Mutex::new(());
-    if let Some(pool) = POOL.get() {
-        return Some(pool);
-    }
-    if SERIAL.load(std::sync::atomic::Ordering::Acquire) {
-        return None;
-    }
-    let _start = START.lock().unwrap();
-    if let Some(pool) = POOL.get() {
-        return Some(pool);
-    }
-    if SERIAL.load(std::sync::atomic::Ordering::Relaxed) {
-        return None;
-    }
-    let workers = std::env::var("HORIZON_SAVE_THREADS")
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|&count| count > 0)
-        .unwrap_or_else(|| sizing::for_pool(Pool::SaveCompression));
-    if workers <= 1 {
-        SERIAL.store(true, std::sync::atomic::Ordering::Release);
-        return None;
-    }
-    let pool = ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .thread_name(|index| format!("horizon-native-save-{index}"))
-        .start_handler(|_| {
-            horizon_threads::behind_server();
-            horizon_threads::release_if_asked();
-        })
-        .build()
-        .ok()?;
-    let pool = POOL.get_or_init(|| pool);
-    horizon_threads::register_release_helper(|| {
-        if let Some(pool) = POOL.get()
-            && pool.current_thread_index().is_none()
-        {
-            pool.spawn_broadcast(|_| {
-                horizon_threads::release_if_asked();
-            });
-        }
-    });
-    Some(pool)
+fn encode_pool() -> bool {
+    horizon_client_lib::parallel::helper_lanes() > 1
 }
 
 struct NativeBackend {
@@ -278,7 +232,7 @@ impl NativeBackend {
         let encode = |plan: io::Result<Planned<'_>>| {
             let plan = plan?;
             // A mod can panic during encoding. Keep its failure local even
-            // when rayon would otherwise unwind the entire batch.
+            // when another helper would otherwise unwind the entire batch.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if disk_codec {
                     provenance::with_disk_codec(|| plan.encode())
@@ -288,18 +242,36 @@ impl NativeBackend {
             }))
             .unwrap_or_else(|_| Err(io::Error::other("native record encoder panicked")))
         };
-        if plans.len() >= MIN_PARALLEL_RECORDS
-            && let Some(encoders) = encode_pool()
-        {
-            encoders.install(|| {
-                plans
-                    .into_par_iter()
-                    .map(|plan| {
-                        horizon_threads::server_core::leave_reserved();
-                        encode(plan)
-                    })
-                    .collect()
-            })
+        if plans.len() >= MIN_PARALLEL_RECORDS && encode_pool() {
+            struct Work<'a> {
+                plan: Option<io::Result<Planned<'a>>>,
+                staged: Option<io::Result<Staged>>,
+            }
+            let mut work: Vec<_> = plans
+                .into_iter()
+                .map(|plan| Work {
+                    plan: Some(plan),
+                    staged: None,
+                })
+                .collect();
+            let lanes = horizon_client_lib::parallel::helper_lanes();
+            horizon_client_lib::parallel::par_chunks_mut_on(
+                &mut work,
+                1,
+                lanes,
+                |part| {
+                    horizon_threads::server_core::leave_reserved();
+                    for item in part {
+                        item.staged = Some(match item.plan.take().expect("native save plan") {
+                            Ok(plan) => encode(plan),
+                            Err(error) => Err(error),
+                        });
+                    }
+                },
+            );
+            work.into_iter()
+                .map(|item| item.staged.expect("native save result"))
+                .collect()
         } else {
             plans.into_iter().map(encode).collect()
         }

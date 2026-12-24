@@ -13,7 +13,6 @@ horizon-client-lib = { path = "../horizon-client-lib", default-features = false 
 horizon-core = { path = "../horizon-core" }
 horizon-threads = { path = "../horizon-threads" }
 horizon-world = { path = "../horizon-world" }
-rayon = "1.10"
 tempfile = "3"
 
 [dev-dependencies]

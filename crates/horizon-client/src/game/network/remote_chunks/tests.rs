@@ -513,7 +513,7 @@ fn idle_decoder_worker_releases_scratch_and_heap_on_release_everywhere() {
             hook_state.1.notify_all();
         })),
     );
-    let workers = decoder.workers_alive.load(Ordering::Relaxed);
+    let workers = decoder.workers();
     assert!(workers > 0);
 
     for x in 0..workers as i32 {

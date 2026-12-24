@@ -20,11 +20,7 @@ use horizon_protocol::{
 };
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
 };
 
 /// What turning a chunk packet into a client column depends on: the
@@ -977,188 +973,194 @@ impl Retirement {
     }
 }
 
-/// Worker threads that decode chunk packets in parallel while returning
-/// results strictly in the order they arrived, one per `submit`.
+struct DecoderJobs {
+    queue: Mutex<DecoderQueue>,
+    finished: mpsc::Sender<WorkResult>,
+    scratch: horizon_threads::jobs::PerWorker<DecodeScratch>,
+    #[cfg(test)]
+    on_release: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+}
+
+impl horizon_threads::jobs::Source for DecoderJobs {
+    fn next(&self) -> Option<horizon_threads::jobs::Rank> {
+        let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        (!queue.stopped && !queue.jobs.is_empty())
+            .then_some(horizon_threads::jobs::Rank::new(horizon_threads::jobs::Class::Near, 0))
+    }
+
+    fn run(&self, worker: usize) -> bool {
+        let job = {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if queue.stopped {
+                return false;
+            }
+            queue.jobs.pop_front()
+        };
+        let Some(job) = job else {
+            return false;
+        };
+        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.scratch.with(worker, DecodeScratch::default, |scratch| {
+                match &*job.packet {
+                    C::LevelChunkWithLight(packet) => {
+                        job.format.column_with_scratch(packet, scratch)
+                    }
+                    _ => Err("not a chunk packet".into()),
+                }
+            })
+        }));
+        let column = match decoded {
+            Ok(Ok(column)) => Ok(column),
+            Ok(Err(error)) => {
+                self.scratch.with(worker, DecodeScratch::default, |scratch| {
+                    scratch.sections.clear();
+                });
+                Err(error)
+            }
+            Err(_) => {
+                self.scratch.clear(worker);
+                Err("chunk decoding panicked".into())
+            }
+        };
+        let _ = self.finished.send(WorkResult {
+            seq: job.seq,
+            packet: job.packet,
+            column,
+        });
+        true
+    }
+
+    fn idle(&self, worker: usize) {
+        self.scratch.clear(worker);
+        #[cfg(test)]
+        if let Some(hook) = &self.on_release {
+            hook(0);
+        }
+    }
+
+    fn queued(&self) -> usize {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).jobs.len()
+    }
+
+    fn label(&self) -> &'static str {
+        "client.chunk_decoder"
+    }
+}
+
+/// Worker jobs share the process pool; packets still retire in strict order.
 pub(super) struct ChunkDecoder {
-    queue: Arc<(Mutex<DecoderQueue>, Condvar)>,
+    jobs: Arc<DecoderJobs>,
+    registration: Option<horizon_threads::jobs::Registration>,
     retirement: Mutex<Retirement>,
-    workers_alive: Arc<AtomicUsize>,
+    #[cfg(test)]
+    test_workers: usize,
 }
 
 impl ChunkDecoder {
     pub(super) fn new() -> Self {
-        Self::with_poll(horizon_threads::RELEASE_POLL, None)
+        #[cfg(test)]
+        {
+            Self::with_pool(horizon_threads::jobs::pool(), None)
+        }
+        #[cfg(not(test))]
+        {
+            Self::with_pool(horizon_threads::jobs::pool())
+        }
     }
 
+    #[cfg(test)]
     fn with_poll(
         poll: std::time::Duration,
         on_release: Option<Arc<dyn Fn(usize) + Send + Sync>>,
     ) -> Self {
+        let pool = horizon_threads::jobs::Pool::with_idle_release(2, "test-chunk-decoder", poll);
+        Self::with_pool(&pool, on_release)
+    }
+
+    #[cfg(test)]
+    fn with_pool(
+        pool: &horizon_threads::jobs::Pool,
+        on_release: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    ) -> Self {
+        Self::build(pool, on_release)
+    }
+
+    #[cfg(not(test))]
+    fn with_pool(pool: &horizon_threads::jobs::Pool) -> Self {
+        Self::build(pool)
+    }
+
+    fn build(
+        pool: &horizon_threads::jobs::Pool,
+        #[cfg(test)] on_release: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    ) -> Self {
         let (finished, done) = mpsc::channel();
-        let queue = Arc::new((
-            Mutex::new(DecoderQueue {
+        let jobs = Arc::new(DecoderJobs {
+            queue: Mutex::new(DecoderQueue {
                 jobs: VecDeque::new(),
                 stopped: false,
             }),
-            Condvar::new(),
-        ));
-        let worker_count =
-            horizon_threads::sizing::for_pool(horizon_threads::sizing::Pool::ChunkDecoder);
-        let workers_alive = Arc::new(AtomicUsize::new(0));
-
-        let mut spawned = 0;
-        for i in 0..worker_count {
-            let queue = Arc::clone(&queue);
-            let finished = finished.clone();
-            let alive = Arc::clone(&workers_alive);
-            let on_release = on_release.clone();
-            let builder = std::thread::Builder::new()
-                .name(format!("Chunk decoder {i}"))
-                .spawn(move || {
-                    horizon_threads::chunk_decoder_current();
-                    let mut scratch = DecodeScratch::default();
-                    let mut release_seen = horizon_threads::release_seen();
-                    'worker: loop {
-                        let job = {
-                            let mut q = match queue.0.lock() {
-                                Ok(q) => q,
-                                Err(_) => break 'worker,
-                            };
-                            loop {
-                                if q.stopped && q.jobs.is_empty() {
-                                    break 'worker;
-                                }
-                                if let Some(job) = q.jobs.pop_front() {
-                                    break job;
-                                }
-                                let (next, wait) = match queue.1.wait_timeout(q, poll) {
-                                    Ok(res) => res,
-                                    Err(_) => break 'worker,
-                                };
-                                q = next;
-                                if wait.timed_out()
-                                    && horizon_threads::release_asked(&mut release_seen)
-                                {
-                                    drop(q);
-                                    scratch.sections = Vec::new();
-                                    horizon_threads::release_free_memory();
-                                    if let Some(hook) = &on_release {
-                                        hook(scratch.sections.capacity());
-                                    }
-                                    q = match queue.0.lock() {
-                                        Ok(q) => q,
-                                        Err(_) => break 'worker,
-                                    };
-                                }
-                            }
-                        };
-                        let result =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &*job
-                                .packet
-                            {
-                                C::LevelChunkWithLight(p) => {
-                                    job.format.column_with_scratch(p, &mut scratch)
-                                }
-                                _ => Err("not a chunk packet".into()),
-                            }));
-                        let column = match result {
-                            Ok(Ok(column)) => Ok(column),
-                            Ok(Err(err)) => {
-                                scratch.sections.clear();
-                                Err(err)
-                            }
-                            Err(_) => {
-                                scratch.sections.clear();
-                                Err("chunk decoding panicked".into())
-                            }
-                        };
-                        if finished
-                            .send(WorkResult {
-                                seq: job.seq,
-                                packet: job.packet,
-                                column,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                        if horizon_threads::release_asked(&mut release_seen) {
-                            scratch.sections = Vec::new();
-                            horizon_threads::release_free_memory();
-                            if let Some(hook) = &on_release {
-                                hook(scratch.sections.capacity());
-                            }
-                        }
-                    }
-                    alive.fetch_sub(1, Ordering::Relaxed);
-                });
-            if builder.is_ok() {
-                spawned += 1;
-            } else if let Err(e) = builder {
-                log::warn!("Horizon: no chunk decoder thread ({e}); chunks decode in the frame");
-            }
-        }
-        workers_alive.store(spawned, Ordering::Relaxed);
+            finished,
+            scratch: horizon_threads::jobs::PerWorker::new(pool.threads()),
+            #[cfg(test)]
+            on_release,
+        });
+        let registration = pool.register(jobs.clone());
         Self {
-            queue,
+            jobs,
+            registration: Some(registration),
             retirement: Mutex::new(Retirement {
                 next_submit: 0,
                 next_deliver: 0,
                 ready: BTreeMap::new(),
                 done,
             }),
-            workers_alive,
+            #[cfg(test)]
+            test_workers: pool.threads(),
         }
     }
 
+    #[cfg(test)]
+    fn workers(&self) -> usize {
+        self.test_workers
+    }
+
     /// Start decoding a chunk packet with the format it arrived under.
-    /// Without a decoder thread the packet comes back undecoded.
     pub(super) fn submit(&self, format: Arc<ChunkFormat>, packet: Box<C>) -> Option<Box<C>> {
-        if self.workers_alive.load(Ordering::Relaxed) == 0 {
-            return Some(packet);
-        }
         let mut retirement = match self.retirement.lock() {
-            Ok(r) => r,
+            Ok(retirement) => retirement,
             Err(_) => return Some(packet),
         };
         let seq = retirement.next_submit;
-        retirement.next_submit += 1;
-        let mut q = match self.queue.0.lock() {
-            Ok(q) => q,
-            Err(_) => {
-                retirement.next_submit -= 1;
-                return Some(packet);
-            }
+        let mut queue = match self.jobs.queue.lock() {
+            Ok(queue) => queue,
+            Err(_) => return Some(packet),
         };
-        if q.stopped {
-            retirement.next_submit -= 1;
+        if queue.stopped {
             return Some(packet);
         }
-        q.jobs.push_back(Job {
-            seq,
-            format,
-            packet,
-        });
-        self.queue.1.notify_one();
+        retirement.next_submit += 1;
+        queue.jobs.push_back(Job { seq, format, packet });
+        drop(queue);
+        if let Some(registration) = &self.registration {
+            registration.notify();
+        }
         None
     }
 
     /// The oldest submitted packet and its column, in submission order.
     pub(super) fn next(&self, phase: Ingress) -> Next {
-        let mut ret = match self.retirement.lock() {
-            Ok(r) => r,
+        let mut retirement = match self.retirement.lock() {
+            Ok(retirement) => retirement,
             Err(_) => return Next::Lost,
         };
-        let seq = ret.next_deliver;
-        if let Some(decoded) = ret.take(seq, phase) {
-            ret.next_deliver += 1;
-            return Next::Ready(decoded);
+        let seq = retirement.next_deliver;
+        if let Some(decoded) = retirement.take(seq, phase) {
+            retirement.next_deliver += 1;
+            Next::Ready(decoded)
+        } else {
+            Next::Decoding
         }
-        if self.workers_alive.load(Ordering::Relaxed) == 0 {
-            ret.next_deliver += u64::from(seq < ret.next_submit);
-            return Next::Lost;
-        }
-        Next::Decoding
     }
 
     /// Check only a closed bundle's own chunk slots before releasing any
@@ -1167,25 +1169,20 @@ impl ChunkDecoder {
         if required == 0 {
             return 0;
         }
-        let mut ret = match self.retirement.lock() {
-            Ok(r) => r,
+        let mut retirement = match self.retirement.lock() {
+            Ok(retirement) => retirement,
             Err(_) => return usize::MAX,
         };
         let mut ready = 0;
         while ready < required {
-            let seq = ret.next_deliver + ready as u64;
-            if !ret.ready.contains_key(&seq) {
-                let Some(decoded) = ret.take(seq, phase) else {
+            let seq = retirement.next_deliver + ready as u64;
+            if !retirement.ready.contains_key(&seq) {
+                let Some(decoded) = retirement.take(seq, phase) else {
                     break;
                 };
-                ret.ready.insert(seq, decoded);
+                retirement.ready.insert(seq, decoded);
             }
             ready += 1;
-        }
-        // A dead decoder cannot make progress. Let the bundle through; `next`
-        // reports `Lost` for the missing columns, as it does outside bundles.
-        if self.workers_alive.load(Ordering::Relaxed) == 0 {
-            return usize::MAX;
         }
         ready
     }
@@ -1193,10 +1190,10 @@ impl ChunkDecoder {
 
 impl Drop for ChunkDecoder {
     fn drop(&mut self) {
-        if let Ok(mut q) = self.queue.0.lock() {
-            q.stopped = true;
-            self.queue.1.notify_all();
+        if let Ok(mut queue) = self.jobs.queue.lock() {
+            queue.stopped = true;
         }
+        self.registration.take();
     }
 }
 

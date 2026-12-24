@@ -4,12 +4,13 @@ use std::{
     io,
     ops::Range,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
 use horizon_core::nbt::Limits;
+use horizon_threads::jobs::{Class, Rank, Registration, Source};
 use horizon_world::{compression::Compression, region::ChunkRecord};
 
 use super::Record;
@@ -39,7 +40,7 @@ fn claim_block(count: usize, workers: usize) -> usize {
 type WorkFn = Arc<dyn Fn(usize) + Send + Sync>;
 
 struct Batch {
-    /// Cleared by the caller once `batch` is removed from `inner.queue`, so
+    /// Cleared by the caller once `batch` is removed from `Jobs::queue`, so
     /// the closure (and any `Arc`s it holds, such as `OnceLock` result slots)
     /// is guaranteed dropped before `run()` returns.
     work: Mutex<Option<WorkFn>>,
@@ -51,55 +52,150 @@ struct Batch {
     done: Condvar,
 }
 
-struct Inner {
+/// A source on the process-wide jobs pool. Every compression batch is urgent
+/// because the caller is waiting for its result before the save can publish.
+struct Jobs {
     queue: Mutex<VecDeque<Arc<Batch>>>,
-    wake: Condvar,
-    shutdown: AtomicBool,
+    /// Background jobs this source may have in flight. The caller is an
+    /// additional participant and is intentionally not counted here.
+    workers: usize,
+    running: AtomicUsize,
+}
+
+struct Running<'a>(&'a AtomicUsize);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl Jobs {
+    fn reserve(&self) -> Option<Running<'_>> {
+        let mut running = self.running.load(Ordering::Acquire);
+        while running < self.workers {
+            match self.running.compare_exchange_weak(
+                running,
+                running + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Running(&self.running)),
+                Err(actual) => running = actual,
+            }
+        }
+        None
+    }
+}
+
+impl Source for Jobs {
+    fn next(&self) -> Option<Rank> {
+        if self.running.load(Ordering::Acquire) >= self.workers {
+            return None;
+        }
+        let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.iter().find_map(|batch| {
+            (batch.next.load(Ordering::Relaxed) < batch.count
+                && batch
+                    .work
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some())
+            .then_some(Rank::new(Class::Urgent, 0))
+        })
+    }
+
+    fn queued(&self) -> usize {
+        let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue
+            .iter()
+            .map(|batch| {
+                batch
+                    .count
+                    .saturating_sub(batch.next.load(Ordering::Relaxed))
+            })
+            .sum()
+    }
+
+    fn run(&self, _worker: usize) -> bool {
+        let Some(_running) = self.reserve() else {
+            return false;
+        };
+        let Some((batch, work, range)) = ({
+            let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut picked = None;
+            for batch in queue.iter() {
+                let Some(work) = batch
+                    .work
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                else {
+                    continue;
+                };
+                let start = batch.next.fetch_add(batch.claim, Ordering::Relaxed);
+                if start >= batch.count {
+                    continue;
+                }
+                batch.participants.fetch_add(1, Ordering::AcqRel);
+                picked = Some((
+                    Arc::clone(batch),
+                    work,
+                    start..(start + batch.claim).min(batch.count),
+                ));
+                break;
+            }
+            picked
+        }) else {
+            return false;
+        };
+
+        let guard = ParticipantGuard {
+            batch: &batch,
+            work: Some(work),
+        };
+        let work_ref = guard.work.as_ref().unwrap();
+        for i in range {
+            work_ref(i);
+        }
+        drop(guard);
+        true
+    }
+
+    fn label(&self) -> &'static str {
+        "save.compression"
+    }
 }
 
 pub struct CompressionPool {
-    inner: Arc<Inner>,
+    jobs: Arc<Jobs>,
+    registration: Option<Registration>,
     workers: usize,
-}
-
-impl Drop for CompressionPool {
-    fn drop(&mut self) {
-        self.inner.shutdown.store(true, Ordering::Relaxed);
-        self.inner.wake.notify_all();
-    }
 }
 
 static POOL: OnceLock<CompressionPool> = OnceLock::new();
 
 pub fn pool() -> &'static CompressionPool {
-    POOL.get_or_init(|| {
-        let workers = std::env::var("HORIZON_SAVE_THREADS")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or_else(|| {
-                horizon_threads::sizing::for_pool(horizon_threads::sizing::Pool::SaveCompression)
-            });
-        CompressionPool::new(workers)
-    })
+    POOL.get_or_init(|| CompressionPool::new(horizon_threads::jobs::pool().threads()))
 }
 
 impl CompressionPool {
+    /// Creates a compression source on the process-wide jobs pool. `workers`
+    /// remains an explicit zero-worker escape hatch for serial callers and the
+    /// unit-sized test pools; production callers use the shared pool's size.
     pub fn new(workers: usize) -> Self {
-        let inner = Arc::new(Inner {
+        let jobs = Arc::new(Jobs {
             queue: Mutex::new(VecDeque::new()),
-            wake: Condvar::new(),
-            shutdown: AtomicBool::new(false),
+            workers,
+            running: AtomicUsize::new(0),
         });
-        for i in 0..workers {
-            let worker_weak = Arc::downgrade(&inner);
-            // `Record::tag()` can enter a wasm mod, which needs the guest stack.
-            let _ =
-                horizon_guest_stack::spawn(format!("horizon-save-compression-{i}"), move || {
-                    worker_loop(worker_weak)
-                });
+        let registration =
+            (workers > 0).then(|| horizon_threads::jobs::pool().register(jobs.clone()));
+        Self {
+            jobs,
+            registration,
+            workers,
         }
-        Self { inner, workers }
     }
 
     pub fn workers(&self) -> usize {
@@ -127,12 +223,14 @@ impl CompressionPool {
             done: Condvar::new(),
         });
         {
-            let mut queue = self.inner.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut queue = self.jobs.queue.lock().unwrap_or_else(|e| e.into_inner());
             queue.push_back(Arc::clone(&batch));
-            self.inner.wake.notify_all();
+        }
+        if let Some(registration) = &self.registration {
+            registration.notify_all();
         }
         let cleanup = CallerCleanup {
-            inner: &self.inner,
+            jobs: &self.jobs,
             batch: &batch,
             work: Some(work_arc),
         };
@@ -147,7 +245,7 @@ impl CompressionPool {
 }
 
 struct CallerCleanup<'a> {
-    inner: &'a Inner,
+    jobs: &'a Jobs,
     batch: &'a Arc<Batch>,
     work: Option<WorkFn>,
 }
@@ -156,7 +254,7 @@ impl Drop for CallerCleanup<'_> {
     fn drop(&mut self) {
         drop(self.work.take());
         {
-            let mut queue = self.inner.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut queue = self.jobs.queue.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pos) = queue.iter().position(|b| Arc::ptr_eq(b, self.batch)) {
                 queue.remove(pos);
             }
@@ -176,6 +274,7 @@ impl Drop for CallerCleanup<'_> {
                     .unwrap_or_else(|e| e.into_inner());
             }
         }
+        drop(self.batch.work.lock().unwrap_or_else(|e| e.into_inner()));
     }
 }
 
@@ -207,68 +306,6 @@ fn next_block(batch: &Batch) -> Option<Range<usize>> {
         return None;
     }
     Some(start..(start + batch.claim).min(batch.count))
-}
-
-fn worker_loop(weak_inner: Weak<Inner>) {
-    let mut release_seen = horizon_threads::release_seen();
-    loop {
-        let (batch, work) = {
-            let inner = match weak_inner.upgrade() {
-                Some(inner) => inner,
-                None => return,
-            };
-            let mut queue = inner.queue.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                while queue.is_empty() && !inner.shutdown.load(Ordering::Relaxed) {
-                    let (next, wait) = inner
-                        .wake
-                        .wait_timeout(queue, horizon_threads::RELEASE_POLL)
-                        .unwrap_or_else(|e| e.into_inner());
-                    queue = next;
-                    // Give back what the server freed into this thread's heap
-                    // when it asks (`release_everywhere`).
-                    if wait.timed_out() && horizon_threads::release_asked(&mut release_seen) {
-                        drop(queue);
-                        horizon_threads::release_free_memory();
-                        queue = inner.queue.lock().unwrap_or_else(|e| e.into_inner());
-                    }
-                }
-                if inner.shutdown.load(Ordering::Relaxed) && queue.is_empty() {
-                    return;
-                }
-                let Some(front) = queue.front() else {
-                    continue;
-                };
-                if front.next.load(Ordering::Relaxed) >= front.count {
-                    queue.pop_front();
-                    continue;
-                }
-                let work = front.work.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let Some(work) = work else {
-                    queue.pop_front();
-                    continue;
-                };
-                front.participants.fetch_add(1, Ordering::AcqRel);
-                break (Arc::clone(front), work);
-            }
-        };
-        let guard = ParticipantGuard {
-            batch: &batch,
-            work: Some(work),
-        };
-        let work_ref = guard.work.as_ref().unwrap();
-        while let Some(range) = next_block(&batch) {
-            for i in range {
-                work_ref(i);
-            }
-        }
-        drop(guard);
-        // Asked while batches keep coming (no gap for the timed check
-        // above): give it back between two.
-        if horizon_threads::release_asked(&mut release_seen) {
-            horizon_threads::release_free_memory();
-        }
-    }
 }
 
 pub fn compress_records_with_pool(

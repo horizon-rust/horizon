@@ -206,7 +206,7 @@ fn compression_workers_run_on_the_guest_stack() {
     let seen = seen.lock().unwrap();
     let workers: Vec<_> = seen
         .iter()
-        .filter(|(name, _)| name.starts_with("horizon-save-compression-"))
+        .filter(|(name, _)| name.starts_with("horizon-worker-"))
         .collect();
     assert!(!workers.is_empty(), "no job ran on a pool worker");
     assert!(

@@ -13,14 +13,15 @@ use horizon_world::{
         generator::{GenBlockStates, GeneratorError},
     },
 };
+use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source as JobSource};
 use std::{
     collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
-    thread,
 };
 
 mod islands;
@@ -80,22 +81,23 @@ impl Requests {
 }
 struct Shared {
     requests: Mutex<Requests>,
-    wake: Condvar,
     stop: AtomicBool,
 }
+
 fn distance((x, z): (i32, i32), center: [i32; 2]) -> i64 {
     let dx = i64::from(x * 16 + 8 - center[0]);
     let dz = i64::from(z * 16 + 8 - center[1]);
     dx * dx + dz * dz
 }
-/// The level the far decoration threads generate: built once, by whichever thread asks first
-/// (the others wait for it), then handed out as siblings.
+
+/// The level the far decoration source generates: built once, then handed out
+/// as siblings so structure starts remain independent per jobs worker.
 #[derive(Default)]
 struct FarLevel {
     template: std::sync::OnceLock<Result<OverworldGenerator, String>>,
 }
+
 impl FarLevel {
-    /// A generator of the far level with structure starts of its own.
     fn generator(&self, terrain: &VanillaTerrain) -> Result<OverworldGenerator, String> {
         self.template
             .get_or_init(|| far_generator(terrain).map_err(|error| error.to_string()))
@@ -104,6 +106,7 @@ impl FarLevel {
             .map_err(Clone::clone)
     }
 }
+
 /// A generator for far decoration, built as the level's own would be but never gameplay's.
 fn far_generator(terrain: &VanillaTerrain) -> Result<OverworldGenerator, GeneratorError> {
     OverworldGenerator::for_dimension(
@@ -113,172 +116,228 @@ fn far_generator(terrain: &VanillaTerrain) -> Result<OverworldGenerator, Generat
         &terrain.dimension,
     )
 }
+
+struct DecorationWorker {
+    generator: OverworldGenerator,
+    worker: GeneratorWorker,
+}
+
+struct Running<'a>(&'a AtomicUsize);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct DecorationJobs {
+    shared: Arc<Shared>,
+    terrain: Arc<VanillaTerrain>,
+    level: Arc<FarLevel>,
+    results: mpsc::Sender<LodDetail>,
+    states: PerWorker<Option<DecorationWorker>>,
+    cap: usize,
+    running: AtomicUsize,
+}
+
+impl DecorationJobs {
+    fn reserve(&self) -> Option<Running<'_>> {
+        let mut running = self.running.load(Ordering::Acquire);
+        while running < self.cap {
+            match self.running.compare_exchange_weak(
+                running,
+                running + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Running(&self.running)),
+                Err(actual) => running = actual,
+            }
+        }
+        None
+    }
+
+    fn take(&self) -> Option<(i32, i32)> {
+        let mut requests = self.shared.requests.lock().unwrap();
+        if self.shared.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        if horizon_threads::memory_budget::pressure()
+            == horizon_threads::memory_budget::Pressure::Critical
+        {
+            requests.chunks.clear();
+            return None;
+        }
+        let key = *requests
+            .chunks
+            .iter()
+            .min_by_key(|&&key| (distance(key, requests.center), key))?;
+        let origin = batch_origin(key);
+        requests.chunks.retain(|&key| batch_origin(key) != origin);
+        requests.current.insert(origin);
+        Some(origin)
+    }
+
+    fn run_batch(&self, worker: usize, origin: (i32, i32)) -> bool {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            self.states.with(worker, || None, |slot| {
+                if slot.is_none() {
+                    if !self.terrain.noise_ground() {
+                        self.shared.stop.store(true, Ordering::Release);
+                        return false;
+                    }
+                    let generator = match self.level.generator(&self.terrain) {
+                        Ok(generator) => generator,
+                        Err(error) => {
+                            log::warn!("Horizon: far decoration unavailable: {error}");
+                            self.shared.stop.store(true, Ordering::Release);
+                            return false;
+                        }
+                    };
+                    *slot = Some(DecorationWorker {
+                        worker: generator.worker(),
+                        generator,
+                    });
+                }
+                let state = slot.as_mut().expect("decoration worker initialized");
+                let alias = self.terrain.alias();
+                state.worker.set_alias(alias.clone());
+                let shaper = state.generator.chunk_shaper().map(|s| &**s);
+                let result = decorated_batch(
+                    &mut state.worker,
+                    &alias,
+                    origin,
+                    BATCH,
+                    shaper,
+                    &self.shared.stop,
+                    |chunk| {
+                        let pos = chunk.position();
+                        let key = (pos.x, pos.z);
+                        self.shared.requests.lock().unwrap().finished.insert(key);
+                        let columns = columns(
+                            chunk,
+                            &self.terrain.biome_map,
+                            &self.terrain.dimension,
+                        );
+                        if self.results.send((key, columns)).is_err() {
+                            self.shared.stop.store(true, Ordering::Release);
+                        }
+                    },
+                );
+                if let Err(error) = result {
+                    log::warn!(
+                        "Horizon: far decoration failed at {} {}: {error}",
+                        origin.0,
+                        origin.1
+                    );
+                    self.shared.stop.store(true, Ordering::Release);
+                    return false;
+                }
+                true
+            })
+        }));
+        self.shared.requests.lock().unwrap().current.remove(&origin);
+        match result {
+            Ok(done) => done,
+            Err(_) => {
+                self.shared.stop.store(true, Ordering::Release);
+                false
+            }
+        }
+    }
+}
+
+impl JobSource for DecorationJobs {
+    fn next(&self) -> Option<Rank> {
+        if self.shared.stop.load(Ordering::Acquire)
+            || self.running.load(Ordering::Acquire) >= self.cap
+        {
+            return None;
+        }
+        let requests = self.shared.requests.lock().unwrap();
+        requests
+            .chunks
+            .iter()
+            .min_by_key(|&&key| (distance(key, requests.center), key))
+            .map(|&key| Rank::new(Class::Far, distance(key, requests.center)))
+    }
+
+    fn run(&self, worker: usize) -> bool {
+        let Some(_running) = self.reserve() else {
+            return false;
+        };
+        let Some(origin) = self.take() else {
+            return false;
+        };
+        self.run_batch(worker, origin)
+    }
+
+    fn idle(&self, worker: usize) {
+        self.states.clear(worker);
+    }
+
+    fn queued(&self) -> usize {
+        self.shared.requests.lock().unwrap().chunks.len()
+    }
+
+    fn label(&self) -> &'static str {
+        "vanilla.far_decoration"
+    }
+}
+
 struct Builder {
     shared: Arc<Shared>,
     results: mpsc::Receiver<LodDetail>,
-    threads: Vec<thread::JoinHandle<()>>,
+    registration: Registration,
 }
+
 impl Builder {
-    fn new(terrain: Arc<VanillaTerrain>, background: bool) -> Self {
+    fn new(terrain: Arc<VanillaTerrain>, _background: bool) -> Self {
         let shared = Arc::new(Shared {
             requests: Mutex::new(Requests::default()),
-            wake: Condvar::new(),
             stop: AtomicBool::new(false),
         });
         let (tx, results) = mpsc::channel();
-        // Idle priority: decoration only takes time the near chunks, the
-        // ticks and the frame leave, so more cores can share it: a third of
-        // the threads, rounded up (a 4-thread machine's one thread left idle
-        // time while the far trees and structures came in).
         let mut count = horizon_threads::worker_count().div_ceil(3).clamp(1, 12);
         if let Some(cap) = horizon_threads::far_thread_cap() {
-            // Half the far cap: decoration is the heaviest far pool.
             count = count.min(cap.div_ceil(2).max(1));
         }
-        // The first thread to start builds the level, the others wait for it.
-        let level = Arc::new(FarLevel::default());
-        let threads = (0..count)
-            .map(|_| {
-                Self::spawn(
-                    terrain.clone(),
-                    shared.clone(),
-                    level.clone(),
-                    tx.clone(),
-                    background,
-                )
-            })
-            .collect();
+        let pool = horizon_threads::jobs::pool();
+        let jobs = Arc::new(DecorationJobs {
+            shared: shared.clone(),
+            terrain,
+            level: Arc::new(FarLevel::default()),
+            results: tx,
+            states: PerWorker::new(pool.threads()),
+            cap: count,
+            running: AtomicUsize::new(0),
+        });
+        let registration = pool.register(jobs);
         Self {
             shared,
             results,
-            threads,
+            registration,
         }
     }
-    fn spawn(
-        terrain: Arc<VanillaTerrain>,
-        worker: Arc<Shared>,
-        level: Arc<FarLevel>,
-        tx: mpsc::Sender<LodDetail>,
-        background: bool,
-    ) -> thread::JoinHandle<()> {
-        horizon_guest_stack::builder()
-            .name("Far decoration".into())
-            .spawn(move || {
-                if background {
-                    horizon_threads::idle_current();
-                }
-                // A superflat world's far ring is its flat ground (`FlatTerrain::lod_surface`);
-                // a normal overworld rebuilt here would draw hills, oceans and trees.
-                if !terrain.noise_ground() {
-                    worker.stop.store(true, Ordering::Relaxed);
-                    return;
-                }
-                // Structure pieces have mutable one-shot placement flags. Sharing
-                // gameplay's seeded pipeline would consume its chests/spawners; so does
-                // sharing one far generator's structure starts between threads, which
-                // `sibling` keeps apart while the samplers, tables and caches are shared.
-                let generator = match level.generator(&terrain) {
-                    Ok(generator) => generator,
-                    Err(error) => {
-                        log::warn!("Horizon: far decoration unavailable: {error}");
-                        worker.stop.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                };
-                let mut state = generator.worker();
-                loop {
-                    // The level's alias, taken again for each batch: it is given when the level
-                    // opens, after the builders may have started.
-                    let alias = terrain.alias();
-                    state.set_alias(alias.clone());
-                    let key = {
-                        let mut requests = worker.requests.lock().unwrap();
-                        while requests.chunks.is_empty() && !worker.stop.load(Ordering::Relaxed) {
-                            requests = worker.wake.wait(requests).unwrap();
-                        }
-                        if worker.stop.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        // The pressure may have risen since these were asked for: nothing
-                        // more is started, and the far terrain asks again later.
-                        if horizon_threads::memory_budget::pressure()
-                            == horizon_threads::memory_budget::Pressure::Critical
-                        {
-                            requests.chunks.clear();
-                            continue;
-                        }
-                        let key = *requests
-                            .chunks
-                            .iter()
-                            .min_by_key(|&&key| (distance(key, requests.center), key))
-                            .unwrap();
-                        let origin = batch_origin(key);
-                        requests.chunks.retain(|&key| batch_origin(key) != origin);
-                        requests.current.insert(origin);
-                        origin
-                    };
-                    let shaper = generator.chunk_shaper().map(|s| &**s);
-                    let result = decorated_batch(
-                        &mut state,
-                        &alias,
-                        key,
-                        BATCH,
-                        shaper,
-                        &worker.stop,
-                        |chunk| {
-                            let pos = chunk.position();
-                            let key = (pos.x, pos.z);
-                            worker.requests.lock().unwrap().finished.insert(key);
-                            let columns = columns(chunk, &terrain.biome_map, &terrain.dimension);
-                            if tx.send((key, columns)).is_err() {
-                                worker.stop.store(true, Ordering::Relaxed);
-                            }
-                        },
-                    );
-                    worker.requests.lock().unwrap().current.remove(&key);
-                    match result {
-                        Ok(_) => {}
-                        Err(error) => {
-                            log::warn!(
-                                "Horizon: far decoration failed at {} {}: {error}",
-                                key.0,
-                                key.1
-                            );
-                            worker.stop.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    }
-                }
-            })
-            .expect("far decoration worker")
-    }
+
     fn request(&self, chunks: &[(i32, i32)], center: [i32; 2]) {
-        if self.shared.stop.load(Ordering::Relaxed) {
+        if self.shared.stop.load(Ordering::Acquire) {
             return;
         }
         if horizon_threads::memory_budget::pressure()
             == horizon_threads::memory_budget::Pressure::Critical
         {
-            // Out of memory: what the threads have not started is dropped, and nothing new waits
-            // for them. The chunks come back when the pressure eases and the far terrain asks again.
             self.shared.requests.lock().unwrap().chunks.clear();
             return;
         }
         self.shared.requests.lock().unwrap().ask(chunks, center);
-        self.shared.wake.notify_all();
+        self.registration.notify_all();
     }
 }
+
 impl Drop for Builder {
     fn drop(&mut self) {
-        // Under the lock the threads check it with: one between its check and
-        // its wait missed the wake, and closing the world waited forever.
-        let requests = self.shared.requests.lock();
-        self.shared.stop.store(true, Ordering::Relaxed);
-        drop(requests);
-        self.shared.wake.notify_all();
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        self.shared.stop.store(true, Ordering::Release);
     }
 }
 
