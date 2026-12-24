@@ -2,7 +2,7 @@
 //! library isn't installed (#27742): the client asks before it opens the world, a dedicated server
 //! refuses, and neither writes anything to it, whether or not the world says which mods it was saved with.
 //! Needs the prepared resources; skipped without them. With `HORIZON_TEST_OFFSCREEN=1` the client draws, which
-//! needs a graphics adapter, and the test also presses Don't Open.
+//! needs a display (`xvfb-run -a`) and a graphics adapter, and the test also presses Don't Open.
 #![cfg(unix)]
 use serde_json::Value;
 use std::{

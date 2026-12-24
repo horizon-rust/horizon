@@ -639,6 +639,7 @@ impl MissingMod {
     /// left the mod out.
     pub fn unknown(&self) -> bool {
         self.current_version.is_none()
+            && self.saved_version.is_empty()
             && !(self.code || self.content || self.blocks || self.registry)
     }
 }

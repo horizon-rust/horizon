@@ -534,7 +534,7 @@ fn a_world_without_records_counts_every_mod_left_out() {
         left_out: vec!["addon".into(), "extra".into()],
         ..Loaded::default()
     };
-    let data = || ("Data", Tag::compound([]));
+    let data = || ("Data", Tag::Compound(Default::default()));
     let old = Tag::compound([data()]);
     let unknown = [
         missing_mod("addon", "", false, false, false, false),
