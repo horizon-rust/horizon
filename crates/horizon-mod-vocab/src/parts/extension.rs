@@ -229,26 +229,23 @@ impl<T: ?Sized + Extension, C: Wire + 'static> EntityCrossing<T, C> {
     }
 }
 
-/// A provider registered with an extension key, as the providers table keeps it: as itself, for
-/// mods on its own side, and in its crossing form `C`, for the others.
-// hidden: the registrar's provider of an extension capability, not part of the mod surface
-// exhaustive: its fields are private, so mods cannot build or destructure it
-// no wire: one hand-written codec per provider kind (`extension_provider_codec!`), carrying the trait's identity and both provider resources.
-#[doc(hidden)]
-pub struct ExtensionProvider<C: ?Sized + 'static> {
-    pub(crate) name: Arc<str>,
-    pub(crate) identity: u64,
-    /// The provider as itself (`Arc<dyn BlockCapabilityProvider<T>>`), boxed: on the other
-    /// target, or in another wasm group, the [`Unsupported`](crate::wire::Unsupported) marker.
-    pub(crate) local: Arc<dyn Any + Send + Sync>,
-    pub(crate) crossing: Arc<C>,
-    /// The crossing form as each asker's `L`, made at its first lookup: one per concrete `L`,
-    /// since two copies of the trait are two Rust types of one identity.
-    pub(crate) adapted: Arc<Adapters>,
+/// The crossing form adapted to each asker's provider type, made at its first lookup: one per
+/// concrete type, since two copies of the trait are two Rust types of one identity. It crosses as
+/// nothing: each side adapts for itself.
+#[derive(Clone, Default, horizon_mod_api_macros::Wire)]
+#[wire(via = ())]
+pub(crate) struct Adapted(Arc<Adapters>);
+impl From<&Adapted> for () {
+    fn from(_: &Adapted) {}
+}
+impl From<()> for Adapted {
+    fn from((): ()) -> Self {
+        Self::default()
+    }
 }
 
-/// The crossing form adapted to each asker's provider type: an append-only chain, so a lookup
-/// borrows its adapter for as long as the provider lives, and a new type is added without a lock.
+/// An append-only chain of adapters, so a lookup borrows its adapter for as long as the provider
+/// lives, and a new type is added without a lock.
 #[derive(Default)]
 pub(crate) struct Adapters(OnceLock<Box<Adapter>>);
 struct Adapter {
@@ -278,51 +275,91 @@ impl Adapters {
     }
 }
 
-impl<C: ?Sized> Clone for ExtensionProvider<C> {
-    fn clone(&self) -> Self {
-        Self {
-            name: self.name.clone(),
-            identity: self.identity,
-            local: self.local.clone(),
-            crossing: self.crossing.clone(),
-            adapted: self.adapted.clone(),
-        }
-    }
+/// A block capability's provider registered with an extension key, as the providers table keeps
+/// it: its trait's name and identity, the provider as itself (`local`: for mods on its own side;
+/// on the other target, or in another wasm group, the
+/// [`Unsupported`](crate::wire::Unsupported) marker), and its crossing form, for the others.
+// hidden: the registrar's provider of an extension capability, not part of the mod surface
+// exhaustive: its fields are private, so mods cannot build or destructure it
+#[doc(hidden)]
+#[derive(Clone, horizon_mod_api_macros::Wire)]
+pub struct BlockExtension {
+    pub(crate) name: String,
+    pub(crate) identity: u64,
+    pub(crate) local: Arc<dyn Any + Send + Sync>,
+    pub(crate) crossing: Arc<dyn BlockExtensionProvider>,
+    pub(crate) adapted: Adapted,
 }
 
-impl<C: ?Sized> ExtensionProvider<C> {
-    fn new<L: Clone + Send + Sync + 'static>(local: &L, crossing: &Crossing<L, C>) -> Self {
-        Self {
-            name: crossing.name.into(),
-            identity: (crossing.identity)(),
-            local: Arc::new(local.clone()),
-            crossing: (crossing.out)(local.clone()),
-            adapted: Arc::default(),
-        }
-    }
-    /// The handler type it answers with, as the registrar compares them: two copies of one
-    /// trait are one, by identity.
-    pub(crate) fn handler(&self) -> Arc<str> {
-        format!("extension {}#{:016x}", self.name, self.identity).into()
-    }
-    /// It as the asker's provider `L`: itself on its own side, else, when the asker's key is an
-    /// extension key of the same identity, its crossing form adapted.
-    pub(crate) fn get<L: Send + Sync + 'static>(
-        &self,
-        crossing: Option<&Crossing<L, C>>,
-    ) -> Option<&L> {
-        if let Some(local) = self.local.downcast_ref::<L>() {
-            return Some(local);
-        }
-        let crossing = crossing?;
-        if (crossing.identity)() != self.identity {
-            warn_identity(&self.name, crossing.name);
-            return None;
-        }
-        self.adapted
-            .get_or_make(|| (crossing.back)(self.crossing.clone()))
-    }
+/// [`BlockExtension`], for an item capability's provider.
+// hidden: the registrar's provider of an extension capability, not part of the mod surface
+// exhaustive: its fields are private, so mods cannot build or destructure it
+#[doc(hidden)]
+#[derive(Clone, horizon_mod_api_macros::Wire)]
+pub struct ItemExtension {
+    pub(crate) name: String,
+    pub(crate) identity: u64,
+    pub(crate) local: Arc<dyn Any + Send + Sync>,
+    pub(crate) crossing: Arc<dyn ItemExtensionProvider>,
+    pub(crate) adapted: Adapted,
 }
+
+/// [`BlockExtension`], for an entity capability's provider.
+// hidden: the registrar's provider of an extension capability, not part of the mod surface
+// exhaustive: its fields are private, so mods cannot build or destructure it
+#[doc(hidden)]
+#[derive(Clone, horizon_mod_api_macros::Wire)]
+pub struct EntityExtension {
+    pub(crate) name: String,
+    pub(crate) identity: u64,
+    pub(crate) local: Arc<dyn Any + Send + Sync>,
+    pub(crate) crossing: Arc<dyn EntityExtensionProvider>,
+    pub(crate) adapted: Adapted,
+}
+
+/// What a provider of each kind does with its two forms.
+macro_rules! extension_form {
+    ($form:ident, $provider:ident) => {
+        impl $form {
+            fn new<L: Clone + Send + Sync + 'static>(
+                local: &L,
+                crossing: &Crossing<L, dyn $provider>,
+            ) -> Self {
+                Self {
+                    name: crossing.name.into(),
+                    identity: (crossing.identity)(),
+                    local: Arc::new(local.clone()),
+                    crossing: (crossing.out)(local.clone()),
+                    adapted: Adapted::default(),
+                }
+            }
+            /// The handler type it answers with, as the registrar compares them: two copies of
+            /// one trait are one, by identity.
+            pub(crate) fn handler(&self) -> Arc<str> {
+                format!("extension {}#{:016x}", self.name, self.identity).into()
+            }
+            /// It as the asker's provider `L`: itself on its own side, else, when the asker's key
+            /// is an extension key of the same identity, its crossing form adapted.
+            pub(crate) fn get<L: Send + Sync + 'static>(
+                &self,
+                crossing: Option<&Crossing<L, dyn $provider>>,
+            ) -> Option<&L> {
+                if let Some(local) = self.local.downcast_ref::<L>() {
+                    return Some(local);
+                }
+                let crossing = crossing?;
+                if (crossing.identity)() != self.identity {
+                    warn_identity(&self.name, crossing.name);
+                    return None;
+                }
+                (self.adapted.0).get_or_make(|| (crossing.back)(self.crossing.clone()))
+            }
+        }
+    };
+}
+extension_form!(BlockExtension, BlockExtensionProvider);
+extension_form!(ItemExtension, ItemExtensionProvider);
+extension_form!(EntityExtension, EntityExtensionProvider);
 
 /// A lookup passed over a provider of another version of its extension trait: warned once per
 /// pair of names.
@@ -342,59 +379,10 @@ fn warn_identity(provider: &str, asked: &str) {
     }
 }
 
-/// The codec of a provider of each kind as it crosses: its trait's name and identity, the
-/// provider as itself (an erased resource another side or group can't take) and its crossing
-/// form. One per kind, so each belongs to its provider type and no published call's hash moves.
-macro_rules! extension_provider_codec {
-    ($provider:ident) => {
-        impl Wire for ExtensionProvider<dyn $provider> {
-            const LAYOUT_SEED: u64 = crate::wire::layout_name(concat!(
-                "ExtensionProvider<dyn ",
-                stringify!($provider),
-                ">"
-            ));
-            const MIN: usize = <String as Wire>::MIN
-                + <u64 as Wire>::MIN
-                + <Arc<dyn Any + Send + Sync> as Wire>::MIN
-                + <Arc<dyn $provider> as Wire>::MIN;
-            fn layout(visiting: &mut Vec<&'static str>) -> u64 {
-                let mut layout = Self::LAYOUT_SEED;
-                for child in [
-                    <String as Wire>::layout(visiting),
-                    <u64 as Wire>::layout(visiting),
-                    <Arc<dyn Any + Send + Sync> as Wire>::layout(visiting),
-                    <Arc<dyn $provider> as Wire>::layout(visiting),
-                ] {
-                    layout = crate::wire::layout_mix(layout, child);
-                }
-                layout
-            }
-            fn put(&self, out: &mut Writer) {
-                out.put_str(&self.name);
-                out.put(&self.identity);
-                out.put(&self.local);
-                out.put(&self.crossing);
-            }
-            fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
-                Ok(Self {
-                    name: input.take::<String>()?.into(),
-                    identity: input.take()?,
-                    local: input.take()?,
-                    crossing: input.take()?,
-                    adapted: Arc::default(),
-                })
-            }
-        }
-    };
-}
-extension_provider_codec!(BlockExtensionProvider);
-extension_provider_codec!(ItemExtensionProvider);
-extension_provider_codec!(EntityExtensionProvider);
-
 /// The provider `of` as an extension key with `crossing` keeps it: in both forms. Any other
 /// key's, as it is. And a lookup of a provider by its key.
 macro_rules! crossing_of {
-    ($of:ident, $provider:ty, [$($params:tt)*], $crossing:ty, $key:ty) => {
+    ($of:ident, $form:ident, $provider:ty, [$($params:tt)*], $crossing:ty, $key:ty) => {
         impl $of {
             // hidden: registration plumbing the registrar methods and the boundary tests call
             /// It as a provider registered with an extension key's `crossing` is kept.
@@ -404,7 +392,7 @@ macro_rules! crossing_of {
                     return self;
                 };
                 match own.provider.downcast_ref::<Arc<$provider>>() {
-                    Some(local) => Self::Extension(ExtensionProvider::new(local, crossing)),
+                    Some(local) => Self::Extension($form::new(local, crossing)),
                     None => self,
                 }
             }
@@ -425,6 +413,7 @@ macro_rules! crossing_of {
 }
 crossing_of!(
     BlockProviderOf,
+    BlockExtension,
     dyn BlockCapabilityProvider<T>,
     [T: ?Sized + 'static],
     BlockCrossing<T>,
@@ -432,6 +421,7 @@ crossing_of!(
 );
 crossing_of!(
     ItemProviderOf,
+    ItemExtension,
     dyn crate::ItemCapabilityProvider<T>,
     [T: ?Sized + 'static],
     ItemCrossing<T>,
@@ -439,6 +429,7 @@ crossing_of!(
 );
 crossing_of!(
     EntityProviderOf,
+    EntityExtension,
     dyn crate::EntityCapabilityProvider<T, C>,
     [T: ?Sized + 'static, C: 'static],
     EntityCrossing<T, C>,

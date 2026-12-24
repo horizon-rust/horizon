@@ -12,18 +12,19 @@ ids = [
     "type:BlockProviderOf",
     "type:ItemProviderOf",
     "type:EntityProviderOf",
-    "type:ExtensionProvider",
-    "type:Crossing",
+    "type:BlockExtension",
+    "type:ItemExtension",
+    "type:EntityExtension",
+    "type:BlockProviderOf.Extension",
+    "type:ItemProviderOf.Extension",
+    "type:EntityProviderOf.Extension",
     "trait:Extension",
     "trait:ExtensionHandler",
     "trait:BlockExtensionProvider",
     "trait:ItemExtensionProvider",
     "trait:EntityExtensionProvider",
     "macro:extension",
-    "fn:CapabilityKey::extension",
-    "fn:ItemCapabilityKey::extension",
-    "fn:EntityCapabilityKey::extension",
-    "fn:extension_unanswered",
 ]
-why = "Additive (#27537, second part): a capability whose handler trait a mod defines (Mekanism's chemical handler) is answered across native and wasm mods. The trait is marked #[mod_api::extension] and its key made with CapabilityKey::extension (or the item or entity form); the macro writes the trait's Extension form (an identity from its name, methods and Wire layouts, a proxy encoding each call, and a server making it). A provider registered with such a key is kept as itself, for its own target and wasm group, and in a crossing form (BlockExtensionProvider, ItemExtensionProvider, EntityExtensionProvider giving ExtensionHandler), carried by a new Extension case of BlockProviderOf, ItemProviderOf and EntityProviderOf. The case is marked #[wire(since = 4)]: a mod of an earlier SDK gets such a provider as an OwnProvider of an unknown type, which its lookups pass over, so mods built before keep loading. Keys made with new, and every mod_api key, answer exactly as before."
+why = "Additive (#27537, second part): a capability whose handler trait a mod defines (Mekanism's chemical handler) is answered across native and wasm mods. The trait is marked #[mod_api::extension] and its key made with CapabilityKey::extension (or the item or entity form); the macro writes the trait's Extension form (an identity from its name, methods and Wire layouts, a proxy encoding each call, and a server making it). A provider registered with such a key is kept as itself, for its own target and wasm group, and in a crossing form (BlockExtensionProvider, ItemExtensionProvider, EntityExtensionProvider giving ExtensionHandler), carried by a new Extension case of BlockProviderOf, ItemProviderOf and EntityProviderOf. The case is marked #[wire(since = 4)]: a mod of an earlier SDK gets such a provider as an OwnProvider of an unknown type, which its lookups pass over, so mods of SDKs of revision 3 and earlier keep loading (refuses_wasm says who is refused). Keys made with new, and every mod_api key, answer exactly as before."
 migrate = "Additive. A library whose capability other mods should reach from the other target marks its handler trait #[mod_api::extension] (each method takes &self, then host: &mut dyn ServerHost, then Wire values, and answers a Wire value that is Default) and makes its key with extension instead of new; its add-ons rebuild against the trait. Nothing else changes."
+refuses_wasm = "Mods built with a published SDK of revision 3 or before (c666da0ce8 and earlier) keep loading: the Extension case is #[wire(since = 4)] and they pass over it. Revision 4 has already shipped in the Mod SDKs of fe2aeab558, 4d72ee1512 and ee172b7b26 (with ENERGY_LONG's cases), so a wasm mod built with one of those that registers or looks up a block, item or entity capability provider is refused until it is rebuilt. Giving the case a revision of its own (5) would keep them too, but raising REVISION moves the wire core, which is a maintainer's call at an SDK."
