@@ -448,12 +448,16 @@ pub trait PlayersClientHost {
     /// show the landing at once, and the server's own teleport corrects it if it differs).
     /// Velocity, fall distance and look are left as they are. Sends nothing itself: the
     /// client's next tick reports the position to the server as it does any move (a move
-    /// that small is still reported), the server decides whether it accepts it, and a
-    /// teleport it answers with applies as usual. This puts the player ahead of the server,
-    /// so a mod using it is a cheat on servers that forbid it. Until the server has heard
-    /// the position, a relative teleport from the server counts from the position the
-    /// server holds, not from the moved client position (vanilla counts from the client's
-    /// own position; this keeps both sides agreeing). A client mod that cancels the report
+    /// that small is still reported; while the view is another entity's the report waits for
+    /// it to return), the server decides whether it accepts it, and a teleport it answers
+    /// with applies as usual. This puts the player ahead of the server, so a mod using it is
+    /// a cheat on servers that forbid it. Until the client has sent that report, a relative
+    /// teleport counts from where the player was before the move, not from the moved
+    /// position (vanilla counts from the client's own position). One that arrives after the
+    /// report was sent counts from the moved position, even if the server sent it before the
+    /// report reached it, as with any move still in flight. If a mod had already cancelled
+    /// the reports of earlier movement, the place before the move is not the one the server
+    /// holds, and such a teleport is off by that difference. A client mod that cancels the report
     /// in `client_packet_send` has it retried every tick, which is also how any cancelled
     /// position report now behaves. True when the player moved.
     /// Refused with nothing changed (false) when there is no local player, when it is dead,
