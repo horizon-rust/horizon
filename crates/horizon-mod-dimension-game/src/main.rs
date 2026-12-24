@@ -27,7 +27,8 @@ const BUILT: &[BuiltMod] = &[BuiltMod {
 }];
 
 /// Builds these in instead of `dimprobe`: `left_out_addon` alone, or with `left_out_lib`, the library
-/// its manifest needs, for any other value than `without`. Their packages hold everything they add.
+/// its manifest needs, for any other value than `without`; and `left_out_off`, which the test switches off.
+/// Their packages hold everything they add.
 const LIBRARY_MODS: &str = "HORIZON_TEST_LIBRARY_MODS";
 const WITH_LIBRARY: &[BuiltMod] = &[
     BuiltMod {
@@ -36,12 +37,20 @@ const WITH_LIBRARY: &[BuiltMod] = &[
         side: Side::Both,
     },
     WITHOUT_LIBRARY[0],
+    WITHOUT_LIBRARY[1],
 ];
-const WITHOUT_LIBRARY: &[BuiltMod] = &[BuiltMod {
-    id: "left_out_addon",
-    version: "1.0.0",
-    side: Side::Both,
-}];
+const WITHOUT_LIBRARY: &[BuiltMod] = &[
+    BuiltMod {
+        id: "left_out_addon",
+        version: "1.0.0",
+        side: Side::Both,
+    },
+    BuiltMod {
+        id: "left_out_off",
+        version: "1.0.0",
+        side: Side::Both,
+    },
+];
 
 /// A mod whose code does nothing.
 struct Quiet;

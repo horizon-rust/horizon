@@ -96,19 +96,30 @@ impl Install {
             "[dependencies]\nleft_out_lib = '^1'\n[native]",
         );
         block(&addon, "left_out_addon");
+        install.package(
+            "left_out_off",
+            "[dependencies]\nleft_out_addon = '^1'\n[native]",
+        );
         for folder in ["server", "client"] {
-            let content = install.path(folder).join("horizon-mods/left_out_content");
-            fs::create_dir_all(&content).unwrap();
-            fs::write(
-                content.join("horizon-mod.toml"),
-                "id = 'left_out_content'\nname = 'left_out_content'\nversion = '1.0.0'\napi = '0.2'\n\
-                 capabilities = ['registries']\n[dependencies]\nleft_out_addon = '^1'\n",
-            )
-            .unwrap();
-            block(&content, "left_out_content");
+            for (id, needs) in [
+                ("left_out_content", "left_out_addon"),
+                ("left_out_skin", "left_out_lib"),
+            ] {
+                let content = install.path(folder).join("horizon-mods").join(id);
+                fs::create_dir_all(&content).unwrap();
+                fs::write(
+                    content.join("horizon-mod.toml"),
+                    format!(
+                        "id = '{id}'\nname = '{id}'\nversion = '1.0.0'\napi = '0.2'\n\
+                         capabilities = ['registries']\n[dependencies]\n{needs} = '^1'\n"
+                    ),
+                )
+                .unwrap();
+                block(&content, id);
+            }
             fs::write(
                 install.path(folder).join("horizon-mods.txt"),
-                "mod.left_out_content:true\n",
+                "mod.left_out_content:true\nmod.left_out_skin:true\nmod.left_out_off:false\n",
             )
             .unwrap();
         }

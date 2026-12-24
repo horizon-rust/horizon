@@ -479,11 +479,11 @@ fn unmet(error: &dependencies::Error, declared: &[dependencies::Dependency]) -> 
     }
 }
 
-/// The code mod of `code` that `error`, from the game's resolution over both targets, leaves without a library
+/// The mod of `installed` that `error`, from the game's resolution over all of them, leaves without a library
 /// it needs: what the next [`load_installed`] gets as `failed`. `None` for any other error.
 pub fn without_library(
     error: &dependencies::Error,
-    code: &[&Manifest],
+    installed: &[&Manifest],
     side: horizon_mod_package::manifest::Side,
 ) -> Option<(String, Refusal)> {
     let (dependencies::Error::Missing { owner, .. } | dependencies::Error::Version { owner, .. }) =
@@ -491,7 +491,7 @@ pub fn without_library(
     else {
         return None;
     };
-    let manifest = code.iter().find(|m| m.id == *owner)?;
+    let manifest = installed.iter().find(|m| m.id == *owner)?;
     let declared = dependencies::from_manifest(&manifest.dependencies, side);
     Some((owner.clone(), unmet(error, &declared)?))
 }
@@ -585,10 +585,14 @@ pub fn refusal(id: &str) -> Option<Refusal> {
 /// one of them on a wasm mod: such a dependency crosses targets and is never linked. A native mod
 /// whose wasm dependency is refused here is refused too (and so are the wasm mods depending on it),
 /// so [`Loaded::refused`] can name native ids: the host leaves those out of its dispatch list.
+///
+/// `off` are the native code mods compiled in but switched off: they provide nothing, but one without a
+/// library it needs is refused as well, since it could be switched on while the game runs.
 pub fn load_installed(
     launch: &horizon_mod_package::selection::LaunchArguments,
     player_dir: &Path,
     running: &[&Manifest],
+    off: &[&Manifest],
     failed: &[(String, Refusal)],
 ) -> (Loaded, horizon_mod_package::selection::StartupPackages) {
     let game_dir = &launch.context.game_dir;
@@ -734,10 +738,14 @@ pub fn load_installed(
     let across = loaded.refuse_across(running, &refused, mismatched, launch.installation_side());
     loaded.refused_across = across.iter().map(|(id, _)| id.clone()).collect();
     refused.extend(across);
-    // The rest of `failed` has no code.
+    // The rest of `failed`: native mods switched off, and mods without code.
     for (id, why) in failed {
         if !refused.iter().any(|(out, _)| out == id) {
-            loaded.refused_content.push(id.clone());
+            if off.iter().any(|m| m.id == *id) {
+                loaded.refused_across.push(id.clone());
+            } else {
+                loaded.refused_content.push(id.clone());
+            }
             refused.push((id.clone(), why.clone()));
         }
     }
@@ -770,11 +778,11 @@ pub struct Loaded {
 impl Loaded {
     /// Names every refusal in the log and on the console. Call once, when this load is final or the start
     /// stops with it.
-    pub fn report(&self, running: &[&Manifest]) {
+    pub fn report(&self, native: &[&Manifest]) {
         let mut stdout = std::io::stdout().lock();
         for refused in &self.refused {
             let native = self.refused_across.contains(&refused.0)
-                && running.iter().any(|m| m.id == refused.0);
+                && native.iter().any(|m| m.id == refused.0);
             let target = if native {
                 "native"
             } else if self.refused_content.contains(&refused.0) {
@@ -1268,7 +1276,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let (loaded, _) = load_installed(&launch, &root, &[], &[]);
+        let (loaded, _) = load_installed(&launch, &root, &[], &[], &[]);
         assert!(loaded.mods.is_empty());
         assert_eq!(loaded.refused.len(), 2);
         assert!(loaded.refused.iter().all(|(id, refusal)| {
@@ -1291,7 +1299,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let (loaded, _) = load_installed(&launch, &root, &[], &[]);
+        let (loaded, _) = load_installed(&launch, &root, &[], &[], &[]);
         assert!(
             loaded.refused.iter().any(|(id, reason)| id == "bad_mixin"
                 && reason
@@ -2042,7 +2050,7 @@ mod mixed_install_tests {
         let lib =
             Manifest::parse(&std::fs::read_to_string(library.join("horizon-mod.toml")).unwrap())
                 .unwrap();
-        let (loaded, _) = load_installed(&launch, &root, &[&lib], &[]);
+        let (loaded, _) = load_installed(&launch, &root, &[&lib], &[], &[]);
         std::fs::remove_dir_all(root).unwrap();
         assert!(loaded.mods.is_empty());
         loaded.refused
