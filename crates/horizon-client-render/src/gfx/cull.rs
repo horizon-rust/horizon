@@ -77,7 +77,7 @@ const PROBE: u32 = 64;
 /// Nor does it run while the last result hid fewer indices than this, whatever their
 /// share: the pyramid and the test cost the same GPU time in an almost empty view
 /// (about 0.06 ms at 1080p on an RTX 4060) and there have nothing worth saving.
-const MIN_HIDDEN_INDICES: u64 = 200_000;
+const MIN_HIDDEN_INDICES: u64 = 100_000;
 /// The hidden share the gate goes by: none of a result that hid too little to pay.
 fn worth(share: f32, total: u64) -> f32 {
     if (f64::from(share) * total as f64) < MIN_HIDDEN_INDICES as f64 {
