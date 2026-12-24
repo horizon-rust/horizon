@@ -17,7 +17,8 @@ incompatible versions and cycles refuse resolution with the mods named. An absen
 is permitted; an installed optional dependency must match its requirement.
 
 The game leaves out a code mod whose required library is missing, refused or too old, native or wasm, with
-every mod that needs it. The log and the Mods page name the library and what to do, and the game starts.
+every mod that needs it, content-only mods too. The log and the Mods page name the library and what to do, and
+the game starts. A native mod that patches the game can't be left out: the game stops and names it.
 
 Detailed rows also accept `side`, `order`, `reason` and `url`; see the
 [complete manifest schema](../reference/manifest.md). Side filters the declaration by installation

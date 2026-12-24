@@ -299,7 +299,7 @@ pub fn main_with(
                                 // Refused: what it needs may be out too, so as an installed package it
                                 // would fail the whole resolution.
                                 let refused = wasm.refused.iter().any(|(id, _)| *id == manifest.id);
-                                !code || (!refused && !code_ids.contains(manifest.id.as_str()))
+                                !refused && !(code && code_ids.contains(manifest.id.as_str()))
                             })
                             .map(|source| &source.package.manifest),
                     )
@@ -329,7 +329,9 @@ pub fn main_with(
                         // One without a library it needs stays out; anything else stops the start.
                         let code: Vec<_> =
                             (running.iter().copied()).chain(&wasm.manifests).collect();
-                        match horizon_mod_wasm::without_library(&error, &code, side) {
+                        match horizon_mod_wasm::needs_refused(&error, &wasm.refused)
+                            .or_else(|| horizon_mod_wasm::without_library(&error, &code, side))
+                        {
                             Some(out) => return Err(vec![out]),
                             None => stop(error.to_string()),
                         }
@@ -442,6 +444,27 @@ pub fn main_with(
                             "horizon.wasm.compile_unavailable",
                             "%s: cannot enforce the %s second compilation budget: %s. Restore a private writable .horizon-cache/wasm directory and a working compiler executable.",
                             &[Text::literal(member), Text::literal(budget.limit.as_secs_f64().to_string()), Text::literal(why)],
+                        ).plain()
+                    }
+                    horizon_mod_wasm::Refusal::MissingDependency { dependency, version } => {
+                        Text::translate_with_fallback(
+                            "horizon.mods.library_missing",
+                            "needs %1$s %2$s, which isn't installed: install %1$s, or remove this mod",
+                            &[Text::literal(dependency), Text::literal(version)],
+                        ).plain()
+                    }
+                    horizon_mod_wasm::Refusal::OtherVersion { dependency, version, installed } => {
+                        Text::translate_with_fallback(
+                            "horizon.mods.library_version",
+                            "needs %1$s %2$s, but %3$s is installed: install a version of %1$s that fits",
+                            &[Text::literal(dependency), Text::literal(version), Text::literal(installed)],
+                        ).plain()
+                    }
+                    horizon_mod_wasm::Refusal::DependencyRefused { dependency } => {
+                        Text::translate_with_fallback(
+                            "horizon.mods.library_refused",
+                            "its dependency %s didn't load",
+                            &[Text::literal(dependency)],
                         ).plain()
                     }
                     other => other.to_string(),

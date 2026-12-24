@@ -496,6 +496,21 @@ pub fn without_library(
     Some((owner.clone(), unmet(error, &declared)?))
 }
 
+/// The mod that `error` says lacks one of `refused`: installed, but out itself. Mods without code reach the
+/// game's resolution only, so this is where one learns that a mod it needs is out.
+pub fn needs_refused(
+    error: &dependencies::Error,
+    refused: &[(String, Refusal)],
+) -> Option<(String, Refusal)> {
+    let dependencies::Error::Missing { owner, target, .. } = error else {
+        return None;
+    };
+    refused.iter().any(|(id, _)| id == target).then(|| {
+        let dependency = target.clone();
+        (owner.clone(), Refusal::DependencyRefused { dependency })
+    })
+}
+
 /// A refused mod takes its dependents with it, until nothing changes.
 fn propagate_refusals(
     declared: &[Vec<dependencies::Dependency>],
@@ -719,6 +734,13 @@ pub fn load_installed(
     let across = loaded.refuse_across(running, &refused, mismatched, launch.installation_side());
     loaded.refused_across = across.iter().map(|(id, _)| id.clone()).collect();
     refused.extend(across);
+    // The rest of `failed` has no code.
+    for (id, why) in failed {
+        if !refused.iter().any(|(out, _)| out == id) {
+            loaded.refused_content.push(id.clone());
+            refused.push((id.clone(), why.clone()));
+        }
+    }
     loaded.refused = refused;
     (loaded, reads)
 }
@@ -740,6 +762,8 @@ pub struct Loaded {
     /// The ids in `refused` refused because a dependency on the other target was: native mods,
     /// and wasm mods depending on them. The joint resolution must not see them as installed.
     pub refused_across: Vec<String>,
+    /// The ids in `refused` of mods without code.
+    refused_content: Vec<String>,
     modules: Vec<WasmMod>,
 }
 
@@ -751,7 +775,13 @@ impl Loaded {
         for refused in &self.refused {
             let native = self.refused_across.contains(&refused.0)
                 && running.iter().any(|m| m.id == refused.0);
-            let target = if native { "native" } else { "wasm" };
+            let target = if native {
+                "native"
+            } else if self.refused_content.contains(&refused.0) {
+                "content"
+            } else {
+                "wasm"
+            };
             report_refusal(target, refused, &mut stdout);
         }
     }

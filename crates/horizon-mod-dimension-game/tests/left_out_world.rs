@@ -17,13 +17,27 @@ use std::{
 
 const LONG: Duration = Duration::from_secs(300);
 const LEFT_OUT: &str = "needs left_out_lib ^1, which isn't installed";
-const IS_BLOCK: &str = "execute if block 0 100 0 left_out_addon:machine";
+const CONTENT_LEFT_OUT: &str =
+    "left_out_content refused: its dependency left_out_addon didn't load";
+const ARE_BLOCKS: &str =
+    "execute if block 0 100 0 left_out_addon:machine if block 0 101 0 left_out_content:machine";
 
 fn resources() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.local/horizon-client")
         .join(horizon_core::VANILLA_VERSION);
     root.join("items.json").exists().then_some(root)
+}
+
+/// Give the package `dir` of the mod `id` the block `<id>:machine`.
+fn block(dir: &Path, id: &str) {
+    let blocks = dir.join(format!("data/{id}/horizon/block"));
+    fs::create_dir_all(&blocks).unwrap();
+    fs::write(
+        blocks.join("machine.json"),
+        r#"{ "template": "minecraft:iron_block" }"#,
+    )
+    .unwrap();
 }
 
 /// Every file and folder under `dir`, with the files' bytes.
@@ -81,13 +95,23 @@ impl Install {
             "left_out_addon",
             "[dependencies]\nleft_out_lib = '^1'\n[native]",
         );
-        let blocks = addon.join("data/left_out_addon/horizon/block");
-        fs::create_dir_all(&blocks).unwrap();
-        fs::write(
-            blocks.join("machine.json"),
-            r#"{ "template": "minecraft:iron_block" }"#,
-        )
-        .unwrap();
+        block(&addon, "left_out_addon");
+        for folder in ["server", "client"] {
+            let content = install.path(folder).join("horizon-mods/left_out_content");
+            fs::create_dir_all(&content).unwrap();
+            fs::write(
+                content.join("horizon-mod.toml"),
+                "id = 'left_out_content'\nname = 'left_out_content'\nversion = '1.0.0'\napi = '0.2'\n\
+                 capabilities = ['registries']\n[dependencies]\nleft_out_addon = '^1'\n",
+            )
+            .unwrap();
+            block(&content, "left_out_content");
+            fs::write(
+                install.path(folder).join("horizon-mods.txt"),
+                "mod.left_out_content:true\n",
+            )
+            .unwrap();
+        }
         install
     }
 
@@ -308,7 +332,6 @@ fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
         .local_addr()
         .unwrap()
         .port();
-    fs::create_dir(install.path("server")).unwrap();
     fs::write(
         install.path("server/server.properties"),
         format!(
@@ -320,14 +343,16 @@ fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
     fs::write(install.path("server/eula.txt"), "eula=true\n").unwrap();
     let world = install.path("server/world");
 
-    // The world is saved with the mod's block in it.
+    // The world is saved with a block of the mod and one of a content mod that needs it.
     let mut server = install.server();
     server.wait_for("Done (");
     server.console("forceload add 0 0");
     server.wait_for("force load");
     server.console("setblock 0 100 0 left_out_addon:machine");
     server.wait_for("Changed the block");
-    server.console(IS_BLOCK);
+    server.console("setblock 0 101 0 left_out_content:machine");
+    server.wait_for("Changed the block");
+    server.console(ARE_BLOCKS);
     server.wait_for("Test passed");
     server.console("stop");
     assert!(server.ended().success(), "{}", server.log.join("\n"));
@@ -338,7 +363,12 @@ fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
     let mut server = install.server();
     assert!(!server.ended().success(), "{}", server.log.join("\n"));
     let log = server.log.join("\n");
-    for text in [LEFT_OUT, "Mods are missing", "--allowMissingMods"] {
+    for text in [
+        LEFT_OUT,
+        CONTENT_LEFT_OUT,
+        "Mods are missing",
+        "--allowMissingMods",
+    ] {
         assert!(log.contains(text), "no {text:?}:\n{log}");
     }
     assert_unchanged(&saved, &world, &server.log);
@@ -384,13 +414,14 @@ fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
         client.ended();
         let log = client.log.join("\n");
         assert!(log.contains(LEFT_OUT), "{log}");
+        assert!(log.contains(CONTENT_LEFT_OUT), "{log}");
         assert_unchanged(&saved, &save, &client.log);
     }
 
-    // With the library back, the world opens with its block.
+    // With the library back, the world opens with its blocks.
     install.set_library(true);
     let mut server = install.server();
     server.wait_for("Done (");
-    server.console(IS_BLOCK);
+    server.console(ARE_BLOCKS);
     server.wait_for("Test passed");
 }
