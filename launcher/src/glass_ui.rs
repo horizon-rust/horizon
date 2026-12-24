@@ -1301,12 +1301,6 @@ pub fn list_row(
     on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
     t: &Theme,
 ) -> Stateful<Div> {
-pub fn list_row(
-    id: impl Into<SharedString>,
-    held: bool,
-    on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    t: &Theme,
-) -> Stateful<Div> {
     list_row_impl(id, held, on_hover, t, true)
 }
 
