@@ -313,7 +313,8 @@ jobs:
         if: startsWith(runner.name, 'blacksmith-')
         uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
         with:
-          # The queue's flags differ, and other flags lint the whole workspace again: it keeps a disk of its own.
+          # The queue's flags differ, and other flags lint the whole workspace again: it keeps a disk of its own, which
+          # only queue runs mount.
           key: ${{ github.repository }}-verify-lint${{ github.event_name == 'merge_group' && '-queue' || '' }}-own
           path: ~/horizon-target
           commit: ${{ env.SAVE_BUILD_DISK }}
@@ -456,7 +457,8 @@ jobs:
         with:
           key: ${{ github.repository }}-verify-launcher-own
           path: ~/horizon-target
-          commit: ${{ env.SAVE_BUILD_DISK }}
+          # The queue starts from main's build and never saves: main restores this disk, an entry isn't merged yet.
+          commit: ${{ github.event_name == 'merge_group' && 'false' || env.SAVE_BUILD_DISK }}
       - name: Build in it, rebuilding only what changed
         if: startsWith(runner.name, 'blacksmith-')
         run: tools/ci/build_folder.sh ~/horizon-target

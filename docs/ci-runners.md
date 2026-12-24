@@ -91,9 +91,9 @@ per part, side by side, each on a size that fits it:
 
 **When the lint part blocks the merge queue.** CI installs the newest stable Rust. A new release's Clippy lints can't
 fail the queue (it runs `clippy -D warnings -A clippy::all`), but a new warning of rustc itself can, for code nobody
-touched. Then set the repository variable `QUEUE_LINT` to `off` (`gh variable set QUEUE_LINT --body off`): the next
-entries leave the part out and `verify` accepts that. Pull requests and main still lint. Delete the variable once main
-is fixed (`gh variable delete QUEUE_LINT`).
+touched. Then set the repository variable `QUEUE_LINT` to `off` (`gh variable set QUEUE_LINT --body off`): new
+queue runs leave the part out and `verify` accepts that. A run that has already started doesn't change, so queue its
+entry again. Pull requests and main still lint. Delete the variable once main is fixed (`gh variable delete QUEUE_LINT`).
 
 Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
@@ -118,7 +118,8 @@ incremental compilation on, except `verify-test` (`BUILD_INCREMENTAL=0`): its bu
 behind the disk, where writing the incremental state cost more than reusing it saved (#27157). Testboxes mount its
 disk and build the same way. Only main's pushes and the merge queue
 ask to save the disks (`SAVE_BUILD_DISK` in `ci.yml`); pull requests and [try runs](#try-runs) say `commit: false`,
-build on main's latest and discard what they add. The organisation's branch-protected caches setting also refuses,
+build on main's latest and discard what they add. In the queue, `verify (launcher)` does the same, and
+`verify (format and lint)` saves a disk only queue runs mount (`-verify-lint-queue-own`). The organisation's branch-protected caches setting also refuses,
 on Blacksmith's side, a pull request's save ("... not a trusted trigger" in its logs) and that of a run on any other
 branch than main ("... is not the default branch"), the merge queue's excepted: its save is accepted (run
 44622983852). So a pull request's disks are warm only once main has pushed since the job's disk was created, and a
