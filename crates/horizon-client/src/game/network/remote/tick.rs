@@ -36,14 +36,17 @@ impl Game<'_> {
         {
             return;
         }
-        // `LevelRenderer`'s playerCompiledSectionCallback: the section holding
-        // the camera is there (the column is lit, as meshing needs).
-        let (cx, cz) = (
-            (player.position.x.floor() as i32) >> 4,
-            (player.position.z.floor() as i32) >> 4,
-        );
-        let section_ready = self.streaming.is_lit(cx, cz);
+        // `LevelRenderer`'s `playerCompiledSectionCallback` / `isSectionCompiledAndVisible`:
+        // wait until the section holding the camera has been compiled and faded in to >= 0.3.
+        // Without a renderer (headless / tests / dedicated server), fall back to the lit-column check.
+        let bx = player.position.x.floor() as i32;
+        let bz = player.position.z.floor() as i32;
         let camera_y = (player.position.y + f64::from(self.eye)).floor() as i32;
+        let section_ready = match self.renderer.as_ref() {
+            Some(renderer) => renderer
+                .is_section_compiled_and_visible([bx, camera_y, bz], self.settings.chunk_fade),
+            None => self.streaming.is_lit(bx >> 4, bz >> 4),
+        };
         let shape = self.world.shape;
         let check = horizon_client::level_loading::PlayerCheck {
             outside_build_height: camera_y < shape.min_y || camera_y >= shape.min_y + shape.height,

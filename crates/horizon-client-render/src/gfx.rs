@@ -7016,6 +7016,29 @@ impl Renderer {
     pub fn has_section(&self, key: SectionKey) -> bool {
         self.sections.contains(key)
     }
+
+    /// `LevelRenderer.isSectionCompiledAndVisible`: whether the section
+    /// containing block `pos` has been compiled and accepted (including an
+    /// empty section) and its fade-in visibility has reached
+    /// `CHUNK_VISIBILITY_THRESHOLD` (`0.3`).
+    pub fn is_section_compiled_and_visible(&self, pos: [i32; 3], fade_seconds: f32) -> bool {
+        let Some(sy) = self.layout.section_index(pos[1]) else {
+            return false;
+        };
+        let key = (pos[0] >> 4, sy as i32, pos[2] >> 4);
+        let compiled = self
+            .detail_columns
+            .get(&(key.0, key.2))
+            .is_some_and(|mask| mask.contains(sy));
+        let fade_ms = self.chunk_fade_millis(fade_seconds);
+        let now = std::time::Instant::now();
+        section_fade::section_compiled_and_visible(
+            compiled,
+            self.section_uploaded.get(&key),
+            fade_ms,
+            now,
+        )
+    }
     /// Bring the cave culling graph up to date for `camera` without waiting:
     /// a search this starts runs on its worker while the frame is prepared,
     /// and `render` takes it if it has finished.
