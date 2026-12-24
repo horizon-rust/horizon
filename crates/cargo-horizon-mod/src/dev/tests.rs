@@ -83,6 +83,42 @@ fn classifies_api_and_registry_routes_and_validates_constraints() {
             .contains("E_NATIVE_BUILD_SCRIPT")
     );
 
+    // Nor one inherited from the workspace, or in a folder only named like the SDK's
+    for (name, dependencies) in [
+        (
+            "ws_mod",
+            "[dependencies]\nhelper = { workspace = true }\n[workspace.dependencies]\nhelper = { path = \"src/helper.horizon\" }\n",
+        ),
+        (
+            "named_mod",
+            "[dependencies]\nhelper = { path = \"src/helper.horizon\" }\n",
+        ),
+    ] {
+        let mod_dir = tmp.path().join(name);
+        write_native_project(&mod_dir, "", "");
+        let cargo = mod_dir.join("Cargo.toml");
+        let mut text: toml::Table = fs::read_to_string(&cargo).unwrap().parse().unwrap();
+        for (key, value) in dependencies.parse::<toml::Table>().unwrap() {
+            match (
+                text.get_mut(&key).and_then(toml::Value::as_table_mut),
+                value,
+            ) {
+                (Some(into), toml::Value::Table(from)) => into.extend(from),
+                (_, value) => drop(text.insert(key, value)),
+            }
+        }
+        fs::write(&cargo, text.to_string()).unwrap();
+        let helper = mod_dir.join("src/helper.horizon");
+        fs::create_dir_all(&helper).unwrap();
+        fs::write(helper.join("Cargo.toml"), "[package]\nname = \"helper\"\n").unwrap();
+        fs::write(helper.join("build.rs"), "fn main() {}").unwrap();
+        let refused = NativeProject::read(&mod_dir).unwrap_err();
+        assert!(
+            refused.contains("E_NATIVE_BUILD_SCRIPT"),
+            "{name}: {refused}"
+        );
+    }
+
     // Build script is refused
     let bs_dir = tmp.path().join("bs_mod");
     write_native_project(&bs_dir, "", "");

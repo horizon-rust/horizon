@@ -230,21 +230,23 @@ pub fn private(text: &str, home: Option<&Path>, names: &[String]) -> String {
         out = replace_all(out, &home.replace('\\', "/"), "~");
         out = replace_all(out, &home.replace('/', "\\"), "~");
     }
+    // Before the names: a player called `token` would otherwise take away what marks one.
+    out = without_tokens(out);
     for name in names {
         out = replace_word(out, name, "<player>");
     }
-    without_tokens(out)
+    out.into_owned()
 }
 
 /// The log without sign-in tokens: what old versions write after `Session ID is`, any
 /// `token:…` session, what follows `--accessToken`, and any JSON Web Token.
-fn without_tokens(text: Cow<'_, str>) -> String {
+fn without_tokens(text: Cow<'_, str>) -> Cow<'_, str> {
     const HIDDEN: &str = "<token>";
     if !["Session ID is", "token:", "--accessToken", "eyJ"]
         .iter()
         .any(|mark| text.contains(mark))
     {
-        return text.into_owned();
+        return text;
     }
     let mut out = String::with_capacity(text.len());
     let mut secret_next = false;
@@ -279,7 +281,7 @@ fn without_tokens(text: Cow<'_, str>) -> String {
             secret_next = word == "--accessToken";
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// `text.replace(from, to)`, borrowing `text` unchanged when `from` never occurs in it.

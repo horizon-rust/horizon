@@ -229,6 +229,13 @@ fn the_shared_log_has_no_home_folder_or_names() {
 }
 
 #[test]
+fn a_name_that_marks_a_token_does_not_keep_the_token_in_the_log() {
+    let names = vec!["token".to_string(), "accessToken".to_string()];
+    let out = private("token:abc123:069a79f4 --accessToken sekret", None, &names);
+    assert!(!out.contains("abc123") && !out.contains("sekret"), "{out}");
+}
+
+#[test]
 fn a_long_log_sends_its_end() {
     let log: String = (0..30_000).map(|i| format!("line {i}\n")).collect();
     let sent = fit(&log);

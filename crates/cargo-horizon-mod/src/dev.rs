@@ -76,9 +76,21 @@ pub(crate) struct NativeProject {
 /// The first crate of the mod, reached by path from the one in `dir` with the manifest `cargo`,
 /// that would run a build script: it runs on the builder's computer like the root's.
 fn local_build_script(dir: &Path, cargo: &toml::Table) -> Option<PathBuf> {
+    // The SDK's crates: the only folder the staged copy of the mod leaves to the SDK.
+    let sdk = dir.join(".horizon").canonicalize().ok();
+    // `dependency = { workspace = true }` takes its path from here, relative to the root.
+    let inherited = cargo
+        .get("workspace")
+        .and_then(|workspace| workspace.get("dependencies"))
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|deps| deps.values())
+        .filter_map(|dependency| Some(dir.join(dependency.get("path")?.as_str()?)));
+    let mut inherited: Vec<PathBuf> = inherited.collect();
     let mut todo = vec![(dir.to_owned(), cargo.clone())];
     let mut seen = std::collections::BTreeSet::new();
     while let Some((from, manifest)) = todo.pop() {
+        let mut paths = std::mem::take(&mut inherited);
         let targets = manifest
             .get("target")
             .and_then(toml::Value::as_table)
@@ -89,32 +101,33 @@ fn local_build_script(dir: &Path, cargo: &toml::Table) -> Option<PathBuf> {
             let deps = ["dependencies", "dev-dependencies", "build-dependencies"]
                 .iter()
                 .filter_map(|kind| table.get(*kind).and_then(toml::Value::as_table));
-            for dependency in deps.flat_map(|deps| deps.values()) {
-                let Some(path) = dependency.get("path").and_then(toml::Value::as_str) else {
-                    continue;
-                };
-                let local = from.join(path);
-                // The SDK's crates are under .horizon; a folder outside the mod is refused
-                // where the dependencies are staged.
-                if path.contains(".horizon") || !local.canonicalize().is_ok_and(|p| seen.insert(p))
-                {
-                    continue;
-                }
-                let Some(manifest) = fs::read_to_string(local.join("Cargo.toml"))
-                    .ok()
-                    .and_then(|text| text.parse::<toml::Table>().ok())
-                else {
-                    continue;
-                };
-                let build = manifest.get("package").and_then(|p| p.get("build"));
-                if build.is_some_and(|v| v.as_bool() != Some(false))
-                    || (build.and_then(toml::Value::as_bool) != Some(false)
-                        && local.join("build.rs").is_file())
-                {
-                    return Some(local);
-                }
-                todo.push((local, manifest));
+            paths.extend(
+                deps.flat_map(|deps| deps.values())
+                    .filter_map(|dependency| Some(from.join(dependency.get("path")?.as_str()?))),
+            );
+        }
+        for local in paths {
+            // A folder outside the mod is refused where the dependencies are staged.
+            let Ok(real) = local.canonicalize() else {
+                continue;
+            };
+            if sdk.as_ref().is_some_and(|sdk| real.starts_with(sdk)) || !seen.insert(real) {
+                continue;
             }
+            let Some(manifest) = fs::read_to_string(local.join("Cargo.toml"))
+                .ok()
+                .and_then(|text| text.parse::<toml::Table>().ok())
+            else {
+                continue;
+            };
+            let build = manifest.get("package").and_then(|p| p.get("build"));
+            if build.is_some_and(|v| v.as_bool() != Some(false))
+                || (build.and_then(toml::Value::as_bool) != Some(false)
+                    && local.join("build.rs").is_file())
+            {
+                return Some(local);
+            }
+            todo.push((local, manifest));
         }
     }
     None
