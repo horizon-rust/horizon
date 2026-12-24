@@ -172,6 +172,15 @@ fn a_trident_stays_its_throwers_while_another_region_holds_them() {
                 "the thrower is in the other region"
             );
             check(a, true, "other region");
+            // It aims at their eyes (`getEyePosition`), 0.4 up when they glide: the pull lifts it by
+            // 0.015 of the way to that height, per Loyalty level.
+            let standing = a.tridents[1].position.y;
+            let hub = &mut b.lan.as_mut().unwrap().hub;
+            hub.update_guest(13, |g| g.fall_flying = true).unwrap();
+            hub.publish_places();
+            check(a, true, "other region, gliding");
+            let lower = standing - a.tridents[1].position.y;
+            assert!((lower - (1.62 - 0.4) * 0.015 * 3.0).abs() < 1e-4, "{lower}");
             credits(&mut b, true);
             check(a, false, "other region, credits");
             credits(&mut b, false);
