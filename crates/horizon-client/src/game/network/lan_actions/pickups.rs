@@ -100,9 +100,10 @@ impl Game<'_> {
     }
 
     /// One resident item entity pickup for guest `conn`: returns `(count_taken, taken_amount)`
-    /// where `taken_amount` is `Some(amount)` when the caller should send `TakeItemEntity`: when the
-    /// whole stack fit, with the count taken (less than the stack when a mod left some). When only part does, vanilla's `Inventory.add` answers
-    /// false, so `ItemEntity.playerTouch` sends, awards and triggers nothing.
+    /// where `taken_amount` is `Some(amount)` when the caller should send `TakeItemEntity`:
+    /// when the whole stack fit, with the count taken (less than the stack when a mod left
+    /// some). When only part fits, vanilla's `Inventory.add` answers false, so
+    /// `ItemEntity.playerTouch` sends, awards and triggers nothing.
     fn guest_touch_item_inner(
         &mut self,
         conn: u32,
