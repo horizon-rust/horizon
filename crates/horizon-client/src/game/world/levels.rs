@@ -157,7 +157,7 @@ pub(super) struct Parked {
     pub(super) portal_sections: horizon_client::portal_sections::PortalSections,
     /// `Portals::travel_sections` of this level.
     pub(super) travel_sections: horizon_client::portal_sections::PortalSections,
-    falling: horizon_client::join_seq::JoinList<FallingBlock, false>,
+    falling: horizon_client::join_seq::JoinList<Box<FallingBlock>, false>,
     paintings: horizon_client::join_seq::JoinList<horizon_client::entities::Painting>,
     item_frames: horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>,
     armor_stands: horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>,

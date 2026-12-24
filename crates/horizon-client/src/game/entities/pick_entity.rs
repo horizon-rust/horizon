@@ -266,7 +266,7 @@ impl Game<'_> {
             .filter(|f| f.id != 0 && !in_chain(f.id))
             .filter_map(|f| {
                 let distance = ray_box(eye, direction, reach, self.client_falling_block_bounds(f))?;
-                (distance < reach).then_some((f, distance))
+                (distance < reach).then_some((&**f, distance))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }

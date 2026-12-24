@@ -277,7 +277,7 @@ impl Game<'_> {
             }
             self.remember_uuid(self.next_entity, uuid, &tag);
             let uuid = self.uuid_for(self.next_entity);
-            self.falling.push(FallingBlock {
+            self.falling.push(Box::new(FallingBlock {
                 attachment_lifetime: Default::default(),
                 // Entity.load: the saved Rotation, as the save writes it back.
                 rotation: entity_nbt::loaded_rotation(&tag),
@@ -308,7 +308,7 @@ impl Game<'_> {
                 ),
                 saved: Some(Box::new((uuid, tag.clone()))),
                 size_answer: None,
-            });
+            }));
         }
     }
 
