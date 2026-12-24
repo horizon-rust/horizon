@@ -58,9 +58,61 @@ impl Edits {
     pub(super) fn are_made(&self) -> bool {
         self.0.is_empty()
     }
-    /// The whole record of `key` is queued: it has what edits before it change.
-    pub(super) fn replaced(&mut self, key: &Key) {
-        self.0.remove(key);
+    /// The whole record of `key` is queued: it has what edits before it change. Only that an entity it does not
+    /// have left this chunk stays noted, until a write says so: the record may not get to the disk.
+    pub(super) fn replaced(&mut self, key: &Key, entities: impl FnOnce() -> HashSet<Uuid>) {
+        let Some(edits) = self.0.get_mut(key) else {
+            return;
+        };
+        let has = entities();
+        for edit in edits.values_mut() {
+            let remove = (edit.edit.remove.difference(&has)).copied().collect();
+            let add = Vec::new();
+            edit.edit = Arc::new(EntityEdit { remove, add });
+        }
+        edits.retain(|_, edit| !edit.edit.is_empty());
+        if edits.is_empty() {
+            self.0.remove(key);
+        }
+    }
+
+    /// The writer is about to write `record`, the whole record of `key`, queued as `sequence`: what another chunk's
+    /// record should have lost and did not is not written into this one. It is owed to it instead, for a later job.
+    pub(super) fn held_back(
+        &mut self,
+        key: Key,
+        sequence: u64,
+        record: &NamedTag,
+    ) -> Option<NamedTag> {
+        let gone: HashSet<Uuid> = (self.removed().into_iter())
+            .filter(|(from, _)| *from != key)
+            .flat_map(|(_, entities)| entities)
+            .collect();
+        let Some(Tag::List(list)) = record.tag.get("Entities") else {
+            return None;
+        };
+        if gone.is_empty() {
+            return None;
+        }
+        let (mut freed, mut out) = (Vec::new(), Vec::new());
+        let mut kept: Vec<Tag> = (list.iter().cloned())
+            .filter_map(|tree| without(tree, &gone, &mut freed, &mut out))
+            .collect();
+        if out.is_empty() {
+            return None;
+        }
+        kept.append(&mut freed);
+        let edit = Arc::new(EntityEdit {
+            remove: HashSet::new(),
+            add: out,
+        });
+        let state = State::Failed;
+        (self.0.entry(key).or_default()).insert(sequence, Edit { edit, state });
+        let mut record = record.clone();
+        if let Tag::Compound(fields) = &mut record.tag {
+            fields.insert("Entities".into(), Tag::List(kept));
+        }
+        Some(record)
     }
     /// The edits before `sequence` that failed have no say in what becomes of `entities`.
     fn settle(&mut self, key: Key, sequence: u64, entities: &HashSet<Uuid>) {
@@ -428,6 +480,17 @@ impl Running {
             done(failed.map_or(Ok(()), Err));
         }
     }
+}
+
+/// The entities a whole record has.
+pub(super) fn record_uuids(record: &Record) -> HashSet<Uuid> {
+    let mut out = HashSet::new();
+    if let Some(record) = record.tag()
+        && let Some(Tag::List(list)) = record.tag.get("Entities")
+    {
+        list.iter().for_each(|tag| tree_uuids(tag, &mut out));
+    }
+    out
 }
 
 fn tree_uuids(tag: &Tag, out: &mut HashSet<Uuid>) {
