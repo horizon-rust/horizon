@@ -2,7 +2,8 @@
 //! names its own crate as the one whose code didn't compile, or the build works with the mods before it
 //! and fails once it is added. Everything else (no network, a full disk, a step of the launcher's
 //! own) stops the build and blames nobody.
-use super::{compile_failed_mod, internals, mod_id_from_file, CANCELLED};
+use super::registry_plan::mod_refusal;
+use super::{compile_failed_mod, internals, mod_id_from_file, refused_mod, CANCELLED};
 use crate::i18n::tr;
 
 /// The step that resolves the mods' crates, by the name its error starts with.
@@ -101,6 +102,7 @@ fn named(error: &str, mods: &[Mod<'_>]) -> Vec<usize> {
         let facade = internals::package(m.id);
         compile_failed_mod(error, &[m.id.to_owned()]).is_some()
             || file == Some(m.id)
+            || mod_refusal(error, m.id).is_some()
             || crates.iter().any(|c| *c == m.package || *c == facade)
     };
     (0..mods.len()).filter(|&at| is(&mods[at])).collect()
@@ -246,6 +248,35 @@ fn theirs(error: &str) -> bool {
     !error.contains(" failed (") || code_only(error)
 }
 
+/// What the player reads about `mod_id`, which made a build stop with `error`: why, and whether
+/// its author or Horizon has to fix it.
+pub(super) fn reason(error: &str, mod_id: &str) -> String {
+    if let Some(refused) = mod_refusal(error, mod_id) {
+        return refused.to_owned();
+    }
+    let ids = [mod_id.to_owned()];
+    if let Some(why) = refused_mod(error, &ids).and_then(|(_, refusal)| refusal.why()) {
+        return format!(
+            "{why} {}",
+            tr("It stays switched off until its author changes that.")
+        );
+    }
+    if code_only(error) {
+        return super::fit::code_did_not_compile(mod_id);
+    }
+    // The launcher's own comparison with the game's crates, not a rule for the mod.
+    let pins = format!("{mod_id}: ");
+    let ours = |line: &str| {
+        line.starts_with("Cargo.lock: ")
+            || line.starts_with(&pins) && line.contains("its own Cargo.lock pins")
+    };
+    let prepared = !error.lines().any(ours);
+    match prepared {
+        true => super::fit::stopped_the_build(mod_id),
+        false => super::fit::not_prepared(mod_id),
+    }
+}
+
 /// Whether every error in the output `error` quotes is one the compiler reports at a place in the
 /// code, and there is one: only then is a mod whose compile failed at fault.
 pub(super) fn code_only(error: &str) -> bool {
@@ -259,6 +290,26 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::process::Command;
+
+    #[test]
+    fn the_reason_says_who_has_to_fix_it() {
+        use super::super::prebuilt::Refusal;
+        let build = Refusal::BuildScript {
+            mod_id: "ore".into(),
+        }
+        .to_string();
+        let code = "Compiling ore failed (exit status: 1). The end of its output:\nerror[E0063]: missing field `facing`\n --> src/lib.rs:4:9\nerror: could not compile `ore` (lib) due to 1 previous error";
+        for (error, says) in [
+            (build.as_str(), "until its author changes that"),
+            (code, "Ask its author for an update"),
+            ("Cargo.lock: serde moved from [1.0.1] to 1.0.2; resolution is not pinned by a mod lock", "a problem in Horizon, not in the mod"),
+            ("ore: serde resolved to 1.0.2, but its own Cargo.lock pins [1.0.1]", "a problem in Horizon, not in the mod"),
+            ("ore: itoa: git source is refused", "The build log says why"),
+        ] {
+            let said = reason(error, "ore");
+            assert!(said.contains("ore") && said.contains(says), "{error}\n{said}");
+        }
+    }
 
     /// A mod as a real crate: its `[dependencies]` and its code.
     type Crate = (&'static str, &'static str, &'static str);

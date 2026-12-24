@@ -7,7 +7,8 @@ use std::{
 };
 
 /// Copies only inert manifests. Source files, build scripts and Cargo config never enter it.
-pub(super) fn stage(bundle: &Bundle, output: &Path) -> Result<(), String> {
+/// `tests` keeps the crates only the mod's tests use, for its author's lock.
+pub(super) fn stage(bundle: &Bundle, output: &Path, tests: bool) -> Result<(), String> {
     let mut todo = vec![PathBuf::new()];
     let mut seen = BTreeSet::new();
     while let Some(relative) = todo.pop() {
@@ -26,6 +27,10 @@ pub(super) fn stage(bundle: &Bundle, output: &Path) -> Result<(), String> {
             .parse()
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
         super::Refusal::check_sections(&bundle.manifest.id, &manifest_path, &manifest)?;
+        manifest.remove("workspace");
+        if !tests {
+            super::prebuilt::leave_out_unused(&mut manifest);
+        }
         for config in [".cargo/config", ".cargo/config.toml"] {
             if input.join(config).exists() {
                 return Err(format!(
@@ -174,6 +179,19 @@ pub(super) fn rewrite_dependencies(
             }
             if let Some(path) = dep.get("path") {
                 let path = path.as_str().ok_or("dependency path must be a string")?;
+                // A crate of the SDK's own copy the game doesn't offer to mods ([`api::PACKAGES`]).
+                if path
+                    .replace('\\', "/")
+                    .split('/')
+                    .any(|part| part == ".horizon")
+                {
+                    let id = &bundle.manifest.id;
+                    let why = crate::i18n::trf(
+                        "{mod} is switched off here: it uses {crate}, a part of the game that mods can't use directly. Its author has to change that.",
+                        &[("mod", id), ("crate", key)],
+                    );
+                    return Err(super::registry_plan::refuse_mod(id, &why));
+                }
                 let inside = super::crates::local_path(&bundle.dir, relative, path)?;
                 todo.push(inside);
             }
@@ -195,7 +213,7 @@ pub(super) fn generate(bundle: &Bundle, update: bool) -> Result<(), String> {
         );
     }
     let work = tempfile::tempdir_in(super::root()).map_err(|e| e.to_string())?;
-    stage(bundle, work.path())?;
+    stage(bundle, work.path(), true)?;
     let rust = crate::rust_toolchain::install(|_| {})?;
     // Cargo resolves in the Cargo home: a moved one is held while it does, as a build holds it
     // (#16702), so another build folder's cleanup leaves it.
@@ -235,7 +253,7 @@ mod tests {
         let bundle = fixture(input.path());
         fs::write(input.path().join("build.rs"), "panic!(\"do not run\");").unwrap();
         let before = fs::read(input.path().join("Cargo.toml")).unwrap();
-        stage(&bundle, output.path()).unwrap();
+        stage(&bundle, output.path(), true).unwrap();
         let generated = fs::read_to_string(output.path().join("Cargo.toml")).unwrap();
         assert!(!generated.contains("horizon-mod-api"));
         assert!(generated.contains("itoa"));
@@ -265,7 +283,7 @@ mod tests {
                 original.replace("{ path='.horizon/sdk/api/crates/horizon-mod-api' }", &form),
             )
             .unwrap();
-            let error = stage(&bundle, output.path()).unwrap_err();
+            let error = stage(&bundle, output.path(), true).unwrap_err();
             assert!(error.starts_with(refusal), "{error}");
         }
     }
@@ -288,7 +306,7 @@ mod tests {
                 format!("{original}\n{extra}"),
             )
             .unwrap();
-            assert!(stage(&bundle, output.path()).is_err());
+            assert!(stage(&bundle, output.path(), true).is_err());
             assert_eq!(
                 fs::read_to_string(input.path().join("Cargo.lock")).unwrap(),
                 "original pins"
@@ -312,16 +330,29 @@ mod tests {
             format!("{original}\nhelper={{path='local'}}\n"),
         )
         .unwrap();
-        stage(&bundle, output.path()).unwrap();
+        stage(&bundle, output.path(), true).unwrap();
         assert!(output.path().join("local/inert.rs").is_file());
         fs::write(
             input.path().join("Cargo.toml"),
             format!("{original}\nhelper={{path='../outside'}}\n"),
         )
         .unwrap();
-        assert!(stage(&bundle, output.path())
+        assert!(stage(&bundle, output.path(), true)
             .unwrap_err()
             .contains("outside the mod"));
+    }
+    #[test]
+    fn a_game_crate_the_sdk_doesnt_offer_is_refused_by_name() {
+        let input = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let bundle = fixture(input.path());
+        let manifest = input.path().join("Cargo.toml");
+        let mut text = fs::read_to_string(&manifest).unwrap();
+        text.push_str("horizon-core={path='.horizon/sdk/api/crates/horizon-core'}\n");
+        fs::write(manifest, text).unwrap();
+        let error = stage(&bundle, output.path(), false).unwrap_err();
+        let said = super::super::registry_plan::mod_refusal(&error, "registry_fixture").unwrap();
+        assert!(said.contains("horizon-core"), "{said}");
     }
     #[test]
     fn local_crates_name_the_sdk_from_their_own_folder() {
@@ -371,7 +402,7 @@ mod tests {
         let dependencies = manifest["dependencies"].as_table().unwrap();
         assert_eq!(dependencies.keys().collect::<Vec<_>>(), ["itoa"]);
         let output = tempfile::tempdir().unwrap();
-        stage(&bundle, output.path()).unwrap();
+        stage(&bundle, output.path(), true).unwrap();
         assert!(output.path().join("src/crates/helper/inert.rs").is_file());
 
         // The root crate's form, read from the local crate's folder, names no SDK.
@@ -421,7 +452,7 @@ mod tests {
                 manifest.display()
             )
         );
-        assert_eq!(stage(&bundle, output.path()).unwrap_err(), error);
+        assert_eq!(stage(&bundle, output.path(), true).unwrap_err(), error);
         write_helper("itoa='1'");
 
         // The root crate may keep an optional SDK, as before: its `[features]` are refused
@@ -439,7 +470,7 @@ mod tests {
             .as_table()
             .unwrap()
             .contains_key("horizon-mod-api"));
-        stage(&bundle, output.path()).unwrap();
+        stage(&bundle, output.path(), true).unwrap();
         fs::write(input.path().join("Cargo.toml"), root).unwrap();
 
         // A proc macro runs on the host, where the SDK's libraries don't link: refused before
@@ -452,7 +483,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            stage(&bundle, output.path())
+            stage(&bundle, output.path(), true)
         };
         let error =
             proc_macro("horizon-mod-api={path='../../../.horizon/sdk/api/crates/horizon-mod-api'}")

@@ -17,11 +17,62 @@ pub(super) struct Record {
     raw: toml::Table,
 }
 
+impl Record {
+    /// Whether this crate needs the one `edge` names, but not that version of it.
+    fn other_edge(&self, edge: &Identity) -> bool {
+        !self.edges.contains(edge) && self.edges.iter().any(|own| own.name == edge.name)
+    }
+
+    /// Names every crates.io dependency in its lock entry with its version, for a lock that can
+    /// hold two.
+    fn qualify(&mut self) {
+        let edges = self.edges.iter().filter(|edge| !edge.source.is_empty());
+        let named = edges.map(|edge| format!("{} {}", edge.name, edge.version).into());
+        let named: Vec<toml::Value> = named.collect();
+        self.raw.insert("dependencies".into(), named.into());
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Reference {
     name: String,
     version: Option<semver::Version>,
     source: Option<String>,
+}
+
+/// Whether Cargo gives a build only one of the two versions: a crate whose requirement one meets
+/// usually takes the other.
+fn compatible(a: &semver::Version, b: &semver::Version) -> bool {
+    let kept = |v: &semver::Version| match (v.major, v.minor) {
+        (0, 0) => (0, 0, v.patch),
+        (0, minor) => (0, minor, 0),
+        (major, _) => (major, 0, 0),
+    };
+    a.pre.is_empty() && b.pre.is_empty() && kept(a) == kept(b)
+}
+
+/// A crate two locks hold at versions a build can't have both of.
+pub(super) fn same_crate(a: &Identity, b: &Identity) -> bool {
+    a.name == b.name && a.source == b.source && compatible(&a.version, &b.version)
+}
+
+/// Whether `mods`' locks can't be built beside the game's as they are: a crate one holds at the
+/// game's version was resolved with another version of a crate it needs, or two of them hold
+/// different versions of one of the game's crates, of which Cargo builds only one.
+pub(super) fn differ_from_game(game: &RegistryLock, mods: &[&RegistryLock]) -> bool {
+    let of_game = |id: &Identity| game.packages.keys().any(|own| same_crate(own, id));
+    mods.iter().any(|pins| {
+        pins.packages
+            .iter()
+            .any(|(id, pin)| match game.packages.get(id) {
+                Some(own) => pin.edges.iter().any(|edge| own.other_edge(edge)),
+                None if of_game(id) => {
+                    let mut others = mods.iter().flat_map(|pins| pins.packages.keys());
+                    others.any(|other| other != id && same_crate(other, id))
+                }
+                None => false,
+            })
+    })
 }
 
 /// Edges that mods' own locks add to game-locked packages, by package.
@@ -203,6 +254,64 @@ impl RegistryLock {
             }
         }
         Ok(())
+    }
+
+    /// Takes every crate the game also has from the game's lock, with its checksum: at the game's
+    /// version when this lock's is compatible, and needing what the game's needs. The crates only
+    /// this lock has stay exactly as they are. The game's other crates come along, so that Cargo
+    /// takes them, not newer ones, for what a crate of the game needs in the mod alone. The
+    /// versions of `kept` stay too. Returns the ones that moved, old to new.
+    pub fn take_from_game(
+        &mut self,
+        game: &Self,
+        kept: &std::collections::BTreeSet<Identity>,
+    ) -> BTreeMap<Identity, Identity> {
+        let mut moved = BTreeMap::new();
+        let stays = |id: &Identity| game.packages.contains_key(id) || kept.contains(id);
+        for id in self.packages.keys().filter(|id| !stays(id)) {
+            if let Some(own) = game.packages.keys().find(|own| same_crate(own, id)) {
+                moved.insert(id.clone(), own.clone());
+            }
+        }
+        for old in moved.keys() {
+            self.packages.remove(old);
+        }
+        for (id, record) in self.packages.iter_mut().chain(&mut self.local) {
+            let own = game.packages.get(id);
+            let mut edges = std::collections::BTreeSet::new();
+            for edge in &record.edges {
+                match own {
+                    Some(own) if own.other_edge(edge) => {
+                        let needs = own.edges.iter().filter(|need| need.name == edge.name);
+                        edges.extend(needs.cloned());
+                    }
+                    _ => {
+                        edges.insert(moved.get(edge).unwrap_or(edge).clone());
+                    }
+                }
+            }
+            record.edges = edges;
+        }
+        for (id, own) in &game.packages {
+            if kept.iter().any(|kept| same_crate(kept, id)) {
+                continue;
+            }
+            let held = self.packages.entry(id.clone());
+            held.or_insert_with(|| own.clone());
+        }
+        // A crate of the game may need one this lock doesn't get: the SDK's own copy of a patched
+        // crate, or the newer version of a kept one.
+        let held: std::collections::BTreeSet<Identity> = self
+            .packages
+            .keys()
+            .chain(self.local.keys())
+            .cloned()
+            .collect();
+        for record in self.packages.values_mut() {
+            record.edges.retain(|edge| held.contains(edge));
+            record.qualify();
+        }
+        moved
     }
 
     /// Authorize only same-version registry-to-SDK substitutions in mod-owned records.
@@ -441,6 +550,11 @@ impl RegistryLock {
     /// mod's own (`check_resolved`'s pin loop and `check_mod`, which never read these edges);
     /// and these edges only accept an edge already in the lock Cargo wrote for the staged
     /// workspace, never add one.
+    ///
+    /// A crate of `taken`, which the mod locked at another version than the game's, has no record
+    /// of what the mod's features add to the game's version. Such an edge has to lead to a crate
+    /// the game or the mod pins; what the crate itself is, its checksum in the game's lock says.
+    #[allow(clippy::too_many_arguments)]
     pub fn mod_edges(
         &self,
         mod_id: &str,
@@ -448,6 +562,7 @@ impl RegistryLock {
         skip_local: &std::collections::BTreeSet<String>,
         pins: &Self,
         game: &Self,
+        taken: &std::collections::BTreeSet<Identity>,
         into: &mut ModEdges,
     ) -> Result<(), String> {
         // A lock without the mod's root records no path to anything: it adds no edges.
@@ -459,8 +574,16 @@ impl RegistryLock {
             let (Some(owner), Some(pin)) = (game.packages.get(&id), pins.packages.get(&id)) else {
                 continue;
             };
-            let added = pin.edges.iter().filter(|edge| {
-                !edge.source.is_empty() && owner.edges.iter().all(|old| old.name != edge.name)
+            let edges = match taken.contains(&id) {
+                true => &self.packages[&id].edges,
+                false => &pin.edges,
+            };
+            let pinned =
+                |id: &Identity| game.packages.contains_key(id) || pins.packages.contains_key(id);
+            let added = edges.iter().filter(|edge| {
+                !edge.source.is_empty()
+                    && pinned(edge)
+                    && owner.edges.iter().all(|old| old.name != edge.name)
             });
             into.entry(id).or_default().extend(added.cloned());
         }

@@ -321,7 +321,7 @@ pub(super) fn compile(
         let id = &bundle.manifest.id;
         // Validate the whole local manifest closure without copying or executing its code.
         let inert = out.join("validation").join(id);
-        super::registry_generate::stage(bundle, &inert)?;
+        super::registry_generate::stage(bundle, &inert, false)?;
         let relative = format!("native-api/{id}");
         let dest = out.join(&relative);
         super::copy_bundle(bundle, &dest)?;
@@ -336,6 +336,7 @@ pub(super) fn compile(
                 .map_err(|e| e.to_string())?
                 .parse()
                 .map_err(|e| format!("Cargo.toml: {e}"))?;
+            prebuilt::leave_out_unused(&mut manifest);
             let mut named = super::registry_generate::rewrite_dependencies(
                 bundle,
                 &local,
@@ -594,6 +595,9 @@ pub(super) fn compile(
         .collect();
     let wanted = super::crates::wanted(out, &declared_paths)?;
     let mut plan = registry_plan::Plan::read(lock, projects, &wanted)?;
+    for note in &plan.notes {
+        super::append_log(note)?;
+    }
     plan.authorize_game_patches(&patches);
     registry_plan::apply_patches(out, &patches)?;
     fs::write(

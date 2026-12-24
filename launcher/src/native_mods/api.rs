@@ -163,10 +163,11 @@ impl<'a> Project<'a> {
 
     pub(super) fn read(bundle: &'a Bundle) -> Result<Self, ProjectError> {
         let mod_id = || bundle.manifest.id.clone();
-        let cargo = read(&bundle.dir.join("Cargo.toml")).map_err(|reason| ProjectError::Cargo {
-            mod_id: mod_id(),
-            reason,
-        })?;
+        let mut cargo =
+            read(&bundle.dir.join("Cargo.toml")).map_err(|reason| ProjectError::Cargo {
+                mod_id: mod_id(),
+                reason,
+            })?;
         for section in ["patch", "replace"] {
             if cargo.contains_key(section) {
                 return Err(ProjectError::Cargo {
@@ -246,6 +247,7 @@ impl<'a> Project<'a> {
         if !has_mod_api_dependency(&cargo) {
             return Err(ProjectError::ApiDependency { mod_id: mod_id() });
         }
+        super::prebuilt::leave_out_unused(&mut cargo);
         Ok(Self {
             bundle,
             cargo,

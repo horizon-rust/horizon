@@ -2479,7 +2479,7 @@ fn guard_worlds(
         // (made for a newer build, or failed to build) keep their per-mod
         // paragraphs, which say why each was left out.
         let plain =
-            |l: &LeftOut| !matches!(l.why, isolate::Why::Newer(_) | isolate::Why::DidNotBuild);
+            |l: &LeftOut| !matches!(l.why, isolate::Why::Newer(_) | isolate::Why::DidNotBuild(_));
         let grouped: Vec<_> = at_stake
             .iter()
             .filter_map(|(world, saved)| {
@@ -2509,7 +2509,7 @@ fn guard_worlds(
                 .map(|(world, _)| world.name.clone())
                 .collect();
             (!worlds.is_empty()).then(|| match l.why {
-                isolate::Why::DidNotBuild => fit::worlds_at_stake_unbuilt(&l.id, build, &worlds),
+                isolate::Why::DidNotBuild(_) => fit::worlds_at_stake_unbuilt(&l.id, build, &worlds),
                 isolate::Why::Newer(_) => {
                     let pinned = verdicts
                         .iter()
@@ -2539,7 +2539,7 @@ fn guard_worlds(
                 .collect(),
             unbuilt: left
                 .iter()
-                .filter(|l| matches!(l.why, isolate::Why::DidNotBuild))
+                .filter(|l| matches!(l.why, isolate::Why::DidNotBuild(_)))
                 .filter(|l| at_stake.iter().any(|(_, mods)| mods.contains(&l.id)))
                 .map(|l| l.id.clone())
                 .collect(),
@@ -2930,11 +2930,16 @@ fn pipeline(
         let left: Vec<LeftOut> = mods
             .iter()
             .filter(|b| failed.contains(&b.manifest.id))
-            .map(|b| LeftOut::new(b, isolate::Why::DidNotBuild))
+            .map(|b| {
+                let why = culprit::reason(&e, &b.manifest.id);
+                LeftOut::new(b, isolate::Why::DidNotBuild(Some(why)))
+            })
             .collect();
         if left.is_empty() {
             return Failed::Other(e);
         }
+        // The build goes on without them, so nothing after this says what stopped it.
+        let _ = append_log(&format!("[{}] stopped the build: {e}", failed.join(", ")));
         if let Some(home) = worlds {
             let pairs: Vec<(&Bundle, &[dependencies::Dependency])> = mods
                 .iter()
@@ -3030,7 +3035,8 @@ fn pipeline(
                 // A failed compile is remembered until the inputs change. Fit exclusions,
                 // on the other hand, must still be warranted by today's SDK check.
                 && record.left_out.iter().all(|old| {
-                    !matches!(old.why, Why::Unfit(_) | Why::Newer(_))
+                    // One without its reason is from a launcher that refused more mods.
+                    !matches!(old.why, Why::Unfit(_) | Why::Newer(_) | Why::DidNotBuild(None))
                         || left_out.iter().any(|left| left.id == old.id)
                 })
         });
@@ -4700,7 +4706,7 @@ pub(crate) mod tests {
             let left = LeftOut {
                 id: id.into(),
                 version: "1.0.0".into(),
-                why: isolate::Why::DidNotBuild,
+                why: isolate::Why::DidNotBuild(Some("It broke.".into())),
             };
             match guard_worlds(&home, &[left], &[], "this game", back_up, &|_| {}) {
                 Ok(()) => None,
@@ -4739,7 +4745,7 @@ pub(crate) mod tests {
         let failed = LeftOut {
             id: "earshot".into(),
             version: "0.3.0".into(),
-            why: isolate::Why::DidNotBuild,
+            why: isolate::Why::DidNotBuild(Some("It broke.".into())),
         };
         let base = "developer-kept-worlds";
         let (folder, version) = kept_build(base, &failed);
@@ -4845,7 +4851,7 @@ pub(crate) mod tests {
         // A mod that fit but didn't compile goes through the same rule as one that doesn't fit.
         for (why, headline, unbuilt) in [
             (
-                isolate::Why::DidNotBuild,
+                isolate::Why::DidNotBuild(Some("It broke.".into())),
                 "greeter didn't build on nightly-2026-11-20 (9a8b7c6).",
                 vec!["greeter".to_owned()],
             ),
@@ -4922,8 +4928,8 @@ pub(crate) mod tests {
         // A mod that failed to compile but is in no world isn't part of the stop.
         let Err(Failed::Worlds(stake)) = guard_worlds(
             &home,
-            &[left(isolate::Why::DidNotBuild), {
-                let mut other = left(isolate::Why::DidNotBuild);
+            &[left(isolate::Why::DidNotBuild(Some("It broke.".into()))), {
+                let mut other = left(isolate::Why::DidNotBuild(Some("It broke.".into())));
                 other.id = "elsewhere".into();
                 other
             }],
@@ -4940,7 +4946,7 @@ pub(crate) mod tests {
         let said = std::cell::RefCell::new(Vec::new());
         guard_worlds(
             &home,
-            &[left(isolate::Why::DidNotBuild)],
+            &[left(isolate::Why::DidNotBuild(Some("It broke.".into())))],
             &[],
             build,
             &BackUp::All,
@@ -4953,7 +4959,7 @@ pub(crate) mod tests {
         let other = LeftOut {
             id: "other".into(),
             version: "1.0.0".into(),
-            why: isolate::Why::DidNotBuild,
+            why: isolate::Why::DidNotBuild(Some("It broke.".into())),
         };
         assert!(guard_worlds(&home, &[other], &[], build, &BackUp::Ask, &|_| {}).is_ok());
         fs::remove_dir_all(home).unwrap();
@@ -5119,7 +5125,7 @@ pub(crate) mod tests {
                 left("a", isolate::Why::Unfit("why".into())),
                 left("b", isolate::Why::OtherVersion),
                 left("c", isolate::Why::Newer("newer".into())),
-                left("d", isolate::Why::DidNotBuild),
+                left("d", isolate::Why::DidNotBuild(Some("It broke.".into()))),
             ],
             &[],
             "nightly-2026-11-20 (9a8b7c6)",
