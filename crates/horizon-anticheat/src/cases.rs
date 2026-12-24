@@ -205,6 +205,10 @@ pub struct CaseLabel {
 }
 
 /// Bounded moderator review case grouping related flags.
+///
+/// `check` and the fields from `flagged_ms` to `samples` all describe one flag, the strongest
+/// (highest severity, then confidence): the one the case is ranked by. Of the latest flag only
+/// `last_check` and `last_why` are kept.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Case {
     pub id: u64,
@@ -213,12 +217,15 @@ pub struct Case {
     pub started_ms: f64,
     pub updated_ms: f64,
     pub family: CheckFamily,
+    pub check: String,
     pub last_check: String,
+    pub last_why: String,
     pub checks_mask: u32,
     pub flag_count: u32,
     pub total_vl: f32,
     pub peak_vl: f32,
-    pub peak_confidence: f32,
+    pub flagged_ms: f64,
+    pub confidence: f32,
     pub severity: Severity,
     pub recommended_action: RecommendedAction,
     pub why: String,
@@ -344,27 +351,31 @@ impl CaseStore {
             let c = &mut self.cases[idx];
             c.updated_ms = report.now_ms;
             c.last_check = report.check.name().to_owned();
+            c.last_why = report.why.to_owned();
             c.checks_mask |= check_bit;
             c.flag_count = c.flag_count.saturating_add(1);
             c.total_vl += report.vl;
             c.peak_vl = c.peak_vl.max(report.vl);
-            c.peak_confidence = c.peak_confidence.max(report.confidence);
-            if report.severity > c.severity {
+            let stronger = report
+                .severity
+                .cmp(&c.severity)
+                .then_with(|| report.confidence.total_cmp(&c.confidence))
+                .is_gt();
+            if stronger {
+                c.check = report.check.name().to_owned();
+                c.flagged_ms = report.now_ms;
+                c.confidence = report.confidence;
                 c.severity = report.severity;
-            }
-            if recommended > c.recommended_action {
                 c.recommended_action = recommended;
-            }
-            c.why = report.why.to_owned();
-            c.ruled_out = ruled_out_str;
-            c.data_reliability = report.data_reliability.to_owned();
-            c.flag_pos = report.flag_pos;
-            c.dimension = report.dimension.to_owned();
-            c.ping_ms = report.ping_ms;
-            c.jitter_ms = report.jitter_ms;
-            c.server_tick_ms = report.server_tick_ms;
-            c.evidence = report.evidence;
-            if !report.samples.is_empty() {
+                c.why = report.why.to_owned();
+                c.ruled_out = ruled_out_str;
+                c.data_reliability = report.data_reliability.to_owned();
+                c.flag_pos = report.flag_pos;
+                c.dimension = report.dimension.to_owned();
+                c.ping_ms = report.ping_ms;
+                c.jitter_ms = report.jitter_ms;
+                c.server_tick_ms = report.server_tick_ms;
+                c.evidence = report.evidence;
                 c.samples = report.samples;
             }
             c.id
@@ -382,12 +393,15 @@ impl CaseStore {
                 started_ms: report.now_ms,
                 updated_ms: report.now_ms,
                 family,
+                check: report.check.name().to_owned(),
                 last_check: report.check.name().to_owned(),
+                last_why: report.why.to_owned(),
                 checks_mask: check_bit,
                 flag_count: 1,
                 total_vl: report.vl,
                 peak_vl: report.vl,
-                peak_confidence: report.confidence,
+                flagged_ms: report.now_ms,
+                confidence: report.confidence,
                 severity: report.severity,
                 recommended_action: recommended,
                 why: report.why.to_owned(),
@@ -471,7 +485,7 @@ impl CaseStore {
         self.cases.iter().find(|c| c.id == id)
     }
 
-    /// Priority-sorted cases (highest severity, then peak confidence, then recency).
+    /// Priority-sorted cases (highest severity, then that flag's confidence, then recency).
     pub fn list_cases(&self, check_filter: Option<&str>, limit: usize) -> Vec<&Case> {
         let filter_bit = check_filter
             .and_then(|f| Check::from_name(&f.to_ascii_lowercase()))
@@ -488,7 +502,7 @@ impl CaseStore {
         items.sort_by(|a, b| {
             b.severity
                 .cmp(&a.severity)
-                .then_with(|| b.peak_confidence.total_cmp(&a.peak_confidence))
+                .then_with(|| b.confidence.total_cmp(&a.confidence))
                 .then_with(|| b.updated_ms.total_cmp(&a.updated_ms))
         });
         items.truncate(limit);
@@ -610,7 +624,7 @@ mod tests {
                 observed: 1.0,
                 expected: 0.0,
             },
-            samples: Vec::new(),
+            samples: ring.snapshot(),
         });
 
         assert_eq!(id1, id2);
@@ -672,5 +686,74 @@ mod tests {
             }
         );
         assert_eq!(store.get_case(case).unwrap().flag_count, 5);
+    }
+
+    #[test]
+    fn a_later_weaker_flag_does_not_replace_the_strongest_flags_evidence() {
+        let mut store = CaseStore::default();
+        let mut flag = |now_ms: f64, check: Check, severity, confidence, why: &str, x: f64| {
+            store
+                .record_flag(FlagReport {
+                    player_id: 42,
+                    player_name: "Steve",
+                    check,
+                    now_ms,
+                    vl: 3.0,
+                    confidence,
+                    severity,
+                    alert: true,
+                    ping_ms: 40,
+                    jitter_ms: 5,
+                    server_tick_ms: 10.0,
+                    why,
+                    ruled_out: RuledOutFactors::default(),
+                    data_reliability: "ok",
+                    flag_pos: [x, 64.0, 0.0],
+                    dimension: "minecraft:overworld",
+                    evidence: CheckEvidence::Generic {
+                        observed: x,
+                        expected: 0.0,
+                    },
+                    samples: vec![HistorySample {
+                        pos: [x, 64.0, 0.0],
+                        ..HistorySample::default()
+                    }],
+                })
+                .0
+        };
+        let id = flag(1_000.0, Check::Reach, Severity::High, 0.9, "strong", 1.0);
+        flag(2_000.0, Check::Combat, Severity::Medium, 0.95, "weak", 2.0);
+        flag(3_000.0, Check::Combat, Severity::High, 0.6, "unsure", 3.0);
+        let c = store.get_case(id).unwrap();
+        assert_eq!((c.flag_count, c.severity), (3, Severity::High));
+        assert_eq!(c.why, "strong");
+        assert_eq!(c.flag_pos[0], 1.0);
+        assert_eq!(c.samples[0].pos[0], 1.0);
+        assert_eq!(
+            c.evidence,
+            CheckEvidence::Generic {
+                observed: 1.0,
+                expected: 0.0
+            }
+        );
+        // The confidence that ranks the case is that flag's too, not a weaker flag's.
+        assert_eq!((c.check.as_str(), c.confidence), ("reach", 0.9));
+        assert_eq!(
+            (c.last_check.as_str(), c.last_why.as_str()),
+            ("combat", "unsure")
+        );
+
+        // A stronger one takes its place.
+        flag(
+            4_000.0,
+            Check::Combat,
+            Severity::Critical,
+            0.9,
+            "stronger",
+            4.0,
+        );
+        let c = store.get_case(id).unwrap();
+        assert_eq!((c.why.as_str(), c.flag_pos[0]), ("stronger", 4.0));
+        assert_eq!(c.recommended_action, RecommendedAction::HighConfidence);
     }
 }
