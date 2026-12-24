@@ -130,7 +130,8 @@ pub fn issue(fields: &Map<String, Value>) -> Issue {
     let by = fields
         .get("name")
         .and_then(Value::as_str)
-        .map(|n| neutralise(n).replace(['*', '_', '~', '|', '[', ']'], ""))
+        // Formatting goes first: taken out afterwards, it could put a mention back together.
+        .map(|n| neutralise(&n.replace(['*', '_', '~', '|', '[', ']'], "")))
         .filter(|n| !n.is_empty())
         .map(|n| format!(" by **{n}**"))
         .unwrap_or_default();
@@ -189,6 +190,16 @@ mod tests {
             assert_eq!(neutralise(&out), out, "idempotent");
             assert_eq!(out.replace('\u{200b}', ""), text, "text stays readable");
         }
+    }
+
+    #[test]
+    fn formatting_in_a_name_cannot_hide_a_mention() {
+        let fields = serde_json::json!({ "name": "@*someone #_12" });
+        let body = issue(fields.as_object().unwrap()).body;
+        assert!(
+            !body.contains("@someone") && !body.contains("#12"),
+            "{body}"
+        );
     }
 
     #[test]

@@ -279,7 +279,8 @@ pub fn issue(fields: &Map<String, Value>) -> Issue {
             bullets(&list("context"))
         ));
     }
-    let name = neutralise(get("name")).replace(['*', '_', '~', '|', '[', ']'], "");
+    // Formatting goes first: taken out afterwards, it could put a mention back together.
+    let name = neutralise(&get("name").replace(['*', '_', '~', '|', '[', ']'], ""));
     let by = if name.is_empty() {
         String::new()
     } else {
@@ -329,6 +330,16 @@ pub fn issue(fields: &Map<String, Value>) -> Issue {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn formatting_in_a_name_cannot_hide_a_mention() {
+        let fields = json!({ "category": "bug", "title": "x", "name": "@*someone #_12" });
+        let body = issue(fields.as_object().unwrap()).body;
+        assert!(
+            !body.contains("@someone") && !body.contains("#12"),
+            "{body}"
+        );
+    }
 
     #[test]
     fn a_report_that_escaping_lengthens_still_fits_an_issue() {

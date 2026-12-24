@@ -56,16 +56,14 @@ fn refusal_reason(reply: &[u8]) -> String {
         return "refused".into();
     };
     let length = u32::from_le_bytes(*length) as usize;
-    let text = &text[..length.min(text.len())];
-    if text.len() <= MOST {
-        return String::from_utf8_lossy(text).into_owned();
+    let length = length.min(text.len());
+    // Malformed bytes grow into longer replacement characters: the limit is on the text they make.
+    let mut said = String::from_utf8_lossy(&text[..length.min(MOST + 1)]).into_owned();
+    if said.len() > MOST {
+        said.truncate(said.floor_char_boundary(MOST - '…'.len_utf8()));
+        said.push('…');
     }
-    let mut cut = MOST - '…'.len_utf8();
-    // Back over continuation bytes, to where a character starts.
-    while cut > 0 && text[cut] & 0xC0 == 0x80 {
-        cut -= 1;
-    }
-    format!("{}…", String::from_utf8_lossy(&text[..cut]))
+    said
 }
 
 /// Decodes a `HOST_LOG` payload into its level and text: a leading level byte (1..=5) marks
