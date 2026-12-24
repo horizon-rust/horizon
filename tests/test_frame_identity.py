@@ -268,6 +268,17 @@ class SessionCheckTests(unittest.TestCase):
         self.assertEqual(identity.session_checks(self.dir, ['vanilla', 'oit']),
                          [f'vanilla.{missing}: screenshot missing'])
 
+    def test_a_crack_or_a_border_that_is_not_in_its_picture_is_reported(self):
+        for scene in identity.FEATURE_SCENES:
+            self.shot(f'features.{scene}.png')
+        self.shot('features.crack.png', self.rows[::-1])
+        self.assertEqual(identity.session_checks(self.dir, ['features']), [
+            "features.crack_glass: the same as glass_wall: it wasn't drawn",
+            "features.border: the same as corner: it wasn't drawn"])
+        for scene in ('crack_glass', 'border'):
+            self.shot(f'features.{scene}.png', self.rows[::-1])
+        self.assertEqual(identity.session_checks(self.dir, ['features']), [])
+
     def test_the_visibility_buffer_line_stays_in_a_log_longer_than_400_lines(self):
         for scene in identity.SESSIONS['visbuffer'][2]:
             self.shot(f'visbuffer.{scene}.png')
