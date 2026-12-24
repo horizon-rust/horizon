@@ -1811,6 +1811,6 @@ mod default_block_entity_tests {
 }
 
 #[cfg(test)]
-mod saved_biome_tests;
-#[cfg(test)]
 mod resume_tests;
+#[cfg(test)]
+mod saved_biome_tests;
