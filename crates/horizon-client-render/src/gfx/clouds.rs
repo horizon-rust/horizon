@@ -13,7 +13,7 @@ pub(super) struct PreparedClouds {
 
 impl Renderer {
     /// Meshes and uploads vanilla's clouds and culls their sectors against `view`; no quads where a
-    /// mod or a pack draws or hides them. `None` without the room for the mesh.
+    /// mod draws its own (`mod_clouds`) or a pack hides them. `None` without the room for the mesh.
     pub(super) fn prepare_clouds(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
