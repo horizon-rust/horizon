@@ -1076,7 +1076,7 @@ mod save_tests {
         let (_, streamed) = both_ways(&single);
         assert_eq!(streamed.size, [2, 1, 1]);
         assert_eq!(
-            streamed.palettes()[0].blocks().nth(0).unwrap().state,
+            streamed.palettes()[0].blocks().next().unwrap().state,
             BlockStateId(1)
         );
         // No palettes and no size: one palette of air, size zero; a root that
@@ -1245,7 +1245,7 @@ mod save_tests {
         )
         .unwrap();
         assert_eq!(
-            loaded.palettes()[0].blocks().nth(0).unwrap().state,
+            loaded.palettes()[0].blocks().next().unwrap().state,
             registry.default_state("minecraft:short_grass").unwrap()
         );
         assert_eq!(
