@@ -120,12 +120,12 @@ mod tests {
                 }
                 let unlit = registry.resolve(&unlit).unwrap();
                 game.world.set(POS[0], POS[1], POS[2], unlit).unwrap();
-                let tnts = game.tnts.len();
+                game.tnts.clear();
                 hit(game);
                 let left = game.world.block(POS[0], POS[1], POS[2]);
                 let left = registry.state(left).unwrap();
                 if name == "minecraft:tnt" {
-                    assert_eq!(left.name == "minecraft:air", game.tnts.len() == tnts + 1);
+                    assert_eq!(left.name == "minecraft:air", game.tnts.len() == 1);
                     left.name == "minecraft:air"
                 } else {
                     assert_eq!(left.name, name);
