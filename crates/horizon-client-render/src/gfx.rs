@@ -10583,7 +10583,7 @@ impl Renderer {
         // Where quads are culled one by one, every frame culls: they hide far more than
         // whole sections do.
         let quads_wanted = self.quad_cull.as_ref().is_some_and(|q| q.gate.on())
-            && self.drew_flat
+            && !self.drew_flat
             && self.visbuf.is_none()
             && mirror_plane.is_none()
             && (self.external.as_deref())
