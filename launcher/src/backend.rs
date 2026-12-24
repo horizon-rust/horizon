@@ -9172,6 +9172,8 @@ pub fn {f}("
         lock.try_lock().unwrap();
         assert!(sweep_copy_partials(&parent, "26.3", process_alive));
         assert!(running.exists());
+        // A parallel fork may still hold its pre-exec copy of the descriptor, and so the lock.
+        lock.unlock().unwrap();
         drop(lock);
         assert!(!sweep_copy_partials(&parent, "26.3", process_alive));
         assert!(!running.exists());
@@ -9183,6 +9185,7 @@ pub fn {f}("
         held_orphan.try_lock().unwrap();
         assert!(sweep_copy_partials(&parent, "26.3", process_alive));
         assert!(orphan_lock.exists());
+        held_orphan.unlock().unwrap();
         drop(held_orphan);
         assert!(!sweep_copy_partials(&parent, "26.3", process_alive));
         assert!(!orphan_lock.exists());
@@ -9792,12 +9795,20 @@ pub fn {f}("
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let script = dir.join("horizon-launcher");
-        let run = |holds: &str| {
-            let body = format!(
-                "#!/bin/sh\necho 'horizon-launcher 0.2.109-mirror.4'\nsleep {holds} &\nexit 0\n"
-            );
-            fs::write(&script, body).unwrap();
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let holds = dir.join("holds");
+        let body = "#!/bin/sh\necho 'horizon-launcher 0.2.109-mirror.4'\nsleep $(cat \"${0%/*}/holds\") &\nexit 0\n";
+        fs::write(&script, body).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        // Started once without a limit: macOS checks a new script before its first start, which
+        // takes half a second, or many when other new programs start too.
+        fs::write(&holds, "0").unwrap();
+        assert!(std::process::Command::new(&script)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let run = |time: &str| {
+            fs::write(&holds, time).unwrap();
             let started = Instant::now();
             let version = launcher_version_within(
                 &script,

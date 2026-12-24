@@ -7,6 +7,7 @@
 # (`cfg=` alone: the unconditional ones). Lines starting with # are comments.
 horizon_client::game::native_book_backings::Key  kind=struct  #22884
 horizon_client::game::native_teams::color_name  #27314
+horizon_client::game::native_panel_recipes::tab_places  #28064
 horizon_client::game::native_book_backings::Key::dimension  #22884
 horizon_client::game::native_book_backings::Key::pos  #22884
 horizon_client::game::native_book_backings::Key::slot  #22884
@@ -919,3 +920,16 @@ horizon_client_render::gfx::Renderer::cloud_buffer  #27879
 horizon_client_render::gfx::Renderer::cloud_capacity  #27879
 horizon_client_render::gfx::Renderer::cloud_index_buffer  #27879
 horizon_client_render::gfx::Renderer::cloud_index_capacity  #27879
+# A command's late answer remembers who asked in one place (`Asker`).
+horizon_client::game::commands::extra::Game<'_>::deliver_perf_lines  #28217
+horizon_client::game::commands::extra::PerfRecording::console  #28217
+horizon_client::game::commands::extra::PerfRecording::rcon  #28217
+horizon_client::game::commands::extra::PerfRecording::source  #28217
+horizon_client::game::commands::extra::PerfStart::console  #28217
+horizon_client::game::commands::extra::PerfStart::rcon  #28217
+horizon_client::game::commands::extra::PerfStart::source  #28217
+horizon_client::game::commands::extra::ProfileFetch::source  #28217
+horizon_client::game::raids::Game<'_>::load_raid_omen_position  #28288
+horizon_client::game::raids::Game<'_>::save_raid_omen_position  #28288
+horizon_client::game::raids::Raiding::omen_loaded  #28288
+horizon_client::game::raids::Raiding::omen_position  #28288

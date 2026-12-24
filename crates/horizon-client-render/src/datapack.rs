@@ -1700,6 +1700,21 @@ fn select_packs(
 /// own selection ignored). First save and sync the original, so a failed load can undo
 /// the change with only a rename, even when the disk has filled up.
 pub fn select_safe_mode(world: &Path, packs: &[DataPack]) -> std::io::Result<Option<PathBuf>> {
+    select_safe_mode_with_mods(world, packs, None)
+}
+
+/// Singleplayer keeps the player's optional native packs in their saved order
+/// around vanilla. Only file packs come back automatically on the next open.
+pub fn select_safe_mode_with_mods(
+    world: &Path,
+    packs: &[DataPack],
+    saved: Option<&Selection>,
+) -> std::io::Result<Option<PathBuf>> {
+    let enabled: Vec<_> = saved
+        .into_iter()
+        .flat_map(|(on, _)| on)
+        .filter(|id| id.as_str() == "vanilla" || id.starts_with("mod/"))
+        .collect();
     let file = world.join("datapacks.json");
     let before = match std::fs::read(&file) {
         Ok(bytes) => Some(save_original_selection(world, &bytes)?),
@@ -1710,7 +1725,7 @@ pub fn select_safe_mode(world: &Path, packs: &[DataPack]) -> std::io::Result<Opt
     std::fs::create_dir_all(world)?;
     replace_file(
         &file,
-        serde_json::json!({"enabled": [], "disabled": disabled})
+        serde_json::json!({"enabled": enabled, "disabled": disabled})
             .to_string()
             .as_bytes(),
     )
@@ -2217,6 +2232,33 @@ mod tests {
         assert_eq!(store.slot_source_errors.len(), 1);
         assert_eq!(store.slot_source_errors[0].0, "test:other");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn singleplayer_safe_mode_keeps_optional_mod_packs_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let packs = ["mod/below", "mod/above", "mod/off", "file/broken"].map(|id| {
+            DataPack::from_source(id.into(), ResourceSource::directory(dir.path().join(id)))
+        });
+        let saved = (
+            vec![
+                "mod/below".into(),
+                "vanilla".into(),
+                "file/broken".into(),
+                "mod/above".into(),
+            ],
+            vec!["mod/off".into()],
+        );
+        select_safe_mode_with_mods(dir.path(), &packs[3..], Some(&saved)).unwrap();
+        let (loaded, below) =
+            enabled_ids_with_below(legacy_selection(dir.path()).as_ref(), &packs, &[]);
+        assert_eq!(loaded, ["mod/below", "mod/above"]);
+        assert_eq!(below, 1);
+        save_safe_mode_selection(dir.path(), &loaded).unwrap();
+        assert_eq!(
+            enabled_ids(legacy_selection(dir.path()).as_ref(), &packs, &[]),
+            ["mod/below", "mod/above", "file/broken"]
+        );
     }
 
     /// `--safeMode` loads `vanilla` alone whatever the world selected, then saves that selection
