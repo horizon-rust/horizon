@@ -911,16 +911,21 @@ mod tests {
     #[test]
     fn one_ipv6_network_cannot_hold_every_handshake_slot() {
         let shared = quiet_shared();
-        let take = |ip: String| Handshake::take(&shared, ip.parse().unwrap());
-        let held: Vec<_> = (1..=MAX_HANDSHAKES)
-            .filter_map(|n| take(format!("2001:db8:0:1::{n:x}")))
-            .collect();
+        let take = |ip: &str| Handshake::take(&shared, ip.parse().unwrap());
+        let reserve = || {
+            (1..=MAX_HANDSHAKES_PER_IP)
+                .filter_map(|n| take(&format!("2001:db8::{n:x}")))
+                .collect::<Vec<_>>()
+        };
+        let held = reserve();
         assert_eq!(held.len(), MAX_HANDSHAKES_PER_IP);
-        let friend = take("2001:db8:0:2::1".into());
+        // Change just the first host bit, then just the last network bit.
+        assert!(take("2001:db8:0:0:8000::1").is_none());
+        let friend = take("2001:db8:0:1::1");
         assert!(friend.is_some(), "a friend elsewhere still gets in");
-        // The slots come back to the network that held them.
         drop(held);
-        assert!(take("2001:db8:0:1::99".into()).is_some());
+        let returned = reserve();
+        assert_eq!(returned.len(), MAX_HANDSHAKES_PER_IP);
     }
 
     /// Everyone on a local network shares its link-local (or unique local) /64: they are counted
