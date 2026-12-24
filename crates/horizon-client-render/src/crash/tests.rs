@@ -202,6 +202,7 @@ fn emergency_save_registry_calls_once_replaces_and_unregisters() {
 
 /// Ends the process, so it runs in a child: this test again, with the folder in the environment.
 #[test]
+#[ignore = "daily"]
 fn a_fatal_end_reports_and_saves_without_unwinding_the_caller() {
     const CHILD: &str = "HORIZON_TEST_FATAL_END";
     struct Stalled(PathBuf);
@@ -221,6 +222,7 @@ fn a_fatal_end_reports_and_saves_without_unwinding_the_caller() {
     let home = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
+            "--include-ignored",
             "--exact",
             "crash::tests::a_fatal_end_reports_and_saves_without_unwinding_the_caller",
         ])
