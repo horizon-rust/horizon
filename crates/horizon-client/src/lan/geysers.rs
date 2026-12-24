@@ -46,6 +46,16 @@ impl Geysers {
             return;
         };
         let runs = level.entry(at).or_default();
+        // One push a tick: told again in the same tick, the later state stands.
+        if let Some(run) = runs.last_mut()
+            && run.blow != blow
+            && run.last >= now
+        {
+            run.last = now.saturating_sub(1);
+            if run.first > run.last {
+                runs.pop();
+            }
+        }
         match runs.last_mut() {
             Some(run) if run.blow == blow && run.last + 1 >= now => run.last = now,
             _ => runs.push(Run {
@@ -79,22 +89,19 @@ impl Geysers {
                 && (f64::from(pos.2) + 0.5 - at[2]).abs() <= NEAR
         };
         let level = self.levels.get(dimension).into_iter().flatten();
+        // Only the state a geyser is in can go on: the ones before it ended where the next began.
         let mut found: Vec<(Pos, Run)> = level
             .filter(|(pos, _)| close(pos))
-            .flat_map(|(pos, runs)| runs.iter().map(|run| (*pos, *run)))
+            .flat_map(|(pos, runs)| {
+                runs.iter().enumerate().map(|(i, run)| {
+                    let goes_on = i + 1 == runs.len() && run.last + 1 >= now;
+                    let last = if goes_on { u64::MAX } else { run.last };
+                    (*pos, Run { last, ..*run })
+                })
+            })
             .collect();
         found.sort_by_key(|(pos, run)| (*pos, run.first));
-        found
-            .into_iter()
-            .map(|(_, run)| Run {
-                last: if run.last + 1 >= now {
-                    u64::MAX
-                } else {
-                    run.last
-                },
-                ..run
-            })
-            .collect()
+        found.into_iter().map(|(_, run)| run).collect()
     }
 }
 
@@ -161,5 +168,18 @@ mod tests {
         assert_eq!(spans(&geysers, "a", here, 51), [(11, 12), (20, 21)]);
         geysers.forget(62);
         assert!(geysers.levels.is_empty());
+    }
+
+    #[test]
+    fn a_geyser_changing_on_the_next_tick_is_in_one_state_at_a_time() {
+        let mut geysers = Geysers::default();
+        let here = [0.5, 80.0, 0.5];
+        for tick in 1..=5 {
+            geysers.blew("a", (0, 63, 0), blow(0.4), tick);
+        }
+        geysers.blew("a", (0, 63, 0), blow(0.5), 6);
+        assert_eq!(spans(&geysers, "a", here, 6), [(1, 5), (6, u64::MAX)]);
+        geysers.blew("a", (0, 63, 0), blow(0.6), 6);
+        assert_eq!(spans(&geysers, "a", here, 6), [(1, 5), (6, u64::MAX)]);
     }
 }
