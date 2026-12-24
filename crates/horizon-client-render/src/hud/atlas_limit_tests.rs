@@ -69,3 +69,58 @@ fn a_packs_own_model_textures_are_packed_whatever_their_size() {
         assert_eq!(size, Some((w, h)), "{name}");
     }
 }
+
+/// More model texels than the budget: only the largest are decoded smaller.
+#[test]
+fn only_the_largest_model_textures_are_decoded_smaller_past_the_budget() {
+    let texture = |name: &str, side: u32| (name.to_owned(), name.to_owned(), (side, side));
+    let textures = [
+        texture("small", 64),
+        texture("huge", 4096),
+        texture("mid", 512),
+    ];
+    let smaller = model_reducing::decode_sizes(&textures, 2 * 1024 * 1024);
+    assert_eq!(smaller, HashMap::from([("huge".to_owned(), (1024, 1024))]));
+    assert!(model_reducing::decode_sizes(&textures, 1 << 28).is_empty());
+}
+
+/// One texture too many: the largest model texture and the largest custom item texture give
+/// way, and the others keep every texel.
+#[test]
+fn a_texture_that_does_not_fit_leaves_the_others_alone() {
+    let image = |name: &str, side: u32, value: u8| {
+        let pixels = vec![value; (side * side * 4) as usize];
+        (name.to_owned(), side, side, pixels)
+    };
+    let mut images = vec![
+        image("item/huge", 2048, 1),
+        image("horizon_cit:wide", 1100, 2),
+        image("item/sign", 256, 3),
+        image("item/gem", 32, 4),
+    ];
+    let mut sizes = HashMap::new();
+    HudAtlas::layout_shrinking_largest(
+        &mut images,
+        &mut Vec::new(),
+        &mut sizes,
+        &HashSet::from(["horizon_cit:wide".to_owned()]),
+        |_| {
+            ["item/huge", "item/sign", "item/gem"]
+                .map(str::to_owned)
+                .into()
+        },
+        &HashSet::new(),
+        1024,
+    )
+    .unwrap();
+    let mut got: Vec<_> = images.iter().map(|i| (i.0.as_str(), i.1)).collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [("item/gem", 32), ("item/huge", 256), ("item/sign", 256)]
+    );
+    assert_eq!(
+        sizes,
+        HashMap::from([("item/huge".to_owned(), (2048, 2048))])
+    );
+}
