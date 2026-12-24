@@ -44,6 +44,10 @@ impl Disk {
         let disk = Arc::new(Self::default());
         let this = disk.clone();
         let fault: faults::Fault = Arc::new(move |_, kind, _| {
+            // One record that fails leaves the writer's own error set, as a broken disk does.
+            if kind == faults::RECORD {
+                return false;
+            }
             if kind == "entities" && this.is_over() {
                 return true;
             }
