@@ -1116,12 +1116,10 @@ impl ChunkTickets {
     }
     /// A level's tickets as `TicketStorage.activateAllDeactivatedTickets`
     /// leaves its saved `PORTAL` ones: each keeps its level and the ticks it
-    /// had left, as `addTicket` adds them in turn.
+    /// had left. Of two alike, which vanilla never saves, the longer one stays.
     pub fn with_saved_portal(saved: Vec<PortalTicket>) -> Self {
         let mut tickets = Self::default();
-        for ticket in saved {
-            tickets.add(ticket);
-        }
+        tickets.give_portal_tickets(saved);
         tickets
     }
     /// `TicketStorage.addTicket`: one of the same level already on the chunk
@@ -1255,8 +1253,9 @@ impl ChunkTickets {
     }
 }
 
-/// A ticket another game counted down, taken in with the ticks it has left: the longer timeout stays.
-fn carry_timed(tickets: &mut Vec<PortalTicket>, ticket: PortalTicket) {
+/// Adds a ticket with the ticks it has left, as another game or a save had it: of two of the same level on a
+/// chunk, the longer timeout stays.
+pub fn carry_timed(tickets: &mut Vec<PortalTicket>, ticket: PortalTicket) {
     match tickets
         .iter_mut()
         .find(|t| t.chunk == ticket.chunk && t.level == ticket.level)
@@ -2226,6 +2225,19 @@ mod tests {
             }
         }
         assert!(grids > 20 && tiles > 20, "grids {grids}, tiles {tiles}");
+    }
+
+    #[test]
+    fn a_portal_ticket_saved_twice_keeps_its_longer_time() {
+        let saved = |ticks_left| PortalTicket {
+            chunk: (3, -2),
+            level: 30,
+            ticks_left,
+        };
+        for twice in [[10, 200], [200, 10]] {
+            let tickets = ChunkTickets::with_saved_portal(twice.map(saved).to_vec());
+            assert_eq!(tickets.portal_tickets(), [saved(200)]);
+        }
     }
 
     /// A saved `PORTAL` ticket keeps its own level, one more a chunk away

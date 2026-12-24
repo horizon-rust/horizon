@@ -104,6 +104,13 @@ fn the_servers_portal_ticket_goes_to_the_region_on_its_ground_and_is_saved() {
             assert_eq!(held(region), [((300, 0), 300)], "the region's");
             server.save_chunk_tickets().unwrap();
             assert_eq!(sorted(&server.save.load_portal_tickets()), both, "at rest");
+
+            // One more on that ground, which waits for the region's next turn: saved as one, the longer.
+            server.tickets.add_portal((300, 0));
+            count_down(server, 10);
+            let both = [((300, 0), 300), ((900, 0), 290)];
+            server.save_chunk_tickets().unwrap();
+            assert_eq!(sorted(&server.save.load_portal_tickets()), both, "twice");
         });
     });
 }

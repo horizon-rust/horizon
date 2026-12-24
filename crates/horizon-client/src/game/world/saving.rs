@@ -245,7 +245,8 @@ impl Game<'_> {
     /// mods' in Horizon's own `mod_chunk_tickets.dat`. Either that fails to write leaves its file
     /// as it was and is a `TicketSaveError`: the caller saves the rest first.
     pub(super) fn save_chunk_tickets(&self) -> Result<()> {
-        // A portal's ticket is held by the region that owns its ground.
+        // A portal's ticket is held by the region that owns its ground; one the server has for that ground too
+        // waits for the region to take it.
         let mut portal = self.tickets.portal_tickets().to_vec();
         for slot in self
             .regions
@@ -254,7 +255,9 @@ impl Game<'_> {
             .iter()
             .flat_map(|s| &s.games)
         {
-            portal.extend_from_slice(slot.portal_tickets());
+            for ticket in slot.portal_tickets().iter().cloned() {
+                horizon_client::ticket_levels::carry_timed(&mut portal, ticket);
+            }
         }
         let commanded = self
             .save
