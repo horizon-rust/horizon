@@ -59,8 +59,9 @@ fn a_minecart_that_falls_ten_blocks_hurts_its_rider() {
             game.cart_rider_falls(VEHICLE, 0);
         }
         assert_eq!(game.carts[0].position.y, 64.0);
-        // ceil(fall - 3): the landing tick's own drop is under a block and comes separately.
-        assert_eq!(health(game), 13.0);
+        // Under OldMinecartBehavior's gravity (0.04) and drag (0.95) it fell 9.606 blocks before
+        // the landing tick: floor(9.606 - 3). That tick's own 0.394 comes separately.
+        assert_eq!(health(game), 14.0);
     });
 }
 
