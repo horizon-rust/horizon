@@ -533,7 +533,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::SimpleDistantChunks,
                             Medium,
-                            "Farther chunks lose small plants and see-through leaves.",
+                            "Farther chunks lose small plants, see-through leaves and soft lighting.",
                         ),
                         e(crate::extras::Item::LodZoomDetail, Low),
                         h(

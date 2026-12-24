@@ -343,6 +343,9 @@ struct MeshSettings {
     defer: bool,
     /// Meshed with less detail ([`DistantDetail`]).
     distant: bool,
+    /// Distant sections may be flat-lit and merged: every reader of the mesh takes merged
+    /// quads.
+    merge_distant: bool,
 }
 enum Job {
     /// A chunk to read or generate, and the [`Tenure::since`] it is read under.
@@ -7633,6 +7636,7 @@ mod tests {
             leaf_culling: LeafCullingMode::Off,
             defer: false,
             distant: false,
+            merge_distant: false,
         };
         let mut meshed = FxHashSet::default();
         let mut meshing = FxHashMap::default();
@@ -7801,6 +7805,7 @@ mod tests {
             leaf_culling: LeafCullingMode::Off,
             defer: false,
             distant: false,
+            merge_distant: false,
         }
     }
 
