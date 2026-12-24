@@ -852,6 +852,66 @@ fn a_melee_hit_knocks_a_flying_dragon_and_not_a_perched_one() {
     assert_eq!(flying.velocity, pushed);
 }
 
+/// What a damage hook writes to the dragon's own velocity comes before the hit's knockback, as on
+/// a mob, and stays when the hook cancels the hit. A write to anyone else is left to the game.
+#[test]
+fn a_hooks_push_comes_before_the_dragons_knockback() {
+    use horizon_client::health::{
+        DamageContainer, DamageHooks, DamageLevel, HitWrite, Hurting, Victim,
+    };
+    fn push(level: &DamageLevel<'_>, entity: u32, delta: [f64; 3]) {
+        let entity = mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), entity);
+        level.queue_hit_write(HitWrite::Push { entity, delta });
+    }
+    fn incoming(
+        level: DamageLevel<'_>,
+        hurting: Hurting<'_>,
+        _: Victim,
+        _: &mut DamageContainer,
+    ) -> bool {
+        let Hurting::Dragon(id, _) = hurting else {
+            panic!("only a dragon is hurt here");
+        };
+        push(&level, id as u32, [0.5, 0.25, -0.5]);
+        push(&level, 7, [1.0, 0.0, 0.0]);
+        id == 9101
+    }
+    fn post(level: DamageLevel<'_>, _: Hurting<'_>, _: &DamageContainer) {
+        push(&level, 9100, [0.0, 0.0, 2.0]);
+    }
+    let hooks = DamageHooks {
+        incoming: Some(incoming),
+        post: Some(post),
+        ..DamageHooks::NONE
+    };
+    let mut test_level = horizon_client::health::TestLevel::with_hooks(0, hooks);
+    let level = &mut test_level.level();
+    let from = Vec3::new(3.0, 70.0, 4.0);
+    let power = f64::from(0.4_f32);
+    for (id, full, velocity) in [
+        // The first push is halved with the rest and knocked back; the last one is not.
+        (
+            9100,
+            true,
+            Vec3::new(0.75 - 0.6 * power, 0.75, 0.25 - 0.8 * power + 2.0),
+        ),
+        (9101, false, Vec3::new(1.5, 0.75, 0.5)),
+    ] {
+        let mut d = dragon_as(id);
+        d.velocity = Vec3::new(1.0, 0.5, 1.0);
+        assert_eq!(
+            d.hurt_from(level, 0, 9.0, HIT, false, Some(from), false),
+            Hurt::Landed { full }
+        );
+        assert_eq!(d.velocity, velocity);
+        let left = level.take_hit_writes();
+        assert!(
+            matches!(left[..], [HitWrite::Push { entity, .. }] if entity.id() == 7),
+            "{left:?}"
+        );
+    }
+}
+
 #[test]
 fn a_part_refuses_fire() {
     let mut test_level = horizon_client::health::TestLevel::new(0);
