@@ -1588,8 +1588,36 @@ fn a_renewal_that_lasts_only_this_run_is_said_once() {
     // The next renewal starts from the renewed token, not the one still in the Keychain.
     let kept = secrets_in(&store, UUID).unwrap();
     assert_eq!(kept.refresh_token, "ms-refresh-2");
-    keep_renewed(&store, UUID, "renewed again").unwrap();
+    keep_renewed(&store, UUID, "Notch", "renewed again").unwrap();
     assert_eq!(take_unsaved(), None, "said once");
+    // Two accounts at once are both named.
+    for name in ["Alex", "Steve"] {
+        keep_renewed(&store, name, name, "renewed").unwrap();
+    }
+    let said = take_unsaved().unwrap();
+    assert!(
+        said.contains("Alex: ") && said.contains("Steve: "),
+        "{said}"
+    );
+}
+
+/// `account refresh` ends right after, and a renewed sign-in only in its memory with it.
+#[test]
+fn a_command_is_not_ready_with_a_sign_in_nobody_can_use_after_it() {
+    let status = |state| session::Status {
+        state,
+        expires_at: None,
+        message: "before".into(),
+    };
+    let unkept = || Some("Alex: not kept".to_string());
+    let ready = status(session::State::Ready).after_this_process(unkept());
+    assert_eq!(ready.state, session::State::Retry);
+    assert_eq!(ready.message, "Alex: not kept");
+    let needs = status(session::State::OwnershipRequired).after_this_process(unkept());
+    assert_eq!(needs.state, session::State::OwnershipRequired);
+    assert_eq!(needs.message, "before\nAlex: not kept");
+    let kept = status(session::State::Ready).after_this_process(None);
+    assert_eq!(kept.state, session::State::Ready);
 }
 
 /// Play renews the sign-in, then the game doesn't start.

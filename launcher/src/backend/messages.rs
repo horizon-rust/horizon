@@ -59,6 +59,8 @@ pub enum Msg {
     Updates(Result<Box<Updates>, String>),
     LauncherProgress(f32),
     LauncherUpdated(Result<Option<Staged>, String>),
+    /// The restarted launcher could not start, and why.
+    LauncherRestartFailed(String),
     /// `reuse_prepared_everywhere` prepared these versions.
     Reused(Vec<(String, String)>),
     /// None when secrets are kept in the OS keychain, else what to say: they last only until

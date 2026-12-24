@@ -90,6 +90,7 @@ pub mod phantom;
 pub mod piglin;
 pub mod player_selection;
 pub use level_players::PlayerKey;
+pub mod held;
 pub mod polar_bear;
 pub mod rabbit;
 pub mod raider;
@@ -101,6 +102,7 @@ pub mod seen_grid;
 pub mod sheep_dye;
 pub mod shulker;
 pub mod skin;
+pub mod skin_batch;
 pub mod skin_layers;
 pub mod sniffer;
 pub mod spawn_rules;
@@ -2788,6 +2790,11 @@ pub enum MobEvent {
         /// its loot's `LootContextParams.THIS_ENTITY` is this one, as `by`'s is.
         breaker: Option<u32>,
     },
+    /// `LayeredCauldronBlock.entityInside`: a burning mob in the cauldron at
+    /// `pos` takes a level out of it.
+    LowerCauldron {
+        pos: [i32; 3],
+    },
     /// `EndermanTakeBlockGoal`: the enderman `mob` picks up the block `state` at
     /// `pos` (it already holds it); the block turns to air unless a mod stops it
     /// or it is no longer that block.
@@ -4056,6 +4063,9 @@ pub struct MobWorld<'a> {
     /// The slots of `others` that may stop a moving mob
     /// ([`Seen::may_block_mobs`]), when the caller keeps them; None: any.
     pub others_solid: Option<&'a [u32]>,
+    /// Extra non-mob solid entities (`Entity.canBeCollidedWith`), such as
+    /// collidable mod-declared general entities, as `(id, mount, bounds)`.
+    pub solid_entities: &'a [(u32, Option<u32>, Aabb)],
     pub daylight: bool,
     /// The `gameplay/monsters_burn` attribute: the overworld day timeline's
     /// step track, false in every other dimension.

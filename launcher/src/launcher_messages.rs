@@ -129,6 +129,7 @@ impl Launcher {
                             self.accounts = Accounts::load();
                             self.auth_status.remove(&uuid);
                             self.owner = Some(owns);
+                            self.keychain = account::no_keychain(&self.accounts.accounts);
                         }
                         Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
                     }
@@ -570,9 +571,12 @@ impl Launcher {
                         }
                         Err(e) => SelfUpdate::Failed(e),
                     };
-                    // A restart that failed had removed the router's ports.
-                    self.sync_router_ports();
                     self.follow_min_launcher(cx);
+                }
+                Msg::LauncherRestartFailed(why) => {
+                    self.launcher_restart_failed(why);
+                    // The restart had removed the router's ports.
+                    self.sync_router_ports();
                 }
                 Msg::PackLine(line) => {
                     self.pack_log.push_back(line);
