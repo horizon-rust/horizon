@@ -1461,9 +1461,11 @@ impl Ticker<'_, '_, '_, '_> {
     /// `Projectile.mayInteract`: a mob's arrows need `mob_griefing`, or a
     /// mod's yes for the owner (NeoForge's `canEntityGrief(level, owner)`).
     /// A player's (`ServerPlayer.mayInteract`: spawn protection and the world
-    /// border) is asked where the event lands, which knows the player.
+    /// border) is asked where the event lands, which knows the player. `guest` says it is one:
+    /// `owner` is their entity while the arrow ticks.
     fn may_interact(&self) -> bool {
         match self.p.owner {
+            _ if self.p.guest.is_some() => true,
             Some(Who::Mob(owner)) => match self.scene.mob_hooks {
                 Some(hooks) => hooks.can_grief(owner, self.scene.mob_griefing),
                 None => self.scene.mob_griefing,
