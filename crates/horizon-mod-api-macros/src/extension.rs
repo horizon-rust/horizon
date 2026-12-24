@@ -202,7 +202,7 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
             match classify(ty)? {
                 Arg::Owned(owned) => {
                     encode.push(quote!(__args.put_owned(#arg);));
-                    decode.push(quote!(let #arg: #owned = match __reader.take() { Ok(v) => v, Err(_) => return ::std::vec::Vec::new() };));
+                    decode.push(quote!(let #arg: #owned = __reader.take().ok()?;));
                     pass.push(quote!(#arg));
                     layouts.push(owned);
                 }
@@ -213,7 +213,7 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
                         }
                         None => quote!(__args.put(#arg);),
                     });
-                    decode.push(quote!(let #arg: #owned = match __reader.take() { Ok(v) => v, Err(_) => return ::std::vec::Vec::new() };));
+                    decode.push(quote!(let #arg: #owned = __reader.take().ok()?;));
                     pass.push(quote!(&#arg));
                     layouts.push(owned);
                 }
@@ -235,7 +235,9 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
                         }
                         ::std::option::Option::None => __args.put(&#krate::wire::OPTION_NONE),
                     }));
-                    decode.push(quote!(let #arg: ::std::option::Option<#owned> = match __reader.take() { Ok(v) => v, Err(_) => return ::std::vec::Vec::new() };));
+                    decode.push(
+                        quote!(let #arg: ::std::option::Option<#owned> = __reader.take().ok()?;),
+                    );
                     pass.push(if deref {
                         quote!(#arg.as_deref())
                     } else {
@@ -261,9 +263,9 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
                 let mut __args = #krate::wire::Writer::new();
                 #(#encode)*
                 let __answer = #krate::ExtensionHandler::call(&*self.0, __host, #index, __args.bytes());
-                #krate::wire::Reader::decode::<#answer>(&__answer).unwrap_or_else(|_| {
-                    #krate::extension_unanswered(__host, #call_name)
-                })
+                __answer
+                    .and_then(|bytes| #krate::wire::Reader::decode::<#answer>(&bytes).ok())
+                    .unwrap_or_else(|| #krate::extension_unanswered(__host, #call_name))
             }
         });
         let is_unit = matches!(&answer, Type::Tuple(tuple) if tuple.elems.is_empty());
@@ -272,14 +274,14 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
                 __handler.#method_name(__host, #(#pass),*);
                 let mut __reply = #krate::wire::Writer::new();
                 __reply.put(&());
-                __reply.into_bytes()
+                ::std::option::Option::Some(__reply.into_bytes())
             }
         } else {
             quote! {
                 let __answer: #answer = __handler.#method_name(__host, #(#pass),*);
                 let mut __reply = #krate::wire::Writer::new();
                 __reply.put_owned(__answer);
-                __reply.into_bytes()
+                ::std::option::Option::Some(__reply.into_bytes())
             }
         };
         serves.push(quote! {
@@ -287,7 +289,7 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
                 let mut __reader = #krate::wire::Reader::new(__args);
                 #(#decode)*
                 if !__reader.rest().is_empty() {
-                    return ::std::vec::Vec::new();
+                    return ::std::option::Option::None;
                 }
                 #reply
             }
@@ -312,7 +314,11 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
             fn identity() -> u64 {
                 static IDENTITY: ::std::sync::OnceLock<u64> = ::std::sync::OnceLock::new();
                 *IDENTITY.get_or_init(|| {
-                    let mut __id = #krate::wire::layout_name(#name_text);
+                    // Include the reply format so a proxy never binds to an untagged provider.
+                    let mut __id = #krate::wire::layout_mix(
+                        #krate::wire::layout_name("extension/v1"),
+                        #krate::wire::layout_name(#name_text),
+                    );
                     #(#identity)*
                     __id
                 })
@@ -320,10 +326,10 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
             fn proxy(handler: ::std::boxed::Box<dyn #krate::ExtensionHandler>) -> ::std::boxed::Box<Self> {
                 ::std::boxed::Box::new(#proxy(handler))
             }
-            fn serve(__handler: &Self, __host: &mut dyn #krate::ServerHost, __method: u32, __args: &[u8]) -> ::std::vec::Vec<u8> {
+            fn serve(__handler: &Self, __host: &mut dyn #krate::ServerHost, __method: u32, __args: &[u8]) -> ::std::option::Option<::std::vec::Vec<u8>> {
                 match __method {
                     #(#serves)*
-                    _ => ::std::vec::Vec::new(),
+                    _ => ::std::option::Option::None,
                 }
             }
         }

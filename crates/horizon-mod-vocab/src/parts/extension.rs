@@ -15,15 +15,20 @@ use std::any::TypeId;
 pub trait Extension: Send + Sync + 'static {
     /// The trait's name, for messages.
     const NAME: &'static str;
-    /// What makes two copies of the trait one: its name, each method's name, and the Wire
-    /// layout of each argument and answer, in order.
+    /// Two copies agree on the protocol version, trait name, method names and the Wire layout
+    /// of each argument and answer, in order.
     fn identity() -> u64;
     /// `handler`, a handler on the other side, as the trait: each method is an encoded call.
     fn proxy(handler: Box<dyn ExtensionHandler>) -> Box<Self>;
     /// Makes call `method`, with its encoded `args`, on `handler` and answers its encoded
-    /// answer; an empty answer for a call it can't decode, which the proxy reads as unanswered
+    /// answer in `Some`, even for `()`. An unknown method or invalid arguments return `None`
     /// ([`extension_unanswered`]).
-    fn serve(handler: &Self, host: &mut dyn ServerHost, method: u32, args: &[u8]) -> Vec<u8>;
+    fn serve(
+        handler: &Self,
+        host: &mut dyn ServerHost,
+        method: u32,
+        args: &[u8],
+    ) -> Option<Vec<u8>>;
 }
 
 /// What a proxy's call answers when the other side didn't complete it (its mod stopped, or it
@@ -51,8 +56,8 @@ pub fn extension_unanswered<T: Default>(host: &mut dyn ServerHost, call: &str) -
 /// the method's index and its encoded arguments, and answers the encoded answer. Only the
 /// generated proxies call it.
 pub trait ExtensionHandler: Send + Sync {
-    /// Makes call `method` with the encoded `args` and answers its encoded answer.
-    fn call(&self, host: &mut dyn ServerHost, method: u32, args: &[u8]) -> Vec<u8>;
+    /// `Some` carries a completed call's bytes, which can be empty. A failed call returns `None`.
+    fn call(&self, host: &mut dyn ServerHost, method: u32, args: &[u8]) -> Option<Vec<u8>>;
 }
 
 /// A block or block entity provider of an [`Extension`] capability as it crosses.
@@ -120,7 +125,7 @@ pub(crate) type EntityCrossing<T, C> =
 /// A handler of `T` answering encoded calls.
 struct Served<T: ?Sized>(Box<T>);
 impl<T: ?Sized + Extension> ExtensionHandler for Served<T> {
-    fn call(&self, host: &mut dyn ServerHost, method: u32, args: &[u8]) -> Vec<u8> {
+    fn call(&self, host: &mut dyn ServerHost, method: u32, args: &[u8]) -> Option<Vec<u8>> {
         T::serve(&self.0, host, method, args)
     }
 }

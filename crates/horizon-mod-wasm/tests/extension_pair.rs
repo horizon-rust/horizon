@@ -40,6 +40,7 @@ const CHEMICAL: CapabilityKey<dyn ChemicalHandler> = CapabilityKey::extension("t
 pub trait Heat: Send + Sync {
     fn temperature(&self, host: &mut dyn ServerHost) -> f64;
     fn add(&self, host: &mut dyn ServerHost, joules: f64, by: Option<&str>) -> f64;
+    fn reset(&self, host: &mut dyn ServerHost, fail: bool);
 }
 const HEAT: CapabilityKey<dyn Heat> = CapabilityKey::extension("test:heat");
 
@@ -264,6 +265,31 @@ fn a_native_and_a_wasm_mod_share_extension_capabilities_both_ways() {
                 .capability(&mut world, &HEAT, HEAT_BOX, None)
                 .expect("the wasm mod's provider");
             assert_eq!(heat.temperature(&mut world), 700.0);
+
+            // A successful unit reply commits. A trap has no reply and must unwind through
+            // the transaction even though the successful payload also takes zero bytes.
+            use mod_api::HostTransaction;
+            let mut fake = mod_api::testing::FakeHost::new();
+            let host: &mut dyn ServerHost = &mut fake;
+            host.transaction(|host, _| {
+                heat.reset(host, false);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+            assert_eq!(heat.temperature(host), 300.0);
+            let aborted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.transaction(|host, _| {
+                    heat.reset(host, true);
+                    Ok::<_, ()>(())
+                })
+            }));
+            let panic = aborted.expect_err("the failed unit call must abort the transaction");
+            let reason = panic.downcast_ref::<String>().expect("extension failure");
+            assert!(
+                reason.starts_with("Heat::reset wasn't answered"),
+                "{reason}"
+            );
+            assert_eq!(fake.journal.closed(), [(1, true), (1, false)]);
         });
     })
 }

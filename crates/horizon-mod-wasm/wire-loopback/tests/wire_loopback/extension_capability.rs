@@ -493,8 +493,8 @@ fn a_call_the_other_side_cant_complete_answers_the_default() {
     use mod_api::{Extension, HostTransaction, TransactionLifecycle};
     struct Stopped;
     impl mod_api::ExtensionHandler for Stopped {
-        fn call(&self, _: &mut dyn ServerHost, _: u32, _: &[u8]) -> Vec<u8> {
-            Vec::new()
+        fn call(&self, _: &mut dyn ServerHost, _: u32, _: &[u8]) -> Option<Vec<u8>> {
+            None
         }
     }
     let handler = <dyn ChemicalHandler>::proxy(Box::new(Stopped));
@@ -521,6 +521,6 @@ fn a_call_the_other_side_cant_complete_answers_the_default() {
     // A call it can't decode, or a method it doesn't have, is served as nothing.
     let tank = Tank::default();
     let mut world = World;
-    assert!(<dyn ChemicalHandler>::serve(&tank, &mut world, 99, &[]).is_empty());
-    assert!(<dyn ChemicalHandler>::serve(&tank, &mut world, 1, &[0xff]).is_empty());
+    assert!(<dyn ChemicalHandler>::serve(&tank, &mut world, 99, &[]).is_none());
+    assert!(<dyn ChemicalHandler>::serve(&tank, &mut world, 1, &[0xff]).is_none());
 }

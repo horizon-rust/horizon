@@ -28,6 +28,7 @@ pub const CHEMICAL: CapabilityKey<dyn ChemicalHandler> = CapabilityKey::extensio
 pub trait Heat: Send + Sync {
     fn temperature(&self, host: &mut dyn ServerHost) -> f64;
     fn add(&self, host: &mut dyn ServerHost, joules: f64, by: Option<&str>) -> f64;
+    fn reset(&self, host: &mut dyn ServerHost, fail: bool);
 }
 pub const HEAT: CapabilityKey<dyn Heat> = CapabilityKey::extension("test:heat");
 
@@ -40,6 +41,11 @@ static TEMPERATURE: Mutex<f64> = Mutex::new(300.0);
 
 struct HeatBox;
 impl Heat for HeatBox {
+    fn reset(&self, _: &mut dyn ServerHost, fail: bool) {
+        assert!(!fail, "the heat provider stopped");
+        *TEMPERATURE.lock().unwrap() = 300.0;
+    }
+
     fn temperature(&self, _: &mut dyn ServerHost) -> f64 {
         *TEMPERATURE.lock().unwrap()
     }
