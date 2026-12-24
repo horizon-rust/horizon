@@ -1,6 +1,7 @@
-//! The stack of a dropped item a client sees (`ClientHost::client_item_entity_stack`): read from
-//! the entity data the server sent this client, the same data the item is drawn from.
+//! The stack of a dropped item a client sees (`ClientHost::client_item_entity_stack`): the stack
+//! the item is drawn from, which a partial pickup shrinks (`handleTakeItemEntity`).
 use super::Game;
+use horizon_client::entities::ItemEntity;
 use horizon_client::items::ItemStack;
 use horizon_protocol::{entity_data::Value, item::Stack};
 use mod_api::EntityRef;
@@ -22,12 +23,27 @@ fn dropped_item_stack(kind: &str, data: Option<&[(u8, i32, Value)]>) -> Option<O
         })
 }
 
+/// The stack of the dropped item `id` as it is drawn and shrunk by pickups.
+fn drawn_stack<'a>(
+    mut dropped: impl Iterator<Item = &'a ItemEntity>,
+    id: u32,
+) -> Option<ItemStack> {
+    dropped.find(|d| d.id == id).map(|d| d.stack.clone())
+}
+
 impl Game<'_> {
-    /// `ItemEntity.getItem` as this client holds it; `None` for a stale handle, an entity this
+    /// `ItemEntity.getItem` as this client holds it, after any partial pickup; `None` for a stale handle, an entity this
     /// client is not shown, another kind of entity, an empty stack, or one it cannot read.
     pub(super) fn client_item_entity_stack(&self, entity: EntityRef) -> Option<ItemStack> {
         let (kind, _) = self.native_client_tracked(entity)?;
         let id = super::entity_id_to_wire(entity.id());
+        // The drawn item is kept current with the entity data and shrunk by a pickup, as
+        // vanilla's one `ItemEntity.getItem` stack is.
+        if kind == "minecraft:item"
+            && let Some(stack) = drawn_stack(self.dropped.iter(), id as u32)
+        {
+            return Some(stack);
+        }
         let data = self.remote.as_ref()?.entity_mirror.data(id);
         let stack = dropped_item_stack(kind, data)?;
         self.to_stack(&stack)
@@ -46,6 +62,22 @@ mod tests {
         ];
         let stack = dropped_item_stack("minecraft:item", Some(&data)).unwrap();
         assert_eq!(stack.map(|s| s.count), Some(5));
+    }
+
+    #[test]
+    fn a_partly_picked_up_drop_reads_the_shrunk_count() {
+        // The server's entity data still says 5; a pickup of 2 left the drawn stack at 3.
+        let mut drop = ItemEntity::new(
+            9,
+            ItemStack::new("minecraft:stone", 5),
+            Default::default(),
+            Default::default(),
+            0.0,
+        );
+        drop.stack.count -= 2;
+        let dropped = [drop];
+        assert_eq!(drawn_stack(dropped.iter(), 9).map(|s| s.count), Some(3));
+        assert!(drawn_stack(dropped.iter(), 10).is_none());
     }
 
     #[test]
