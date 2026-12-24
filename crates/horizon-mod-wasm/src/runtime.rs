@@ -47,6 +47,16 @@ pub(crate) const DEFAULT_GROUP_MEMORY_MIB: u32 = 1024;
 /// rest is dropped, so a guest cannot make the host copy and log its whole memory.
 const MAX_LOG_INPUT: usize = 5 + 4096;
 
+/// The guest's reason for a refusal, from its reply at the start of `reply` (a length and the
+/// text). Cut like a log line: the length is the guest's, so it could name its whole memory.
+fn refusal_reason(reply: &[u8]) -> String {
+    let Some((length, text)) = reply.split_first_chunk::<4>() else {
+        return "refused".into();
+    };
+    let length = (u32::from_le_bytes(*length) as usize).min(MAX_LOG_INPUT - 5);
+    String::from_utf8_lossy(&text[..length.min(text.len())]).into_owned()
+}
+
 /// Decodes a `HOST_LOG` payload into its level and text: a leading level byte (1..=5) marks
 /// this game's guests'; a bare string is what they sent before it, logged at error. A length
 /// field matching the payload confirms the level byte, so a legacy string whose length low
@@ -1036,8 +1046,9 @@ fn calls_of(
     let len = answer as u32;
     let data = memory.data(&*store);
     if len == mod_api::wire::REFUSED {
-        let reason: String = Reader::new(data.get(ptr..).unwrap_or_default()).take()?;
-        return Err(wasmtime::Error::msg(reason));
+        return Err(wasmtime::Error::msg(refusal_reason(
+            data.get(ptr..).unwrap_or_default(),
+        )));
     }
     let bytes = ptr
         .checked_add(len as usize)
@@ -1879,8 +1890,9 @@ impl WasmMod {
             let bytes = memory.data(&*store).get(ptr..).ok_or_else(|| {
                 CallError::Refused(wasmtime::Error::msg("error reply outside memory"))
             })?;
-            let message: String = Reader::new(bytes).take()?;
-            return Err(CallError::Refused(wasmtime::Error::msg(message)));
+            return Err(CallError::Refused(wasmtime::Error::msg(refusal_reason(
+                bytes,
+            ))));
         }
         let end = ptr
             .checked_add(len as usize)

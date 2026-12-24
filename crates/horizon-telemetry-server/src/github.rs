@@ -31,6 +31,15 @@ pub fn neutralise(text: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '`' => out.push('\''),
+            // `&#64;name` is `@name` once GitHub reads it: a zero-width space keeps every entity
+            // as typed, but for the two this function writes itself.
+            '&' if next.is_some_and(|n| n == '#' || n.is_alphanumeric())
+                && !chars[i..].starts_with(&['&', 'l', 't', ';'])
+                && !chars[i..].starts_with(&['&', 'g', 't', ';']) =>
+            {
+                out.push(c);
+                out.push('\u{200b}');
+            }
             // A zero-width space after `@` or `#` keeps the text and drops the mention or the link.
             '@' | '#' if next.is_some_and(|n| n.is_alphanumeric()) => {
                 out.push(c);
@@ -180,6 +189,16 @@ mod tests {
             assert_eq!(neutralise(&out), out, "idempotent");
             assert_eq!(out.replace('\u{200b}', ""), text, "text stays readable");
         }
+    }
+
+    #[test]
+    fn a_character_reference_cannot_spell_a_mention() {
+        for text in ["&#64;someone", "&#x23;12", "&commat;someone", "&num;12"] {
+            let out = neutralise(text);
+            assert!(out.starts_with("&\u{200b}"), "{out:?}");
+            assert_eq!(neutralise(&out), out);
+        }
+        assert_eq!(neutralise(&neutralise("<b> & c")), "&lt;b&gt; & c");
     }
 
     #[test]
