@@ -5257,10 +5257,19 @@ impl Game<'_> {
             // `DamageSourcePredicate.matches` tests `getDirectEntity`: the
             // projectile itself, whoever shot it.
             let struck_by = attack.direct_projectile(damage_type);
+            // `/damage ... by` a projectile alone makes it the causing entity too.
+            // `AbstractArrow.onHitEntity`: so is an arrow or a trident whose owner is
+            // none or gone (`getOwner() != null ? owner : this`).
+            let ownerless =
+                source.is_none() && (attacker.or(owner).is_some() || causing == 0);
+            let own_cause = struck_by.is_some()
+                && (attack.projectile == Some(causing)
+                    || (attack.projectile_is_arrow && attack.direct.is_none() && ownerless));
+            let source = source.or_else(|| struck_by.clone().filter(|_| own_cause));
             self.combat.criterion_views.push((
                 horizon_client::advancements::DamageView {
                     kind: damage_type.to_owned(),
-                    is_direct: !projectile && struck_by.is_none(),
+                    is_direct: own_cause || (!projectile && struck_by.is_none()),
                     // A rocket's burst names the rocket.
                     direct: if rocket {
                         Some(horizon_client::advancements::EntityView {
