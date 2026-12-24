@@ -4153,6 +4153,9 @@ impl Game<'_> {
                         self.level_set(pos, left)?;
                     }
                 }
+                MobEvent::LowerCauldron { pos } => {
+                    self.lower_cauldron(BlockPos::new(pos[0], pos[1], pos[2]));
+                }
                 MobEvent::Particles { kind, at, count } => {
                     // Mob particle bursts (hearts, smoke, splashes) around a point.
                     if let Some(ty) = horizon_client::particles::ParticleType::from_name(kind) {
@@ -5782,6 +5785,22 @@ impl Game<'_> {
                     if p.take_fire_destroyed() {
                         burned.push(p.clone());
                     }
+                    use horizon_client::arrows::{ArrowEvent, ArrowSound, BlockReaction};
+                    let (pitch, blocks) = p.take_put_out();
+                    let owner = (p.owner, p.guest, p.owner_uuid);
+                    for pos in blocks {
+                        let event = self.projectile_reaction(owner, pos, BlockReaction::PutOut);
+                        arrow_events.extend(event.map(|event| (p.position, event)));
+                    }
+                    arrow_events.extend(pitch.map(|pitch| {
+                        let (sound, volume) = (ArrowSound::Extinguish, 0.7);
+                        let event = ArrowEvent::Sound {
+                            sound,
+                            volume,
+                            pitch,
+                        };
+                        (p.position, event)
+                    }));
                     // AbstractHurtingProjectile.tick ends with createParticleTrail.
                     if super::remote_projectiles::has_smoke_trail(&p.kind) {
                         trails.push(p.position);
@@ -6605,6 +6624,7 @@ impl Game<'_> {
                 BlockReaction::Light(lit) | BlockReaction::LightCandle(lit) => {
                     let _ = self.level_set([pos.x, pos.y, pos.z], lit);
                 }
+                BlockReaction::PutOut => self.put_out_by_block(pos),
             },
             // `AbstractArrow.hitBlockEnchantmentEffects`: the weapon's
             // datapack hit-block effects where the arrow stuck.
