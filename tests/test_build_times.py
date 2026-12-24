@@ -661,6 +661,27 @@ def sample(seconds, cpu="Test CPU", jobs=8, commit="aaaaaaaaa"):
 
 
 class CompareTests(unittest.TestCase):
+    def test_compare_keeps_literal_pipes_in_the_commit_cell(self):
+        timings = {"cold": 10.0, "noop": 1.0, "items": 2.0, "world": 3.0}
+        before = sample(timings)
+        after = sample(timings, commit="bbbbbbbbb")
+        before["commit"]["subject"] = "keep sky scale 0.5 | 0.25"
+        after["commit"]["subject"] = "measure build time"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = Path(tmp, "before.json")
+            new_path = Path(tmp, "after.json")
+            output_path = Path(tmp, "comparison.md")
+            old_path.write_text(json.dumps(before), encoding="utf-8")
+            new_path.write_text(json.dumps(after), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = bt.main(["compare", str(old_path), str(new_path), "--output", str(output_path)])
+            self.assertEqual(result, 0)
+            self.assertIn(
+                r"| Commit | `aaaaaaaaa` keep sky scale 0.5 \| 0.25 | `bbbbbbbbb` measure build time |",
+                output_path.read_text(encoding="utf-8").splitlines(),
+            )
+
     def test_shows_before_after_and_the_change(self):
         a = sample({"cold": 200.0, "noop": 1.0, "items": 20.0, "world": 80.0})
         b = sample({"cold": 150.0, "noop": 1.0, "items": 25.0, "world": 40.0}, commit="bbbbbbbbb")
