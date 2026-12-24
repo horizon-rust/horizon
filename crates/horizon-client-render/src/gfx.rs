@@ -6516,6 +6516,10 @@ impl Renderer {
         if let Some(mesh_terrain) = &mut self.mesh_terrain {
             mesh_terrain.forget_uploads();
         }
+        // Its arena ranges' seen bits were to be cleared, as after `abandon_frame`.
+        if let Some(quads) = &mut self.quad_cull {
+            quads.remake();
+        }
         for section in self.sections.values_mut() {
             section.sort.forget();
         }
@@ -14704,6 +14708,7 @@ impl Renderer {
             }
             if first_frame {
                 startup_step(format_args!("presenting the first frame"));
+                device::log_presenting(&self.info, self.config.present_mode);
             }
             self.queue.present(surface_frame);
             if self.hdr.is_some()
