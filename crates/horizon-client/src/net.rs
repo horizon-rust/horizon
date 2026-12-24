@@ -3815,17 +3815,18 @@ mod tests {
         crate::raw_payloads::Endpoint,
         ingress::Producer<Event>,
     ) {
-        configure_announced(name, payloads, initial, None, negotiation)
+        configure_announced(name, payloads, initial, None, negotiation, &[])
     }
 
     /// [`configure_on`] with a server that names its `build` before negotiating, as one
-    /// does since crate::build_mismatch.
+    /// does since crate::build_mismatch, and sends `registries`.
     fn configure_announced(
         name: &str,
         payloads: &Arc<crate::raw_payloads::Transport>,
         initial: bool,
         build: Option<&str>,
         negotiation: &[Vec<u8>],
+        registries: &[cfg::RegistryData],
     ) -> (
         Result<Dynamic, Reason>,
         crate::raw_payloads::Endpoint,
@@ -3887,6 +3888,9 @@ mod tests {
                 horizon_protocol::payload_negotiation::CHANNEL,
                 control.clone(),
             ));
+        }
+        for registry in registries {
+            let _ = server.send(&cfg::Clientbound::RegistryData(registry.clone()).encode());
         }
         let _ = server.send(&cfg::Clientbound::FinishConfiguration(Empty).encode());
         let result = thread.join().unwrap();
@@ -3958,6 +3962,112 @@ mod tests {
         assert!(result.err().unwrap().text.contains("missing response"));
     }
 
+    /// #27794: a limbo behind a proxy sends whole numbers in the smallest tag that holds them,
+    /// which vanilla reads as numbers; then the lobby configures the connection again, with
+    /// vanilla's own tags. Each configuration is read as its own server sent it.
+    #[test]
+    fn two_configurations_in_a_row_read_numbers_of_any_tag() {
+        use crate::lan::data::world::Definitions;
+        use horizon_core::nbt::Tag;
+        use horizon_protocol::payload_negotiation::{Control, Manifest};
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
+        let double = |v: f64| Tag::Double(v.to_bits());
+        let one = |registry: &str, id: &str, data: Tag| cfg::RegistryData {
+            registry: format!("minecraft:{registry}"),
+            entries: vec![cfg::RegistryEntry {
+                id: id.into(),
+                data: Some(data),
+            }],
+        };
+        // The last keyframe's ticks, and the tags for a small, a middling and a zero number.
+        let server = |timeline: &str, small: Tag, middling: Tag, zero: Tag| {
+            let key = |ticks: &Tag, value: f64| {
+                Tag::compound([("ticks", ticks.clone()), ("value", double(value))])
+            };
+            let track = Tag::compound([(
+                "keyframes",
+                Tag::List(vec![key(&zero, 0.25), key(&small, 0.5)]),
+            )]);
+            vec![
+                one(
+"world_clock",
+"minecraft:overworld",
+Tag::Compound(Default::default()),
+),
+                one(
+                    "timeline",
+                    timeline,
+                    Tag::compound([
+                        ("clock", Tag::String("minecraft:overworld".into())),
+                        ("period_ticks", middling.clone()),
+                        (
+                            "time_markers",
+                            Tag::compound([("minecraft:wake_up_from_sleep", zero.clone())]),
+                        ),
+                        (
+                            "tracks",
+                            Tag::compound([("minecraft:visual/star_brightness", track)]),
+                        ),
+                    ]),
+                ),
+                one(
+                    "dimension_type",
+                    "minecraft:overworld",
+                    Tag::compound([
+                        ("min_y", zero.clone()),
+                        ("height", middling.clone()),
+                        ("logical_height", middling),
+                        ("monster_spawn_block_light_limit", zero),
+                        ("has_skylight", Tag::Byte(0)),
+                        ("has_ceiling", Tag::Byte(1)),
+                    ]),
+                ),
+            ]
+        };
+        let payloads =
+            crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
+        let offer = [Control::Offer(Manifest::default()).encode().unwrap()];
+        for (initial, timeline, small, sent) in [
+            (
+                true,
+                "limbo:day",
+                92,
+                server("limbo:day", Tag::Byte(92), Tag::Short(256), Tag::Byte(0)),
+            ),
+            (
+                false,
+                "minecraft:day",
+                93,
+                server("minecraft:day", Tag::Int(93), Tag::Int(256), Tag::Int(0)),
+            ),
+        ] {
+            let (result, ..) = configure_announced(
+                "two-configurations",
+                &payloads,
+                initial,
+                None,
+                &offer,
+                &sent,
+            );
+            let registries = result.unwrap_or_else(|error| panic!("{timeline}: {}", error.text));
+            let definitions = Definitions::received(&registries).unwrap();
+            assert_eq!(
+                definitions.timelines.keys().collect::<Vec<_>>(),
+                [timeline],
+                "only this configuration's entries"
+            );
+            let day = &definitions.timelines[timeline];
+            let ticks: Vec<i32> = day.tracks[0].keyframe_ticks().collect();
+            assert_eq!(ticks, [0, small]);
+            let dimension = registries.dimension(0);
+            assert_eq!((dimension.min_y, dimension.height), (0, 256));
+            assert!(!dimension.has_skylight && dimension.has_ceiling);
+            let (_, json) = registries.dimension_json(0).unwrap();
+            assert_eq!(json["monster_spawn_block_light_limit"], 0);
+            assert_eq!(json["has_skylight"], false);
+        }
+    }
+
     /// A Horizon server of another build that can't negotiate: the refusal names both builds, and
     /// one that never named its build is older. Never retried.
     #[test]
@@ -3979,6 +4089,7 @@ mod tests {
                 true,
                 server,
                 &[vec![0, RAW_PROTOCOL + 1]],
+                &[],
             );
             let error = result.err().unwrap();
             assert!(
@@ -4022,7 +4133,7 @@ mod tests {
         let payloads =
             crate::raw_payloads::Transport::new(local, crate::raw_payloads::Side::Client);
         let (result, ..) =
-            configure_announced("missing-mod", &payloads, true, None, &[] as &[Vec<u8>]);
+            configure_announced("missing-mod", &payloads, true, None, &[], &[]);
         let error = result.err().unwrap();
         assert_eq!(
             error.text.lines().next(),

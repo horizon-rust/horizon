@@ -298,12 +298,20 @@ impl Dynamic {
     /// [`MAX_REGISTRY_BYTES`] charged bytes (registry and entry names plus
     /// entry NBT heap). A refused packet changes nothing; replacing the
     /// registry with a smaller one is always allowed. The network path uses
-    /// this to end the connection on a server past the caps.
+    /// this to end the connection on a server past the caps. The kept data's
+    /// whole numbers are ints (see `widen_numbers`).
     pub fn try_add(&mut self, packet: RegistryData) -> std::result::Result<(), String> {
         if !self.counted {
             self.recount();
         }
-        let RegistryData { registry, entries } = packet;
+        let RegistryData {
+            registry,
+            mut entries,
+        } = packet;
+        let vanilla = registry.starts_with("minecraft:");
+        for data in entries.iter_mut().filter_map(|e| e.data.as_mut()) {
+            widen_numbers(data, false, vanilla);
+        }
         let new_charge = Self::entries_charge(entries.iter().map(|e| (e.id.as_str(), &e.data)))
             .saturating_add(registry.len());
         let (old_len, old_charge) = match self.registries.get(&registry) {
@@ -442,6 +450,130 @@ impl Dynamic {
             };
         }
         d
+    }
+}
+/// The fields of vanilla's synchronized registries that hold numbers and never a boolean,
+/// sorted. The numbers of a list count as the list's field.
+const NUMBER_FIELDS: &[&str] = &[
+    "added",
+    "ambient_light",
+    "amount",
+    "anvil_cost",
+    "base",
+    "base_amplitude",
+    "base_octave",
+    "block_search_extent",
+    "button_width",
+    "chance",
+    "charge",
+    "columns",
+    "comparator_output",
+    "coordinate_scale",
+    "count",
+    "cubic_bezier",
+    "direction",
+    "downfall",
+    "duration",
+    "energy_budget",
+    "exhaustion",
+    "factor",
+    "fuse",
+    "height",
+    "high_chance",
+    "horizontal_power",
+    "item_damage_per_use",
+    "length_in_seconds",
+    "logical_height",
+    "max",
+    "max_amplifier",
+    "max_damage",
+    "max_delay",
+    "max_exclusive",
+    "max_inclusive",
+    "max_level",
+    "max_ticks",
+    "min",
+    "min_amplifier",
+    "min_damage",
+    "min_delay",
+    "min_duration",
+    "min_inclusive",
+    "min_y",
+    "minecraft:audio/music_volume",
+    "minecraft:gameplay/creature_world_gen_spawn_probability",
+    "minecraft:gameplay/sky_light_level",
+    "minecraft:visual/cloud_height",
+    "minecraft:visual/fog_end_distance",
+    "minecraft:visual/fog_start_distance",
+    "minecraft:visual/sky_light_factor",
+    "monster_spawn_block_light_limit",
+    "monster_spawn_light_level",
+    "movement_scale",
+    "offset",
+    "per_level_above_first",
+    "period_ticks",
+    "pitch",
+    "plateau",
+    "power",
+    "priority",
+    "probability",
+    "push_sound_cooldown",
+    "push_sound_impulse_threshold",
+    "radius",
+    "range",
+    "scale",
+    "seed",
+    "setup_ticks",
+    "slow_scale",
+    "speed",
+    "temperature",
+    "threshold",
+    "tick_chance",
+    "tick_delay",
+    "ticks",
+    "uncertainty",
+    "use_duration",
+    "values",
+    "variety",
+    "vertical_power",
+    "volume",
+    "weight",
+    "width",
+];
+/// Turns the bytes and shorts of a registry entry that are numbers into ints. Vanilla's codecs
+/// read a number from any numeric tag (`NbtOps.getNumberValue`), and some limbo servers send
+/// each whole number in the smallest one that holds it, while the readers of [`Dynamic`]'s data
+/// take a byte for a boolean, all that vanilla's own encoder writes as one. So a byte is a
+/// number if it is neither 0 nor 1, or if its field in a `vanilla` registry always holds one.
+fn widen_numbers(tag: &mut Tag, number: bool, vanilla: bool) {
+    match tag {
+        Tag::Byte(v) if number || !matches!(*v, 0 | 1) => *tag = Tag::Int(i32::from(*v)),
+        Tag::Short(v) => *tag = Tag::Int(i32::from(*v)),
+        Tag::List(items) => {
+            for item in items {
+                widen_numbers(item, number, vanilla);
+            }
+        }
+        Tag::Compound(map) => {
+            for (key, value) in map {
+                let field = match value {
+                    // `Timeline.timeMarkers`: a marker is its ticks, or a compound with them.
+                    Tag::Compound(markers) if vanilla && *key == "time_markers".into() => {
+                        for marker in markers.values_mut() {
+                            widen_numbers(marker, true, vanilla);
+                        }
+                        continue;
+                    }
+                    Tag::Byte(_) | Tag::List(_) if vanilla => {
+                        let key = key.to_string_lossy();
+                        NUMBER_FIELDS.binary_search(&key.as_str()).is_ok()
+                    }
+                    _ => false,
+                };
+                widen_numbers(value, field, vanilla);
+            }
+        }
+        _ => {}
     }
 }
 /// A dimension type's tag as JSON (see `Dynamic::dimension_json`).
