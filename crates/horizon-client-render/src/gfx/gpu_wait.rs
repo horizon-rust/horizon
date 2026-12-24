@@ -43,15 +43,20 @@ pub(super) fn wait(
 
 /// Before a surface used on `device` is configured again or dropped: the GPU finishes its
 /// work, so that wgpu's own wait has nothing left to wait for. Other graphics APIs wait in
-/// wgpu, as long as it takes. A driver that never finishes ends the game with a message.
+/// wgpu, as long as it takes. A driver that never finishes ends the game with a
+/// crash report and the world saved, as one that hangs at the start does.
 pub(super) fn before_surface_change(device: &wgpu::Device) {
-    if cut_short(device) && wait(device, None, None).is_err() && !std::thread::panicking() {
-        panic!(
+    if cut_short(device) && wait(device, None, None).is_err() {
+        let message = format!(
             "the graphics driver stopped answering: the GPU did not finish its work in {:?}. \
              Update your GPU driver and start again; if the GPU is only slow, set \
              HORIZON_DEVICE_OPEN_TIMEOUT to more seconds",
             device_open_timeout()
         );
+        crate::crash::end_from_worker(message.clone());
+        if !std::thread::panicking() {
+            panic!("{message}");
+        }
     }
 }
 
