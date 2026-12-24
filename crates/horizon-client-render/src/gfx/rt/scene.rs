@@ -835,8 +835,8 @@ impl RayScene {
                 return;
             }
         }
-        // Room for all this frame builds in one growth: a store grown in steps keeps each one
-        // before it until the frame is submitted.
+        // One growth a frame, for all it builds: each store before the last one stays in memory
+        // until the frame is submitted.
         let mut counted = FxHashSet::default();
         let added = (self.dirty.iter())
             .filter(|part| counted.insert(**part))
@@ -848,7 +848,7 @@ impl RayScene {
             })
             .take(BUILDS_PER_FRAME)
             .sum();
-        self.slots.reserve(added, |vertices| {
+        let mut grew = self.slots.reserve(added, |vertices| {
             let grown = (self.unpacker).fit(device, encoder, vertices, look_buffer);
             self.generation += u64::from(grown);
             grown
@@ -871,6 +871,12 @@ impl RayScene {
             {
                 Some(s) => {
                     let quads = layer.quads(s);
+                    // No free range left takes it: it waits for the next frame, which may grow
+                    // the store again.
+                    if grew && !self.slots.fits(u64::from(quads) * 4) {
+                        taken -= 1;
+                        break;
+                    }
                     // A part meshed again leaves its old slot: its old BLAS goes from the
                     // TLAS below, before anything traces the part written over it. A store
                     // too small grows here, before this frame's unpack pass writes into it.
@@ -880,6 +886,7 @@ impl RayScene {
                         // Asked only for a larger store: true is a new one.
                         let grown = unpacker.fit(device, encoder, vertices, look_buffer);
                         *generation += u64::from(grown);
+                        grew |= grown;
                         grown
                     });
                     // Only with a slot: a full store makes no BLAS each frame a part waits.
@@ -1621,12 +1628,16 @@ impl<K: Copy + Eq + std::hash::Hash> Slots<K> {
     }
 
     /// Grows the store once where its free ranges together hold fewer than `vertices`. Without
-    /// the video memory for that it stays, and `alloc` asks for what one part needs.
-    fn reserve(&mut self, vertices: u64, grow: impl FnOnce(u64) -> bool) {
+    /// the video memory for that it stays, and `alloc` asks for what one part needs. Whether it
+    /// grew.
+    fn reserve(&mut self, vertices: u64, grow: impl FnOnce(u64) -> bool) -> bool {
         let free: u64 = self.free.iter().map(|r| r.1).sum();
-        if vertices > free {
-            self.grow_by(vertices - free, grow);
-        }
+        vertices > free && self.grow_by(vertices - free, grow)
+    }
+
+    /// Whether a free range takes a slot of `vertices`.
+    fn fits(&self, vertices: u64) -> bool {
+        self.free.iter().any(|r| r.1 >= vertices)
     }
 
     /// A slot of `vertices` for part `key` in place of its old one, the first that fits, in
@@ -1935,15 +1946,28 @@ mod tests {
     #[test]
     fn a_store_reserved_for_a_frame_grows_once() {
         let mut slots = Slots::new(2 * STORE_STEP, MOST_STORE);
-        slots.reserve(5 * STORE_STEP, grows);
+        assert!(slots.reserve(5 * STORE_STEP, grows));
         for part in [A, B, C, A_CLEAR] {
             let at = slots.alloc(part, STORE_STEP, |_| panic!("grown again"));
             assert!(at.is_some());
         }
         // Refused, it may still grow for a single part.
-        slots.reserve(9 * STORE_STEP, |_| false);
+        assert!(!slots.reserve(9 * STORE_STEP, |_| false));
         let more = slots.alloc(((3, 0, 0), Layer::Solid), 2 * STORE_STEP, grows);
         assert_eq!(more, Some(4 * STORE_STEP));
+    }
+
+    #[test]
+    fn room_in_pieces_does_not_fit_a_part() {
+        let mut slots = Slots::new(32, 32);
+        for part in [A, B, C] {
+            slots.alloc(part, 8, grows);
+        }
+        slots.free(B);
+        // 8 free between A and C, 8 after C.
+        assert!(!slots.reserve(16, |_| panic!("enough in all")));
+        assert!(slots.fits(8));
+        assert!(!slots.fits(16));
     }
 
     #[test]
