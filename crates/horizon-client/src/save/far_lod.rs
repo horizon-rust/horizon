@@ -389,8 +389,9 @@ impl SaveDir {
     }
     /// Whether chunk `x z` is known to be saved: `Some(true)` for a pending
     /// chunk/tag write or existing Anvil record, `Some(false)` for a pending
-    /// delete/proto or missing Anvil record, and `None` on native backends
-    /// where existence is checked during `lod_saved_coarsest`.
+    /// delete/proto or missing Anvil record, and `None` where only
+    /// `lod_saved_coarsest` can tell: on native backends, and while the
+    /// chunk's region is being written.
     pub(super) fn saved_chunk_present(&self, x: i32, z: i32) -> Option<bool> {
         if let Ok(pending) = self.pending.lock()
             && let Some((_, record)) = pending.get(&(Folder::Region, x, z))
@@ -400,7 +401,7 @@ impl SaveDir {
         if self.backend.is_some() {
             return None;
         }
-        Some(self.far_timestamp(x, z).is_some())
+        Some(self.far_saved_at(x, z)?.is_some())
     }
     /// Chunk `x z`'s saved columns reduced to a single `16`-wide column for
     /// coarse tiles (`stride = 32, 64`). Reads `lod_decoded` and
@@ -1683,6 +1684,11 @@ mod tests {
         assert_eq!(s32[0].spans.last().unwrap().max, 180);
         assert_eq!(s32[1].spans.last().unwrap().max, 61);
         assert_ne!(s32[0].spans.last().unwrap().state, marker);
+
+        // A save at work on the region hides nothing: the tower stays, not the generator's terrain.
+        let busy = super::super::far_regions::writing(&save.regions, (0, 0));
+        assert_eq!(sampler.grid(0, 0, 32, 1)[0].spans.last().unwrap().max, 180);
+        drop(busy);
 
         // stride = 64 (4x4 chunks): tower rooted on flat ground still survives at stride = 64!
         let s64 = sampler.grid(0, 0, 64, 1);
