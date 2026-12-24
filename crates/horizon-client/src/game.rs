@@ -1963,6 +1963,9 @@ struct Game<'a> {
     /// The armor stands a mob's living-entity search can pick this tick
     /// ([`horizon_client::mobs::MobWorld::armor_stands`]), rebuilt with `leash_boats`.
     stand_targets: Vec<(u32, horizon_client::mobs::TargetInfo)>,
+    /// Collidable mod-declared general entities for this tick's mob movement
+    /// ([`horizon_client::mobs::MobWorld::solid_entities`]), rebuilt with `leash_boats`.
+    solid_general_entities: Vec<(u32, Option<u32>, horizon_core::geometry::Aabb)>,
     boat_models: boats::BoatModels,
     /// EndCrystalModel's baked layer.
     crystal_model: Option<horizon_client::mobs::Part>,
@@ -12267,6 +12270,7 @@ impl<'a> Game<'a> {
             boats: Default::default(),
             leash_boats: Vec::new(),
             stand_targets: Vec::new(),
+            solid_general_entities: Vec::new(),
             boat_models: prepared.boat_models,
             crystal_model: prepared.crystal_model,
             cushion_model: prepared.cushion_model,

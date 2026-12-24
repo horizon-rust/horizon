@@ -83,7 +83,7 @@ its result is advisory; this job is still the check.
 
 **Platform-specific harnesses.** A harness listed under `linux_only` in `tools/parity_hosts.json` gives
 different results on macOS for a reason that is not a Horizon bug (the reason is printed). `parity.py` skips it on
-other platforms unless it is named on the command line. Today it holds only `save_roundtrip` (it needs `vscreen`):
+other platforms unless it is named on the command line. It is empty today:
 `options`, `chunk_generation`, `world_border_render` and `mob_ai`, which once differed on macOS through the
 platform's libm, pass on the Mac mini since `horizon_core::jmath` computes what HotSpot computes (checked
 2026-10-14).
