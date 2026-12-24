@@ -68,6 +68,7 @@ descriptors. Signalled (a cancelled job: SIGINT, then SIGTERM), it ends that who
   python3 tools/compile_lock.py build -- cargo build --release ...
 """
 
+import functools
 import os
 import re
 import signal
@@ -502,12 +503,30 @@ class Hurry:
         return False
 
 
-def join(thread):
-    """`thread.join()` for the main thread that still answers signals. Python runs a signal's handler in the main thread
-    only, but the kernel may deliver the signal to another one (a watchdog that has just started ps, say), and then
-    nothing wakes an untimed join: the handler waits as long as the thread lives. A sleep that ends lets it run."""
-    while thread.is_alive():
-        time.sleep(0.02)
+STOP_SIGNALS = [getattr(signal, name) for name in Hurry.NAMES if hasattr(signal, name)]
+
+
+def start_helper(thread):
+    """Start a thread that never receives SIGINT, SIGTERM or SIGHUP, which it inherits blocked. The kernel may give a
+    process's signal to any thread that takes it (a watchdog that has just started ps, say), but Python runs the
+    handler in the main thread only, which nothing then wakes from a read or a join: only the main thread may take
+    one. A child the thread starts needs `preexec_fn=unblocked()`, or it inherits them blocked too."""
+    if not hasattr(signal, "pthread_sigmask"):
+        thread.start()
+        return
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        thread.start()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def unblocked():
+    """A subprocess's preexec_fn: in a thread with the signals blocked, one that unblocks them for the child; else
+    None. (Unblocking them around the start instead would let this thread take one just then.)"""
+    if not hasattr(signal, "pthread_sigmask") or not signal.pthread_sigmask(signal.SIG_BLOCK, []) & set(STOP_SIGNALS):
+        return None
+    return functools.partial(signal.pthread_sigmask, signal.SIG_UNBLOCK, STOP_SIGNALS)
 
 
 def group_alive(pgid, timeout=PROBE_TIMEOUT, hurry=None):

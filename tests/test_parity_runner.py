@@ -431,6 +431,46 @@ class ParityRunnerTests(unittest.TestCase):
             os.kill(pid, signal.SIGKILL)
         self.assertTrue(gone, "the child outlived the cleanup")
 
+    @unittest.skipUnless(hasattr(signal, "pthread_sigmask"), "signals blocked per thread")
+    def test_a_cancelled_prebuild_ends_while_its_cargo_runs_are_quiet(self):
+        # Two lanes and an armed limit, so both kinds of helper thread run while the main thread reads the stderr of a
+        # Cargo that prints nothing. The runs take the signals themselves, whichever thread started them.
+        from tests.test_compile_lock import process_gone
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        cargo = ("import os, pathlib, signal, sys, time; blocked = signal.pthread_sigmask(signal.SIG_BLOCK, []); "
+                 f"file = pathlib.Path({str(folder)!r}, sys.argv[1]); part = file.with_suffix('.part'); "
+                 "part.write_text(f'{os.getpid()} {len(blocked)}'); part.rename(file); time.sleep(120)")
+        script = textwrap.dedent(f"""
+            import sys
+            from unittest import mock
+            sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})
+            from tools import parity
+            parity.exit_on_termination()
+            commands = [[sys.executable, "-c", {cargo!r}, name] for name in ("one", "two")]
+            with mock.patch.object(parity, "target_packages", return_value={{}}), \\
+                    mock.patch.object(parity, "prebuild_commands", return_value=commands), \\
+                    mock.patch.object(parity, "prebuild_lanes", return_value=[[(1, commands[0])], [(2, commands[1])]]), \\
+                    mock.patch.object(parity, "sccache_stats", return_value=None), \\
+                    mock.patch.object(parity.compile_lock, "active", return_value=False):
+                parity.prebuild([], 2)
+        """)
+        process = subprocess.Popen([sys.executable, "-c", script], env=dict(os.environ, HORIZON_COMPILE_LOCK_ROLE="main"),
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (process.poll() is None and process.kill(), process.wait()))
+        runs = [folder / "one", folder / "two"]
+        deadline = time.monotonic() + 60
+        while not all(run.exists() for run in runs) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        started = [[int(value) for value in run.read_text().split()] for run in runs]
+        for pid, _ in started:
+            self.addCleanup(lambda pid=pid: process_gone(pid, 0) or os.kill(pid, signal.SIGKILL))
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=60), 128 + signal.SIGTERM)
+        for pid, blocked in started:
+            self.assertEqual(blocked, 0)
+            self.assertTrue(process_gone(pid), "a Cargo run outlived the cleanup")
+
     def test_the_prebuild_machine_and_cache_lines(self):
         self.assertEqual(parity.describe_machine(12, (3.14, 2.0, 1.0), (9.0, 6.5, 2.25)),
                          "machine: 12 CPUs, load (1/5/15 min) at start 3.1 2.0 1.0, end 9.0 6.5 2.2")
@@ -841,8 +881,7 @@ class ParityRunnerTests(unittest.TestCase):
             def __init__(self, *args):
                 pass
 
-            start = cancel = lambda self: None
-            is_alive = lambda self: False
+            start = cancel = join = lambda self: None
 
         patches = [mock.patch.object(parity.threading, "Timer", Timer),
                    mock.patch.object(parity, "PREBUILD_LIMIT", {"main": 0.5})]

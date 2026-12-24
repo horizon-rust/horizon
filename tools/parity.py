@@ -990,7 +990,8 @@ def prebuild(artifacts, jobs, tests=()):
                     process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.PIPE, text=True,
                                                encoding=locale.getpreferredencoding(False), errors="replace",
-                                               start_new_session=os.name != "nt")
+                                               start_new_session=os.name != "nt",
+                                               preexec_fn=compile_lock.unblocked())
                     running.add(process)
                 with process:
                     # The line loop blocks while Cargo is quiet, so a timer ends a run past the limit.
@@ -998,10 +999,10 @@ def prebuild(artifacts, jobs, tests=()):
                         expired.set()
                         compile_lock.stop_group(process)
                     watchdog = threading.Timer(max(0, deadline - time.monotonic()), stop) if deadline else None
-                    if watchdog:
-                        watchdog.daemon = True
-                        watchdog.start()
                     try:
+                        if watchdog:
+                            watchdog.daemon = True
+                            compile_lock.start_helper(watchdog)
                         lines = [(time.monotonic(), line) for line in process.stderr]
                         if watchdog:
                             # Stderr can close before Cargo exits, so the deadline stays armed until Cargo has
@@ -1010,16 +1011,16 @@ def prebuild(artifacts, jobs, tests=()):
                             # and the turn released.
                             compile_lock.wait_exited(process)
                             watchdog.cancel()
-                            compile_lock.join(watchdog)
+                            watchdog.join()
                         process.wait()
                         with lock:
                             running.discard(process)
                     except BaseException:
                         # A cancelled job's next signal must not cut this short: it only shortens the grace.
                         with compile_lock.Hurry():
-                            if watchdog:
+                            if watchdog and watchdog.ident:
                                 watchdog.cancel()
-                                compile_lock.join(watchdog)
+                                watchdog.join()
                             compile_lock.stop_group(process)  # its whole group, as subprocess.run kills the process
                         raise
                 return process.returncode, lines
@@ -1077,10 +1078,10 @@ def prebuild(artifacts, jobs, tests=()):
             threads = [threading.Thread(target=run_beside, args=(lane,), daemon=True) for lane in lanes[1:]]
             try:
                 for thread in threads:
-                    thread.start()
+                    compile_lock.start_helper(thread)
                 run_lane(lanes[0])
                 for thread in threads:
-                    compile_lock.join(thread)
+                    thread.join()
             except BaseException:
                 with compile_lock.Hurry():
                     with lock:
@@ -1090,7 +1091,7 @@ def prebuild(artifacts, jobs, tests=()):
                         compile_lock.stop_group(process)
                     for thread in threads:
                         if thread.ident:
-                            compile_lock.join(thread)
+                            thread.join()
                 raise
             if failures:
                 raise failures[0]
@@ -1191,7 +1192,8 @@ def sccache_stats(environment):
         with tempfile.TemporaryFile() as output:
             # run kills and reaps the probe on its timeout and on an interrupt, which still ends parity.py.
             result = subprocess.run([program, "--show-stats"], stdin=subprocess.DEVNULL, stdout=output,
-                                    stderr=subprocess.DEVNULL, timeout=10)
+                                    stderr=subprocess.DEVNULL, timeout=10,
+                                    preexec_fn=compile_lock.unblocked())
             output.seek(0)
             text = output.read().decode("utf-8", errors="replace")
         counts = dict((name, int(value)) for name, value in SCCACHE_COUNTS.findall(text))
