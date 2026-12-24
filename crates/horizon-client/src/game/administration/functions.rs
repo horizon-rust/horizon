@@ -321,10 +321,23 @@ impl PackStack {
         below.push(&self.content);
         (below, above)
     }
+    fn drop_skipped_recipes(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
+        if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
+            files.retain(|key, versions| skipped.retain(key, versions));
+        }
+    }
+
+    fn drop_skipped_files(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
+        self.drop_skipped_recipes(files);
+        if let Some(skipped) = self.skipped_files.get() {
+            skipped.take_out(files, &mut BTreeMap::new());
+        }
+    }
+
     /// Takes the mods' invalid files out of the content tables' layers, `upper` lying over
     /// `lower`: a skipped file goes from the layer that supplies it, so a good one under a mod's
     /// own pack stays. Vanilla's own is read from the resource root, below them all.
-    fn drop_skipped_files(
+    fn drop_skipped_layers(
         &self,
         lower: &mut BTreeMap<String, Vec<Vec<u8>>>,
         upper: &mut BTreeMap<String, Vec<Vec<u8>>>,
@@ -337,8 +350,8 @@ impl PackStack {
                 versions.truncate(versions.len().saturating_sub(count));
                 !versions.is_empty()
             });
-            upper.retain(|key, versions| skipped.retain(key, versions));
         }
+        self.drop_skipped_recipes(upper);
         if let Some(skipped) = self.skipped_files.get() {
             skipped.take_out(lower, upper);
         }
@@ -405,7 +418,7 @@ pub(super) fn content_overlay(stack: &PackStack) -> Vec<(String, Vec<Vec<u8>>)> 
     let (mut packs, above) = stack.overlay_layers();
     packs.extend(above);
     let mut files = DataStore::load(&packs).files;
-    stack.drop_skipped_files(&mut files, &mut BTreeMap::new());
+    stack.drop_skipped_files(&mut files);
     files.into_iter().collect()
 }
 
@@ -431,7 +444,7 @@ pub(super) fn overlay_files(
     let mut files = DataStore::load(&base).files;
     let mut store = DataStore::load(&above);
     // Before the mods' files come between the two: `above` may supply the file to take out.
-    stack.drop_skipped_files(&mut files, &mut store.files);
+    stack.drop_skipped_layers(&mut files, &mut store.files);
     for (path, bytes) in contributed {
         if let Err(e) = serde_json::from_slice::<Box<serde_json::value::RawValue>>(&bytes) {
             log::warn!("Horizon: a native mod's data pack file {path} is not JSON, skipped: {e}");
