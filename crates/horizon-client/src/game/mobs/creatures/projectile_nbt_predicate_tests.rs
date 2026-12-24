@@ -506,3 +506,61 @@ fn a_dragon_killed_by_damage_without_by_has_no_direct_entity() {
         assert!(!game.adv.progress.has(ID, "crystal"));
     });
 }
+
+/// A projectile hits the player: `entity_hurt_player`'s direct entity is that
+/// projectile (`DamageSource.getDirectEntity`), by its type and its compound, and
+/// the source entity is still the shooter. `minecraft:spit` is not in
+/// `#is_projectile`, but its source names the spit all the same.
+#[test]
+#[ignore = "daily"]
+fn a_projectile_that_hurts_the_player_is_the_direct_entity() {
+    let arrow = || ProjectileKind::Arrow {
+        base_damage: 2.0,
+        critical: true,
+        effect: None,
+    };
+    for (kind, id, compound) in [
+        (arrow(), "minecraft:arrow", "{crit:1b}"),
+        (ProjectileKind::SmallFireball, "minecraft:small_fireball", "{}"),
+        (ProjectileKind::LlamaSpit, "minecraft:llama_spit", "{}"),
+    ] {
+        let criteria = format!(
+            r#"
+        "struck": {{"trigger": "minecraft:entity_hurt_player", "conditions": {{"damage": {{"type":
+            {{"is_direct": false,
+              "direct_entity": {{"minecraft:entity_type": "{id}", "minecraft:nbt": "{compound}"}},
+              "source_entity": {{"minecraft:entity_type": "minecraft:skeleton"}}}}}}}}}},
+        "snowball": {{"trigger": "minecraft:entity_hurt_player", "conditions": {{"damage": {{"type":
+            {{"direct_entity": {{"minecraft:entity_type": "minecraft:snowball"}}}}}}}}}},
+        "shooter": {{"trigger": "minecraft:entity_hurt_player", "conditions": {{"damage": {{"type":
+            {{"direct_entity": {{"minecraft:entity_type": "minecraft:skeleton"}}}}}}}}}}"#
+        );
+        with_criteria("player-struck", &criteria, |game| {
+            let skeleton = game
+                .res
+                .mob_types()
+                .get("minecraft:skeleton")
+                .unwrap()
+                .clone();
+            game.mobs
+                .push(Mob::new(92, skeleton, Vec3::new(4.5, 64.0, 0.5), 0.0));
+            let mut shot =
+                Projectile::new(kind.clone(), Vec3::new(1.0, 65.0, 0.5), Some(Who::Mob(92)));
+            shot.id = 304;
+            shot.velocity = Vec3::new(-1.5, 0.0, 0.0);
+            game.projectile_hit(
+                &shot,
+                Hit::Entity {
+                    who: Who::Player,
+                    at: shot.position,
+                },
+            )
+            .unwrap();
+            let events = std::mem::take(&mut game.player.as_mut().unwrap().events);
+            game.record_combat(&events);
+            assert!(game.adv.progress.has(ID, "struck"), "{id}");
+            assert!(!game.adv.progress.has(ID, "snowball"), "{id}");
+            assert!(!game.adv.progress.has(ID, "shooter"), "{id}");
+        });
+    }
+}

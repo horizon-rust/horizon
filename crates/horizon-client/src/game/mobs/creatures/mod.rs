@@ -5136,6 +5136,8 @@ impl Game<'_> {
             None => self.current_attack(),
         };
         attack.projectile = self.combat.attack().projectile;
+        attack.projectile_entity = self.combat.attack().projectile_entity;
+        attack.direct_nbt = self.combat.attack().direct_nbt.clone();
         attack.direct = self.combat.attack().direct;
         attack.position = from;
         attack.projectile_weapon = self.combat.attack().projectile_weapon.clone();
@@ -5252,11 +5254,14 @@ impl Game<'_> {
                 .or(owner)
                 .and_then(|id| self.mob_index.get(&self.mobs, id))
                 .map(|m| self.mob_entity(m));
+            // `DamageSourcePredicate.matches` tests `getDirectEntity`: the
+            // projectile itself, whoever shot it.
+            let struck_by = attack.direct_projectile(damage_type);
             self.combat.criterion_views.push((
                 horizon_client::advancements::DamageView {
                     kind: damage_type.to_owned(),
-                    // Arrows and the like name no direct entity here; a
-                    // rocket's burst names the rocket.
+                    is_direct: !projectile && struck_by.is_none(),
+                    // A rocket's burst names the rocket.
                     direct: if rocket {
                         Some(horizon_client::advancements::EntityView {
                             kind: "minecraft:firework_rocket".to_owned(),
@@ -5264,9 +5269,8 @@ impl Game<'_> {
                             ..Default::default()
                         })
                     } else {
-                        source.clone().filter(|_| !projectile)
+                        struck_by.or_else(|| source.clone().filter(|_| !projectile))
                     },
-                    is_direct: !projectile,
                     source,
                     original: amount,
                     actual: outcome.dealt,

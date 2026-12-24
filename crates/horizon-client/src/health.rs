@@ -765,6 +765,9 @@ pub struct Attack {
     pub living_cause: Option<crate::mobs::Who>,
     /// The projectile delivering this hit, if any (`DamageSource.getDirectEntity`).
     pub projectile: Option<i32>,
+    /// That projectile's entity type and its position as it hit, for the predicates that
+    /// test the direct entity; `direct_nbt` holds its compound.
+    pub projectile_entity: Option<(&'static str, [f64; 3])>,
     /// Whether that actual projectile extends `AbstractArrow` (including thrown tridents).
     pub projectile_is_arrow: bool,
     /// `LargeFireball`, not the small fireball that shares its damage type.
@@ -792,6 +795,7 @@ pub static NO_ATTACK: Attack = Attack {
     attacker: 0,
     living_cause: None,
     projectile: None,
+    projectile_entity: None,
     projectile_is_arrow: false,
     projectile_is_large_fireball: false,
     direct_is_living: false,

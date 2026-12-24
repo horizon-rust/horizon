@@ -7,6 +7,7 @@ horizon-client game::creatures::projectile_nbt_predicate_tests::a_landed_project
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_landed_snowball_keeps_its_rider_for_the_target lib daily resources
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_landed_trident_keeps_its_armor_stand_rider lib daily resources
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_projectile_compound_carries_its_passengers lib daily resources
+horizon-client game::creatures::projectile_nbt_predicate_tests::a_projectile_that_hurts_the_player_is_the_direct_entity lib daily resources
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_target_hit_tests_the_projectile_compound lib daily resources
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_target_sees_the_arrow_before_its_tick_ends lib daily resources
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_thrown_snowball_is_tested_by_its_saved_item lib daily resources
