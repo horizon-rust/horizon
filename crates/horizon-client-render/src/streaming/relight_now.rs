@@ -103,7 +103,7 @@ impl Streaming {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         chunk::Chunk,
@@ -143,15 +143,16 @@ mod tests {
         light: Vec<Light>,
     }
 
-    struct Level {
-        streaming: Streaming,
-        world: World,
+    /// Also [`super::super::light_backlog`]'s.
+    pub(in crate::streaming) struct Level {
+        pub(in crate::streaming) streaming: Streaming,
+        pub(in crate::streaming) world: World,
     }
 
     impl Level {
         /// Stone below y 0 and a stone roof at `ROOF` over 5x5 columns, changed by `blocks`,
         /// with the light of the inner 3x3 worked out except for `unlit`.
-        fn new(blocks: &[(Cell, u32)], unlit: Option<Column>) -> Self {
+        pub(in crate::streaming) fn new(blocks: &[(Cell, u32)], unlit: Option<Column>) -> Self {
             horizon_threads::jobs::configure(1);
             let (_scratch, assets, render, meshes, biomes) = crate::mesher::source_tests::fixture();
             let context = Arc::new(WorkerContext {
@@ -219,7 +220,7 @@ mod tests {
         }
 
         /// Lights the columns still asked for, with no more edits in between.
-        fn settle(&mut self) {
+        pub(in crate::streaming) fn settle(&mut self) {
             while let Some(key) = inner().find(|key| self.world.dirty_light.contains(key)) {
                 let job = self.hand_out(key);
                 self.land(job);
@@ -237,7 +238,7 @@ mod tests {
         }
 
         /// Every lit column holds the light its blocks and its neighbours' give.
-        fn assert_light_follows_blocks(&self) {
+        pub(in crate::streaming) fn assert_light_follows_blocks(&self) {
             for key in inner() {
                 let chunk = &self.world.chunks[&key];
                 assert!(chunk.lit, "{key:?} is lit");
