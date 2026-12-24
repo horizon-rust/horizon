@@ -5408,13 +5408,15 @@ pub fn try_read_dat_with_bytes(path: &Path) -> std::result::Result<(Vec<u8>, Tag
 /// keeps the file of a player who hasn't joined since an older version in that version's format;
 /// `upgrade_older_world` only runs for an older level.dat (#20903).
 pub fn read_player_dat(path: &Path) -> Option<Tag> {
-    let mut tag = read_dat(path)?;
-    if !matches!(tag, Tag::Compound(_)) {
-        return None;
-    }
+    let mut tag = read_player_compound(path)?;
     upgrade_player_tag(&mut tag);
     Some(tag)
 }
+
+pub(crate) fn read_player_compound(path: &Path) -> Option<Tag> {
+    read_dat(path).filter(|tag| matches!(tag, Tag::Compound(_)))
+}
+
 /// [`read_player_dat`]'s upgrade of a player compound already read: its DataFixers when its
 /// DataVersion (-1 when it has none, `NbtUtils.getDataVersion`) is older than this version, then
 /// stamped current so a later read doesn't fix it again. A fix that fails leaves it as read.
@@ -5958,49 +5960,111 @@ fn restore_level_dat(dir: &Path) {
 /// planted symlink there, is left alone rather than truncated or followed out of
 /// the player-data directory. With no existing destination the copy is vanilla's.
 pub(crate) fn back_up_unreadable_player(path: &Path) {
-    if path.is_file()
-        && read_dat(path).is_none()
-        && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-    {
-        // The same unreadable bytes already copied aside (by the load that
-        // preceded this save, say) are not copied again under a later second's
-        // stamp: one copy of a given broken file is enough. The comparison
-        // reads through the load's bounded reader, so a source or a candidate
-        // backup past that bound is never read whole: the scan just misses,
-        // and an oversized source still gets the streaming copy below.
-        let max = Limits::saved().max_stored_bytes();
-        if let (Ok(bytes), Some(parent)) = (read_dat_bytes(path, max), path.parent()) {
-            let prefix = format!("{stem}_corrupted_");
-            if let Ok(entries) = fs::read_dir(parent) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    if name.to_string_lossy().starts_with(&prefix)
-                        && entry.path().extension().is_some_and(|e| e == "dat")
-                        && !entry
-                            .path()
-                            .symlink_metadata()
-                            .is_ok_and(|m| m.file_type().is_symlink())
-                        && entry
-                            .path()
-                            .metadata()
-                            .is_ok_and(|m| m.len() == bytes.len() as u64)
-                        && read_dat_bytes(&entry.path(), max).is_ok_and(|seen| seen == bytes)
-                    {
-                        return;
-                    }
+    if let Err(e) = preserve_player_file(path) {
+        log::warn!("Horizon: {e}");
+    }
+}
+
+/// A blocked recovery copy needs operator attention. Keep it distinct from
+/// transient errors through the queued and batched player writers.
+#[derive(Debug)]
+pub struct PlayerWriteError {
+    pub(crate) message: String,
+    pub backup_failed: bool,
+}
+
+impl std::fmt::Display for PlayerWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PlayerWriteError {}
+
+impl PlayerWriteError {
+    pub(crate) fn at(path: &Path, error: Box<dyn std::error::Error>) -> Self {
+        match error.downcast::<Self>() {
+            Ok(error) => *error,
+            Err(error) => Self::other(format!("{} is not saved: {error}", path.display())),
+        }
+    }
+
+    pub(crate) fn other(message: String) -> Self {
+        Self {
+            message,
+            backup_failed: false,
+        }
+    }
+}
+
+// The load may still use .dat_old if the copy failed. Every writer must
+// establish that the primary is safe to replace before rotating either file.
+fn preserve_player_file(path: &Path) -> std::result::Result<(), PlayerWriteError> {
+    try_preserve_player_file(path).map_err(|e| PlayerWriteError {
+        message: format!(
+            "cannot back up {}, leaving the player file unchanged: {e}",
+            path.display()
+        ),
+        backup_failed: true,
+    })
+}
+
+fn try_preserve_player_file(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Err(std::io::Error::other("not a regular file")),
+        Ok(_) => {}
+    }
+    if read_player_compound(path).is_some() {
+        return Ok(());
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| std::io::Error::other("invalid player file name"))?;
+    // The same unreadable bytes already copied aside (by the load that
+    // preceded this save, say) are not copied again under a later second's
+    // stamp: one copy of a given broken file is enough. The comparison
+    // reads through the load's bounded reader, so a source or a candidate
+    // backup past that bound is never read whole: the scan just misses,
+    // and an oversized source still gets the streaming copy below.
+    let max = Limits::saved().max_stored_bytes();
+    if let (Ok(bytes), Some(parent)) = (read_dat_bytes(path, max), path.parent()) {
+        let prefix = format!("{stem}_corrupted_");
+        if let Ok(entries) = fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with(&prefix)
+                    && entry.path().extension().is_some_and(|e| e == "dat")
+                    && !entry
+                        .path()
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.file_type().is_symlink())
+                    && entry
+                        .path()
+                        .metadata()
+                        .is_ok_and(|m| m.len() == bytes.len() as u64)
+                    && read_dat_bytes(&entry.path(), max).is_ok_and(|seen| seen == bytes)
+                {
+                    return sync_folder(path);
                 }
             }
         }
-        let destination = path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp()));
-        if let Ok(mut backup) = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&destination)
-            && let Ok(mut source) = fs::File::open(path)
-        {
-            let _ = std::io::copy(&mut source, &mut backup);
-        }
     }
+    let destination = path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp()));
+    let mut source = fs::File::open(path)?;
+    let mut backup = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&destination)?;
+    let copied = std::io::copy(&mut source, &mut backup).and_then(|_| backup.sync_all());
+    if let Err(error) = copied {
+        drop(backup);
+        let _ = fs::remove_file(destination);
+        return Err(error);
+    }
+    sync_folder(path)
 }
 /// Write a gzip NBT file the way vanilla does (`<name>_new`, keep `_old`).
 pub fn write_dat(path: &Path, tag: Tag) -> Result<()> {
@@ -6557,6 +6621,15 @@ fn replace_unreadable(bad: &Path, why: &str, path: &Path, temporary: &Path) -> R
 fn put_in_place(path: &Path, temporary: &Path, allow: impl FnOnce() -> bool) -> Result<bool> {
     let turn = turn_at(path);
     let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+    // Owner, guest, fenced and batched saves all commit here. Check under
+    // the same lock as the rename, including when a load never ran.
+    if path.parent().is_some_and(|p| p.ends_with("players/data"))
+        && path.extension().is_some_and(|ext| ext == "dat")
+        && let Err(error) = preserve_player_file(path)
+    {
+        let _ = fs::remove_file(temporary);
+        return Err(error.into());
+    }
     if !allow() {
         return Ok(false);
     }
@@ -7896,12 +7969,6 @@ impl Level {
             .join("players")
             .join("data")
             .join(format!("{}.dat", uuid_text(uuid)));
-        // Safety net for a destination no load backed up (a legacy world whose
-        // `Data.Player` names this file, which `read_with_registry` never tried
-        // to read): copy an unreadable file aside before replacing it. A file the
-        // load already copied is not copied again (same bytes, see
-        // `back_up_unreadable_player`).
-        back_up_unreadable_player(&player_file);
         write_dat(&player_file, self.player_tag())
     }
 
@@ -8807,15 +8874,18 @@ mod biome_tests;
 /// waited for its own.
 pub fn write_dats_durable(files: Vec<(PathBuf, Tag)>) -> Vec<std::result::Result<(), String>> {
     write_dats_durable_with(files, |_| false)
+        .into_iter()
+        .map(|r| r.map_err(|e| e.message))
+        .collect()
 }
 
 /// [`write_dats_durable`], with `refuse(k)` saying whether helper `k` is refused before it starts
 /// (as a container's thread limit refuses one). The calling thread stages files itself, from the
 /// same queue as its helpers: a helper that can't start leaves its share to it, never a panic.
-fn write_dats_durable_with(
+pub(crate) fn write_dats_durable_with(
     files: Vec<(PathBuf, Tag)>,
     refuse: impl Fn(usize) -> bool,
-) -> Vec<std::result::Result<(), String>> {
+) -> Vec<std::result::Result<(), PlayerWriteError>> {
     type Staged = Option<(PathBuf, std::result::Result<PathBuf, String>)>;
     let count = files.len();
     if count == 0 {
@@ -8852,11 +8922,9 @@ fn write_dats_durable_with(
     let mut folders: Vec<(PathBuf, Vec<usize>)> = Vec::new();
     for (i, entry) in staged.into_iter().enumerate() {
         let (path, temporary) = entry.expect("every file is staged");
-        let placed = temporary.and_then(|temporary| {
-            put_in_place(&path, &temporary, || true)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
+        let placed = temporary
+            .map_err(Into::into)
+            .and_then(|temporary| put_in_place(&path, &temporary, || true).map(|_| ()));
         if placed.is_ok() {
             match folders
                 .iter_mut()
@@ -8866,12 +8934,15 @@ fn write_dats_durable_with(
                 None => folders.push((path.clone(), vec![i])),
             }
         }
-        results.push(placed.map_err(|e| format!("{}: {e}", path.display())));
+        results.push(placed.map_err(|e| PlayerWriteError::at(&path, e)));
     }
     for (sample, members) in folders {
         if let Err(e) = sync_folder(&sample) {
             for i in members {
-                results[i] = Err(format!("{}: folder not synced: {e}", sample.display()));
+                results[i] = Err(PlayerWriteError::other(format!(
+                    "{}: folder not synced: {e}",
+                    sample.display()
+                )));
             }
         }
     }

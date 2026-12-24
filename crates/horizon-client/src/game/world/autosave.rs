@@ -2,6 +2,11 @@
 //! `onTickRateChanged`), the players' autosaves, and the world's metadata (level.dat).
 use super::*;
 
+fn player_save_warning() -> horizon_client::text::Text {
+    horizon_client::text::Text::translate("commands.save.failed", &[])
+        .with_color(horizon_client::text::RED)
+}
+
 impl Game<'_> {
     /// Whether no entity pass of this game's is outstanding, so a snapshot of its entities misses none: those
     /// taken in the scope this thread is in ([`PassOwner`](horizon_client::join_seq::visibility::PassOwner): a
@@ -53,6 +58,14 @@ impl Game<'_> {
             let directory = horizon_client::lan::playerdata::directory(&self.world_root);
             for player in saved {
                 self.native_player_save_to_file(player.uuid, &player.name, &directory);
+            }
+        }
+        for uuid in self.player_autosaves.take_blocked_backups() {
+            if let Some(host) = &self.lan {
+                host.hub.system_message_to_player(
+                    uuid,
+                    horizon_client::lan::data::component_nbt(&player_save_warning().component()),
+                );
             }
         }
         let result = self.player_autosaves.writes_finished();
@@ -431,6 +444,31 @@ impl Game<'_> {
             return Ok(false);
         }
         match self.save_game_inner(wait, terminal_shutdown) {
+            // A recovery copy that could not be made leaves both player files
+            // untouched. Report it and wait for the next regular autosave rather
+            // than running a full world save every second. Manual saves still fail.
+            Err(error)
+                if !wait
+                    && error
+                        .downcast_ref::<horizon_client::save::PlayerWriteError>()
+                        .is_some_and(|e| e.backup_failed) =>
+            {
+                log::error!("Horizon: autosave failed: {error}");
+                if !self.is_dedicated_server() {
+                    let warning = player_save_warning();
+                    if let Some(host) = &self.lan
+                        && let Some(owner) = &host.owner
+                    {
+                        host.hub.system_message_to_player(
+                            owner.uuid,
+                            horizon_client::lan::data::component_nbt(&warning.component()),
+                        );
+                    } else {
+                        self.system_message(warning);
+                    }
+                }
+                Ok(false)
+            }
             Err(error) if error.is::<horizon_client::save::StorageFailed>() => Ok(false),
             // One level's tickets don't stop a running server: they stay in memory for the
             // next save, and only a shutdown fails with them.

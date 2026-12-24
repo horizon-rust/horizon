@@ -1,5 +1,6 @@
 use super::*;
 use crate::lan::{Joined, PlayerSender};
+use crate::save::read_dat;
 use horizon_protocol::packets::configuration::ClientInformation;
 use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -56,7 +57,10 @@ fn a_player_whose_file_fails_in_a_batch_gets_no_seal() {
     }
     assert!(!path(dir.path(), 102).exists());
     assert!(
-        autosaves.error.as_deref().is_some_and(|e| e.contains("P2")),
+        autosaves
+            .error
+            .as_ref()
+            .is_some_and(|e| e.to_string().contains("P2")),
         "{:?}",
         autosaves.error
     );
@@ -838,6 +842,22 @@ fn write_player_copies_aside_a_destination_no_load_backed_up() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn non_compound_player_data_is_preserved_before_loading_the_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path(), 45);
+    assert!(save(&holding(45, "minecraft:diamond", 5), dir.path()));
+    write_dat(&file, Tag::Int(17)).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let mut g = guest();
+    g.uuid = 45;
+    assert!(load(&mut g, dir.path(), &Default::default()));
+    assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
+    let copies = backups(dir.path(), 45);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(std::fs::read(&copies[0]).unwrap(), before);
+}
+
 /// `PlayerDataStorage.backup` copies without `REPLACE_EXISTING`: a file
 /// already standing at the `_corrupted_<time>` destination (the stamp has
 /// one-second resolution) is left alone, not truncated by the backup.
@@ -846,6 +866,9 @@ fn a_planted_corrupted_backup_destination_is_not_clobbered() {
     let dir = world("corrupted-guest-planted");
     save(&holding(44, "minecraft:diamond", 5), &dir);
     let file = path(&dir, 44);
+    let fallback = file.with_extension("dat_old");
+    std::fs::copy(&file, &fallback).unwrap();
+    let before = std::fs::read(&fallback).unwrap();
     std::fs::write(&file, b"cut short").unwrap();
     let players = file.parent().unwrap();
     let base = chrono::Local::now();
@@ -858,7 +881,24 @@ fn a_planted_corrupted_backup_destination_is_not_clobbered() {
     }
     let mut g = guest();
     g.uuid = 44;
-    assert!(!load(&mut g, &dir, &Default::default()));
+    assert!(load(&mut g, &dir, &Default::default()));
+    let error = save_now(&g, &dir).unwrap_err();
+    assert!(error.contains("cannot back up"), "{error}");
+    let mut saves = Autosaves::default();
+    saves.enqueue(&g, &dir);
+    assert!(saves.completed(true).is_empty());
+    let error = saves.writes_finished().unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<PlayerWriteError>()
+            .unwrap()
+            .backup_failed
+    );
+    assert!(saves.writes_finished().unwrap());
+    assert_eq!(saves.take_blocked_backups(), [44]);
+    assert!(saves.take_blocked_backups().is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), b"cut short");
+    assert_eq!(std::fs::read(&fallback).unwrap(), before);
     for destination in &planted {
         assert_eq!(
             std::fs::read(destination).unwrap(),

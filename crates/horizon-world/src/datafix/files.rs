@@ -76,6 +76,11 @@ fn read_nbt(path: &Path, allow_plain: bool) -> io::Result<Option<Tag>> {
     let Some(bytes) = read_capped(path, limits.max_stored_bytes())? else {
         return Ok(None);
     };
+    decode_nbt(bytes, allow_plain).map(Some)
+}
+
+fn decode_nbt(bytes: Vec<u8>, allow_plain: bool) -> io::Result<Tag> {
+    let limits = Limits::saved();
     let raw = if !allow_plain || bytes.starts_with(&[0x1f, 0x8b]) {
         Compression::Gzip.decode(&bytes, limits.max_bytes)?
     } else {
@@ -85,7 +90,7 @@ fn read_nbt(path: &Path, allow_plain: bool) -> io::Result<Option<Tag>> {
     if !matches!(root.tag, Tag::Compound(_)) {
         return Err(invalid("expected a root compound"));
     }
-    Ok(Some(root.tag))
+    Ok(root.tag)
 }
 
 /// `NbtIo.writeCompressed`, creating the parent folders, through a
@@ -1416,31 +1421,46 @@ fn tag_to_json(t: &Tag) -> Json {
 
 // PlayerDataStorage's recovery copies are neither live files nor reasons to
 // run another upgrade, even when they happen to contain readable old data.
-fn player_files(folder: &Path, suffix: &str) -> Vec<PathBuf> {
-    let mut files = files_with_suffix(folder, suffix);
-    files.retain(|p| {
-        !p.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .contains("_corrupted_")
-    });
-    files
-}
-
-// Only a failed read is recoverable. Leave the original and .dat_old for
-// PlayerDataStorage.load, and still report any failure to commit a write.
-fn player_input<T>(input: io::Result<T>) -> Option<T> {
-    input
-        .inspect_err(|e| log::warn!("World upgrade left unreadable player data unchanged: {e}"))
-        .ok()
-}
-
-fn upgrade_player_file(path: &Path, target: i32) -> io::Result<()> {
-    if let Some(Some(mut tag)) = player_input(read_dat(path)) {
-        super::update_player_to(&mut tag, target);
-        write_dat(path, &tag)?;
+fn player_files(folder: &Path, suffix: &str) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(at_path(folder)(e)),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(at_path(folder))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(suffix)
+            && !name.contains("_corrupted_")
+            && entry.file_type().map_err(at_path(&entry.path()))?.is_file()
+        {
+            files.push(entry.path());
+        }
     }
-    Ok(())
+    files.sort();
+    Ok(files)
+}
+
+// Only decoding a complete read is recoverable. An I/O error must reach
+// the caller before it stamps level.dat, even if it looks like a gzip error.
+fn upgrade_player_file(path: &Path, target: i32) -> io::Result<()> {
+    let bytes = read_capped(path, Limits::saved().max_stored_bytes())
+        .map_err(at_path(path))?
+        .ok_or_else(|| at_path(path)(io::ErrorKind::NotFound.into()))?;
+    let mut tag = match decode_nbt(bytes, false) {
+        Ok(tag) => tag,
+        Err(e) => {
+            log::warn!(
+                "World upgrade left damaged player data unchanged: {}: {e}",
+                path.display()
+            );
+            return Ok(());
+        }
+    };
+    super::update_player_to(&mut tag, target);
+    write_dat(path, &tag)
 }
 
 fn upgrade_json(path: &Path, ty: Ty) -> io::Result<()> {
@@ -1448,12 +1468,12 @@ fn upgrade_json(path: &Path, ty: Ty) -> io::Result<()> {
 }
 
 fn upgrade_json_to(path: &Path, ty: Ty, to: i32) -> io::Result<()> {
-    let input = fs::read_to_string(path).and_then(|text| {
-        parse_json(&text)
-            .filter(|v| matches!(v, Json::Obj(_)))
-            .ok_or_else(|| invalid("invalid player JSON"))
-    });
-    let Some(parsed) = player_input(input.map_err(at_path(path))) else {
+    let bytes = fs::read(path).map_err(at_path(path))?;
+    let Some(parsed @ Json::Obj(_)) = std::str::from_utf8(&bytes).ok().and_then(parse_json) else {
+        log::warn!(
+            "World upgrade left damaged player JSON unchanged: {}",
+            path.display()
+        );
         return Ok(());
     };
     let out = upgraded_json(&parsed, ty, to);
@@ -1543,9 +1563,9 @@ pub fn upgrade_world_data_with(
             })
         })
         .collect();
-    let players = player_files(&base.join("players/data"), ".dat");
-    let advancements = player_files(&base.join("players/advancements"), ".json");
-    let stats = player_files(&base.join("players/stats"), ".json");
+    let players = player_files(&base.join("players/data"), ".dat")?;
+    let advancements = player_files(&base.join("players/advancements"), ".json")?;
+    let stats = player_files(&base.join("players/stats"), ".json")?;
     // Counting, as `FileFixerUpper.countFiles` does before the work.
     progress.set_type(UpgradeType::Regions);
     let mut total = players.len() + advancements.len() + stats.len();
@@ -1645,11 +1665,11 @@ pub fn upgrade_band(base: &Path, target: i32) -> io::Result<()> {
             super::update_region_tag_to(Ty::PoiChunk, tag, target)
         })?;
     }
-    for file in player_files(&base.join("playerdata"), ".dat") {
+    for file in player_files(&base.join("playerdata"), ".dat")? {
         upgrade_player_file(&file, target)?;
     }
     for (folder, ty) in [("advancements", Ty::Advancements), ("stats", Ty::Stats)] {
-        for file in player_files(&base.join(folder), ".json") {
+        for file in player_files(&base.join(folder), ".json")? {
             upgrade_json_to(&file, ty, target)?;
         }
     }
@@ -1714,7 +1734,7 @@ pub fn upgrade_world_with(base: &Path, progress: &UpgradeProgress) -> io::Result
 /// level.dat says). Unreadable files do not count, so a current world that
 /// opens today keeps opening.
 pub fn data_files_need_upgrade(base: &Path) -> bool {
-    for file in player_files(&base.join("players/data"), ".dat") {
+    for file in player_files(&base.join("players/data"), ".dat").unwrap_or_default() {
         if let Ok(Some(tag)) = read_dat(&file)
             && data_version(&tag, -1) < CURRENT
         {
@@ -1722,7 +1742,7 @@ pub fn data_files_need_upgrade(base: &Path) -> bool {
         }
     }
     for folder in ["players/advancements", "players/stats"] {
-        for file in player_files(&base.join(folder), ".json") {
+        for file in player_files(&base.join(folder), ".json").unwrap_or_default() {
             let Ok(text) = fs::read_to_string(&file) else {
                 continue;
             };
@@ -1821,6 +1841,28 @@ mod upgrade_tests {
         let error = read_capped(&path, 8).unwrap_err();
         assert!(error.to_string().contains("file too large"), "{error}");
         assert_eq!(read_capped(&base.join("missing.dat"), 8).unwrap(), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn player_io_failure_stops_before_stamping_the_world() {
+        let base = std::env::temp_dir().join(format!("horizon-player-io-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let level = Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(5136))]))]);
+        write_dat(&base.join("level.dat"), &level).unwrap();
+        let blocked = base.join("players/data");
+        fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        fs::write(&blocked, b"not a directory").unwrap();
+        let error = upgrade_world(&base).unwrap_err();
+        assert!(
+            error.to_string().contains(&blocked.display().to_string()),
+            "{error}"
+        );
+        assert_eq!(level_version(&base), 5136);
+        // The file disappeared or became inaccessible after enumeration.
+        let path = blocked.join("a.dat");
+        let error = upgrade_player_file(&path, CURRENT).unwrap_err();
+        assert!(error.to_string().contains("a.dat"), "{error}");
         let _ = fs::remove_dir_all(&base);
     }
 

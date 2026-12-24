@@ -6,8 +6,8 @@ use super::waypoints::Icon;
 use crate::{
     items::ItemStack,
     save::{
-        Level, put, read_dat, read_player_dat, upgrade_player_tag, uuid_from_tag, uuid_tag,
-        write_dat,
+        Level, PlayerWriteError, put, read_player_compound, read_player_dat, upgrade_player_tag,
+        uuid_from_tag, uuid_tag, write_dat,
     },
 };
 use horizon_protocol::crypto::uuid_string;
@@ -176,10 +176,6 @@ pub fn save_owner(guest: &Guest, level: &mut Level, world: &Path) -> bool {
     // then the owner's own, not another player's the world happened to name.
     level.player_uuid = Some(uuid_ints(guest.uuid));
     store(guest, level, None);
-    // Safety net (see `Level::write_player`): the owner's load copies an
-    // unreadable own file aside already, and the same bytes are not copied
-    // again; this covers a destination no load reached.
-    crate::save::back_up_unreadable_player(&path(world, guest.uuid));
     if !save(guest, world) {
         return false;
     }
@@ -211,7 +207,7 @@ pub fn migrate_owner(world: &Path, level: &mut Level, old: u128, new: u128) -> b
     let new_file = path(world, new);
     // `PlayerDataStorage.load`: the owner's file, else its `.dat_old` (what a save cut
     // off between its two renames leaves).
-    let old_data = read_dat(&old_file).or_else(|| read_dat(&old_old));
+    let old_data = read_player_compound(&old_file).or_else(|| read_player_compound(&old_old));
     // Only this owner's world: level.dat names the offline profile (its `singleplayer_uuid`
     // or the file's own `UUID`), or a world without an owner yet (a server world, a Realms
     // download) holds the owner's player file by that name. Another account's world names
@@ -221,7 +217,7 @@ pub fn migrate_owner(world: &Path, level: &mut Level, old: u128, new: u128) -> b
     if !owns_named_file && !ownerless {
         return false;
     }
-    let new_data = read_dat(&new_file);
+    let new_data = read_player_compound(&new_file);
     // Both files: the one written more recently is the player's data. When their
     // times cannot be compared, the file level.dat names (the old one) wins.
     let prefer_new = match (&old_data, &new_data) {
@@ -561,19 +557,19 @@ pub struct SavedPlayer {
     pub name: String,
 }
 
-fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, String> {
+fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, PlayerWriteError> {
     let abandoned = snapshot.abandoned.as_deref();
     write_fenced(&snapshot.file, snapshot.tag, snapshot.durable, abandoned)
         .map(|()| SavedPlayer {
             uuid: snapshot.uuid,
             name: snapshot.name,
         })
-        .map_err(|e| format!("{} is not saved: {e}", snapshot.file.display()))
+        .map_err(|e| PlayerWriteError::at(&snapshot.file, e))
 }
 
 struct PlayerWriter {
     send: std::sync::mpsc::Sender<Snapshot>,
-    done: std::sync::mpsc::Receiver<(u128, Result<SavedPlayer, String>)>,
+    done: std::sync::mpsc::Receiver<(u128, Result<SavedPlayer, PlayerWriteError>)>,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -583,7 +579,8 @@ struct PlayerWriter {
 pub struct Autosaves {
     writer: Option<PlayerWriter>,
     pending: usize,
-    error: Option<String>,
+    error: Option<PlayerWriteError>,
+    blocked_backups: Vec<u128>,
     ready: Vec<SavedPlayer>,
     /// The players whose latest write failed, until one of theirs lands; `lost` once the writer
     /// stopped with writes queued, whose players aren't known.
@@ -594,6 +591,19 @@ pub struct Autosaves {
 }
 
 impl Autosaves {
+    fn record_error(&mut self, uuid: u128, error: PlayerWriteError) {
+        log::warn!("Horizon: {error}");
+        if error.backup_failed {
+            self.blocked_backups.push(uuid);
+        }
+        self.error = Some(error);
+    }
+
+    /// The guests to warn once for a failed recovery copy.
+    pub fn take_blocked_backups(&mut self) -> Vec<u128> {
+        std::mem::take(&mut self.blocked_backups)
+    }
+
     pub fn enqueue(&mut self, guest: &Guest, world: &Path) {
         self.enqueue_disk(guest, world, false);
     }
@@ -660,8 +670,7 @@ impl Autosaves {
                 true
             }
             Err(error) => {
-                log::warn!("Horizon: {error}");
-                self.error = Some(error);
+                self.record_error(uuid, error);
                 self.landed(uuid, false);
                 false
             }
@@ -686,7 +695,7 @@ impl Autosaves {
                 (path(world, guest.uuid), tag)
             })
             .collect();
-        let results = crate::save::write_dats_durable(files);
+        let results = crate::save::write_dats_durable_with(files, |_| false);
         for ((guest, with), result) in players.into_iter().zip(results) {
             self.landed(guest.uuid, result.is_ok());
             match result {
@@ -697,10 +706,9 @@ impl Autosaves {
                     });
                     seal(guest, with);
                 }
-                Err(error) => {
-                    let error = format!("{error} (player {} is not saved)", guest.name);
-                    log::warn!("Horizon: {error}");
-                    self.error = Some(error);
+                Err(mut error) => {
+                    error.message = format!("{error} (player {} is not saved)", guest.name);
+                    self.record_error(guest.uuid, error);
                 }
             }
         }
@@ -743,15 +751,14 @@ impl Autosaves {
                     match result {
                         Ok(player) => saved.push(player),
                         Err(error) => {
-                            log::warn!("Horizon: {error}");
-                            self.error = Some(error);
+                            self.record_error(uuid, error);
                         }
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.lost = true;
-                    self.error = Some("the player writer stopped".into());
+                    self.error = Some(PlayerWriteError::other("the player writer stopped".into()));
                     log::warn!("Horizon: the player writer stopped");
                     self.pending = 0;
                     if let Some(writer) = self.writer.take() {
