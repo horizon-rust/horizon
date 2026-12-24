@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) mod attribute_modifiers;
+pub(crate) mod codec;
 pub(crate) mod kinetic;
 use horizon_core::use_animation::UseAnimation;
 use horizon_world::consumable::Consumable;
@@ -792,8 +793,13 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
                 };
                 tag
             }
-            // Read past, not decoded: the item keeps its prototype's value.
-            Component::Raw(_) => continue,
+            Component::Raw(bytes) => {
+                let Some(value) = described_tag(key, bytes, builtin, synced) else {
+                    // Read past, not decoded: the item keeps its prototype's value.
+                    continue;
+                };
+                value
+            }
             // Trim materials and patterns are synced registries, as enchantments are.
             Component::Trim { material, pattern } => {
                 let (Some(material), Some(pattern)) = (
@@ -1059,6 +1065,41 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
         }
     }
     Some(out)
+}
+
+/// A component `codec` describes, from its wire bytes.
+fn described_tag(key: &str, bytes: &[u8], builtin: &Builtin, synced: &Dynamic) -> Option<Tag> {
+    let name = |registry: &str, id: i32| {
+        builtin
+            .get(registry)
+            .and_then(|r| r.name(id))
+            .or_else(|| synced.name(registry, id))
+            .map(str::to_owned)
+    };
+    // As `ItemStackTemplate.CODEC` saves it: a count of one and no components are left out.
+    let template = |r: &mut Reader| {
+        let mut saved = template_tag(&Template::read(r).ok()?, builtin, synced)?;
+        if let Tag::Compound(map) = &mut saved {
+            if saved_count_is_one(map) {
+                map.remove(&"count".into());
+            }
+            if matches!(map.get(&"components".into()), Some(Tag::Compound(c)) if c.is_empty()) {
+                map.remove(&"components".into());
+            }
+        }
+        Some(saved)
+    };
+    codec::shape(key)?.decode(
+        bytes,
+        &codec::Decode {
+            name: &name,
+            template: &template,
+        },
+    )
+}
+
+fn saved_count_is_one(template: &horizon_core::nbt::Compound) -> bool {
+    matches!(template.get(&"count".into()), Some(Tag::Int(1)))
 }
 
 /// An `ItemStackTemplate` as its NBT codec writes it: id, count and components.
@@ -1701,7 +1742,9 @@ fn profile_tag(p: &Profile) -> Tag {
             ]),
         ));
     }
-    entries.push(("properties", Tag::List(properties)));
+    if !properties.is_empty() {
+        entries.push(("properties", Tag::List(properties)));
+    }
     Tag::compound(entries)
 }
 

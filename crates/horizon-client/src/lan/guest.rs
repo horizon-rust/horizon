@@ -2193,9 +2193,6 @@ fn builtin_component(
             }
             _ => return None,
         },
-        "minecraft:provides_banner_patterns" => {
-            write_holder_set("minecraft:banner_pattern", value, ids, &mut w)?
-        }
         "minecraft:can_place_on" | "minecraft:can_break" => {
             let predicates = match value {
                 Tag::List(list) if !list.is_empty() => list.as_slice(),
@@ -2212,52 +2209,8 @@ fn builtin_component(
         "minecraft:bees" => write_bees(value, ids, &mut w)?,
         "minecraft:block_state" => write_block_state(value, &mut w)?,
         "minecraft:equippable" => write_equippable(value, ids, &mut w)?,
-        // `Enchantable.CODEC`: a positive int.
-        "minecraft:enchantable" => {
-            let level = horizon_items::properties::component_int(value.get("value")?)?;
-            w.varint((level > 0).then_some(level)?);
-        }
-        "minecraft:repairable" => {
-            write_holder_set("minecraft:item", value.get("items")?, ids, &mut w)?
-        }
-        "minecraft:weapon" => {
-            let weapon = horizon_items::properties::Weapon::from_tag(value).ok()?;
-            w.varint(weapon.item_damage_per_attack);
-            w.f32(weapon.disable_blocking_for_seconds);
-        }
         "minecraft:attack_range" => return attack_range(value),
-        "minecraft:piercing_weapon" => write_piercing_weapon(value, ids, &mut w)?,
-        "minecraft:blocks_attacks" => write_blocks_attacks(value, ids, &mut w)?,
-        "minecraft:damage_resistant" => {
-            write_holder_set("minecraft:damage_type", value.get("types")?, ids, &mut w)?
-        }
-        "minecraft:damage_type" => {
-            let name = horizon_world::datafix::dynamic::namespaced(&tag_text(value)?);
-            w.varint(ids("minecraft:damage_type", &name)?);
-        }
-        "minecraft:minimum_attack_charge" => {
-            w.f32(float_in(Some(value), None, |charge| {
-                non_negative(charge) && charge <= 1.0
-            })?);
-        }
-        "minecraft:attack_animation" => {
-            let swing = horizon_items::properties::swing_animation::SwingAnimation::decode(value)?;
-            w.varint(swing.kind as i32);
-            w.varint(swing.duration);
-        }
         "minecraft:death_protection" => write_death_protection(value, ids, &mut w)?,
-        "minecraft:mob_visibility" => {
-            let targets = value.get("targeting_entity_types")?;
-            write_holder_set("minecraft:entity_type", targets, ids, &mut w)?;
-            w.f32(float_in(value.get("visibility"), None, |visibility| {
-                non_negative(visibility) && visibility <= 10.0
-            })?);
-        }
-        // No stream codec of its own: its saved form, an empty map, goes as NBT.
-        "minecraft:intangible_projectile" => {
-            let Tag::Compound(_) = value else { return None };
-            w.nbt(&Tag::Compound(Default::default()));
-        }
         _ => return None,
     }
     Some(horizon_protocol::item::Component::Raw(w.data))
@@ -2541,27 +2494,6 @@ fn write_tool(
     Some(())
 }
 
-/// A number field a codec limits to the floats `allowed` takes: `default` when
-/// the stack leaves it out, nothing when it is required or out of range.
-fn float_in(
-    value: Option<&horizon_core::nbt::Tag>,
-    default: Option<f32>,
-    allowed: impl Fn(f32) -> bool,
-) -> Option<f32> {
-    match value {
-        Some(value) => {
-            let number = horizon_world::datafix::dynamic::as_number(value)?.float_value();
-            allowed(number).then_some(number)
-        }
-        None => default,
-    }
-}
-
-/// `ExtraCodecs.NON_NEGATIVE_FLOAT`: finite, and not a negative zero either.
-fn non_negative(number: f32) -> bool {
-    number.is_finite() && !number.is_sign_negative()
-}
-
 /// A `Codec.BOOL` field, at its codec default when the stack leaves it out.
 fn write_flag(
     value: Option<&horizon_core::nbt::Tag>,
@@ -2648,81 +2580,6 @@ fn attack_range(value: &horizon_core::nbt::Tag) -> Option<horizon_protocol::item
         *field = number;
     }
     Some(horizon_protocol::item::Component::AttackRange(fields))
-}
-
-/// `PiercingWeapon.STREAM_CODEC`: `deals_knockback`, `dismounts`, then the
-/// optional attack and hit sounds.
-fn write_piercing_weapon(
-    value: &horizon_core::nbt::Tag,
-    ids: &dyn Fn(&str, &str) -> Option<i32>,
-    w: &mut horizon_protocol::buf::Writer,
-) -> Option<()> {
-    let horizon_core::nbt::Tag::Compound(_) = value else {
-        return None;
-    };
-    write_flag(value.get("deals_knockback"), true, w)?;
-    write_flag(value.get("dismounts"), false, w)?;
-    write_optional_sound(value.get("sound"), ids, w)?;
-    write_optional_sound(value.get("hit_sound"), ids, w)
-}
-
-/// `BlocksAttacks.STREAM_CODEC` from `BlocksAttacks.CODEC`'s saved form: the delay
-/// and the cooldown scale, the damage reductions (angle, optional damage types,
-/// base, factor), the item damage (threshold, base, factor), then the optional
-/// bypassing damage types, block sound and disabled sound.
-fn write_blocks_attacks(
-    value: &horizon_core::nbt::Tag,
-    ids: &dyn Fn(&str, &str) -> Option<i32>,
-    w: &mut horizon_protocol::buf::Writer,
-) -> Option<()> {
-    use horizon_core::nbt::Tag;
-    const DAMAGE_TYPE: &str = "minecraft:damage_type";
-    let Tag::Compound(_) = value else { return None };
-    w.f32(float_in(
-        value.get("block_delay_seconds"),
-        Some(0.0),
-        non_negative,
-    )?);
-    w.f32(float_in(
-        value.get("disable_cooldown_scale"),
-        Some(1.0),
-        non_negative,
-    )?);
-    match value.get("damage_reductions") {
-        Some(Tag::List(reductions)) => {
-            w.varint(i32::try_from(reductions.len()).ok()?);
-            for reduction in reductions {
-                w.f32(float_in(
-                    reduction.get("horizontal_blocking_angle"),
-                    Some(90.0),
-                    |angle| angle.is_finite() && angle > 0.0,
-                )?);
-                write_optional_holder_set(DAMAGE_TYPE, reduction.get("type"), ids, w)?;
-                w.f32(float_in(reduction.get("base"), None, |_| true)?);
-                w.f32(float_in(reduction.get("factor"), None, |_| true)?);
-            }
-        }
-        Some(_) => return None,
-        // The codec's default: every damage type, whole, from the front half.
-        None => {
-            w.varint(1);
-            w.f32(90.0);
-            w.bool(false);
-            w.f32(0.0);
-            w.f32(1.0);
-        }
-    }
-    match value.get("item_damage") {
-        Some(damage) => {
-            w.f32(float_in(damage.get("threshold"), None, non_negative)?);
-            w.f32(float_in(damage.get("base"), None, |_| true)?);
-            w.f32(float_in(damage.get("factor"), None, |_| true)?);
-        }
-        None => [1.0, 0.0, 1.0].into_iter().for_each(|v| w.f32(v)),
-    }
-    write_optional_holder_set(DAMAGE_TYPE, value.get("bypassed_by"), ids, w)?;
-    write_optional_sound(value.get("block_sound"), ids, w)?;
-    write_optional_sound(value.get("disabled_sound"), ids, w)
 }
 
 /// `DeathProtection.STREAM_CODEC`: the effects a saved holder gets.
@@ -3083,14 +2940,10 @@ fn write_effect_details(effect: &horizon_core::nbt::Tag, w: &mut horizon_protoco
     }
 }
 /// The components `network_stack` writes through `builtin_component`.
-const BUILTIN_COMPONENTS: [(&str, i32); 23] = {
+const BUILTIN_COMPONENTS: [(&str, i32); 11] = {
     use horizon_protocol::item::component::*;
     [
         ("minecraft:provides_trim_material", PROVIDES_TRIM_MATERIAL),
-        (
-            "minecraft:provides_banner_patterns",
-            PROVIDES_BANNER_PATTERNS,
-        ),
         ("minecraft:can_place_on", CAN_PLACE_ON),
         ("minecraft:can_break", CAN_BREAK),
         // The client predicts mining with the stack's own tool and shows
@@ -3106,19 +2959,8 @@ const BUILTIN_COMPONENTS: [(&str, i32); 23] = {
         // Equipment and combat: where the stack is worn and what it looks like
         // there, and how it hits, blocks and saves its holder (#27689).
         ("minecraft:equippable", EQUIPPABLE),
-        ("minecraft:enchantable", ENCHANTABLE),
-        ("minecraft:repairable", REPAIRABLE),
-        ("minecraft:weapon", WEAPON),
         ("minecraft:attack_range", ATTACK_RANGE),
-        ("minecraft:piercing_weapon", PIERCING_WEAPON),
-        ("minecraft:blocks_attacks", BLOCKS_ATTACKS),
-        ("minecraft:damage_resistant", DAMAGE_RESISTANT),
-        ("minecraft:damage_type", DAMAGE_TYPE),
-        ("minecraft:minimum_attack_charge", MINIMUM_ATTACK_CHARGE),
-        ("minecraft:attack_animation", ATTACK_ANIMATION),
         ("minecraft:death_protection", DEATH_PROTECTION),
-        ("minecraft:mob_visibility", MOB_VISIBILITY),
-        ("minecraft:intangible_projectile", INTANGIBLE_PROJECTILE),
     ]
 };
 
@@ -3169,6 +3011,11 @@ const WRITTEN_COMPONENTS: [&str; 41] = [
 
 /// Whether `network_stack` can send a stack's own value of a built-in component.
 fn has_encoder(name: &str) -> bool {
+    has_hand_encoder(name) || crate::item_sync::codec::shape(name).is_some()
+}
+
+/// Whether `network_stack` writes `name` itself rather than by its description.
+fn has_hand_encoder(name: &str) -> bool {
     BUILTIN_COMPONENTS.iter().any(|(known, _)| *known == name) || WRITTEN_COMPONENTS.contains(&name)
 }
 
@@ -3183,6 +3030,14 @@ fn first_report(
 ) -> bool {
     let mut reported = reported.lock().unwrap_or_else(|e| e.into_inner());
     !reported.contains(name) && reported.insert(name.to_owned())
+}
+
+/// A built-in component's id.
+fn component_kind(name: &str) -> Option<i32> {
+    let at = horizon_protocol::item::component::NAMES
+        .iter()
+        .position(|known| *known == name)?;
+    Some(at as i32)
 }
 
 /// Convert a borrowed item template with the same component codecs as inventory slots.
@@ -3280,6 +3135,39 @@ pub(super) fn network_stack(
                 stack.added.push((kind, component));
             }
         }
+        let template = |tag: &horizon_core::nbt::Tag| {
+            let inner = horizon_items::item_data::template_from(tag)?;
+            let mut w = horizon_protocol::buf::Writer::new();
+            <horizon_protocol::item::Template as horizon_protocol::buf::Codec<_>>::write(
+                &network_stack(item_id, synced_id, &inner),
+                &mut w,
+            );
+            Some(w.data)
+        };
+        let codec = crate::item_sync::codec::Encode {
+            id: synced_id,
+            template: &template,
+            sound: &|value, w| write_sound(value, synced_id, w),
+            holder_set: &|registry, value, w| write_holder_set(registry, value, synced_id, w),
+        };
+        let described = |name: &str, value: &horizon_core::nbt::Tag| {
+            let bytes = crate::item_sync::codec::shape(name)?.encode(value, &codec)?;
+            Some((
+                component_kind(name)?,
+                horizon_protocol::item::Component::Raw(bytes),
+            ))
+        };
+        // Kept in its own field rather than among `other`.
+        if d.pot_decorations
+            .as_ref()
+            .is_some_and(|sides| sides.iter().any(Option::is_some))
+            && let Some(value) = horizon_items::item_data::components_tag(0, Some(d))
+                .as_ref()
+                .and_then(|c| c.get("minecraft:pot_decorations"))
+            && let Some(added) = described("minecraft:pot_decorations", value)
+        {
+            stack.added.push(added);
+        }
         for (name, value) in &d.other {
             let (removed, kind) = match name.strip_prefix('!') {
                 Some(kind) => (true, kind),
@@ -3289,7 +3177,9 @@ pub(super) fn network_stack(
                 // Resolve every removal through the peer's canonical registry, including
                 // built-ins without a modelled value. Earlier codec branches may have
                 // already recorded this removal.
-                if let Some(id) = synced_id("minecraft:data_component_type", kind)
+                if let Some(id) = crate::item_sync::codec::shape(kind)
+                    .and_then(|_| component_kind(kind))
+                    .or_else(|| synced_id("minecraft:data_component_type", kind))
                     && !stack.removed.contains(&id)
                 {
                     stack.removed.push(id);
@@ -3302,6 +3192,10 @@ pub(super) fn network_stack(
                 } else {
                     log::warn!("Cannot send custom component {kind} to this peer");
                 }
+            } else if !has_hand_encoder(kind)
+                && let Some(added) = described(kind, value)
+            {
+                stack.added.push(added);
             } else if !has_encoder(kind) && first_report(&UNSENT_COMPONENTS, kind) {
                 log::warn!(
                     "Item component {kind} has no network encoder: clients see the item's default"
@@ -3609,7 +3503,7 @@ pub(super) fn network_stack(
                                 .map(|p| horizon_protocol::text::literal(p))
                                 .collect()
                         },
-                        resolved: true,
+                        resolved: w.resolved,
                         ..Default::default()
                     },
                 ),

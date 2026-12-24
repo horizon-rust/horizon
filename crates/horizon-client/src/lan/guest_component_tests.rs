@@ -361,7 +361,7 @@ fn a_client_reads_vanillas_equippable_back() {
 
 /// A saved value of every component type `network_stack` sends, but `map_post_processing`,
 /// which no save holds.
-const SENT: [(&str, &str); 63] = [
+const SENT: [(&str, &str); 120] = [
     ("custom_data", "{a:1}"),
     ("max_stack_size", "16"),
     ("max_damage", "900"),
@@ -452,18 +452,11 @@ const SENT: [(&str, &str); 63] = [
     ("painting/variant", r#""minecraft:kebab""#),
     ("sign_text_front", r#"{messages:["a","","",""]}"#),
     ("sign_text_back", r#"{messages:["a","","",""]}"#),
-];
-
-/// The component types `network_stack` cannot send yet, each with a saved value (#27689).
-/// The list only shrinks: whoever writes an encoder moves its line to `SENT`.
-const KNOWN_GAPS: [(&str, &str); 59] = [
     ("use_effects", "{can_sprint:1b}"),
-    ("creative_slot_lock", "{}"),
     ("food", "{nutrition:4,saturation:2.4f}"),
     ("use_remainder", r#"{id:"minecraft:bowl"}"#),
     ("use_cooldown", "{seconds:2.0f}"),
     ("interact_animation", r#"{type:"stab",duration:17}"#),
-    ("additional_trade_cost", "3"),
     ("block_transformer", r#""minecraft:axe""#),
     ("villager_food", "{nutrition:1}"),
     ("dispense_behavior", r#""minecraft:default""#),
@@ -495,8 +488,8 @@ const KNOWN_GAPS: [(&str, &str); 59] = [
     ),
     ("break_sound", r#""minecraft:entity.cow.ambient""#),
     ("compostable", "{layers:1}"),
-    ("cooking_fuel", "{burn_time:200}"),
-    ("brewing_fuel", "{uses:20}"),
+    ("cooking_fuel", "{burn_time:200,speed_multiplier:1.0f}"),
+    ("brewing_fuel", "{uses:20,speed_multiplier:1.0f}"),
     ("villager/variant", r#""minecraft:desert""#),
     ("wolf/variant", r#""minecraft:ashen""#),
     ("wolf/sound_variant", r#""minecraft:classic""#),
@@ -529,6 +522,11 @@ const KNOWN_GAPS: [(&str, &str); 59] = [
     ("waxed", "{}"),
     ("cushion/color", r#""red""#),
 ];
+
+/// The component types `network_stack` cannot send yet, each with a saved value (#27689).
+/// The list only shrinks: whoever writes an encoder moves its line to `SENT`.
+const KNOWN_GAPS: [(&str, &str); 2] =
+    [("creative_slot_lock", "{}"), ("additional_trade_cost", "3")];
 
 /// Every type of the pinned `minecraft:data_component_type` registry is either sent or a known
 /// gap, so a type a new Minecraft version adds can't go missing unnoticed.
