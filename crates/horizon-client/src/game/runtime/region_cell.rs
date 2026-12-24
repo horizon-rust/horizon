@@ -223,7 +223,8 @@ impl RegionCell {
     ) -> std::result::Result<(), Box<Game<'static>>> {
         let start = {
             let mut st = self.lock();
-            self.saved.store(game.regions.saves.saved, Ordering::Release);
+            self.saved
+                .store(game.regions.saves.saved, Ordering::Release);
             st.save_failed = game.regions.saves.last_save_error.clone();
             st.game = Some(game);
             st.wanted = false;
@@ -298,7 +299,8 @@ impl RegionCell {
                 }
                 Err(_) => {
                     let mut st = self.lock();
-                    st.failed = Some("a parked region task panicked during save-all flush".to_owned());
+                    st.failed =
+                        Some("a parked region task panicked during save-all flush".to_owned());
                     st.game = Some(w);
                     drop(st);
                     self.wake.notify_all();
@@ -316,7 +318,10 @@ impl RegionCell {
         if self.saved.load(Ordering::Acquire) >= target_round
             || self.abandoned.load(Ordering::Acquire)
             || st.failed.is_some()
-            || st.save_failed.as_ref().is_some_and(|(r, _)| *r >= target_round)
+            || st
+                .save_failed
+                .as_ref()
+                .is_some_and(|(r, _)| *r >= target_round)
             || st.retired
             || !st.thread
         {
@@ -350,6 +355,11 @@ impl RegionCell {
         st.thread = true;
         st.failed = None;
         st.save_failed = None;
+    }
+
+    /// Whether the region has been in one tick for so long that what waits for it waits for no fault of its own.
+    pub(super) fn hangs(&self) -> bool {
+        (self.lock().ticking).is_some_and(|since| since.elapsed() >= Duration::from_secs(1))
     }
 
     /// The watchdog's look at the region.
@@ -476,7 +486,8 @@ impl RegionCell {
                                     .wait_timeout(st, (at - now).min(most))
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .0;
-                                if loading && pumped.elapsed() >= PUMP_PERIOD && Instant::now() < at {
+                                if loading && pumped.elapsed() >= PUMP_PERIOD && Instant::now() < at
+                                {
                                     pumped = Instant::now();
                                     st = self.pump(st, &mut block_states);
                                 }
@@ -506,6 +517,12 @@ impl RegionCell {
             };
             block_states.sync(w.pack.assets.registry);
             Game::sync_block_change_causes();
+            // A host shell it was given after its slot was made.
+            if let Some(host) = w.lan.as_mut()
+                && host.hub.abandoned.is_none()
+            {
+                host.hub.abandoned = Some(Arc::clone(&self.abandoned));
+            }
             #[cfg(test)]
             // A one-shot fault is taken when the tick starts: one set while a tick runs hits the next, not none.
             let fault = {
@@ -737,7 +754,10 @@ mod block_state_scope_tests {
                 );
                 // Steady-state re-sync keeps the same Arc without panicking or changing pointers.
                 scope.sync(&registry);
-                assert!(Arc::ptr_eq(&block_state::current().unwrap(), &expected_index));
+                assert!(Arc::ptr_eq(
+                    &block_state::current().unwrap(),
+                    &expected_index
+                ));
                 horizon_world::level::change_cause::set_active(true);
                 assert!(horizon_world::level::change_cause::active());
             }

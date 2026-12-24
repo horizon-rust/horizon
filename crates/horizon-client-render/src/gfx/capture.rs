@@ -76,6 +76,8 @@ fn copy(mesh: &SectionMesh) -> SectionMesh {
         packed: mesh.packed.clone(),
         meshlets: mesh.meshlets.clone(),
         packed_far: mesh.packed_far,
+        narrow: mesh.narrow,
+        translucent_packed: mesh.translucent_packed.clone(),
         solid_tints: Vec::new(),
         solid_greedy: Vec::new(),
         solid_looks: mesh.solid_looks.clone(),
@@ -86,6 +88,7 @@ fn copy(mesh: &SectionMesh) -> SectionMesh {
         sprite_layers: mesh.sprite_layers.clone(),
         bounds: mesh.bounds,
         keep: mesh.keep,
+        deferred: mesh.deferred,
     }
 }
 

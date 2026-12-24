@@ -185,16 +185,15 @@ impl Game<'_> {
             Who::Player => player,
             Who::Mob(id) => id,
         };
-        let victim =
-            if (crate::game::dragon::SPECIAL..crate::game::dragon::CRYSTAL_IDS).contains(&victim) {
-                self.dragon.as_ref().map_or(victim, |dragon| dragon.id)
-            } else if victim >= crate::game::dragon::CRYSTAL_IDS {
-                self.crystals
-                    .get((victim - crate::game::dragon::CRYSTAL_IDS) as usize)
-                    .map_or(victim, |crystal| crystal.id)
-            } else {
-                victim
-            };
+        let victim = if let Some(dragon) = self.dragon_part_owner_id(victim) {
+            dragon
+        } else if victim >= crate::game::dragon::CRYSTAL_IDS {
+            self.crystals
+                .get((victim - crate::game::dragon::CRYSTAL_IDS) as usize)
+                .map_or(victim, |crystal| crystal.id)
+        } else {
+            victim
+        };
         let enchanted =
             self.evaluate_weapon_damage(weapon, attacker.map(|id| (id, victim)), ctx, base);
         if trident {

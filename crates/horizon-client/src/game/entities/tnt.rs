@@ -17,9 +17,10 @@ impl Game<'_> {
     /// `LocalPlayer.pick`: a live, tracked primed TNT is pickable using its own box.
     pub(super) fn primed_tnt_hit(&self, reach: f64) -> Option<(&PrimedTnt, f64)> {
         let (eye, direction) = self.aim()?;
+        let in_chain = self.camera_chain();
         self.tnts
             .iter()
-            .filter(|tnt| tnt.id != 0 && !self.same_camera_vehicle_chain(tnt.id))
+            .filter(|tnt| tnt.id != 0 && !in_chain(tnt.id))
             .filter_map(|tnt| {
                 let bounds =
                     self.client_copy_box(tnt.id, tnt.position, [0.98, 0.98, 0.15], tnt.bounds());
@@ -275,6 +276,8 @@ impl Game<'_> {
         let tnt_owner = t.primer.or_else(|| self.tnt_player_uuid(owner, guest));
         let in_water = self.bounds_in_water(bounds);
         self.tnts.remove(i);
+        // `PrimedTnt.tick` discards the entity as its fuse ends.
+        self.note_leave(id, mod_api::LeaveReason::Discarded, None);
         // PrimedTnt.tick: with `tnt_explodes` off it goes away without exploding.
         if !self
             .ui

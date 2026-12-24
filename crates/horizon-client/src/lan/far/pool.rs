@@ -208,6 +208,27 @@ impl State {
         }
     }
 
+    /// [`Pool::forget`].
+    fn forget(&mut self, level: u32, ring: u32) {
+        self.watching.remove(&(level, ring));
+        if self.watching.iter().any(|of| of.0 == level) {
+            return;
+        }
+        self.entries.retain(|column, variants| {
+            if column.0 != level {
+                return true;
+            }
+            self.count -= variants.len();
+            self.bytes -= variants.iter().map(Entry::bytes).sum::<usize>();
+            false
+        });
+        for (column, reads) in &mut self.reading {
+            if column.0 == level {
+                reads.iter_mut().for_each(|r| r.1 = true);
+            }
+        }
+    }
+
     /// The next column to read, the players taking turns.
     fn next(&mut self) -> Option<Job> {
         for _ in 0..self.turn.len() {
@@ -459,6 +480,18 @@ impl Pool {
         self.wake.notify_one();
     }
 
+    /// [`Self::forget`], and the columns listed to be read from `source` are read no more. Under one lock: a
+    /// reader that took one between the two would not know that what it reads is out of date.
+    pub fn release(&self, level: u32, ring: u32, source: &Arc<Source>) {
+        let mut state = self.lock();
+        for demand in state.players.values_mut() {
+            demand
+                .wants
+                .retain(|want| !Arc::ptr_eq(&want.source, source));
+        }
+        state.forget(level, ring);
+    }
+
     /// The body kept for any ring, for `ring` to send; marked as taken unless it only looks
     /// ahead.
     pub fn find(&self, column: Column, ring: u32, take: bool) -> Found {
@@ -523,25 +556,7 @@ impl Pool {
     /// Nothing read of a level is kept once `ring` has no players in it, unless another ring's
     /// are being sent it.
     pub fn forget(&self, level: u32, ring: u32) {
-        let mut state = self.lock();
-        let state = &mut *state;
-        state.watching.remove(&(level, ring));
-        if state.watching.iter().any(|of| of.0 == level) {
-            return;
-        }
-        state.entries.retain(|column, variants| {
-            if column.0 != level {
-                return true;
-            }
-            state.count -= variants.len();
-            state.bytes -= variants.iter().map(Entry::bytes).sum::<usize>();
-            false
-        });
-        for (column, reads) in &mut state.reading {
-            if column.0 == level {
-                reads.iter_mut().for_each(|r| r.1 = true);
-            }
-        }
+        self.lock().forget(level, ring);
     }
 
     /// A ring is gone.
@@ -685,6 +700,25 @@ fn parse_cpu_times(stat: &str) -> Option<(u64, u64, usize)> {
 mod tests {
     use super::*;
     use crate::lan::brake::CALM_SECONDS;
+
+    #[test]
+    fn players_alternate_in_list_order() {
+        use super::super::tests::{ask, far};
+
+        let mut far = far(Default::default());
+        // Park the readers so this test sees each selection under the pool lock.
+        far.pool.allowed.store(0, Ordering::Relaxed);
+        for player in [1, 2] {
+            far.serve(player);
+            ask(&mut far, player as i32 * 10, 3);
+        }
+        let mut state = far.pool.lock();
+        for x in [10, 20, 11, 21, 12, 22] {
+            let Job(want) = state.next().unwrap();
+            assert_eq!(want.column.1, x);
+        }
+        assert!(state.next().is_none());
+    }
 
     #[test]
     fn a_second_that_takes_readers_away_leaves_nothing_to_spare() {

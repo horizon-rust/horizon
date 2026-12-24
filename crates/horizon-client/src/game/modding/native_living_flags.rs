@@ -1587,7 +1587,8 @@ pub(in crate::game) mod tests {
             assert_eq!(stand.is_gliding(game), None);
 
             // The player in place starts and stops its own glide flag.
-            let player = game.living(game.entity(0).unwrap()).unwrap();
+            crate::game::native_entity_refs::tests::bind_local_player(game, 1, 11);
+            let player = game.living(game.entity(1).unwrap()).unwrap();
             assert_eq!(player.is_gliding(game), Some(false));
             assert!(player.start_gliding(game));
             assert!(game.player.as_ref().unwrap().fall_flying);

@@ -58,7 +58,8 @@ Usage: horizon-server [--dir DIR] <command>
   config set KEY=VALUE... [--json]
               Change settings (for example world.difficulty=hard server.max_players=10), checked first;
               a running server takes the difficulty, default game mode, whitelist, message of the day,
-              player limit and the backup and update settings at once, the rest at its next start
+              player limit, view distance, simulation distance and the backup and update settings at
+              once, the rest at its next start
   import FILE Write server.toml from a vanilla server.properties
   import-resources DIR
               Copy game files prepared elsewhere (by the launcher or horizon-prepare) into place, after
@@ -99,7 +100,7 @@ Horizon server settings (docs/server.md). The server writes them into server.pro
 | `max_viewed_loaded_chunks_per_level` | `16384` | `horizon-max-viewed-loaded-chunks-per-level` | the same for all players together, per level |
 | `max_viewed_ticking_chunks_per_level` | `3528` | `horizon-max-viewed-ticking-chunks-per-level` | ticking, all players together, per level |
 | `admin_feedback_to_ops` | `true` | `horizon-admin-feedback-to-ops` | operators see each other's commands ([name: ...], vanilla); false: only the log |
-| `accept_older_clients` | `false` | `horizon-accept-older-clients` | true: clients of 1.20.5 to 26.2 join and play too, their packets translated (docs/hosting.md) |
+| `accept_older_clients` | `false` | `horizon-accept-older-clients` | true: clients of 1.20.5 to 26.4 join and play too, their packets translated (docs/hosting.md) |
 
 ### `[world]`
 

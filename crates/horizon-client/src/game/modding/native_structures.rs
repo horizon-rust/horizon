@@ -145,7 +145,6 @@ fn placements<'a>(
         .unwrap_or(0) as usize;
     let blocks = palettes[palette]
         .blocks()
-        .iter()
         .map(|block| {
             let relative = StructureTemplate::transform(block.pos, mirror, rotation, [0; 3]);
             let pos = std::array::from_fn(|i| relative[i].wrapping_add(at[i]));
@@ -156,7 +155,7 @@ fn placements<'a>(
                     pos,
                     rotation,
                 ),
-                nbt: block.nbt.as_deref(),
+                nbt: block.nbt,
             }
         })
         .collect();
@@ -342,10 +341,18 @@ mod tests {
             let state = |name: &str| Host::block_state_id(&*game, name).unwrap();
             let name = |s| Host::block_state_string(&*game, s).unwrap();
             let turn = |from: &str, rotation| {
-                name(game.block_states().rotated(state(from), [0, 64, 0], rotation).unwrap())
+                name(
+                    game.block_states()
+                        .rotated(state(from), [0, 64, 0], rotation)
+                        .unwrap(),
+                )
             };
             let flip = |from: &str, mirror| {
-                name(game.block_states().mirrored(state(from), [0, 64, 0], mirror).unwrap())
+                name(
+                    game.block_states()
+                        .mirrored(state(from), [0, 64, 0], mirror)
+                        .unwrap(),
+                )
             };
             let stair = "minecraft:oak_stairs[facing=north,half=bottom,shape=straight]";
             assert_eq!(
@@ -353,15 +360,24 @@ mod tests {
                 "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]"
             );
             assert_eq!(
-                turn("minecraft:rail[shape=north_south]", StructureRotation::Clockwise90),
+                turn(
+                    "minecraft:rail[shape=north_south]",
+                    StructureRotation::Clockwise90
+                ),
                 "minecraft:rail[shape=east_west,waterlogged=false]"
             );
             assert_eq!(
-                turn("minecraft:oak_sign[rotation=0]", StructureRotation::Clockwise90),
+                turn(
+                    "minecraft:oak_sign[rotation=0]",
+                    StructureRotation::Clockwise90
+                ),
                 "minecraft:oak_sign[rotation=4,waterlogged=false]"
             );
             assert_eq!(
-                turn("minecraft:oak_sign[rotation=0]", StructureRotation::Counterclockwise90),
+                turn(
+                    "minecraft:oak_sign[rotation=0]",
+                    StructureRotation::Counterclockwise90
+                ),
                 "minecraft:oak_sign[rotation=12,waterlogged=false]"
             );
             assert_eq!(
@@ -376,8 +392,14 @@ mod tests {
                 flip("minecraft:furnace[facing=east]", StructureMirror::FrontBack),
                 "minecraft:furnace[facing=west,lit=false]"
             );
-            assert_eq!(turn("minecraft:stone", StructureRotation::Clockwise180), "minecraft:stone");
-            assert_eq!(flip("minecraft:stone", StructureMirror::LeftRight), "minecraft:stone");
+            assert_eq!(
+                turn("minecraft:stone", StructureRotation::Clockwise180),
+                "minecraft:stone"
+            );
+            assert_eq!(
+                flip("minecraft:stone", StructureMirror::LeftRight),
+                "minecraft:stone"
+            );
         });
     }
 

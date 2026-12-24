@@ -624,8 +624,9 @@ impl ApplicationHandler for Game<'_> {
         let fullscreen = self.settings.fullscreen || self.options.fullscreen;
         let size = self.options.window_size.map(f64::from);
         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
-        let attributes =
-            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
+        let attributes = horizon_client::window::with_icon(
+            Window::default_attributes().with_title(native_window_icon::window_title()),
+        );
         // Wayland names the window by its app id, which the horizon.desktop entry matches.
         #[cfg(target_os = "linux")]
         let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
@@ -759,7 +760,7 @@ impl ApplicationHandler for Game<'_> {
                 return;
             }
             // A replay's first-person view belongs to the recording, not to the mouse.
-            if self.replay.playing() && !self.studio.flying() {
+            if self.replay.playing() {
                 return;
             }
             if x != 0.0 || y != 0.0 {

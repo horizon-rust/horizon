@@ -339,10 +339,11 @@ if let Some(window) = window {
 ```
 
 For a blockless content menu, register a `MenuPart` with `Registrar::menu_part` using the menu's id
-and return a `Screen` from `MenuPart::menu_screen`. Provide a `ScreenSlot { position, no_item_icon }`
-with finite coordinates for every container slot declared by the menu type, in slot order. Setting
-`no_item_icon` to a GUI sprite id (such as `minecraft:container/slot/helmet` or a mod's own sprite)
-draws that sprite at 16 × 16 whenever the slot's displayed stack is empty (after quick-craft preview
+and return a `Screen` from `MenuPart::menu_screen`. Provide a finite `Some([x, y])` for every
+container slot declared by the menu type, in slot order. To draw an icon in empty slots, call
+`r.menu_screen_extras(menu, ScreenExtras::new().slot_icon(slot, sprite))` at registration with a GUI
+sprite id (such as `minecraft:container/slot/helmet` or a mod's own sprite). It
+draws at 16 × 16 whenever the slot's displayed stack is empty (after quick-craft preview
 selection), including when `own_background` is set; an unknown sprite id refuses the screen with a
 diagnostic when opening. Choose positions that make the slots usable on the screen. For custom
 controls, the same `MenuPart` can also implement:
@@ -478,8 +479,8 @@ from the layout table and content declaration, with one allocation.
 
 A native mod can register a survival inventory slot with `Registrar::inventory_slot`, using an
 `InventorySlotDefinition` to set its position relative to the inventory origin and its optional
-empty-slot sprite. Implement `InventorySlot::place` to resolve an `ItemPlace::Mod` provider
-and key for each player, and `may_place` to check the stack being inserted. Provider writes must
+empty-slot sprite; an `InventorySlotRefusal` says why a slot was not taken. Implement
+`InventorySlot::place` to give the `ModPlace` (provider and key of an `ItemPlace::Mod`) for each player, and `may_place` to check the stack being inserted. Provider writes must
 participate in the supplied transaction so a refused or redirected transfer can be rolled back.
 
 When provenance tracking is active, implement `provenance_place` with the concrete player slot

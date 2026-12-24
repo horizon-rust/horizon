@@ -185,6 +185,7 @@ impl Launcher {
             storage_visit: 0,
             storage_revoke_error: None,
             native_consent_build: None,
+            native_along: None,
             disk_for: Vec::new(),
             install_error: None,
             importing_build: false,
@@ -194,6 +195,7 @@ impl Launcher {
             active_build_import_route: None,
             build_import_origin: None,
             build_import_dropped: false,
+            held: held_update_dialog::Held::new(cx),
             build_import_focus: cx.focus_handle(),
             build_import_cancel_focus: cx.focus_handle().tab_stop(true),
             build_import_trust_focus: cx.focus_handle().tab_stop(true),
@@ -206,6 +208,7 @@ impl Launcher {
             native_done: None,
             native_error: None,
             native_failed_mods: Vec::new(),
+            native_unreadable: Vec::new(),
             native_worlds: None,
             pending_consent: None,
             consent_error: None,
@@ -295,6 +298,7 @@ impl Launcher {
             profile_heads: profile_heads::Heads::default(),
             auth_checked: None,
             sign_in_target: None,
+            sign_in_restart_failed: None,
             auth_busy: HashMap::new(),
             auth_next: 0,
             pending_recheck: None,
@@ -373,6 +377,7 @@ impl Launcher {
             game_packs: packs_page::Packs::default(),
             shader_answers: 0,
             native_answers: 0,
+            late_keychain_read: false,
             world_packs: datapacks_page::WorldPacks::default(),
             export: None,
             launch: None,
@@ -400,14 +405,7 @@ impl Launcher {
         // background install work while it is open.
         if !specimen::wanted() {
             let tx = this.tx.clone();
-            let keychain_tx = this.tx.clone();
-            // Asking the keychain can block (D-Bus), so not on this thread.
-            let accounts = this.accounts.clone();
-            std::thread::spawn(move || {
-                let store = account::store();
-                let _ = keychain_tx.send(Msg::Keychain(account::no_keychain()));
-                let _ = keychain_tx.send(Msg::Owner(accounts.has_owner(store)));
-            });
+            this.read_owner();
             std::thread::spawn(move || {
                 let reused = backend::reuse_prepared_everywhere();
                 if !reused.is_empty() {
@@ -416,6 +414,8 @@ impl Launcher {
             });
             this.load_profile_heads();
             this.load_auth_statuses(true);
+            this.held_preview_from_env();
+            this.check_held();
             this.fetch_startup_releases();
             this.mods_auto_update();
             this.fetch_links();
@@ -729,9 +729,23 @@ impl Launcher {
                 servers_page::keep_running_through_update();
                 shut_down(cx)
             }
-            Ok(false) => self.self_update = SelfUpdate::Failed(backend::restart_with(for_minimum)),
-            Err(e) => self.self_update = SelfUpdate::Failed(e),
+            Ok(false) => {
+                let tx = self.tx.clone();
+                let failed = move |why| {
+                    let _ = tx.send(Msg::LauncherRestartFailed(why));
+                };
+                internet::restart(for_minimum, failed, cx)
+            }
+            Err(e) => self.launcher_restart_failed(e),
         }
+    }
+
+    /// Why the launcher couldn't restart: under Update, and under a sign-in that waits for it.
+    pub(crate) fn launcher_restart_failed(&mut self, why: String) {
+        if self.sign_in_needs_restart() {
+            self.sign_in_restart_failed = Some(why.clone());
+        }
+        self.self_update = SelfUpdate::Failed(why);
     }
 
     /// A launcher older than links.json's `min_launcher` installs its downloaded update and restarts

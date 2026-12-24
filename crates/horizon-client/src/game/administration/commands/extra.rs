@@ -19,7 +19,7 @@ use horizon_protocol::packets::{
     play::{self, Clientbound as C, DialogHolder},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Write,
     time::{Duration, Instant},
 };
@@ -163,7 +163,7 @@ pub(in crate::game) struct CommandExtras {
     /// `debugCommandProfilerDelayStart`: the profiler starts with the next tick.
     pub profiler_delay: bool,
     /// `/fetchprofile name|id` lookups still running.
-    pub profile_fetches: Vec<ProfileFetch>,
+    pub profile_fetches: VecDeque<ProfileFetch>,
     /// The `/jfr start` recording: when it started and the tick count then.
     pub jfr: Option<(Instant, u64, String)>,
     /// `/perf start` (`MinecraftServer.willStartRecordingMetrics`): the
@@ -187,13 +187,17 @@ pub(in crate::game) struct CommandExtras {
     /// The `CommandResultCallback` results of the outermost source, when a
     /// harness records them.
     pub results: Option<Vec<(bool, i32)>>,
+    /// Puts the acting player's own `/msg` and `/teammsg` lines into `chat_capture` instead of sending them. Only
+    /// the command harness sets this, to record what vanilla's oracle records; a real player must get them as chat
+    /// packets, or they lose their chat type (a pack's decoration, "Only Show Secure Chat", the chat visibility).
+    pub record_own_chat: bool,
     /// How many of `adv.announced` a command's own `broadcastChanges` had
     /// made: the harness records those with the command, and leaves what
     /// `run_command`'s check after it earns for the next tick, as vanilla
     /// does for a command that calls no `broadcastChanges` (`/loot give`).
     pub broadcast_announced: usize,
     /// The running `/pregen` task.
-    pub pregen: Option<super::pregen::PregenTask>,
+    pub pregen: Option<super::pregen::PregenState>,
 }
 
 fn num(n: impl std::fmt::Display) -> Text {
@@ -310,9 +314,12 @@ impl Game<'_> {
         // `ActiveMetricsRecorder.endTick`: the recording ends here, at
         // the tick's end — its ten seconds (`PROFILING_MAX_DURATION_SECONDS`)
         // run out, or `/perf stop` set the kill switch (`end()`).
-        if self.cmds.perf.as_ref().is_some_and(|rec| {
-            rec.kill || rec.started.elapsed() >= Duration::from_secs(10)
-        }) {
+        if self
+            .cmds
+            .perf
+            .as_ref()
+            .is_some_and(|rec| rec.kill || rec.started.elapsed() >= Duration::from_secs(10))
+        {
             self.finish_perf_recording();
         }
         self.tick_profile_fetches();
@@ -799,10 +806,8 @@ impl Game<'_> {
         // reaches a guest. For a named target this is only a fallback: when
         // the selector already found a real player of that name, a fake
         // sharing the name is a different identity and is not kicked too.
-        let named_hit = selector
-            .as_ref()
-            .is_some_and(|s| s.player_name.is_some())
-            && !targets.is_empty();
+        let named_hit =
+            selector.as_ref().is_some_and(|s| s.player_name.is_some()) && !targets.is_empty();
         if let (Some(s), false) = (&selector, named_hit) {
             targets.extend(
                 self.lan
@@ -893,7 +898,7 @@ impl Game<'_> {
                 Some(Arg::Str(s)) => s.clone(),
                 _ => String::new(),
             };
-            self.cmds.profile_fetches.push(ProfileFetch {
+            self.cmds.profile_fetches.push_back(ProfileFetch {
                 key: NameOrId::Name(name.clone()),
                 kind: "name",
                 argument: Text::literal(name),
@@ -908,7 +913,7 @@ impl Game<'_> {
             }
             .unwrap_or_default();
             // `Component.translationArg(id)`: the UUID's string form.
-            self.cmds.profile_fetches.push(ProfileFetch {
+            self.cmds.profile_fetches.push_back(ProfileFetch {
                 key: NameOrId::Id(id),
                 kind: "id",
                 argument: Text::literal(horizon_protocol::crypto::uuid_string(id)),
@@ -1003,11 +1008,12 @@ impl Game<'_> {
             .any(|f| matches!(resolver.state_for_game(&f.key), Resolve::Pending))
     }
     fn tick_profile_fetches(&mut self) {
-        let fetches = std::mem::take(&mut self.cmds.profile_fetches);
-        for fetch in fetches {
+        // Check each lookup once per tick. Unfinished lookups go back into the same allocation.
+        for _ in 0..self.cmds.profile_fetches.len() {
+            let fetch = self.cmds.profile_fetches.pop_front().unwrap();
             let state = self.skin_profiles.borrow_mut().state_for_game(&fetch.key);
             match state {
-                Resolve::Pending => self.cmds.profile_fetches.push(fetch),
+                Resolve::Pending => self.cmds.profile_fetches.push_back(fetch),
                 Resolve::Done(result) => {
                     let outer = std::mem::replace(&mut self.command_source, fetch.source);
                     match result {
@@ -1277,10 +1283,7 @@ impl Game<'_> {
             &[
                 Text::literal(horizon_core::java_number::format_fixed(seconds, 2)),
                 num(ticks as i64),
-                Text::literal(horizon_core::java_number::format_fixed(
-                    ticks / seconds,
-                    2,
-                )),
+                Text::literal(horizon_core::java_number::format_fixed(ticks / seconds, 2)),
             ],
         ));
         match self.save_perf_report(seconds, ticks) {
@@ -1319,10 +1322,7 @@ impl Game<'_> {
             // `console_run_line` logs a console command's captured lines
             // the same way; at the tick's end no command owns the capture.
             for line in &lines {
-                crate::game::dedicated::log(
-                    "INFO",
-                    &format!("System chat: {}", line.plain()),
-                );
+                crate::game::dedicated::log("INFO", &format!("System chat: {}", line.plain()));
             }
             return;
         }
@@ -1366,11 +1366,7 @@ impl Game<'_> {
             .join("debug")
             .join("profiling");
         std::fs::create_dir_all(&dir).map_err(|_| PerfReportError::NameAllocation)?;
-        let base = format!(
-            "{}-{}-{VERSION_ID}",
-            filename_date_time(),
-            self.level.name
-        );
+        let base = format!("{}-{}-{VERSION_ID}", filename_date_time(), self.level.name);
         let name = crate::title::world_folder::available_file_name(&base, ".zip", |f| {
             dir.join(f).exists()
         })
@@ -1390,17 +1386,21 @@ impl Game<'_> {
             let options = zip::write::SimpleFileOptions::default();
             zip.start_file("system.txt", options)
                 .map_err(|e| e.to_string())?;
-            zip.write_all(system.as_bytes()).map_err(|e| e.to_string())?;
+            zip.write_all(system.as_bytes())
+                .map_err(|e| e.to_string())?;
             zip.start_file("metrics.json", options)
                 .map_err(|e| e.to_string())?;
-            zip.write_all(timing.as_bytes()).map_err(|e| e.to_string())?;
+            zip.write_all(timing.as_bytes())
+                .map_err(|e| e.to_string())?;
             Ok(())
         };
         let mut zip = zip::ZipWriter::new(
-            std::fs::File::create(dir.join(&name)).map_err(|e| PerfReportError::Write(e.to_string()))?,
+            std::fs::File::create(dir.join(&name))
+                .map_err(|e| PerfReportError::Write(e.to_string()))?,
         );
         write(&mut zip).map_err(PerfReportError::Write)?;
-        zip.finish().map_err(|e| PerfReportError::Write(e.to_string()))?;
+        zip.finish()
+            .map_err(|e| PerfReportError::Write(e.to_string()))?;
         Ok(name)
     }
 

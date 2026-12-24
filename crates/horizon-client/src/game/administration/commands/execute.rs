@@ -261,50 +261,49 @@ impl Game<'_> {
                 .find(|c| c.id == id)
                 .map_or([0.0; 2], |c| c.rotation),
             // The dragon model keeps no pitch: its save writes 0.0.
-            Target::Dragon(id) => self
-                .dragon
-                .as_ref()
-                .filter(|d| d.id == id)
-                .map_or([0.0; 2], |d| [d.yaw, 0.0]),
+            Target::Dragon(id) => self.dragon.get(id).map_or([0.0; 2], |d| [d.yaw, 0.0]),
             // A cushion's yaw is its own; its pitch stays in its saved
             // compound, as `cushion_to_nbt` reads it.
-            Target::Cushion(id) => self.cushions.iter().find(|c| c.id == id).map_or(
-                [0.0; 2],
-                |c| {
-                    [
-                        c.yaw,
-                        self.persist
-                            .raw
-                            .get(&id)
-                            .map_or(0.0, |raw| horizon_client::entity_nbt::loaded_rotation(raw)[1]),
-                    ]
-                },
-            ),
+            Target::Cushion(id) => {
+                self.cushions
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map_or([0.0; 2], |c| {
+                        [
+                            c.yaw,
+                            self.persist.raw.get(&id).map_or(0.0, |raw| {
+                                horizon_client::entity_nbt::loaded_rotation(raw)[1]
+                            }),
+                        ]
+                    })
+            }
             // A spawner's rotation lives in its saved compound (normalized
             // at load), where `/rotate` writes it.
-            Target::Spawner(id) => self
-                .ominous_spawners
-                .iter()
-                .find(|s| s.id == id)
-                .map_or([0.0; 2], |s| {
-                    s.raw
-                        .as_deref()
-                        .map_or([0.0; 2], horizon_client::entity_nbt::loaded_rotation)
-                }),
+            Target::Spawner(id) => {
+                self.ominous_spawners
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or([0.0; 2], |s| {
+                        s.raw
+                            .as_deref()
+                            .map_or([0.0; 2], horizon_client::entity_nbt::loaded_rotation)
+                    })
+            }
             // A painting's yaw is its facing's (`painting_to_nbt`); its pitch
             // is the loaded one `/rotate` writes into its saved compound.
-            Target::Painting(id) => self
-                .paintings
-                .iter()
-                .find(|p| p.id == id)
-                .map_or([0.0; 2], |p| {
-                    [
-                        f32::from(p.facing) * 90.0,
-                        self.persist.raw.get(&id).map_or(0.0, |raw| {
-                            horizon_client::entity_nbt::loaded_rotation(raw)[1]
-                        }),
-                    ]
-                }),
+            Target::Painting(id) => {
+                self.paintings
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map_or([0.0; 2], |p| {
+                        [
+                            f32::from(p.facing) * 90.0,
+                            self.persist.raw.get(&id).map_or(0.0, |raw| {
+                                horizon_client::entity_nbt::loaded_rotation(raw)[1]
+                            }),
+                        ]
+                    })
+            }
             _ => [0.0; 2],
         }
     }
@@ -344,11 +343,7 @@ impl Game<'_> {
                 .iter()
                 .find(|c| c.id == id)
                 .map(|c| [c.previous_yaw, c.previous_pitch]),
-            Target::Dragon(id) => self
-                .dragon
-                .as_ref()
-                .filter(|d| d.id == id)
-                .map(|d| [d.previous_yaw, 0.0]),
+            Target::Dragon(id) => self.dragon.get(id).map(|d| [d.previous_yaw, 0.0]),
             _ => None,
         }
     }
@@ -366,67 +361,59 @@ impl Game<'_> {
                 Some(a) => a.eye_height(),
                 None => self.type_eye_height(&self.target_type(t)),
             },
-            Target::Item(id) => self
-                .dropped
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Orb(id) => self
-                .orbs
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Boat(id) => self
-                .boats
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Cart(id) => self
-                .carts
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
+            Target::Item(id) => self.dropped.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Orb(id) => self.orbs.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Boat(id) => self.boats.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Cart(id) => self.carts.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
             Target::Projectile(id) => self
                 .creatures
                 .projectiles
                 .iter()
                 .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Tnt(id) => self
-                .tnts
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Falling(id) => self
-                .falling
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Rocket(id) => self
-                .rockets
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Trident(id) => self
-                .tridents
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Frame(id) => self
-                .item_frames
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Painting(id) => self
-                .paintings
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
-            Target::Cushion(id) => self
-                .cushions
-                .iter()
-                .find(|e| e.id == id)
-                .map_or_else(|| self.type_eye_height(&self.target_type(t)), |e| e.eye_height()),
+                .map_or_else(
+                    || self.type_eye_height(&self.target_type(t)),
+                    |e| e.eye_height(),
+                ),
+            Target::Tnt(id) => self.tnts.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Falling(id) => self.falling.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Rocket(id) => self.rockets.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Trident(id) => self.tridents.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Frame(id) => self.item_frames.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Painting(id) => self.paintings.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
+            Target::Cushion(id) => self.cushions.iter().find(|e| e.id == id).map_or_else(
+                || self.type_eye_height(&self.target_type(t)),
+                |e| e.eye_height(),
+            ),
             // Entity.getEyeHeight: the type's dimensions.
             _ => self.type_eye_height(&self.target_type(t)),
         }
@@ -599,7 +586,13 @@ impl Game<'_> {
     pub(in crate::game) fn run_leaf(&mut self, id: &str, ctx: &Context) -> R<i32> {
         self.exec.callback = None;
         let store = self.command_source.and_then(|s| s.store);
-        let result = self.execute_command(id, ctx);
+        // Not through `execute_command`, whose frame a recursing function would keep at
+        // every level.
+        let result = if id == "function" {
+            self.cmd_function(ctx)
+        } else {
+            self.execute_command(id, ctx)
+        };
         let custom = self.exec.callback.take();
         let outcome = match (&result, custom) {
             (_, Some(c)) => c,
@@ -689,6 +682,7 @@ impl Game<'_> {
                     let _ = tx.send(o);
                 }
             }),
+            self.regions.abandoned.as_deref(),
         );
     }
     /// Whether the command `root` sent to other regions adds up their results for its `store` callbacks: one
@@ -745,6 +739,7 @@ impl Game<'_> {
     }
 
     /// ExecuteCommand: `ctx` is the context holding the `execute` literal.
+    #[inline(never)]
     pub(in crate::game) fn run_execute(&mut self, ctx: &Context) -> R<i32> {
         // BuildContexts: a modifier may not bring the sources to this many.
         let fork_limit =
@@ -893,6 +888,7 @@ impl Game<'_> {
     /// A conditional that ends the chain runs as a command: a test per source.
     /// `CommandSourceStack.handleError`: error delivery depends on the fork flag,
     /// including a fork that yielded only one source; success feedback is unchanged.
+    #[inline(never)]
     fn run_conditional_terminal(
         &mut self,
         c: &Context,
@@ -981,6 +977,12 @@ impl Game<'_> {
     }
 
     /// The sources one modifier produces from `s`.
+    ///
+    /// `inline(never)` here and on `condition`, `run_conditional_terminal`,
+    /// `prepare_function_batch` and `test_home`: `run_execute` is on the stack
+    /// once per level of a function recursion, and their locals must not be
+    /// (`Game::run_function`'s stack budget).
+    #[inline(never)]
     fn modify(&mut self, word: &str, c: &Context, s: Source) -> R<Vec<Source>> {
         let targets = |g: &mut Self| -> R<Vec<Target>> {
             // An empty selection forks to nothing rather than failing.
@@ -1487,6 +1489,7 @@ impl Game<'_> {
 
     /// Whether the source stays for `if`/`unless` (`want`), and the count the
     /// numeric conditions report.
+    #[inline(never)]
     fn condition(&mut self, c: &Context, want: bool) -> R<(bool, i32)> {
         if c.has("function") {
             return self.condition_function(c, want);
@@ -1514,9 +1517,9 @@ impl Game<'_> {
     /// column) at an entity-ticking loading level, with its entities loaded.
     /// Render light is no part of it: a far forceloaded column reads loaded
     /// before its light job, as vanilla's FULL chunk does.
-    fn command_chunk_loaded(&self, x: i32, z: i32) -> bool {
-        self.tickets.propagated_entity_ticking(x, z)
-            && self.world.chunks.contains_key(&(x, z))
+    fn command_chunk_loaded(&mut self, x: i32, z: i32) -> bool {
+        self.streaming.probe_full_column(&self.world, (x, z))
+            && self.tickets.propagated_entity_ticking(x, z)
             // Streaming queues the saved tags before making the column resident;
             // spawn_loaded_entities applies them before this chunk's entities run.
             && !self.world.loaded_entities.iter().any(|(key, _)| *key == (x, z))
@@ -1715,15 +1718,14 @@ impl Game<'_> {
         Ok((true, count))
     }
     /// The stored biome id `LevelReader.getBiome(BlockPos)` reads at `p`.
-    /// A column holding a biome per block (26.4's `ChunkAccess.getBiome`)
-    /// is read at the block itself: the zoom was already applied when the
-    /// sections were baked. A quart column still applies
+    /// A section holding a biome per block (26.4's `ChunkAccess.getBiome`)
+    /// is read at the block itself. A quart section still applies
     /// `BiomeManager.getBiome`'s zoom to pick among the eight quart cells
     /// around the block. None where the needed chunk isn't loaded.
     pub(in crate::game) fn zoomed_biome_id(&self, p: [i32; 3]) -> Option<u16> {
         let [x, y, z] = p;
         let chunk = self.world.chunks.get(&(x >> 4, z >> 4))?;
-        if chunk.block_biomes() {
+        if chunk.block_biomes_at_y(y) {
             return Some(chunk.biome(x, y, z));
         }
         let at = horizon_core::position::BlockPos::new(x, y, z);
@@ -1734,7 +1736,12 @@ impl Game<'_> {
             }
         }
         let [qx, qy, qz] = self.streaming.biome_zoom.quart_at_block(at).map(|q| q << 2);
-        Some(self.world.chunks.get(&(qx >> 4, qz >> 4))?.biome(qx, qy, qz))
+        Some(
+            self.world
+                .chunks
+                .get(&(qx >> 4, qz >> 4))?
+                .biome(qx, qy, qz),
+        )
     }
     /// The biome name at a block position, as `LevelReader.getBiome` zooms it.
     pub(in crate::game) fn biome_name_at_block(&self, p: [i32; 3]) -> Option<String> {
@@ -1751,13 +1758,31 @@ impl Game<'_> {
             None => wanted == biome,
         }
     }
-    /// `#tag`: the biome tags the game's files and the world's packs define,
-    /// nested tags expanded; an unknown tag falls back to the game's built-in
-    /// table.
+    /// Resolve a biome tag once when the same predicate is applied to many blocks.
+    pub(in crate::game) fn biome_filter<'a>(
+        &'a self,
+        wanted: &'a str,
+    ) -> impl Fn(&str) -> bool + 'a {
+        let tag_matches = wanted
+            .strip_prefix('#')
+            .map(|tag| self.biome_tag_filter(tag));
+        move |biome| match &tag_matches {
+            Some(matches) => matches(biome),
+            None => wanted == biome,
+        }
+    }
+
     fn biome_tag_has(&self, tag: &str, biome: &str) -> bool {
+        self.biome_tag_filter(tag)(biome)
+    }
+
+    /// Resolve nested pack tags, falling back to the built-in table for unknown tags.
+    fn biome_tag_filter<'a>(&'a self, tag: &'a str) -> impl Fn(&str) -> bool + 'a {
         let entries = self.tag_entries("worldgen/biome", tag);
-        entries.iter().any(|id| id == biome)
-            || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
+        move |biome| {
+            entries.iter().any(|id| id == biome)
+                || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
+        }
     }
 }
 
@@ -1840,8 +1865,14 @@ mod loaded_condition_tests {
             );
         }
         for &(x, z) in &[(0, 0), (364, 256), (2, 0)] {
-            assert!(game.world.chunks.contains_key(&(x, z)), "({x}, {z}) resident");
-            assert!(!game.streaming.is_lit(x, z), "({x}, {z}) unlit by render streaming");
+            assert!(
+                game.world.chunks.contains_key(&(x, z)),
+                "({x}, {z}) resident"
+            );
+            assert!(
+                !game.streaming.is_lit(x, z),
+                "({x}, {z}) unlit by render streaming"
+            );
         }
         // The player holds (0, 0) entity-ticking at view distance 1, so
         // (2, 0) is only block-ticking. Both forced chunks are entity-ticking;
@@ -1889,7 +1920,10 @@ mod loaded_condition_tests {
         game.run_command(
             "execute in minecraft:the_nether if loaded 8 100 8 run scoreboard players set #s loadedtest 1",
         );
-        assert_eq!(game.score.board.score("#s", "loadedtest").unwrap().value, -99);
+        assert_eq!(
+            game.score.board.score("#s", "loadedtest").unwrap().value,
+            -99
+        );
     }
 }
 

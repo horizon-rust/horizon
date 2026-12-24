@@ -386,8 +386,12 @@ pub(super) fn run_loading(
         ui_at: None,
         title_drawn: false,
         menu,
+        device_recoveries: 0,
         error: None,
     };
+    // As in `run_event_loop`, which only automated runs go through: before AppKit's loop runs.
+    #[cfg(target_os = "macos")]
+    app_nap::keep_away();
     let mut app = App::Loading(Box::new(loading));
     let result = EventLoop::new()?.run_app(&mut app);
     narrator::stop();

@@ -98,6 +98,15 @@ impl LoadConditions {
         self
     }
 
+    /// The same conditions with diagnostics of their own, so that what one file
+    /// reports does not refuse the whole candidate.
+    pub fn with_own_diagnostics(&self) -> Self {
+        Self {
+            diagnostics: Diagnostics::default(),
+            ..self.clone()
+        }
+    }
+
     /// Refuse ordinary errors and unknown conditions belonging to this resource folder.
     /// Other resource folders retain their existing diagnostic policy.
     pub fn check_resource_errors(&self, folder: &str) -> Result<(), String> {

@@ -415,6 +415,11 @@ pub struct Projectile {
     /// (`deflect` refuses) until it has ticked 5 times. Not saved, so a
     /// loaded one starts again at 5.
     pub no_deflect_ticks: u8,
+    /// `ThrownEnderpearl.ticketTimer`: ticks until the next `ENDER_PEARL`
+    /// ticket refresh. `registerAndUpdateEnderPearlTicket` sets it to the
+    /// ticket timeout minus one (39); a new or loaded pearl starts at 0, so
+    /// its first surviving tick refreshes. Not saved.
+    pub ender_pearl_ticket_timer: i64,
     /// `Projectile.lastDeflectedBy`: the mob that last turned this
     /// projectile (`Entity.deflection`). A second hit on that same mob
     /// neither deflects again nor runs `onHit`. Not saved.
@@ -427,6 +432,7 @@ pub struct Projectile {
     /// `updateFluidInteraction` found around the box after the move, read by
     /// the next tick's inertia (false until the first tick has moved it).
     pub touching_water: bool,
+    touching_lava: bool,
     /// `Entity.noGravity` (`NoGravity` in its save): `getGravity` is 0.
     pub no_gravity: bool,
     /// `Entity.onGround` (`OnGround` in its save). A projectile moves by
@@ -440,8 +446,8 @@ pub struct Projectile {
     pub random: OwnRandom,
     pub air_supply: i32,
     pub has_visual_fire: bool,
-    /// `Entity.fallDistance` (`fall_distance` in its save): a projectile sets
-    /// its position without `Entity.move`, so it keeps what it was given.
+    /// `Entity.fallDistance` (`fall_distance` in its save), updated when the
+    /// authoritative projectile applies block effects after moving.
     pub fall_distance: f64,
     /// `Entity.DATA_SHARED_FLAGS_ID`'s fire bit, set by the server's base tick.
     pub synced_fire: bool,
@@ -532,6 +538,10 @@ pub trait ProjectileWorld {
     /// `Entity.isInWater` as `updateFluidInteraction` sets it: some water
     /// block's surface reaches the bottom of the box (deflated by 0.001).
     fn in_water(&self, bounds: Aabb) -> bool;
+    /// Whether the projectile's movement touched a water shape, including water it crossed.
+    fn crossed_water(&self, _from: Vec3, _to: Vec3, bounds_at_end: Aabb) -> bool {
+        self.in_water(bounds_at_end)
+    }
     /// `Entity.isInLava` as `updateFluidInteraction` sets it, for the box:
     /// `Entity.baseTick` holds its on-fire damage in lava, and lava ignites
     /// (and hurts) what `applyEffectsFromBlocks` reaches.
@@ -841,8 +851,8 @@ impl Projectile {
     /// Projectile.checkLeftOwner: the owner is left once this projectile's box at the given
     /// position, widened along its motion and inflated by one block, meets no box of its owner
     /// (here the target box of the owner or of its vehicle). Vanilla runs it in Projectile.tick
-    /// after the move, so it governs the next tick's search; the shulker bullet's runs before its
-    /// search, and the call below keeps Horizon's later tick for it.
+    /// after the move, so it governs the next tick's search; a shulker bullet's and a llama's spit's
+    /// runs before theirs.
     fn refresh_left_owner(&mut self, w: &impl ProjectileWorld, at: Vec3) {
         if self.left_owner {
             return;
@@ -922,9 +932,11 @@ impl Projectile {
             acceleration,
             needs_sync: false,
             no_deflect_ticks,
+            ender_pearl_ticket_timer: 0,
             last_deflected_by: None,
             bubble_surfaces: Vec::new(),
             touching_water: false,
+            touching_lava: false,
             no_gravity: false,
             on_ground: false,
             support: Default::default(),
@@ -1127,7 +1139,8 @@ impl Projectile {
                 self.ignite_for_ticks(160);
             }
         }
-        if w.in_lava(self.bounds()) {
+        self.touching_lava = w.in_lava(self.bounds());
+        if self.touching_lava {
             // LavaFluid.entityInside's LAVA_IGNITE (`Entity.lavaIgnite`, 15 s).
             // Its lava hurt does nothing to these kinds (`Projectile.hurtServer`
             // only marks them hurt, a hurting projectile's refuses it outright).
@@ -1477,6 +1490,7 @@ impl Projectile {
                 self.set_thrown_item(stack);
             }
             ProjectileKind::Snowball
+            | ProjectileKind::IceBall
             | ProjectileKind::EnderPearl
             | ProjectileKind::ExperienceBottle
             | ProjectileKind::Thrown(_) => self.set_thrown_item(stack),
@@ -1823,6 +1837,9 @@ impl Projectile {
     /// `ShulkerBullet.tick`.
     fn tick_bullet(&mut self, w: &impl ProjectileWorld, impact: bool) -> (bool, Hit) {
         let target = self.target_box(w);
+        // `ShulkerBullet.tick` runs `Projectile.tick` first: before it steers,
+        // and the hit search below already uses the answer.
+        self.refresh_left_owner(w, self.position);
         let ProjectileKind::ShulkerBullet { delta, .. } = &mut self.kind else {
             return (false, Hit::None);
         };
@@ -1858,7 +1875,6 @@ impl Projectile {
                 }
             }
         }
-        self.refresh_left_owner(w, from);
         if impact && let Some((who, at, _)) = best {
             self.position = at;
             return (false, Hit::Entity { who, at });
@@ -1965,7 +1981,8 @@ impl Projectile {
     /// A `ThrowableProjectile`: the thrown kinds but llama spit, a plain
     /// `Projectile` with its own tick.
     fn is_throwable_projectile(&self) -> bool {
-        self.is_thrown() && self.kind != ProjectileKind::LlamaSpit
+        (self.is_thrown() && self.kind != ProjectileKind::LlamaSpit)
+            || self.kind == ProjectileKind::ExperienceBottle
     }
     /// `ThrowableProjectile.handleFirstTickBubbleColumn`: a thrown item that
     /// spawns inside a bubble column is pushed by every column block in its box
@@ -2105,9 +2122,13 @@ impl Projectile {
             self.first_tick_bubble_column(w);
         }
         let from = self.position;
+        let was_in_water = self.touching_water;
         let mut result = self.tick_inner(w, impact, client_side);
         if self.applies_block_effects() {
             self.bubble_columns_along(w, from);
+            if !client_side {
+                self.update_fall_distance(w, from, was_in_water, base_first);
+            }
         }
         // The block sweep runs at the batch that ticks the projectile
         // (Game::sweep_projectile_inside), where the level host for a part's
@@ -2130,6 +2151,40 @@ impl Projectile {
         // `WindCharge.tick`: counted down after the tick.
         self.no_deflect_ticks = self.no_deflect_ticks.saturating_sub(1);
         result
+    }
+    /// `Entity.updateFallDistanceAndCheckFallDamage`, after the sweep's block effects.
+    fn update_fall_distance(
+        &mut self,
+        w: &impl ProjectileWorld,
+        from: Vec3,
+        was_in_water: bool,
+        base_first: bool,
+    ) {
+        if self.on_ground {
+            self.fall_distance = 0.0;
+            return;
+        }
+        let movement = self.position.subtract(from);
+        if movement.y < 0.0 {
+            self.fall_distance -= movement.y;
+        }
+        if self.fall_distance == 0.0 {
+            return;
+        }
+        let bounds_at_end = self.bounds();
+        // Most projectiles' base tick follows the move. A shulker bullet's base tick
+        // has already refreshed its fluid heights at the start of this movement.
+        let (in_water, in_lava) = if base_first {
+            let bounds_at_start = bounds_at_end.move_by(from.subtract(self.position));
+            (w.in_water(bounds_at_start), w.in_lava(bounds_at_start))
+        } else {
+            (was_in_water, self.touching_lava)
+        };
+        if in_water || w.crossed_water(from, self.position, bounds_at_end) {
+            self.fall_distance *= 0.0;
+        } else if in_lava {
+            self.fall_distance *= 0.5;
+        }
     }
     /// `Projectile.deflect`, which `WindCharge` refuses while its
     /// `noDeflectTicks` last.
@@ -2267,6 +2322,11 @@ impl Projectile {
         if self.turns_with_update_rotation() {
             self.turn_towards_movement();
         }
+        // `LlamaSpit.tick` runs `Projectile.tick` before its hit search, which
+        // already uses the answer.
+        if self.kind == ProjectileKind::LlamaSpit {
+            self.refresh_left_owner(w, self.position);
+        }
         let from = self.position;
         let to = Vec3::new(
             from.x + self.velocity.x,
@@ -2290,19 +2350,22 @@ impl Projectile {
                 }
             }
         }
-        // Projectile.tick's checkLeftOwner runs after the move, at the position it ends at (the
-        // hit's location on a hit): the owner is left for the next tick's search once the widened
-        // box there meets none of the owner's.
-        let end_at = if impact {
-            match (&best, &block) {
-                (Some((_, at, _)), _) => *at,
-                (None, Some((at, _, _))) => *at,
-                (None, None) => to,
-            }
-        } else {
-            to
-        };
-        self.refresh_left_owner(w, end_at);
+        if self.kind != ProjectileKind::LlamaSpit {
+            // Projectile.tick's checkLeftOwner runs after the move, at the position it ends at (the
+            // hit's location on a hit): the owner is left for the next tick's search once the widened
+            // box there meets none of the owner's. A LlamaSpit already had its tick-start check
+            // above, before its hit search.
+            let end_at = if impact {
+                match (&best, &block) {
+                    (Some((_, at, _)), _) => *at,
+                    (None, Some((at, _, _))) => *at,
+                    (None, None) => to,
+                }
+            } else {
+                to
+            };
+            self.refresh_left_owner(w, end_at);
+        }
         // `AbstractHurtingProjectile.tick` turns the projectile
         // (`rotateTowardsMovement(0.2F)`) before it handles a hit, so a hit
         // that leaves it alive (a breeze's deflection, a dragon fireball's own
@@ -2657,9 +2720,9 @@ mod tests {
     /// `HoneyBlock.entityInside` from `applyEffectsFromBlocks`: a snowball
     /// falling beside honey, 0.6 east of its centre (outside the inset shape,
     /// inside the cell), slides at `getNewDeltaY(-0.05)`, its horizontal
-    /// scaled by `-0.05 / getOldDeltaY`, and its fall resets. A slow one, and
-    /// one beyond the block's cell, keep their motion. Expected values from
-    /// the official 26.3 server (`projectile honey slide` harness group).
+    /// scaled by `-0.05 / getOldDeltaY`. The slide resets the saved fall before
+    /// this tick's descent is added back. Slow or distant shots keep their motion.
+    /// Expected values from the Java server's `projectile honey slide` group.
     #[test]
     fn a_snowball_beside_honey_slides_down_it() {
         let snowball = |x: f64, velocity: Vec3| {
@@ -2671,7 +2734,10 @@ mod tests {
         };
         assert_eq!(
             snowball(6.1, Vec3::new(0.0, -0.5, 0.0)),
-            (Vec3::new(0.0, -0.12740000247955321, 0.0), 0.0)
+            (
+                Vec3::new(0.0, -0.12740000247955321, 0.0),
+                0.5247000050544841
+            )
         );
         assert_eq!(
             snowball(6.1, Vec3::new(0.1, -0.6, 0.05)).0,
@@ -3339,6 +3405,44 @@ mod tests {
         let w = Wall(vec![(Who::Mob(7), boxed(0.4)), (Who::Mob(8), boxed(0.8))]);
         let result = p.tick(&w);
         (p, result)
+    }
+
+    /// `Projectile.isOutsideOwnerCollisionRange` in the non-arrow paths
+    /// (`tick_inner`, `tick_bullet`): the owner is left only once the box
+    /// swept by this tick's motion, grown by 1, clears the owner's box —
+    /// a position already outside it (the old point test) is not enough.
+    /// The anchors differ by kind, as in vanilla: a throwable checks after
+    /// its move (end box swept onward by the motion, reaching x≈7.6 here,
+    /// so the x=8 box is clear and the x=4 one is not), while a shulker
+    /// bullet checks before steering (start box swept to x≈4.6, inside
+    /// the same two outcomes at these boxes).
+    #[test]
+    fn a_thrown_or_bullet_projectile_leaves_its_owner_by_the_swept_box() {
+        let owner = Who::Mob(7);
+        let near = Aabb::new(Vec3::new(4.0, 59.0, 0.0), Vec3::new(4.6, 61.0, 1.0));
+        let clear = Aabb::new(Vec3::new(8.0, 59.0, 0.0), Vec3::new(8.6, 61.0, 1.0));
+        let shot = |kind: ProjectileKind| {
+            let mut p = Projectile::new(kind, Vec3::new(0.5, 60.0, 0.5), Some(owner));
+            p.velocity = Vec3::new(3.0, 0.0, 0.0);
+            p
+        };
+        for kind in [
+            ProjectileKind::Snowball,
+            ProjectileKind::ShulkerBullet {
+                target: None,
+                dir: None,
+                steps: 0,
+                delta: [0.0; 3],
+                seed: 0,
+            },
+        ] {
+            let mut p = shot(kind.clone());
+            p.tick(&Empty(vec![(owner, near)]));
+            assert!(!p.left_owner, "{kind:?}: the sweep reaches the owner box");
+            let mut p = shot(kind.clone());
+            p.tick(&Empty(vec![(owner, clear)]));
+            assert!(p.left_owner, "{kind:?}: the sweep clears the owner box");
+        }
     }
 
     #[test]

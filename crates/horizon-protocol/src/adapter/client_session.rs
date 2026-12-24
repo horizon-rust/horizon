@@ -34,6 +34,7 @@ mod step_26_1;
 mod step_26_3;
 mod sync_registries;
 mod synced;
+mod texts;
 pub(super) use synced::{CAT_VARIANTS_1_20_5, FROG_VARIANTS_1_20_5};
 pub(crate) mod text_down;
 mod world;
@@ -43,12 +44,13 @@ use super::{
     ids::{self, Ids, Way, down_or_substitute},
     layout_26_2,
     pinned_ids::entity_type::EXPERIENCE_ORB,
+    stand_in,
     translate::{packet_ids_entity::FALLING_BLOCK, swing_id},
 };
 use crate::{
     Result, State,
     buf::{Codec, Reader, Writer},
-    entity_data::{ParticleData, Value, serializer},
+    entity_data::{Value, serializer},
     ids as packet_ids,
     packets::{configuration, play},
 };
@@ -537,6 +539,9 @@ impl ClientSession {
             (State::Play, sb::SET_CREATIVE_MODE_SLOT | sb::CONTAINER_CLICK) => {
                 let p = {
                     let _up = ids::renumbering(ids, Way::Up);
+                    // A creative client hands stacks back whole: its stand-ins become the real items.
+                    let _restoring =
+                        (pinned == sb::SET_CREATIVE_MODE_SLOT).then(stand_in::Restoring::start);
                     play::Serverbound::decode(pinned, &payload)?
                 };
                 strip_id(p.encode())
@@ -813,6 +818,12 @@ impl ClientSession {
         if self.version == ServerVersion::V26_4 {
             return self.clientbound_26_4(state, id, payload);
         }
+        // First, while the packet is as the server wrote it. One it can't read goes on as it is.
+        let readied = self
+            .version
+            .ids()
+            .and_then(|ids| texts::down(ids, state, id, payload).ok().flatten());
+        let payload = readied.as_deref().unwrap_or(payload);
         if state == State::Play
             && self.version != ServerVersion::Current
             && !self.menu_data_fits(id, payload)?
@@ -1369,18 +1380,25 @@ fn layout_then_ids(
         && id == packet_ids::play::clientbound::COMMANDS
         && version.at_most(ServerVersion::V26_3)
     {
-        let absent = |registry: &str| synced::absent(version, registry);
+        let absent = |registry: &str| synced::absent_command_registry(version, registry);
         return Ok(Sent::Rewritten(layout_26_2::commands(
             ids, absent, payload,
         )?));
     }
-    // update_recipes carries 26.3 item ids in its property sets and stonecutter recipes (1.21.2 and later).
+    // update_recipes carries item ids in its property sets and stonecutter recipes (1.21.2 and later).
     if state == State::Play
         && id == packet_ids::play::clientbound::UPDATE_RECIPES
-        && version.at_most(ServerVersion::V26_2)
+        && version.at_most(ServerVersion::V26_3)
         && !version.at_most(ServerVersion::V1_21_1)
     {
         return Ok(Sent::Rewritten(update_recipes(ids, payload)?));
+    }
+    // Statistics name blocks, items and entity types by id; clients through 26.2 get theirs below.
+    if state == State::Play
+        && id == packet_ids::play::clientbound::AWARD_STATS
+        && version == ServerVersion::V26_3
+    {
+        return Ok(Sent::Rewritten(layout_26_2::award_stats(ids, payload)?));
     }
     // An advancement's icon is an item id in the client's numbering, whatever `enabled` says.
     if state == State::Play
@@ -1390,13 +1408,13 @@ fn layout_then_ids(
         return Ok(Sent::Rewritten(layout_26_2::advancements(ids, payload)?));
     }
     if version.at_most(ServerVersion::V26_2) && layout_26_2::enabled() {
-        match layout_26_2::clientbound(ids, state, id, payload, biome_bits)? {
+        match layout_26_2::clientbound(ids, state, id, payload)? {
             layout_26_2::Out::Untouched => {}
             layout_26_2::Out::Rewritten(p) => return Ok(Sent::Rewritten(p)),
             layout_26_2::Out::Dropped => return Ok(Sent::Dropped),
         }
     }
-    down(version, ids, state, id, payload)
+    down(version, ids, state, id, payload, biome_bits)
 }
 
 fn registry_entry_text_down(version: ServerVersion, payload: &[u8]) -> Result<Vec<u8>> {
@@ -1668,7 +1686,7 @@ fn encode_down(ids: &'static Ids, p: &play::Clientbound) -> Vec<u8> {
     strip_id(p.encode())
 }
 
-/// 26.3's update_recipes in the item ids of an older client (1.21.2 to 26.2 lay it out as 26.3 does): the items
+/// The pinned update_recipes in the item ids of an older client (1.21.2 to 26.3 lay it out alike): the items
 /// of each recipe property set (an item the client lacks is left out, a stand-in would be a wrong answer to
 /// "may this go in the slot"), and each stonecutter recipe's input and result display. A recipe whose input
 /// has no item left is not sent; one whose result the client has nothing to show for stays, in place, with an
@@ -1744,6 +1762,7 @@ fn down(
     state: State,
     id: i32,
     payload: &[u8],
+    biome_bits: u8,
 ) -> Result<Sent> {
     use packet_ids::play::clientbound as cb;
     let tags = |registries: &mut [configuration::RegistryTags]| {
@@ -1778,15 +1797,17 @@ fn down(
     // Packets whose layout 26.2 has differently (world.rs), and the few a 26.3 client reads in its own. A
     // 26.3 client's explode is 26.4's still here: step_26_3 puts it in 26.3's layout.
     let world = if version == ServerVersion::V26_3 {
-        world::down_for_26_3(ids, id, payload)?
+        world::down_for_26_3(ids, id, payload, biome_bits)?
     } else {
-        world::down(ids, id, payload)?
+        world::down(ids, id, payload, biome_bits)?
     };
     if let Some(sent) = world {
         return Ok(sent);
     }
     match id {
-        cb::UPDATE_TAGS
+        // Only 26.3's get here (its layout is 26.4's): the icon carries item and data component ids.
+        cb::UPDATE_ADVANCEMENTS
+        | cb::UPDATE_TAGS
         | cb::ADD_ENTITY
         | cb::BLOCK_ENTITY_DATA
         | cb::BLOCK_UPDATE
@@ -1849,6 +1870,7 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             b.state = state_down(ids, b.state);
             Some(())
         }
+        play::Clientbound::UpdateAdvancements(_) => Some(()),
         // A menu the client lacks (26.4's jukebox) has nothing to open: the screen is not sent.
         play::Clientbound::OpenScreen(s) => {
             s.menu = ids.menu.down(s.menu)?;
@@ -1982,20 +2004,12 @@ const JUKEBOX_SONG_EVENT: i32 = 1010;
 
 /// One entity data value renumbered for the older client: false drops it (a particle it lacks).
 fn entity_value(ids: &Ids, kind: i32, value: &mut Value) -> bool {
-    let particle = |p: &mut crate::entity_data::Particle| {
-        if ids.quirks.simple_spell_particles {
-            p.without_plain_options();
+    let particle = |p: &mut crate::entity_data::Particle| match world::particle_down(ids, p) {
+        Some(down) => {
+            *p = down;
+            true
         }
-        if let Some(ParticleData::State(s)) = &mut p.data {
-            *s = state_down(ids, *s);
-        }
-        match down_or_substitute(ids.particle_type, ids.substitutes.particle_type, p.id) {
-            Some(id) => {
-                p.id = id;
-                true
-            }
-            None => false,
-        }
+        None => false,
     };
     match value {
         // DYE_COLOR (43) came with 26.3 and only the cushion (also new in 26.3, never spawned for an older
@@ -2382,6 +2396,318 @@ mod tests {
         assert!(s.serverbound(old_id, w.data).is_err());
     }
 
+    /// Every server-only/data-pack resource command argument rewrites to a server-completed string
+    /// for clients through 26.3, while built-in/synced arguments stay intact.
+    #[test]
+    fn server_only_command_registries_rewrite_to_strings_for_older_clients() {
+        let resource_id = play::ARGUMENT_TYPES
+            .iter()
+            .position(|&n| n == "minecraft:resource")
+            .unwrap() as i32;
+        let resource_or_tag_id = play::ARGUMENT_TYPES
+            .iter()
+            .position(|&n| n == "minecraft:resource_or_tag")
+            .unwrap() as i32;
+        let str_bytes = |s: &str| {
+            let mut w = Writer::new();
+            w.string(s);
+            w.data
+        };
+        // (parser, registry, has_child, expected fallback parser or None when kept native)
+        let cases = [
+            (
+                resource_id,
+                "minecraft:advancement",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:advancement",
+                true,
+                Some("minecraft:resource_location"),
+            ),
+            (
+                resource_id,
+                "minecraft:recipe",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:loot_table",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:predicate",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:item_modifier",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_or_tag_id,
+                "minecraft:worldgen/structure",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_or_tag_id,
+                "minecraft:worldgen/structure",
+                true,
+                Some("minecraft:function"),
+            ),
+            (
+                resource_id,
+                "minecraft:worldgen/template_pool",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:worldgen/feature",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:dispense_behavior",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (resource_or_tag_id, "minecraft:mob_effect", false, None),
+            (resource_or_tag_id, "minecraft:worldgen/biome", false, None),
+        ];
+        let child_idx = (cases.len() + 1) as i32;
+        let mut nodes = vec![play::CommandNode {
+            kind: 0,
+            executable: false,
+            restricted: false,
+            children: (1..=cases.len() as i32).collect(),
+            redirect: None,
+            name: String::new(),
+            parser: None,
+            suggestions: None,
+        }];
+        for (i, &(parser, registry, has_child, _)) in cases.iter().enumerate() {
+            nodes.push(play::CommandNode {
+                kind: 2,
+                executable: !has_child,
+                restricted: false,
+                children: if has_child {
+                    vec![child_idx]
+                } else {
+                    Vec::new()
+                },
+                redirect: None,
+                name: format!("arg{i}"),
+                parser: Some((parser, str_bytes(registry))),
+                suggestions: None,
+            });
+        }
+        nodes.push(play::CommandNode {
+            kind: 1,
+            executable: true,
+            restricted: false,
+            children: Vec::new(),
+            redirect: None,
+            name: "criterion".into(),
+            parser: None,
+            suggestions: None,
+        });
+        let mut w = Writer::new();
+        play::Commands::write(&play::Commands { nodes, root: 0 }, &mut w);
+        for version in [
+            ServerVersion::V26_3,
+            ServerVersion::V26_2,
+            ServerVersion::V1_21_11,
+            ServerVersion::V1_20_6,
+        ] {
+            let s = ClientSession::new(version);
+            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let out = s
+                .clientbound(&body(packet_ids::play::clientbound::COMMANDS, &w.data))
+                .unwrap()
+                .expect("commands rewritten");
+            let mut r = Reader::new(&out);
+            r.varint().unwrap();
+            let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
+            let decoded = play::Commands::read(&mut r).unwrap();
+            assert_eq!(r.remaining(), 0, "{}", version.name());
+            for (i, &(_, registry, has_child, expected)) in cases.iter().enumerate() {
+                let node = &decoded.nodes[i + 1];
+                if let Some(expected_parser) = expected {
+                    assert_eq!(
+                        node.suggestions,
+                        Some(play::NodeSuggestions::ask_server()),
+                        "{} {registry} (child={has_child})",
+                        version.name()
+                    );
+                    let (parser, props) = node.parser.as_ref().unwrap();
+                    assert_eq!(
+                        play::ARGUMENT_TYPES[*parser as usize],
+                        expected_parser,
+                        "{} {registry} (child={has_child})",
+                        version.name()
+                    );
+                    if has_child {
+                        assert!(
+                            props.is_empty(),
+                            "{} {registry} fallback should carry no properties",
+                            version.name()
+                        );
+                    }
+                } else {
+                    assert!(
+                        node.suggestions.is_none(),
+                        "{} {registry} should stay native",
+                        version.name()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every older client (26.3 down to 1.20.6) reads a 26.4 chunk with two biomes per section,
+    /// a renumbered block state, light masks, and a chunk-biome update without double conversion or
+    /// bypassing block-state/light translation.
+    #[test]
+    fn every_older_client_reads_a_26_4_chunk_and_biome_update_once() {
+        use crate::chunk::{self, Paletted, Section, Strategy};
+        let values: Vec<i32> = (0..chunk::BLOCKS)
+            .map(|i| if (i >> 6) & 1 == 0 { 1 } else { 2 })
+            .collect();
+        let pinned_chest = 5543;
+        let sections = vec![Section {
+            non_empty: 4096,
+            fluids: 0,
+            states: Paletted::from_values(&vec![pinned_chest; chunk::BLOCKS], Strategy::Blocks, 16),
+            biomes: Paletted::from_values(&values, Strategy::BlockBiomes, 7),
+        }];
+        let column = chunk::ChunkData {
+            heightmaps: vec![(1, vec![0x0101; 37])],
+            buffer: chunk::ChunkData::from_sections(&sections),
+            block_entities: Vec::new(),
+        };
+        let mut w = Writer::new();
+        w.i32(3);
+        w.i32(-7);
+        chunk::ChunkData::write(&column, &mut w);
+        (0..4).for_each(|_| w.varint(0));
+        let none: Vec<Vec<u8>> = Vec::new();
+        chunk::Layers::write(&none, &mut w);
+        chunk::Layers::write(&none, &mut w);
+
+        let mut bw = Writer::new();
+        let biome_pkt = play::ChunksBiomes {
+            chunks: vec![play::ChunkBiomeData::from_biomes(
+                [3, -7],
+                &[Paletted::from_values(&values, Strategy::BlockBiomes, 7)],
+            )],
+        };
+        play::ChunksBiomes::write(&biome_pkt, &mut bw);
+
+        for version in [
+            ServerVersion::V26_3,
+            ServerVersion::V26_2,
+            ServerVersion::V26_1,
+            ServerVersion::V1_21_11,
+            ServerVersion::V1_21_8,
+            ServerVersion::V1_21_4,
+            ServerVersion::V1_21_1,
+            ServerVersion::V1_20_6,
+        ] {
+            let ids = version.ids().unwrap();
+            let s = ClientSession::new(version);
+            s.reading.store(to_u8(State::Play), Ordering::Release);
+            s.writing.store(to_u8(State::Play), Ordering::Release);
+
+            let id = packet_ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
+            let sent = s
+                .clientbound(&body(id, &w.data))
+                .unwrap_or_else(|e| panic!("{}: {e}", version.name()))
+                .expect("chunk packet");
+            let mut r = Reader::new(&sent);
+            assert_eq!(
+                r.varint().unwrap(),
+                version.clientbound_id_down(State::Play, id).unwrap()
+            );
+            assert_eq!((r.i32().unwrap(), r.i32().unwrap()), (3, -7));
+            if version.at_most(ServerVersion::V1_21_4) {
+                // 1.21.4 and older use NBT heightmaps.
+                let _ = r.nbt().unwrap();
+            } else {
+                chunk::Heightmaps::read(&mut r).unwrap();
+            }
+            let buf = r.byte_array(r.remaining()).unwrap();
+            let mut sr = Reader::new(&buf);
+            assert_eq!(sr.i16().unwrap(), 4096);
+            if !version.at_most(ServerVersion::V1_21_11) {
+                assert_eq!(sr.i16().unwrap(), 0); // fluid count
+            }
+            let block_bits = if version.at_most(ServerVersion::V1_21_4) {
+                ids.state_bits().0
+            } else {
+                0
+            };
+            let blocks = if version.at_most(ServerVersion::V1_21_4) {
+                Paletted::read_prefixed(&mut sr, Strategy::Blocks, block_bits).unwrap()
+            } else {
+                Paletted::read(&mut sr, Strategy::Blocks, 0).unwrap()
+            };
+            let biomes = if version.at_most(ServerVersion::V1_21_4) {
+                Paletted::read_prefixed(&mut sr, Strategy::Biomes, 0).unwrap()
+            } else {
+                Paletted::read(&mut sr, Strategy::Biomes, 0).unwrap()
+            };
+            assert_eq!(sr.remaining(), 0, "{}", version.name());
+            let want_state = ids.block_state.down(pinned_chest).unwrap();
+            assert_eq!(blocks.palette, vec![want_state], "{}", version.name());
+            assert_eq!(biomes.bits, 1, "{}", version.name());
+            assert_eq!(biomes.palette, vec![1, 2], "{}", version.name());
+            assert_eq!(biomes.data.len(), 1, "{}", version.name());
+            // Block entities count (0), then light data: 26.3 keeps byte arrays; <=26.2 uses long arrays.
+            assert_eq!(r.varint().unwrap(), 0, "{}", version.name());
+            for _ in 0..4 {
+                assert_eq!(r.varint().unwrap(), 0, "{}", version.name());
+            }
+            assert_eq!(r.varint().unwrap(), 0, "{}", version.name());
+            assert_eq!(r.varint().unwrap(), 0, "{}", version.name());
+            assert_eq!(r.remaining(), 0, "{}", version.name());
+
+            // Also verify CHUNKS_BIOMES is converted exactly once.
+            let bid = packet_ids::play::clientbound::CHUNKS_BIOMES;
+            let bsent = s
+                .clientbound(&body(bid, &bw.data))
+                .unwrap_or_else(|e| panic!("chunks_biomes {}: {e}", version.name()))
+                .expect("chunks_biomes packet");
+            let mut br = Reader::new(&bsent);
+            assert_eq!(
+                br.varint().unwrap(),
+                version.clientbound_id_down(State::Play, bid).unwrap()
+            );
+            assert_eq!(br.varint().unwrap(), 1, "{}", version.name());
+            let _pos = br.i64().unwrap();
+            let bbuf = br.byte_array(br.remaining()).unwrap();
+            let mut bsr = Reader::new(&bbuf);
+            let bb = if version.at_most(ServerVersion::V1_21_4) {
+                Paletted::read_prefixed(&mut bsr, Strategy::Biomes, 0).unwrap()
+            } else {
+                Paletted::read(&mut bsr, Strategy::Biomes, 0).unwrap()
+            };
+            assert_eq!(bsr.remaining(), 0, "{}", version.name());
+            assert_eq!(bb.palette, vec![1, 2], "{}", version.name());
+            assert_eq!(bb.data.len(), 1, "{}", version.name());
+            assert_eq!(br.remaining(), 0, "{}", version.name());
+        }
+    }
+
     fn body(id: i32, payload: &[u8]) -> Vec<u8> {
         let mut w = Writer::new();
         w.varint(id);
@@ -2503,6 +2829,7 @@ mod tests {
             State::Play,
             packet_ids::play::clientbound::RECIPE_BOOK_ADD,
             payload,
+            7,
         )
         .unwrap()
         {
@@ -2720,6 +3047,7 @@ mod tests {
                 State::Play,
                 packet_ids::play::clientbound::PLACE_GHOST_RECIPE,
                 &w.data,
+                7,
             )
             .unwrap()
         };
@@ -3022,6 +3350,375 @@ mod tests {
         r.nbt().unwrap();
         let icon = [(); 2].map(|_| r.varint().unwrap());
         assert_eq!(icon, [1, 443]);
+    }
+
+    /// The pinned packet a 26.3 client is sent, read back in 26.3's own numbering.
+    fn read_as_26_3(packet: &play::Clientbound) -> Vec<u8> {
+        let s = ClientSession::in_play(ServerVersion::V26_3);
+        let sent = s.clientbound(&packet.encode()).unwrap().unwrap();
+        strip_id(sent)
+    }
+
+    /// White banner is item 1442 and `banner_patterns` component 75 in 26.4, 1417 and 74 in 26.3 (both
+    /// releases' registries reports). An icon 26.3 has no item for is its stand-in under the item's name: calcite
+    /// pillar (12) is shown as quartz pillar (559 there), with the name and the custom data added.
+    #[test]
+    fn a_26_3_advancement_icon_takes_its_item_and_component_ids() {
+        use crate::item::{Component, Stack, component::BANNER_PATTERNS};
+        let mut banner = Stack::new(1442, 1);
+        banner
+            .added
+            .push((BANNER_PATTERNS, Component::BannerPatterns(Vec::new())));
+        let icon = |icon: Stack| {
+            let mut w = Writer::new();
+            w.bool(true);
+            w.varint(1);
+            w.string("minecraft:a");
+            w.bool(false);
+            w.bool(true);
+            w.nbt(&horizon_core::nbt::Tag::String("T".into()));
+            w.nbt(&horizon_core::nbt::Tag::String("D".into()));
+            crate::item::Template::write(&icon, &mut w);
+            w.varint(0);
+            w.i32(0);
+            w.varint(0);
+            w.bool(false);
+            w.f32(1.0);
+            w.f32(2.0);
+            w.varint(0);
+            w.varint(0);
+            w.bool(true);
+            let p = play::UpdateAdvancements::read(&mut Reader::new(&w.data)).unwrap();
+            let sent = read_as_26_3(&play::Clientbound::UpdateAdvancements(p));
+            let mut r = Reader::new(&sent);
+            assert!(r.bool().unwrap());
+            assert_eq!(r.varint().unwrap(), 1);
+            assert_eq!(r.string(32767).unwrap(), "minecraft:a");
+            assert!(!r.bool().unwrap() && r.bool().unwrap());
+            r.nbt().unwrap();
+            r.nbt().unwrap();
+            // The item, its count, then how many components are added and removed.
+            let head = [(); 4].map(|_| r.varint().unwrap());
+            (head, r.rest().to_vec())
+        };
+        let (head, rest) = icon(banner);
+        assert_eq!(head, [1417, 1, 1, 0]);
+        assert_eq!(rest[0], 74);
+        let (head, _) = icon(Stack::new(12, 1));
+        assert_eq!(head, [559, 1, 2, 0]);
+    }
+
+    /// Every other packet that numbers items, blocks, entity types, particles or sounds for a 26.3 client.
+    #[test]
+    fn a_26_3_client_gets_recipes_stats_and_explosions_in_its_ids() {
+        use crate::adapter::ids::{STAT_KILLED, STAT_MINED};
+        use crate::adapter::pinned_ids::{entity_type, particle_type};
+        let ids = ServerVersion::V26_3.ids().unwrap();
+
+        // Items used (stat type 2) counts white banners; 26.3 has no frostbite to have killed.
+        let sent = read_as_26_3(&play::Clientbound::AwardStats(play::AwardStats {
+            stats: vec![
+                (2, 1442, 3),
+                (STAT_KILLED, entity_type::FROSTBITE, 1),
+                (STAT_MINED, 332, 4),
+            ],
+        }));
+        let stats = play::AwardStats::read(&mut Reader::new(&sent))
+            .unwrap()
+            .stats;
+        assert_eq!(stats, [(2, 1417, 3), (STAT_MINED, 328, 4)]);
+
+        let mut w = Writer::new();
+        w.varint(1);
+        w.string("minecraft:furnace_input");
+        w.varint(1);
+        w.varint(1442);
+        w.varint(0);
+        let recipes =
+            play::Clientbound::decode(packet_ids::play::clientbound::UPDATE_RECIPES, &w.data)
+                .unwrap();
+        let sent = read_as_26_3(&recipes);
+        assert_eq!(sent[sent.len() - 4..], [1, 0x89, 0x0b, 0]);
+
+        // The blast's own sound and the scattered particles.
+        let sound = (400..2049)
+            .find(|&id| ids.sound_event.down(id).is_some_and(|own| own != id))
+            .unwrap();
+        let scattered = |id| play::ExplosionParticle {
+            particle: crate::entity_data::Particle { id, data: None },
+            scaling: 1.0,
+            speed: 0.5,
+            weight: 1,
+        };
+        let sent = read_as_26_3(&play::Clientbound::Explode(play::Explode {
+            center: [0.0; 3],
+            radius: 4.0,
+            block_count: 1,
+            particle: Some(crate::entity_data::Particle {
+                id: particle_type::EXPLOSION,
+                data: None,
+            }),
+            sound: Some((sound, None)),
+            // 26.3's 33 is 26.4's 34; it lacks 26.4's 31 (freezing), shown as snowflake (26.4's 104).
+            block_particles: vec![scattered(34), scattered(31)],
+        }));
+        let mut r = Reader::new(&sent);
+        for _ in 0..3 {
+            r.f64().unwrap();
+        }
+        r.f32().unwrap();
+        r.i32().unwrap();
+        assert!(!r.bool().unwrap(), "no knockback");
+        assert_eq!(r.varint().unwrap(), particle_type::EXPLOSION);
+        assert_eq!(
+            r.varint().unwrap() - 1,
+            ids.sound_event.down(sound).unwrap()
+        );
+        assert_eq!(r.varint().unwrap(), 2, "both scattered particles are left");
+        assert_eq!(r.varint().unwrap(), 33);
+    }
+
+    /// An item id no version has.
+    const NOBODYS: i32 = 5000;
+
+    /// 26.3 has 1658 items (its registries report), disconnects on any other id, and an item template
+    /// can't be empty: every 26.4 item goes through each packet that shows an item's crumbs.
+    #[test]
+    fn a_26_3_client_gets_no_unknown_item_in_a_particle_or_template() {
+        use crate::adapter::pinned_ids::{item::BARRIER, particle_type};
+        use crate::entity_data::{Particle, ParticleData};
+        use crate::item::{Stack, Template};
+        const ITEM_PARTICLE: i32 = 58;
+        let ids = ServerVersion::V26_3.ids().unwrap();
+        let own_particle = ids.particle_type.down(ITEM_PARTICLE).unwrap();
+        let mut lacking = 0;
+        // Every 26.4 item, and one no version has.
+        for item in (0..1686).chain([NOBODYS]) {
+            // The item itself, or what stands in for it.
+            let own = down_or_substitute(ids.item, ids.substitutes.item, item);
+            lacking += usize::from(item != NOBODYS && ids.item.down(item).is_none());
+            // Where a template is written with nothing left out before: an item 26.3 knows.
+            let mut w = Writer::new();
+            {
+                let _down = ids::renumbering(ids, ids::Way::Down);
+                Template::write(&Stack::new(item, 1), &mut w);
+            }
+            let stack = w.data;
+            let mut r = Reader::new(&stack);
+            let written = r.varint().unwrap();
+            assert!((0..1658).contains(&written), "item {written}");
+            assert_eq!(Some(written), own.or(ids.item.down(BARRIER)));
+            assert_eq!(r.varint().unwrap(), 1);
+            let template = |r: &mut Reader| {
+                assert_eq!(r.bytes(stack.len()).unwrap(), stack, "item {item}");
+            };
+            let crumbs = Particle {
+                id: ITEM_PARTICLE,
+                data: Some(ParticleData::Item(Stack::new(item, 1))),
+            };
+
+            let sent = read_as_26_3(&play::Clientbound::Explode(play::Explode {
+                center: [0.0; 3],
+                radius: 4.0,
+                block_count: 1,
+                particle: Some(crumbs.clone()),
+                sound: None,
+                block_particles: vec![play::ExplosionParticle {
+                    particle: crumbs.clone(),
+                    scaling: 1.0,
+                    speed: 0.5,
+                    weight: 1,
+                }],
+            }));
+            // After the centre, the radius, the block count and the absent knockback.
+            let mut r = Reader::new(&sent[33..]);
+            let main = r.varint().unwrap();
+            if own.is_some() {
+                assert_eq!(main, own_particle);
+                template(&mut r);
+            } else {
+                assert_eq!(main, particle_type::EXPLOSION);
+            }
+            assert_eq!(r.varint().unwrap(), 0, "a sound sent in full");
+            assert_eq!(r.string(32767).unwrap(), "minecraft:intentionally_empty");
+            assert!(!r.bool().unwrap());
+            assert_eq!(r.varint().unwrap(), i32::from(own.is_some()), "scattered");
+            if own.is_some() {
+                assert_eq!(r.varint().unwrap(), own_particle);
+                template(&mut r);
+            }
+
+            let level = play::Clientbound::LevelParticles(play::LevelParticles {
+                particle: crumbs.clone(),
+                override_limiter: false,
+                always_show: false,
+                pos: [0.0; 3],
+                dist: [0.0; 3],
+                max_speed: [0.0; 3],
+                count: 1,
+                randomization: 0,
+            });
+            let sent = ClientSession::in_play(ServerVersion::V26_3)
+                .clientbound(&level.encode())
+                .unwrap();
+            assert_eq!(sent.is_some(), own.is_some(), "particles of item {item}");
+            if let Some(sent) = sent {
+                // The item particle's options end the packet.
+                let mut w = Writer::new();
+                w.varint(own_particle);
+                w.bytes(&stack);
+                assert!(sent.windows(w.data.len()).any(|part| part == w.data));
+            }
+
+            let mut value = Value::Particles(vec![crumbs]);
+            entity_value(ids, 0, &mut value);
+            let Value::Particles(kept) = value else {
+                unreachable!()
+            };
+            assert_eq!(kept.len(), usize::from(own.is_some()));
+        }
+        assert_eq!(lacking, 28);
+    }
+
+    /// A decorated pot's sides: templates for 26.3, bare item ids for 26.2 and older, with a brick for a
+    /// bare side. The remainder of an eaten item is a stack that can't be empty.
+    #[test]
+    fn an_older_client_gets_no_unknown_item_in_a_pot_side_or_remainder() {
+        use crate::adapter::pinned_ids::item::BARRIER;
+        use crate::item::{Component, Slot, Stack, Template, component, write_value};
+        const BRICK: i32 = 1166;
+        let down = |version: ServerVersion, kind, pinned: &Writer| {
+            let _down = ids::renumbering(version.ids().unwrap(), ids::Way::Down);
+            let mut w = Writer::new();
+            write_value(kind, &Component::Raw(pinned.data.clone()), &mut w);
+            w.data
+        };
+        let bytes = |ids: &[i32]| {
+            let mut w = Writer::new();
+            ids.iter().for_each(|&id| w.varint(id));
+            w.data
+        };
+        for item in 0..1686 {
+            let mut stack = Writer::new();
+            Template::write(&Stack::new(item, 1), &mut stack);
+            // Back and right are bare.
+            let mut pot = Writer::new();
+            for side in [false, true, false, true] {
+                pot.bool(side);
+                if side {
+                    pot.bytes(&stack.data);
+                }
+            }
+            let sent = down(ServerVersion::V26_3, component::POT_DECORATIONS, &pot);
+            // 26.3 has, or is shown a stand-in for, every 26.4 item.
+            let side = {
+                let _down = ids::renumbering(ServerVersion::V26_3.ids().unwrap(), ids::Way::Down);
+                let mut w = Writer::new();
+                Template::write(&Stack::new(item, 1), &mut w);
+                w.data
+            };
+            let expected = [&[0, 1][..], &side, &[0, 1], &side].concat();
+            assert_eq!(sent, expected, "item {item} for 26.3");
+
+            for version in [
+                ServerVersion::V26_2,
+                ServerVersion::V1_21_11,
+                ServerVersion::V1_21_4,
+            ] {
+                let ids = version.ids().unwrap();
+                let own = down_or_substitute(ids.item, ids.substitutes.item, item);
+                let brick = ids.item.down(BRICK).unwrap();
+                let side = own.unwrap_or(brick);
+                assert_eq!(
+                    down(version, component::POT_DECORATIONS, &pot),
+                    bytes(&[4, brick, side, brick, side]),
+                    "item {item} for {version:?}"
+                );
+            }
+
+            let ids = ServerVersion::V1_21_11.ids().unwrap();
+            let own = down_or_substitute(ids.item, ids.substitutes.item, item)
+                .or(ids.item.down(BARRIER))
+                .unwrap();
+            let sent = down(ServerVersion::V1_21_11, component::USE_REMAINDER, &stack);
+            // The count, the item, then what a stand-in carries.
+            assert!(sent.starts_with(&bytes(&[1, own])), "remainder {item}");
+            let _down = ids::renumbering(ids, ids::Way::Down);
+            let mut w = Writer::new();
+            Slot::write(&Some(Stack::new(item, 1)), &mut w);
+            if ids::item(item) >= 0 {
+                assert_eq!(sent, w.data, "remainder {item}");
+            }
+        }
+    }
+
+    /// The client names a bundle's item by its place (`ServerboundSelectBundleItemPacket`), so one it lacks
+    /// is a barrier there, and an empty slot in a container; a crossbow leaves an unknown projectile out.
+    #[test]
+    fn an_older_client_keeps_the_places_in_a_bundle_and_container() {
+        use crate::adapter::pinned_ids::item::BARRIER;
+        use crate::item::{Component, Stack, Template, component, write_value};
+        const APPLE: i32 = 900;
+        // No stand-in either: every item 26.4 added has one.
+        const LACKING: i32 = NOBODYS;
+        for version in [
+            ServerVersion::V26_3,
+            ServerVersion::V26_2,
+            ServerVersion::V1_21_11,
+            ServerVersion::V1_21_4,
+        ] {
+            let ids = version.ids().unwrap();
+            assert_eq!(ids.item.down(LACKING), None);
+            let own = |item| ids.item.down(item).unwrap();
+            let written = |kind, c: &Component| {
+                let _down = ids::renumbering(ids, ids::Way::Down);
+                let mut w = Writer::new();
+                write_value(kind, c, &mut w);
+                w.data
+            };
+            // The item first, or before 26.1 the count.
+            let list = |stacks: &[(i32, i32)]| {
+                let mut w = Writer::new();
+                w.varint(stacks.len() as i32);
+                for &(item, count) in stacks {
+                    let head = if ids.quirks.count_first_templates {
+                        [count, item]
+                    } else {
+                        [item, count]
+                    };
+                    head.iter().for_each(|&v| w.varint(v));
+                    w.bytes(&[0, 0]);
+                }
+                w.data
+            };
+            let stacks = Component::Stacks(vec![Stack::new(LACKING, 3), Stack::new(APPLE, 2)]);
+            assert_eq!(
+                written(component::BUNDLE_CONTENTS, &stacks),
+                list(&[(own(BARRIER), 3), (own(APPLE), 2)]),
+                "bundle for {version:?}"
+            );
+            assert_eq!(
+                written(component::CHARGED_PROJECTILES, &stacks),
+                list(&[(own(APPLE), 2)]),
+                "crossbow for {version:?}"
+            );
+
+            // Container slots, pinned: each a flag, then its template.
+            let mut slots = Writer::new();
+            slots.varint(2);
+            for item in [LACKING, APPLE] {
+                slots.bool(true);
+                Template::write(&Stack::new(item, 2), &mut slots);
+            }
+            let sent = written(component::CONTAINER, &Component::Raw(slots.data));
+            let mut expected = Writer::new();
+            expected.bytes(&[2, 0]);
+            if !ids.quirks.stacks_in_components {
+                expected.bool(true);
+            }
+            expected.bytes(&list(&[(own(APPLE), 2)])[1..]);
+            assert_eq!(sent, expected.data, "container for {version:?}");
+        }
     }
 
     #[test]

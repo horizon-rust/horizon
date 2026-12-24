@@ -36,24 +36,18 @@ impl StructureState {
         self.starts.census()
     }
 }
-pub(super) struct StructureState {
+/// What a [`StructureState`] and its siblings share: the level's structure definitions and
+/// bindings, which no generation changes.
+pub(super) struct StructureShared {
     pub(super) registry: StructureRegistry,
     pub(super) resources: Arc<StructureResources>,
     pub(super) bindings: FeatureBlockBindings<'static>,
     possible_sets: Vec<usize>,
     /// Structure indices of each decoration step, in registry order.
     pub(super) by_step: Vec<Vec<usize>>,
-    starts: StartCache,
-    saved: OnceLock<Arc<super::generator::SavedStructureStarts>>,
-    start_work: ChunkWork,
-    /// Builds another worker was already running when asked for: how much
-    /// queueing on chunk builds this generator has seen (see `references`).
-    contention: AtomicUsize,
     /// Concentric ring positions, computed on first use and shared with
     /// later generators of the same seed and dimension.
     rings: Arc<OnceLock<Rings>>,
-    /// Their biome searches while they are computed.
-    ring_work: OnceLock<RingWork>,
     /// The seed the rings are searched with when it is not the world's (a superflat world's 0).
     pub(super) ring_seed: Option<i64>,
     /// The biome source is a `FixedBiomeSource` (a single-biome world, a superflat one).
@@ -62,9 +56,69 @@ pub(super) struct StructureState {
     ring_zone_reach: Option<i32>,
     /// The biome registry by name, for a `structure_terrain` provider's terrain.
     biome_names: super::structure_terrain::BiomeNames,
+}
+pub(super) struct StructureState {
+    shared: Arc<StructureShared>,
+    starts: StartCache,
+    saved: OnceLock<Arc<super::generator::SavedStructureStarts>>,
+    start_work: ChunkWork,
+    /// Builds another worker was already running when asked for: how much
+    /// queueing on chunk builds this generator has seen (see `references`).
+    contention: AtomicUsize,
+    /// Their biome searches while they are computed.
+    ring_work: OnceLock<RingWork>,
     /// The level's chunk shaper, whose `keeps_piece` trims every new start
     /// (`chunk_shaper::chunk_shaper_for`).
     piece_filter: OnceLock<Arc<dyn horizon_core::chunk_shape::ChunkShaper>>,
+}
+impl std::ops::Deref for StructureState {
+    type Target = StructureShared;
+    fn deref(&self) -> &StructureShared {
+        &self.shared
+    }
+}
+/// The definitions change while the level is built (`restrict_to`, the dimension origin), not
+/// after a sibling shares them.
+impl std::ops::DerefMut for StructureState {
+    fn deref_mut(&mut self) -> &mut StructureShared {
+        Arc::get_mut(&mut self.shared).expect("structure definitions change before they are shared")
+    }
+}
+impl StructureState {
+    /// A state over `shared` with no starts, saved starts or piece filter.
+    fn of(shared: StructureShared) -> Self {
+        Self {
+            shared: Arc::new(shared),
+            starts: StartCache::new(),
+            saved: OnceLock::new(),
+            start_work: ChunkWork::new(),
+            contention: AtomicUsize::new(0),
+            ring_work: OnceLock::new(),
+            piece_filter: OnceLock::new(),
+        }
+    }
+    /// A state over the same definitions with starts of its own, empty: the pieces of a start
+    /// carry one-shot placement flags, so two generators decorating different regions must not
+    /// share their starts. It keeps the piece filter of this one. A sibling decorates a batch
+    /// of chunks at a time, which reads the starts around it and no others, so it keeps the
+    /// starts of a few batches ([`SIBLING_HELD_LIMIT`]) where the world's own generator keeps
+    /// those of every player's surroundings (a start is some 70 KB: the far decoration threads
+    /// held 74 MB each with the world's limits).
+    pub(super) fn sibling(&self) -> Self {
+        let sibling = Self {
+            shared: self.shared.clone(),
+            starts: StartCache::bounded(SIBLING_CACHE_LIMIT, SIBLING_HELD_LIMIT),
+            saved: OnceLock::new(),
+            start_work: ChunkWork::new(),
+            contention: AtomicUsize::new(0),
+            ring_work: OnceLock::new(),
+            piece_filter: OnceLock::new(),
+        };
+        if let Some(filter) = self.piece_filter.get() {
+            let _ = sibling.piece_filter.set(filter.clone());
+        }
+        sibling
+    }
 }
 
 /// Chunk generation resolves just the searches that can affect a start.
@@ -183,6 +237,11 @@ const START_CACHE_LIMIT: usize = 262_144;
 /// over the map kept some 6,000 of them, 400 MB, a day after it started. A
 /// player's surroundings hold some 20.
 const START_HELD_LIMIT: usize = 2_048;
+/// The limits of a sibling's cache (see [`StructureState::sibling`]): a batch of 8 x 8 chunks
+/// reads the starts of the 24 x 24 chunks around it, some 7 of which hold one. A shard keeps 16
+/// per generation, so a world dense with structures doesn't drop one its batch still places.
+const SIBLING_CACHE_LIMIT: usize = 16_384;
+const SIBLING_HELD_LIMIT: usize = 1_024;
 const START_SHARDS: usize = 64;
 /// Contended chunk builds a generator must have seen before `references`
 /// spends a wait on halo chunks instead of idling on the busy chunk's lock
@@ -261,16 +320,30 @@ impl HaloCursor {
 struct StartCache {
     shards: Box<[CachePadded<RwLock<StartShard>>]>,
 }
-#[derive(Default)]
 struct StartShard {
     new: FxHashMap<(i32, i32), Starts>,
     old: FxHashMap<(i32, i32), Starts>,
     /// The chunks in `new` that hold a start.
     new_held: usize,
+    /// Chunks, and chunks holding a start, `new` takes before it becomes the old generation.
+    cache_limit: usize,
+    held_limit: usize,
     /// The one list every chunk without a start shares. Most chunks have none,
     /// and each would cost an allocation. A shard has its own, so the workers
     /// don't all count references on one.
     none: Starts,
+}
+impl StartShard {
+    fn new(cache_limit: usize, held_limit: usize) -> Self {
+        Self {
+            new: FxHashMap::default(),
+            old: FxHashMap::default(),
+            new_held: 0,
+            cache_limit,
+            held_limit,
+            none: Starts::default(),
+        }
+    }
 }
 impl StartShard {
     /// Takes `key`'s starts out of either generation.
@@ -293,8 +366,8 @@ impl StartShard {
             horizon_threads::memory_budget::pressure()
         };
         let limit = |full| horizon_threads::memory_budget::scaled_by(full, 1, pressure);
-        let cache_limit = limit(START_CACHE_LIMIT / START_SHARDS);
-        let held_limit = limit(START_HELD_LIMIT / START_SHARDS);
+        let cache_limit = limit(self.cache_limit);
+        let held_limit = limit(self.held_limit);
         if self.new.len() >= cache_limit || held && self.new_held >= held_limit {
             self.old = std::mem::take(&mut self.new);
             self.new_held = 0;
@@ -305,8 +378,19 @@ impl StartShard {
 }
 impl StartCache {
     fn new() -> Self {
+        Self::bounded(START_CACHE_LIMIT, START_HELD_LIMIT)
+    }
+    /// A cache keeping `cache_limit` chunks and `held_limit` of those holding a start per
+    /// generation, in all.
+    fn bounded(cache_limit: usize, held_limit: usize) -> Self {
+        let (cache_limit, held_limit) = (
+            (cache_limit / START_SHARDS).max(1),
+            (held_limit / START_SHARDS).max(1),
+        );
         Self {
-            shards: (0..START_SHARDS).map(|_| CachePadded::default()).collect(),
+            shards: (0..START_SHARDS)
+                .map(|_| CachePadded(RwLock::new(StartShard::new(cache_limit, held_limit))))
+                .collect(),
         }
     }
     fn shard(&self, key: (i32, i32)) -> &RwLock<StartShard> {
@@ -330,6 +414,31 @@ impl StartCache {
         let found = write.old.remove(&key)?;
         write.put(key, found.clone());
         Some(found)
+    }
+    /// Which of `keys` the newer generations hold with no start, reading each
+    /// shard once. Most chunks of a reference square have none, and asking for
+    /// them one by one takes a lock and a shared count for each.
+    fn empty_in_new<const N: usize>(&self, keys: &[(i32, i32); N]) -> [bool; N] {
+        // Each shard's keys, as a list threaded through `next`.
+        let mut head = [usize::MAX; START_SHARDS];
+        let mut next = [usize::MAX; N];
+        for (i, &key) in keys.iter().enumerate() {
+            let shard = shard_of(key, START_SHARDS);
+            next[i] = std::mem::replace(&mut head[shard], i);
+        }
+        let mut empty = [false; N];
+        for (shard, &first) in self.shards.iter().zip(&head) {
+            if first == usize::MAX {
+                continue;
+            }
+            let read = shard.read().unwrap();
+            let mut i = first;
+            while i != usize::MAX {
+                empty[i] = read.new.get(&keys[i]).is_some_and(|s| s.is_empty());
+                i = next[i];
+            }
+        }
+        empty
     }
     /// Keeps `starts` unless another thread built the same chunk's first:
     /// everyone keeps the first, so placement state on its pieces is shared.
@@ -367,7 +476,8 @@ impl StartCache {
     }
     fn clear(&self) {
         for shard in &self.shards {
-            *shard.write().unwrap() = StartShard::default();
+            let mut shard = shard.write().unwrap();
+            *shard = StartShard::new(shard.cache_limit, shard.held_limit);
         }
     }
 }
@@ -432,7 +542,7 @@ impl StructureState {
         let bindings = data.structure_block_bindings()?;
         let ring_zone_reach = registry.ring_zone_reach();
         let biome_names = super::structure_terrain::BiomeNames::new(data.biome_names());
-        Ok(Some(Self {
+        Ok(Some(Self::of(StructureShared {
             ring_zone_reach,
             biome_names,
             registry,
@@ -440,21 +550,16 @@ impl StructureState {
             bindings,
             possible_sets,
             by_step,
-            starts: StartCache::new(),
-            saved: OnceLock::new(),
-            start_work: ChunkWork::new(),
-            contention: AtomicUsize::new(0),
             rings,
-            ring_work: OnceLock::new(),
             ring_seed: None,
             fixed_biome: false,
-            piece_filter: OnceLock::new(),
-        }))
+        })))
     }
     /// `FlatLevelGeneratorSettings.structureOverrides`: only the structure sets named
     /// (`minecraft:villages`) may generate.
     pub(super) fn restrict_to(&mut self, names: &[String]) {
-        let registry = &self.registry;
+        let shared: &mut StructureShared = self;
+        let registry = &shared.registry;
         let bare = |name: &str| name.strip_prefix("minecraft:").unwrap_or(name).to_owned();
         // `lenientOptionalFieldOf`: a list naming a set that does not exist fails to decode,
         // which counts as the key being absent: every set generates.
@@ -466,7 +571,7 @@ impl StructureState {
         }) {
             return;
         }
-        self.possible_sets.retain(|&set| {
+        shared.possible_sets.retain(|&set| {
             names.iter().any(|name| {
                 name.strip_prefix("minecraft:").unwrap_or(name)
                     == registry.sets[set]
@@ -497,6 +602,13 @@ impl StructureState {
     fn ring_work(&self, context: &impl StartContext) -> &RingWork {
         self.ring_work.get_or_init(|| self.new_ring_work(context))
     }
+    /// The mods' placement types name their chunks once per dimension, before any is decided.
+    fn list_mod_placements(&self, context: &mut impl StartContext) {
+        self.registry
+            .list_mod_placements(&self.possible_sets, context.seed(), &mut |quart| {
+                self.biome_names.name(context.noise_biome(quart))
+            });
+    }
     /// Publish only complete tables. With one biome source a later caller
     /// can finish an interrupted warmup using the same per-search results.
     fn rings(
@@ -504,6 +616,7 @@ impl StructureState {
         context: &mut impl StartContext,
         keep_searching: &dyn Fn() -> bool,
     ) -> Option<&Rings> {
+        self.list_mod_placements(context);
         if let Some(rings) = self.rings.get() {
             return Some(rings);
         }
@@ -552,6 +665,7 @@ impl StructureState {
     /// Use a completed table when one exists. Otherwise resolve only the
     /// searches whose vanilla search squares can reach the chunk, where safe.
     fn rings_for(&self, context: &mut impl StartContext, chunk: ChunkPos) -> Cow<'_, Rings> {
+        self.list_mod_placements(context);
         if let Some(rings) = self.rings.get() {
             return Cow::Borrowed(rings);
         }
@@ -1123,6 +1237,7 @@ impl StructureState {
     ) -> Option<(String, [i32; 3])> {
         let alias = context.alias();
         let seed = context.seed();
+        self.list_mod_placements(context);
         // Preserve lookup order for providers and give recursive exclusion
         // checks every candidate. Other random-spread sets cannot read rings.
         static NONE: Rings = Rings::new();
@@ -1181,8 +1296,14 @@ impl StructureState {
             match set.spacing() {
                 None => {
                     // Rings: nearest by the chunk's (8, 32, 8) block.
-                    let rings = self.rings(context, &|| true)?;
-                    let Some(chunks) = rings.get(&set.name) else {
+                    // A mod's placement that lists its chunks is searched the same way; one that
+                    // doesn't is not found, as `findNearestMapStructure` skips other types.
+                    let rings = if set.is_mod_placed() {
+                        spread_rings
+                    } else {
+                        self.rings(context, &|| true)?
+                    };
+                    let Some(chunks) = StructureRegistry::listed_chunks(set, rings) else {
                         continue;
                     };
                     let mut nearest: Option<(f64, ChunkPos, String)> = None;
@@ -1328,10 +1449,13 @@ impl StructureState {
         let mut idx = 0usize;
         // With a chunk alias only stored chunks own starts (`StartContext::alias`).
         let alias = context.alias();
+        let empty = self.starts.empty_in_new::<289>(&std::array::from_fn(|i| {
+            (chunk.x - 8 + (i / 17) as i32, chunk.z - 8 + (i % 17) as i32)
+        }));
         for sx in chunk.x - 8..=chunk.x + 8 {
             for sz in chunk.z - 8..=chunk.z + 8 {
                 let at = ChunkPos::new(sx, sz);
-                if alias.chunk(sx, sz) != (sx, sz) {
+                if empty[idx] || alias.chunk(sx, sz) != (sx, sz) {
                     idx += 1;
                     continue;
                 }
@@ -1603,6 +1727,36 @@ pub(crate) fn tag_json(tag: &horizon_core::nbt::Tag) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A sibling's start cache keeps a bounded number of chunks however many it is asked for,
+    /// and a lookup of a chunk it still holds answers as before.
+    #[test]
+    fn a_bounded_start_cache_keeps_a_bounded_number_of_chunks() {
+        let cache = StartCache::bounded(64 * 4, 64);
+        for x in 0..4000 {
+            let starts: Starts = Arc::new(Vec::new());
+            cache.insert_first((x, x * 7 - 3), starts);
+        }
+        // Each shard holds a new and an old generation of at most 4 chunks.
+        let (chunks, held) = cache.census();
+        assert!(chunks <= 64 * 4 * 2, "{chunks} chunks");
+        assert_eq!(held, 0);
+        let last: Starts = Arc::new(Vec::new());
+        let kept = cache.insert_first((3999, 3999 * 7 - 3), last);
+        assert!(Arc::ptr_eq(
+            &kept,
+            &cache.get((3999, 3999 * 7 - 3)).unwrap()
+        ));
+        // The world's own cache is as large as it was.
+        let world = StartCache::new();
+        assert_eq!(
+            world.shards[0].read().unwrap().cache_limit,
+            START_CACHE_LIMIT / START_SHARDS
+        );
+        assert_eq!(
+            world.shards[0].read().unwrap().held_limit,
+            START_HELD_LIMIT / START_SHARDS
+        );
+    }
     use crate::heightmap::HeightmapType;
     use crate::worldgen::anchor::WorldGenerationContext;
     use crate::worldgen::structure::stronghold::{ring_positions, ring_searches};
@@ -1728,24 +1882,18 @@ mod tests {
             ("references", Tag::Int(1)),
             ("Children", Tag::List(children.clone())),
         ]);
-        let state = StructureState {
+        let state = StructureState::of(StructureShared {
             registry,
             resources: Arc::new(resources),
             bindings,
             possible_sets: Vec::new(),
             by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
-            starts: StartCache::new(),
-            saved: OnceLock::new(),
-            start_work: ChunkWork::new(),
-            contention: AtomicUsize::new(0),
             rings: Arc::new(OnceLock::new()),
-            ring_work: OnceLock::new(),
             ring_seed: None,
             fixed_biome: false,
-            piece_filter: OnceLock::new(),
             ring_zone_reach: None,
             biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
-        };
+        });
         let mut context = SavedChunk(vec![SavedStart {
             name: "minecraft:monument".into(),
             bounds: None,
@@ -1960,24 +2108,18 @@ mod tests {
         let Tag::Compound(on_disk) = Tag::compound([("minecraft:monument", monument)]) else {
             unreachable!()
         };
-        let state = StructureState {
+        let state = StructureState::of(StructureShared {
             registry,
             resources: Arc::new(resources),
             bindings,
             possible_sets: Vec::new(),
             by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
-            starts: StartCache::new(),
-            saved: OnceLock::new(),
-            start_work: ChunkWork::new(),
-            contention: AtomicUsize::new(0),
             rings: Arc::new(OnceLock::new()),
-            ring_work: OnceLock::new(),
             ring_seed: None,
             fixed_biome: false,
-            piece_filter: OnceLock::new(),
             ring_zone_reach: None,
             biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
-        };
+        });
         state.set_saved_starts(Arc::new(move |chunk| {
             (chunk == saved_chunk).then(|| on_disk.clone())
         }));
@@ -2518,6 +2660,23 @@ mod tests {
         assert!(cache.get((3, -4)).is_none());
     }
 
+    /// The batched lookup marks only the chunks cached with no start: not the
+    /// ones holding a start, nor the ones never cached.
+    #[test]
+    fn start_cache_marks_the_cached_empty_chunks() {
+        let cache = StartCache::new();
+        let keys: [(i32, i32); 289] = std::array::from_fn(|i| (i as i32 / 17, i as i32 % 17));
+        for (i, &key) in keys.iter().enumerate() {
+            match i % 3 {
+                0 => cache.insert_first(key, Arc::new(Vec::new())),
+                1 => cache.insert_first(key, held(1)),
+                _ => continue,
+            };
+        }
+        let empty = cache.empty_in_new(&keys);
+        assert_eq!(empty, std::array::from_fn(|i| i % 3 == 0));
+    }
+
     /// A full shard forgets the starts nobody asked for since it last filled,
     /// and keeps the ones still asked for (a player's surroundings).
     #[test]
@@ -2828,24 +2987,18 @@ mod tests {
             let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
             let rings = Arc::new(OnceLock::new());
             rings.set(Rings::new()).unwrap();
-            StructureState {
+            StructureState::of(StructureShared {
                 registry,
                 resources: Arc::new(resources),
                 bindings,
                 possible_sets: Vec::new(),
                 by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
-                starts: StartCache::new(),
-                saved: OnceLock::new(),
-                start_work: ChunkWork::new(),
-                contention: AtomicUsize::new(0),
                 rings,
-                ring_work: OnceLock::new(),
                 ring_seed: None,
                 fixed_biome: false,
-                piece_filter: OnceLock::new(),
                 ring_zone_reach: None,
                 biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
-            }
+            })
         };
 
         let hit = BoundingBox::new([0, 0, 0], [15, 10, 15]);
@@ -3087,23 +3240,21 @@ mod tests {
             let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
             let rings = Arc::new(OnceLock::new());
             rings.set(Rings::new()).unwrap();
-            StructureState {
-                registry,
-                resources: Arc::new(resources),
-                bindings,
-                possible_sets: Vec::new(),
-                by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
-                starts: StartCache::new(),
-                saved: OnceLock::new(),
-                start_work: ChunkWork::new(),
-                contention: AtomicUsize::new(contention),
-                rings,
-                ring_work: OnceLock::new(),
-                ring_seed: None,
-                fixed_biome: false,
-                piece_filter: OnceLock::new(),
-                ring_zone_reach: None,
-                biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
+            {
+                let mut state = StructureState::of(StructureShared {
+                    registry,
+                    resources: Arc::new(resources),
+                    bindings,
+                    possible_sets: Vec::new(),
+                    by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
+                    rings,
+                    ring_seed: None,
+                    fixed_biome: false,
+                    ring_zone_reach: None,
+                    biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
+                });
+                state.contention = AtomicUsize::new(contention);
+                state
             }
         };
 

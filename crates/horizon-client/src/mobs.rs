@@ -90,6 +90,7 @@ pub mod phantom;
 pub mod piglin;
 pub mod player_selection;
 pub use level_players::PlayerKey;
+pub mod held;
 pub mod polar_bear;
 pub mod rabbit;
 pub mod raider;
@@ -101,6 +102,7 @@ pub mod seen_grid;
 pub mod sheep_dye;
 pub mod shulker;
 pub mod skin;
+pub mod skin_batch;
 pub mod skin_layers;
 pub mod sniffer;
 pub mod spawn_rules;
@@ -263,8 +265,9 @@ pub struct MobType {
     /// attribute starts from, read here instead of hashing into
     /// [`Self::attributes`] on every construction.
     pub spawn_reinforcements: f64,
-    /// Every default attribute value of the type (`entity-types.json`).
-    pub attributes: Arc<HashMap<String, f64>>,
+    /// Every default attribute value of the type (`entity-types.json`). Fx-hashed: every mob's
+    /// snapshot reads from it, twice a tick for a ticking one.
+    pub attributes: Arc<crate::fast_hash::FxHashMap<String, f64>>,
     /// Item defaults used when loading inventory-bearing mobs before a Game exists.
     pub item_stack_limits: Arc<HashMap<String, u32>>,
     /// The bounds `finalize`'s attribute record clamps to, from the catalog.
@@ -277,6 +280,10 @@ pub struct MobType {
     /// Air speed for travelFlying mobs (ghast 0.02, phantom 0.2).
     pub air_speed: f32,
     pub baby_scale: f64,
+    /// A content type with `baby: true`: `is_baby()` is always true.
+    pub always_baby: bool,
+    /// A content type's `experience_multiplier`; 1.0 when omitted.
+    pub experience_multiplier: f64,
     pub head_rot_speed: f32,
     pub max_head_x_rot: f32,
     pub max_head_y_rot: f32,
@@ -581,7 +588,7 @@ impl MobTypes {
                         .get("minecraft:spawn_reinforcements")
                         .copied()
                         .unwrap_or(0.0),
-                    attributes: Arc::new(defaults.clone()),
+                    attributes: Arc::new(defaults.clone().into_iter().collect()),
                     gravity: fields.gravity,
                     safe_fall_distance: fields.safe_fall_distance,
                     fall_damage_multiplier: fields.fall_damage_multiplier,
@@ -589,6 +596,8 @@ impl MobTypes {
                     water_slowdown: def.water_slowdown(),
                     air_speed: def.air_speed(),
                     baby_scale: def.baby_scale(),
+                    always_baby: t["baby"].as_bool().unwrap_or(false),
+                    experience_multiplier: t["experience_multiplier"].as_f64().unwrap_or(1.0),
                     head_rot_speed: def.head_rot_speed(),
                     max_head_x_rot: def.max_head_x_rot(),
                     max_head_y_rot: def.max_head_y_rot(),
@@ -706,7 +715,7 @@ impl NamedDamage {
         use std::{collections::HashSet, sync::Mutex};
         static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
         let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
-        let names = names.get_or_insert_with(HashSet::new);
+        let names = names.get_or_insert_default();
         match names.get(name) {
             Some(&found) => found,
             None => {
@@ -2277,7 +2286,14 @@ pub enum MobEvent {
         source: Option<u32>,
         state: horizon_world::registry::BlockStateId,
     },
-    AttackPlayer(f32, [f64; 3], u32),
+    /// A melee blow on the player by `attacker`. With `Some(motion)` it is
+    /// `Mob.doHurtTarget`'s: the amount is the pre-enchantment base damage
+    /// and the game runs `EnchantmentHelper.modifyDamage` and the weapon's
+    /// attack bonus over it before the hit. `None` paths (a hoglin's throw, a
+    /// nautilus dash) already carry their final amount. `motion` is the
+    /// attacker's `(fall_distance, fall_flying)` when the blow was struck,
+    /// before this tick's travel may grow or reset the fall.
+    AttackPlayer(f32, [f64; 3], u32, Option<(f64, bool)>),
     /// `Bee.doHurtTarget`: a sting that lands leaves its stinger and poisons.
     Sting {
         target: Who,
@@ -2295,6 +2311,10 @@ pub enum MobEvent {
         effect: &'static str,
         ticks: i32,
         amplifier: i32,
+        /// As [`MobEvent::AttackPlayer`]'s last field: `Some` runs the
+        /// weapon's damage effects over the base amount in the game, with
+        /// the attacker's fall state when the blow was struck.
+        motion: Option<(f64, bool)>,
     },
     /// Damage of a given type to the player (guardian lasers, thorns, a
     /// ravager's roar, a goat's ram).
@@ -2311,6 +2331,8 @@ pub enum MobEvent {
         /// custom `minecraft:post_attack` enchantment effects when the hit lands.
         wielder: Option<u32>,
     },
+    /// A damage hook's write to something other than the hurt mob's own body, for the game.
+    HitWrite(Box<crate::health::HitWrite>),
     /// `ElderGuardian`'s curse (`MobEffectUtil.addEffectToPlayersAround` with
     /// the elder as source) on players within 50 blocks; a silent elder's
     /// shows the apparition without the curse sound.
@@ -2408,6 +2430,8 @@ pub enum MobEvent {
         target: u32,
         amount: f32,
         source: Damage,
+        /// As [`MobEvent::AttackPlayer`]'s last field.
+        motion: Option<(f64, bool)>,
     },
     /// A melee hit on another mob whose effect rides the hit:
     /// `CaveSpider`, `Husk` and `WitherSkeleton.doHurtTarget` add it inside
@@ -2420,6 +2444,41 @@ pub enum MobEvent {
         effect: &'static str,
         ticks: i32,
         amplifier: i32,
+        /// As [`MobEvent::AttackPlayer`]'s last field.
+        motion: Option<(f64, bool)>,
+    },
+    /// `ItemStack.hurtEnemy` of a mob's mace smash (`MaceItem.hurtEnemy`),
+    /// inside `Mob.doHurtTarget`'s `if (wasHurt)`: only if the attack event
+    /// before it hurt (`combat.hit_landed`), the attacker's fall stops, its
+    /// fall damage is waived, the smash sounds and the creatures around
+    /// `target` are knocked away. `fall` is the attacker's fall distance
+    /// when the blow was struck.
+    MaceHurtEnemyIfHit {
+        attacker: u32,
+        target: Who,
+        fall: f64,
+        /// The impact position the tick recorded with the blow
+        /// (`calculateImpactPosition`): a blow that did not land takes its
+        /// impulse context back.
+        impact: [f64; 3],
+        /// The attacker's vertical velocity before the tick stopped its
+        /// fall for this blow: a blow that did not land puts the removed
+        /// fall-speed delta back (its fall was never stopped in vanilla).
+        fall_velocity_y: f64,
+        /// The impulse context (`impulse_impact_pos`, `impulse_grace_time`)
+        /// before the tick recorded this blow's: a blow that did not land
+        /// restores it, so an earlier context the blow reused survives.
+        prev_impulse: Option<[f64; 3]>,
+        prev_grace: i32,
+    },
+    /// `LivingEntity.postPiercingAttack` at the end of `Mob.doHurtTarget`,
+    /// unconditional on the blow landing: the held weapon's
+    /// `post_piercing_attack` effects (Lunge's dash) on the attacker.
+    /// `player_target` routes it with a guest's blow, so the dash's wear
+    /// cannot break the weapon before that blow reads it.
+    PostPiercingAttack {
+        attacker: u32,
+        player_target: bool,
     },
     /// `AbstractCubeMob.dealDamage` on the player (`playerTouch`): the hit,
     /// then, only when `hurtServer` let it land, the cube's
@@ -2664,6 +2723,10 @@ pub enum MobEvent {
     /// break sound, then one egg fewer, or the block destroyed when it was
     /// the last.
     CrackTurtleEgg {
+        pos: [i32; 3],
+    },
+    /// `BrittleIceBlock.stepOn` by a mob that may crack the ice.
+    StepBrittleIce {
         pos: [i32; 3],
     },
     /// `LivingEntity.startSleeping` / `stopSleeping`: the bed head at `pos`
@@ -3069,10 +3132,12 @@ impl MobEvent {
             | Self::StabDismount { target }
             | Self::Ignite(target, _)
             | Self::IgniteIfHit(target, _)
+            | Self::MaceHurtEnemyIfHit { target, .. }
             | Self::IronGolemHit { target, .. }
             | Self::HoglinAttackTarget { target, .. }
             | Self::SetTarget { target, .. }
             | Self::PiglinAngerTarget { target, .. } => *target == Who::Player,
+            Self::PostPiercingAttack { player_target, .. } => *player_target,
             Self::Projectile(projectile) => matches!(
                 &projectile.kind,
                 crate::projectiles::ProjectileKind::ShulkerBullet {
@@ -3969,8 +4034,8 @@ pub struct MobWorld<'a> {
     pub passenger_objects: &'a [Seen],
     /// Disjoint live mob state, available only while an actor is ticked.
     pub live_mobs: Option<&'a dyn LiveMobs>,
-    /// The separately simulated dragon, visible to revenge and melee goals.
-    pub dragon: Option<(u32, TargetInfo)>,
+    /// The separately simulated living dragons, visible to revenge and melee goals.
+    pub dragons: Vec<(u32, TargetInfo)>,
     /// The level's armor stands a living-entity search can pick
     /// (`ArmorStand.canBeSeenByAnyone`: neither invisible nor a marker), by
     /// id, for the goals that choose any `LivingEntity` (a goat's ram). Empty
@@ -3993,6 +4058,9 @@ pub struct MobWorld<'a> {
     /// The slots of `others` that may stop a moving mob
     /// ([`Seen::may_block_mobs`]), when the caller keeps them; None: any.
     pub others_solid: Option<&'a [u32]>,
+    /// Extra non-mob solid entities (`Entity.canBeCollidedWith`), such as
+    /// collidable mod-declared general entities, as `(id, mount, bounds)`.
+    pub solid_entities: &'a [(u32, Option<u32>, Aabb)],
     pub daylight: bool,
     /// The `gameplay/monsters_burn` attribute: the overworld day timeline's
     /// step track, false in every other dimension.
@@ -4073,6 +4141,11 @@ pub struct MobWorld<'a> {
     /// The level's world border, whose walls stop a mob's moves
     /// (`Entity.collectColliders`); None: nothing stops them there.
     pub border: Option<&'a horizon_core::geometry::border::BorderGeometry>,
+    /// The dedicated server's compact tickets, whose loader blocks stand in for a player in a
+    /// monster's spawn and despawn distance ([`MobWorld::loader_distance_sqr`]).
+    pub compact_tickets: Option<
+        &'a crate::fast_hash::FxHashMap<(i32, i32), crate::mod_chunk_tickets::CompactForced>,
+    >,
     pub section_writer: Option<living::section_writes::Observer>,
 }
 /// `MobEffectInstance.tickServer` for a content mod's effect: its
@@ -4109,6 +4182,41 @@ impl MobWorld<'_> {
     pub fn level_difficulty(&self) -> u8 {
         self.difficulty.id
     }
+    /// The squared distance from `pos` to the nearest loader block whose area covers it,
+    /// measured as from a player standing on that block (its middle across, its bottom up):
+    /// what a monster there despawns by. None where no loader reaches. A loader is never a
+    /// player: nothing targets it.
+    pub fn loader_distance_sqr(&self, pos: Vec3) -> Option<f64> {
+        self.nearest_loader(pos, |_| true)
+    }
+    /// [`Self::loader_distance_sqr`] of the loaders that spawn monsters: what a spawn there is
+    /// placed by.
+    pub fn loader_spawn_distance_sqr(&self, pos: Vec3) -> Option<f64> {
+        self.nearest_loader(pos, |loader| loader.monsters)
+    }
+    fn nearest_loader(
+        &self,
+        pos: Vec3,
+        counts: impl Fn(crate::mod_chunk_tickets::CenterLoader) -> bool,
+    ) -> Option<f64> {
+        let tickets = self.compact_tickets?;
+        let (x, z) = (pos.x.floor() as i32 >> 4, pos.z.floor() as i32 >> 4);
+        (-1..=1i32)
+            .flat_map(|dx| (-1..=1i32).map(move |dz| (dx, dz)))
+            .filter_map(|(dx, dz)| {
+                let loader = tickets.get(&(x + dx, z + dz))?.loader?;
+                (counts(loader) && dx.abs().max(dz.abs()) <= loader.radius).then_some(loader.block)
+            })
+            .map(|[x, y, z]| {
+                pos.distance_squared(Vec3::new(
+                    f64::from(x) + 0.5,
+                    f64::from(y),
+                    f64::from(z) + 0.5,
+                ))
+            })
+            .reduce(f64::min)
+    }
+
     /// `EntityType.is(TagKey)`: whether the entity type `id` is in the entity
     /// type tag `tag`, as the world's packs bind it.
     pub fn entity_type_is(&self, tag: &str, id: &str) -> bool {
@@ -4603,6 +4711,19 @@ impl Mob {
     pub fn alive(&self) -> bool {
         self.health > 0.0
     }
+    /// The hurt entity's read-only snapshot for a damage hook's level host
+    /// (`LevelRandomHost::hit_entity`): its id, position, health, maximum health, absorption
+    /// and whether it is alive, as it stands in the middle of its own tick.
+    pub fn hit_entity(&self) -> mod_api::HitEntity {
+        mod_api::HitEntity::new(
+            self.id as i32,
+            self.position,
+            self.health,
+            self.attrs.max_health,
+            self.absorption,
+            self.alive(),
+        )
+    }
     /// `Entity.isInvulnerable` (arismoko/horizon#916): the permanent `Invulnerable` flag or
     /// the temporary window `invulnerableTime > 0` — what damage refusal
     /// (`isInvulnerableToBase`) and enemy targeting (`canBeSeenAsEnemy`)
@@ -4773,11 +4894,14 @@ impl Mob {
         // `LivingIncomingDamageEvent` may change or cancel it.
         let mut container = DamageContainer::new(amount);
         let victim = self.victim();
-        if level.incoming_canceled(
+        let canceled = level.incoming_canceled(
             crate::health::Hurting::Mob(self, &source),
             victim,
             &mut container,
-        ) {
+        );
+        // A hook that cancels the hit may still push or play a sound.
+        self.apply_hit_writes(level);
+        if canceled {
             // Ghast.hurtServer: true for a reflected fireball whatever
             // super.hurtServer did.
             return reflected;
@@ -4799,6 +4923,7 @@ impl Mob {
         } else {
             0.0
         };
+        self.apply_hit_writes(level);
         amount -= blocked;
         container.record_block(blocked);
         // #damages_helmet: falling anvils, blocks and stalactites.
@@ -4954,6 +5079,7 @@ impl Mob {
         if !absorbed {
             container.enter_pre(dealt);
             level.damage_pre(crate::health::Hurting::Mob(self, &source), &mut container);
+            self.apply_hit_writes(level);
             dealt = container.capture_inflicted();
         }
         let mut through = 0.0;
@@ -5098,6 +5224,7 @@ impl Mob {
         }
         // The last of `LivingEntity.hurtServer`: `LivingDamageEvent.Post`, health taken or not.
         level.damage_post(crate::health::Hurting::Mob(self, &source), &container);
+        self.apply_hit_writes(level);
         // Shulker.hurtServer: the low-health teleport roll after `super.hurtServer`.
         if success && self.species() == Species::Shulker {
             shulker::after_hurt(self);
@@ -5606,7 +5733,8 @@ impl Mob {
                     if def.instant {
                         match def.id {
                             "instant_damage" | "instant_health" => {
-                                let amp = spec.amplifier.clamp(0, 30);
+                                // Java masks the shift to five bits.
+                                let amp = spec.amplifier as u32;
                                 if (def.id == "instant_damage") != self.kind.flags.undead {
                                     // `DamageSources.magic()` has no entities, even
                                     // inside the hit that triggered death protection.
@@ -5614,11 +5742,11 @@ impl Mob {
                                         &mut level
                                             .reborrow()
                                             .attacked_by(&crate::health::NO_ATTACK),
-                                        (6i32 << amp) as f32,
+                                        6i32.wrapping_shl(amp) as f32,
                                         Damage::of(DamageKind::Magic),
                                     );
                                 } else {
-                                    let amount = (4i32 << amp) as f32;
+                                    let amount = 4i32.wrapping_shl(amp).max(0) as f32;
                                     // No owning loop is lent to a DamageLevel yet. Keep this
                                     // component's instant healing vanilla-only, not deferred.
                                     if self.health > 0.0 {
@@ -6278,6 +6406,8 @@ pub(crate) mod sensor_scan_tests {
             water_slowdown: 0.8,
             air_speed: 0.02,
             baby_scale: 0.5,
+            always_baby: false,
+            experience_multiplier: 1.0,
             head_rot_speed: 10.0,
             max_head_x_rot: 40.0,
             max_head_y_rot: 75.0,

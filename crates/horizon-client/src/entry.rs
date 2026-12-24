@@ -244,7 +244,7 @@ pub fn start<G>(
     }
     // Tank-only fluids a mod declared are in no registry export; the
     // engine's fluid tag check asks here for the ids it may name (#22352).
-    horizon_items::items::install_declared_fluids(mod_api::__private::declared_fluid_ids);
+    horizon_world::tag_layers::install_declared_fluids(mod_api::__private::declared_fluid_ids);
     install_client_hooks();
     raise_open_file_limit();
     if let Err(error) = game::run_with(options, native, packages) {
@@ -276,6 +276,7 @@ pub fn start<G>(
     }
     horizon_hooks::engine::shutdown();
     logging::flush();
+    horizon_client::spans::startup::mark("stop.exit");
     // `/restart`: the world is saved; the supervisor reads this code as "start the game again".
     if game::exit_code::restart_requested() {
         std::process::exit(game::exit_code::RESTART);
