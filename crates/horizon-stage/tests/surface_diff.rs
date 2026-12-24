@@ -312,6 +312,7 @@ fn a_field_added_to_a_published_literal_fails_the_gate_unless_allowed() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn what_a_published_sdk_has_stays_unless_a_note_says_why_not() {
     let dir = tempfile::tempdir().unwrap();
     // `spawn` left the API before this change, and `summon` is in no SDK yet.
