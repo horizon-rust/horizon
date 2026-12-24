@@ -1255,17 +1255,28 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
         }
         let name = format!("{}::{}", m.owner, m.name);
         let dropped = surface.dropped.iter().any(|d| std::ptr::eq(d, m));
+        // A frame accessor kept out of the import table is still a local proxy on wasm.
+        let dropped = dropped && !super::frame_accessor(m);
         let gap = dropped
             || if super::exports().contains(&m.owner) {
                 exports.contains(&format!("{name:?}"))
             } else {
                 imports.contains(&format!("{name:?}")) && !super::frame_accessor(m)
             };
+        let traps = super::TRAPS_ON_WASM
+            .iter()
+            .find(|(o, n, _)| gap && *o == m.owner && *n == m.name);
         writeln!(
             report,
             "| `{name}` | {} | {} |",
-            if gap { "gap" } else { "crosses" },
-            if dropped {
+            match (traps, gap) {
+                (Some(_), _) => "traps",
+                (None, true) => "gap",
+                (None, false) => "crosses",
+            },
+            if let Some((_, _, why)) = traps {
+                why
+            } else if dropped {
                 "mentions skipped type"
             } else if gap {
                 "borrow/resource shape not yet supported"
