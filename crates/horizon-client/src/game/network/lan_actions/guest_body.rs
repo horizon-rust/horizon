@@ -159,6 +159,7 @@ impl Game<'_> {
         let g = self.lan.as_ref().unwrap().hub.guest(conn).unwrap();
         // Each move the player sent put it somewhere (`handleMovePlayer`'s `setPos`).
         let (id, end) = (g.entity_id as u32, g.position);
+        let held_up = self.lan.as_ref().unwrap().hub.held_up(g);
         let vanished = self.staff_vanished(g.uuid);
         self.entity_section_walked(id, end, moves.iter().map(|m| m.delta()));
         let g = self.lan.as_ref().unwrap().hub.guest(conn).unwrap();
@@ -365,7 +366,11 @@ impl Game<'_> {
                     {
                         fall_ended.get_or_insert((at, !w.player.health.dead_or_dying()));
                     }
-                    if !touching {
+                    if held_up {
+                        // A mod carries it: neither its way down nor its landing is a fall.
+                        w.player.fall_distance = 0.0;
+                        fall_ended.get_or_insert((at, !w.player.health.dead_or_dying()));
+                    } else if !touching {
                         w.check_fall_damage(moved[1], on_ground, state, pos)?;
                     }
                     // `Entity.move`'s emission for the move the client reported

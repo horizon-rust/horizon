@@ -187,3 +187,52 @@ fn a_fall_touching_an_unloaded_chunk_is_not_checked() {
         })
     });
 }
+
+/// A guest carried five blocks down by something only a mod knows, claiming the ground at the
+/// end, is hurt unless the mod says it holds the guest up (`PlayerRef::hold_up`).
+#[test]
+#[ignore = "daily"]
+fn a_guest_a_mod_holds_up_does_not_fall() {
+    for held in [false, true] {
+        mod_platform::testing::with_mods(Vec::new().into(), || {
+            with_game(|game| {
+                open_to_lan(game);
+                game.streaming
+                    .insert_remote(&mut game.world, Chunk::empty(0, 0));
+                let mut carried = guest(1);
+                carried.position = [8.5, 64.0, 8.5];
+                carried.loaded = true;
+                carried.moves_from_ground = false;
+                carried.moves.push(horizon_client::lan::guest::GuestMove {
+                    from: [8.5, 69.0, 8.5],
+                    to: carried.position,
+                    on_ground: true,
+                    horizontal_collision: false,
+                    rests_on_ground: false,
+                    vertical_collision: false,
+                    vertical_collision_below: false,
+                    boundary: None,
+                });
+                let mut motion = PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap();
+                motion.fall_distance = 7.0;
+                carried.motion = Some(Box::new(motion));
+                let uuid = carried.uuid;
+                game.lan.as_mut().unwrap().hub.guests.push(carried);
+                let fall = |game: &crate::game::Game<'_>| {
+                    let guest = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+                    guest.motion.as_ref().unwrap().fall_distance
+                };
+                let before = game.lan.as_ref().unwrap().hub.guest(1).unwrap().health;
+                if held {
+                    let player = game.player(uuid).unwrap();
+                    assert!(game.player_hold_up(player));
+                    assert_eq!(fall(game), 0.0, "the fall so far is forgotten");
+                }
+                game.guest_server_tick(1);
+                assert_eq!(fall(game), 0.0);
+                let after = game.lan.as_ref().unwrap().hub.guest(1).unwrap().health;
+                assert_eq!(after == before, held, "held {held}: {before} to {after}");
+            })
+        });
+    }
+}

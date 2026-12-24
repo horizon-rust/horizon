@@ -525,11 +525,15 @@ impl Game<'_> {
                 self.play_remote_motion_events(events);
             }
         }
+        self.observe_local_player_moved();
         self.remote_send_state(input | u8::from(auto_jumped) << 4);
         Ok(())
     }
 
-    fn play_remote_motion_events(&mut self, events: Vec<horizon_client::motion::MotionEvent>) {
+    pub(in crate::game) fn play_remote_motion_events(
+        &mut self,
+        events: Vec<horizon_client::motion::MotionEvent>,
+    ) {
         let (sneaking, swimming) = self.player.as_ref().map_or((false, false), |player| {
             (
                 player.pose == horizon_client::pose::Pose::Crouching,

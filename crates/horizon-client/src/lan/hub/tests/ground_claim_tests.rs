@@ -764,3 +764,20 @@ fn without_the_anticheat_a_floating_claim_is_told_as_vanilla_does() {
     claim_the_ground(&mut hub, vec![on_the_ground()]);
     assert!(corrected(&rx).is_empty(), "not again within 200 ticks");
 }
+
+#[test]
+fn a_ground_claim_of_a_guest_a_mod_holds_up_stands() {
+    // Carried down by something only a mod knows, claiming the ground on the way.
+    for held in [false, true] {
+        let mut hub = standing(false, vec![to(63.5, 0)]);
+        hub.set_anticheat(quiet());
+        claim_the_ground(&mut hub, Vec::new());
+        next_tick(&mut hub, 1);
+        if held {
+            assert!(hub.hold_up(hub.guests[0].conn));
+        }
+        let level = claim_the_ground(&mut hub, vec![to(63.0, 1)]);
+        assert_eq!(hub.guests[0].on_ground, held);
+        assert_eq!(level == 0.0, held, "{level}");
+    }
+}
