@@ -988,6 +988,17 @@ impl LevelAccess for GameLevel<'_> {
         let chunk = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4))?;
         Some(&self.biomes.get(chunk.biome(pos.x, pos.y, pos.z)).name)
     }
+    fn biome_temperature(
+        &self,
+        pos: BlockPos,
+    ) -> Option<horizon_world::worldgen::biome_temperature::BiomeTemperatureSettings> {
+        let chunk = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4))?;
+        Some(
+            self.biomes
+                .get(chunk.biome(pos.x, pos.y, pos.z))
+                .temperature_settings(),
+        )
+    }
     fn world_seed(&self) -> i64 {
         self.seed
     }
@@ -1398,7 +1409,7 @@ impl LevelAccess for GameLevel<'_> {
         {
             entity.clean_stacks(&self.items.component_defaults);
             self.world.block_entities.insert(key, entity);
-            if tag.get("LootTable").is_some() {
+            if tag.get("LootTable").is_some() || tag.get(horizon_client::block_entity_nbt::WAITING_LOOT).is_some() {
                 self.emit(LevelEvent::ContainerLootTable { pos, tag });
             }
         }

@@ -28,6 +28,8 @@ mod lookup_order_tests;
 mod passenger_graph;
 #[path = "persist/save_index.rs"]
 mod save_index;
+#[path = "persist/stored_tree.rs"]
+mod stored_tree;
 
 /// Returned when a terminal entity save skips one or more unheld limbo chunks because their
 /// existing on-disk entity records could not be read for merging. Healthy chunks in the same
@@ -558,7 +560,10 @@ fn painting_center(p: &horizon_client::entities::Painting) -> Vec3 {
         (lo[2] + hi[2]) / 2.0,
     )
 }
-fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[i32; 4]>) {
+pub(super) fn collect_tag_uuids(
+    tag: &Tag,
+    out: &mut horizon_client::fast_hash::FxHashSet<[i32; 4]>,
+) {
     if let Some(u) = entity_nbt::uuid(tag) {
         out.insert(u);
     }
@@ -567,15 +572,6 @@ fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[
             collect_tag_uuids(p, out);
         }
     }
-}
-fn tag_overlaps_uuids(tag: &Tag, uuids: &horizon_client::fast_hash::FxHashSet<[i32; 4]>) -> bool {
-    if entity_nbt::uuid(tag).is_some_and(|u| uuids.contains(&u)) {
-        return true;
-    }
-    if let Some(Tag::List(passengers)) = tag.get("Passengers") {
-        return passengers.iter().any(|p| tag_overlaps_uuids(p, uuids));
-    }
-    false
 }
 pub(in crate::game) fn block_entity_pos(tag: &Tag) -> [i32; 3] {
     [tag.get("x"), tag.get("y"), tag.get("z")]
@@ -1422,6 +1418,36 @@ impl Game<'_> {
         }
     }
 
+    /// `Entity.saveWithoutId`: a passenger stores its vehicle's X/Z and its own Y.
+    pub(in crate::game) fn put_saved_passenger_position(
+        &self,
+        tag: &mut Tag,
+        target: super::commands::Target,
+    ) {
+        if let Some([x, z]) = self.saved_passenger_horizontal_position(target)
+            && let Tag::Compound(compound) = tag
+            && let Some(Tag::List(position)) = compound.get_mut(&"Pos".into())
+            && let [pos_x, _, pos_z] = position.as_mut_slice()
+        {
+            *pos_x = Tag::Double(x.to_bits());
+            *pos_z = Tag::Double(z.to_bits());
+        }
+    }
+
+    fn saved_passenger_horizontal_position(
+        &self,
+        target: super::commands::Target,
+    ) -> Option<[f64; 2]> {
+        // Live queries skip a killed rider that is still on its mount, but the mount saves it.
+        let vehicle = self.passenger_vehicle_target(target).or_else(|| {
+            let rider = super::native_entities::target_id(target)?;
+            let parent = self.passenger_object_vehicle(rider)?;
+            self.level_entity(parent as i32)
+        })?;
+        let [x, _, z] = self.target_position(vehicle)?;
+        Some([x, z])
+    }
+
     /// `Entity.shouldBeSaved`: serialize the ordered object graph once per rider.
     /// Slots retain mixed-kind load order; mob mounts also retain off-level objects.
     pub(in crate::game) fn put_mob_passengers(&mut self, tag: &mut Tag, id: u32) {
@@ -1518,6 +1544,10 @@ impl Game<'_> {
         strip_finalize(&mut tag);
         let id = self.next_entity + 1;
         let other = Self::other_from_nbt(&mut tag, id, kind)?;
+        if other.eye.is_some() {
+            // `EyeOfEnder.readAdditionalSaveData` reads `Item` through `ItemStack.CODEC`.
+            self.clean_saved_stack(&mut tag, "Item");
+        }
         self.next_entity = id;
         let uuid = with_constructor_uuid(entity_nbt::uuid(&tag));
         if let Some(state) = transferred {
@@ -2201,19 +2231,36 @@ impl Game<'_> {
             }
         }
         for mob in self.mobs.iter_mut() {
+            let id = mob.id;
+            let species = mob.species();
             let extra = &mut mob.extra;
             for (slot, item) in extra.equipment.iter_mut().enumerate() {
                 if let Some(item) = item {
-                    add(mob.id, slot as u16, item);
+                    add(id, slot as u16, item);
                 }
             }
             for (slot, item) in extra.items.iter_mut().enumerate() {
                 if let Some(item) = item {
-                    add(mob.id, 256 + slot as u16, item);
+                    add(id, 256 + slot as u16, item);
                 }
             }
             for (slot, item) in extra.inventory.iter_mut().enumerate() {
-                add(mob.id, 512 + slot as u16, item);
+                add(id, 512 + slot as u16, item);
+            }
+            if species == crate::mobs::Species::Villager
+                && let Some(ext) = extra.villager.as_mut()
+            {
+                for (slot, item) in ext.inventory.iter_mut().enumerate() {
+                    add(id, 512 + slot as u16, item);
+                }
+            }
+            if species == crate::mobs::Species::Allay
+                && let Some(item) = extra
+                    .allay
+                    .as_mut()
+                    .and_then(|state| state.inventory.as_mut())
+            {
+                add(id, 512, item);
             }
         }
         let max =
@@ -2249,6 +2296,30 @@ impl Game<'_> {
                 })
                 .collect(),
         )
+    }
+
+    /// Provenance for unheld chunks written on a terminal save: their final merged entity
+    /// records include both live entities and existing on-disk entities the merge kept.
+    fn collect_limbo_entity_provenance(
+        &mut self,
+        chunks: &mut [((i32, i32), Vec<Tag>)],
+        extra_unheld: &HashSet<(i32, i32)>,
+    ) -> Option<HashMap<(i32, i32), Vec<horizon_core::provenance::Held>>> {
+        let max =
+            |stack: &horizon_client::items::ItemStack| stack.max_stack_size(world_items!(self));
+        let mut host = self.lan.as_mut()?.hub.provenance_host_mut()?;
+        let mut out = HashMap::new();
+        for (key, tags) in chunks.iter_mut() {
+            if !extra_unheld.contains(key) {
+                continue;
+            }
+            let mut view = host.census_view(&max);
+            for tag in tags.iter_mut() {
+                view.saved_entity_tree(tag);
+            }
+            out.insert(*key, view.finish());
+        }
+        Some(out)
     }
 
     /// The entity NBT of every simulated entity in `keys`, plus the unknown
@@ -2625,54 +2696,53 @@ impl Game<'_> {
     /// in that chunk so unloaded entities are never clobbered).
     ///
     /// `terminal` must only be `true` on real shutdown / level close / `stop_region`, never on
-    /// live `save-all` or autosave passes. When no regions are active (`!self.regions_active()`),
-    /// region save reconciliation and inventory scans are skipped completely for zero overhead.
+    /// live `save-all` or autosave passes. Live saves with no active regions
+    /// (`!self.regions_active()`) skip region save reconciliation and inventory scans completely
+    /// for zero overhead.
     pub(super) fn save_entities_with(&mut self, wait: bool, terminal: bool) -> Result<()> {
         if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         self.spawn_loaded_entities();
+        self.sweep_removals_before_save();
         self.unique_entity_uuids();
         let held_keys: HashSet<(i32, i32)> = self.world.chunks.keys().copied().collect();
-        if !self.regions_active() {
+        let regions_active = self.regions_active();
+        if !regions_active {
             self.regions.entities_before_save = None;
-            let census = self.collect_entity_provenance(&held_keys);
-            let chunks = self.entity_chunks(&held_keys, false);
-            if !self.region_write_allowed() {
-                return Err(super::region_saves::RegionAbandoned.into());
-            }
-            self.prune_entity_memory();
-            let fence = self.regions.abandoned.as_deref();
-            if !wait && census.is_some() {
-                self.save
-                    .save_entities_for_census(chunks, &held_keys, fence)?;
-            } else {
-                self.save.save_entities_fenced(chunks, wait, fence)?;
-            }
-            if let Some(census) = census {
-                self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
-            }
-            return Ok(());
         }
         // Build the save index once so both the entity inventory (`save_vehicle_of`) and
         // `entity_chunks_with_ids` share the same O(1) lookup tables in a single O(N) pass.
-        let indexed = self.begin_save_index();
-        let inventory = self.collect_save_entity_inventory();
+        let indexed = if regions_active || terminal {
+            self.begin_save_index()
+        } else {
+            false
+        };
+        let inventory = if regions_active || terminal {
+            self.collect_save_entity_inventory()
+        } else {
+            Vec::new()
+        };
         let mut keys = held_keys.clone();
         let mut extra_unheld: HashSet<(i32, i32)> = HashSet::new();
         if terminal {
             for e in &inventory {
+                let stored = self.world.chunks.canonical(e.chunk);
                 if e.saveable
-                    && !held_keys.contains(&e.chunk)
-                    && !self.chunk_owned_by_other_region(e.chunk)
+                    && !held_keys.contains(&stored)
+                    && !self.chunk_owned_by_other_region(stored)
                 {
-                    keys.insert(e.chunk);
-                    extra_unheld.insert(e.chunk);
+                    keys.insert(stored);
+                    extra_unheld.insert(stored);
                 }
             }
         }
-        let census = self.collect_entity_provenance(&keys);
-        let (mut chunks, mut written_ids) = self.entity_chunks_with_ids(&keys, false);
+        let mut census = self.collect_entity_provenance(&keys);
+        let (mut chunks, mut written_ids) = if regions_active || terminal {
+            self.entity_chunks_with_ids(&keys, false)
+        } else {
+            (self.entity_chunks(&held_keys, false), Default::default())
+        };
         self.end_save_index(indexed);
         let mut limbo_read_failures: Vec<(i32, i32)> = Vec::new();
         if !extra_unheld.is_empty() {
@@ -2680,68 +2750,56 @@ impl Game<'_> {
             // `world.chunks`: drop empty unheld chunks, and merge non-duplicate existing on-disk
             // entities into non-empty unheld chunks.
             chunks.retain(|(key, tags)| !extra_unheld.contains(key) || !tags.is_empty());
-            for (key, tags) in &mut chunks {
-                if !extra_unheld.contains(key) {
-                    continue;
+            // A chunk whose record does not read keeps it (`try_load_entities` noted the failure)
+            // and is dropped from this batch; healthy chunks still save below before returning an
+            // error for the unpersisted limbo chunks.
+            limbo_read_failures = stored_tree::merge(
+                &mut chunks,
+                &extra_unheld,
+                |(x, z)| self.save.try_load_entities(x, z),
+                |(x, z)| self.save.keeps_unread_entities(x, z),
+            );
+            written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
+        }
+        if !extra_unheld.is_empty()
+            && let Some(census) = census.as_mut()
+            && let Some(mut merged) =
+                self.collect_limbo_entity_provenance(&mut chunks, &extra_unheld)
+        {
+            for (place, held) in census.iter_mut() {
+                if let horizon_core::provenance::Place::EntityChunk { cx, cz, .. } = *place
+                    && let Some(merged) = merged.remove(&(cx, cz))
+                {
+                    *held = merged;
                 }
-                let existing = match self.save.try_load_entities(key.0, key.1) {
-                    Ok(existing) => existing,
-                    Err(e) => {
-                        log::warn!(
-                            "regions: failed to read existing entities for limbo merge in chunk ({}, {}): {e}",
-                            key.0,
-                            key.1
-                        );
-                        limbo_read_failures.push(*key);
-                        continue;
-                    }
-                };
-                if existing.is_empty() {
-                    continue;
-                }
-                let mut written_uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> =
-                    horizon_client::fast_hash::FxHashSet::default();
-                for tag in tags.iter() {
-                    collect_tag_uuids(tag, &mut written_uuids);
-                }
-                let mut merged: Vec<Tag> = existing
-                    .into_iter()
-                    .filter(|old| !tag_overlaps_uuids(old, &written_uuids))
-                    .collect();
-                merged.append(tags);
-                *tags = merged;
-            }
-            if !limbo_read_failures.is_empty() {
-                // Keep the stored record on disk protected (`try_load_entities` recorded the read
-                // failure) and drop the failed limbo chunks from this write batch; healthy chunks
-                // still save below before returning an error for the unpersisted limbo chunks.
-                chunks.retain(|(key, _)| !limbo_read_failures.contains(key));
-                written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
             }
         }
-        let audit = self.reconcile_entity_save(&inventory, &held_keys, &written_ids, terminal);
-        let before = self.regions.entities_before_save.take();
-        let dropped_since_before = before.is_some_and(|b| b > audit.expected && b > audit.written);
-        if audit.has_loss(terminal) || dropped_since_before {
-            log::warn!(
-                "regions: save lost entities in {}: expected={} written={} missing={} before={:?} \
-                 worker={} terminal={} chunks={} held_parcels={} waiting_parcels={} \
-                 unheld_chunk={} lent_chunk={} non_saveable={} sample={:?}",
-                self.dim.id(),
-                audit.expected,
-                audit.written,
-                audit.missing,
-                before,
-                self.regions.worker,
-                terminal,
-                held_keys.len(),
-                audit.held_parcels,
-                audit.waiting_parcels,
-                audit.unheld_chunk,
-                audit.lent_chunk,
-                audit.non_saveable,
-                audit.sample
-            );
+        if regions_active {
+            let audit = self.reconcile_entity_save(&inventory, &held_keys, &written_ids, terminal);
+            let before = self.regions.entities_before_save.take();
+            let dropped_since_before =
+                before.is_some_and(|b| b > audit.expected && b > audit.written);
+            if audit.has_loss(terminal) || dropped_since_before {
+                log::warn!(
+                    "regions: save lost entities in {}: expected={} written={} missing={} before={:?} \
+                     worker={} terminal={} chunks={} held_parcels={} waiting_parcels={} \
+                     unheld_chunk={} lent_chunk={} non_saveable={} sample={:?}",
+                    self.dim.id(),
+                    audit.expected,
+                    audit.written,
+                    audit.missing,
+                    before,
+                    self.regions.worker,
+                    terminal,
+                    held_keys.len(),
+                    audit.held_parcels,
+                    audit.waiting_parcels,
+                    audit.unheld_chunk,
+                    audit.lent_chunk,
+                    audit.non_saveable,
+                    audit.sample
+                );
+            }
         }
         if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
@@ -2926,6 +2984,7 @@ impl Game<'_> {
             return;
         }
         self.spawn_loaded_entities();
+        self.sweep_removals_before_save();
         let keys: HashSet<(i32, i32)> = unloaded.iter().map(|c| (c.x, c.z)).collect();
         let census = self.collect_entity_provenance(&keys);
         let chunks = self.entity_chunks(&keys, true);
@@ -2933,10 +2992,11 @@ impl Game<'_> {
             .iter()
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
+        let fence = self.regions.abandoned.as_deref();
         let saved = if census.is_some() {
-            self.save.save_entities_for_census(chunks, &keys, None)
+            self.save.save_entities_for_census(chunks, &keys, fence)
         } else {
-            self.save.save_entities_later(chunks)
+            self.save.save_entities_fenced(chunks, false, fence)
         };
         if let Err(e) = &saved
             && !e.is::<horizon_client::save::StorageFailed>()

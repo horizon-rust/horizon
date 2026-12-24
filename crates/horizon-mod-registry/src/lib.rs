@@ -36,7 +36,7 @@ use serde_json::json;
 use sha2::Sha256;
 use std::{
     collections::{HashMap, VecDeque},
-    net::SocketAddr,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -1287,7 +1287,8 @@ pub fn publish(
 /// The client's address, for the rate limits. Behind a proxy (`trust_proxy`) the TCP peer is the
 /// proxy, so it is Cloudflare's `CF-Connecting-IP` (its edge overwrites one a client sends), else
 /// the last `X-Forwarded-For` hop (the one the proxy appended; the first is whatever the client
-/// sent). Otherwise the headers are the client's own and only the TCP peer counts.
+/// sent). Otherwise the headers are the client's own and only the TCP peer counts. An IPv6 address
+/// counts as its /64 ([`rate_key`]).
 fn client_ip(config: &Config, headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
     let forwarded = || {
         let real = headers
@@ -1304,13 +1305,26 @@ fn client_ip(config: &Config, headers: &HeaderMap, peer: Option<SocketAddr>) -> 
         real.or_else(hops)
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
+            .map(|s| s.parse().map_or(s, |ip| rate_key(ip).to_string()))
     };
     config
         .trust_proxy
         .then(forwarded)
         .flatten()
-        .or_else(|| peer.map(|p| p.ip().to_string()))
+        .or_else(|| peer.map(|p| rate_key(p.ip()).to_string()))
         .unwrap_or_else(|| "anonymous".to_string())
+}
+
+/// What a rate limit counts an address as: an IPv4 address as itself (also written as IPv6), an
+/// IPv6 one as its /64, which one customer usually holds whole.
+fn rate_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
+    }
 }
 
 fn is_hex_str(s: &str, len: usize) -> bool {
@@ -1793,6 +1807,19 @@ mod tests {
         headers.remove("cf-connecting-ip");
         assert_eq!(client_ip(&behind, &headers, peer), "203.0.113.9");
         assert_eq!(client_ip(&behind, &HeaderMap::new(), peer), "192.0.2.1");
+        // An IPv6 address counts as its /64, an IPv4 one written as IPv6 as itself, from either.
+        for (sent, counted) in [
+            ("2001:db8:0:1:a:b:c:d", "2001:db8:0:1::"),
+            ("2001:DB8:0:1::2", "2001:db8:0:1::"),
+            ("2001:db8:0:1:8000::2", "2001:db8:0:1::"),
+            ("2001:db8:0:2::2", "2001:db8:0:2::"),
+            ("::ffff:203.0.113.7", "203.0.113.7"),
+        ] {
+            headers.insert("cf-connecting-ip", sent.parse().unwrap());
+            assert_eq!(client_ip(&behind, &headers, peer), counted);
+            let peer = Some(SocketAddr::new(sent.parse().unwrap(), 5000));
+            assert_eq!(client_ip(&config(false), &headers, peer), counted);
+        }
     }
 
     #[test]

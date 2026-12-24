@@ -364,6 +364,11 @@ impl VanillaTerrain {
     pub fn noise_ground(&self) -> bool {
         !self.flat && !self.mod_terrain
     }
+    /// Whether the far preview may draw the biome's trees: not on a superflat world with
+    /// `features` off, whose chunks never have them.
+    fn previews_vegetation(&self) -> bool {
+        !self.generator.flat_without_features()
+    }
     /// Whether a freshly generated chunk at `chunk` gets vanilla's creature packs
     /// (`spawnOriginalMobs`): the noise terrain's always (the settings may still turn them off,
     /// [`disable_mob_generation`](Self::disable_mob_generation)), a superflat world's never, and a
@@ -1011,7 +1016,7 @@ impl VanillaTerrain {
                     let last = terrain
                         .last_proto
                         .load(std::sync::atomic::Ordering::Relaxed);
-                    if now >= LATEST || (last > 0 && now - last >= QUIET) {
+                    if now >= LATEST || (last > 0 && now.saturating_sub(last) >= QUIET) {
                         let mut worker = terrain.generator.worker();
                         drop(terrain);
                         let _ = worker.ring_positions_while("minecraft:strongholds", &|| {
@@ -1570,6 +1575,34 @@ impl ChunkGenerator for VanillaTerrain {
             retrogen: chunk.terrain.below_zero_retrogen().cloned(),
         })
     }
+    fn resume_proto(&self, worker: &mut GeneratorWorker, saved: &SavedProto) -> Option<Proto> {
+        // Retrogen runs generation over the saved chunk, and a mod's shape is laid on new terrain.
+        // A record must cover the level and hold the tick lists, which generation would else keep.
+        let column = &saved.column;
+        if saved.retrogen.is_some()
+            || self.generator.chunk_shaper().is_some()
+            || column.saved.is_none()
+        {
+            return None;
+        }
+        worker.set_alias(self.alias());
+        self.last_proto.store(
+            self.elapsed_ms().max(1),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let terrain_chunk = worker
+            .resume_proto(ChunkPos::new(column.x, column.z))
+            .ok()?;
+        let terrain = &terrain_chunk.terrain;
+        if column.min_y() > terrain.min_y() || column.max_y() < terrain.min_y() + terrain.height() {
+            return None;
+        }
+        Some(Box::new(VanillaProto::Ready(Box::new(ResidentProto {
+            terrain_chunk,
+            saved_biomes: None,
+            saved_noise_biomes: None,
+        }))))
+    }
     /// Restore saved blocks, biome cells and decoration state. Structure lookups
     /// use the current generator; completed Features decoration stays done.
     fn restore_proto(&self, proto: &mut Proto, saved: SavedProto) {
@@ -1777,5 +1810,7 @@ mod default_block_entity_tests {
     }
 }
 
+#[cfg(test)]
+mod resume_tests;
 #[cfg(test)]
 mod saved_biome_tests;

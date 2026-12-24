@@ -594,6 +594,8 @@ pub struct PlayerSender {
     /// The `horizon:menu_extra` payload layout the client reads: its revision answer,
     /// 0 for one that did not answer (the legacy layout, a menu of a block only).
     pub menu_extra_rev: u8,
+    /// The chunks its client keeps (`chunk_ref`); none when it is sent every chunk in full.
+    pub chunk_holds: Option<Arc<super::chunk_ref::Holds>>,
     /// The play packets sent and received, by id, while a mod counts them; shared with the
     /// connection's network thread, which counts what it receives.
     pub packet_counts: Arc<super::packet_counts::PacketCounts>,
@@ -704,6 +706,7 @@ impl PlayerSender {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            chunk_holds: None,
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
@@ -751,6 +754,7 @@ impl PlayerSender {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            chunk_holds: None,
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
@@ -792,6 +796,7 @@ impl PlayerSender {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            chunk_holds: None,
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
@@ -1838,7 +1843,10 @@ fn authenticate(
     let e = |e: horizon_protocol::Error| e.to_string();
     let (digest, session) = match c.older_client().filter(|v| !v.is_pinned_layout()) {
         // A client before 26.4 still logs in with RSA, encrypted as soon as its key arrives.
-        Some(version) => (legacy_key_exchange(c, online, version)?, None),
+        Some(version) => (
+            horizon_protocol::login_server::legacy_key_exchange(c, online.legacy_key(), version)?,
+            None,
+        ),
         None => {
             let session = horizon_protocol::login_server::key_exchange(
                 c,
@@ -1907,51 +1915,6 @@ fn authenticate(
         horizon_protocol::login_server::apply_encryption(c, session).map_err(e)?;
     }
     Ok(Ok((profile.uuid, profile.properties)))
-}
-
-/// The login an older client (accept-older-clients) knows, ServerLoginPacketListenerImpl.handleKey before
-/// 26.4: an RSA public key and a challenge, the client's encrypted secret back, and the connection encrypted
-/// with that secret at once. The session service's server hash.
-fn legacy_key_exchange(
-    c: &mut Connection,
-    online: &super::OnlineMode,
-    version: horizon_protocol::adapter::ServerVersion,
-) -> Result<String, String> {
-    use horizon_protocol::{adapter::ServerVersion, buf::Writer, crypto::server_hash};
-    let e = |e: horizon_protocol::Error| e.to_string();
-    let protocol_error = || "Protocol error".to_owned();
-    let (key, public_der) = online.legacy_key().ok_or_else(protocol_error)?;
-    let mut challenge = [0u8; 4];
-    horizon_protocol::crypto::random_bytes(&mut challenge).map_err(e)?;
-    // ClientboundHelloPacket; 1.20.5 added whether the client authenticates.
-    let mut w = Writer::new();
-    w.varint(horizon_protocol::ids::login::clientbound::KEY);
-    w.string("");
-    w.byte_array(public_der);
-    w.byte_array(&challenge);
-    if !version.at_most(ServerVersion::V1_20_3) {
-        w.bool(true);
-    }
-    c.send(&w.data).map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
-    if id != horizon_protocol::ids::login::serverbound::KEY {
-        return Err("Unexpected packet during login".into());
-    }
-    // ServerboundKeyPacket: the encrypted secret, then the encrypted challenge.
-    let mut r = horizon_protocol::buf::Reader::new(&payload);
-    let (secret, answer) = (r.byte_array(256).map_err(e)?, r.byte_array(256).map_err(e)?);
-    // ServerboundKeyPacket.isChallengeValid and getSecretKey.
-    if key.decrypt(&answer).ok().as_deref() != Some(&challenge[..]) {
-        return Err(protocol_error());
-    }
-    let secret: [u8; 16] = key
-        .decrypt(&secret)
-        .ok()
-        .and_then(|s| s.try_into().ok())
-        .ok_or_else(protocol_error)?;
-    let digest = server_hash("", &secret, public_der);
-    c.enable_encryption(&secret);
-    Ok(digest)
 }
 
 /// The profile property limits the login success keeps (`ExtraCodecs.GAME_PROFILE_PROPERTIES`):
@@ -2589,7 +2552,7 @@ fn configure(
             cfg::Serverbound::SelectKnownPacks(p) => {
                 // A Horizon client that never answered predates the negotiation.
                 if let Err(error) = payload_negotiation.finish_without_offer() {
-                    return Err(negotiation_disconnect(c, error));
+                    return Err(negotiation_disconnect(c, &payload_negotiation, error));
                 }
                 if payload_transport.epoch().is_none()
                     && let Err(error) = payload_transport.accept_negotiated(
@@ -2645,6 +2608,11 @@ fn configure(
         )?;
         c.ask_viewed_levels().map_err(e)?;
         c.ask_menu_extra_rev().map_err(e)?;
+        if !c.is_memory()
+            && let Some(world) = shared.chunk_refs.world(uuid)
+        {
+            c.ask_chunk_ref(world).map_err(e)?;
+        }
     }
     // And how far it samples far terrain for it (crate::lod_net).
     if brand == "horizon" && shared.config.lod_distance > 0 {
@@ -3337,6 +3305,10 @@ fn play(
         announced: parts.channels.announced.clone().unwrap_or_default(),
         viewed_levels: parts.channels.viewed_levels.answer(),
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
+        // Not for a client whose packets a mod rewrites or an older release reads.
+        chunk_holds: (rewriter.is_none() && c.older_client().is_none())
+            .then(|| parts.channels.chunk_ref.holds())
+            .flatten(),
         packet_counts: packet_counts.clone(),
         connect: typed,
         older_client: c.older_client(),
@@ -6512,6 +6484,7 @@ mod outgoing_budget_tests {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            chunk_holds: None,
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,

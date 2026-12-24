@@ -261,10 +261,7 @@ impl Game<'_> {
                 .find(|c| c.id == id)
                 .map_or([0.0; 2], |c| c.rotation),
             // The dragon model keeps no pitch: its save writes 0.0.
-            Target::Dragon(id) => self
-                .dragon
-                .get(id)
-                .map_or([0.0; 2], |d| [d.yaw, 0.0]),
+            Target::Dragon(id) => self.dragon.get(id).map_or([0.0; 2], |d| [d.yaw, 0.0]),
             // A cushion's yaw is its own; its pitch stays in its saved
             // compound, as `cushion_to_nbt` reads it.
             Target::Cushion(id) => {
@@ -346,10 +343,7 @@ impl Game<'_> {
                 .iter()
                 .find(|c| c.id == id)
                 .map(|c| [c.previous_yaw, c.previous_pitch]),
-            Target::Dragon(id) => self
-                .dragon
-                .get(id)
-                .map(|d| [d.previous_yaw, 0.0]),
+            Target::Dragon(id) => self.dragon.get(id).map(|d| [d.previous_yaw, 0.0]),
             _ => None,
         }
     }
@@ -508,10 +502,15 @@ impl Game<'_> {
         let input = (ctx.command == Some("native_mod_command")).then_some(parse.input);
         let saved = std::mem::replace(&mut self.exec.native_command_input, input);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.with_source(source, |g| g.run_chain(&parse.context, &ctx))
+            self.with_source(source, |g| g.run_parsed_chain(&parse.context, &ctx))
         }));
         self.exec.native_command_input = saved;
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+    /// Validate arguments that need the loaded world before any redirects or result consumers run.
+    pub(super) fn run_parsed_chain(&mut self, root: &Context, ctx: &Context) -> R<i32> {
+        self.validate_loot_argument(ctx)?;
+        self.run_chain(root, ctx)
     }
     /// Run a parsed command (`root` is the first context; `ctx` the one with
     /// the executable node): `execute` and `return` walk their own chains.
@@ -688,6 +687,7 @@ impl Game<'_> {
                     let _ = tx.send(o);
                 }
             }),
+            self.regions.abandoned.as_deref(),
         );
     }
     /// Whether the command `root` sent to other regions adds up their results for its `store` callbacks: one
@@ -1161,16 +1161,7 @@ impl Game<'_> {
                     .and_then(|u| {
                         self.target_by_uuid(horizon_client::lan::playerdata::ints_uuid(u))
                     })
-                    .filter(|owner| {
-                        matches!(
-                            owner,
-                            Target::Player
-                                | Target::Guest(_)
-                                | Target::Mob(_)
-                                | Target::Stand(_)
-                                | Target::Dragon(_)
-                        )
-                    })
+                    .filter(is_living)
                     .into_iter()
                     .collect(),
                 _ => Vec::new(),
@@ -1205,7 +1196,7 @@ impl Game<'_> {
                     .collect()
             }
             // TraceableEntity.getOwner: who shot a projectile, who threw an
-            // item, who summoned a vex.
+            // item, who summoned a vex, who lit a TNT.
             Some("origin") => match entity {
                 Target::Projectile(id) => self
                     .creatures
@@ -1258,6 +1249,16 @@ impl Game<'_> {
                     .map(|m| m.extra.counter2 as u32)
                     .filter(|owner| *owner != 0)
                     .map(Target::Mob)
+                    .into_iter()
+                    .collect(),
+                // Projectile.getOwner is any entity; the others go through
+                // EntityReference.getLivingEntity.
+                Target::Trident(_) | Target::Rocket(_) => {
+                    self.stored_owner(entity).into_iter().collect()
+                }
+                Target::Tnt(_) | Target::Fangs(_) | Target::Cloud(_) => self
+                    .stored_owner(entity)
+                    .filter(is_living)
                     .into_iter()
                     .collect(),
                 _ => Vec::new(),
@@ -1315,6 +1316,22 @@ impl Game<'_> {
                         })
                         .into_iter()
                         .collect(),
+                    // Interaction.getTarget and getLastAttacker:
+                    // Level.getPlayerByUUID, so only a player of its own level.
+                    Target::Other(id) => self
+                        .others
+                        .iter()
+                        .find(|o| o.id == id)
+                        .and_then(|o| o.interaction)
+                        .and_then(|i| if attacker { i.attack } else { i.interaction })
+                        .and_then(|action| {
+                            self.target_by_uuid(horizon_client::lan::playerdata::ints_uuid(
+                                action.player,
+                            ))
+                        })
+                        .filter(|t| t.is_player() && self.target_level(*t) == self.dim)
+                        .into_iter()
+                        .collect(),
                     _ => Vec::new(),
                 }
             }
@@ -1322,12 +1339,38 @@ impl Game<'_> {
         };
         found
             .into_iter()
-            .filter(|t| self.target_position(*t).is_some())
+            // Not Entity.isRemoved: a dead player's body leaves its level.
+            .filter(|t| self.target_position(*t).is_some() && !self.player_body_removed(*t))
             .map(|t| Source {
                 entity: Some(t),
                 ..s
             })
             .collect()
+    }
+    /// `TraceableEntity.getOwner` for the entities that keep their owner as a
+    /// UUID (`EntityReference`), looked up now: an owner who left is nobody.
+    fn stored_owner(&mut self, entity: Target) -> Option<Target> {
+        use horizon_client::mobs::Who;
+        let uuid = match entity {
+            Target::Tnt(id) => self.tnt_owner_reference(id),
+            Target::Trident(id) => self.tridents.iter().find(|t| t.id == id)?.owner_uuid,
+            Target::Rocket(id) => {
+                let r = self.rockets.iter().find(|r| r.id == id)?;
+                let (owner, guest, uuid) = (r.owner, r.guest, r.owner_uuid);
+                uuid.or_else(|| self.tnt_owner_uuid(owner, guest))
+            }
+            Target::Fangs(id) => {
+                let f = self.fangs.list.iter().find(|f| f.id == id)?;
+                let (owner, uuid) = ((f.owner != 0).then_some(Who::Mob(f.owner)), f.owner_uuid);
+                uuid.or_else(|| self.tnt_owner_uuid(owner, None))
+            }
+            Target::Cloud(id) => {
+                let cloud = self.breath_clouds.iter().find(|c| c.id == id)?;
+                cloud.potion.as_ref()?.owner_uuid
+            }
+            _ => None,
+        }?;
+        self.target_by_uuid(horizon_client::lan::playerdata::ints_uuid(uuid))
     }
     /// The players among `Entity.getPassengers` of `vehicle`: the player in
     /// place when it rides it, then the other players of the server riding it.
@@ -1522,9 +1565,9 @@ impl Game<'_> {
     /// column) at an entity-ticking loading level, with its entities loaded.
     /// Render light is no part of it: a far forceloaded column reads loaded
     /// before its light job, as vanilla's FULL chunk does.
-    fn command_chunk_loaded(&self, x: i32, z: i32) -> bool {
-        self.tickets.propagated_entity_ticking(x, z)
-            && self.world.chunks.contains_key(&(x, z))
+    fn command_chunk_loaded(&mut self, x: i32, z: i32) -> bool {
+        self.streaming.probe_full_column(&self.world, (x, z))
+            && self.tickets.propagated_entity_ticking(x, z)
             // Streaming queues the saved tags before making the column resident;
             // spawn_loaded_entities applies them before this chunk's entities run.
             && !self.world.loaded_entities.iter().any(|(key, _)| *key == (x, z))
@@ -1723,15 +1766,14 @@ impl Game<'_> {
         Ok((true, count))
     }
     /// The stored biome id `LevelReader.getBiome(BlockPos)` reads at `p`.
-    /// A column holding a biome per block (26.4's `ChunkAccess.getBiome`)
-    /// is read at the block itself: the zoom was already applied when the
-    /// sections were baked. A quart column still applies
+    /// A section holding a biome per block (26.4's `ChunkAccess.getBiome`)
+    /// is read at the block itself. A quart section still applies
     /// `BiomeManager.getBiome`'s zoom to pick among the eight quart cells
     /// around the block. None where the needed chunk isn't loaded.
     pub(in crate::game) fn zoomed_biome_id(&self, p: [i32; 3]) -> Option<u16> {
         let [x, y, z] = p;
         let chunk = self.world.chunks.get(&(x >> 4, z >> 4))?;
-        if chunk.block_biomes() {
+        if chunk.block_biomes_at_y(y) {
             return Some(chunk.biome(x, y, z));
         }
         let at = horizon_core::position::BlockPos::new(x, y, z);
@@ -1764,14 +1806,41 @@ impl Game<'_> {
             None => wanted == biome,
         }
     }
-    /// `#tag`: the biome tags the game's files and the world's packs define,
-    /// nested tags expanded; an unknown tag falls back to the game's built-in
-    /// table.
-    fn biome_tag_has(&self, tag: &str, biome: &str) -> bool {
-        let entries = self.tag_entries("worldgen/biome", tag);
-        entries.iter().any(|id| id == biome)
-            || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
+    /// Resolve a biome tag once when the same predicate is applied to many blocks.
+    pub(in crate::game) fn biome_filter<'a>(
+        &'a self,
+        wanted: &'a str,
+    ) -> impl Fn(&str) -> bool + 'a {
+        let tag_matches = wanted
+            .strip_prefix('#')
+            .map(|tag| self.biome_tag_filter(tag));
+        move |biome| match &tag_matches {
+            Some(matches) => matches(biome),
+            None => wanted == biome,
+        }
     }
+
+    fn biome_tag_has(&self, tag: &str, biome: &str) -> bool {
+        self.biome_tag_filter(tag)(biome)
+    }
+
+    /// Resolve nested pack tags, falling back to the built-in table for unknown tags.
+    fn biome_tag_filter<'a>(&'a self, tag: &'a str) -> impl Fn(&str) -> bool + 'a {
+        let entries = self.tag_entries("worldgen/biome", tag);
+        move |biome| {
+            entries.iter().any(|id| id == biome)
+                || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
+        }
+    }
+}
+
+/// `LivingEntity`, the only owners `EntityReference.getLivingEntity` resolves:
+/// a marker or a display with that UUID is none.
+fn is_living(target: &Target) -> bool {
+    matches!(
+        target,
+        Target::Player | Target::Guest(_) | Target::Mob(_) | Target::Stand(_) | Target::Dragon(_)
+    )
 }
 
 /// Whether `uuid` is the player in place (`Target::Player`): during a guest's turn that is the guest, not the
@@ -1790,6 +1859,10 @@ fn is_player_in_place(
 #[cfg(test)]
 #[path = "execute_facing_tests.rs"]
 mod execute_facing_tests;
+
+#[cfg(test)]
+#[path = "execute_relation_tests.rs"]
+mod execute_relation_tests;
 
 #[cfg(test)]
 mod tests {

@@ -264,6 +264,7 @@ pub(super) struct AdvState {
     /// an earlier one for the same player and advancement, not any other pending reward.
     pending_completions: Vec<PendingCompletion>,
     pub(super) loaded: bool,
+    read_failed: bool,
     pub(super) toasts: VecDeque<Toast>,
     /// Awards skip the toast (`/advancement grant ... everything`).
     pub(super) quiet: bool,
@@ -801,9 +802,13 @@ impl Game<'_> {
         }
         self.adv.loaded = true;
         self.advancement_tree();
-        let progress = self
+        let saved = self
             .adv_path()
-            .and_then(|p| super::stats::read_advancements_json(&p))
+            .map_or(Ok(None), |p| super::stats::load_advancements_json(&p));
+        self.adv.read_failed = saved.is_err();
+        let progress = saved
+            .ok()
+            .flatten()
             .map(|v| Progress::from_json(&v))
             .unwrap_or_default();
         // The known recipes are the player's own (`recipeBook`), not the
@@ -815,7 +820,11 @@ impl Game<'_> {
         // has one (`advancements::parse`).
     }
     pub(super) fn save_advancements(&self) {
-        if !self.adv.loaded || self.remote.is_some() || self.no_player_here() {
+        if self.adv.read_failed
+            || !self.adv.loaded
+            || self.remote.is_some()
+            || self.no_player_here()
+        {
             return;
         }
         let Some(path) = self.adv_path() else {
@@ -3404,7 +3413,7 @@ impl Game<'_> {
                 }
             }
         }
-        self.draw_item(batch, icon, x + 8.0, y + 8.0);
+        self.draw_fake_item(batch, icon, x + 8.0, y + 8.0);
     }
 }
 /// Assign free slots in `0..Game::TOAST_SLOTS` to queued toasts in FIFO order.
@@ -4860,8 +4869,8 @@ mod custom_data_equipment_tests {
                         failures.push((i, pattern, actual, want));
                     }
                 }
-                // Existing non-equipment views are unprojected and retain unsupported legacy behavior.
-                assert!(game.loot_item_filter(&item_predicate("{h289:99b}"), &stack));
+                // A plain stack is matched on its custom data too.
+                assert!(!game.loot_item_filter(&item_predicate("{h289:99b}"), &stack));
                 assert_eq!(game.world.game_time, clock, "zero observation ticks");
             }
             assert!(

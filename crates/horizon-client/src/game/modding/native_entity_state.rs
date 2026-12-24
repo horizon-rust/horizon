@@ -585,7 +585,7 @@ impl Game<'_> {
             .general
             .rows
             .iter_mut()
-            .find(|row| row.id == id)
+            .find(|row| row.id == id && !row.is_collidable())
             .is_some_and(|row| {
                 row.dimensions_override = Some((width, height));
                 true
@@ -1526,7 +1526,7 @@ mod tests {
                 .unwrap();
             game.next_entity += 1;
             let falling = game.next_entity;
-            game.falling.push(FallingBlock {
+            game.falling.push(Box::new(FallingBlock {
                 on_ground: false,
                 support: Default::default(),
                 attachment_lifetime: Default::default(),
@@ -1547,10 +1547,11 @@ mod tests {
                 drop_item: false,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
+                touched_water: false,
                 damage: horizon_client::falling_block::Damage::falling(false, false),
                 saved: None,
                 size_answer: None,
-            });
+            }));
             let falling = game.entity(falling).unwrap();
             assert_eq!(falling.portal_cooldown(game), Some(25));
 
@@ -1707,7 +1708,7 @@ mod tests {
                 .unwrap();
             game.next_entity += 1;
             let id = game.next_entity;
-            game.falling.push(FallingBlock {
+            game.falling.push(Box::new(FallingBlock {
                 on_ground: false,
                 support: Default::default(),
                 attachment_lifetime: Default::default(),
@@ -1728,10 +1729,11 @@ mod tests {
                 drop_item: false,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
+                touched_water: false,
                 damage: horizon_client::falling_block::Damage::falling(false, false),
                 saved: None,
                 size_answer: None,
-            });
+            }));
             let falling = game.entity(id).unwrap();
             assert!(!falling.set_portal_cooldown(game, 40));
             assert_eq!(
@@ -2514,12 +2516,13 @@ mod detonate_tests {
     fn entity_detonate_explodes_primed_tnt_and_refuses_a_zombie() {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
+            let id = game.take_entity_id();
             game.tnts.push(super::super::tnt::PrimedTnt {
                 ticks: 0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
-                id: 0,
+                id,
                 position: Vec3::ZERO,
                 previous: Vec3::ZERO,
                 velocity: Vec3::ZERO,
@@ -2568,12 +2571,13 @@ mod fuse_tests {
     fn entity_set_fuse_writes_primed_tnt_and_refuses_a_negative_count() {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
+            let id = game.take_entity_id();
             game.tnts.push(super::super::tnt::PrimedTnt {
                 ticks: 0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
-                id: 0,
+                id,
                 position: Vec3::ZERO,
                 previous: Vec3::ZERO,
                 velocity: Vec3::ZERO,

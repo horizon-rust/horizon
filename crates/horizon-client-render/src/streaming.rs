@@ -98,6 +98,11 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     fn load(&self, _x: i32, _z: i32) -> Option<Chunk> {
         None
     }
+    /// The entities saved for a chunk apart from its terrain, for one that is generated: `load`
+    /// returns a saved chunk's with it.
+    fn stored_entities(&self, _x: i32, _z: i32) -> Vec<horizon_core::nbt::Tag> {
+        Vec::new()
+    }
     /// What a loaded chunk needs from the generator before the game uses it,
     /// on the worker that loaded it.
     fn prepare_loaded(&self, _worker: &mut Self::Worker, _chunk: &Chunk) {}
@@ -190,7 +195,16 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     fn saved_proto(&self, _proto: &Proto) -> Option<crate::chunk::SavedProto> {
         None
     }
-    /// Put a saved proto chunk's state back onto `proto`, generated again.
+    /// A proto chunk for [`Self::restore_proto`] to put `saved` onto, made without generating
+    /// what `saved` replaces. None generates it with [`Self::proto`].
+    fn resume_proto(
+        &self,
+        _worker: &mut Self::Worker,
+        _saved: &crate::chunk::SavedProto,
+    ) -> Option<Proto> {
+        None
+    }
+    /// Put a saved proto chunk's state back onto `proto`.
     fn restore_proto(&self, _proto: &mut Proto, _saved: crate::chunk::SavedProto) {}
     /// Save proto chunks decoration wrote to, so that they come back as they
     /// were: generating them again would lose those writes.
@@ -216,6 +230,10 @@ pub trait LodSampler: Send {
     /// Reduced far detail (`graphics::FarDetail::Reduced`): `grid` may then
     /// approximate wide cells.
     fn set_approximate(&mut self, _approximate: bool) {}
+    /// Caps the coarsest tile stride that reads saved chunks instead of the
+    /// generator (used by servers whose tile cache tracks a fixed set of
+    /// saved strides).
+    fn set_max_saved_stride(&mut self, _stride: i32) {}
     fn sample(&mut self, x: i32, z: i32) -> Option<crate::lod::Surface>;
     fn column(&mut self, x: i32, z: i32) -> crate::lod::Column {
         crate::lod::Column::from_surface(self.sample(x, z))
@@ -334,6 +352,9 @@ struct MeshSettings {
     defer: bool,
     /// Meshed with less detail ([`DistantDetail`]).
     distant: bool,
+    /// Distant sections may be flat-lit and merged: every reader of the mesh takes merged
+    /// quads.
+    merge_distant: bool,
 }
 enum Job {
     /// A chunk to read or generate, and the [`Tenure::since`] it is read under.
@@ -1452,11 +1473,15 @@ pub struct Streaming {
     pub distant_detail: DistantDetail,
     /// Incremental relighting of block edits on lit chunks (see `light::relight`).
     light_tables: Arc<LightTables>,
-    /// Applied edits by sequence, replayed onto light jobs snapshotted before them.
+    /// Applied edits by sequence: a light job snapshotted before one near it is out of date.
     light_log: Vec<(u64, (i32, i32, i32))>,
     light_edit_sequence: u64,
+    /// A client's block changes not relit yet (`relight_arrivals`).
+    light_backlog: light_backlog::LightBacklog,
     /// Edit sequence at each in-flight light job's snapshot.
     light_snapshots: FxHashMap<(i32, i32), u64>,
+    /// Columns whose last light job came back out of date (`apply_lit`).
+    light_raced: FxHashSet<(i32, i32)>,
     pub generated_total: u64,
     pub meshed_total: u64,
     /// Chunks come from a server (`insert_remote`/`forget`): nothing is
@@ -2016,15 +2041,22 @@ impl<G: ChunkGenerator> Jobs<G> {
                 } else {
                     let mut chunk = generator.finish(proto);
                     chunk.generated = true;
+                    chunk.generated_entities = chunk.entities.len();
+                    add_stored_entities(generator.as_ref(), &mut chunk);
                     chunk
                 };
                 Done::Generated(chunk, read)
             }
-            Job::Recheck(chunk, read) => {
-                let saved = generator.load(chunk.x, chunk.z).inspect(|saved| {
-                    generator.prepare_loaded(&mut *worker, saved);
-                });
-                Done::Generated(saved.unwrap_or(chunk), read)
+            Job::Recheck(mut chunk, read) => {
+                let chunk = if let Some(saved) = generator.load(chunk.x, chunk.z) {
+                    generator.prepare_loaded(&mut *worker, &saved);
+                    saved
+                } else {
+                    // Another holder may have saved entities here without the terrain.
+                    add_stored_entities(generator.as_ref(), &mut chunk);
+                    chunk
+                };
+                Done::Generated(chunk, read)
             }
             Job::Save(protos) => {
                 let refs: Vec<&Proto> = protos.iter().map(|p| &p.proto).collect();
@@ -2073,6 +2105,15 @@ impl<G: ChunkGenerator> Jobs<G> {
         Some(done)
     }
 }
+/// Give a generated chunk the entities saved for it, after the ones its generation placed, in
+/// place of any an earlier read gave it. `PersistentEntitySectionManager.updateChunkStatus` asks
+/// for the stored entities of every chunk that becomes accessible, whether its terrain was read
+/// or generated: an entity can be saved in a chunk that has never been generated.
+fn add_stored_entities<G: ChunkGenerator>(generator: &G, chunk: &mut Chunk) {
+    chunk.entities.truncate(chunk.generated_entities);
+    let stored = generator.stored_entities(chunk.x, chunk.z);
+    chunk.entities.extend(stored);
+}
 pub struct WorkerContext {
     pub assets: Arc<crate::assets::Assets>,
     pub render: Arc<crate::assets::RenderAssets>,
@@ -2086,6 +2127,7 @@ pub struct WorkerContext {
     pub part_tables: Arc<crate::mesher::part_tables::PartTables>,
 }
 mod alias_lod;
+mod band_ranks;
 mod bounded;
 mod distant_detail;
 mod dynamic_emission;
@@ -2096,6 +2138,7 @@ mod forced_cover;
 mod forced_ring;
 pub mod immediate_mesh;
 pub use deferred::NEAR_CHUNKS;
+mod light_backlog;
 mod mesh_job;
 mod regenerate;
 mod relight_now;
@@ -2288,7 +2331,9 @@ impl Streaming {
             light_tables,
             light_log: Vec::new(),
             light_edit_sequence: 0,
+            light_backlog: Default::default(),
             light_snapshots: Default::default(),
+            light_raced: Default::default(),
             generated_total: 0,
             meshed_total: 0,
             remote: false,
@@ -2308,6 +2353,12 @@ impl Streaming {
     /// Whether this streamer may hold chunk `(x, z)` finished in its world ([`Streaming::own`]).
     fn owns(&self, x: i32, z: i32) -> bool {
         self.tenure(x, z).is_some_and(|t| t.open)
+    }
+    /// Whether chunk `(x, z)` may come into this streamer's world: always, unless the level is shared
+    /// ([`Streaming::own`]) and the chunk is not this one's.
+    pub fn may_hold(&self, (x, z): (i32, i32)) -> bool {
+        let (x, z) = self.stored(x, z);
+        self.owns(x, z)
     }
     /// Whether the square of chunks out to `radius` round `center` has ground of this streamer's own
     /// ([`Streaming::own`]): all of it, without one. A ticket of the level asks for its square only then:
@@ -2434,6 +2485,7 @@ impl Streaming {
                 unfinished.push(key);
             }
             self.light_snapshots.remove(&key);
+            self.light_raced.remove(&key);
             self.decorated.remove(&key);
         }
         unfinished
@@ -2483,6 +2535,10 @@ impl Streaming {
     /// relit, and it and its neighbours remesh (`enableChunkLight`).
     pub fn insert_remote(&mut self, world: &mut World, chunk: Chunk) {
         let key = (chunk.x, chunk.z);
+        // A column not here yet has no light to overwrite.
+        if world.chunks.contains_key(&key) {
+            self.light_backlog_first(world, [key]);
+        }
         self.lighting.remove(&key);
         self.light_snapshots.remove(&key);
         world.chunks.insert(key, Arc::new(chunk));
@@ -2516,6 +2572,7 @@ impl Streaming {
         if !self.lit.contains(&key) {
             return self.insert_remote(world, chunk);
         }
+        self.light_backlog_first(world, [key]);
         take_resent_column(world, key, &old, chunk, self.relight_resent);
     }
     /// A server's light update for a resident column: the sections whose
@@ -2561,6 +2618,8 @@ impl Streaming {
         // Every column held (a far teleport): no pending section is left to keep, and a
         // pass over them all (80,000 at render distance 32) took 1.7 ms of the frame.
         if world.chunks.is_empty() {
+            // Nothing is left to light either (a far teleport).
+            self.light_backlog.take();
             self.meshing.clear();
             self.compile_started.clear();
             self.waiting.clear();
@@ -3119,8 +3178,7 @@ impl Streaming {
     /// Start planning, yielding before any late-generated column is saved.
     pub fn begin_plan_update(&mut self, world: &mut World) -> PlanStep {
         if !self.alias.same(world.chunks.alias()) {
-            self.alias = world.chunks.alias().clone();
-            *self.lod_alias.lock().unwrap_or_else(|e| e.into_inner()) = self.alias.clone();
+            self.set_alias(world.chunks.alias().clone());
         }
         let mut hz_laps = crate::spans::laps();
         world.mesh_reads_two_above = self
@@ -3186,7 +3244,11 @@ impl Streaming {
             self.scan_age = self.scan_age.saturating_add(1);
         }
         self.requeue();
-        self.relight_edits(world);
+        if self.remote && self.mesh {
+            self.relight_arrivals(world);
+        } else {
+            self.relight_edits(world);
+        }
         hz_laps.lap("st_relight_edits");
         let deferred = std::mem::take(&mut self.deferred).into_iter();
         let mut received = std::mem::take(&mut self.received_scratch);
@@ -3254,8 +3316,7 @@ impl Streaming {
                         continue;
                     }
                     self.lighting.remove(&(x, z));
-                    let snapshot = self.light_snapshots.remove(&(x, z)).unwrap_or(u64::MAX);
-                    self.apply_lit(world, x, z, sections, snapshot);
+                    self.apply_lit(world, x, z, sections);
                 }
                 Done::Meshed(x, sy, z, mesh, seq) => {
                     if self.meshing.get(&(x, sy, z)) != Some(&seq) {
@@ -3365,6 +3426,7 @@ impl Streaming {
                     self.deferral.built.remove(key);
                     self.lighting.remove(key);
                     self.light_snapshots.remove(key);
+                    self.light_raced.remove(key);
                     world.dirty_sections.take_column(key.0, key.1);
                 }
                 let far_set: FxHashSet<(i32, i32)> = far.iter().copied().collect();
@@ -3838,6 +3900,11 @@ impl Streaming {
                 // in `dirty_light` here can't be lit yet (a neighbour of theirs is
                 // missing): waiting for them could last until the player comes
                 // back.
+                // Nor mesh light that block changes left for a later frame will
+                // still move (`relight_arrivals`).
+                if self.light_backlog.holds((x, z)) {
+                    continue;
+                }
                 let ready = (-1..=1).all(|dz| {
                     (-1..=1).all(|dx| {
                         let n = world.chunks.canonical((x + dx, z + dz));
@@ -3979,32 +4046,35 @@ impl Streaming {
         }
     }
     /// Relight block edits on lit chunks in place (vanilla's incremental light
-    /// engine) instead of recomputing the 3x3 chunks around each edit.
+    /// engine) instead of recomputing the 3x3 chunks around each edit: all of
+    /// them, and those a client had left over.
     fn relight_edits(&mut self, world: &mut World) {
-        if world.light_edits.is_empty() {
-            return;
-        }
-        let edits = std::mem::take(&mut world.light_edits);
-        let positions: Vec<(i32, i32, i32)> = edits
+        let mut positions = self.light_backlog.take();
+        positions.extend(self.take_edits(world));
+        self.relight_positions(world, &positions);
+    }
+    /// The positions edited since the last relight, taken: a big batch hands most
+    /// of them to the workers.
+    fn take_edits(&mut self, world: &mut World) -> Vec<(i32, i32, i32)> {
+        let positions: Vec<_> = std::mem::take(&mut world.light_edits)
             .iter()
             .filter(|(_, old, new)| self.light_tables.differs(*old, *new))
             .map(|(p, _, _)| *p)
             .collect();
-        if positions.is_empty() {
-            return;
-        }
-        let positions = if positions.len() > INLINE_RELIGHT_MAX {
+        if positions.len() > INLINE_RELIGHT_MAX {
             self.relight_on_workers(world, positions)
         } else {
             positions
-        };
+        }
+    }
+    fn relight_positions(&mut self, world: &mut World, positions: &[(i32, i32, i32)]) {
         if positions.is_empty() {
             return;
         }
         // A region's world holds its own chunks and no others: light an edit sent towards a chunk it lacks is
         // worked out again when that chunk is in the world ([`World::seam_light`]).
         if self.own.is_some() {
-            for p in &positions {
+            for p in positions {
                 let (cx, cz) = (p.0 >> 4, p.2 >> 4);
                 let beside_gap = (-1..=1)
                     .any(|dz| (-1..=1).any(|dx| !world.chunks.contains_key(&(cx + dx, cz + dz))));
@@ -4018,14 +4088,14 @@ impl Streaming {
             &mut world.chunks,
             &self.light_tables,
             self.sky_light,
-            &positions,
+            positions,
             false,
             &mut changed,
         );
         Self::mark_light_changes(world, &changed);
         Self::relight_beside_unlit(world, &changed);
         if !self.light_snapshots.is_empty() {
-            for p in positions {
+            for &p in positions {
                 self.light_edit_sequence += 1;
                 self.light_log.push((self.light_edit_sequence, p));
             }
@@ -4049,36 +4119,6 @@ impl Streaming {
         });
         world.dirty_light.extend(columns);
         inline
-    }
-    /// A light job computed from blocks older than some edits: redo those
-    /// edits on top of its result.
-    fn replay_light_edits(&mut self, world: &mut World, x: i32, z: i32, snapshot: u64) {
-        let positions: Vec<(i32, i32, i32)> = self
-            .light_log
-            .iter()
-            .filter(|(seq, p)| {
-                *seq > snapshot && ((p.0 >> 4) - x).abs() <= 1 && ((p.2 >> 4) - z).abs() <= 1
-            })
-            .map(|(_, p)| *p)
-            .collect();
-        if !positions.is_empty() {
-            let mut changed = LightChanges::default();
-            crate::light::relight(
-                &mut world.chunks,
-                &self.light_tables,
-                self.sky_light,
-                &positions,
-                true,
-                &mut changed,
-            );
-            Self::mark_light_changes(world, &changed);
-            Self::relight_beside_unlit(world, &changed);
-        }
-        let oldest = self.light_snapshots.values().copied().min();
-        match oldest {
-            Some(oldest) => self.light_log.retain(|(seq, _)| *seq > oldest),
-            None => self.light_log.clear(),
-        }
     }
     /// A column whose light an edit changed beside a column not lit yet gets
     /// a full light job ([`crate::light::beside_unlit`]).
@@ -4186,6 +4226,8 @@ impl Streaming {
         self.waiting.shrink_to_fit();
         self.written.shrink_to_fit();
         self.light_snapshots.shrink_to_fit();
+        self.light_backlog.shrink_to_fit();
+        self.light_raced.shrink_to_fit();
         self.deferred.shrink_to_fit();
         self.received_scratch.shrink_to_fit();
         self.finalize_scratch.shrink_to_fit();
@@ -4432,6 +4474,31 @@ impl Streaming {
     pub fn purge_unknown_tickets(&mut self) {
         self.unknown_tickets.purge();
     }
+
+    /// `ServerChunkCache.getChunkNow`: a resident lookup warms the FULL cache without a ticket.
+    pub fn probe_full_column(&mut self, world: &World, key: (i32, i32)) -> bool {
+        let key = world.chunks.canonical(key);
+        let resident = world.chunks.contains_key(&key);
+        if resident && !self.unknown_tickets.is_recent(key) {
+            self.unknown_tickets.touch_recent(key);
+        }
+        resident
+    }
+
+    pub fn clear_full_column_cache(&mut self) {
+        self.unknown_tickets.clear_recent();
+    }
+
+    /// Record `ServerChunkCache.getChunk(FULL, true)` for an already resident column.
+    /// A recent lookup returns the same chunk without refreshing its `UNKNOWN` ticket.
+    pub fn record_full_column_access(&mut self, world: &World, key: (i32, i32)) {
+        let key = world.chunks.canonical(key);
+        if !self.unknown_tickets.is_recent(key) {
+            self.unknown_tickets.add(key);
+            self.unknown_tickets.touch_recent(key);
+        }
+    }
+
     fn aborted_or_emergency(&self) -> bool {
         self.shared
             .aborted
@@ -4448,12 +4515,8 @@ impl Streaming {
     /// and lit, clears the recent cache and pushes a temporary 3x3 wait area so its light job
     /// can complete; pair every `Loading` return with [`Self::end_full_column`].
     pub fn begin_full_column(&mut self, world: &mut World, key: (i32, i32)) -> FullColumnStart {
-        if self.unknown_tickets.is_recent(key) && self.full_column_ready(world, key) {
-            return FullColumnStart::Ready;
-        }
         if self.full_column_ready(world, key) {
-            self.unknown_tickets.add(key);
-            self.unknown_tickets.touch_recent(key);
+            self.record_full_column_access(world, key);
             return FullColumnStart::Ready;
         }
         if self.paused || self.aborted_or_emergency() {
@@ -4700,8 +4763,10 @@ impl Streaming {
         }
     }
     /// The level's chunk alias, given when the level opens: what [`Streaming::load_forced`] keeps
-    /// its chunks by. Each plan update takes the world's alias again.
+    /// its chunks by, and far terrain's samplers their columns. Each plan update takes the world's
+    /// alias again.
     pub fn set_alias(&mut self, alias: LevelAlias) {
+        *self.lod_alias.lock().unwrap_or_else(|e| e.into_inner()) = alias.clone();
         self.alias = alias;
     }
     /// The level's chunk alias.
@@ -4881,23 +4946,10 @@ impl Streaming {
         }
         self.band = band;
         self.generation_scan.exhausted = false;
-        let Some(band) = band else {
-            return;
-        };
-        // Decoration reaches two chunks past the band and generation three.
-        const REACH: i32 = 4;
-        let (x0, x1) = (band.x0 - REACH, band.x1 + REACH);
-        let first = match self.band_ranked {
-            Some((rx0, rx1, next)) if (rx0, rx1) == (x0, x1) => next,
-            _ => band.z0 - REACH,
-        };
-        let end = band.z1 + REACH;
-        for z in first..=end {
-            for x in x0..=x1 {
-                self.decoration_order.rank_or_append(x, z);
-            }
+        match band {
+            Some(band) => self.rank_band(band),
+            None => self.band_ranked = None,
         }
-        self.band_ranked = Some((x0, x1, end.max(first - 1) + 1));
     }
     /// What holds up the columns `keys`, for a task that stopped advancing:
     /// how many are not loaded, loaded but unlit with a light job in flight,
@@ -7622,6 +7674,7 @@ mod tests {
             leaf_culling: LeafCullingMode::Off,
             defer: false,
             distant: false,
+            merge_distant: false,
         };
         let mut meshed = FxHashSet::default();
         let mut meshing = FxHashMap::default();
@@ -7790,6 +7843,7 @@ mod tests {
             leaf_culling: LeafCullingMode::Off,
             defer: false,
             distant: false,
+            merge_distant: false,
         }
     }
 
@@ -10022,6 +10076,8 @@ mod reload_tests {
     struct SharedLevel {
         /// The block chunk (1, 0) was saved with last.
         saved: std::sync::Mutex<Option<u32>>,
+        /// The entities saved for it, apart from its terrain.
+        entities: std::sync::Mutex<Vec<horizon_core::nbt::Tag>>,
         hold: std::sync::Mutex<Option<Tenure>>,
         /// Reads of (1, 0) that found what was saved, and wait to hand it over while `closed`.
         read: std::sync::atomic::AtomicUsize,
@@ -10036,6 +10092,7 @@ mod reload_tests {
         fn new(saved: Option<u32>, hold: Option<Tenure>, closed: bool) -> Self {
             Self {
                 saved: std::sync::Mutex::new(saved),
+                entities: Default::default(),
                 hold: std::sync::Mutex::new(hold),
                 read: Default::default(),
                 closed: std::sync::atomic::AtomicBool::new(closed),
@@ -10053,6 +10110,9 @@ mod reload_tests {
             }
         }
     }
+    fn entity(id: &str) -> horizon_core::nbt::Tag {
+        horizon_core::nbt::Tag::compound([("id", horizon_core::nbt::Tag::String(id.into()))])
+    }
     impl ChunkGenerator for SharedLevel {
         type Worker = ();
         fn worker(&self) {}
@@ -10061,12 +10121,21 @@ mod reload_tests {
         }
         fn finish(&self, proto: Proto) -> Chunk {
             let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
+            let mut chunk = Chunk::empty(x, z);
             if (x, z) == (1, 0) {
                 self.finished
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Self::wait_while(&self.finish_closed);
+                chunk.entities.push(entity("placed"));
             }
-            Chunk::empty(x, z)
+            chunk
+        }
+        fn stored_entities(&self, x: i32, z: i32) -> Vec<horizon_core::nbt::Tag> {
+            if (x, z) == (1, 0) {
+                self.entities.lock().unwrap().clone()
+            } else {
+                Vec::new()
+            }
         }
         fn load(&self, x: i32, z: i32) -> Option<Chunk> {
             use std::sync::atomic::Ordering;
@@ -10085,6 +10154,15 @@ mod reload_tests {
                 chunk.set(0, 64, 0, block?);
             }
             Some(chunk)
+        }
+        /// As high as its X.
+        fn lod_surface(&self, _: &mut (), x: i32, _z: i32) -> Option<crate::lod::Surface> {
+            Some(crate::lod::Surface {
+                height: x,
+                state: horizon_world::registry::BlockStateId(0),
+                water: None,
+                biome: 0,
+            })
         }
     }
 
@@ -10139,6 +10217,19 @@ mod reload_tests {
         assert!(streaming.holds_any((0, 0), 3));
         streaming.set_own(Some(owns(7)));
         assert!(!streaming.holds_any((0, 0), 3));
+    }
+
+    /// The alias a level opens with is the one its chunk map has, so no plan update sees it change.
+    #[test]
+    fn far_terrain_follows_the_alias_the_level_opened_with() {
+        let mut streaming = streamer_of(&Arc::new(SharedLevel::new(None, None, false)));
+        let source = streaming.lod_source();
+        streaming.set_alias(LevelAlias::new(Some(Arc::new(
+            horizon_core::chunk_alias::RepeatX(5),
+        ))));
+        // X repeats every 80 blocks.
+        let surface = source.sampler().sample(83, 7).unwrap();
+        assert_eq!(surface.height, 3);
     }
 
     /// Streams a level of `saved` with `hold` on chunk (1, 0) until `until`, then hands the chunk over: the
@@ -10209,7 +10300,8 @@ mod reload_tests {
     }
 
     /// A chunk that changed hands while it was generated is looked for in the save by a worker, and once for each
-    /// change: what nobody saved is kept as it was generated, and what somebody did is taken instead.
+    /// change: what nobody saved is kept as it was generated, and what somebody did is taken instead. The
+    /// entities saved for it alone join the ones it was generated with, as the last holder left them.
     #[test]
     fn a_chunk_generated_across_a_hand_over_is_checked_off_the_tick_and_not_generated_again() {
         use horizon_world::registry::BlockStateId;
@@ -10219,6 +10311,7 @@ mod reload_tests {
         for (name, saved, reads) in [("nobody saved it", None, 1), ("somebody did", Some(42), 2)] {
             let level = Arc::new(SharedLevel::new(None, held(2), false));
             level.finish_closed.store(true, Ordering::SeqCst);
+            *level.entities.lock().unwrap() = vec![entity("left"), entity("stays")];
             let mut streaming = streamer_of(&level);
             let mut world = World::new(BlockStateId(0), 0);
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -10236,6 +10329,7 @@ mod reload_tests {
             level.closed.store(true, Ordering::SeqCst);
             level.finish_closed.store(false, Ordering::SeqCst);
             run(&|_| level.read.load(Ordering::SeqCst) == before + 1);
+            *level.entities.lock().unwrap() = vec![entity("stays"), entity("came")];
             // It changes hands once more under that look at the save.
             if saved.is_some() {
                 *level.saved.lock().unwrap() = saved;
@@ -10246,6 +10340,18 @@ mod reload_tests {
             assert_eq!(got, saved.unwrap_or(0), "{name}");
             assert_eq!(level.read.load(Ordering::SeqCst) - before, reads, "{name}");
             assert_eq!(level.finished.load(Ordering::SeqCst), 1, "{name}");
+            // `load` above brings no entities with the terrain somebody saved.
+            let expected = match saved {
+                None => vec![entity("placed"), entity("stays"), entity("came")],
+                Some(_) => Vec::new(),
+            };
+            let got: Vec<_> = std::mem::take(&mut world.loaded_entities)
+                .into_iter()
+                .filter(|(key, _)| *key == (1, 0))
+                .flat_map(|(_, entities)| entities)
+                .map(|e| e.into_parts().0)
+                .collect();
+            assert_eq!(got, expected, "{name}");
         }
     }
 

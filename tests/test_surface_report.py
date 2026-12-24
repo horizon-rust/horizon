@@ -1,6 +1,7 @@
 """The surface report step: which base it compares, when it passes, when it fails."""
 import contextlib
 import importlib.util
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -30,10 +31,12 @@ SINGLE = "tree t\nparent aaaa\nauthor x\n\nA commit\n"
 
 class BaseCommitTests(unittest.TestCase):
     def test_previous_sdk_is_the_nearest_published_ancestor(self):
+        listed = ("--format=%(refname:strip=2)", "refs/tags/sdk-*")
         answers = {
             ("rev-parse", "--is-shallow-repository"): "false\n",
             ("fetch", "-q", "--no-tags", "origin", "refs/tags/sdk-*:refs/tags/sdk-*"): "",
-            ("for-each-ref", "--merged", "base", "--format=%(refname:strip=2)", "refs/tags/sdk-*"): "sdk-a\nsdk-b\n",
+            ("for-each-ref", *listed): "sdk-a\nsdk-b\nsdk-draft\nsdk-later\n",
+            ("for-each-ref", "--merged", "base", *listed): "sdk-a\nsdk-b\nsdk-draft\n",
             ("rev-parse", "sdk-a^{}"): "a\n",
             ("rev-parse", "sdk-b^{}"): "b\n",
             ("rev-list", "--count", "a..base"): "4\n",
@@ -43,7 +46,16 @@ class BaseCommitTests(unittest.TestCase):
         def git(*args):
             return answers[args]
 
-        self.assertEqual(surface_report.previous_sdk("base", git), "b")
+        def releases(*tags):
+            return lambda path: [{"tag_name": tag, "draft": tag == "sdk-draft"} for tag in tags]
+
+        published = ("launcher@1", "sdk-later", "sdk-draft", "sdk-b", "sdk-a")
+        self.assertEqual(surface_report.previous_sdk("base", git, releases(*published)), "b")
+        with self.assertRaisesRegex(ValueError, "without a tag: sdk-gone"):
+            surface_report.previous_sdk("base", git, releases("sdk-gone", *published))
+        answers[("rev-parse", "sdk-b^{}")] = "a\n"
+        with self.assertRaisesRegex(ValueError, "sdk-b is of commit a"):
+            surface_report.previous_sdk("base", git, releases(*published))
 
     def test_a_pull_request_compares_against_its_merge_commits_first_parent(self):
         sha, _ = surface_report.base_commit("pull_request", "", lambda *a: MERGE, None)
@@ -70,6 +82,72 @@ class BaseCommitTests(unittest.TestCase):
         sha, why = surface_report.base_commit("push", "", None, None)
         self.assertIsNone(sha)
         self.assertEqual(why, "no base for a push run")
+
+
+class PublishedTests(unittest.TestCase):
+    """The surfaces of the published SDKs, from their releases."""
+
+    def test_every_page_of_releases_is_read_and_only_published_sdks_count(self):
+        pages = {1: [("sdk-a", False), ("launcher@1", False), ("sdk-draft", True)], 2: [("sdk-b", False)]}
+
+        def api(path):
+            rows = pages[int(path.rpartition("=")[2])]
+            return [{"tag_name": tag, "draft": draft} for tag, draft in rows]
+        with mock.patch.object(surface_report, "PAGE", 3):
+            self.assertEqual([row["tag_name"] for row in surface_report.sdk_releases(api)], ["sdk-a", "sdk-b"])
+
+    def test_each_surface_is_saved_and_one_that_is_missing_or_another_is_an_error(self):
+        def release(commit, **asset):
+            return {"tag_name": f"sdk-{commit}", "assets": [{"name": "surface.json", "browser_download_url": commit, **asset}]}
+        good = [release("1" * 40, digest="sha256:" + hashlib.sha256(b"1" * 40).hexdigest()), release("2" * 40)]
+        with tempfile.TemporaryDirectory() as directory:
+            def read(releases):
+                return surface_report.published_surfaces(Path(directory), lambda: releases, str.encode)
+            found = read(good)
+            self.assertEqual([(name, path.read_bytes()) for name, path in found],
+                             [("1" * 10, b"1" * 40), ("2" * 10, b"2" * 40)])
+            for bad in ([], [release("3" * 40, digest="sha256:0")], [release("3" * 40, name="calls.json")]):
+                with self.assertRaises(ValueError):
+                    read(bad)
+
+
+class NewApiTests(unittest.TestCase):
+    def test_only_what_the_head_adds_must_follow_the_rules_for_new_api(self):
+        old = [{"id": "hook:old", "arguments": [{"name": "player", "type": "u128"}]},
+               {"id": "method:Host::old", "signature": "fn old(&self) -> Result<(), String>"}]
+        new = [{"id": "hook:clicked", "arguments": [{"name": "player", "type": "u128"},
+                                                    {"name": "entity", "type": "Option<i32>"},
+                                                    {"name": "slot", "type": "i32"},
+                                                    {"name": "player_count", "type": "u32"},
+                                                    {"name": "max_players", "type": "i32"},
+                                                    {"name": "pack", "type": "u128"},
+                                                    {"name": "target", "type": "EntityRef"}]},
+               {"id": "type:Options", "kind": "struct", "constructible": True},
+               {"id": "type:Closed", "kind": "struct", "constructible": False},
+               {"id": "type:ClickedEvent", "kind": "struct", "constructible": True},
+               {"id": "method:Host::fails", "signature": "fn fails(&self) -> Result<Vec<u8>, String>"},
+               {"id": "method:Host::typed", "signature": "fn typed(&self, _: String) -> Result<String, Refusal>"}]
+        for name in ("attacker", "victim", "owner", "projectile", "hit_entity", "player_entity_id", "player_uuid"):
+            hook = [{"id": "hook:hit", "arguments": [{"name": name, "type": "u32"}]}]
+            self.assertEqual(len(surface_report.new_api_problems({}, {"items": hook}, [])), 1, name)
+        base, head = {"items": old}, {"items": old + new}
+        self.assertEqual([problem.split(": ")[0] for problem in surface_report.new_api_problems(base, head, [])],
+                         ["hook:clicked", "hook:clicked", "method:Host::fails", "type:Options"])
+        allowed = ["hook:clicked", "method:Host::fails", "type:Options"]
+        self.assertEqual(surface_report.new_api_problems(base, head, allowed), [])
+
+    def test_a_struct_a_call_takes_needs_a_way_to_make_it(self):
+        def problems(*more, impls=()):
+            items = [{"id": "type:Options", "kind": "struct", "constructible": False, "non_exhaustive": True,
+                      "impls": list(impls)}, {"id": "trait:Host", "role": "call"},
+                     {"id": "method:Host::open", "signature": "fn open(&self, _: &Options) -> bool"}, *more]
+            return surface_report.new_api_problems({}, {"items": items}, [])
+        self.assertEqual([problem.split(": ")[0] for problem in problems()], ["type:Options"])
+        self.assertEqual(problems(impls=["Default"]), [])
+        for made in ({"id": "handle:Options::new", "signature": "fn new(_: u32) -> Self"},
+                     {"id": "method:Host::options", "signature": "fn options(&self) -> Option<Options>"},
+                     {"id": "hook:opened", "arguments": [], "refs": ["type:Options"]}):
+            self.assertEqual(problems(made), [], made)
 
 
 class GateTests(unittest.TestCase):
@@ -444,7 +522,7 @@ class MainTests(unittest.TestCase):
     def test_a_report_is_printed_written_and_its_code_returned(self):
         fetched, asked = [], []
 
-        def report(tool, base, head, work, gate_on, layouts):
+        def report(tool, base, head, work, gate_on, layouts, historical, published):
             asked.append(layouts())
             return 1, "Surface: breaking\n"
 
@@ -481,9 +559,14 @@ class MainTests(unittest.TestCase):
             self.assertIn("The gate fails without that check.", out)
             code, out, _ = run(False, grown, **patches)
             self.assertEqual(code, 0)
-            self.assertIn("::warning::The last published SDK could not be read", out)
+            self.assertIn("::warning::A published SDK could not be read", out)
             # Any change to the API's code needs that SDK too: its types keep their shape.
             self.assertEqual(run(True, lambda sha: (False, False, True), **patches)[0], 1, patches)
+        # And every other published one.
+        last = {"previous_sdk": lambda sha: "sdk", "historical_surface": lambda *a: ("s", "c")}
+        code, out, _ = run(True, lambda sha: (False, False, True), published_surfaces=broken, **last)
+        self.assertEqual(code, 1)
+        self.assertIn("A published SDK could not be read", out)
         # Whether a type grew is itself not known.
         self.assertEqual(run(True, broken)[0], 1)
         # A note alone is judged against the base when that SDK cannot be read.
@@ -493,8 +576,8 @@ class MainTests(unittest.TestCase):
             base_commit=lambda *a: ("abcd", ""), unpack=lambda sha, into: None, gate_changed=lambda sha: "",
             gate=lambda _: True, notes_and_growth=grown, previous_sdk=lambda sha: "sdk",
             historical_surface=lambda *a: ("s", "c"),
-            report=lambda *a: (seen.append(a[-1]), (0, "Surface: additive\n"))[1])
-        self.assertEqual((code, seen), (0, [("s", "c")]))
+            report=lambda *a: (seen.append(a[-2:]), (0, "Surface: additive\n"))[1])
+        self.assertEqual((code, seen), (0, [(("s", "c"), [])]))
 
     def test_the_api_code_is_every_crate_the_exporter_reads(self):
         self.assertLessEqual({"crates/horizon-mod-api/src", "crates/horizon-mod-vocab/src", "crates/horizon-core/src",
@@ -563,10 +646,14 @@ class MainTests(unittest.TestCase):
             # By its address, as a clone by path ignores the depth of a fetch.
             git("clone", "-q", origin.as_uri(), str(clone), cwd=directory)
 
+            def releases(path):
+                return [{"tag_name": tag, "draft": False} for tag in git("tag", cwd=origin).split()]
+
             seen = []
             code, out, _ = self.run_main(
-                ROOT=clone, base_commit=lambda *a: (base, ""), gate_changed=lambda sha: "", gate=lambda _: True,
+                ROOT=clone, github_api=releases, base_commit=lambda *a: (base, ""), gate_changed=lambda sha: "", gate=lambda _: True,
                 historical_surface=lambda tool, sha, work: (surface_report.fetch_commit(sha), seen.append(sha)),
+                published_surfaces=lambda work: [],
                 report=lambda *a: (0, "Surface: additive\n"))
             self.assertEqual((code, seen), (0, [sdk]), out)
             self.assertEqual(git("rev-parse", "--is-shallow-repository").strip(), "false")
@@ -575,7 +662,7 @@ class MainTests(unittest.TestCase):
             newer = commit("pub a: u32,\n// Two more.\n")
             git("tag", f"sdk-{newer}", cwd=origin)
             git("fetch", "-q", "--no-tags", "origin")
-            with mock.patch.object(surface_report, "ROOT", clone):
+            with mock.patch.multiple(surface_report, ROOT=clone, github_api=releases):
                 self.assertEqual(surface_report.previous_sdk(newer), newer)
                 git("remote", "set-url", "origin", (Path(directory) / "gone").as_uri())
                 with self.assertRaises(subprocess.CalledProcessError):
@@ -584,7 +671,7 @@ class MainTests(unittest.TestCase):
             # So it is in a shallow checkout, which lacks the base as well.
             shallow = Path(directory) / "shallow"
             git("clone", "-q", "--depth", "1", "--no-tags", origin.as_uri(), str(shallow), cwd=directory)
-            with mock.patch.object(surface_report, "ROOT", shallow):
+            with mock.patch.multiple(surface_report, ROOT=shallow, github_api=releases):
                 surface_report.fetch_commit(base)
                 self.assertEqual(surface_report.previous_sdk(base), sdk)
 

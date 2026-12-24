@@ -1407,9 +1407,12 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             let installed = backend::installed();
             for r in &releases {
                 let state = match (installed.contains(&r.tag), r.asset.is_some()) {
-                    (true, _) => "installed",
+                    (true, _) => tr("installed"),
                     (false, true) => "",
-                    (false, false) => "no build for this platform",
+                    (false, false) if r.withdrawn => {
+                        tr("This version can no longer be downloaded.")
+                    }
+                    (false, false) => tr("No build for this platform"),
                 };
                 println!("{:<15} {}  {}", r.tag, r.date, state);
             }
@@ -1684,11 +1687,12 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                     let list = server_list::List::load(&instance.home);
                     server_list::find(&list, &server).map_or(server, |(_, s)| s.ip)
                 });
-                let mut cmd =
-                    backend::java_game(&instance, server.as_deref(), &|line| eprintln!("{line}"))?;
+                let cmd =
+                    backend::java_game(&instance, server.as_deref(), &|line| eprintln!("{line}"));
                 if let Some(e) = account::take_unsaved() {
                     eprintln!("{e}");
                 }
+                let mut cmd = cmd?;
                 cmd.args(arg);
                 let vars = instance.vars(cmd.get_program());
                 cmd.envs(vars.iter().map(|(k, v)| (k, v)));
@@ -2182,6 +2186,18 @@ fn say_held() {
     }
 }
 
+/// A sign-in kept only in this process is gone when the command ends.
+fn kept_after_exit(account: &account::Account) -> Result<(), String> {
+    match account::no_keychain(std::slice::from_ref(account)) {
+        Some(said) => Err(format!(
+            "{}'s sign-in is not saved, and this command ends now: sign in from the launcher's \
+             window instead. {said}",
+            account.name
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `account …`: names and UUIDs only; tokens are never printed.
 fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     let mut accounts = Accounts::load();
@@ -2233,7 +2249,8 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
             }
         }
         AccountCmd::Refresh { who } => {
-            let status = account::session::refresh(&who)?;
+            let status =
+                account::session::refresh(&who)?.after_this_process(account::take_unsaved());
             if as_json {
                 json(serde_json::to_value(&status).map_err(|e| e.to_string())?);
             } else if status.state != account::session::State::Ready {
@@ -2244,7 +2261,11 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
         }
         AccountCmd::Session { who } => {
             let dir = backend::game_home().join("sessions");
-            match (account::session::renew_for_game(&dir, &who), as_json) {
+            let renewed = account::session::renew_for_game(&dir, &who);
+            if let Some(said) = account::take_unsaved() {
+                eprintln!("{said}");
+            }
+            match (renewed, as_json) {
                 (Ok(file), true) => json(serde_json::json!({ "session_file": file })),
                 (Ok(file), false) => println!("{}", file.display()),
                 (Err(status), true) => json(serde_json::json!({ "authentication": status })),
@@ -2276,6 +2297,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             };
+            kept_after_exit(&signed_in)?;
             if as_json {
                 json(serde_json::json!({ "signed_in": signed_in.uuid }));
             } else {
@@ -2303,10 +2325,8 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             };
+            kept_after_exit(&signed_in)?;
             println!("Signed in as {}.", signed_in.name);
-            if let Some(said) = account::no_keychain() {
-                eprintln!("{said}");
-            }
         }
         AccountCmd::SignOut { who } => {
             let a = find(&accounts, &who)?;
@@ -3120,6 +3140,9 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                 json(all.iter().map(|i| value(i, i.id == selected)).collect());
             } else {
                 all.iter().for_each(|i| line(i, i.id == selected));
+                if let Some(total) = total_line(&all, instances::total_played()) {
+                    println!("{total}");
+                }
             }
         }
         InstanceCmd::Create {
@@ -4694,7 +4717,7 @@ use native_permission_impl::{github_native, native_permission, registry_consent}
 mod developer_builds;
 
 mod instance_output;
-use instance_output::{instance_json, instance_line};
+use instance_output::{instance_json, instance_line, total_line};
 
 mod settings_output;
 use settings_output::settings_json;

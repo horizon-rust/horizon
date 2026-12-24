@@ -190,6 +190,7 @@ impl PlayerMotion {
         let shoulders = world.shoulders_to_remove;
         // The same hit gets a starving sleeper up.
         self.wake_pending |= world.stopped_sleeping && self.sleeping;
+        self.apply_hit_writes(level);
         result?;
         if shoulders {
             self.shoulder_removal_pending = true;
@@ -238,7 +239,7 @@ struct TickWorld<'a> {
 }
 impl TickWorld<'_> {
     /// The hurt entity's read-only snapshot for a starvation hurt's incoming hook
-    /// (`LevelHost::hit_entity`), read from the current player state as an ordinary
+    /// (`LevelRandomHost::hit_entity`), read from the current player state as an ordinary
     /// player hit takes it.
     fn hit_entity(&self) -> Option<mod_api::HitEntity> {
         let max_health = self

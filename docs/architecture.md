@@ -32,7 +32,7 @@ command above to inspect the selection rather than relying on historical counts.
 |---|---|---|---|
 | 1 | Game loop, tick order, frame pacing (554) | `L/game.rs` (`fn tick`, `fn tick_world`, `fn render`), `G/runtime/window_handler.rs` (`about_to_wait`), `L/clock.rs`, `N/window.rs`, `R/spans.rs` | game_loop, frame_limiter, interaction_input, tick |
 | 2 | Mobs in the game loop, spawning (166) | `G/creatures.rs`, `G/mobs/natural_spawning.rs`, `L/mobs/spawning.rs`, `L/mobs/spawn_rules.rs`, `L/mobs/spawn_selection.rs`, `L/mobs/finalize.rs`, `G/mobs/spawner.rs`, `G/mobs/trial_spawner.rs` | natural_spawn, spawn_rules, finalize_spawn, spawner, trial_spawner, mob_ai |
-| 3 | World save and load (163) | `L/save.rs`, `G/world/saving.rs`, `G/world/persist.rs` (entities), `L/entity_nbt.rs`, `K/block_entity_nbt.rs`, `W/region.rs`, `crates/horizon-core/src/nbt.rs` | save_roundtrip, world_reopen, world, datafix; `cargo test -p horizon-client --test generation_saves` |
+| 3 | World save and load (163) | `L/save.rs`, `G/world/saving.rs`, `G/world/persist.rs` (entities), `L/entity_nbt.rs`, `K/block_entity_nbt.rs`, `W/region.rs`, `crates/horizon-core/src/nbt.rs` | save_roundtrip, world_reopen, world, datafix; `cargo test -p horizon-client-lib --test generation_saves` |
 | 4 | World generation (153) | `W/worldgen.rs`, `W/worldgen/` (`generator*.rs`, `feature_graph.rs`, `structure/`, `placement/`), `L/vanillagen.rs` | chunk_generation, worldgen, server_world_gen, world_spawn, feature_graph, feature_placement, decoration and the other worldgen harnesses |
 | 5 | Multiplayer client, packets in (145) | `G/network/remote/apply_packet.rs` (`fn apply_packet_body`), `G/network/remote/tick.rs` (`fn tick_remote_body`), `G/network/remote/`, `L/net.rs` | dedicated_server, server_entities, lan_e2e (all) |
 | 6 | Agent control, horizon-ctl (145) | `L/control.rs`, `crates/horizon-ctl/`, `G/runtime/control.rs`, `G/agent.rs`, `G/events.rs`, `G/runtime/ui_control.rs` | `python3 tools/agent_control_e2e.py`; `cargo test -p horizon-ctl` |
@@ -105,6 +105,7 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-client-input` | Key bindings and key names, toggle keys, mouse options, controller settings and glyphs, the clipboard, window options (`keybinds.rs`, `gamepad.rs`, `mouse.rs`, `window.rs`...). Re-exported under the old paths |
 | `horizon-controllers` | Controllers' pad code (`pad_cursor.rs` today), re-exported as `horizon_client_render::pad_cursor`. Engine layer for now, like its callers; the rest of the pad joins it and the crate becomes platform (spec #14205) |
 | `horizon-narrator` | Vanilla's narrator (`GameNarrator` over text2speech): platform speech on its own thread and screen-narration state |
+| `horizon-client-perf` | Performance captures, network transfer, overlay, profiler pie chart, and server health recording (`client_perf`, `perf_net`, `perf_overlay`, `profiler_chart`, `server_perf`), re-exported by `horizon-client-lib` at the same paths |
 | `horizon-client-render` | The client's world data, rendering and screens (chunks, meshing, light, streaming, `gfx`, HUD, menus, settings), modules that horizon-client re-exports under the same paths. Nothing in it reaches gameplay |
 | `horizon-splitscreen` | Splitscreen's window layouts and Setup map (`split_layout.rs`, `split_map.rs`), re-exported as `horizon_client::split_layout` and `split_map`. Engine layer for now, like its callers; the rest of splitscreen joins it and the crate becomes platform (spec #14206) |
 | `horizon-world` | Vanilla world data with no gameplay loop: NBT, regions, chunks, `datafix/`, `worldgen/`, `level/` (server-side block behaviour, ticks, redstone), entity physics, items, effects, food, damage |
@@ -165,7 +166,7 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-engine-slots` | Engine-owned registration sockets: sealing load-time registration and the platform's services |
 | `horizon-hdr` | HDR swapchain metadata: the unsafe Vulkan calls (`VK_EXT_hdr_metadata`, Wayland) the `forbid(unsafe_code)` crates can't make |
 | `horizon-dualsense`, `horizon-threads`, `horizon-release-sign`, `horizon-bots`, `xtask` | DualSense and Xbox One output, thread priorities, signed release checksums, load-test bots, repo tasks |
-| `horizon-mod-dimension-game` | Test game with one native mod (`dimprobe`) that adds levels, for `tools/mod_dimensions_e2e.py` |
+| `horizon-mod-dimension-game` | Test game with one native mod (`dimprobe`) that adds levels, for `tools/mod_dimensions_e2e.py`, or with a mod and its library, for `tests/left_out_world.rs` |
 | `horizon-hot-paths-game` | The game as `tools/hot_paths.py` measures it, optionally with a no-op native hook-listener mod |
 | `horizon-mod-api-gen-tests` | Generated mod API dispatch contract tests (package in `crates/horizon-mod-api-gen/dispatch-tests`) |
 | `horizon-mod-wasm-wire-loopback` | Loopback tests of the generated wasm wire proxies and service without wasm; one module per `tests/wire_loopback/` file |

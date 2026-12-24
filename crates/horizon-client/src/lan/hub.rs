@@ -11,7 +11,7 @@ use super::{
     data::SyncData,
     entity::{Entities, EntityState},
     equipment_cache,
-    guest::{Guest, InboxItem, SentEffect, stack_to_network},
+    guest::{Guest, InboxItem, SentEffect, TickMovement, stack_to_network},
     pullback::Cause,
 };
 use crate::{
@@ -26,6 +26,7 @@ use horizon_core::random::LegacyRandom;
 use horizon_protocol::ids::play::clientbound as ids;
 use horizon_protocol::{
     entity_data::{Particle, ParticleData, Value, encode_optional_unsigned_int, serializer},
+    exhaustion_sync,
     packets::play::{self, Clientbound as C, Serverbound as S},
     text::{literal, translatable},
 };
@@ -44,6 +45,7 @@ mod activity;
 pub mod advancements;
 mod block_changes;
 pub mod chat;
+mod chunk_refs;
 mod disguise;
 pub mod word_list;
 pub use word_list::SharedChatGuard;
@@ -111,6 +113,10 @@ const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 /// (`Far::spare`). The rate it asks for and its link set the pace; the rate is the client's word, so this
 /// keeps one that asks for anything well inside the bytes a connection may have waiting.
 const HORIZON_MAX_CHUNKS_PER_TICK: f32 = 512.0;
+/// The single-player game's own pace (the memory connection). The view arrives in batches this size, so
+/// loading a saved world is not held to 64 columns a tick: at render distance 32 that alone takes two
+/// seconds. Nothing in normal travel reaches either figure.
+const MEMORY_CHUNKS_PER_TICK: f32 = 128.0;
 
 fn chunk_excess_pings(g: &Guest) -> u64 {
     let unanswered = g.record.as_deref().map_or(0, |r| r.unanswered());
@@ -268,7 +274,9 @@ pub enum HostEvent {
     /// known movement first, and the reset keeps it for that tick (vanilla runs both
     /// handlers in packet order on the main thread). The position flag and the
     /// anticheat's tick end stay in the hub's drain, where no queued move bears on them.
-    TickEnd(u32),
+    /// A player's own moves are made in the hub's drain, ahead of the queue, so its tick end
+    /// carries the known movement that tick ended with. A rider's has none.
+    TickEnd(u32, Option<TickMovement>),
     /// A guest sent new client information: the values before and after, for the mods.
     ClientInformation(
         u32,
@@ -369,7 +377,7 @@ impl HostEvent {
     pub fn follows(&self, g: &Guest) -> bool {
         match self {
             Self::Packet(conn, _)
-            | Self::TickEnd(conn)
+            | Self::TickEnd(conn, _)
             | Self::ClientInformation(conn, ..)
             | Self::Jump { conn, .. }
             | Self::PlayerLoaded(conn)
@@ -472,8 +480,12 @@ pub struct Hub {
     failed_logout_saves: crate::fast_hash::FxHashSet<u128>,
     /// A native mod listens to `player_move`: a changed report waits for the game ([`pending_move`]).
     pub moves_listened: bool,
-    /// A native mod listens to `serverbound_packet`: each packet waits for the game ([`heard_packet`]).
+    /// A native mod listens to `serverbound_packet`, or to every packet of
+    /// `serverbound_packet_body`: each packet waits for the game ([`heard_packet`]).
     pub packets_listened: bool,
+    /// Protocol ids of play packets selected by a filtered native `serverbound_packet_body`
+    /// listener: held for the mods when `packets_listened` is false.
+    pub body_packet_ids: Vec<i32>,
     /// The packet the game is ruling on, and the guest whose next packet it passed.
     heard: Option<HeardPacket>,
     heard_pass: Option<u32>,
@@ -540,6 +552,12 @@ pub struct Hub {
     /// server (boats, living shulkers, held-still happy ghasts), set by the game before each
     /// drain: a guest's move collides with them (`EntityGetter.getEntityCollisions`).
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
+    /// Where those entities have been lately, for the copies the clients have of them.
+    pub solids: super::solids::Solids,
+    /// Where the shulker boxes' lids have been lately.
+    pub lids: super::lids::Lids,
+    /// Where geysers have been blowing lately.
+    pub geysers: super::geysers::Geysers,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
     /// The item ledger's host, one for the whole server: the server's hub and every resident
@@ -547,6 +565,8 @@ pub struct Hub {
     /// turns are booked in the server's ledger and its mints come from the server's counter,
     /// never an independent per-region one. Locked only for a booking, never across a tick.
     pub(super) provenance: Option<Arc<Mutex<super::provenance::ProvenanceHost>>>,
+    /// The watchdog's mark of the region this hub is of; None for the server's.
+    pub abandoned: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
     /// nothing else asks it; chat is the chat-guard mod's. One for the whole server: the server's hub
     /// and every resident region's hold the same one ([`SharedChatGuard`]).
@@ -980,9 +1000,11 @@ enum Column<'w> {
     Saved(Arc<[u8]>),
 }
 
-/// A body in a batch: a column of `Columns`, or one read from the save.
+/// A body in a batch: a column of `Columns`, a reference to one the client holds, by its hash, or
+/// one read from the save.
 enum Body {
     Level(usize),
+    Reference((i32, i32), u64, Vec<u8>),
     Saved(Arc<[u8]>),
 }
 
@@ -1166,6 +1188,15 @@ impl Hub {
             (Some(own), Some(ring)) if own.max != ring.max => self.far = Some(ring.sibling()),
             _ => {}
         }
+        // The distances a running server was given (`config set`, the management protocol, a mod): the
+        // region's players are told, as `PlayerList.setViewDistance` tells every player.
+        if self.config.view_distance != from.config.view_distance {
+            self.set_view_distance(from.config.view_distance);
+        }
+        if self.config.simulation_distance != from.config.simulation_distance {
+            self.set_simulation_distance(from.config.simulation_distance);
+        }
+        self.tell_missed_distances();
         // A proxy's hand-overs: the server's settings and stop, and the same table of expected players, so a
         // region exports and releases the players it holds (`player-export`, `player-release`).
         match (&mut self.transfers, &from.transfers) {
@@ -1379,8 +1410,12 @@ impl Hub {
             limited_crafting: false,
             movement_checks: (true, true),
             entity_colliders: Vec::new(),
+            solids: Default::default(),
+            lids: Default::default(),
+            geysers: Default::default(),
             anticheat: None,
             provenance: None,
+            abandoned: None,
             chat_filter: None,
             far: None,
             singleplayer_owner: None,
@@ -1447,6 +1482,7 @@ impl Hub {
             failed_logout_saves: Default::default(),
             moves_listened: false,
             packets_listened: false,
+            body_packet_ids: Vec::new(),
             heard: None,
             heard_pass: None,
             move_packets_listened: false,
@@ -1650,9 +1686,11 @@ impl Hub {
             place: Some(super::RosterPlace {
                 dimension: g.dimension,
                 position: g.position,
+                eye_height: g.eye_height(),
                 rotation: [g.yaw, g.pitch],
                 health: g.health,
                 game_mode: g.game_mode,
+                won_game: g.won_game,
             }),
         });
     }
@@ -1717,7 +1755,41 @@ impl Hub {
                 .max(2)
                 .min(self.config.view_distance);
             g.center = None;
+            if let Some(told) = &mut g.distances_told {
+                (told.view, told.radius) = (self.config.view_distance, distance);
+            }
         });
+    }
+    /// The distances in force here, as a player is told them.
+    fn distances(&self) -> super::guest::Distances {
+        super::guest::Distances {
+            view: self.config.view_distance,
+            radius: self.chunk_radius(),
+            simulation: self.config.simulation_distance,
+        }
+    }
+    /// Tells the players that were in another hub, or on their way between two, while the distances changed:
+    /// neither hub's [`Self::set_view_distance`] reached them.
+    fn tell_missed_distances(&mut self) {
+        let now = self.distances();
+        self.guests.update_where(
+            |g| g.distances_told.is_some_and(|told| told != now),
+            |g| {
+                let Some(told) = g.distances_told.replace(now) else {
+                    return;
+                };
+                if told.radius != now.radius {
+                    let distance = now.radius;
+                    g.send(&C::SetChunkCacheRadius(play::Distance { distance }));
+                }
+                if told.simulation != now.simulation {
+                    let distance = now.simulation;
+                    g.send(&C::SetSimulationDistance(play::Distance { distance }));
+                }
+                g.view_distance = i32::from(g.info.view_distance).max(2).min(now.view);
+                g.center = None;
+            },
+        );
     }
     /// The radius the players are told (Login, SetChunkCacheRadius): with the far ring on, its
     /// `max_view_distance`, so that a client keeps and draws what it is sent past the view.
@@ -1813,6 +1885,14 @@ impl Hub {
     pub fn set_simulation_distance(&mut self, distance: i32) {
         self.config.simulation_distance = distance;
         self.broadcast(&C::SetSimulationDistance(play::Distance { distance }));
+        self.guests.update_where(
+            |g| g.distances_told.is_some(),
+            |g| {
+                if let Some(told) = &mut g.distances_told {
+                    told.simulation = distance;
+                }
+            },
+        );
     }
     /// Resolve a player attachment holder in the level in place.
     pub fn holder_guest(&self, uuid: u128, dimension: &str) -> Option<&Guest> {
@@ -1913,6 +1993,11 @@ impl Hub {
     /// the held ones, which look at it without being part of it.
     pub fn watches(&self, g: &Guest) -> bool {
         g.watches_level(&self.config.dimension)
+    }
+    /// Whether anyone is sent the entities of the level in place: a guest that watches it, or one
+    /// whose client views it from another.
+    pub fn level_tracked(&self) -> bool {
+        self.guests.iter().any(|g| self.watches(g)) || self.viewed_here()
     }
     /// The chunk under each player the level in place has to keep loaded: the players placed in
     /// it and the held ones, which are sent its chunks too ([`Self::watches`]), whose `loads`
@@ -2318,6 +2403,7 @@ impl Hub {
             &C::Transfer(horizon_protocol::packets::configuration::Transfer {
                 host: host.to_owned(),
                 port,
+                properties: Vec::new(),
             }),
         );
     }
@@ -2622,8 +2708,11 @@ impl Hub {
             });
         }
         let levels = self.level_keys();
-        self.guests
-            .update(i, |g| g.viewed.logged_in_with(levels.clone()));
+        let distances = self.distances();
+        self.guests.update(i, |g| {
+            g.viewed.logged_in_with(levels.clone());
+            g.distances_told = Some(distances);
+        });
         let held = self.guests[i].held;
         let g = &self.guests[i];
         g.send(&C::Login(play::Login {
@@ -3407,6 +3496,8 @@ impl Hub {
     /// packets queued for its own level's pass.
     pub fn poll(&mut self, ctx: &mut TickCtx) -> Vec<HostEvent> {
         self.ticks += 1;
+        // A player back from a region: a region's own hub is told in `copy_region_settings`.
+        self.tell_missed_distances();
         self.end_refreshes();
         if !self.pending_logouts.is_empty() {
             self.pending_logouts
@@ -3668,6 +3759,10 @@ impl Hub {
                     self.apply_last_seen(i, &c.last_seen, events);
                 }
                 S::ChatAck(c) => self.chat_ack(i, c.offset, events),
+                // A column whose reference the client could not use is queued again.
+                S::CustomPayload(p) if p.channel == horizon_protocol::chunk_ref::CHANNEL => {
+                    self.chunk_miss(i, &p.data);
+                }
                 S::CustomPayload(p)
                     if p.channel == horizon_protocol::player_displacement::CHANNEL =>
                 {
@@ -3775,9 +3870,11 @@ impl Hub {
                     super::RosterPlace {
                         dimension: g.dimension,
                         position: g.position,
+                        eye_height: g.eye_height(),
                         rotation: [g.yaw, g.pitch],
                         health: g.health,
                         game_mode: g.game_mode,
+                        won_game: g.won_game,
                     },
                 )
             })
@@ -4277,17 +4374,39 @@ impl Hub {
         let mut far_bodies = crate::fast_hash::FxHashMap::default();
         let mut protected = terrain::Bodies::default();
         let protos = |x, z| streaming.and_then(|s| s.proto_sections(x, z));
+        // Columns a client that keeps chunks is sent in full: their hashes are wanted.
+        let mut hashed = crate::fast_hash::FxHashSet::default();
+        // Of those, the ones a returning client is sent, which it may turn out to hold.
+        let mut returning = crate::fast_hash::FxHashSet::default();
         let batches: Vec<_> = batches
             .into_iter()
             .map(|(i, batch)| {
                 let rules = self.terrain_rules(self.guests[i].conn);
+                let holds = self.chunk_holds(i);
                 let (taken, mut bodies): (Vec<_>, Vec<_>) = batch
                     .near
                     .into_iter()
                     .filter_map(|(idx, chunk)| {
                         let at = (chunk.x, chunk.z);
                         match rules.as_ref() {
-                            None => Some((idx, Body::Level(columns.add(chunk)))),
+                            None => Some((
+                                idx,
+                                match holds.as_deref().and_then(|holds| {
+                                    self.chunk_reference(chunk, world, &protos, holds)
+                                }) {
+                                    Some((hash, body)) => Body::Reference(at, hash, body),
+                                    None => {
+                                        let j = columns.add(chunk);
+                                        if let Some(holds) = &holds {
+                                            hashed.insert(j);
+                                            if !holds.is_empty() {
+                                                returning.insert(j);
+                                            }
+                                        }
+                                        Body::Level(j)
+                                    }
+                                },
+                            )),
                             Some(rules) => match self.protected_ready(rules, world, &protos, at)? {
                                 super::terrain_view::Ready::Ordinary => {
                                     Some((idx, Body::Level(columns.add(chunk))))
@@ -4346,14 +4465,30 @@ impl Hub {
             })
             .collect();
         let chunks = &columns.chunks;
+        let encoding = std::time::Instant::now();
         self.encoder.warm(chunks);
         // A column one batch takes keeps its own buffer. One that several take is
         // copied into shared storage once, and each batch queues a reference to it.
-        let mut encoded: Vec<super::Body> = self
+        returning
+            .retain(|&j| columns.uses[j] == 1 && !self.encoder.in_zone((chunks[j].x, chunks[j].z)));
+        let bodies = self
             .encoder
-            .bodies_with(chunks, world, &|x, z| {
-                streaming.and_then(|s| s.proto_sections(x, z))
+            .bodies_sending(chunks, world, &protos, returning);
+        super::chunk_cache::stats()
+            .body_ns
+            .fetch_add(encoding.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        // Before the sections' bytes are dropped: the hash lists their block entity blocks.
+        let hashes: Vec<_> = bodies
+            .iter()
+            .enumerate()
+            .map(|(j, body)| {
+                hashed
+                    .contains(&j)
+                    .then(|| self.chunk_hash(chunks[j], world, &protos, body))
+                    .flatten()
             })
+            .collect();
+        let mut encoded: Vec<super::Body> = bodies
             .into_iter()
             .zip(&columns.uses)
             .zip(chunks)
@@ -4368,6 +4503,9 @@ impl Hub {
             })
             .collect();
         self.encoder.clear_batch_wire(chunks);
+        super::chunk_cache::stats()
+            .bodies
+            .fetch_add(chunks.len() as u64, Ordering::Relaxed);
         for (i, taken, far, batch) in batches {
             let g = &self.guests[i];
             let keys = taken
@@ -4376,31 +4514,49 @@ impl Hub {
                 .chain(far.iter().map(|&i| g.far_queue[i]));
             let overlays = self.terrain_overlays(g.conn, world, keys);
             let protected = self.terrain_protected(g.conn, &g.dimension);
+            let batch = self.tag_chunks(i, batch, chunks, &hashes, world, &protos);
             self.guests.update(i, |g| {
+                for (_, body) in &batch {
+                    match body {
+                        Body::Reference(at, hash, _) => {
+                            g.referenced.insert(*at, *hash);
+                        }
+                        Body::Level(j) => {
+                            g.referenced.remove(&(chunks[*j].x, chunks[*j].z));
+                        }
+                        Body::Saved(_) => {}
+                    }
+                }
                 let size = batch.len();
                 // The single-player window shares the sections it is sent (handoff.rs).
                 let memory = g.address == super::conn::MEMORY_ADDRESS;
                 if size > 0 {
                     g.batch_quota -= size as f32;
                     g.send(&C::ChunkBatchStart(horizon_protocol::packets::Empty));
-                    g.sender.send_many(batch.into_iter().map(|body| match body {
-                        Body::Level(j) => {
-                            if memory && !protected {
-                                super::handoff::offer(chunks[j]);
-                            }
-                            match &mut encoded[j] {
-                                super::Body::Owned(body) => {
-                                    super::Body::Owned(std::mem::take(body))
+                    g.sender
+                        .send_many(batch.into_iter().flat_map(|(tag, body)| {
+                            tag.map(super::Body::Owned).into_iter().chain([match body {
+                                Body::Level(j) => {
+                                    if memory && !protected {
+                                        super::handoff::offer(chunks[j]);
+                                    }
+                                    match &mut encoded[j] {
+                                        super::Body::Owned(body) => {
+                                            super::Body::Owned(std::mem::take(body))
+                                        }
+                                        super::Body::Shared(body) => {
+                                            super::Body::Shared(Arc::clone(body))
+                                        }
+                                        super::Body::FromMod(body) => {
+                                            super::Body::FromMod(std::mem::take(body))
+                                        }
+                                        super::Body::Run(run) => super::Body::Run(run.clone()),
+                                    }
                                 }
-                                super::Body::Shared(body) => super::Body::Shared(Arc::clone(body)),
-                                super::Body::FromMod(body) => {
-                                    super::Body::FromMod(std::mem::take(body))
-                                }
-                                super::Body::Run(run) => super::Body::Run(run.clone()),
-                            }
-                        }
-                        Body::Saved(body) => super::Body::Shared(body),
-                    }));
+                                Body::Reference(_, _, body) => super::Body::Owned(body),
+                                Body::Saved(body) => super::Body::Shared(body),
+                            }])
+                        }));
                     g.send(&C::ChunkBatchFinished(play::ChunkBatchFinished {
                         size: size as i32,
                     }));
@@ -4505,6 +4661,7 @@ impl Hub {
                 super::chunk_watch::unwatch(&mut self.chunk_watches, g, (x, z));
                 g.send(&C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [x, z] }));
             }
+            g.referenced.retain(|key, _| g.sent_chunks.contains(key));
             // Far columns have no attachment snapshots. Resend them as near chunks
             // after they enter the view, once the level has loaded them.
             g.far_sent_chunks.retain(|&(x, z)| {
@@ -4554,12 +4711,15 @@ impl Hub {
         world: &'w World,
         streaming: Option<&crate::streaming::Streaming>,
     ) -> Option<Batch<'w>> {
-        let most = if self.far.as_ref().is_some_and(|far| far.spare()) {
-            HORIZON_MAX_CHUNKS_PER_TICK
-        } else {
-            MAX_CHUNKS_PER_TICK
-        };
+        let spare = self.far.as_ref().is_some_and(|far| far.spare());
         let budget = self.guests.update(i, |g| {
+            let most = if spare {
+                HORIZON_MAX_CHUNKS_PER_TICK
+            } else if g.address == super::conn::MEMORY_ADDRESS {
+                MEMORY_CHUNKS_PER_TICK
+            } else {
+                MAX_CHUNKS_PER_TICK
+            };
             // The first ticks after a placement send no chunks, keeping the packet order a
             // vanilla client is compared against. A Horizon client over a socket needs none of
             // that; the memory connection's one full batch waits for more columns to be ready.
@@ -5252,7 +5412,7 @@ impl Hub {
         Some(
             self.guests
                 .iter()
-                .filter(|g| self.here(g) || g.views_level(dimension))
+                .filter(|g| self.watches(g) || g.views_level(dimension))
                 .filter(|g| !uuid.is_some_and(|uuid| g.tracker.entity_hidden(uuid)))
                 .map(|g| g.conn)
                 .collect(),
@@ -5295,6 +5455,9 @@ impl Hub {
         self.encoder.forget_cache();
         self.clear_terrain_cache();
         self.entities.clear();
+        self.solids.clear();
+        self.lids.clear();
+        self.geysers.clear();
     }
 
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {
@@ -5396,14 +5559,10 @@ impl Hub {
         // The viewers include the held players: they are shown the entities around them, but are
         // not among the entities shown; then the clients viewing the level (`viewed_levels`).
         let mut views = self.view_outs();
-        let here = |g: &Guest| {
-            g.participates_online() && (g.placed || g.held) && g.dimension == *dimension
-        };
-        outs.resize_with(self.guests.iter().filter(|g| here(g)).count(), Vec::new);
+        let here = |g: &Guest| g.watches_level(dimension);
         // The prediction's replay excuses a client that may still have an entity that left it.
         let recording = self.recording();
         let mut gone = std::mem::take(&mut self.entity_gone);
-        gone.resize_with(outs.len(), Vec::new);
         // Who has their camera on which entity: the viewers' ends of a repair are matched against it.
         let camera_watch: Vec<(i32, u128)> = self
             .guests
@@ -5411,11 +5570,10 @@ impl Hub {
             .filter(|g| here(g))
             .filter_map(|g| Some((g.entity_id, g.camera_target?)))
             .collect();
-        let mut viewers = self.guests.tracking_viewers_and_views(
+        let mut viewers = self.guests.tracking_viewers(
             here,
-            outs.iter_mut()
-                .zip(gone.iter_mut())
-                .map(|(out, gone)| (out, recording.then_some(gone))),
+            &mut outs,
+            (&mut gone, recording),
             true,
             (dimension, &mut views),
         );
@@ -5746,6 +5904,23 @@ impl Hub {
                     saturation: g.saturation,
                 }));
                 g.sent_health = Some(health);
+            }
+            // Exhaustion is omitted from SetHealth. A Horizon client that negotiated
+            // the channel is sent it when it crosses a 0.05 step, in the same vitals
+            // pass, so a threshold crossing's drop arrives with the saturation change.
+            if g.negotiated_exhaustion_sync() {
+                let exhaustion = exhaustion_sync::stepped(g.exhaustion());
+                if exhaustion_sync::changed(g.sent_exhaustion, exhaustion)
+                    && let Ok(data) = exhaustion_sync::encode(exhaustion)
+                {
+                    g.send(&C::CustomPayload(
+                        horizon_protocol::packets::configuration::CustomPayload {
+                            channel: exhaustion_sync::CHANNEL.into(),
+                            data,
+                        },
+                    ));
+                    g.sent_exhaustion = Some(exhaustion);
+                }
             }
         });
         let conn = self.guests[i].conn;
@@ -6304,6 +6479,9 @@ impl Hub {
                     self.guests
                         .update(i, |g| g.acknowledge_player_displacement(&p.data));
                 }
+                S::CustomPayload(p) if p.channel == horizon_protocol::chunk_ref::CHANNEL => {
+                    self.chunk_miss(i, &p.data);
+                }
                 S::CustomPayload(p)
                     if p.channel == horizon_protocol::passage_sync::CROSS_CHANNEL =>
                 {
@@ -6323,10 +6501,10 @@ impl Hub {
                     self.guests.update(i, |g| {
                         g.unacknowledged = g.unacknowledged.saturating_sub(1);
                         // Worker decoding can put a batch's start and finish on different
-                        // frames. Keep the in-process owner at the usual cap so waiting
+                        // frames. Keep the in-process owner at its own cap so waiting
                         // for a frame cannot throttle delivery to one column per tick.
                         if g.address == super::conn::MEMORY_ADDRESS {
-                            g.chunks_per_tick = MAX_CHUNKS_PER_TICK;
+                            g.chunks_per_tick = MEMORY_CHUNKS_PER_TICK;
                             if g.unacknowledged == 0 {
                                 g.batch_quota = 1.0;
                             }
@@ -6442,10 +6620,13 @@ impl Hub {
                     // tick, not zero it before the move runs (vanilla's main thread
                     // handles the two in packet order). The position flag and the
                     // anticheat tick end have no queued move to wait for.
-                    self.guests.update(i, |g| {
+                    // A player's own moves were made in this drain already: what this tick
+                    // ended with goes along, before a later client tick's move changes it.
+                    let known = self.guests.update(i, |g| {
                         g.position_this_tick = false;
+                        g.vehicle.is_none().then(|| g.end_movement_tick())
                     });
-                    events.push(HostEvent::TickEnd(conn));
+                    events.push(HostEvent::TickEnd(conn, known));
                     self.anticheat_tick_end(i, events);
                 }
                 // ServerGamePacketListenerImpl.handleRecipeBookSeenRecipePacket:
@@ -6718,15 +6899,17 @@ impl Hub {
     /// `MoveVehicle` packets queued before it, so a rider's move of the tick is kept and
     /// only a tick with no move of either zeroes the known movement. A guest that left
     /// mid-drain has nothing to reset.
-    pub fn client_tick_end(&mut self, conn: u32) {
+    /// `known` is the event's: what a player on foot ended the tick with, which a move since keeps
+    /// from being set.
+    pub fn client_tick_end(&mut self, conn: u32, known: Option<TickMovement>) {
         let Some(i) = self.guests.connection_index(conn) else {
             return;
         };
         self.guests.update(i, |g| {
-            if !g.movement_this_tick {
-                g.known_movement = [0.0; 3];
-            }
-            g.movement_this_tick = false;
+            // One that got on a vehicle in that tick and moved it ends the tick of that move too.
+            let end = known.filter(|_| g.vehicle.is_none() || !g.movement_this_tick);
+            let end = end.unwrap_or_else(|| g.end_movement_tick());
+            g.leave_movement_tick(end);
         });
     }
 
@@ -7386,6 +7569,7 @@ impl Hub {
         self.guests.update(i, |g| {
             // The client's new player starts from the defaults: health, experience and the rest follow.
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             g.sent_xp = None;
             g.sent_score = 0;
             g.sent_air = (300, 0.0);
@@ -8151,6 +8335,7 @@ impl Hub {
                 g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
                 g.loading = true;
                 g.sent_health = None;
+                g.reset_sent_exhaustion();
                 g.sent_effects.clear();
                 g.horizontal_collision = false;
                 g.vertical_collision = false;
@@ -8427,6 +8612,7 @@ impl Hub {
             // lastSentExp, lastSentHealth and lastSentFood; the client's new
             // player starts with the default air and no absorption.
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             g.sent_xp = None;
             g.sent_score = 0;
             g.sent_air = (300, 0.0);
@@ -9625,11 +9811,11 @@ mod guest_lookup_and_tab_list_tests {
 
         hub.guests.extend([f0, f1, p0]);
 
-        hub.client_tick_end(0);
+        hub.client_tick_end(0, None);
         assert_eq!(hub.guests[0].known_movement, [0.0; 3]);
         assert_eq!(hub.guests[1].known_movement, [4.0, 5.0, 6.0]);
 
-        hub.client_tick_end(5);
+        hub.client_tick_end(5, None);
         assert_eq!(hub.guests[2].known_movement, [0.0; 3]);
 
         hub.flush_progress(0);

@@ -1362,7 +1362,8 @@ pub trait EntitiesBackendMut {
     ///
     /// Players and mobs can ride a mob, boat, minecart or generic seat entity
     /// (an armor stand, display, marker or interaction). General entities
-    /// can ride a mob, boat or minecart. Returns false for
+    /// can ride a mob, boat, minecart or another general entity, stacked at
+    /// most 16 riders deep (what a save can hold). Returns false for
     /// unsupported entity pairs, stale or held-out handles, a full stored
     /// vehicle, a cycle, or a canceled mount or dismount. Mob vehicle capacity
     /// follows its species; minecarts store one passenger and boats store one
@@ -1552,7 +1553,7 @@ pub trait EntitiesBackendMut {
     /// centered horizontally on its feet, overriding its declared type dimensions. Non-finite or
     /// negative values are refused. Overrides are session-only: they are not saved and revert to
     /// the declared dimensions on reload. False for any other entity kind, a stale handle, or on
-    /// a client.
+    /// a client. Also false for a collidable type: clients build its box from the declared size.
     #[access(WorldOnly)]
     fn entity_set_dimensions(&mut self, entity: EntityRef, width: f64, height: f64) -> bool;
     /// Side: server.

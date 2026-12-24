@@ -271,13 +271,33 @@ pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
     c
 }
 
-/// Bind `port` (0: any), waiting out a restart's old sockets.
+/// A port below every system's ephemeral range: a restarting game frees its port for a moment, and
+/// a test binding port 0 meanwhile would keep one from that range for the rest of the run.
+fn bind_outside_ephemeral() -> TcpListener {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // Each process steps through a block of 100 ports of its own before entering the next one.
+    let block = std::process::id() % 100 * 100;
+    let mut last = None;
+    for _ in 0..10_000 {
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = 20_000 + (block.wrapping_add(next) % 10_000) as u16;
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return listener,
+            Err(error) => last = Some((port, error)),
+        }
+    }
+    panic!("no free port in 20000..30000 after 10000 tries, last: {last:?}")
+}
+
+/// Bind `port` (0: a fresh one), waiting out a restart's old sockets.
 ///
 /// A restarted game rebinds the port its predecessor listened on: that game's
-/// connection threads can still hold sockets on it for a moment, and once it is
-/// free another test's ephemeral bind can take it. Both clear on their own, so
-/// retry rather than failing the run on the first `AddrInUse`.
+/// connection threads can still hold sockets on it for a moment. That clears on its
+/// own, so retry rather than failing the run on the first `AddrInUse`.
 fn bind_retrying(port: u16) -> TcpListener {
+    if port == 0 {
+        return bind_outside_ephemeral();
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         match TcpListener::bind(("127.0.0.1", port)) {
@@ -915,4 +935,56 @@ fn a_player_who_logged_in_no_longer_holds_a_place_before_login() {
         thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(open.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn older_login_through_proxy_uses_the_clients_compression_boundary_and_profile() {
+    let dir = temp_dir("older-login");
+    let game = FakeGame::start(&super::secret(&dir).unwrap());
+    for enabled in [false, true] {
+        let mut config = Config::default();
+        config.server.online_mode = false;
+        config.server.accept_older_clients = enabled;
+        config.server.bind = "127.0.0.1".into();
+        config.server.port = free_port();
+        config.proxy.game_port = game.port;
+        let proxy = start(&dir, &config, |_, _| {}).unwrap();
+        proxy.game_up();
+        let port = config.server.port;
+        let mut c = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        c.reader
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        c.send(
+            &handshake::Serverbound::Intention(handshake::Intention {
+                protocol: 777, // 26.3
+                host: "localhost".into(),
+                port,
+                intent: handshake::LOGIN,
+            })
+            .encode(),
+        )
+        .unwrap();
+        if !enabled {
+            assert_eq!(c.recv().unwrap().0, 0, "login disconnect");
+            continue;
+        }
+        let mut hello = wire::Writer::new();
+        hello.varint(0);
+        hello.string("Older");
+        hello.uuid(wire::offline_uuid("Older"));
+        c.send(&hello.data).unwrap();
+        let (id, payload) = c.recv().unwrap();
+        assert_eq!(id, 3);
+        let threshold = Reader::new(&payload).varint().unwrap();
+        c.set_compression(threshold);
+        let (id, profile) = c.recv().unwrap();
+        assert_eq!(id, 2);
+        let mut expected = wire::Writer::new();
+        expected.uuid(wire::offline_uuid("Older"));
+        expected.string("Older");
+        expected.varint(0);
+        expected.uuid(wire::offline_uuid("Older"));
+        assert_eq!(profile, expected.data);
+    }
 }

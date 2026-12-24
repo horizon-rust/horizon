@@ -715,6 +715,8 @@ impl horizon_client::block_contact::InsideWalk for ItemInside<'_, '_> {
 pub(in crate::game) struct ProjectileInside<'a, 'g> {
     pub(in crate::game) game: &'a mut Game<'g>,
     pub(in crate::game) shot: &'a mut Projectile,
+    fall_distance: f64,
+    reset_at: Option<horizon_core::position::BlockPos>,
 }
 
 impl horizon_client::block_contact::InsideWalk for ProjectileInside<'_, '_> {
@@ -753,7 +755,7 @@ impl horizon_client::block_contact::InsideWalk for ProjectileInside<'_, '_> {
             Some(definition) => horizon_client::block_contact::entity_inside_shape(
                 &definition.name,
                 &definition.properties,
-                self.shot.fall_distance,
+                self.fall_distance,
                 at,
             ),
             None => horizon_client::block_contact::InsideShape::Full,
@@ -767,6 +769,11 @@ impl horizon_client::block_contact::InsideWalk for ProjectileInside<'_, '_> {
         precise: bool,
         effects: &mut mod_api::InsideEffects,
     ) -> std::result::Result<(), ()> {
+        // Honey and inside bubble columns reset immediately in their own
+        // entityInside call, before the part on that block and later contacts.
+        if self.reset_at == Some(at) {
+            self.fall_distance = 0.0;
+        }
         let shot = &*self.shot;
         self.game.fire_batch_inside(
             horizon_client::block_contact::Contact {
@@ -784,7 +791,7 @@ impl horizon_client::block_contact::InsideWalk for ProjectileInside<'_, '_> {
                     shot.velocity,
                     false,
                     false,
-                    shot.fall_distance,
+                    self.fall_distance,
                     false,
                 )
             },
@@ -986,6 +993,13 @@ impl Game<'_> {
     /// item's is: the shared walk over its move, the staged fire over a lent
     /// level, and the flush into this projectile's own tick.
     pub(in crate::game) fn sweep_projectile_inside(&mut self, shot: &mut Projectile) {
+        let fall = shot.take_block_contact_fall_distances().unwrap_or(
+            horizon_client::projectiles::ProjectileContactFall {
+                before: shot.fall_distance,
+                after_reset: 0.0,
+                reset_at: None,
+            },
+        );
         if !horizon_client::block_contact::HOOKS
             .get()
             .is_some_and(|hooks| (hooks.any_inside)())
@@ -993,7 +1007,12 @@ impl Game<'_> {
             return;
         }
         let mut effects = mod_api::InsideEffects::default();
-        let mut inside = ProjectileInside { game: self, shot };
+        let mut inside = ProjectileInside {
+            game: self,
+            shot,
+            fall_distance: fall.before,
+            reset_at: fall.reset_at,
+        };
         let movement = horizon_world::entity_move::MovementRecord {
             from: inside.shot.previous,
             to: inside.shot.position,
@@ -1006,13 +1025,13 @@ impl Game<'_> {
             &mut visited,
             &mut effects,
         );
-        let ProjectileInside { game, shot } = inside;
+        let ProjectileInside { game, shot, .. } = inside;
         for planned in effects.take_planned() {
             if !shot_alive(shot) {
                 break;
             }
             if let mod_api::PlannedInside::Write(write) = planned {
-                game.apply_projectile_write(shot, write);
+                game.apply_projectile_write(shot, write, fall.after_reset);
             }
         }
     }
@@ -1021,7 +1040,12 @@ impl Game<'_> {
     /// projectile takes no effects, no damage table and keeps no stuck
     /// multiplier: `Hurt` and `AddEffect` are skipped, `StuckIn` scales the
     /// movement once, as vanilla's projectiles keep none of the three.
-    fn apply_projectile_write(&mut self, shot: &mut Projectile, write: mod_api::EntityWrite) {
+    fn apply_projectile_write(
+        &mut self,
+        shot: &mut Projectile,
+        write: mod_api::EntityWrite,
+        fall_distance_after_reset: f64,
+    ) {
         let triple = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
         match write {
             mod_api::EntityWrite::Push(v) => {
@@ -1035,7 +1059,9 @@ impl Game<'_> {
                     shot.velocity.z * v[2],
                 );
             }
-            mod_api::EntityWrite::ResetFallDistance => shot.fall_distance = 0.0,
+            mod_api::EntityWrite::ResetFallDistance => {
+                shot.fall_distance = fall_distance_after_reset
+            }
             mod_api::EntityWrite::SetFireTicks(ticks) => shot.fire_ticks = ticks,
             mod_api::EntityWrite::Hurt { .. } | mod_api::EntityWrite::AddEffect { .. } => {}
         }
@@ -1172,7 +1198,7 @@ macro_rules! entity_lists {
             Cart(Minecart) carts: carts,
             ArmorStand(ArmorStand) armor_stands: armor_stands,
             Tnt(PrimedTnt) tnts: tnts,
-            Falling(FallingBlock) falling: falling,
+            Falling(Box<FallingBlock>) falling: falling,
             Orb(ExperienceOrb) orbs: orbs,
             Projectile(Projectile) projectiles: creatures.projectiles,
             Rocket(Rocket) rockets: rockets,
@@ -1517,13 +1543,50 @@ macro_rules! guest_body_of {
     };
 }
 pub(super) use guest_body_of;
-/// Borrow the live body of the player with entity id `$id`: the acting one, else a guest.
+/// Borrow the live body of the player with entity id `$id` whose place a guest's turn took: the
+/// host's or an outer guest's, who is not in the hub's records meanwhile.
+macro_rules! outer_body_of {
+    ($game:ident, $id:expr) => {
+        $game.lan_outer_players.iter().find_map(|outer| {
+            let player = outer.player.as_ref().filter(|p| p.entity_id == $id)?;
+            // `enter_guest` swapped the rest of them into the record of the turn's guest.
+            let record = $game.lan.as_ref()?.hub.guest(outer.conn)?;
+            Some(horizon_client::health::LivingBody::Player(
+                horizon_client::health::PlayerBody {
+                    entity_id: player.entity_id,
+                    uuid: outer.uuid,
+                    health: player.health.health(),
+                    absorption: player.health.absorption(),
+                    attributes: Some(&player.attributes),
+                    effects: Some(&record.effects),
+                    main_hand: record
+                        .inventory
+                        .get(outer.selected)
+                        .and_then(Option::as_ref),
+                    off_hand: record.offhand.as_ref(),
+                    attachments: Some(&outer.attachments),
+                },
+            ))
+        })
+    };
+}
+pub(super) use outer_body_of;
+/// Borrow the live body of the player with entity id `$id`, unless they are the one acting: a
+/// guest, or a player whose place a guest's turn took.
+macro_rules! other_player_body_of {
+    ($game:ident, $id:expr) => {
+        crate::game::entity::guest_body_of!($game, $id)
+            .or_else(|| crate::game::entity::outer_body_of!($game, $id))
+    };
+}
+pub(super) use other_player_body_of;
+/// Borrow the live body of the player with entity id `$id`: the acting one, else another.
 /// None for 0 (no attacker) and for a mob's id.
 macro_rules! player_body_of {
     ($game:ident, $id:expr) => {
         crate::game::entity::acting_player_body_of!($game)
             .filter(|body| $id != 0 && body.entity_id() == $id)
-            .or_else(|| crate::game::entity::guest_body_of!($game, $id))
+            .or_else(|| crate::game::entity::other_player_body_of!($game, $id))
     };
 }
 pub(super) use player_body_of;
@@ -1537,7 +1600,7 @@ macro_rules! damage_level_of {
     ($game:ident, scoped) => {
         crate::game::entity::damage_level_of!($game, $game.combat.attack())
     };
-    // The acting player takes the hit, so their body is not free to lend: only a guest's is.
+    // The acting player takes the hit, so their body is not free to lend: only another's is.
     ($game:ident, scoped on player) => {
         crate::game::entity::damage_level_of!($game, $game.combat.attack(), on player)
     };
@@ -1547,7 +1610,7 @@ macro_rules! damage_level_of {
     };
     ($game:ident, $attack:expr, on player) => {
         &mut crate::game::entity::damage_level_of!(@attack $game, $attack)
-            .with_causing(crate::game::entity::guest_body_of!($game, $attack.attacker))
+            .with_causing(crate::game::entity::other_player_body_of!($game, $attack.attacker))
     };
     (@attack $game:ident, $attack:expr) => {
         horizon_client::health::DamageLevel::of(
@@ -1806,10 +1869,13 @@ impl Game<'_> {
             .chain(self.crystals.iter().map(|e| e.id))
             .chain(self.dragon.iter().map(|e| e.id))
             .chain(
-                self.dragon.iter().filter(|dragon| dragon.id != 0).flat_map(|dragon| {
-                    (0..dragon.parts.len())
-                        .filter_map(move |offset| dragon.id.checked_add(offset as u32 + 1))
-                }),
+                self.dragon
+                    .iter()
+                    .filter(|dragon| dragon.id != 0)
+                    .flat_map(|dragon| {
+                        (0..dragon.parts.len())
+                            .filter_map(move |offset| dragon.id.checked_add(offset as u32 + 1))
+                    }),
             )
             .chain(self.ominous_spawners.iter().map(|e| e.id))
             .chain(self.resident_entities.knots.iter().map(|e| e.id))
@@ -2876,7 +2942,8 @@ impl Entity for PrimedTnt {
     }
 }
 
-impl Entity for FallingBlock {
+/// The listed row is boxed (`Game::falling`), so the row is the entity.
+impl Entity for Box<FallingBlock> {
     nonliving_ground!();
     fn reset_fall_distance(&mut self) {
         self.fall_distance = 0.0;
@@ -2943,6 +3010,8 @@ impl Entity for FallingBlock {
 impl Entity for Projectile {
     nonliving_ground!();
     fn reset_fall_distance(&mut self) {
+        // An explicit reset after flight supersedes what its contact sweep kept.
+        let _ = self.take_block_contact_fall_distances();
         self.fall_distance = 0.0;
         if let Some(arrow) = self.arrow.as_deref_mut() {
             arrow.fall_distance = 0.0;
@@ -3281,6 +3350,15 @@ impl Entity for ThrownTrident {
     /// `GameLevel::tick_blocks` sweeps tridents itself.
     fn sweeps_blocks_inside(&self) -> bool {
         false
+    }
+}
+
+impl EntityRules for Box<FallingBlock> {
+    fn is_no_gravity(&self) -> bool {
+        (**self).is_no_gravity()
+    }
+    fn get_default_gravity(&self) -> f64 {
+        (**self).get_default_gravity()
     }
 }
 

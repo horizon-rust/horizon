@@ -4,7 +4,8 @@
 
 /// How a [`TicketController`]'s forced chunks propagate loading and ticking levels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
-// exhaustive: bounded to footprints that fit within Streaming's FORCED_FULL_RING (radius 2)
+// Each footprint must fit within Streaming's FORCED_FULL_RING (radius 2).
+#[non_exhaustive]
 pub enum TicketFootprint {
     /// Vanilla `/forceload` (`FORCED` ticket, level 31 on the chunk):
     /// 1×1 `ENTITY_TICKING`, 3×3 `BLOCK_TICKING`, 5×5 `FULL`.

@@ -112,9 +112,9 @@ fn rank(
     operation: u128,
 ) -> Option<LoaderRank> {
     let radius = match footprint {
-        TicketFootprint::Vanilla => return None,
         TicketFootprint::Compact1x1 => 0,
         TicketFootprint::Compact3x3 => 1,
+        _ => return None,
     };
     loader.filter(|_| spawning).map(|l| LoaderRank {
         quiet: !l.monsters,
@@ -292,9 +292,9 @@ impl ModTickets {
         }
         let counts = self.per_chunk.entry(chunk).or_default();
         match footprint {
-            TicketFootprint::Vanilla => counts.vanilla += 1,
             TicketFootprint::Compact1x1 => counts.compact_1x1 += 1,
             TicketFootprint::Compact3x3 => counts.compact_3x3 += 1,
+            _ => counts.vanilla += 1,
         }
         counts.loaders += u32::from(loader.is_some());
         counts.natural_spawning += u32::from(spawning);
@@ -321,9 +321,9 @@ impl ModTickets {
         }
         if let Some(counts) = self.per_chunk.get_mut(&chunk) {
             match footprint {
-                TicketFootprint::Vanilla => counts.vanilla -= 1,
                 TicketFootprint::Compact1x1 => counts.compact_1x1 -= 1,
                 TicketFootprint::Compact3x3 => counts.compact_3x3 -= 1,
+                _ => counts.vanilla -= 1,
             }
             counts.loaders -= u32::from(loader.is_some());
             counts.natural_spawning -= u32::from(spawning);

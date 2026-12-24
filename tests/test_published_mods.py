@@ -104,6 +104,23 @@ class PublishedModsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("1 published native mods checked, 0 broken by this change.", out)
 
+    def test_new_mod_error_without_a_primary_span_is_reported(self):
+        self.publish("stale")
+        self.publish("hurt")
+        stale = self.error("stale", "old break")
+        hurt = json.loads(self.error("hurt", "unwinding panics are not supported without std"))
+        hurt["message"]["spans"] = []
+
+        def check(workspace, target):
+            output = stale + json.dumps(hurt) + "\n" if workspace.name == "head" else stale
+            return 101, output, ""
+
+        code, out = self.run_main(check)
+        self.assertEqual(code, 1)
+        self.assertIn("hurt compiled before this change and doesn't now:\n"
+                      "    unwinding panics are not supported without std\n", out)
+        self.assertIn("Broken before this change already: stale\n", out)
+
     def test_mods_that_compile_pass_without_the_base(self):
         self.publish("fine")
         asked = []
@@ -128,10 +145,16 @@ class PublishedModsTests(unittest.TestCase):
             return 0, "", ""
 
         self.assertEqual(self.run_main(check)[0], 0)
-        api = {"path": f"{self.work}/root/crates/horizon-mod-api"}
-        self.assertEqual(seen["library"]["dependencies"], {"horizon-mod-api": api})
-        self.assertEqual(seen["user"]["dependencies"],
-                         {"horizon-mod-api": api, "library": {"path": "../library", "package": "mod-library"}})
+        api_path = self.work / "root" / "crates" / "horizon-mod-api"
+        for mod, other_dependencies in (
+            ("library", {}),
+            ("user", {"library": {"path": "../library", "package": "mod-library"}}),
+        ):
+            dependencies = dict(seen[mod]["dependencies"])
+            api = dependencies.pop("horizon-mod-api")
+            self.assertEqual(set(api), {"path"})
+            self.assertEqual(Path(api["path"]), api_path)
+            self.assertEqual(dependencies, other_dependencies)
         self.assertNotIn("workspace", seen["user"])
 
     def test_a_changed_package_is_refused(self):
@@ -139,6 +162,25 @@ class PublishedModsTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"other")), \
                 self.assertRaisesRegex(SystemExit, "not the file"):
             published_mods.download(mod, self.packages)
+
+    def test_prepared_manifest_keeps_the_tables_around_a_standalone_workspace(self):
+        manifest = self.work / "Cargo.toml"
+        manifest.write_text(
+            '[package]\nname = "standalone"\nversion = "1.0.0"\n'
+            '[dependencies]\n'
+            '[workspace] # This mod originally shipped as its own workspace.\n'
+            'exclude = [\n    "notes",\n]\n'
+            '[workspace.metadata]\nsource = "published"\n'
+            '[features]\ndefault = []\n',
+            encoding="utf-8",
+        )
+
+        published_mods.prepare(manifest, self.work, [])
+
+        prepared = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        self.assertNotIn("workspace", prepared)
+        self.assertEqual(prepared["dependencies"], {})
+        self.assertEqual(prepared["features"], {"default": []})
 
     def test_the_download_step_replaces_a_changed_cached_package_and_compiles_nothing(self):
         self.publish("fine")

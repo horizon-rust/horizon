@@ -44,6 +44,20 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::attachment_sync::CHANNEL => {
                 self.remote_attachment_sync(&p.data);
             }
+            // The local player's exhaustion, which vanilla's health packet omits.
+            C::CustomPayload(p) if p.channel == horizon_protocol::exhaustion_sync::CHANNEL => {
+                match horizon_protocol::exhaustion_sync::decode(&p.data) {
+                    Ok(exhaustion) => {
+                        if let Some(r) = self.remote.as_mut() {
+                            r.exhaustion = Some(exhaustion);
+                        }
+                        if let Some(player) = self.player.as_mut() {
+                            player.health.food.exhaustion = exhaustion;
+                        }
+                    }
+                    Err(e) => log::debug!("Horizon: a bad exhaustion sync: {e}"),
+                }
+            }
             // The exact head yaw of entities, where the vanilla rotation packets carry
             // a byte: applied as `RotateHead` applies its byte, but without the loss.
             C::CustomPayload(p) if p.channel == horizon_protocol::head_rotation_sync::CHANNEL => {
@@ -184,6 +198,8 @@ impl Game<'_> {
                 self.cooldowns = Default::default();
                 self.shield_cooldown = 0;
                 self.stats = Default::default();
+                // handleLogin's new ClientLevel owns the maps; a Respawn carries them over.
+                self.maps.forget_level();
                 self.mining = None;
                 self.potions.effects.clear();
                 self.riding = None;
@@ -201,10 +217,12 @@ impl Game<'_> {
                     r.pending_keys.clear();
                     r.flash_on_set_health = false;
                     r.own_synced = Default::default();
+                    r.exhaustion = None;
                     // handleLogin makes a new ClientLevel: its predictions count from 0.
                     r.sequence = 0;
                     // handleLogin: the new LocalPlayer starts at tickCount 0.
                     r.own_tick_count = 0;
+                    r.hurt_feedback_tick = None;
                     r.own_invisible = false;
                     r.own_glowing = false;
                     r.own_on_fire = false;
@@ -223,6 +241,9 @@ impl Game<'_> {
                     r.show_death_screen = p.show_death_screen;
                     r.reduced_debug_info = p.reduced_debug_info;
                     r.do_limited_crafting = p.limited_crafting;
+                }
+                if let Some(player) = self.player.as_mut() {
+                    player.health.food.exhaustion = 0.0;
                 }
                 // handleLogin: a server that doesn't enforce secure chat warns once a connection.
                 self.insecure_chat
@@ -355,11 +376,16 @@ impl Game<'_> {
                 if let Some(r) = self.remote.as_mut() {
                     r.death_message = None;
                     r.health = (20.0, 20, 5.0);
+                    r.exhaustion = None;
                     r.own_synced = Default::default();
                     // handleRespawn: the new LocalPlayer is the camera and starts at tickCount 0.
                     r.camera = None;
                     self.spectated_camera_last.set(None);
                     r.own_tick_count = 0;
+                    r.hurt_feedback_tick = None;
+                }
+                if let Some(player) = self.player.as_mut() {
+                    player.health.food.exhaustion = 0.0;
                 }
                 self.capture(true);
                 if let Some((old_id, uuid)) = old_player {
@@ -937,6 +963,7 @@ impl Game<'_> {
                                     }
                                     if let Some(at) = at {
                                         self.previous_position = at;
+                                        self.drop_local_position_base();
                                     }
                                     self.pitch = 0.0;
                                     self.snap_player_model_rotation();
@@ -1274,8 +1301,18 @@ impl Game<'_> {
                         collector,
                     );
                 }
+                // `handleTakeItemEntity` shrinks a dropped item by the packet's amount and
+                // removes it only when empty.
+                let rest = self
+                    .dropped
+                    .iter_mut()
+                    .find(|d| d.id == p.item as u32)
+                    .and_then(|d| {
+                        d.stack.count = d.stack.count.saturating_sub(p.amount.max(0) as u32);
+                        (d.stack.count > 0).then_some(())
+                    });
                 // An orb stays: the server may still hold merged ones in it.
-                if !orb {
+                if !orb && rest.is_none() {
                     self.remove_entity(p.item);
                 }
             }
@@ -1345,6 +1382,15 @@ impl Game<'_> {
                         let pitch = horizon_client::health::sound_pitch(&mut pl.random);
                         let sound = self.remote_hurt_sound(p.source_type);
                         self.play_client_player_sound(sound, 1.0, pitch);
+                        // DamageEvent has no amount. The pad starts at full strength
+                        // for any hit; use the short one-point duration. Custom input
+                        // sources still get the actual amount from SetHealth.
+                        if self.input_source.is_none()
+                            && let Some(r) = self.remote.as_mut()
+                        {
+                            r.hurt_feedback_tick = Some(r.own_tick_count);
+                            self.pad_rumble(horizon_client::gamepad::Rumble::Hurt(1.0));
+                        }
                     }
                 } else if let Some(m) = self.mob_index.get_mut(&mut self.mobs, p.id as u32) {
                     m.limb_speed = 1.5;
@@ -1647,10 +1693,30 @@ impl Game<'_> {
                     r.own_synced.health = true;
                     std::mem::replace(&mut r.flash_on_set_health, true)
                 });
-                if flash && let Some(pl) = self.player.as_mut() {
-                    pl.health.flash_health_change(p.health);
+                if flash && let Some(pl) = &self.player {
+                    let damage = pl.health.health() - p.health;
+                    let mut hurt_time = 10;
+                    if damage > 0.0
+                        && mod_api::__private::listened(mod_api::HookId::ClientLocalHurt)
+                    {
+                        self.native_client_local_hurt(mod_api::__private::ClientLocalHurtCall {
+                            damage,
+                            hurt_time: &mut hurt_time,
+                        });
+                    }
+                    if let Some(pl) = self.player.as_mut() {
+                        (pl.health).flash_health_change_for(p.health, hurt_time);
+                    }
                 }
+                // Consume at most one matching update. An absorbed hit can have
+                // no health change, so don't suppress a later health-only hit.
+                let felt = self.remote.as_mut().is_some_and(|r| {
+                    r.hurt_feedback_tick
+                        .take()
+                        .is_some_and(|tick| (0..=4).contains(&r.own_tick_count.wrapping_sub(tick)))
+                });
                 if flash
+                    && !felt
                     && self.player.is_some()
                     && let Some(damage) = previous
                         .map(|health| health - p.health)
@@ -1669,15 +1735,14 @@ impl Game<'_> {
                         self.capture(true);
                     }
                 }
-                // The death screen opens (or the respawn is asked for) with the
-                // death packet when the rule hides it.
+                // The death screen opens here at once. Hidden by the rule, the
+                // respawn is asked for by the death packet or by the next tick
+                // (`tick_remote_dead_player`, Gui.tick), which also opens the
+                // screen for a player that wasn't there yet.
                 let shown = self.remote.as_ref().is_none_or(|r| r.show_death_screen);
                 if p.health <= 0.0 && shown && self.screen != Screen::Dead && self.player.is_some()
                 {
-                    self.close_dialogs();
-                    self.set_screen(Screen::Dead);
-                    self.ui.death_confirm = None;
-                    self.capture(false);
+                    self.open_remote_death_screen();
                 }
             }
             // ClientPacketListener.handlePlayerCombatEnter /
@@ -1698,10 +1763,7 @@ impl Game<'_> {
                 if me && self.screen != Screen::Dead && self.player.is_some() {
                     self.agent_player_died();
                     if self.remote.as_ref().is_none_or(|r| r.show_death_screen) {
-                        self.close_dialogs();
-                        self.set_screen(Screen::Dead);
-                        self.ui.death_confirm = None;
-                        self.capture(false);
+                        self.open_remote_death_screen();
                     } else {
                         self.respawn_player()?;
                     }
@@ -1848,6 +1910,7 @@ impl Game<'_> {
                     self.carried = self.to_stack(&p.carried);
                 }
                 self.remote_synced();
+                self.observe_menu_contents_synced(p.container, p.state);
             }
             C::ContainerSetSlot(p) => {
                 self.remote_menu_state(p.container, p.state);
@@ -1870,6 +1933,7 @@ impl Game<'_> {
                 let before = self.creative_stacks();
                 self.set_menu_slot(p.container, i32::from(p.slot), stack);
                 self.remote_synced_since(&before);
+                self.observe_menu_contents_synced(p.container, p.state);
             }
             C::SetCursorItem(p) => {
                 let stack = self.to_stack(&p.item);
@@ -2003,15 +2067,16 @@ impl Game<'_> {
                 if !p.overlay && self.hides_matched_name(&text) {
                     return Ok(());
                 }
-                let Some(narration) = self.chat_received(true, p.overlay, 0, None, None, &mut text)
-                else {
+                // As for a player's message, the narrator says the line the server sent, whatever
+                // a mod shows instead.
+                let narration = text.clone();
+                if !self.chat_received(true, p.overlay, 0, None, None, &mut text) {
                     return Ok(());
-                };
+                }
                 if p.overlay {
                     self.say_system_queued(&narration);
                     self.titles.set_overlay(text, false);
-                } else if self.add_chat_line(text.clone(), horizon_client::chat::ChatSource::Server)
-                {
+                } else if self.add_chat_line(text, horizon_client::chat::ChatSource::Server) {
                     // handleSystemMessage: said once the chat takes it.
                     self.say_system_chat_queued(&narration);
                 }
@@ -2117,8 +2182,7 @@ impl Game<'_> {
                     }
                     return Ok(());
                 };
-                let listened = mod_api::__private::listened(mod_api::HookId::ClientChatReceived)
-                    || mod_api::__private::listened(mod_api::HookId::ClientChatReceiveGame);
+                let listened = mod_api::__private::listened(mod_api::HookId::ClientChatReceived);
                 let player =
                     listened.then(|| chat_received::player_chat_info(&p, signature.is_some()));
                 self.handle_player_chat(QueuedChat {

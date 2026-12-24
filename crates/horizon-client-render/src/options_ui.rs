@@ -4823,6 +4823,7 @@ impl OptionsUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bundled_text::bundled;
     use crate::extras_ui::ExtraRow;
     use crate::gfx::EffectiveOutput;
 
@@ -5569,15 +5570,17 @@ mod tests {
     #[test]
     fn horizon_option_pages_follow_the_language() {
         let (texts, missed) = page_texts("de_de", &[Page::Horizon, Page::Extras, Page::PadBinds]);
+        let de = |key| bundled("de_de", key);
+        let label = |name, value| format!("{}: {}", de(name), de(value));
         for want in [
-            "Splitscreen …",
-            "Weicher Chat: Aus",
-            "Nachrichtenmarkierung: An",
-            "Kanäle für UI-Töne: Aus",
-            "Schnellzugriffsleiste: Vorheriger Platz",
-            "Schnellzugriffsleiste: Nächster Platz",
+            de("horizon.pages.open.split_setup"),
+            label("horizon.extras.chat_animation", "Off"),
+            label("horizon.extras.chat_indicator", "On"),
+            label("horizon.extras.ui_sound_reserve", "Off"),
+            de("Hotbar: Previous Slot"),
+            de("Hotbar: Next Slot"),
         ] {
-            assert!(texts.iter().any(|t| t == want), "{want:?} not in {texts:?}");
+            assert!(texts.contains(&want), "{want:?} not in {texts:?}");
         }
         // Every key these pages ask for is in the table; vanilla's own keys (`options.*`,
         // `key.*`: dotted ids without spaces) come from the prepared resources, which this
@@ -5588,11 +5591,12 @@ mod tests {
             .collect();
         assert_eq!(missed, Vec::<String>::new());
         let (texts, _) = page_texts("pl_pl", &[Page::Extras, Page::PadBinds]);
+        let pl = |key| bundled("pl_pl", key);
         for want in [
-            "Płynny czat: Wył.",
-            "Pasek szybkiego wyboru: poprzednie pole",
+            format!("{}: {}", pl("horizon.extras.chat_animation"), pl("Off")),
+            pl("Hotbar: Previous Slot"),
         ] {
-            assert!(texts.iter().any(|t| t == want), "{want:?} not in {texts:?}");
+            assert!(texts.contains(&want), "{want:?} not in {texts:?}");
         }
     }
 
@@ -8984,7 +8988,6 @@ mod tests {
         // Vanilla's own: the same option on two of its screens.
         let vanilla_repeats: BTreeMap<&str, &[&str]> = [
             ("MenuBlur", &["Accessibility", "Graphics"][..]),
-            ("FovEffects", &["Accessibility", "Graphics"][..]),
             ("ShowSubtitles", &["Accessibility", "Sound"][..]),
             ("Narrator", &["Accessibility", "Chat"][..]),
             ("ChatOpacity", &["Accessibility", "Chat"][..]),
@@ -9027,6 +9030,8 @@ mod tests {
             for o in opts {
                 let id = match o {
                     Opt::GraphicsBackend => "graphics-api".to_owned(),
+                    // One row there for vanilla's two switches, and Horizon's presets for its.
+                    Opt::Fullscreen | Opt::ExclusiveFullscreen | Opt::Preset => continue,
                     o => format!("{o:?}"),
                 };
                 // macOS has one graphics API: the graphics screen leaves the row out.

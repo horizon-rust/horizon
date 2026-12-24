@@ -10,6 +10,19 @@ fn listening(inbox: Vec<S>) -> Hub {
     hub
 }
 
+fn sign_update() -> S {
+    S::SignUpdate(play::SignUpdate {
+        pos: [0, 64, 0],
+        lines: [
+            "hello".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ],
+        front: true,
+    })
+}
+
 fn heard(events: &[HostEvent]) -> Vec<u32> {
     events
         .iter()
@@ -63,6 +76,32 @@ fn a_cancelled_packet_is_dropped_and_the_ones_behind_it_go_on() {
 }
 
 #[test]
+fn a_filtered_body_listener_holds_only_the_packets_it_selected() {
+    let mut hub = standing(
+        false,
+        vec![walking(1.0), sign_update(), turned(30.0), tick_end()],
+    );
+    hub.body_packet_ids
+        .push(horizon_protocol::ids::play::serverbound::SIGN_UPDATE);
+    let conn = hub.guests[0].conn;
+    let events = drain(&mut hub);
+    assert_eq!(heard(&events), [conn], "the selected sign update is held");
+    assert_eq!(
+        hub.guests[0].position,
+        [1.0, 64.0, 0.0],
+        "the unselected move before it was handled in place"
+    );
+    assert_eq!(hub.guests[0].inbox.len(), 2);
+    let (_, packet) = hub.heard_packet(conn).unwrap();
+    assert!(matches!(packet, S::SignUpdate(_)));
+    hub.rule_packet(conn, true);
+    let events = drain(&mut hub);
+    assert!(heard(&events).is_empty());
+    assert_eq!(hub.guests[0].yaw, 30.0, "the unselected turn behind it ran");
+    assert_eq!(hub.guests[0].inbox.len(), 0);
+}
+
+#[test]
 fn with_no_listener_nothing_is_held() {
     let mut hub = standing(false, vec![walking(1.0), tick_end()]);
     assert!(heard(&drain(&mut hub)).is_empty());
@@ -111,6 +150,36 @@ fn an_acknowledgement_kept_through_a_freeze_is_not_asked_of_the_listeners() {
     );
     assert!(hub.heard_packet(conn).is_none());
     assert!(hub.guests[0].inbox.is_empty());
+}
+
+#[test]
+fn a_chunk_miss_from_a_frozen_player_queues_the_column_again() {
+    use horizon_protocol::chunk_ref::{self, Chunk, Message};
+    let miss = Message::Miss(Chunk {
+        x: 3,
+        z: -2,
+        hash: 7,
+    });
+    let mut capability = crate::lan::chunk_ref::Capability::default();
+    capability.query(1);
+    capability.receive(&chunk_ref::answer(&[7])).unwrap();
+    let mut hub = standing(
+        false,
+        vec![S::CustomPayload(
+            horizon_protocol::packets::configuration::CustomPayload {
+                channel: chunk_ref::CHANNEL.into(),
+                data: chunk_ref::encode(&miss),
+            },
+        )],
+    );
+    hub.guests.update(0, |g| {
+        g.sender.chunk_holds = capability.holds();
+        g.sent_chunks.insert((3, -2));
+        g.referenced.insert((3, -2), 7);
+    });
+    hub.keep_acknowledgements(0, &mut Vec::new());
+    assert!(!hub.guests[0].sent_chunks.contains(&(3, -2)));
+    assert_eq!(hub.guests[0].chunk_queue.first(), Some(&(3, -2)));
 }
 
 #[test]

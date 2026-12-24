@@ -276,8 +276,12 @@ tick's sync, as vanilla's `sendAllDataToRemote` does: the screen, the title and 
 `items` with empty slots and drops the ones past the menu's last. It returns `Result<(), MenuItemsRefusal>` and each
 refusal sends and changes nothing: `Client`, `NoPlayer` (no placed player has that UUID), `NotOpen` (`window` is not
 the player's open `open_menu` menu: another window, a closed menu, or a menu the game opened) and
-`Stack(StackWriteError)` (an item the world lacks, a count or damage the item does not allow). For one slot or a few,
-write them through `host.menu` as above: they cost one packet each and no replacement of the others.
+`Stack(StackWriteError)` (an item the world lacks, a stack count above 9999, or damage the item does not allow).
+An icon opened or refreshed by these calls may carry a count up to 9999, such as 100 blocks on a chest button. Above
+the item's stack limit that count is only the number drawn over the slot: the menu holds a stack at the limit, so
+`host.menu` reads and transactions see no more than that, and inventory writes keep normal stack limits. The number
+goes once the slot holds something else. Item identity, components and damage face the same checks. For one slot or a
+few, write them through `host.menu` as above: they cost one packet each and no replacement of the others.
 
 A title or a row count changes only with a new menu, as in vanilla: `open_menu` again, with a new window id, the
 title and all the items. The old menu closes on the server as a close does, its cursor stack going back to the
@@ -479,8 +483,8 @@ from the layout table and content declaration, with one allocation.
 
 A native mod can register a survival inventory slot with `Registrar::inventory_slot`, using an
 `InventorySlotDefinition` to set its position relative to the inventory origin and its optional
-empty-slot sprite. Implement `InventorySlot::place` to resolve an `ItemPlace::Mod` provider
-and key for each player, and `may_place` to check the stack being inserted. Provider writes must
+empty-slot sprite; an `InventorySlotRefusal` says why a slot was not taken. Implement
+`InventorySlot::place` to give the `ModPlace` (provider and key of an `ItemPlace::Mod`) for each player, and `may_place` to check the stack being inserted. Provider writes must
 participate in the supplied transaction so a refused or redirected transfer can be rolled back.
 
 When provenance tracking is active, implement `provenance_place` with the concrete player slot

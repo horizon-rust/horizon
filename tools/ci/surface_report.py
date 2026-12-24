@@ -16,7 +16,8 @@ base of that pull request's head and its base branch. Only that one commit is fe
 
 With the gate on it also compares the head with the last published SDK when the pull request touches the API's code: a
 struct that SDK lets mods write as a literal keeps its fields, and an exhaustive enum gains no variant, but for the ids
-in surface.toml's `[allowed_shapes]`.
+in surface.toml's `[allowed_shapes]`. And with the surfaces of all published SDKs, from their releases: what the base
+still has as one of them had it stays, or the change note says why not (`breaks_published`).
 
 It fails for a new change note that names an id that did not change or cannot be read, and, with `gate = true` in
 tools/ci/surface.toml (on), for a breaking change no new note names and whenever there is nothing to compare with: the
@@ -29,6 +30,8 @@ published SDK as the base. As in the PR check, a base that predates the example 
 `surface_report.py --store-layouts DIR` builds the checked-out commit's compiled layouts and stores them in DIR.
 """
 
+import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -66,9 +69,18 @@ def gate(config: Path) -> bool:
 
 def allowed_shapes(config: Path) -> list[str]:
     """The ids of the published types' members that may change (`[allowed_shapes]`: id = reason)."""
-    allowed = tomllib.loads(config.read_text()).get("allowed_shapes", {})
+    return allowed_with_reason(config, "allowed_shapes")
+
+
+def allowed_new(config: Path) -> list[str]:
+    """The ids of new items that may break the rules for new API (`[allowed_new]`: id = reason)."""
+    return allowed_with_reason(config, "allowed_new")
+
+
+def allowed_with_reason(config: Path, table: str) -> list[str]:
+    allowed = tomllib.loads(config.read_text()).get(table, {})
     if not all(isinstance(why, str) and why.strip() for why in allowed.values()):
-        raise SystemExit(f"{config}: each of allowed_shapes needs a reason")
+        raise SystemExit(f"{config}: each of {table} needs a reason")
     return list(allowed)
 
 
@@ -105,16 +117,64 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
 
 
-def previous_sdk(base: str, run_git=git) -> str | None:
-    """The nearest published SDK tag on `base`, or None when there is none. The tags are always those of `origin`: a
-    checkout that has an older SDK's only would name that one. A shallow checkout gets its whole history. A fetch or a
-    tag that cannot be read raises, as the answer would then be a guess."""
+# The most releases GitHub lists on one page.
+PAGE = 100
+
+
+def sdk_releases(api=None) -> list[dict]:
+    """Every published SDK release, over all pages of the repository's releases."""
+    found, page = [], 1
+    while True:
+        rows = (api or github_api)(f"releases?per_page={PAGE}&page={page}")
+        found += [row for row in rows if row["tag_name"].startswith("sdk-") and not row["draft"]]
+        if len(rows) < PAGE:
+            return found
+        page += 1
+
+
+def download(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=60) as answer:
+        return answer.read()
+
+
+def published_surfaces(work: Path, releases=sdk_releases, fetch=download) -> list[tuple[str, Path]]:
+    """The `surface.json` of every published SDK, saved in work: (the SDK's short commit, file). Raises when one is
+    missing, can't be fetched or isn't what its release lists."""
+    def one(release: dict) -> tuple[str, Path]:
+        sdk = release["tag_name"].removeprefix("sdk-")[:10]
+        asset = next((asset for asset in release["assets"] if asset["name"] == "surface.json"), None)
+        if asset is None:
+            raise ValueError(f"the SDK {sdk} has no surface.json")
+        data = fetch(asset["browser_download_url"])
+        if (digest := asset.get("digest")) and digest != f"sha256:{hashlib.sha256(data).hexdigest()}":
+            raise ValueError(f"the surface.json of the SDK {sdk} isn't the one its release lists")
+        path = work / f"published-{sdk}.json"
+        path.write_bytes(data)
+        return sdk, path
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        found = list(pool.map(one, releases()))
+    if not found:
+        raise ValueError("no published SDK was found")
+    return found
+
+
+def previous_sdk(base: str, run_git=git, api=None) -> str | None:
+    """The nearest published SDK release's commit on `base`, or None when there is none. The tags are always those of
+    `origin`: a checkout that has an older SDK's only would name that one. A shallow checkout gets its whole history.
+    Raises when the releases or tags cannot be read, a release has no tag, or a tag is not of the commit in its name,
+    as the answer would then be a guess."""
+    published = {release["tag_name"] for release in sdk_releases(api)}
     shallow = run_git("rev-parse", "--is-shallow-repository").strip() == "true"
     run_git("fetch", "-q", "--no-tags", *(["--unshallow"] if shallow else []), "origin",
             "refs/tags/sdk-*:refs/tags/sdk-*")
+    listed = ("--format=%(refname:strip=2)", "refs/tags/sdk-*")
+    if untagged := published - set(run_git("for-each-ref", *listed).split()):
+        raise ValueError(f"published SDK releases without a tag: {', '.join(sorted(untagged))}")
     candidates = []
-    for tag in run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines():
+    for tag in published & set(run_git("for-each-ref", "--merged", base, *listed).split()):
         sha = run_git("rev-parse", f"{tag}^{{}}").strip()
+        if tag != f"sdk-{sha}":
+            raise ValueError(f"the tag {tag} is of commit {sha}")
         candidates.append((int(run_git("rev-list", "--count", f"{sha}..{base}")), sha))
     return min(candidates)[1] if candidates else None
 
@@ -295,8 +355,65 @@ def last_line(text: str) -> str:
     return lines[-1] if lines else "no message"
 
 
+def surface_items(surface) -> dict:
+    """Every item of an exported surface by its id."""
+    items = {}
+    if isinstance(surface, dict):
+        if isinstance(surface.get("id"), str):
+            items[surface["id"]] = surface
+        surface = surface.values()
+    elif not isinstance(surface, list):
+        return items
+    for value in surface:
+        items.update(surface_items(value))
+    return items
+
+
+# The hook arguments that name a player or an entity, by the last word: `hit_entity`, `player_uuid`, not `player_count`.
+RAW_ID = re.compile(r"(?:^|_)(?:entity|player|attacker|victim|owner|projectile|uuid)(?:_id|_uuid)?$")
+
+
+def unbuildable(items: dict) -> set[str]:
+    """The structs a call takes that a mod cannot make: no literal, constructor or `Default`, no call that returns one
+    and no hook that carries one."""
+    calls = {name: item["signature"] for name, item in items.items() if isinstance(item.get("signature"), str)}
+    made, taken = set(), set()
+    for name, signature in calls.items():
+        takes, _, gives = signature.partition(") -> ")
+        made |= {*re.findall(r"\w+", gives), *([name.split(":", 1)[1].split("::")[-2]] if "Self" in gives else [])}
+        owner = items.get(f"trait:{name.split(':', 1)[1].rpartition('::')[0]}", {})
+        if name.startswith("handle:") or owner.get("role") == "call":
+            taken |= set(re.findall(r"\w+", takes))
+    carried = {ref for name, item in items.items() if name.startswith("hook:") for ref in item.get("refs", [])}
+    return {name for name, item in items.items() if item.get("kind") == "struct" and item.get("non_exhaustive")
+            and (short := name.split(":", 1)[1].split("::")[-1]) in taken - made
+            and "Default" not in item.get("impls", []) and name not in carried}
+
+
+def new_api_problems(base: dict, head: dict, allowed) -> list[str]:
+    """What the head adds against the rules for new API (docs/design/mod-api/direction.md, "What new API looks like").
+    A reminder for authors and reviewers, not a guard: it goes by names and types as written, so a type alias or an
+    unusual argument name passes. An event's struct is left out, as the generator writes it, and so are the wire's own
+    forms."""
+    published, items, problems = surface_items(base), surface_items(head), []
+    closed = unbuildable(items)
+    for name, item in sorted(items.items()):
+        if name in published or name in allowed:
+            continue
+        if item.get("kind") == "struct" and item.get("constructible") \
+                and not name.endswith("Event") and not name.startswith("type:wire::") or name in closed:
+            problems.append(f"{name}: a new struct is #[non_exhaustive] with a constructor")
+        for argument in item.get("arguments", []) if name.startswith("hook:") else []:
+            kind = argument["type"].removeprefix("Option<").removesuffix(">")
+            if kind in ("u128", "i32", "u32") and RAW_ID.search(argument["name"]):
+                problems.append(f"{name}: `{argument['name']}` is a raw id; carry EntityRef, LivingRef or PlayerRef")
+        if re.search(r"-> Result<.*, String>$", str(item.get("signature", ""))):
+            problems.append(f"{name}: a new call refuses with an error type of its own, not a String")
+    return problems
+
+
 def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path, work: Path, gate_on: bool,
-           layouts=None, historical: tuple[Path, Path] | None = None) -> tuple[int, str]:
+           layouts=None, historical: tuple[Path, Path] | None = None, published=()) -> tuple[int, str]:
     """Exports both trees at once, diffs them; (exit code, report text). `layouts()` writes both builds' compiled
     layouts to work (`compiled_layouts`)."""
     tool_argv = _tool_argv(tool)
@@ -323,6 +440,7 @@ def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path,
                "--calls", str(work / "base-calls.json"), str(work / "head-calls.json"),
                *(["--layouts", str(work / "base-layouts.json"), str(work / "head-layouts.json")] if compiled else []),
                *(["--historical", str(historical[0]), "--historical-calls", str(historical[1])] if historical else []),
+               *(part for sdk, surface in published for part in ("--published", sdk, str(surface))),
                "--notes", str(head / NOTES), "--base-notes", str(base / NOTES), "--json", str(work / "diff.json")]
     if gate_on:
         command.append("--gate")
@@ -333,7 +451,10 @@ def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path,
     if diff.returncode == 2 and base_schema in diff.stderr:
         return unchecked(gate_on, f"the head's horizon-stage cannot read the base surface ({last_line(diff.stderr)})")
     text = said + diff.stdout + diff.stderr
-    return (0 if diff.returncode == 0 else 1), text
+    problems = new_api_problems(json.loads((work / "base.json").read_text()), json.loads((work / "head.json").read_text()),
+                                allowed_new(ROOT / "tools/ci/surface.toml"))
+    text += "".join(f"New API: {problem} (docs/design/mod-api/direction.md)\n" for problem in problems)
+    return (0 if diff.returncode == 0 and not (gate_on and problems) else 1), text
 
 
 def unchecked(gate_on: bool, why: str) -> tuple[int, str]:
@@ -354,10 +475,11 @@ def notes_and_growth(base: str, run_git=git) -> tuple[bool, bool, bool]:
 
 
 def unchecked_sdk(gate_on: bool, code: int, text: str, why: str) -> tuple[int, str]:
-    """The API changed, and the last published SDK, whose types must keep their shape and whose wire revision a grown
-    type must not share, could not be read: a failure with the gate on, which can't pass what it never compared."""
-    text += (f"{'' if gate_on else 'Warning: '}The last published SDK could not be read ({why}), so whether its types "
-             f"kept their shape and need a new wire `REVISION` is not known.{' The gate fails without that check.' if gate_on else ''}\n")
+    """The API changed, and a published SDK, whose items must stay, or the last one, whose types must keep their shape
+    and whose wire revision a grown type must not share, could not be read: a failure with the gate on, which can't
+    pass what it never compared."""
+    text += (f"{'' if gate_on else 'Warning: '}A published SDK could not be read ({why}), so whether the mods made with "
+             f"it still compile, and whether a type needs a new wire `REVISION`, is not known.{' The gate fails without that check.' if gate_on else ''}\n")
     return (1 if gate_on else code), text
 
 
@@ -401,7 +523,7 @@ def main() -> int:
             sha, why = None, f"the base could not be fetched: {error}"
         if sha:
             fetched = time.monotonic() - started
-            historical, unread = None, None
+            historical, unread, published = None, None, []
             # A note may be of a change since that SDK, a grown type needs a revision it lacks, and the types it has
             # keep their shape.
             changed = True
@@ -413,7 +535,9 @@ def main() -> int:
                         historical = historical_surface(tool, previous, work)
                     else:
                         unread = "no published SDK's tag was found"
-            except (OSError, subprocess.CalledProcessError, ValueError) as error:
+                if api and not unread:
+                    published = published_surfaces(work)
+            except (OSError, subprocess.CalledProcessError, KeyError, ValueError) as error:
                 unread = str(error)
             store = os.environ.get("WIRE_LAYOUTS_STORE")
             timed = []
@@ -424,10 +548,7 @@ def main() -> int:
                     return compiled_layouts(sha, work, Path(store) if store else None)
                 finally:
                     timed.append(time.monotonic() - began)
-            if historical is None:
-                code, text = report(tool, work / "base", ROOT, work, gate_on, layouts)
-            else:
-                code, text = report(tool, work / "base", ROOT, work, gate_on, layouts, historical)
+            code, text = report(tool, work / "base", ROOT, work, gate_on, layouts, historical, published)
             if unread and changed:
                 code, text = unchecked_sdk(gate_on, code, text, unread)
             text = gate_changed(sha) + text

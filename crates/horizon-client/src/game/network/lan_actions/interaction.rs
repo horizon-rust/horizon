@@ -2094,6 +2094,8 @@ mod provenance_tests {
                 })
                 .unwrap();
             game.as_guest(12, |_| {}).unwrap();
+            // The result is offered before it can be taken.
+            game.guest_craft_result(12);
             let grid = game
                 .lan
                 .as_ref()

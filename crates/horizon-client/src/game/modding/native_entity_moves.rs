@@ -174,6 +174,10 @@ impl Game<'_> {
                 // The server already knows about this translation, but not any walking
                 // the client hasn't reported, or a local obstruction the server didn't see.
                 remote.position_sender.displace_baseline(delta);
+                // And the base a relative teleport counts from after a client mod's move.
+                if let Some(base) = remote.local_position_base.as_mut() {
+                    *base = base.add_vector(delta);
+                }
                 if moved.subtract(delta).length_squared() > 1.0e-12 {
                     remote.position_sender.request_position();
                 }
@@ -191,7 +195,7 @@ impl Game<'_> {
         Ok(())
     }
 
-    fn with_displacement_motion<R>(
+    pub(super) fn with_displacement_motion<R>(
         &mut self,
         f: impl FnOnce(&mut MotionWorld<'_, '_, '_>) -> R,
     ) -> R {
@@ -450,7 +454,7 @@ impl Game<'_> {
                 .and_then(|m| m.attribute("minecraft:step_height").ok())
                 .map_or(0.6, |v| v as f32);
             let mut entities = Vec::new();
-            self.guest_entity_collisions(&mut entities);
+            self.guest_entity_collisions(&mut entities, &mut Vec::new());
             let context = CollisionContext::position(start.y)
                 .with_descending(guest.sneaking)
                 .with_entity_kind(EntityContextKind::Player);
@@ -932,7 +936,11 @@ impl Game<'_> {
     }
     /// Changes a player's velocity with `change` and sends their client the
     /// result: the acting player's record (`Target::Player`) or a guest's.
-    fn native_player_motion(&mut self, target: Target, change: impl FnOnce(Vec3) -> Vec3) -> bool {
+    pub(super) fn native_player_motion(
+        &mut self,
+        target: Target,
+        change: impl FnOnce(Vec3) -> Vec3,
+    ) -> bool {
         let conn = match target {
             Target::Player => self.lan_acting,
             Target::Guest(conn) => Some(conn),

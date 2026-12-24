@@ -348,7 +348,7 @@ pub(super) struct PotionCloud {
     /// `AreaEffectCloud.owner`'s stored UUID (`EntityReference`): the live
     /// `owner`/`guest` it resolves to at load, and again at each dose while
     /// unresolved (the owner may load after the cloud).
-    owner_uuid: Option<[i32; 4]>,
+    pub(super) owner_uuid: Option<[i32; 4]>,
     /// `PotionContents.customColor` is present, even at the base colour:
     /// present is not equal to absent, so the save gate writes it.
     has_custom_color: bool,
@@ -456,6 +456,8 @@ pub(super) struct PotionOwner {
     /// On a server, the guest (by connection) who threw it: whose kill the mobs it hurts are
     /// (`LivingEntity.lastHurtByPlayer`).
     guest: Option<u32>,
+    /// Its entity id, 0 when it is not known: the `DamageSource.getEntity` a hit's hooks hear.
+    entity: i32,
 }
 impl PotionOwner {
     /// The owner as a damage source's causing entity.
@@ -919,6 +921,13 @@ impl PotionState {
     }
 }
 
+/// The drinks whose own effects `Game::drink` gives.
+pub(super) fn is_drink(stack: &ItemStack) -> bool {
+    matches!(
+        &*stack.item,
+        "minecraft:potion" | "minecraft:ominous_bottle"
+    )
+}
 /// The entity type of a thrown potion or bottle.
 fn thrown_kind(kind: &str) -> &'static str {
     match kind {
@@ -960,9 +969,11 @@ impl Game<'_> {
     /// Right-click with a potion, splash/lingering potion or glass bottle.
     pub(super) fn use_potion_item(&mut self, stack: &ItemStack) -> horizon_client::Result<bool> {
         match &*stack.item {
+            // `Item.use`, as for any consumable: nothing without the component, and a
+            // stack with a `food` of its own only for a player who can eat it.
             "minecraft:potion" | "minecraft:ominous_bottle" => {
-                self.start_using_item();
-                Ok(true)
+                let info = self.items().get(&stack.item).cloned();
+                Ok(info.is_some_and(|info| self.start_eating(&info)))
             }
             "minecraft:splash_potion"
             | "minecraft:lingering_potion"
@@ -1167,8 +1178,7 @@ impl Game<'_> {
     }
     /// Drinking a potion while right-click is held; true when handled.
     pub(super) fn tick_drinking(&mut self, slot: usize, ticks: u32, stack: &ItemStack) -> bool {
-        let ominous = &*stack.item == "minecraft:ominous_bottle";
-        if &*stack.item != "minecraft:potion" && !ominous {
+        if !is_drink(stack) {
             return false;
         }
         // the duration the use started with (32, as a mod's Start or Tick left it).
@@ -1199,21 +1209,25 @@ impl Game<'_> {
     /// `PotionItem.finishUsingItem` (and `OminousBottleItem`'s) of `stack` in
     /// `slot`, the use complete: false for anything else.
     pub(super) fn finish_drinking(&mut self, slot: usize, stack: &ItemStack) -> bool {
-        let ominous = &*stack.item == "minecraft:ominous_bottle";
-        if &*stack.item != "minecraft:potion" && !ominous {
+        if !is_drink(stack) {
             return false;
         }
-        let eye = self.eye_position().unwrap_or_default();
         self.using = None;
         self.send_use_item_complete();
+        self.drink(slot, stack);
+        true
+    }
+    /// `Consumable.onConsume` of the potion or ominous bottle `stack` in `slot`.
+    pub(super) fn drink(&mut self, slot: usize, stack: &ItemStack) {
+        let eye = self.eye_position().unwrap_or_default();
         // Consumable.onConsume: the used statistic and the consume_item
         // trigger, with the stack as drunk (before it shrinks).
         self.award_stat("used", &stack.item, 1);
         self.trigger_item("minecraft:consume_item", stack);
         self.post_entity_event("minecraft:drink", horizon_client::mobs::Who::Player);
-        if ominous {
+        if &*stack.item == "minecraft:ominous_bottle" {
             self.drink_ominous_bottle(slot, stack);
-            return true;
+            return;
         }
         // PotionContents.onConsume: the potion's and the custom effects, at the
         // stack's POTION_DURATION_SCALE, each with its own flags.
@@ -1241,7 +1255,6 @@ impl Game<'_> {
                 self.spawn_item(rest, eye, [0.0, 0.1, 0.0], 40);
             }
         }
-        true
     }
     /// `Arrow.doPostHurtEffects` and `SpectralArrow.doPostHurtEffects`: the
     /// arrow's item gives its target Glowing (spectral) or its potion contents
@@ -1364,6 +1377,10 @@ impl Game<'_> {
         }
     }
     pub(super) fn apply_effect_action(&mut self, action: EffectAction) {
+        self.apply_effect_action_by(action, 0);
+    }
+    /// [`Self::apply_effect_action`] of an effect the entity `causing` put on them (0 for none).
+    fn apply_effect_action_by(&mut self, action: EffectAction, causing: i32) {
         let action = match action {
             EffectAction::Heal(mut amount) => {
                 if let Some(player) = self.player.as_ref() {
@@ -1411,13 +1428,16 @@ impl Game<'_> {
             EffectAction::Hurt(source, amount) => {
                 let mut canceled = false;
                 if let Some(id) = self.motion.health.damage.id(source)
-                    && let Ok(o) = p.hurt_blocking(
+                    && let Ok(o) = p.hurt_caused_by(
                         crate::game::entity::damage_level_of!(self, scoped on player),
                         &self.motion.health,
                         rules,
                         id,
                         amount,
                         None,
+                        false,
+                        causing,
+                        false,
                     )
                 {
                     canceled = o.canceled;
@@ -2247,6 +2267,9 @@ impl Game<'_> {
                 name: owner,
                 attacker: None,
                 guest,
+                entity: thrower
+                    .and_then(|_| self.player_entity_id_by_connection(guest))
+                    .unwrap_or(0),
             };
             self.splash(&stack, at, mob, block, age, &owner, silent, motion);
             if item != "minecraft:experience_bottle" {
@@ -2579,6 +2602,7 @@ impl Game<'_> {
         // else the cloud.
         let mut cloud_owner = self.potion_owner(owner, guest);
         cloud_owner.name.get_or_insert_with(|| source.clone());
+        let attack = self.attack_of(cloud_owner.entity);
         // MobEffectInstance.withScaledDuration: floor(duration * scale), at least 1; an infinite
         // effect stays infinite.
         let scaled = |duration| horizon_client::effects::scaled_duration(duration, duration_scale);
@@ -2590,7 +2614,9 @@ impl Game<'_> {
                     };
                     if e.instant {
                         if let Some(a) = horizon_client::effects::instant(id, *amp, 0.5) {
-                            g.apply_indirect_effect_action(a, &cloud_owner);
+                            g.with_attack(attack.clone(), |g| {
+                                g.apply_indirect_effect_action(a, &cloud_owner);
+                            });
                         }
                     } else {
                         let mut instance = EffectInstance::new(e.id, scaled(*duration), *amp);
@@ -2629,7 +2655,7 @@ impl Game<'_> {
                                 // HealOrHarmMobEffect.applyInstantaneousEffect: indirectMagic(cloud, owner).
                                 let source = Damage::indirect_magic(owner, at);
                                 let hurt = m.damage_by(
-                                    crate::game::entity::damage_level_of!(self, scoped),
+                                    crate::game::entity::damage_level_of!(self, &attack),
                                     amount(6),
                                     source,
                                     "minecraft:area_effect_cloud",
@@ -2896,7 +2922,7 @@ impl Game<'_> {
             }
             a => a,
         };
-        self.apply_effect_action(a);
+        self.apply_effect_action_by(a, owner.entity);
     }
     /// A splash potion's effects on the player in place, by their distance,
     /// for the stack's `potion_duration_scale`. `ThrownSplashPotion.onHitAsPotion`
@@ -2976,6 +3002,7 @@ impl Game<'_> {
                     attacker: None,
                     player: true,
                     guest,
+                    entity: self.player_entity_id_by_connection(guest).unwrap_or(0),
                 }
             }
             Some(Who::Mob(id)) => PotionOwner {
@@ -2983,6 +3010,7 @@ impl Game<'_> {
                 attacker: Some(id),
                 player: false,
                 guest: None,
+                entity: id as i32,
             },
             None => PotionOwner::default(),
         }
@@ -3156,8 +3184,18 @@ impl Game<'_> {
                 hits.push((i, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
-        self.for_each_player_meeting(reach, |g| {
-            g.splash_on_player(&effects, at, age, owner, duration_scale)
+        // The thrower's attack, for each player's own turn. A potion that lands in its own tick
+        // has none around it; one nobody threw goes on in what is there, which names the potion.
+        let attack = match owner.entity {
+            0 => None,
+            id if self.combat.attack().attacker == id => Some(self.current_attack()),
+            id => Some(self.attack_of(id)),
+        };
+        self.for_each_player_meeting(reach, |g| match &attack {
+            Some(attack) => g.with_attack(attack.clone(), |g| {
+                g.splash_on_player(&effects, at, age, owner, duration_scale)
+            }),
+            None => g.splash_on_player(&effects, at, age, owner, duration_scale),
         });
         for (i, intensity, inverted) in hits {
             for e in &effects {
@@ -4380,13 +4418,14 @@ mod tests {
         guest.load_timeout = 0;
         guest.health = 20.0;
         game.lan.as_mut().unwrap().hub.guests.push(guest);
-        // The guest's potion coming back down on them, already clear of the
-        // box it was thrown from (feet at 100, head at 101.8).
+        // The guest's potion coming back down on them (feet at 100, head at
+        // 101.8), from high enough to leave its owner first: its box widened
+        // by a block must clear theirs (`Projectile.checkLeftOwner`).
         let stack =
             ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:regeneration");
         let mut potion = Projectile::new(
             ProjectileKind::Potion(Box::new(stack), false),
-            Vec3::new(0.5, 103.0, 0.5),
+            Vec3::new(0.5, 105.0, 0.5),
             Some(Who::Player),
         );
         potion.velocity = Vec3::new(0.0, -0.3, 0.0);
