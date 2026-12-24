@@ -2298,3 +2298,43 @@ fn a_masked_choice_samples_each_branch_only_where_it_is_chosen() {
     // Both branches were the first cell's branch somewhere.
     assert_eq!(starts_inside, [true; 2]);
 }
+
+#[test]
+fn masked_choice_ignores_failures_outside_requested_cells() {
+    let bad = Arc::new(GradientSampler::new(
+        Axis::X,
+        TilingMode::Repeat,
+        0,
+        0,
+        0.0,
+        1.0,
+    ));
+    let choice = RangeChoiceSampler {
+        input: Arc::new(GradientSampler::new(
+            Axis::Y,
+            TilingMode::ClampToEdge,
+            0,
+            1,
+            0.0,
+            1.0,
+        )),
+        min_inclusive: 0.5,
+        max_exclusive: 1.5,
+        when_in_range: Arc::new(ConstantSampler(7.0)),
+        when_out_of_range: bad,
+    };
+    let volume = DensityVolume::new([2, 2, 1], [0; 3], [1; 3]).unwrap();
+    let mut context = SamplerContext::default();
+    let mut result = [0.0; 4];
+    choice
+        .sample_needed(&mut context, &mut result, volume, &[0, 2])
+        .unwrap();
+    assert_eq!(result[3], 7.0);
+    choice
+        .sample_needed(&mut context, &mut result, volume, &[0, 0])
+        .unwrap();
+    assert_eq!(
+        choice.sample_needed(&mut context, &mut result, volume, &[0, 1]),
+        Err(SampleError::ZeroGradientPeriod)
+    );
+}

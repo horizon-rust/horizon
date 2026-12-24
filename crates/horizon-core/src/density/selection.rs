@@ -456,13 +456,32 @@ impl RangeChoiceSampler {
         needed: Option<&[u64]>,
     ) -> Result<(), SampleError> {
         check_exact_buffer(buffer, volume)?;
+        let first_index = if let Some(mask) = needed {
+            let height = volume.sizes()[1];
+            let valid = u64::MAX >> (64 - height);
+            let Some(index) = mask
+                .iter()
+                .take(volume.size() / height)
+                .enumerate()
+                .find_map(|(column, bits)| {
+                    let bits = bits & valid;
+                    (bits != 0).then(|| column * height + bits.trailing_zeros() as usize)
+                })
+            else {
+                return Ok(());
+            };
+            index
+        } else {
+            0
+        };
         context.with_buffer(volume.size(), |context, input| {
             sample_with(&*self.input, context, input, volume, needed)?;
-            // The first cell selects the branch that writes directly into the result.
+            // A masked selector may leave every other cell untouched.
+            // Only requested cells can decide which branches run.
             // A uniform selector never evaluates the other branch. A caller that reads the whole
             // volume gets the first branch over the whole volume, like vanilla; one that asks
             // for some Ys gets each branch only where it is chosen.
-            let inside = self.contains(input[0]);
+            let inside = self.contains(input[first_index]);
             let (first, other) = if inside {
                 (&self.when_in_range, &self.when_out_of_range)
             } else {
@@ -474,12 +493,16 @@ impl RangeChoiceSampler {
                 self.choose_constant(buffer, input, value, !inside);
                 return Ok(());
             }
-            let mixed = self.any_selects(input, !inside);
+            let mixed = needed.is_some() || self.any_selects(input, !inside);
             let mask = if mixed {
                 self.needed_by(input, volume, needed, !inside)
             } else {
                 None
             };
+            let mixed = mixed
+                && mask
+                    .as_ref()
+                    .is_none_or(|m| m.iter().any(|&bits| bits != 0));
             if let Some(value) = first.uniform_value(context, volume) {
                 if !mixed {
                     buffer.fill(value);
