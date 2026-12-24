@@ -57,13 +57,21 @@ fn invalid_selector(
             {
                 return Some(format!("Invalid selector component: {source}: {why}"));
             }
-            o.iter()
-                .filter(|(field, _)| match field.as_str() {
-                    "separator" => matches!(kind, "selector" | "nbt"),
-                    "with" => kind == "translatable",
-                    _ => true,
-                })
-                .find_map(|(_, x)| invalid_selector(x, reg))
+            // Only descend into component-valued fields of the selected codecs.
+            o.iter().find_map(|(field, value)| {
+                let child = match field.as_str() {
+                    "extra" => value,
+                    "separator" if matches!(kind, "selector" | "nbt") => value,
+                    "with" if kind == "translatable" => value,
+                    "hover_event" => match value.get("action")?.as_str()? {
+                        "show_text" => value.get("value").or_else(|| value.get("contents"))?,
+                        "show_entity" => value.get("name")?,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                invalid_selector(child, reg)
+            })
         }
         _ => None,
     }
@@ -972,6 +980,8 @@ mod tests {
     #[test]
     fn a_field_the_contents_do_not_have_is_not_compiled() {
         for unused in [
+            r#"{"text":"hi","unused":{"selector":"@z"}}"#,
+            r#"{"text":"hi","hover_event":{"action":"show_text","value":"ok","unused":{"selector":"@z"}}}"#,
             r#"{"text":"x","selector":"@a[x"}"#,
             r#"{"text":"x","separator":{"selector":"@a[x"}}"#,
             r#"{"text":"x","with":[{"selector":"@a[x"}]}"#,
@@ -981,6 +991,7 @@ mod tests {
             assert_eq!(check(unused), None, "{unused}");
         }
         for used in [
+            r#"{"text":"hi","hover_event":{"action":"show_entity","name":{"selector":"@z"}}}"#,
             r#"{"text":"x","extra":[{"selector":"@a[x"}]}"#,
             r#"{"translate":"x","with":[{"selector":"@a[x"}]}"#,
             r#"{"selector":"@a","separator":{"selector":"@a[x"}}"#,
