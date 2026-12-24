@@ -86,6 +86,9 @@ struct Open {
     /// `shouldRenderSaddleSlot` / `shouldRenderArmorSlot`.
     show_saddle: bool,
     show_armor: bool,
+    /// The mount's inventory was replaced under the menu
+    /// (`AbstractHorse.hasInventoryChanged`): the next tick closes it.
+    replaced: bool,
 }
 
 /// `EntityTypeTags.CAN_WEAR_HORSE_ARMOR`.
@@ -147,6 +150,7 @@ impl Game<'_> {
             items,
             show_saddle: shows_saddle(species),
             show_armor,
+            replaced: false,
         });
         self.show_mount_menu();
     }
@@ -182,6 +186,7 @@ impl Game<'_> {
             items: vec![None; columns * 3],
             show_saddle: shows_saddle(species),
             show_armor: shows_body(species),
+            replaced: false,
         });
         self.show_mount_menu();
         true
@@ -244,18 +249,34 @@ impl Game<'_> {
         let Some(open) = self.mount_menu.open.as_ref() else {
             return;
         };
-        let mob = open.mob;
+        let (mob, replaced) = (open.mob, open.replaced);
         let mount = self
             .mount_mob_index(mob)
             .map(|i| (self.mobs[i].alive(), self.mobs[i].bounds()));
         let valid = match mount {
-            Some((true, bounds)) => self.within_entity_interaction_range(&bounds, 4.0),
+            Some((true, bounds)) if !replaced => self.within_entity_interaction_range(&bounds, 4.0),
             _ => false,
         };
         if !valid {
             self.close_container();
             self.set_screen(Screen::Playing);
             self.capture(true);
+        }
+    }
+    /// A command wrote mount `id`'s chest: an open menu's copy takes the new
+    /// contents, so closing it doesn't put the old ones back.
+    pub(super) fn mount_menu_written(&mut self, id: u32, replaced: bool) {
+        if self.remote.is_some() || self.mount_menu.opened_mob() != Some(id) {
+            return;
+        }
+        let Some(index) = self.mount_mob_index(id) else {
+            return;
+        };
+        let mut items = self.mobs[index].extra.items.clone();
+        items.resize(CHEST_SIZE, None);
+        if let Some(open) = self.mount_menu.open.as_mut() {
+            open.items = items;
+            open.replaced |= replaced;
         }
     }
     /// Closing the screen keeps what is in the slots on the mount.

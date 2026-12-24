@@ -1,0 +1,1 @@
+horizon-client game::commands::items::mount_chest_tests::item_commands_put_a_chest_on_a_donkey_fill_it_and_take_it_off lib daily resources
