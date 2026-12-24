@@ -167,7 +167,7 @@ impl Game<'_> {
     }
     /// `ComponentArgument.getResolvedComponent` as the component tree a boss
     /// bar, objective, score or team stores.
-    pub(in crate::game) fn resolve_component(
+    pub(in crate::game) fn resolve_stored_component(
         &mut self,
         value: serde_json::Value,
     ) -> R<serde_json::Value> {
