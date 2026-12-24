@@ -579,8 +579,12 @@ jobs:
           content=$!
           cargo +stable test --locked --workspace --doc > "$logs/doc.log" 2>&1 &
           doc=$!
+          # A native and a real wasm mod sharing capabilities (extension_pair.rs): it passes without running unless
+          # the wasm mod and the shared std are built, which only this phase does.
+          tools/ci/extension_pair.sh > "$logs/extension-pair.log" 2>&1 &
+          pair=$!
           status=0
-          for phase in unit:$unit content-root:$content doc:$doc; do
+          for phase in unit:$unit content-root:$content doc:$doc extension-pair:$pair; do
             name=${phase%%:*}
             if wait "${phase#*:}"; then
               echo "::group::$name tests passed"
