@@ -946,6 +946,49 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
     }
 
+    /// `BrittleIceBlock.stepOn`, after `shouldEntityIncreaseCracking`: a step
+    /// cracks the ice unless it already has a tick waiting, which holds it for
+    /// 24 ticks. Ice that breaks cracks the brittle ice around it
+    /// (`CrackingIceBlock.propagateMelting`).
+    pub(crate) fn brittle_ice_step(&mut self, pos: BlockPos) {
+        let b = self.b;
+        let state = self.state(pos);
+        if !b.data(state).is(Class::BrittleIce) {
+            return;
+        }
+        let block = b.block(state);
+        if self.ticks.has_block_tick(pos, block) {
+            return;
+        }
+        if self.brittle_slightly_melt(pos, state) {
+            for direction in Direction::ALL {
+                let at = rel(pos, direction);
+                let neighbour = self.state(at);
+                if b.is_block(neighbour, block) && !self.brittle_slightly_melt(at, neighbour) {
+                    self.schedule_tick(at, block, 24);
+                }
+            }
+        }
+        self.schedule_tick(pos, block, 24);
+    }
+    /// `CrackingIceBlock.slightlyMelt` as brittle ice has it: whether it broke.
+    fn brittle_slightly_melt(&mut self, pos: BlockPos, state: BlockStateId) -> bool {
+        let b = self.b;
+        let age = b.table.int(state, b.props.age);
+        if age >= 3 {
+            // `BrittleIceBlock.melt`.
+            self.destroy_block(pos, false, 512);
+            return true;
+        }
+        self.set_block(pos, b.table.set_int(state, b.props.age, age + 1), 2);
+        self.sound(pos, &"minecraft:block.brittle_ice.crack".into(), 1.0, 1.0);
+        if age == 0 {
+            self.level_event(2014, pos, state.0 as i32);
+        }
+        self.game_event_state(pos, "minecraft:block_change", state);
+        false
+    }
+
     // ---- crops and plants ----
 
     /// `CropBlock.getGrowthSpeed`.
@@ -2064,9 +2107,10 @@ impl Behaviours {
                 b.sim(level, ticks).fluid_tick(pos)
             });
         } else {
-            let Ok(Some(tick)) = ticks.blocks.next_tick() else {
+            let Ok(Some(mut tick)) = ticks.blocks.next_tick() else {
                 return false;
             };
+            tick.pos = ticks.in_view(tick.pos);
             self.sim(level, ticks).run_due_block_tick(tick);
         }
         true
@@ -2108,20 +2152,44 @@ impl Behaviours {
         ticks: &mut Ticks,
         chunk: ChunkPos,
     ) {
+        self.tick_chunks_precipitation(level, ticks, &[(chunk.x, chunk.z)], |_| false);
+    }
+    /// [`Self::tick_chunk_precipitation`] for each of `chunks` in order, the draws that miss
+    /// consumed in one run. After a precipitation tick `changed` is asked; when it says so,
+    /// that chunk's draws are finished and its index returned: the caller runs the rest of its
+    /// tick and goes on from the next chunk.
+    pub fn tick_chunks_precipitation<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        chunks: &[(i32, i32)],
+        mut changed: impl FnMut(&L) -> bool,
+    ) -> Option<usize> {
         let speed = level.game_rules().random_tick_speed;
         if speed <= 0 {
-            return;
+            return None;
         }
-        let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
-        horizon_threads::work::set_chunk(chunk.x, chunk.z);
-        for _ in 0..speed {
-            if level.random().next_int_bound(48).unwrap_or(1) == 0 {
-                let pos = ticks.block_random_pos(min_x, 0, min_z, 15);
-                if let Some(info) = level.precipitation(pos) {
-                    self.sim(level, ticks).precipitation_tick(info);
+        let speed = speed as u64;
+        let mut end = chunks.len() as u64 * speed;
+        let (mut drawn, mut stopped) = (0, None);
+        while drawn < end {
+            let Some(misses) = level.random().skip_nonzero_draws(48, end - drawn) else {
+                break;
+            };
+            let index = ((drawn + misses) / speed) as usize;
+            drawn += misses + 1;
+            let (x, z) = chunks[index];
+            horizon_threads::work::set_chunk(x, z);
+            let pos = ticks.block_random_pos(x * 16, 0, z * 16, 15);
+            if let Some(info) = level.precipitation(pos) {
+                self.sim(level, ticks).precipitation_tick(info);
+                if stopped.is_none() && changed(level) {
+                    stopped = Some(index);
+                    end = (index as u64 + 1) * speed;
                 }
             }
         }
+        stopped
     }
     /// [`Self::tick_chunk_random`], where `next_ticking` may also give the
     /// section's [`RandomTickMask`]: a drawn position in a clear group is not
@@ -2161,6 +2229,8 @@ impl Behaviours {
         // still in flight, as `PistonBaseBlock.checkIfExtend`
         // (PistonBaseBlock.java:108) asks.
         let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
+        // The precipitation draws name their chunk only where one hits.
+        horizon_threads::work::set_chunk(chunk.x, chunk.z);
         let mut from = level.min_y();
         let mut mask = None;
         while let Some((min_y, update)) = next_ticking(level, from) {
@@ -2265,14 +2335,16 @@ impl Behaviours {
         tick: ScheduledTick,
         run: impl FnOnce(&Behaviours, &mut L, &mut Ticks, BlockPos, crate::fluid::FluidState) -> bool,
     ) {
-        let state = level.block_state(tick.pos);
-        horizon_threads::work::set_chunk(tick.pos.x >> 4, tick.pos.z >> 4);
+        // Queued by stored position: the tick runs at the alias in view.
+        let pos = ticks.in_view(tick.pos);
+        let state = level.block_state(pos);
+        horizon_threads::work::set_chunk(pos.x >> 4, pos.z >> 4);
         horizon_threads::work::set_block(self.block(state).0);
         let fluid = self.fluid(state);
         if TickTypeId(fluid.kind().tick_type_id()) == tick.kind {
             let deferred = super::change_cause::scope(
                 || super::change_cause::ChangeCause::Fluid,
-                || run(self, level, ticks, tick.pos, fluid),
+                || run(self, level, ticks, pos, fluid),
             );
             if deferred {
                 ticks.fluids.defer(tick);

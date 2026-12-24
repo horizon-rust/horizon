@@ -40,7 +40,7 @@ and an area. There are two kinds:
 | `StatusRows` | the survival rows above the hotbar (health with its absorption rows, armour, food or the mount's hearts, air), from the highest row's top to the view's bottom, as `hud_layout::draws_top` reports them; `room.bottom()` is the lowest y an overlay may reach |
 
 `Game::hud_room` (`crates/horizon-client/src/game/interface/hud_room.rs`) gathers what is showing.
-Nothing shows while F1 or Replay Studio hides the HUD, or off a world. `hud` empties `ui.room` at
+Nothing shows while F1 or a playing replay hides the HUD, or off a world. `hud` empties `ui.room` at
 the start of every frame, and `hud_layers` fills it in before the world's HUD draws, so every
 overlay in the frame reads the same room and never a stale one.
 
@@ -439,6 +439,9 @@ Polytone config entries, a page per section, with Undo from a snapshot taken whe
    Right), `Slider`, `Binding`, `Read` (a value the focus reaches, which nothing presses), `Press` or
    `Note`. A row says what it does (`about`), what its chosen value does (`chosen`), and why it is greyed
    (`blocked`); the strip shows them and the search finds them.
+   `default` is what a row would read at its default: the strip says it.
+   `segments` shows a `Choice`'s values side by side to
+   pick with one press (`Screen::pick`), and falls back to `<` `>` where they don't fit.
 3. **Say what a press does** in `press`, `slide`, `wheel_step` and, for a binding row's reset button,
    `reset`, as `Output`s: an `Event` for the game, `Push` another page, `Done`. The shell has already
    played the click. `side` gives lines to show under the page list, such as whose settings these are

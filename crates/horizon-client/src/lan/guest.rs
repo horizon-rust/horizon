@@ -16,7 +16,7 @@ use horizon_core::{
     position::BlockPos,
 };
 use horizon_protocol::{
-    attachment_sync, head_rotation_sync,
+    attachment_sync, exhaustion_sync, head_rotation_sync,
     item::Stack,
     packets::{
         configuration::{ClientInformation, CustomPayload},
@@ -77,6 +77,8 @@ pub struct SavedBody {
     /// `Entity.tickCount`: lived ticks of the player body (carried in memory
     /// across swaps; defaults to 0 when loaded from a player file).
     pub tick_count: i32,
+    /// `NoGravity`: the body never falls (`LivingEntity.getDefaultGravity`).
+    pub no_gravity: bool,
     /// `Invulnerable` and its `invulnerableTime` window (arismoko/horizon#916), the same
     /// tags the host's own save keeps.
     pub invulnerable: bool,
@@ -103,6 +105,7 @@ impl SavedBody {
             food_tick_timer: motion.health.food.timer,
             ticks_frozen: motion.ticks_frozen,
             tick_count: motion.health.tick_count,
+            no_gravity: motion.no_gravity,
             invulnerable: motion.health.permanently_invulnerable,
             invulnerable_time: motion.health.invulnerable_time,
             impulse: motion.impulse,
@@ -120,6 +123,7 @@ impl SavedBody {
         motion.health.food.timer = self.food_tick_timer;
         motion.ticks_frozen = self.ticks_frozen;
         motion.health.tick_count = self.tick_count;
+        motion.no_gravity = self.no_gravity;
         motion.health.permanently_invulnerable = self.invulnerable;
         motion.health.invulnerable_time = self.invulnerable_time;
         motion.impulse = self.impulse;
@@ -205,7 +209,7 @@ pub enum InboxItem {
     ),
     Raw(
         Box<crate::raw_payloads::Delivery>,
-        crate::net::ingress::ReceiveLease<super::NetEvent>,
+        Option<crate::net::ingress::ReceiveLease<super::NetEvent>>,
     ),
     /// An acknowledgement retained while the player was frozen in a handover: the engine
     /// handles it without asking the `serverbound_packet` listeners, which never hear it.
@@ -266,6 +270,16 @@ pub fn trace_movement() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("HORIZON_TRACE_MOVEMENT").is_some_and(|v| v == "1"))
 }
 
+/// The server's distances, as a client was told them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Distances {
+    /// The view distance, which the client's own is held to.
+    pub view: i32,
+    /// The chunk radius: the view, or the far ring's.
+    pub radius: i32,
+    pub simulation: i32,
+}
+
 pub struct Guest {
     /// Identity generation and journal binding
     pub residency: crate::join_seq::residency::member::Member,
@@ -284,6 +298,9 @@ pub struct Guest {
     pub chain: horizon_protocol::secure_chat::Chain,
     pub last_seen: horizon_protocol::secure_chat::LastSeenValidator,
     pub signatures: horizon_protocol::secure_chat::SignatureCache,
+    /// The message command (`/say`, `/me`, `/msg`) this player's packet left
+    /// for the hub to send (`super::hub::chat::PendingChat`).
+    pub chat: Option<super::hub::chat::PendingChat>,
     /// The hub tick the player was placed on: chunks go out from the tick
     /// after next, behind the first doTick's packets, as vanilla's do.
     pub placed_at: u64,
@@ -317,12 +334,21 @@ pub struct Guest {
     /// A mod's personal sidebar is on this client (`Game::native_sidebar`); it is gone with the
     /// connection.
     pub personal_sidebar: bool,
+    /// The number of the last personal sidebar sent or taken away, 0 before the first
+    /// (`Game::sidebar_send`).
+    pub personal_sidebar_number: u64,
     /// A mod's one-shot sidebar objective is on this client (`Game::native_send_sidebar`),
     /// apart from the personal one; it is gone with the connection.
     pub sent_sidebar_exists: bool,
+    /// As `personal_sidebar_number`, of the one-shot sidebar.
+    pub sent_sidebar_number: u64,
     /// The one-shot sidebar uses slot 1 or is waiting for the managed sidebar to clear.
     /// A world write to slot 1 ends that claim without removing the objective.
     pub sent_sidebar_claims_slot: bool,
+    /// The display slots whose per-viewer objective (`set_display_score`) this client already holds,
+    /// each with the holders that have a score on it.
+    /// It follows the connection across a hub hand-off and is gone when the connection ends.
+    pub display_objectives: crate::fast_hash::FxHashMap<u8, crate::fast_hash::FxHashSet<String>>,
     pub uuid: u128,
     pub name: String,
     /// The properties the player logged in with (`ServerPlayer.getGameProfile`).
@@ -348,6 +374,9 @@ pub struct Guest {
     pub recipe_sync: super::recipes::PlayerRecipeSync,
     /// The chunk radius this client is sent.
     pub view_distance: i32,
+    /// The server's distances this client knows, from Login on: how a hub that takes the player over sees that
+    /// they changed on the way.
+    pub(super) distances_told: Option<Distances>,
     pub position: [f64; 3],
     /// Where the player's chunk tickets stay while they are not at `position`.
     /// `None`: they are at `position`'s chunk. `Some(chunk)`: a teleport sent
@@ -420,6 +449,11 @@ pub struct Guest {
     /// Pending ClientboundPlayerPositionPacket id; movement is ignored until
     /// the client accepts it (ServerGamePacketListenerImpl.awaitingPositionFromClient).
     pub awaiting_teleport: Option<(i32, [f64; 3])>,
+    /// The first tick-end `Ping` sent strictly *after* the currently awaited
+    /// `Clientbound::PlayerPosition` packet. Over FIFO TCP, clients process `Ping` in
+    /// order after `PlayerPosition`; until `record.seen() >= Some(barrier)`, the teleport
+    /// has not round-tripped yet and resending with a rotated id would livelock it.
+    pub teleport_barrier_ping: Option<u64>,
     /// Whether a teleport was awaited when each `UseItemOn` still in the game's queue was read: the acceptance behind
     /// it in the same batch clears `awaiting_teleport` before the game handles the use, which vanilla judges in
     /// packet order (`handleUseItemOn`).
@@ -520,9 +554,8 @@ pub struct Guest {
     /// It accepted a move since the last entity range checks
     /// (ServerChunkCache.move), which then check all of its pairs again.
     pub moved: bool,
-    /// The players a native mod hid from it (`Hub::hidden`) that its player
-    /// list no longer has.
-    pub tab_hidden: crate::fast_hash::FxHashSet<u128>,
+    /// Its client's player list (`Hub::sync_tab_list`).
+    pub(super) tab: super::hub::TabState,
     /// The client finished loading terrain (ServerboundPlayerLoadedPacket).
     pub loaded: bool,
     /// Since it joined or respawned, the client hasn't said it loaded the level
@@ -545,6 +578,9 @@ pub struct Guest {
     pub sent_chunks: crate::fast_hash::FxHashSet<(i32, i32)>,
     /// Sent as far-ring columns and needing a near snapshot on promotion.
     pub far_sent_chunks: crate::fast_hash::FxHashSet<(i32, i32)>,
+    /// The sent columns that went as a reference (`lan::chunk_ref`), with its hash: each may be
+    /// missed once.
+    pub referenced: crate::fast_hash::FxHashMap<(i32, i32), u64>,
     /// The near chunks the mods were told this player watches
     /// (`lan::chunk_watch`); empty while no mod listens.
     pub watched: crate::fast_hash::FxHashSet<(i32, i32)>,
@@ -560,12 +596,22 @@ pub struct Guest {
     /// column cannot starve the columns behind it.
     pub far_retry_deferred: bool,
     /// PlayerChunkSender: batches sent but not yet acknowledged, how many
-    /// may be (1 until the client's first acknowledgement, then 10), the
+    /// may be (1 until the client's first acknowledgement, then up to 10), the
     /// rate the client asks for and the chunks the next batch may hold.
     pub unacknowledged: u32,
     pub max_unacknowledged: u32,
     pub chunks_per_tick: f32,
     pub batch_quota: f32,
+    /// Batches still unacknowledged from before the last view jump: their
+    /// acknowledgements grow neither the rate nor the window.
+    pub stale_batches: u32,
+    /// Whether at least one chunk batch has been sent to this guest since login.
+    pub first_batch_sent: bool,
+    /// Observed baseline unanswered-ping floor for this connection (distinguishes
+    /// naturally high RTT from queue buildup caused by chunk bursts).
+    pub chunk_baseline_pings: Option<u64>,
+    /// Hub tick when `chunk_baseline_pings` last relaxed upward.
+    pub chunk_baseline_tick: u64,
     /// A mod's boxes of its level in which the level's blocks don't stop it (arismoko/horizon#3717): its moves
     /// are checked through them, and its body takes them at each turn. Not saved.
     pub collision_exclusions: horizon_world::collision_exclusions::CollisionExclusions,
@@ -582,6 +628,9 @@ pub struct Guest {
     pub carried_hit: Option<std::sync::Arc<crate::health::AcceptedHit>>,
     /// `Entity.tickCount` across a trip to another level (`ServerPlayer.teleport` keeps the object).
     pub carried_ticks: Option<i32>,
+    /// `Entity.isNoGravity` across a trip to another level: the flag follows
+    /// the same living body, as `carried_ticks` does.
+    pub carried_no_gravity: bool,
     /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
     /// Server ticks `saved_vehicle` has waited, the guest ready to ride, for its vehicle to be in the world.
@@ -662,6 +711,9 @@ pub struct Guest {
     pub menu_state: i32,
     /// `lastSentHealth`, `lastSentFood` and `lastFoodSaturationZero`.
     pub sent_health: Option<(f32, i32, bool)>,
+    /// The exhaustion the player's client was last sent on `horizon:exhaustion_sync`.
+    /// `None` until the first send, and again after a respawn, dimension change or reconnect.
+    pub sent_exhaustion: Option<f32>,
     pub sent_xp: Option<(f32, i32, i32)>,
     /// The score (`Player.DATA_SCORE_ID`) the player's client was last sent.
     pub sent_score: i32,
@@ -670,6 +722,8 @@ pub struct Guest {
     /// defaults until either changes.
     pub sent_air: (i32, f32),
     pub sent_frozen: i32,
+    /// `Entity.DATA_NO_GRAVITY_ID` the player's client was last sent about itself.
+    pub sent_no_gravity: bool,
     /// The shared flags (Entity.DATA_SHARED_FLAGS_ID) the player's client was
     /// last sent about itself.
     pub sent_shared: i8,
@@ -728,6 +782,8 @@ pub struct Guest {
     /// `ServerPlayer.lastKnownClientMovement`: the last move accepted from
     /// their client, zero after a client tick without one.
     pub known_movement: [f64; 3],
+    /// Raised by each [`Self::set_known_movement`].
+    known_movements: u32,
     pub dead: bool,
     /// A cancelled die at non-positive health belongs to this body, across full restores.
     pub death_canceled: bool,
@@ -735,6 +791,9 @@ pub struct Guest {
     /// that waits for the world spawn's chunks is set up there, in whichever region ends up holding the player
     /// (a split, a merge or a hand-off may move them before then).
     pub after_arrival: Option<AfterArrival>,
+    /// What the client sent behind the packet that took the player out of their last game: the game that holds
+    /// them now does it, before anything newer of theirs.
+    pub unhandled: Vec<super::hub::HostEvent>,
     /// `LivingEntity.deathTime`: ticks since the guest died.
     pub death_time: u32,
     /// The player record is materialized for gameplay and handle lookup.
@@ -813,6 +872,9 @@ pub struct Guest {
     pub attachments: horizon_mod_runtime::attachments::ResidentAttachments,
     /// `ServerPlayer.seenCredits`: the end poem has been shown.
     pub seen_credits: bool,
+    /// `ServerPlayer.wonGame`: the End poem is showing. Vanilla has taken the player out of the level;
+    /// the player waits for its client's PERFORM_RESPAWN.
+    pub won_game: bool,
     /// `ServerPlayer.postEffects` and `postEffectsDirty`.
     pub post_effects: Vec<String>,
     pub post_effects_dirty: bool,
@@ -836,6 +898,14 @@ pub struct Guest {
     /// Recipes unlocked since the client was last told
     /// (`ServerRecipeBook.addRecipes` sends them).
     pub recipes_unlocked: Vec<String>,
+}
+
+/// What a client tick left as its player's known movement ([`Guest::end_movement_tick`]).
+#[derive(Clone, Copy, Debug)]
+pub struct TickMovement {
+    known: [f64; 3],
+    /// [`Guest::known_movements`] at its end.
+    movements: u32,
 }
 
 impl Guest {
@@ -1051,6 +1121,7 @@ impl Guest {
             chain: Default::default(),
             last_seen: Default::default(),
             signatures: Default::default(),
+            chat: None,
             placed_at: 0,
             level_entered: 0,
             last_reported: (position, [0.0, 0.0]),
@@ -1065,8 +1136,11 @@ impl Guest {
             disconnect_pending: false,
             leaving: false,
             personal_sidebar: false,
+            personal_sidebar_number: 0,
             sent_sidebar_exists: false,
+            sent_sidebar_number: 0,
             sent_sidebar_claims_slot: false,
+            display_objectives: crate::fast_hash::FxHashMap::default(),
             uuid: j.uuid,
             name: j.name,
             properties: j.properties,
@@ -1079,6 +1153,7 @@ impl Guest {
             jitter_ms: 0,
             last_latency_ms: 0,
             view_distance: i32::from(j.info.view_distance).max(2).min(view_distance),
+            distances_told: None,
             info: j.info,
             brand: j.brand,
             recipe_sync: Default::default(),
@@ -1116,6 +1191,7 @@ impl Guest {
             spawn: None,
             respawn_elsewhere: None,
             awaiting_teleport: None,
+            teleport_barrier_ping: None,
             use_on_waits: VecDeque::new(),
             use_on_waiting: None,
             awaiting_keeps_motion: false,
@@ -1153,7 +1229,7 @@ impl Guest {
             pings: Default::default(),
             new_player: Default::default(),
             moved: false,
-            tab_hidden: Default::default(),
+            tab: Default::default(),
             loaded: false,
             loading: true,
             load_timeout: CLIENT_LOADED_TIMEOUT,
@@ -1163,6 +1239,7 @@ impl Guest {
             center: None,
             sent_chunks: Default::default(),
             far_sent_chunks: Default::default(),
+            referenced: Default::default(),
             watched: Default::default(),
             chunk_queue: Vec::new(),
             far_queue: Vec::new(),
@@ -1173,6 +1250,10 @@ impl Guest {
             max_unacknowledged: 1,
             chunks_per_tick: 9.0,
             batch_quota: 0.0,
+            stale_batches: 0,
+            first_batch_sent: false,
+            chunk_baseline_pings: None,
+            chunk_baseline_tick: 0,
             collision_exclusions: Default::default(),
             tracker: Tracker::default(),
             motion: None,
@@ -1180,6 +1261,7 @@ impl Guest {
             carried_attributes: None,
             carried_hit: None,
             carried_ticks: None,
+            carried_no_gravity: false,
             saved_vehicle: None,
             saved_vehicle_waited: 0,
             logs_kept: None,
@@ -1218,10 +1300,12 @@ impl Guest {
             sent_carried: Some(None),
             menu_state: 0,
             sent_health: None,
+            sent_exhaustion: None,
             sent_xp: None,
             sent_score: 0,
             sent_air: (300, 0.0),
             sent_frozen: 0,
+            sent_no_gravity: false,
             sent_shared: 0,
             glide_end_unsent: false,
             glide_landing: 0,
@@ -1246,9 +1330,11 @@ impl Guest {
             moves_origin: MoveOrigin::default(),
             movement_boundary: None,
             known_movement: [0.0; 3],
+            known_movements: 0,
             dead: false,
             death_canceled: false,
             after_arrival: None,
+            unhandled: Vec::new(),
             death_time: 0,
             placed: false,
             handover: None,
@@ -1275,6 +1361,7 @@ impl Guest {
             warden: Default::default(),
             attachments: Default::default(),
             seen_credits: false,
+            won_game: false,
             post_effects: Vec::new(),
             post_effects_dirty: true,
             recipe_book: Default::default(),
@@ -1354,6 +1441,23 @@ impl Guest {
             self.sender.payload_transport(),
             head_rotation_sync::CHANNEL,
         )
+    }
+    /// Whether the guest's play epoch has exhaustion sync negotiated (a vanilla client
+    /// never offers it, and a Horizon client offers it only when a loaded mod asked).
+    pub fn negotiated_exhaustion_sync(&self) -> bool {
+        crate::raw_payloads::negotiated(self.sender.payload_transport(), exhaustion_sync::CHANNEL)
+    }
+    /// Clear the last-sent exhaustion so the next vitals pass sends it again.
+    pub fn reset_sent_exhaustion(&mut self) {
+        self.sent_exhaustion = None;
+    }
+    /// The body's exhaustion, or the loaded body's until the first body exists.
+    pub fn exhaustion(&self) -> f32 {
+        self.motion
+            .as_ref()
+            .map(|m| m.health.food.exhaustion)
+            .or_else(|| self.loaded_body.as_ref().map(|b| b.food_exhaustion))
+            .unwrap_or(0.0)
     }
     /// Whether the guest's play epoch has `horizon:mod_particle_data` negotiated: it reads a
     /// mod particle's four numbers (`ParticleData::ModData`). An older Horizon build never
@@ -1604,6 +1708,32 @@ impl Guest {
         self.previous_position = self.position;
         (self.position, self.held_ticket_chunk) = (to, None);
     }
+    /// `handlePlayerKnownMovement`: a move of its own or of its vehicle was taken, or
+    /// (not `received`) taken back.
+    pub fn set_known_movement(&mut self, moved: [f64; 3], received: bool) {
+        self.known_movement = moved;
+        self.movement_this_tick = received;
+        self.known_movements = self.known_movements.wrapping_add(1);
+    }
+    /// A client tick ends (`handleClientTickEnd`): what it leaves as the known movement, none
+    /// without a move in that tick.
+    pub fn end_movement_tick(&mut self) -> TickMovement {
+        let received = std::mem::take(&mut self.movement_this_tick);
+        TickMovement {
+            known: if received {
+                self.known_movement
+            } else {
+                [0.0; 3]
+            },
+            movements: self.known_movements,
+        }
+    }
+    /// The known movement of a client tick that `end`ed, unless a move came since.
+    pub fn leave_movement_tick(&mut self, end: TickMovement) {
+        if end.movements == self.known_movements {
+            self.known_movement = end.known;
+        }
+    }
     /// The chunk the player's `DistanceManager` tickets are at. Teleporting
     /// does not move them: `ServerChunkCache.move` does, and its callers are an
     /// accepted move or the ack of a teleport (`handlePlayerPositionChange`),
@@ -1759,6 +1889,7 @@ impl Guest {
             self.body_yaw = 0.0;
             self.carried_hit = None;
             self.carried_ticks = None;
+            self.carried_no_gravity = false;
             self.death_canceled = false;
             self.death_time = 0;
         }
@@ -1767,6 +1898,7 @@ impl Guest {
         if restore_all {
             self.carried_hit = m.health.accepted_hit.take();
             self.carried_ticks = Some(m.health.tick_count);
+            self.carried_no_gravity = m.no_gravity;
         }
         Some(m)
     }
@@ -3424,6 +3556,17 @@ mod tests {
     use horizon_protocol::buf::{Codec, Reader, Writer};
     use horizon_protocol::item::{Component, component};
 
+    fn round_trip_slot(sent: Option<Stack>) -> Stack {
+        let mut writer = Writer::new();
+        horizon_protocol::item::Slot::write(&sent, &mut writer);
+        let mut reader = Reader::new(&writer.data);
+        let received = horizon_protocol::item::Slot::read(&mut reader)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reader.remaining(), 0);
+        received
+    }
+
     /// A player head's `minecraft:profile` reaches the client: by name, by name and id with a
     /// textures property, and a head with no properties takes the skin of the player who is on.
     #[test]
@@ -3684,12 +3827,8 @@ mod tests {
             stack
                 .added
                 .push((component::CAN_BREAK, Component::Raw(bytes)));
-            let mut w = Writer::new();
-            horizon_protocol::item::Slot::write(&Some(stack), &mut w);
-            let mut r = Reader::new(&w.data);
-            let decoded = horizon_protocol::item::Slot::read(&mut r).unwrap().unwrap();
+            let decoded = round_trip_slot(Some(stack));
             assert!(decoded.component(component::CAN_BREAK).is_some());
-            assert_eq!(r.remaining(), 0);
         }
         for input in [
             r#"{blocks:"minecraft:chest",unknown:1}"#,
@@ -3851,12 +3990,7 @@ mod tests {
             },
             &Some(item),
         );
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let mut received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let mut received = round_trip_slot(sent);
         received.removed.sort_unstable();
         assert_eq!(received.removed, [4, 10, 300]);
         assert!(received.added.is_empty());
@@ -3876,12 +4010,7 @@ mod tests {
             .other
             .push(("minecraft:lore".into(), Tag::List(lines.clone())));
         let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let received = round_trip_slot(sent);
         assert_eq!(
             received.component(component::LORE),
             Some(&Component::Lore(lines))
@@ -3894,12 +4023,7 @@ mod tests {
         item.data_mut()
             .set_other("minecraft:glider", Some(Tag::Compound(Default::default())));
         let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let received = round_trip_slot(sent);
         // A unit component: the client reads its presence (`glider_and_slot`).
         assert!(received.component(component::GLIDER).is_some());
     }
@@ -3910,12 +4034,7 @@ mod tests {
         item.data_mut()
             .set_other("minecraft:rarity", Some(Tag::String("epic".into())));
         let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let received = round_trip_slot(sent);
         assert_eq!(
             received.component(component::RARITY),
             Some(&Component::Int(3))
@@ -3932,13 +4051,7 @@ mod tests {
         let mut item = ItemStack::new("minecraft:stick", 1);
         item.data_mut().custom_name = Some(name.clone());
         let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
-        assert_eq!(reader.remaining(), 0);
+        let received = round_trip_slot(sent);
         assert_eq!(
             received.component(component::CUSTOM_NAME),
             Some(&Component::Text(name))
@@ -4025,7 +4138,6 @@ mod tests {
 
     #[test]
     fn custom_potion_contents_reach_the_client() {
-        use horizon_protocol::buf::Writer;
         let synced_id = |registry: &str, name: &str| match (registry, name) {
             ("minecraft:mob_effect", "minecraft:speed") => Some(1),
             _ => None,
@@ -4357,13 +4469,7 @@ mod tests {
         let id = |name: &str| if name.ends_with(":diamond") { 22 } else { 7 };
 
         let sent = stack_to_network(id, |_, _| None, &Some(boxed));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
-        assert_eq!(reader.remaining(), 0);
+        let received = round_trip_slot(sent);
 
         let Some(Component::Raw(bytes)) = received.component(component::CONTAINER) else {
             panic!("the stack carried no container component");
@@ -4562,5 +4668,24 @@ mod tests {
         guest.body_yaw = 412.5;
         guest.tick_head_turn(false);
         assert_eq!(guest.body_yaw, 410.0);
+    }
+
+    /// Respawn, dimension change and reconnect clear the last-sent exhaustion so the
+    /// next vitals pass sends it again. Production reset paths call
+    /// [`Guest::reset_sent_exhaustion`].
+    #[test]
+    fn resetting_sent_exhaustion_asks_for_another_send() {
+        let mut guest = guest_at([0.5, 64.0, 0.5]);
+        assert_eq!(guest.sent_exhaustion, None);
+        guest.sent_exhaustion = Some(1.25);
+        assert!(!horizon_protocol::exhaustion_sync::changed(
+            guest.sent_exhaustion,
+            1.25
+        ));
+        guest.reset_sent_exhaustion();
+        assert!(horizon_protocol::exhaustion_sync::changed(
+            guest.sent_exhaustion,
+            1.25
+        ));
     }
 }

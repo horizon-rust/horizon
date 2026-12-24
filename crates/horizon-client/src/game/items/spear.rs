@@ -44,13 +44,15 @@ pub(super) fn shares_root_vehicle(
 }
 
 /// What a stab reaches along the view: a mob (its index in `mobs`), another
-/// player (its index in `stab_players`), or a redirectable projectile (its
-/// index in `creatures.projectiles`).
+/// player (its index in `stab_players`), a redirectable projectile (its
+/// index in `creatures.projectiles`), or a part of the Ender Dragon (its id in
+/// `special_targets`).
 #[derive(Clone, Copy)]
 enum Target {
     Mob(usize),
     Player(usize),
     Projectile(usize),
+    DragonPart(u32),
 }
 
 impl Game<'_> {
@@ -147,16 +149,17 @@ impl Game<'_> {
         .flatten()
     }
 
-    /// The boxes of the mobs a spear can hit: alive, and not sharing the
-    /// acting player's root vehicle (`PiercingWeapon.canHitEntity`'s
-    /// `isPassengerOfSameVehicle`: the vehicle ridden and every stack on
-    /// it), with their index.
+    /// The boxes of the mobs a spear can hit: alive, not invulnerable to a
+    /// piercing weapon, and not sharing the acting player's root vehicle
+    /// (`PiercingWeapon.canHitEntity`'s `isPassengerOfSameVehicle`: the
+    /// vehicle ridden and every stack on it), with their index.
     pub(super) fn hittable_mob_boxes(&self) -> Vec<(usize, Aabb)> {
         let own = self.player.as_ref().map_or(0, |p| p.entity_id as u32);
         (self.mobs.iter().enumerate())
             .filter(|(_, m)| {
                 m.alive()
                     && !m.removed
+                    && !m.is_invulnerable()
                     && !shares_root_vehicle(&self.mobs, (own, self.riding), (m.id, m.extra.mount))
             })
             .map(|(i, m)| (i, m.bounds()))
@@ -168,8 +171,9 @@ impl Game<'_> {
     /// of the stack stabbed with — a component patch on the spear replaces the
     /// builtin reach, and one removed (`!minecraft:attack_range`) falls back to
     /// `AttackRange.defaultFor` (0 to the entity interaction range, no margin).
-    /// The mobs, the other players and the redirectable projectiles along the
-    /// view, nearest first (`PiercingWeapon.canHitEntity` over every entity).
+    /// The mobs, the other players, the redirectable projectiles and the Ender
+    /// Dragon's parts along the view (`PiercingWeapon.canHitEntity` over every
+    /// entity). The parts come after all other targets, as in `Level.getEntities`.
     fn stab_targets(
         &self,
         stack: &ItemStack,
@@ -192,6 +196,13 @@ impl Game<'_> {
                 .filter(|(_, p)| super::deflect::redirectable_in(p, &redirectables))
                 .map(|(i, p)| (mobs + players + i, p.bounds())),
         );
+        // Each box is tested on its own (`hits_in_reach`), so the parts change
+        // nothing for the targets before them.
+        let projectiles = self.creatures.projectiles.len();
+        let parts = self.stabbable_dragon_parts();
+        boxes.extend(
+            (parts.iter().enumerate()).map(|(k, part)| (mobs + players + projectiles + k, part.1)),
+        );
         hits_in_reach(&boxes, eye, look, movement, reach, clip)
             .into_iter()
             .map(|(i, _)| {
@@ -199,8 +210,10 @@ impl Game<'_> {
                     Target::Mob(i)
                 } else if i < mobs + players {
                     Target::Player(i - mobs)
-                } else {
+                } else if i < mobs + players + projectiles {
                     Target::Projectile(i - mobs - players)
+                } else {
+                    Target::DragonPart(parts[i - mobs - players - projectiles].0)
                 }
             })
             .collect()
@@ -213,6 +226,17 @@ impl Game<'_> {
     /// for a charge).
     pub(super) fn stab_scales(&self, hand: Hand) -> bool {
         super::item_use::hand_of(self.using) != Some(hand)
+    }
+
+    /// The base damage and the magic boost of a stab with `hand`, scaled by the
+    /// attack strength when `stab_scales` says so.
+    pub(super) fn scaled_stab(&self, base: f32, magic_boost: f32, hand: Hand) -> (f32, f32) {
+        if self.stab_scales(hand) {
+            let scale = self.attack_strength_scale();
+            (base * (0.2 + scale * scale * 0.8), magic_boost * scale)
+        } else {
+            (base, magic_boost)
+        }
     }
 
     /// `KineticWeapon.damageEntities`: one tick of the spear in use, `ticks`
@@ -242,6 +266,7 @@ impl Game<'_> {
         let used_hand = super::item_use::hand_of(self.using).unwrap_or(Hand::Main);
         let mut affected = false;
         let mut on_players = Vec::new();
+        let mut dragons = Vec::new();
         for target in self.stab_targets(stack, eye, look, movement) {
             let (entity, target_motion) = match target {
                 Target::Mob(i) => (self.mobs[i].id, self.mob_speed(i)),
@@ -252,6 +277,19 @@ impl Game<'_> {
                 Target::Projectile(i) => {
                     let p = &self.creatures.projectiles[i];
                     (p.id, p.velocity.scale(20.0))
+                }
+                // `otherEntity = dragonPart.parentMob`: the charge stabs the
+                // dragon itself, once however many of its parts it meets.
+                Target::DragonPart(part) => {
+                    let Some((dragon, _)) = self.hit_dragon_part(part) else {
+                        continue;
+                    };
+                    if dragons.contains(&dragon.id) {
+                        continue;
+                    }
+                    dragons.push(dragon.id);
+                    let moved = dragon.position.subtract(dragon.previous);
+                    (dragon.id, moved.scale(20.0))
                 }
             };
             let key = (actor, entity);
@@ -269,8 +307,11 @@ impl Game<'_> {
             let pushes = kinetic.knockback.test(used, attacker_speed, relative, 1.0);
             let damages = kinetic.damage.test(used, attacker_speed, relative, 1.0);
             if dismounts || pushes || damages {
-                // The attack damage attribute's base value (1) and the speed.
-                let amount = 1.0 + (relative * f64::from(kinetic.damage_multiplier)).floor() as f32;
+                // `KineticWeapon.damageEntities`: the attack damage attribute's
+                // base value (`getAttributeBaseValue`, 1 by default) and the speed.
+                let base = self.player_attribute_base("minecraft:attack_damage", 1.0) as f32;
+                let amount =
+                    base + (relative * f64::from(kinetic.damage_multiplier)).floor() as f32;
                 match target {
                     Target::Mob(i) => {
                         if self.stab_mob(i, amount, damages, pushes, dismounts, used_hand) {
@@ -290,6 +331,12 @@ impl Game<'_> {
                         self.stabbed.insert(key, now);
                         self.stabbed_projectiles.insert(key);
                         affected |= self.stab_projectile(i, pushes);
+                    }
+                    Target::DragonPart(_) => {
+                        if self.stab_dragon(entity, amount, damages, pushes, used_hand) {
+                            self.stabbed.insert(key, now);
+                            affected = true;
+                        }
                     }
                 }
             }
@@ -431,15 +478,7 @@ impl Game<'_> {
         // The enchantments' share, scaled by the attack strength unless the
         // weapon is the item in use (`getUsedItemHand`'s slot is `hand`).
         let magic_boost = self.enchant_damage_bonus(&kind, Some(id));
-        let (base_damage, magic_boost) = if self.stab_scales(hand) {
-            let scale = self.attack_strength_scale();
-            (
-                base_damage * (0.2 + scale * scale * 0.8),
-                magic_boost * scale,
-            )
-        } else {
-            (base_damage, magic_boost)
-        };
+        let (base_damage, magic_boost) = self.scaled_stab(base_damage, magic_boost, hand);
         let total = if deals_damage {
             base_damage + magic_boost
         } else {
@@ -478,7 +517,10 @@ impl Game<'_> {
         }
         // `Player.stabAttack`: `!target.is(CANNOT_BE_DISMOUNTED_BY_ITEM_USAGE)`.
         let dismounted = dismounts
-            && !self.mobs[index].kind.flags.cannot_be_dismounted_by_item_usage
+            && !self.mobs[index]
+                .kind
+                .flags
+                .cannot_be_dismounted_by_item_usage
             && self.mobs[index].extra.mount.is_some();
         if dismounted {
             self.dismount_mob(id);
@@ -590,6 +632,10 @@ impl Game<'_> {
                 // spear's piercing component (true for the vanilla spears), so
                 // a redirectable projectile turns instead of taking the blow.
                 Target::Projectile(i) => hit |= self.stab_projectile(i, true),
+                // The jab stabs each part it meets, as `PiercingWeapon.attack` does.
+                Target::DragonPart(part) => {
+                    hit |= self.stab_dragon_part(part, damage, true, true, Hand::Main);
+                }
             }
         }
         // Player.onAttack, then postPiercingAttack.
@@ -677,7 +723,123 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_client::motion::PlayerMotion;
+    use horizon_client::{chunk::Chunk, motion::PlayerMotion};
+    use std::sync::Arc;
+
+    /// A base value of an attribute of the player, as `/attribute ... base set` writes it.
+    fn set_base(player: &mut PlayerMotion, name: &str, value: f64) {
+        let key = player.attributes.key(name).expect("attribute key");
+        let handle = player
+            .attributes
+            .get_instance(Some(key))
+            .unwrap()
+            .expect("attribute instance");
+        player
+            .attributes
+            .edit(&handle, |v, observer| v.set_base_value(value, observer))
+            .unwrap();
+    }
+
+    /// A game with the player at (0.5, 64, 0.5), aiming south at a still pig
+    /// 2 blocks ahead, an iron spear in hand and in use.
+    fn spear_game() -> (Game<'static>, ItemStack) {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("HORIZON_TEST_RESOURCES")
+                .expect("set HORIZON_TEST_RESOURCES to prepared resources"),
+        );
+        let settings = crate::game::Settings::default();
+        let loaded = crate::game::load_resources(
+            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
+            Vec::new(),
+            None,
+            &root,
+            &settings,
+            std::time::Instant::now(),
+            false,
+            crate::game::execution_role::ExecutionRole::IntegratedServer,
+            &crate::game::Progress::new(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        let mut options = crate::game::Options::parse(std::iter::empty())
+            .unwrap()
+            .unwrap();
+        options.resources = root.clone();
+        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+        let res: &'static _ = Box::leak(Box::new(loaded.resources));
+        let mut game = Game::new(
+            res,
+            loaded.pack,
+            loaded.gui.unwrap(),
+            options,
+            settings,
+            crate::game::Audio::silent(
+                &horizon_assets::resource_source::ResourceSource::directory(root.to_path_buf()),
+            ),
+            None,
+        )
+        .unwrap();
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        // At the player's eye height, so the charge runs almost level with it.
+        assert!(game.run_command(
+            "summon minecraft:pig 0.5 65.0 2.5 {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}"
+        ));
+        assert_eq!(game.mobs.len(), 1, "the pig was summoned");
+        // Aim at the pig's centre, south of the player.
+        let center = game.mobs[0].center();
+        let eye = game.eye_position().expect("player");
+        let (dx, dy, dz) = (center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]);
+        game.yaw = (-dx).atan2(dz).to_degrees() as f32;
+        game.pitch = (-dy).atan2((dx * dx + dz * dz).sqrt()).to_degrees() as f32;
+        let spear = ItemStack::new("minecraft:iron_spear", 1);
+        *game.stack_in_mut(0) = Some(spear.clone());
+        game.using = Some((0, 0));
+        (game, spear)
+    }
+
+    /// `KineticWeapon.damageEntities` reads `getAttributeBaseValue(ATTACK_DAMAGE)`
+    /// (1 by default): with the base set to 5 and a charge at 5 blocks a second
+    /// against a still pig, an iron spear's stab deals 5 + floor(5 * 0.95) = 9.
+    #[test]
+    #[ignore = "daily"]
+    fn a_charging_spear_uses_the_attack_damage_base() {
+        let (mut game, spear) = spear_game();
+        set_base(
+            game.player.as_mut().unwrap(),
+            "minecraft:attack_damage",
+            5.0,
+        );
+        // Moving 0.25 blocks a tick along the view: 5 blocks a second.
+        game.previous_position = Vec3::new(0.5, 64.0, 0.25);
+        assert_eq!(game.hittable_mob_boxes().len(), 1, "the pig can be stabbed");
+        // The iron spear's delay is 12 ticks; at the delay the damage condition runs.
+        game.spear_tick(&spear, 12);
+        assert_eq!(game.mobs[0].health, 1.0, "the pig took the stab's 9 damage");
+    }
+
+    /// `PiercingWeapon.canHitEntity` excludes a mob invulnerable to a piercing
+    /// weapon — its flag or its window — from both the jab and the charge.
+    #[test]
+    #[ignore = "daily"]
+    fn an_invulnerable_mob_is_no_spear_target() {
+        let (mut game, _spear) = spear_game();
+        assert_eq!(game.hittable_mob_boxes().len(), 1);
+        game.mobs[0].invulnerable_flag = true;
+        assert!(game.hittable_mob_boxes().is_empty(), "the flag excludes it");
+        game.mobs[0].invulnerable_flag = false;
+        game.mobs[0].invulnerable_time = 3;
+        assert!(
+            game.hittable_mob_boxes().is_empty(),
+            "the window excludes it"
+        );
+        game.mobs[0].invulnerable_time = 0;
+        assert_eq!(game.hittable_mob_boxes().len(), 1);
+    }
 
     /// `Player.stabAttack` on a riding mob: a type in
     /// `#cannot_be_dismounted_by_item_usage` keeps its vehicle while the

@@ -310,15 +310,6 @@ impl Game<'_> {
             .update(gi, |guest| store_player(menu, guest));
         let guest = &host.hub.guests[gi];
         let (conn, uuid, entity_id) = (guest.conn, guest.uuid, guest.entity_id);
-        // `ItemStack.onCraftedBy`'s `Stats.ITEM_CRAFTED` count, before the
-        // recipe the take used.
-        if !crafted_counts.is_empty() {
-            self.as_guest(conn, |g| {
-                for (item, count) in crafted_counts {
-                    g.award_stat("crafted", &item, count);
-                }
-            });
-        }
         if !brewed.is_empty() || !brewed_potion_takes.is_empty() {
             self.as_guest(conn, |g| {
                 for stack in &brewed_potion_takes {
@@ -329,19 +320,22 @@ impl Game<'_> {
                 }
             });
         }
-        if !crafted.is_empty() {
+        // `ItemStack.onCraftedBy`'s `Stats.ITEM_CRAFTED` count, before the
+        // recipe the take used.
+        if !crafted_counts.is_empty() {
             self.as_guest(conn, |g| {
-                for (recipe, ingredients) in &crafted {
-                    g.trigger_recipe_crafted(recipe, ingredients);
+                for (item, count) in crafted_counts {
+                    g.award_stat("crafted", &item, count);
                 }
             });
+        }
+        if !crafted.is_empty() {
+            self.as_guest(conn, |g| g.award_crafted(&crafted));
         }
         if !item_crafted.is_empty() {
             self.as_guest(conn, |g| {
                 let player = g.native_acting_id();
                 for (recipe, stack, inputs) in &item_crafted {
-                    // ItemStack.onCraftedBy awards Stats.ITEM_CRAFTED.
-                    g.award_stat("crafted", &stack.item, stack.count as i32);
                     g.native_item_crafted(player, recipe, stack, inputs);
                 }
             });
@@ -362,13 +356,17 @@ impl Game<'_> {
     pub(in crate::game) fn prepare_menu_craft(
         &mut self,
         uuid: u128,
+        entity_id: i32,
         name: &str,
         pos: Option<[i32; 3]>,
         menu: &mut Menu,
     ) -> bool {
         let mut result = menu.crafting_recipe_result().cloned();
         self.native_prepare_item_craft(uuid, name, pos, &mut result);
-        self.native_prepare_item_craft_result(uuid, name, pos, menu.crafting_inputs(), &mut result);
+        if let Some(player) = self.player_handle_of(uuid, entity_id as u32) {
+            let inputs = menu.crafting_inputs();
+            self.native_prepare_item_craft_result(player, name, pos, inputs, &mut result);
+        }
         let changed = menu.slot(menu.mod_crafting().map_or(0, |c| c.result)) != result.as_ref();
         menu.set_prepared_craft(result);
         changed
@@ -381,8 +379,8 @@ impl Game<'_> {
         menu: &mut Menu,
     ) -> Option<bool> {
         let guest = self.lan.as_ref()?.hub.guests.get(gi)?;
-        let (uuid, name) = (guest.uuid, guest.name.clone());
-        Some(self.prepare_menu_craft(uuid, &name, pos, menu))
+        let (uuid, id, name) = (guest.uuid, guest.entity_id, guest.name.clone());
+        Some(self.prepare_menu_craft(uuid, id, &name, pos, menu))
     }
 
     /// `InventoryMenu.slotsChanged` for guest `uuid`'s crafting grid written outside a click
@@ -421,10 +419,12 @@ impl Game<'_> {
         if mod_api::__private::listened(mod_api::HookId::PrepareItemCraft)
             || mod_api::__private::listened(mod_api::HookId::PrepareItemCraftResult)
         {
-            let name = g.name.clone();
+            let (id, name) = (g.entity_id, g.name.clone());
             let inputs = g.craft_grid.clone();
             self.native_prepare_item_craft(uuid, &name, None, &mut result);
-            self.native_prepare_item_craft_result(uuid, &name, None, &inputs, &mut result);
+            if let Some(player) = self.player_handle_of(uuid, id as u32) {
+                self.native_prepare_item_craft_result(player, &name, None, &inputs, &mut result);
+            }
         }
         let Some(host) = self.lan.as_mut() else {
             return;
@@ -482,6 +482,10 @@ impl Game<'_> {
         // handleContainerClick: window 0 is the current menu only while no other
         // window is open; a click on it behind a chest or a trade changes nothing.
         if self.guest_window_open(conn) {
+            return true;
+        }
+        if input(p.input) == Input::QuickMove && self.quick_move_into_inventory_extra(conn, p.slot)
+        {
             return true;
         }
         let Some(host) = self.lan.as_mut() else {
@@ -2094,9 +2098,42 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
+fn host_recipe_test(game: &mut Game<'_>, name: &str, guest_commands: bool) {
+    use horizon_client::lan::{NetConfig, hub::HubConfig};
+
+    game.lan_host(
+        crate::game::lan::LanSettings {
+            port: 0,
+            guest_commands,
+            force_game_mode: false,
+        },
+        NetConfig {
+            announce: false,
+            ..NetConfig::loopback(0, name.into(), 2)
+        },
+        HubConfig {
+            default_game_mode: 0,
+            guest_commands,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players: 2,
+            integrated: false,
+            levels: Default::default(),
+            level_seeds: Default::default(),
+        },
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
 mod machine_recipe_placement_tests {
     use super::*;
-    use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+    use horizon_client::lan::{Joined, PlayerSender, guest::Guest};
     use horizon_core::position::ChunkPos;
     use horizon_protocol::packets::{
         configuration::ClientInformation,
@@ -2120,33 +2157,7 @@ mod machine_recipe_placement_tests {
                 .unwrap();
             assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
             assert!(game.world.loaded(8, 8));
-            game.lan_host(
-                crate::game::lan::LanSettings {
-                    port: 0,
-                    guest_commands: true,
-                    force_game_mode: false,
-                },
-                NetConfig {
-                    announce: false,
-                    ..NetConfig::loopback(0, "machine-place-test".into(), 2)
-                },
-                HubConfig {
-                    default_game_mode: 0,
-                    guest_commands: true,
-                    force_game_mode: false,
-                    hardcore: false,
-                    view_distance: 2,
-                    simulation_distance: 2,
-                    dimension: "minecraft:overworld".into(),
-                    allow_flight: false,
-                    seed: 0,
-                    max_players: 2,
-                    integrated: false,
-                    levels: Default::default(),
-                    level_seeds: Default::default(),
-                },
-            )
-            .unwrap();
+            host_recipe_test(game, "machine-place-test", true);
             let (tx, _rx) = mpsc::channel();
             let mut guest = Guest::new(
                 Joined {
@@ -2393,10 +2404,7 @@ mod recipe_check_tests {
     use super::*;
     use horizon_client::{
         containers::{ModBlockEntity, ModBlockEntityFields, ModCrafting},
-        lan::{
-            Joined, NetConfig, Out, PlayerSender, guest::Guest, hub::HubConfig,
-            menu::Menu as HubMenu,
-        },
+        lan::{Joined, Out, PlayerSender, guest::Guest, menu::Menu as HubMenu},
     };
     use horizon_protocol::packets::configuration::ClientInformation;
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
@@ -2482,33 +2490,7 @@ mod recipe_check_tests {
     fn a_check_answers_and_leaves_the_world_and_the_guest_alone() {
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.build_registries();
-            game.lan_host(
-                crate::game::lan::LanSettings {
-                    port: 0,
-                    guest_commands: false,
-                    force_game_mode: false,
-                },
-                NetConfig {
-                    announce: false,
-                    ..NetConfig::loopback(0, "recipe-check-test".into(), 2)
-                },
-                HubConfig {
-                    default_game_mode: 0,
-                    guest_commands: false,
-                    force_game_mode: false,
-                    hardcore: false,
-                    view_distance: 2,
-                    simulation_distance: 2,
-                    dimension: "minecraft:overworld".into(),
-                    allow_flight: false,
-                    seed: 0,
-                    max_players: 2,
-                    integrated: false,
-                    levels: Default::default(),
-                    level_seeds: Default::default(),
-                },
-            )
-            .unwrap();
+            host_recipe_test(game, "recipe-check-test", false);
             let station: &'static ModMenuType = Box::leak(Box::new(ModMenuType {
                 id: "test:station",
                 slots: 10,
@@ -2653,6 +2635,10 @@ mod lending_tests;
 mod stonecutter_stat_tests;
 
 #[cfg(test)]
+#[path = "lan_crafting/lan_crafting_teach_tests.rs"]
+mod lan_crafting_teach_tests;
+
+#[cfg(test)]
 #[path = "lan_crafting/recipe_hint_tests.rs"]
 mod recipe_hint_tests;
 
@@ -2675,7 +2661,7 @@ mod empty_ingredient_placement_tests {
     }
 
     use super::*;
-    use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+    use horizon_client::lan::{Joined, PlayerSender, guest::Guest};
     use horizon_protocol::packets::{configuration::ClientInformation, recipes::PlaceRecipe};
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -2706,31 +2692,30 @@ mod empty_ingredient_placement_tests {
                         r#"{"enabled":["file/empty"],"disabled":[]}"#,
                     )
                     .unwrap();
-                    for (id, ingredient) in [
-                        ("direct", serde_json::json!([])),
-                        ("missing", serde_json::json!("#empty_fixture:missing")),
-                        ("tag", serde_json::json!("#empty_fixture:empty")),
-                        (
-                            "custom",
-                            serde_json::json!({"type":"empty_fixture:predicate"}),
-                        ),
-                    ] {
-                        std::fs::write(
-                            pack.join(format!("data/empty_fixture/recipe/{id}.json")),
-                            serde_json::json!({"type":"minecraft:crafting_shaped","pattern":["A"],
+                    let shaped = |ingredient: serde_json::Value| {
+                        serde_json::json!({"type":"minecraft:crafting_shaped","pattern":["A"],
                         "key":{"A":ingredient},"result":{"id":"minecraft:stick"}})
-                            .to_string(),
-                        )
-                        .unwrap();
-                    }
-                    std::fs::write(
-                        pack.join("data/empty_fixture/recipe/a_invalid.json"),
+                    };
+                    let write = |id: &str, recipe: serde_json::Value| {
+                        let file = pack.join(format!("data/empty_fixture/recipe/{id}.json"));
+                        std::fs::write(&file, recipe.to_string()).unwrap();
+                        file
+                    };
+                    write(
+                        "missing",
+                        shaped(serde_json::json!("#empty_fixture:missing")),
+                    );
+                    write("tag", shaped(serde_json::json!("#empty_fixture:empty")));
+                    write(
+                        "a_invalid",
                         serde_json::json!({"type":"minecraft:crafting_transmute",
-                    "input":"minecraft:stone","material":"#empty_fixture:missing",
-                    "result":{"id":"minecraft:stick"}})
-                        .to_string(),
-                    )
-                    .unwrap();
+                        "input":"minecraft:stone","material":"#empty_fixture:missing",
+                        "result":{"id":"minecraft:stick"}}),
+                    );
+                    write(
+                        "custom",
+                        shaped(serde_json::json!({"type":"empty_fixture:predicate"})),
+                    );
                     std::fs::write(
                         pack.join("data/empty_fixture/recipe/b_neighbor.json"),
                         serde_json::json!({"type":"minecraft:crafting_shaped","pattern":["A"],
@@ -2751,6 +2736,12 @@ mod empty_ingredient_placement_tests {
                         &[],
                         &[],
                     );
+                    // Recipes are a registry: one that does not parse refuses the whole load.
+                    let direct = write("direct", shaped(serde_json::json!([])));
+                    let refused = game.stage_world_tables(&stack, false, &resources).err();
+                    let refused = refused.map(|e| e.to_string()).unwrap_or_default();
+                    assert!(refused.contains("direct.json"), "{refused:?}");
+                    std::fs::remove_file(direct).unwrap();
                     game.world_tables = game
                         .stage_world_tables(&stack, false, &resources)
                         .unwrap()
@@ -2783,33 +2774,7 @@ mod empty_ingredient_placement_tests {
                         );
                         assert!(!decoded.test(host, &stone));
                     }
-                    game.lan_host(
-                        crate::game::lan::LanSettings {
-                            port: 0,
-                            guest_commands: true,
-                            force_game_mode: false,
-                        },
-                        NetConfig {
-                            announce: false,
-                            ..NetConfig::loopback(0, "empty-ingredient-test".into(), 2)
-                        },
-                        HubConfig {
-                            default_game_mode: 0,
-                            guest_commands: true,
-                            force_game_mode: false,
-                            hardcore: false,
-                            view_distance: 2,
-                            simulation_distance: 2,
-                            dimension: "minecraft:overworld".into(),
-                            allow_flight: false,
-                            seed: 0,
-                            max_players: 2,
-                            integrated: false,
-                            levels: Default::default(),
-                            level_seeds: Default::default(),
-                        },
-                    )
-                    .unwrap();
+                    host_recipe_test(game, "empty-ingredient-test", true);
                     let (tx, _rx) = mpsc::channel();
                     let mut guest = Guest::new(
                         Joined {
@@ -2836,7 +2801,6 @@ mod empty_ingredient_placement_tests {
                     let ids = ["empty_fixture:tag", "empty_fixture:custom"].map(str::to_owned);
                     let index = &world_stations!(game).recipe_index;
                     for id in [
-                        "empty_fixture:direct",
                         "empty_fixture:missing",
                         "empty_fixture:a_invalid",
                         "empty_fixture:tag",

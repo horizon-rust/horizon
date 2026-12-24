@@ -28,6 +28,8 @@ mod lookup_order_tests;
 mod passenger_graph;
 #[path = "persist/save_index.rs"]
 mod save_index;
+#[path = "persist/stored_tree.rs"]
+mod stored_tree;
 
 /// Returned when a terminal entity save skips one or more unheld limbo chunks because their
 /// existing on-disk entity records could not be read for merging. Healthy chunks in the same
@@ -48,6 +50,25 @@ impl std::fmt::Display for LimboEntityReadError {
 }
 
 impl std::error::Error for LimboEntityReadError {}
+
+/// A level's chunk tickets that could not be saved. The rest of the level still is, and the save
+/// then fails with this, so a close never drops the live tickets as saved.
+#[derive(Debug)]
+pub(super) struct TicketSaveError(pub String);
+
+impl std::fmt::Display for TicketSaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "failed to save the chunk tickets: {}", self.0)
+    }
+}
+
+impl std::error::Error for TicketSaveError {}
+
+/// Whether a level's save failed only in part: what doesn't depend on it is still to be saved
+/// before the error is surfaced.
+pub(super) fn is_partial_save(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<LimboEntityReadError>() || error.is::<TicketSaveError>()
+}
 
 use super::{FallingBlock, Game};
 use horizon_client::{
@@ -268,6 +289,13 @@ pub struct EntityMemory {
     /// lookup from the call on, taken out of their lists at the next sweep of
     /// departed entities. Mobs go at once and never wait here.
     pub(super) removals: Vec<super::commands::Target>,
+    /// Why each announced entity left the level, for `entity_leave_level`,
+    /// until it is told. A removal the game's own list sweep notices without
+    /// an entry left some other way and is told `Discarded`.
+    pub(super) leave_reasons: HashMap<u32, mod_api::LeaveReason>,
+    /// The stack each item entity carried when it left, for
+    /// `entity_leave_level`, until it is told.
+    pub(super) leave_items: HashMap<u32, horizon_client::items::ItemStack>,
 }
 
 impl EntityMemory {
@@ -390,6 +418,17 @@ const UNLISTED_KINDS: &[&str] = &[
     "minecraft:painting",
 ];
 
+/// Lets go of a resident chunk's saved ticks once the scheduler holds them.
+/// The lists are replaced, not cleared: a chunk keeps its extras as long as it
+/// is loaded, and a cleared list keeps its storage.
+fn drop_saved_ticks(chunk: &mut horizon_client::chunk::Chunk) {
+    if let Some(saved) = chunk.saved.as_mut() {
+        let saved = Arc::make_mut(saved);
+        saved.block_ticks = Vec::new();
+        saved.fluid_ticks = Vec::new();
+    }
+}
+
 /// Queue `tag` with the chunk loads as a fresh add.
 pub(super) fn mark_fresh(tag: &mut Tag) {
     if let Tag::Compound(c) = tag {
@@ -441,12 +480,16 @@ fn anon_key(kind: &str, p: Vec3) -> (String, [u64; 3]) {
 pub(super) fn with_raw(mut modelled: Tag, raw: Option<&Tag>) -> Tag {
     if let (Some(Tag::Compound(raw)), Tag::Compound(fields)) = (raw, &modelled) {
         let mut out = raw.clone();
+        // `ExperienceOrb` burns down live, so its `Fire` is no default.
+        let models_fire =
+            entity_nbt::kind(&modelled).is_some_and(|id| id == "minecraft:experience_orb");
         for (key, value) in fields {
             // Defaults Horizon invents for fields it does not simulate give way to the save.
-            let invented = matches!(
-                key.to_string_lossy().as_str(),
-                "Fire" | "Air" | "Invulnerable" | "PortalCooldown" | "HasBeenShot"
-            );
+            let invented = match key.to_string_lossy().as_str() {
+                "Fire" => !models_fire,
+                "Air" | "Invulnerable" | "PortalCooldown" | "HasBeenShot" => true,
+                _ => false,
+            };
             if !(invented && out.contains_key(key)) {
                 out.insert(key.clone(), value.clone());
             }
@@ -461,6 +504,7 @@ pub(super) fn with_raw(mut modelled: Tag, raw: Option<&Tag>) -> Tag {
     // The overlay above restores the loaded compound's legacy keys; a 26.3
     // save carries only the current fields (see `strip_legacy_entity_keys`).
     entity_nbt::strip_legacy_entity_keys(&mut modelled);
+    entity_nbt::strip_raw_mob_flags(&mut modelled);
     modelled
 }
 
@@ -516,7 +560,10 @@ fn painting_center(p: &horizon_client::entities::Painting) -> Vec3 {
         (lo[2] + hi[2]) / 2.0,
     )
 }
-fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[i32; 4]>) {
+pub(super) fn collect_tag_uuids(
+    tag: &Tag,
+    out: &mut horizon_client::fast_hash::FxHashSet<[i32; 4]>,
+) {
     if let Some(u) = entity_nbt::uuid(tag) {
         out.insert(u);
     }
@@ -525,18 +572,6 @@ fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[
             collect_tag_uuids(p, out);
         }
     }
-}
-fn tag_overlaps_uuids(
-    tag: &Tag,
-    uuids: &horizon_client::fast_hash::FxHashSet<[i32; 4]>,
-) -> bool {
-    if entity_nbt::uuid(tag).is_some_and(|u| uuids.contains(&u)) {
-        return true;
-    }
-    if let Some(Tag::List(passengers)) = tag.get("Passengers") {
-        return passengers.iter().any(|p| tag_overlaps_uuids(p, uuids));
-    }
-    false
 }
 pub(in crate::game) fn block_entity_pos(tag: &Tag) -> [i32; 3] {
     [tag.get("x"), tag.get("y"), tag.get("z")]
@@ -831,14 +866,9 @@ impl Game<'_> {
         }
         // The saved list is consumed: later saves take the scheduler's ticks.
         if loaded {
-            self.world.chunks.mutate_chunk(key, |c| {
-                let c = Arc::make_mut(c);
-                if let Some(s) = c.saved.as_mut() {
-                    let s = Arc::make_mut(s);
-                    s.block_ticks.clear();
-                    s.fluid_ticks.clear();
-                }
-            });
+            self.world
+                .chunks
+                .mutate_chunk(key, |c| drop_saved_ticks(Arc::make_mut(c)));
         }
         // PistonMovingBlockEntity.loadAdditional: blocks saved mid-move carry
         // on moving; later saves take them from the level (arismoko/horizon#3310).
@@ -887,14 +917,9 @@ impl Game<'_> {
                 ChunkTicks::from_saved(fluids),
             );
             if loaded {
-                self.world.chunks.mutate_chunk(key, |c| {
-                    let c = Arc::make_mut(c);
-                    if let Some(s) = c.saved.as_mut() {
-                        let s = Arc::make_mut(s);
-                        s.block_ticks.clear();
-                        s.fluid_ticks.clear();
-                    }
-                });
+                self.world
+                    .chunks
+                    .mutate_chunk(key, |c| drop_saved_ticks(Arc::make_mut(c)));
             }
         }
         if self.block_ticks.has_pending(pos) {
@@ -1205,11 +1230,9 @@ impl Game<'_> {
         // The loaded dragon's own random (`Entity.random`): loading draws
         // nothing from the level's.
         let seed = random_source::unique_seed();
-        if self.dragon.is_none()
-            && let Some(mut d) = super::dragon::Dragon::from_nbt(&tag, seed)
-        {
-            // EnderDragon's constructor takes its id and its
-            // parts' from the entity counter.
+        if let Some(mut d) = super::dragon::Dragon::from_nbt(&tag, seed) {
+            // EnderDragon's constructor takes its id and its parts' from the
+            // entity counter.
             d.live
                 .retain_supplier(&self.motion.attributes, "minecraft:ender_dragon");
             // `setHealth` on load clamps to the live max health.
@@ -1222,7 +1245,7 @@ impl Game<'_> {
             self.remember_tags(d.id, &tag);
             self.remember_uuid(d.id, uuid, &tag);
             d.join = horizon_client::join_seq::JoinSeq::next();
-            assert!(self.dragon.install(d).is_ok());
+            self.dragon.push(d);
         }
     }
 
@@ -1395,11 +1418,51 @@ impl Game<'_> {
         }
     }
 
+    /// `Entity.saveWithoutId`: a passenger stores its vehicle's X/Z and its own Y.
+    pub(in crate::game) fn put_saved_passenger_position(
+        &self,
+        tag: &mut Tag,
+        target: super::commands::Target,
+    ) {
+        if let Some([x, z]) = self.saved_passenger_horizontal_position(target)
+            && let Tag::Compound(compound) = tag
+            && let Some(Tag::List(position)) = compound.get_mut(&"Pos".into())
+            && let [pos_x, _, pos_z] = position.as_mut_slice()
+        {
+            *pos_x = Tag::Double(x.to_bits());
+            *pos_z = Tag::Double(z.to_bits());
+        }
+    }
+
+    fn saved_passenger_horizontal_position(
+        &self,
+        target: super::commands::Target,
+    ) -> Option<[f64; 2]> {
+        // Live queries skip a killed rider that is still on its mount, but the mount saves it.
+        let vehicle = self.passenger_vehicle_target(target).or_else(|| {
+            let rider = super::native_entities::target_id(target)?;
+            let parent = self.passenger_object_vehicle(rider)?;
+            self.level_entity(parent as i32)
+        })?;
+        let [x, _, z] = self.target_position(vehicle)?;
+        Some([x, z])
+    }
+
     /// `Entity.shouldBeSaved`: serialize the ordered object graph once per rider.
     /// Slots retain mixed-kind load order; mob mounts also retain off-level objects.
     pub(in crate::game) fn put_mob_passengers(&mut self, tag: &mut Tag, id: u32) {
+        let slots = self.ordered_passenger_slots(id);
+        self.put_passenger_slots(tag, slots);
+    }
+
+    /// The riders of `slots`, in that order, under `Passengers`.
+    pub(in crate::game) fn put_passenger_slots(
+        &mut self,
+        tag: &mut Tag,
+        slots: Vec<PassengerSlot>,
+    ) {
         let mut riders = Vec::new();
-        for slot in self.ordered_passenger_slots(id) {
+        for slot in slots {
             match slot {
                 PassengerSlot::Live(rider_id) => {
                     if let Some(object) = self.mob_object_slot(rider_id) {
@@ -1428,6 +1491,16 @@ impl Game<'_> {
         kind: &str,
     ) -> Option<super::commands::OtherEntity> {
         let mut position = entity_nbt::position(tag)?;
+        // `Entity.load` clamps Motion on every type, the ones kept as tags too.
+        if let Tag::Compound(c) = tag
+            && c.contains_key(&"Motion".into())
+        {
+            let m = entity_nbt::loaded_motion(&Tag::Compound(c.clone()));
+            c.insert(
+                "Motion".into(),
+                Tag::List([m.x, m.y, m.z].map(|v| Tag::Double(v.to_bits())).to_vec()),
+            );
+        }
         let item_transformation = (kind == "minecraft:item_display")
             .then(|| ItemDisplayTransformation::from_tag(tag.get("transformation")))
             .flatten();
@@ -1689,7 +1762,14 @@ impl Game<'_> {
     /// `PlayerList.remove`: the root vehicle and its passengers leave the
     /// world with the player (`setRemoved(UNLOADED_WITH_PLAYER)`).
     pub(super) fn remove_vehicle_tree(&mut self, root: u32) {
+        self.remove_vehicle_tree_for(root, mod_api::LeaveReason::UnloadedWithPlayer);
+    }
+    /// The vehicle tree at `root` leaves the level for `reason`.
+    pub(super) fn remove_vehicle_tree_for(&mut self, root: u32, reason: mod_api::LeaveReason) {
         let gone = self.vehicle_tree_ids(root);
+        for &id in &gone {
+            self.note_leave(id, reason, None);
+        }
         self.mobs.retain(|m| !gone.contains(&m.id));
         self.persist.off_level.retain(|id, _| !gone.contains(id));
         for &id in &gone {
@@ -1834,7 +1914,7 @@ impl Game<'_> {
                     for id in self.vehicle_tree_ids(root_id) {
                         self.score_destroyed_vehicle_once(id);
                     }
-                    self.remove_vehicle_tree(root_id);
+                    self.remove_vehicle_tree_for(root_id, mod_api::LeaveReason::Discarded);
                     SavedVehicle::Discarded
                 }
                 None => SavedVehicle::Retry,
@@ -1899,21 +1979,22 @@ impl Game<'_> {
             .get(&anon_key(kind, p))
             .map(|(_, raw)| raw)
     }
-    /// `Entity.applyEffectsFromBlocks` on a fire-immune entity that is not
-    /// burning (`EndCrystal.tick`): the loaded `Fire` is reset to
-    /// `-getFireImmuneTicks()`, which is 0. Only a crystal that ticked: one in
-    /// an entity-ticking chunk.
-    pub(super) fn clear_crystal_fire(&mut self) {
+    /// `EndCrystal.tick` calls `Entity.handlePortal`, which counts the loaded
+    /// `PortalCooldown` down. Only a crystal that ticked: one in an
+    /// entity-ticking chunk. Crystals at one position share the loaded
+    /// compound, which counts once a tick.
+    pub(super) fn count_down_crystal_portal_cooldowns(&mut self) {
         let ticking = self.entity_ticking_area();
+        let mut counted = HashSet::new();
         for c in &self.crystals {
             if !ticking(c.position.x.floor() as i32, c.position.z.floor() as i32) {
                 continue;
             }
             let key = anon_key("minecraft:end_crystal", c.position);
-            if let Some((_, Tag::Compound(raw))) = self.persist.anon.get_mut(&key)
-                && let Some(fire) = raw.get_mut(&"Fire".into())
+            if let Some((_, raw)) = self.persist.anon.get_mut(&key)
+                && counted.insert(key)
             {
-                *fire = Tag::Short(0);
+                entity_nbt::count_down_portal_cooldown(raw);
             }
         }
     }
@@ -2067,8 +2148,10 @@ impl Game<'_> {
         }
         let dim = dimension_id(self.dim.id());
         let mut owners = HashMap::new();
+        let chunks = &self.world.chunks;
         let mut add = |id, at| {
-            let key = chunk_of(at);
+            // Saved under its stored chunk, as the entity itself is.
+            let key = chunks.canonical(chunk_of(at));
             if keys.contains(&key) {
                 owners.insert(id, key);
             }
@@ -2144,19 +2227,36 @@ impl Game<'_> {
             }
         }
         for mob in self.mobs.iter_mut() {
+            let id = mob.id;
+            let species = mob.species();
             let extra = &mut mob.extra;
             for (slot, item) in extra.equipment.iter_mut().enumerate() {
                 if let Some(item) = item {
-                    add(mob.id, slot as u16, item);
+                    add(id, slot as u16, item);
                 }
             }
             for (slot, item) in extra.items.iter_mut().enumerate() {
                 if let Some(item) = item {
-                    add(mob.id, 256 + slot as u16, item);
+                    add(id, 256 + slot as u16, item);
                 }
             }
             for (slot, item) in extra.inventory.iter_mut().enumerate() {
-                add(mob.id, 512 + slot as u16, item);
+                add(id, 512 + slot as u16, item);
+            }
+            if species == crate::mobs::Species::Villager
+                && let Some(ext) = extra.villager.as_mut()
+            {
+                for (slot, item) in ext.inventory.iter_mut().enumerate() {
+                    add(id, 512 + slot as u16, item);
+                }
+            }
+            if species == crate::mobs::Species::Allay
+                && let Some(item) = extra
+                    .allay
+                    .as_mut()
+                    .and_then(|state| state.inventory.as_mut())
+            {
+                add(id, 512, item);
             }
         }
         let max =
@@ -2192,6 +2292,30 @@ impl Game<'_> {
                 })
                 .collect(),
         )
+    }
+
+    /// Provenance for unheld chunks written on a terminal save: their final merged entity
+    /// records include both live entities and existing on-disk entities the merge kept.
+    fn collect_limbo_entity_provenance(
+        &mut self,
+        chunks: &mut [((i32, i32), Vec<Tag>)],
+        extra_unheld: &HashSet<(i32, i32)>,
+    ) -> Option<HashMap<(i32, i32), Vec<horizon_core::provenance::Held>>> {
+        let max =
+            |stack: &horizon_client::items::ItemStack| stack.max_stack_size(world_items!(self));
+        let mut host = self.lan.as_mut()?.hub.provenance_host_mut()?;
+        let mut out = HashMap::new();
+        for (key, tags) in chunks.iter_mut() {
+            if !extra_unheld.contains(key) {
+                continue;
+            }
+            let mut view = host.census_view(&max);
+            for tag in tags.iter_mut() {
+                view.saved_entity_tree(tag);
+            }
+            out.insert(*key, view.finish());
+        }
+        Some(out)
     }
 
     /// The entity NBT of every simulated entity in `keys`, plus the unknown
@@ -2283,35 +2407,39 @@ impl Game<'_> {
         let mut roots: HashMap<(i32, i32), Vec<(u32, JoinSeq, Tag)>> = HashMap::new();
         // Every kind in `entity_lists!` saves itself (`Entity::save_nbt`).
         self.save_every_entity(keys, &mut roots);
-        if let Some(d) = self.dragon.as_ref()
-            && keys.contains(&chunk_of(d.position))
-        {
-            let raw = anon_raw(&self.persist, "minecraft:ender_dragon", d.position);
+        for d in self.dragon.iter() {
+            let chunk = self.world.chunks.canonical(chunk_of(d.position));
+            if !keys.contains(&chunk) {
+                continue;
+            }
             let uuid = saved_uuid(&self.persist, d.id);
+            // The place alone may name another dragon's record.
+            let raw = anon_raw(&self.persist, "minecraft:ender_dragon", d.position)
+                .filter(|raw| entity_nbt::uuid(raw).is_none_or(|u| u == uuid));
             // The fields kept with it (`remember_tags`: Silent, Tags, a
             // name...) once it has flown from where it was loaded.
             let mut tag = with_raw(d.to_nbt(uuid, raw.as_ref()), self.persist.raw.get(&d.id));
             write_attachments(&mut tag, d.id, &self.entity_attachments);
             roots
-                .entry(chunk_of(d.position))
+                .entry(chunk)
                 .or_default()
                 .push((d.id, d.join_seq(), tag));
         }
         for c in &self.crystals {
-            if keys.contains(&chunk_of(c.position)) {
+            if keys.contains(&self.world.chunks.canonical(chunk_of(c.position))) {
                 let raw = anon_raw(&self.persist, "minecraft:end_crystal", c.position);
                 let uuid = saved_uuid(&self.persist, c.id);
                 let mut tag = with_raw(c.to_nbt(uuid, raw.as_ref()), self.persist.raw.get(&c.id));
                 write_attachments(&mut tag, c.id, &self.entity_attachments);
                 roots
-                    .entry(chunk_of(c.position))
+                    .entry(self.world.chunks.canonical(chunk_of(c.position)))
                     .or_default()
                     .push((c.id, c.join_seq(), tag));
             }
         }
         for s in &self.ominous_spawners {
             let at = Vec3::new(s.position[0], s.position[1], s.position[2]);
-            if keys.contains(&chunk_of(at)) {
+            if keys.contains(&self.world.chunks.canonical(chunk_of(at))) {
                 let mut tag = entity_nbt::ominous_item_spawner_to_nbt(
                     &s.item,
                     at,
@@ -2321,7 +2449,7 @@ impl Game<'_> {
                 );
                 write_attachments(&mut tag, s.id, &self.entity_attachments);
                 roots
-                    .entry(chunk_of(at))
+                    .entry(self.world.chunks.canonical(chunk_of(at)))
                     .or_default()
                     .push((s.id, s.join_seq(), tag));
             }
@@ -2333,7 +2461,7 @@ impl Game<'_> {
                 (lo[1] + hi[1]) / 2.0,
                 (lo[2] + hi[2]) / 2.0,
             );
-            if keys.contains(&chunk_of(at)) {
+            if keys.contains(&self.world.chunks.canonical(chunk_of(at))) {
                 let uuid = self
                     .persist
                     .uuids
@@ -2343,13 +2471,13 @@ impl Game<'_> {
                 let mut tag = entity_nbt::item_frame_to_nbt(f, uuid, self.persist.raw.get(&f.id));
                 write_attachments(&mut tag, f.id, &self.entity_attachments);
                 roots
-                    .entry(chunk_of(at))
+                    .entry(self.world.chunks.canonical(chunk_of(at)))
                     .or_default()
                     .push((f.id, f.join_seq(), tag));
             }
         }
         for c in &self.cushions {
-            if keys.contains(&chunk_of(c.position)) {
+            if keys.contains(&self.world.chunks.canonical(chunk_of(c.position))) {
                 let uuid = self
                     .persist
                     .uuids
@@ -2359,14 +2487,14 @@ impl Game<'_> {
                 let mut tag = entity_nbt::cushion_to_nbt(c, uuid, self.persist.raw.get(&c.id));
                 write_attachments(&mut tag, c.id, &self.entity_attachments);
                 roots
-                    .entry(chunk_of(c.position))
+                    .entry(self.world.chunks.canonical(chunk_of(c.position)))
                     .or_default()
                     .push((c.id, c.join_seq(), tag));
             }
         }
         for p in &self.paintings {
             let at = painting_center(p);
-            if keys.contains(&chunk_of(at)) {
+            if keys.contains(&self.world.chunks.canonical(chunk_of(at))) {
                 let uuid = self
                     .persist
                     .uuids
@@ -2376,14 +2504,14 @@ impl Game<'_> {
                 let mut tag = entity_nbt::painting_to_nbt(p, uuid, self.persist.raw.get(&p.id));
                 write_attachments(&mut tag, p.id, &self.entity_attachments);
                 roots
-                    .entry(chunk_of(at))
+                    .entry(self.world.chunks.canonical(chunk_of(at)))
                     .or_default()
                     .push((p.id, p.join_seq(), tag));
             }
         }
         for f in &self.fangs.list {
             let at = Vec3::new(f.pos[0], f.pos[1], f.pos[2]);
-            if keys.contains(&chunk_of(at)) {
+            if keys.contains(&self.world.chunks.canonical(chunk_of(at))) {
                 let uuid = self
                     .persist
                     .uuids
@@ -2393,7 +2521,7 @@ impl Game<'_> {
                 let mut tag = self.fangs_to_nbt(f, uuid);
                 write_attachments(&mut tag, f.id, &self.entity_attachments);
                 roots
-                    .entry(chunk_of(at))
+                    .entry(self.world.chunks.canonical(chunk_of(at)))
                     .or_default()
                     .push((f.id, f.join_seq(), tag));
             }
@@ -2403,7 +2531,7 @@ impl Game<'_> {
         // is not written.
         for c in &self.breath_clouds {
             let at = Vec3::new(c.at[0], c.at[1], c.at[2]);
-            if c.potion.is_none() || !keys.contains(&chunk_of(at)) {
+            if c.potion.is_none() || !keys.contains(&self.world.chunks.canonical(chunk_of(at))) {
                 continue;
             }
             let uuid = self
@@ -2415,13 +2543,15 @@ impl Game<'_> {
             let mut tag = super::potions::potion_cloud_to_nbt(c, uuid, self.persist.raw.get(&c.id));
             write_attachments(&mut tag, c.id, &self.entity_attachments);
             roots
-                .entry(chunk_of(at))
+                .entry(self.world.chunks.canonical(chunk_of(at)))
                 .or_default()
                 .push((c.id, c.join_seq(), tag));
         }
         for o in &self.others {
             // EntityType.noSave: Entity.getEncodeId is null, so the chunk never stores it.
-            if keys.contains(&chunk_of(o.position)) && o.kind.as_str() != "minecraft:leash_knot" {
+            if keys.contains(&self.world.chunks.canonical(chunk_of(o.position)))
+                && o.kind.as_str() != "minecraft:leash_knot"
+            {
                 let uuid = self
                     .persist
                     .uuids
@@ -2438,7 +2568,7 @@ impl Game<'_> {
                     tag
                 };
                 roots
-                    .entry(chunk_of(o.position))
+                    .entry(self.world.chunks.canonical(chunk_of(o.position)))
                     .or_default()
                     .push((o.id, o.join_seq(), tag));
             }
@@ -2451,13 +2581,13 @@ impl Game<'_> {
         let orb_entries: HashMap<_, _> = self
             .orbs
             .iter()
-            .filter(|orb| keys.contains(&chunk_of(orb.position)))
+            .filter(|orb| keys.contains(&self.world.chunks.canonical(chunk_of(orb.position))))
             .map(|orb| (orb.join, orb.section_order))
             .collect();
         let item_entries: HashMap<_, _> = self
             .dropped
             .iter()
-            .filter(|item| keys.contains(&chunk_of(item.position)))
+            .filter(|item| keys.contains(&self.world.chunks.canonical(chunk_of(item.position))))
             .map(|item| (item.join, item.section_order))
             .collect();
         {
@@ -2562,54 +2692,53 @@ impl Game<'_> {
     /// in that chunk so unloaded entities are never clobbered).
     ///
     /// `terminal` must only be `true` on real shutdown / level close / `stop_region`, never on
-    /// live `save-all` or autosave passes. When no regions are active (`!self.regions_active()`),
-    /// region save reconciliation and inventory scans are skipped completely for zero overhead.
+    /// live `save-all` or autosave passes. Live saves with no active regions
+    /// (`!self.regions_active()`) skip region save reconciliation and inventory scans completely
+    /// for zero overhead.
     pub(super) fn save_entities_with(&mut self, wait: bool, terminal: bool) -> Result<()> {
         if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         self.spawn_loaded_entities();
+        self.sweep_removals_before_save();
         self.unique_entity_uuids();
         let held_keys: HashSet<(i32, i32)> = self.world.chunks.keys().copied().collect();
-        if !self.regions_active() {
+        let regions_active = self.regions_active();
+        if !regions_active {
             self.regions.entities_before_save = None;
-            let census = self.collect_entity_provenance(&held_keys);
-            let chunks = self.entity_chunks(&held_keys, false);
-            if !self.region_write_allowed() {
-                return Err(super::region_saves::RegionAbandoned.into());
-            }
-            self.prune_entity_memory();
-            let fence = self.regions.abandoned.as_deref();
-            if !wait && census.is_some() {
-                self.save
-                    .save_entities_for_census(chunks, &held_keys, fence)?;
-            } else {
-                self.save.save_entities_fenced(chunks, wait, fence)?;
-            }
-            if let Some(census) = census {
-                self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
-            }
-            return Ok(());
         }
         // Build the save index once so both the entity inventory (`save_vehicle_of`) and
         // `entity_chunks_with_ids` share the same O(1) lookup tables in a single O(N) pass.
-        let indexed = self.begin_save_index();
-        let inventory = self.collect_save_entity_inventory();
+        let indexed = if regions_active || terminal {
+            self.begin_save_index()
+        } else {
+            false
+        };
+        let inventory = if regions_active || terminal {
+            self.collect_save_entity_inventory()
+        } else {
+            Vec::new()
+        };
         let mut keys = held_keys.clone();
         let mut extra_unheld: HashSet<(i32, i32)> = HashSet::new();
         if terminal {
             for e in &inventory {
+                let stored = self.world.chunks.canonical(e.chunk);
                 if e.saveable
-                    && !held_keys.contains(&e.chunk)
-                    && !self.chunk_owned_by_other_region(e.chunk)
+                    && !held_keys.contains(&stored)
+                    && !self.chunk_owned_by_other_region(stored)
                 {
-                    keys.insert(e.chunk);
-                    extra_unheld.insert(e.chunk);
+                    keys.insert(stored);
+                    extra_unheld.insert(stored);
                 }
             }
         }
-        let census = self.collect_entity_provenance(&keys);
-        let (mut chunks, mut written_ids) = self.entity_chunks_with_ids(&keys, false);
+        let mut census = self.collect_entity_provenance(&keys);
+        let (mut chunks, mut written_ids) = if regions_active || terminal {
+            self.entity_chunks_with_ids(&keys, false)
+        } else {
+            (self.entity_chunks(&held_keys, false), Default::default())
+        };
         self.end_save_index(indexed);
         let mut limbo_read_failures: Vec<(i32, i32)> = Vec::new();
         if !extra_unheld.is_empty() {
@@ -2617,68 +2746,56 @@ impl Game<'_> {
             // `world.chunks`: drop empty unheld chunks, and merge non-duplicate existing on-disk
             // entities into non-empty unheld chunks.
             chunks.retain(|(key, tags)| !extra_unheld.contains(key) || !tags.is_empty());
-            for (key, tags) in &mut chunks {
-                if !extra_unheld.contains(key) {
-                    continue;
+            // A chunk whose record does not read keeps it (`try_load_entities` noted the failure)
+            // and is dropped from this batch; healthy chunks still save below before returning an
+            // error for the unpersisted limbo chunks.
+            limbo_read_failures = stored_tree::merge(
+                &mut chunks,
+                &extra_unheld,
+                |(x, z)| self.save.try_load_entities(x, z),
+                |(x, z)| self.save.keeps_unread_entities(x, z),
+            );
+            written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
+        }
+        if !extra_unheld.is_empty()
+            && let Some(census) = census.as_mut()
+            && let Some(mut merged) =
+                self.collect_limbo_entity_provenance(&mut chunks, &extra_unheld)
+        {
+            for (place, held) in census.iter_mut() {
+                if let horizon_core::provenance::Place::EntityChunk { cx, cz, .. } = *place
+                    && let Some(merged) = merged.remove(&(cx, cz))
+                {
+                    *held = merged;
                 }
-                let existing = match self.save.try_load_entities(key.0, key.1) {
-                    Ok(existing) => existing,
-                    Err(e) => {
-                        log::warn!(
-                            "regions: failed to read existing entities for limbo merge in chunk ({}, {}): {e}",
-                            key.0,
-                            key.1
-                        );
-                        limbo_read_failures.push(*key);
-                        continue;
-                    }
-                };
-                if existing.is_empty() {
-                    continue;
-                }
-                let mut written_uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> =
-                    horizon_client::fast_hash::FxHashSet::default();
-                for tag in tags.iter() {
-                    collect_tag_uuids(tag, &mut written_uuids);
-                }
-                let mut merged: Vec<Tag> = existing
-                    .into_iter()
-                    .filter(|old| !tag_overlaps_uuids(old, &written_uuids))
-                    .collect();
-                merged.append(tags);
-                *tags = merged;
-            }
-            if !limbo_read_failures.is_empty() {
-                // Keep the stored record on disk protected (`try_load_entities` recorded the read
-                // failure) and drop the failed limbo chunks from this write batch; healthy chunks
-                // still save below before returning an error for the unpersisted limbo chunks.
-                chunks.retain(|(key, _)| !limbo_read_failures.contains(key));
-                written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
             }
         }
-        let audit = self.reconcile_entity_save(&inventory, &held_keys, &written_ids, terminal);
-        let before = self.regions.entities_before_save.take();
-        let dropped_since_before = before.is_some_and(|b| b > audit.expected && b > audit.written);
-        if audit.has_loss(terminal) || dropped_since_before {
-            log::warn!(
-                "regions: save lost entities in {}: expected={} written={} missing={} before={:?} \
-                 worker={} terminal={} chunks={} held_parcels={} waiting_parcels={} \
-                 unheld_chunk={} lent_chunk={} non_saveable={} sample={:?}",
-                self.dim.id(),
-                audit.expected,
-                audit.written,
-                audit.missing,
-                before,
-                self.regions.worker,
-                terminal,
-                held_keys.len(),
-                audit.held_parcels,
-                audit.waiting_parcels,
-                audit.unheld_chunk,
-                audit.lent_chunk,
-                audit.non_saveable,
-                audit.sample
-            );
+        if regions_active {
+            let audit = self.reconcile_entity_save(&inventory, &held_keys, &written_ids, terminal);
+            let before = self.regions.entities_before_save.take();
+            let dropped_since_before =
+                before.is_some_and(|b| b > audit.expected && b > audit.written);
+            if audit.has_loss(terminal) || dropped_since_before {
+                log::warn!(
+                    "regions: save lost entities in {}: expected={} written={} missing={} before={:?} \
+                     worker={} terminal={} chunks={} held_parcels={} waiting_parcels={} \
+                     unheld_chunk={} lent_chunk={} non_saveable={} sample={:?}",
+                    self.dim.id(),
+                    audit.expected,
+                    audit.written,
+                    audit.missing,
+                    before,
+                    self.regions.worker,
+                    terminal,
+                    held_keys.len(),
+                    audit.held_parcels,
+                    audit.waiting_parcels,
+                    audit.unheld_chunk,
+                    audit.lent_chunk,
+                    audit.non_saveable,
+                    audit.sample
+                );
+            }
         }
         if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
@@ -2863,6 +2980,7 @@ impl Game<'_> {
             return;
         }
         self.spawn_loaded_entities();
+        self.sweep_removals_before_save();
         let keys: HashSet<(i32, i32)> = unloaded.iter().map(|c| (c.x, c.z)).collect();
         let census = self.collect_entity_provenance(&keys);
         let chunks = self.entity_chunks(&keys, true);
@@ -2870,10 +2988,11 @@ impl Game<'_> {
             .iter()
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
+        let fence = self.regions.abandoned.as_deref();
         let saved = if census.is_some() {
-            self.save.save_entities_for_census(chunks, &keys, None)
+            self.save.save_entities_for_census(chunks, &keys, fence)
         } else {
-            self.save.save_entities_later(chunks)
+            self.save.save_entities_fenced(chunks, false, fence)
         };
         if let Err(e) = &saved
             && !e.is::<horizon_client::save::StorageFailed>()
@@ -2917,9 +3036,14 @@ impl Game<'_> {
                             == mod_api::GeneralSavePolicy::Save
                 })
             })
-            && keys.contains(&chunk_of(m.position))
+            && keys.contains(&self.world.chunks.canonical(chunk_of(m.position)))
             && !m.removed;
-        saves.then(|| (chunk_of(self.mobs[i].position), self.mob_tree_nbt(i)))
+        saves.then(|| {
+            (
+                self.world.chunks.canonical(chunk_of(self.mobs[i].position)),
+                self.mob_tree_nbt(i),
+            )
+        })
     }
     pub(super) fn save_item(
         &mut self,
@@ -2927,18 +3051,19 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let at = self.dropped[i].position;
-        keys.contains(&chunk_of(at)).then(|| {
-            let id = self.dropped[i].id;
-            let uuid = self.uuid_for(id);
-            let mut tag = entity_nbt::item_entity_to_nbt_with_items(
-                &self.dropped[i],
-                uuid,
-                self.persist.raw.get(&id),
-                self.items(),
-            );
-            self.save_portal_cooldown(id, &mut tag);
-            (chunk_of(at), tag)
-        })
+        keys.contains(&self.world.chunks.canonical(chunk_of(at)))
+            .then(|| {
+                let id = self.dropped[i].id;
+                let uuid = self.uuid_for(id);
+                let mut tag = entity_nbt::item_entity_to_nbt_with_items(
+                    &self.dropped[i],
+                    uuid,
+                    self.persist.raw.get(&id),
+                    self.items(),
+                );
+                self.save_portal_cooldown(id, &mut tag);
+                (self.world.chunks.canonical(chunk_of(at)), tag)
+            })
     }
     pub(super) fn save_orb(
         &mut self,
@@ -2946,16 +3071,17 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (self.orbs[i].id, self.orbs[i].position);
-        keys.contains(&chunk_of(at)).then(|| {
-            let uuid = self.uuid_for(id);
-            let raw = anon_raw(&self.persist, "minecraft:experience_orb", at);
-            let mut tag = with_raw(
-                with_raw(entity_nbt::orb_to_nbt(&self.orbs[i], uuid), raw.as_ref()),
-                self.persist.raw.get(&id),
-            );
-            self.save_portal_cooldown(id, &mut tag);
-            (chunk_of(at), tag)
-        })
+        keys.contains(&self.world.chunks.canonical(chunk_of(at)))
+            .then(|| {
+                let uuid = self.uuid_for(id);
+                let raw = anon_raw(&self.persist, "minecraft:experience_orb", at);
+                let mut tag = with_raw(
+                    with_raw(entity_nbt::orb_to_nbt(&self.orbs[i], uuid), raw.as_ref()),
+                    self.persist.raw.get(&id),
+                );
+                self.save_portal_cooldown(id, &mut tag);
+                (self.world.chunks.canonical(chunk_of(at)), tag)
+            })
     }
     /// `Projectile.addAdditionalSaveData`'s `Owner`: the reference the projectile was loaded
     /// with, else the UUID of the mob that shot it (a shulker's bullet), which the mob keeps
@@ -2984,7 +3110,9 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let p = &self.creatures.projectiles[i];
-        if !keys.contains(&chunk_of(p.position)) || !entity_nbt::saved_with_chunk(p) {
+        if !keys.contains(&self.world.chunks.canonical(chunk_of(p.position)))
+            || !entity_nbt::saved_with_chunk(p)
+        {
             return None;
         }
         let owner = self.projectile_owner_uuid(i);
@@ -3024,8 +3152,19 @@ impl Game<'_> {
         {
             map.remove(&"can_break".into());
         }
+        // `remember_tags` keeps the live `TicksFrozen` by id: one the projectile
+        // has thawed must not come back from the compound it was loaded with.
+        if self
+            .persist
+            .raw
+            .get(&p.id)
+            .is_none_or(|kept| kept.get("TicksFrozen").is_none())
+            && let Tag::Compound(map) = &mut tag
+        {
+            map.remove(&"TicksFrozen".into());
+        }
         self.save_projectile_portal_cooldown(p, &mut tag);
-        Some((chunk_of(p.position), tag))
+        Some((self.world.chunks.canonical(chunk_of(p.position)), tag))
     }
     /// The UUID a save writes for a reference to `who`, as `mob_to_nbt`'s
     /// `angry_at` does: the bridge's `who_uuid` over `EntityMemory::uuid_of`,
@@ -3040,7 +3179,7 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let f = &self.falling[i];
-        if !keys.contains(&chunk_of(f.position)) {
+        if !keys.contains(&self.world.chunks.canonical(chunk_of(f.position))) {
             return None;
         }
         let raw = match &f.saved {
@@ -3064,7 +3203,7 @@ impl Game<'_> {
         if let Tag::Compound(fields) = &mut tag {
             fields.insert("PortalCooldown".into(), Tag::Int(f.portal.cooldown));
         }
-        Some((chunk_of(f.position), tag))
+        Some((self.world.chunks.canonical(chunk_of(f.position)), tag))
     }
     pub(super) fn save_rocket(
         &mut self,
@@ -3072,13 +3211,14 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (self.rockets[i].id, self.rockets[i].position);
-        keys.contains(&chunk_of(at)).then(|| {
-            let uuid = self.uuid_for(id);
-            let mut tag =
-                self.rockets[i].to_nbt(uuid, self.level.player_uuid, self.persist.raw.get(&id));
-            self.save_portal_cooldown(id, &mut tag);
-            (chunk_of(at), tag)
-        })
+        keys.contains(&self.world.chunks.canonical(chunk_of(at)))
+            .then(|| {
+                let uuid = self.uuid_for(id);
+                let mut tag =
+                    self.rockets[i].to_nbt(uuid, self.level.player_uuid, self.persist.raw.get(&id));
+                self.save_portal_cooldown(id, &mut tag);
+                (self.world.chunks.canonical(chunk_of(at)), tag)
+            })
     }
     pub(super) fn save_trident(
         &mut self,
@@ -3086,12 +3226,13 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (self.tridents[i].id, self.tridents[i].position);
-        keys.contains(&chunk_of(at)).then(|| {
-            let (uuid, reg) = (self.uuid_for(id), self.pack.assets.registry);
-            let mut tag = self.tridents[i].to_nbt(uuid, reg, self.persist.raw.get(&id));
-            self.save_portal_cooldown(id, &mut tag);
-            (chunk_of(at), tag)
-        })
+        keys.contains(&self.world.chunks.canonical(chunk_of(at)))
+            .then(|| {
+                let (uuid, reg) = (self.uuid_for(id), self.pack.assets.registry);
+                let mut tag = self.tridents[i].to_nbt(uuid, reg, self.persist.raw.get(&id));
+                self.save_portal_cooldown(id, &mut tag);
+                (self.world.chunks.canonical(chunk_of(at)), tag)
+            })
     }
     pub(super) fn save_tnt(
         &mut self,
@@ -3099,8 +3240,8 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let at = self.tnts[i].position;
-        keys.contains(&chunk_of(at))
-            .then(|| (chunk_of(at), self.tnt_nbt(i)))
+        keys.contains(&self.world.chunks.canonical(chunk_of(at)))
+            .then(|| (self.world.chunks.canonical(chunk_of(at)), self.tnt_nbt(i)))
     }
     pub(super) fn save_boat(
         &mut self,
@@ -3109,7 +3250,7 @@ impl Game<'_> {
     ) -> Option<(ChunkKey, Tag)> {
         let b = &self.boats[i];
         let (id, at) = (b.id, b.position);
-        if !keys.contains(&chunk_of(at)) {
+        if !keys.contains(&self.world.chunks.canonical(chunk_of(at))) {
             return None;
         }
         let uuid = self.saved_uuid_or_random(id);
@@ -3118,7 +3259,7 @@ impl Game<'_> {
         // AbstractBoat.addAdditionalSaveData: the lead's holder.
         self.write_boat_leash(&mut tag, i);
         self.save_portal_cooldown(id, &mut tag);
-        Some((chunk_of(at), tag))
+        Some((self.world.chunks.canonical(chunk_of(at)), tag))
     }
     pub(super) fn save_cart(
         &mut self,
@@ -3126,14 +3267,14 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (self.carts[i].id, self.carts[i].position);
-        if !keys.contains(&chunk_of(at)) {
+        if !keys.contains(&self.world.chunks.canonical(chunk_of(at))) {
             return None;
         }
         let uuid = self.saved_uuid_or_random(id);
         let mut tag = self.carts[i].to_nbt(uuid, self.persist.raw.get(&id));
         self.put_mob_passengers(&mut tag, id);
         self.save_portal_cooldown(id, &mut tag);
-        Some((chunk_of(at), tag))
+        Some((self.world.chunks.canonical(chunk_of(at)), tag))
     }
     pub(super) fn save_armor_stand(
         &mut self,
@@ -3141,12 +3282,13 @@ impl Game<'_> {
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
         let a = &self.armor_stands[i];
-        keys.contains(&chunk_of(a.position)).then(|| {
-            let uuid = self.saved_uuid_or_random(a.id);
-            let mut tag = entity_nbt::armor_stand_to_nbt(a, uuid, self.persist.raw.get(&a.id));
-            self.save_portal_cooldown(a.id, &mut tag);
-            (chunk_of(a.position), tag)
-        })
+        keys.contains(&self.world.chunks.canonical(chunk_of(a.position)))
+            .then(|| {
+                let uuid = self.saved_uuid_or_random(a.id);
+                let mut tag = entity_nbt::armor_stand_to_nbt(a, uuid, self.persist.raw.get(&a.id));
+                self.save_portal_cooldown(a.id, &mut tag);
+                (self.world.chunks.canonical(chunk_of(a.position)), tag)
+            })
     }
     /// The UUID kept for `id`, or a new one that is not remembered (what a
     /// saved vehicle or stand gets when it never had one).
@@ -3443,7 +3585,7 @@ mod interaction_saved_defaults_tests {
 #[cfg(test)]
 mod loaded_tag_tests {
     use super::*;
-    use crate::game::{Audio, Options, Progress, Settings, commands::Target, load_resources};
+    use crate::game::commands::Target;
     use horizon_client::mobs::Species;
 
     fn check(
@@ -3499,35 +3641,12 @@ mod loaded_tag_tests {
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources required"),
         );
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         game.set_allow_commands(true);
         game.world

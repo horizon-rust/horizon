@@ -45,6 +45,7 @@ impl Game<'_> {
     ) {
         let _save_lease = horizon_client::join_seq::visibility::PassLease::enter();
         let loaded = std::mem::take(&mut self.world.loaded_entities);
+        let arrivals = self.take_joining_arrivals();
         let provenance = self
             .lan
             .as_ref()
@@ -61,19 +62,16 @@ impl Game<'_> {
                 if let Some(restore) = &restore
                     && restore.batch == batch
                     && let Some(host) = self.lan.as_ref()
-                    && let Some(sink) = host.hub.provenance()
+                    && let Some(ledger) = host.hub.provenance_host()
                 {
-                    use horizon_core::provenance::{Census, Pass};
+                    let (player, imported) = (restore.player, restore.imported);
                     for (place, held) in &census {
-                        sink.census_vehicle_restore(
-                            &Census {
-                                tick: host.hub.ticks,
-                                pass: Pass::Load,
-                                place: *place,
-                                held,
-                            },
-                            restore.player,
-                            restore.imported,
+                        ledger.census_vehicle_restore(
+                            host.hub.ticks,
+                            *place,
+                            held,
+                            player,
+                            imported,
                         );
                     }
                 } else {
@@ -81,6 +79,9 @@ impl Game<'_> {
                 }
             }
             self.native_entities_load(self.dim.id(), [key.0, key.1], count);
+        }
+        for arrival in arrivals {
+            self.arrival_landed(arrival);
         }
     }
 
@@ -174,6 +175,30 @@ impl Game<'_> {
         let uuid = entity_nbt::uuid(&tag);
         // This shortcut deduplicates disk copies, never explicit runtime ownership.
         if transferred.is_none() && uuid.is_some_and(|u| self.restored_vehicle(u).is_some()) {
+            return;
+        }
+        // A replayed disk record must not become a second resident. At save time
+        // UUID repair would give the extra copy a new identity and keep both.
+        // Live portal transfers carry their own ownership and passenger state.
+        // What rides the copy may not be one: it is looked at on its own, and gets
+        // off, as a rider of a vehicle that is not in the level is never saved. A
+        // mod's record is admitted or refused whole.
+        let whole = super::super::general::quarantined_kind(&kind)
+            || super::super::general::general_type_catalog()
+                .slot(&kind)
+                .is_some();
+        if from_disk
+            && !moved
+            && transferred.is_none()
+            && !whole
+            && self.uuid_admission_refused(uuid)
+        {
+            log::warn!("ignoring a repeated saved {kind} in chunk {key:?} with a live UUID");
+            if let Some(Tag::List(riders)) = self.take_unmodeled_passengers(&mut tag, false) {
+                for rider in riders {
+                    self.spawn_loaded_entity_inner(key, rider, None, reason, disk_provenance);
+                }
+            }
             return;
         }
         if (matches!(

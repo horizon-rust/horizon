@@ -6,6 +6,7 @@
 //! date at the entity type's update interval (`tracking`); each client's
 //! `Tracker` is the set of entities it has been paired with.
 use super::tracking;
+use horizon_protocol::viewed_levels::MAX_ENTITIES;
 use horizon_protocol::{
     buf::pack_degrees,
     entity_data::{Particle, Value, serializer},
@@ -319,6 +320,17 @@ impl Riding {
     }
 }
 
+/// What the clients tracking an entity were last sent of its movement
+/// (`ServerEntity.getPositionBase`, `getLastSentMovement` and its packed rotations).
+#[derive(Clone, Copy)]
+struct LastSent {
+    position: [f64; 3],
+    velocity: [f64; 3],
+    /// Pitch and yaw.
+    rotation: (i8, i8),
+    head: i8,
+}
+
 /// What a level's clients were last told about one entity (ServerEntity's
 /// fields), shared by every client that tracks it.
 // The cold lists below are boxed on purpose: `Option<Box<Vec<_>>>` is one
@@ -455,6 +467,17 @@ fn full_precision_required(e: &EntityState, delta: [i64; 3]) -> bool {
     e.vertical_collision && vertical || e.horizontal_collision && horizontal
 }
 
+/// Where a client is told entity `e` at `at` is: a boat's or a raft's height on the 1/4096 grid
+/// its relative moves keep to. Told the exact height instead, as vanilla does after every 400
+/// ticks, the copy of a boat at rest on the water could rise by less than a step, and whoever
+/// stood on it dropped through it.
+fn standable(e: &EntityState, at: [f64; 3]) -> [f64; 3] {
+    if e.kind.ends_with("_boat") || e.kind.ends_with("_raft") {
+        return [at[0], encode(at[1]) as f64 / 4096.0, at[2]];
+    }
+    at
+}
+
 /// A mod's tracking range in whole blocks, rounded up; a range that is not finite or is negative
 /// counts as none.
 fn override_blocks(blocks: Option<f64>) -> Option<i32> {
@@ -539,15 +562,24 @@ impl ServerEntity {
         }
     }
 
+    /// Where the clients tracking it have it now.
+    fn last_sent(&self) -> LastSent {
+        LastSent {
+            position: self.base,
+            velocity: self.velocity,
+            rotation: self.rotation,
+            head: self.head,
+        }
+    }
+
     /// Encode the pairing packets for this entity: `horizon:general_entity` for
-    /// a general row (using `self.base` so a client paired between updates
-    /// decodes the next relative move like everyone else), or vanilla
-    /// `AddEntity` for ordinary types. Returns `None` if the entity cannot be
-    /// paired (unknown vanilla type or unencodable general spawn), in which
-    /// case no client tracks it.
+    /// a general row, or vanilla `AddEntity` for ordinary types, introduced at
+    /// `at`. Returns `None` if the entity cannot be paired (unknown vanilla type
+    /// or unencodable general spawn), in which case no client tracks it.
     fn pairing_bodies(
         &self,
         e: &EntityState,
+        at: LastSent,
         riding: &Riding,
         packets: &mut Vec<play::Clientbound>,
     ) -> Option<Bodies> {
@@ -558,10 +590,10 @@ impl ServerEntity {
                     id: e.id,
                     uuid: e.uuid,
                     kind: e.kind.clone(),
-                    position: self.base,
+                    position: at.position,
                     yaw: e.yaw,
                     pitch: e.pitch,
-                    velocity: self.velocity,
+                    velocity: at.velocity,
                 },
             );
             let data = match horizon_protocol::general_entity::encode(&spawn) {
@@ -581,6 +613,12 @@ impl ServerEntity {
                     data,
                 },
             ));
+            if !self.meta.is_empty() {
+                packets.push(play::Clientbound::SetEntityData(SetEntityData {
+                    id: e.id,
+                    values: self.meta.clone(),
+                }));
+            }
             if !riding.passengers(e.id).is_empty() {
                 packets.push(riding.set_passengers(e.id));
             }
@@ -596,15 +634,18 @@ impl ServerEntity {
             return Some(Bodies::of(packets));
         }
         let kind = self.kind?;
-        self.pairing(e, kind, riding, packets);
+        self.pairing(e, at, kind, riding, packets);
         Some(Bodies::of(packets))
     }
 
     /// ServerEntity.sendPairingData: the packets that introduce the entity
-    /// to a client that starts tracking it.
+    /// to a client that starts tracking it, at the place, rotation and motion
+    /// `at` last sent (`ClientboundAddEntityPacket(entity, serverEntity, data)`):
+    /// the next relative move counts from there for this client too.
     fn pairing(
         &self,
         e: &EntityState,
+        at: LastSent,
         kind: i32,
         riding: &Riding,
         out: &mut Vec<play::Clientbound>,
@@ -613,11 +654,11 @@ impl ServerEntity {
             id: e.id,
             uuid: e.uuid,
             kind,
-            position: e.position,
-            velocity: e.velocity,
-            pitch: pack_degrees(e.pitch),
-            yaw: pack_degrees(e.yaw),
-            head_yaw: pack_degrees(e.head_yaw),
+            position: standable(e, at.position),
+            velocity: at.velocity,
+            pitch: at.rotation.0,
+            yaw: at.rotation.1,
+            head_yaw: at.head,
             data: e.data,
         }));
         if !self.meta.is_empty() {
@@ -679,7 +720,9 @@ impl ServerEntity {
         }
         let passengers = riding.passengers(e.id);
         let held: &[i32] = self.passengers.as_ref().map_or(&[], |p| p.as_slice());
-        if passengers != held {
+        // Not `!=`: that is a `memcmp`, which on two empty slices (nearly every
+        // entity) costs AVX-512 CPUs a suppressed fault each time.
+        if !passengers.iter().eq(held) {
             out.push(riding.set_passengers(e.id));
             self.passengers
                 .get_or_insert_with(|| Box::new(Vec::new()))
@@ -775,7 +818,10 @@ impl ServerEntity {
             self.ticks_since_step = 0;
             let sync = EntityPositionSync {
                 id: e.id,
-                path: path.clone(),
+                path: match &path {
+                    PositionPath::Linear(at) => PositionPath::Linear(standable(e, *at)),
+                    stepped => stepped.clone(),
+                },
                 yaw: e.yaw,
                 pitch: e.pitch,
                 head_yaw: e.head_yaw,
@@ -1062,6 +1108,9 @@ pub struct TrackEvent {
 /// the events.
 #[derive(Default)]
 pub struct Tracker {
+    pub(super) held_moves: crate::fast_hash::FxHashMap<i32, super::hub::mob_flow::Pending>,
+    /// The newest motion and rotation packet held back per mob and packet id.
+    pub(super) held_latest: crate::fast_hash::FxHashMap<(i32, i32), super::hub::mob_flow::Latest>,
     seen: crate::fast_hash::FxHashMap<i32, Arc<Tracked>>,
     /// A failed initial general-entity snapshot is retried on its next change,
     /// only for this tracking lifetime and connection.
@@ -1084,7 +1133,7 @@ pub struct Tracker {
     hide_added: Vec<u128>,
     /// Players hidden by a permission node (`Hub::hidden` at `Hub::NODE_HIDDEN`, the game's
     /// `player_hide_node`) whom this client's player is granted to see: the game sets it.
-    sees_hidden: crate::fast_hash::FxHashSet<u128>,
+    sees_hidden: Arc<crate::fast_hash::FxHashSet<u128>>,
 }
 
 /// Where the ids of a client's fake entities start: far above any id the level hands out.
@@ -1127,9 +1176,21 @@ impl Tracker {
     }
     /// Sets the node-hidden players this client's player may see; true when that changed.
     pub fn set_sees_hidden(&mut self, players: crate::fast_hash::FxHashSet<u128>) -> bool {
-        let changed = self.sees_hidden != players;
-        self.sees_hidden = players;
+        let changed = *self.sees_hidden != players;
+        if changed {
+            self.sees_hidden = Arc::new(players);
+        }
         changed
+    }
+    /// The set itself: another one whenever it changed.
+    pub(super) fn node_grants(&self) -> &Arc<crate::fast_hash::FxHashSet<u128>> {
+        &self.sees_hidden
+    }
+    /// `uuid` is hidden by another node than the one its place in the set was granted for.
+    pub(super) fn forget_node_grant(&mut self, uuid: u128) {
+        if self.sees_hidden.contains(&uuid) {
+            Arc::make_mut(&mut self.sees_hidden).remove(&uuid);
+        }
     }
     /// Whether this client's player may see `uuid`, a player hidden by a permission node.
     pub fn sees_hidden(&self, uuid: u128) -> bool {
@@ -1183,6 +1244,8 @@ impl Tracker {
     pub fn clear(&mut self) {
         self.verified.clear();
         self.hide_added.clear();
+        self.held_moves.clear();
+        self.held_latest.clear();
         self.pending_general_snapshots.clear();
         let events = &mut self.events;
         events.extend(self.seen.drain().map(|(entity, tracked)| TrackEvent {
@@ -1206,6 +1269,8 @@ impl Tracker {
             return false;
         };
         self.verified.clear();
+        self.held_moves.remove(&id);
+        super::hub::mob_flow::forget(&mut self.held_latest, id);
         self.pending_general_snapshots.remove(&(id as u32));
         self.events.push(TrackEvent {
             start: false,
@@ -1294,6 +1359,10 @@ pub struct Entities {
     /// `entity-broadcast-range-percentage` (None: 100), which scales every
     /// type's tracking range (MinecraftServer.getScaledTrackingDistance).
     pub range_percent: Option<i32>,
+    /// The level's chunk alias (`Hub::level_alias`): a client tracks an entity in range at the
+    /// entity's alias nearest it, so two players at two aliases of one place see each other and
+    /// the mobs around them.
+    pub alias: horizon_core::chunk_alias::LevelAlias,
     /// ServerLevel.tick runs the block ticks, the raids and
     /// ServerChunkCache.tick, then the entities, then
     /// ChunkMap.sendEntityChanges: an entity that joined the level before
@@ -1630,13 +1699,14 @@ impl Entities {
             for v in &mut *viewers {
                 if v.entity_id == e.id
                     || v.tracker.is_tracking(e.id)
-                    || !sees(v, &probe, &chunks, &mut [0], None)
+                    || (v.sources.is_some() && v.tracker.len() >= MAX_ENTITIES)
+                    || !sees(v, &probe, &chunks, &mut [0], &self.alias, None)
                 {
                     continue;
                 }
-                let Some(bodies) =
-                    bodies.get_or_insert_with(|| s.pairing_bodies(e, riding, &mut self.packets))
-                else {
+                let Some(bodies) = bodies.get_or_insert_with(|| {
+                    s.pairing_bodies(e, s.last_sent(), riding, &mut self.packets)
+                }) else {
                     continue;
                 };
                 v.out.extend(bodies.to(v).iter().cloned());
@@ -1947,7 +2017,9 @@ impl Entities {
                 &self.is_moved,
                 &self.moved,
             );
-            let (cells_on, stats) = (self.cells.on(), self.cells.stats());
+            // A cell met whole judges distance by its corner at one alias: off with an alias.
+            let (cells_on, stats) = (self.cells.on() && !self.alias.is_some(), self.cells.stats());
+            let alias = &self.alias;
             crate::parallel::par_chunks_mut(&mut players, 16, |players| {
                 let mut held: Vec<u8> = Vec::new();
                 let mut touched: Vec<usize> = Vec::new();
@@ -1962,7 +2034,7 @@ impl Entities {
                     }
                     let (chunks, held) = (&**chunks, &mut *held);
                     let mut kept = 0;
-                    let room = horizon_protocol::viewed_levels::MAX_ENTITIES;
+                    let room = MAX_ENTITIES;
                     // A client that moved (ChunkMap.move), or whose own entity
                     // appeared or changed section (ChunkMap.tick's movedPlayers), has
                     // every pair checked again.
@@ -1981,6 +2053,13 @@ impl Entities {
                             (v.position[2].floor() as i32) >> 4,
                         );
                         for ((&(cx, cz), members), stat) in chunks.iter().zip(members).zip(stats) {
+                            // The chunk's alias nearest the client.
+                            let (ax, az) = alias.nearest_block(
+                                cx * 16 + 8,
+                                cz * 16 + 8,
+                                &[[v.position[0], v.position[2]]],
+                            );
+                            let (cx, cz) = (ax >> 4, az >> 4);
                             if v.sources.is_none()
                                 && ((cx - vx).abs() > reach || (cz - vz).abs() > reach)
                             {
@@ -1999,7 +2078,7 @@ impl Entities {
                                 let index = index as usize;
                                 let p = &probes[index];
                                 if p.id == v.entity_id
-                                    || !sees(v, p, chunks, held, Some(&mut touched))
+                                    || !sees(v, p, chunks, held, alias, Some(&mut touched))
                                 {
                                     continue;
                                 }
@@ -2026,7 +2105,8 @@ impl Entities {
                         for (index, (p, &entity_moved)) in probes.iter().zip(is_moved).enumerate() {
                             let tracks = v.tracker.seen.contains_key(&p.id);
                             let flag = if p.id == v.entity_id
-                                || (entity_moved && !sees(v, p, chunks, held, Some(&mut touched)))
+                                || (entity_moved
+                                    && !sees(v, p, chunks, held, alias, Some(&mut touched)))
                             {
                                 0
                             } else if tracks {
@@ -2052,7 +2132,9 @@ impl Entities {
                         for &index in moved {
                             let p = &probes[index];
                             let tracks = flags[index] & TRACKS != 0;
-                            if p.id != v.entity_id && sees(v, p, chunks, held, Some(&mut touched)) {
+                            if p.id != v.entity_id
+                                && sees(v, p, chunks, held, alias, Some(&mut touched))
+                            {
                                 if !tracks {
                                     flags[index] = SEES;
                                     starts.push(index);
@@ -2092,6 +2174,16 @@ impl Entities {
                         });
                     }
                     if !removed.is_empty() {
+                        if !v.tracker.held_moves.is_empty() {
+                            for id in &removed {
+                                v.tracker.held_moves.remove(id);
+                            }
+                        }
+                        if !v.tracker.held_latest.is_empty() {
+                            for &id in &removed {
+                                super::hub::mob_flow::forget(&mut v.tracker.held_latest, id);
+                            }
+                        }
                         if !v.tracker.pending_general_snapshots.is_empty() {
                             for &id in &removed {
                                 v.tracker.pending_general_snapshots.remove(&(id as u32));
@@ -2179,6 +2271,8 @@ impl Entities {
                     .synced
                     .iter()
                     .any(|&(after, through)| e.id > after && e.id <= through);
+            // The changes of a synced one follow its pairing, so that is from before them.
+            let before = synced.then(|| s.last_sent());
             if !s.added || synced {
                 // ChunkMap.tick: sendChanges for an entity that changed
                 // section, needs sync or is in entity-ticking range. An idle
@@ -2227,7 +2321,8 @@ impl Entities {
                 } else if f & SEES != 0
                     && !e.bare
                     && let Some(bodies) = pairing.get_or_insert_with(|| {
-                        s.pairing_bodies(pairing_state, riding, &mut Vec::new())
+                        let at = before.unwrap_or_else(|| s.last_sent());
+                        s.pairing_bodies(pairing_state, at, riding, &mut Vec::new())
                     })
                 {
                     v.out.extend(bodies.to(v).iter().cloned());
@@ -2687,19 +2782,15 @@ mod tests {
 
     #[test]
     fn furnace_cart_sends_unpowered_metadata_when_fuel_runs_out() {
-        let mut powered = state(0.0);
-        powered.kind = "minecraft:furnace_minecart".into();
-        powered
-            .defaults
+        let mut cart = state(0.0);
+        cart.kind = "minecraft:furnace_minecart".into();
+        cart.defaults
             .push((13, serializer::BOOLEAN, Value::Bool(false)));
-        powered
-            .meta
-            .push((13, serializer::BOOLEAN, Value::Bool(true)));
-        let mut tracker = added(&powered);
-        let mut empty = powered.clone();
-        empty.meta.clear();
+        cart.meta.push((13, serializer::BOOLEAN, Value::Bool(true)));
+        let mut tracker = added(&cart);
+        cart.meta.clear();
         let mut packets = Vec::new();
-        tracker.send_dirty(&empty, true, &mut packets);
+        tracker.send_dirty(&cart, true, &mut packets);
         assert!(packets.iter().any(|packet| matches!(packet,
             play::Clientbound::SetEntityData(data)
                 if data.values.contains(&(13, serializer::BOOLEAN, Value::Bool(false)))
@@ -2710,7 +2801,13 @@ mod tests {
     fn moves_go_out_every_update_interval() {
         let mut s = added(&state(0.0));
         let mut spawn = Vec::new();
-        s.pairing(&state(0.0), 100, &Riding::default(), &mut spawn);
+        s.pairing(
+            &state(0.0),
+            s.last_sent(),
+            100,
+            &Riding::default(),
+            &mut spawn,
+        );
         assert!(matches!(spawn[..], [play::Clientbound::AddEntity(_)]));
         // Tick 0 is due and a multiple of 60: the position goes out unchanged.
         assert!(matches!(
@@ -2969,7 +3066,7 @@ mod tests {
         e.attributes = vec![speed(0.23), armor];
         let mut s = added(&e);
         let mut spawn = Vec::new();
-        s.pairing(&e, 100, &Riding::default(), &mut spawn);
+        s.pairing(&e, s.last_sent(), 100, &Riding::default(), &mut spawn);
         let Some(play::Clientbound::UpdateAttributes(p)) = spawn.get(1) else {
             panic!("expected the attributes after the add");
         };
@@ -3406,6 +3503,50 @@ mod tests {
         assert_eq!(c.out[0], c.out[1]);
     }
 
+    /// ServerEntity.sendPairingData introduces an entity where its other clients have it
+    /// (getPositionBase, getLastSentYRot, getLastSentMovement), not where it is: a client
+    /// that starts tracking it between two updates adds the next relative move to that, so
+    /// introducing it where it is now would move it twice.
+    #[test]
+    fn a_client_pairing_between_updates_ends_where_the_others_do() {
+        let decode = |bytes: &[u8]| {
+            let mut r = horizon_protocol::buf::Reader::new(bytes);
+            let id = r.varint().unwrap();
+            play::Clientbound::decode(id, r.rest()).unwrap()
+        };
+        let mut level = Entities::default();
+        let mut c = Clients::new();
+        c.positions[1] = [500.0, 64.0, 0.0];
+        let mut e = state(0.0);
+        c.tick(&mut level, &[&e]);
+        // Its first update; the next one is three ticks later.
+        c.tick(&mut level, &[&e]);
+        // It falls and turns, and the second client comes into range before that is sent.
+        e.position[1] = 63.5625;
+        (e.yaw, e.head_yaw) = (90.0, 90.0);
+        e.velocity = [0.0, -0.5, 0.0];
+        c.positions[1] = [0.0, 64.0, 0.0];
+        c.tick(&mut level, &[&e]);
+        assert!(c.out[0].is_empty());
+        let play::Clientbound::AddEntity(add) = decode(&c.out[1][0]) else {
+            panic!("expected the entity's introduction");
+        };
+        assert_eq!(add.position, [0.0, 64.0, 0.0]);
+        assert_eq!((add.yaw, add.head_yaw), (0, 0));
+        c.tick(&mut level, &[&e]);
+        c.tick(&mut level, &[&e]);
+        // The same relative move for both: down 0.4375 once (in 1/4096 blocks).
+        assert_eq!(c.out[0], c.out[1]);
+        let moves: Vec<_> = c.out[1]
+            .iter()
+            .filter_map(|b| match decode(b) {
+                play::Clientbound::MoveEntityPosRot(MoveEntityPosRot(m)) => m.delta,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [VecDelta::Linear([0, -1792, 0])]);
+    }
+
     /// ChunkMap.tick runs sendChanges only for an entity in entity-ticking
     /// range, one that changed section or one that needs sync. An idle
     /// zombie sends nothing, not even the position every 60 ticks (its
@@ -3490,7 +3631,14 @@ mod tests {
         // Paired in the same pass: the bodies of ServerEntity.sendPairingData.
         c.tick(&mut level, &[&e]);
         let mut pairing = Vec::new();
-        added(&e).pairing(&e, 100, &Riding::default(), &mut pairing);
+        let paired = added(&e);
+        paired.pairing(
+            &e,
+            paired.last_sent(),
+            100,
+            &Riding::default(),
+            &mut pairing,
+        );
         let pairing: Vec<_> = pairing.into_iter().map(body).collect();
         assert!(!pairing.is_empty());
         assert_eq!(c.out, [pairing.clone(), pairing]);
@@ -3716,6 +3864,32 @@ mod tests {
         assert!(!c.trackers[0].is_tracking(7) && !c.trackers[1].is_tracking(7));
         assert_eq!(c.out[0].first(), Some(&removed));
         assert_eq!(level.len(), 1);
+    }
+
+    /// With a chunk alias a zombie 1024 blocks on (the same place at the next alias, X repeating
+    /// every 64 chunks) is in range: clients at two aliases of a place see the same mobs.
+    #[test]
+    fn with_a_chunk_alias_an_entity_is_tracked_at_its_nearest_alias() {
+        let mut level = Entities::default();
+        let mut c = Clients::new();
+        let mut e = state(1024.0 + 3.0);
+        c.tick(&mut level, &[&e]);
+        assert!(
+            !c.trackers[0].is_tracking(7),
+            "no alias: 1024 blocks away is out of range"
+        );
+        level.alias = horizon_core::chunk_alias::LevelAlias::new(Some(std::sync::Arc::new(
+            horizon_core::chunk_alias::RepeatX(64),
+        )));
+        e.position[0] -= 1.0;
+        c.tick(&mut level, &[&e]);
+        assert!(c.trackers[0].is_tracking(7) && c.trackers[1].is_tracking(7));
+        e.position[0] = 512.0;
+        c.tick(&mut level, &[&e]);
+        assert!(
+            !c.trackers[0].is_tracking(7),
+            "512 blocks is far at every alias"
+        );
     }
 
     /// A tracking range a mod gave an entity (`EntityState::tracking_range`, in blocks) replaces

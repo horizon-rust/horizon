@@ -19,6 +19,7 @@ mod give;
 mod item_count;
 mod item_predicate;
 pub(in crate::game) mod items;
+pub(in crate::game) mod message;
 mod misc;
 mod modprofile;
 mod place;
@@ -29,6 +30,7 @@ mod profiles;
 /// A dedicated server with two operators online, for the console's tests.
 #[cfg(test)]
 pub(in crate::game) use profiles::save_all_command_tests::{server_with_two_operators, world};
+pub(in crate::game) mod anticheat;
 pub(in crate::game) mod provenance;
 mod raid;
 pub(in crate::game) mod region_scatter;
@@ -38,7 +40,7 @@ mod summon;
 mod targets;
 #[cfg(test)]
 mod team_chat_tests;
-mod terrain_cmds;
+pub(in crate::game) mod terrain_cmds;
 mod test_locate;
 mod test_runs;
 mod text_commands;
@@ -294,7 +296,7 @@ impl Game<'_> {
             };
             let ctx = ctx.clone();
             game.exec.native_command_input = (id == "native_mod_command").then_some(parse.input);
-            let result = game.run_chain(&parse.context, &ctx);
+            let result = game.run_parsed_chain(&parse.context, &ctx);
             let ok = result.is_ok();
             if let Err(e) = result {
                 if e.input.is_some() {
@@ -983,9 +985,7 @@ impl Game<'_> {
         // The End crystals and the dragon (EndCrystal and EnderDragon
         // are entities of their own).
         candidates.extend(self.crystals.iter().map(|c| Target::Crystal(c.id)));
-        if let Some(d) = self.dragon.as_ref() {
-            candidates.push(Target::Dragon(d.id));
-        }
+        candidates.extend(self.dragon.iter().map(|d| Target::Dragon(d.id)));
         candidates.extend(self.ominous_spawners.iter().map(|s| Target::Spawner(s.id)));
         candidates.extend(
             self.breath_clouds
@@ -1151,6 +1151,9 @@ impl Game<'_> {
     }
     // ---- dispatch -------------------------------------------------------
 
+    /// `inline(never)`: the match's frame is tens of kilobytes, too big to be part of a
+    /// recursion (`run_leaf` calls `function` without it).
+    #[inline(never)]
     fn execute_command(&mut self, id: &str, ctx: &Context) -> R<i32> {
         match id {
             "native_mod_command" => self.run_native_command(ctx.clone()),
@@ -1225,6 +1228,7 @@ impl Game<'_> {
             "fetchprofile" => self.cmd_fetchprofile(ctx),
             "publish" => self.cmd_publish(ctx),
             "unpublish" => self.cmd_unpublish(),
+            id if id.starts_with("anticheat.") => self.cmd_anticheat(id, ctx),
             id if id.starts_with("antidupe.") => self.cmd_provenance(id, ctx),
             id if id.starts_with("modprofile.") => self.cmd_modprofile(id),
             "debug" => self.cmd_debug(ctx),
@@ -1432,15 +1436,8 @@ impl Game<'_> {
         if empty {
             return wrapped;
         }
-        let mut rarity = self.item_rarity(item);
-        if !s.enchantments().is_empty() {
-            rarity = match rarity.as_str() {
-                "rare" => "epic".into(),
-                "epic" => rarity,
-                _ => "rare".into(),
-            };
-        }
-        let color = match rarity.as_str() {
+        let default_rarity = self.item_rarity(item);
+        let color = match horizon_client::item_tooltip::rarity(s, &default_rarity) {
             "uncommon" => text::YELLOW,
             "rare" => text::AQUA,
             "epic" => text::LIGHT_PURPLE,
@@ -2061,6 +2058,7 @@ impl Game<'_> {
                         );
                     },
                     None,
+                    self.regions.abandoned.as_deref(),
                 );
                 return Ok(true);
             }
@@ -2301,6 +2299,7 @@ impl Game<'_> {
                 );
             },
             None,
+            self.regions.abandoned.as_deref(),
         );
         self.feedback(Text::translate(
             "commands.teleport.success.entity.single",
@@ -3067,6 +3066,9 @@ impl Game<'_> {
         if self.world_debug {
             return Err(err("commands.setblock.failed", &[]));
         }
+        // Level.getBlockState reaches ServerChunkCache.getChunk(FULL, true).
+        self.streaming
+            .record_full_column_access(&self.world, (pos[0] >> 4, pos[2] >> 4));
         let current = self.world.block(pos[0], pos[1], pos[2]);
         if ctx.has("keep") && !self.res.facts().is_air(current) {
             return Err(err("commands.setblock.failed", &[]));
@@ -3228,9 +3230,18 @@ impl Game<'_> {
             std::collections::HashMap::new();
         // A tag can change a block entity whose block is already in place.
         let plain = !(destroy || hollow || outline) && block.nbt.is_none();
+        let mut last_column = None;
         for y in min[1]..=max[1] {
             for z in min[2]..=max[2] {
                 for x in min[0]..=max[0] {
+                    // Adjacent reads in one column hit the FULL cache. Revisit its ticket
+                    // when the walk crosses into it again after other columns.
+                    let column = (x >> 4, z >> 4);
+                    if last_column != Some(column) && self.world.chunks.contains_key(&column) {
+                        self.streaming
+                            .record_full_column_access(&self.world, column);
+                        last_column = Some(column);
+                    }
                     let current = self.world.block(x, y, z);
                     if keep && !self.res.facts().is_air(current) {
                         continue;
@@ -3643,7 +3654,7 @@ impl Game<'_> {
         [yaw, pitch]: [f32; 2],
     ) -> [f32; 2] {
         let rot = [wrap_degrees(yaw), pitch.clamp(-90.0, 90.0)];
-        let previous_point = self.world_spawn_position().map(|v| v.floor() as i32);
+        let previous_point = self.raw_world_spawn_position().map(|v| v.floor() as i32);
         let old_angle = self.level.world_spawn_angle;
         let moved_level = self.level.spawn_dimension() != level.id();
         let old = self.level.world_spawn.replace(pos);
@@ -4147,8 +4158,7 @@ impl Game<'_> {
             .map_or(self.lan_acting.is_some() || self.player.is_some(), |s| {
                 s.origin_player
             });
-        let players: Vec<(u128, String)> = if source_is_player
-            && let Some(acting) = self.lan_acting
+        let players: Vec<(u128, String)> = if source_is_player && let Some(acting) = self.lan_acting
         {
             self.lan
                 .as_ref()
@@ -4194,10 +4204,7 @@ impl Game<'_> {
                         .and_then(|h| h.hub.node_hidden.get(&uuid).cloned())
                 {
                     self.kept_node_answer(&node, viewer)
-                        && !self
-                            .lan
-                            .as_ref()
-                            .is_some_and(|h| h.hub.is_refreshing(uuid))
+                        && !self.lan.as_ref().is_some_and(|h| h.hub.is_refreshing(uuid))
                 } else {
                     false
                 };
@@ -4254,9 +4261,7 @@ impl Game<'_> {
     fn source_chat_sender(&mut self) -> u128 {
         match self.command_source {
             Some(source) => match source.entity {
-                Some(Target::Guest(conn)) => {
-                    self.command_guest(conn).map_or(0, |guest| guest.uuid)
-                }
+                Some(Target::Guest(conn)) => self.command_guest(conn).map_or(0, |guest| guest.uuid),
                 Some(Target::Player) => self.acting_chat_sender(),
                 _ => 0,
             },
@@ -4320,35 +4325,7 @@ impl Game<'_> {
     }
     /// MessageArgument: `@p`-style selectors in a message become names.
     pub(in crate::game) fn expand_selectors(&mut self, raw: &str) -> Text {
-        let mut out = Text::empty();
-        let mut rest = raw;
-        while let Some(at) = rest.find('@') {
-            out.push(&rest[..at]);
-            let mut reader = Reader::new(&rest[at..]);
-            match (horizon_client::command::ArgType::Entity {
-                single: false,
-                players: false,
-            })
-            .parse(&mut reader, &self.ui.registries)
-            {
-                Ok(Arg::Entity(s)) if reader.cursor > 1 => {
-                    let found = self.select(&s);
-                    for (i, t) in found.iter().enumerate() {
-                        if i > 0 {
-                            out.push(", ");
-                        }
-                        out.push(self.target_name(*t));
-                    }
-                    rest = &rest[at + reader.cursor..];
-                }
-                _ => {
-                    out.push("@");
-                    rest = &rest[at + 1..];
-                }
-            }
-        }
-        out.push(rest);
-        out
+        message::expand_selectors(self, raw).0
     }
 }
 /// Split at a separator outside brackets, braces and quotes.
@@ -4821,7 +4798,6 @@ mod teleport_rider_tests {
 #[cfg(test)]
 mod selector_bounds_tests {
     use super::*;
-    use crate::game::{Audio, Options, Progress, Settings, load_resources};
     use horizon_client::{entities::ArmorStand, mobs::Mob};
     use horizon_core::geometry::Vec3;
 
@@ -4835,35 +4811,12 @@ mod selector_bounds_tests {
             eprintln!("Prepared resources unavailable; Game selector coverage did not run");
             return;
         }
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.to_path_buf(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
         game.mobs
@@ -4997,39 +4950,13 @@ mod query_feedback_tests {
     #[test]
     #[ignore = "daily"]
     fn a_silent_source_drops_query_results_but_still_stores_them() {
-        use crate::game::{
-            Audio, Game, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-        };
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.to_path_buf(),
-            )),
-            None,
-        )
-        .unwrap();
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
+            crate::game::execution_role::ExecutionRole::IntegratedServer,
+        );
         game.build_registries();
         game.set_allow_commands(true);
         assert!(game.run_command("time set 1234"));
@@ -5043,7 +4970,7 @@ mod query_feedback_tests {
             "gamerule keep_inventory",
             "difficulty",
             "list",
-            "help seed",
+            "help kill",
         ];
         // A function's source (silent, like `run_command_quietly`) is told nothing.
         for command in queries {
@@ -5174,40 +5101,16 @@ mod forced_respawn_tests {
     #[test]
     #[ignore = "daily"]
     fn overworld_spawnpoint_is_validated_at_both_player_blocks() {
-        use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
         use horizon_client::chunk::Chunk;
         use horizon_core::geometry::Vec3;
         use std::sync::Arc;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.player = Some(
             horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(5.5, 64.0, 5.5))
                 .unwrap(),

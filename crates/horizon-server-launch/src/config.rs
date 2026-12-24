@@ -24,6 +24,8 @@ pub const FILE: &str = "server.toml";
 
 /// The `backups.keep` values `config set` and `server.toml` both accept.
 pub const BACKUPS_KEEP: std::ops::RangeInclusive<i64> = 1..=1000;
+/// The `backups.replaced_keep` values `config set` and `server.toml` both accept (0 keeps all).
+pub const BACKUPS_REPLACED_KEEP: std::ops::RangeInclusive<i64> = 0..=1000;
 pub const PROPERTIES: &str = "server.properties";
 
 /// What `init` writes: every typed setting, with vanilla 26.4's defaults and what it means.
@@ -46,7 +48,7 @@ max_viewed_ticking_chunks = 441             # of them, ticking (one player's sim
 max_viewed_loaded_chunks_per_level = 16384  # the same for all players together, per level
 max_viewed_ticking_chunks_per_level = 3528  # ticking, all players together, per level
 admin_feedback_to_ops = true # operators see each other's commands ([name: ...], vanilla); false: only the log
-accept_older_clients = false # true: clients of 1.20.5 to 26.2 join and play too, their packets translated (docs/hosting.md)
+accept_older_clients = false # true: clients of 1.20.5 to 26.4 join and play too, their packets translated (docs/hosting.md)
 
 [world]
 name = "world"               # the world folder
@@ -74,8 +76,10 @@ low_memory = false           # true: no transparent huge pages, ~60 MB less idle
 parallel_tick = false        # true: the tick shares its work among helper threads; "auto": it decides (docs/hosting.md)
 
 [backups]
+path = "backups"             # backup folder: relative to the server folder, or an absolute path on another drive
 every = "6h"                 # automatic backups while the server runs: 30m, 6h, 1d...; "0" turns them off
 keep = 12                    # automatic backups kept (backups made by hand are never deleted)
+replaced_keep = 0            # replaced worlds kept in the backups folder (0: keep all)
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
@@ -85,9 +89,12 @@ bind = "127.0.0.1:8130"      # the web panel: this computer only, or a tailnet a
 allow_public = false         # legacy, ignored: the panel is plain HTTP, so bind stays loopback/tailnet
 
 [api]
-bind = ""                    # the control API: "" a free port on 127.0.0.1; or a fixed one, like 127.0.0.1:8131 or a tailnet address
+bind = ""                    # the control API: "" a free port on 127.0.0.1; or a fixed one, like 127.0.0.1:8131 or a tailnet address (any address with tls = true)
 token = ""                   # its token (16 characters or more); "" a new random one at every start
-allow_public = false         # legacy, ignored: the API is plain HTTP, so bind stays loopback/tailnet
+tls = false                  # true: serve HTTPS (PKCS12 keystore below, or a self-signed certificate in .horizon/); lets bind use any address
+tls_keystore = ""            # PKCS12 keystore file, relative to the server folder; "" generates a self-signed one in .horizon/
+tls_keystore_password = ""   # its password (HORIZON_API_TLS_KEYSTORE_PASSWORD overrides it)
+allow_public = false         # legacy, ignored: plain HTTP keeps bind on loopback/tailnet (use tls = true for another address)
 
 # A proxy handing players over between servers (docs/server.md). Not vanilla's accepts-transfers (the transfer packet).
 [transfer]
@@ -644,31 +651,36 @@ impl Default for Panel {
 impl Panel {
     /// Where the panel listens; `None` when it is off.
     pub fn address(&self) -> Result<Option<std::net::SocketAddr>, String> {
-        listen_address("panel", &self.bind, 8130)
+        listen_address("panel", &self.bind, 8130, false)
     }
 }
 
-/// The control API's fixed address and token (docs/api/server.md); by default neither: a free port on
-/// 127.0.0.1 and a random token, both written to `.horizon/api.json`.
+/// The control API's fixed address, token and optional TLS settings (docs/api/server.md); by default
+/// a free port on 127.0.0.1, a random token and plain HTTP, written to `.horizon/api.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Api {
     pub bind: String,
     pub token: String,
-    /// Kept so older files still parse; ignored. The API is plain HTTP, so no setting opens it beyond
-    /// loopback/tailnet (see [`listen_address`]).
+    /// Serve HTTPS using `management_tls.rs`. When `true`, `bind` accepts any address, `0.0.0.0` included.
+    pub tls: bool,
+    /// PKCS12 keystore file (relative to the server folder). Empty generates a self-signed one in `.horizon/`.
+    pub tls_keystore: String,
+    /// Password for `tls_keystore`; overridden by `HORIZON_API_TLS_KEYSTORE_PASSWORD`.
+    pub tls_keystore_password: String,
+    /// Kept so older files still parse; ignored. Plain HTTP stays on loopback/tailnet (see [`listen_address`]).
     pub allow_public: bool,
 }
 
 impl Api {
     /// Where the API listens: `bind`, or a free port on 127.0.0.1.
     pub fn address(&self) -> Result<std::net::SocketAddr, String> {
-        Ok(listen_address("api", &self.bind, 8131)?
+        Ok(listen_address("api", &self.bind, 8131, self.tls)?
             .unwrap_or_else(|| (std::net::Ipv4Addr::LOCALHOST, 0).into()))
     }
 
     fn check(&self) -> Result<(), String> {
-        self.address()?;
+        let address = self.address()?;
         let token = self.token.trim();
         if !token.is_empty() && (token.len() < 16 || token.chars().any(|c| !c.is_ascii_graphic())) {
             return Err(
@@ -676,18 +688,26 @@ impl Api {
                     .into(),
             );
         }
+        if !token.is_empty() && token.len() < 32 && !private(address.ip()) {
+            return Err(
+                "api.token must be 32 characters or more when api.bind is not loopback or tailnet \
+                 (or \"\": a random one)"
+                    .into(),
+            );
+        }
         Ok(())
     }
 }
 
-/// A `bind` setting: `None` when empty; anything but this computer or the tailnet is refused, with no
-/// override. Both listeners are plain HTTP, so a public bind would put the API token (or a panel session)
-/// on the wire in cleartext — full console to anyone who can sniff or guess the path. `allow_public` stays
-/// in the structs only so older files still parse; it no longer opens anything.
+/// A `bind` setting: `None` when empty; without TLS, anything but this computer or the tailnet is refused,
+/// with no override. Plain HTTP would put the API token (or a panel session) on the wire in cleartext — full
+/// console to anyone who can sniff or guess the path. `allow_public` stays in the structs only so older files
+/// still parse; it no longer opens anything.
 fn listen_address(
     what: &str,
     bind: &str,
     example_port: u16,
+    tls: bool,
 ) -> Result<Option<std::net::SocketAddr>, String> {
     if bind.trim().is_empty() {
         return Ok(None);
@@ -697,12 +717,17 @@ fn listen_address(
             "{what}.bind is \"{bind}\": use an address and a port, like 127.0.0.1:{example_port}"
         )
     })?;
-    if !private(address.ip()) {
+    if !tls && !private(address.ip()) {
+        let tls_hint = if what == "api" {
+            ", or set [api] tls = true"
+        } else {
+            ""
+        };
         return Err(format!(
             "{what}.bind is \"{bind}\": the {what} is plain HTTP and listens only on this computer \
              (127.0.0.1) or a tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48); allow_public cannot \
-             open it further. Reach it from elsewhere over Tailscale or SSH forwarding, or put a TLS \
-             reverse proxy in front of a loopback or tailnet bind"
+             open it further. Reach it from elsewhere over Tailscale or SSH forwarding, put a TLS \
+             reverse proxy in front of a loopback or tailnet bind{tls_hint}"
         ));
     }
     Ok(Some(address))
@@ -802,11 +827,66 @@ impl Transfer {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Backups {
+    /// Relative to the server folder, or absolute (for a backup drive).
+    pub path: String,
     pub every: String,
     pub keep: u32,
+    /// `replaced-<time>/` worlds kept in the backup folder; 0 keeps all.
+    pub replaced_keep: u32,
 }
 
 impl Backups {
+    fn check(&self, world: &str) -> Result<(), String> {
+        if self.path.trim().is_empty() || self.path.contains('\0') {
+            return Err(
+                "backups.path must name a folder (use \"backups\" for the folder beside the server)"
+                    .into(),
+            );
+        }
+        let path = Path::new(&self.path);
+        if !path.is_absolute() && !path.has_root() {
+            // What the relative path names from the server folder: refuse the world and the
+            // supervisor's own `.horizon` folder, which holds restore scratch space. A leading
+            // `..` that leaves the server folder is not ours to judge lexically.
+            let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+            let mut above_server = false;
+            for part in path.components() {
+                match part {
+                    std::path::Component::Normal(part) => parts.push(part),
+                    std::path::Component::ParentDir => {
+                        if parts.pop().is_none() {
+                            above_server = true;
+                        }
+                    }
+                    std::path::Component::CurDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_) => {}
+                }
+            }
+            if !above_server {
+                if parts
+                    .first()
+                    .is_some_and(|part| *part == std::ffi::OsStr::new(world))
+                {
+                    return Err(format!(
+                        "backups.path {:?} must be outside the world folder {world:?}",
+                        self.path
+                    ));
+                }
+                if parts
+                    .first()
+                    .is_some_and(|part| *part == std::ffi::OsStr::new(".horizon"))
+                {
+                    return Err(format!(
+                        "backups.path {:?} must not be inside .horizon",
+                        self.path
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The automatic backup period, or `None` when disabled.
     pub fn interval(&self) -> Result<Option<std::time::Duration>, String> {
         let every = self.every.trim();
@@ -900,8 +980,10 @@ impl Default for Engine {
 impl Default for Backups {
     fn default() -> Self {
         Self {
+            path: "backups".into(),
             every: "6h".into(),
             keep: 12,
+            replaced_keep: 0,
         }
     }
 }
@@ -1010,6 +1092,7 @@ impl Config {
                 w.generator_settings
             )
         })?;
+        self.backups.check(&w.name)?;
         self.backups.interval()?;
         self.panel.address()?;
         self.api.check()?;
@@ -1065,6 +1148,15 @@ impl Config {
             return Err(format!(
                 "backups.keep is {}: use {} to {} (to stop automatic backups, set backups.every = \"0\")",
                 self.backups.keep,
+                range.start(),
+                range.end()
+            ));
+        }
+        let range = BACKUPS_REPLACED_KEEP;
+        if !range.contains(&i64::from(self.backups.replaced_keep)) {
+            return Err(format!(
+                "backups.replaced_keep is {}: use {} to {} (0 keeps every replaced world)",
+                self.backups.replaced_keep,
                 range.start(),
                 range.end()
             ));
@@ -1283,13 +1375,18 @@ pub fn render(config: &Config) -> String {
         ("engine", "restart_on_crash"),
         ("engine", "low_memory"),
         ("engine", "parallel_tick"),
+        ("backups", "path"),
         ("backups", "every"),
         ("backups", "keep"),
+        ("backups", "replaced_keep"),
         ("updates", "keep"),
         ("panel", "bind"),
         ("panel", "allow_public"),
         ("api", "bind"),
         ("api", "token"),
+        ("api", "tls"),
+        ("api", "tls_keystore"),
+        ("api", "tls_keystore_password"),
         ("api", "allow_public"),
         ("transfer", "enabled"),
         ("transfer", "expect_seconds"),
@@ -1926,6 +2023,50 @@ keep = {keep}
         assert!(with(1001).is_err());
         assert!(with(1).is_ok() && with(1000).is_ok());
         assert_eq!(Config::default().backups.keep, 12);
+    }
+
+    #[test]
+    fn backups_path_defaults_for_old_files_and_must_stay_clear_of_the_world() {
+        assert_eq!(Config::default().backups.path, "backups");
+        // A file written before `path` existed keeps its old behavior.
+        let old = Config::parse("[backups]\nevery = \"1d\"\nkeep = 2\n").unwrap();
+        assert_eq!(
+            (
+                old.backups.path.as_str(),
+                old.backups.every.as_str(),
+                old.backups.keep,
+                old.backups.replaced_keep,
+            ),
+            ("backups", "1d", 2, 0)
+        );
+        assert!(Config::parse("[backups]\nreplaced_keep = 1001\n").is_err());
+        assert!(Config::parse("[backups]\nreplaced_keep = 1000\n").is_ok());
+        let mut custom = Config::parse("[backups]\npath = \"/mnt/hdd/backups\"\n").unwrap();
+        custom.backups.replaced_keep = 3;
+        assert_eq!(custom.backups.path, "/mnt/hdd/backups");
+        assert_eq!(Config::parse(&render(&custom)).unwrap(), custom);
+        assert!(
+            Config::parse("[backups]\npath = \"archive\"\n")
+                .unwrap()
+                .backups
+                .path
+                == "archive"
+        );
+        // A relative path that leaves the server folder is not the server's own `world`.
+        assert!(Config::parse("[backups]\npath = \"../world/backups\"\n").is_ok());
+        for bad in [
+            "",
+            " ",
+            "world",
+            "world/archives",
+            "./world/archives",
+            "x/../world/backups",
+            ".horizon",
+            ".horizon/restore",
+        ] {
+            let text = format!("[backups]\npath = {bad:?}\n");
+            assert!(Config::parse(&text).is_err(), "{bad:?}");
+        }
     }
 
     /// The game parses these as Java ints and replaces what does not fit with its default, unannounced.
@@ -2583,16 +2724,25 @@ words_file = \"../a.txt\"
         assert!(error.contains("Tailscale"), "{error}");
         assert!(panel("localhost", false).address().is_err());
 
-        let api = |bind: &str, allow_public| Api {
+        let api = |bind: &str, tls, allow_public| Api {
             bind: bind.into(),
             token: String::new(),
+            tls,
+            tls_keystore: String::new(),
+            tls_keystore_password: String::new(),
             allow_public,
         };
-        assert!(api("127.0.0.1:8131", false).address().is_ok());
-        assert!(api("100.101.102.103:8131", true).address().is_ok());
-        assert!(api("0.0.0.0:8131", true).address().is_err());
-        assert!(api("192.168.1.2:8131", true).address().is_err());
-        assert!(api("[::]:8131", true).address().is_err());
+        assert!(api("127.0.0.1:8131", false, false).address().is_ok());
+        assert!(api("100.101.102.103:8131", false, true).address().is_ok());
+        assert!(api("0.0.0.0:8131", false, true).address().is_err());
+        assert!(api("192.168.1.2:8131", false, true).address().is_err());
+        assert!(api("[::]:8131", false, true).address().is_err());
+        let error = api("0.0.0.0:8131", false, true).address().unwrap_err();
+        assert!(error.contains("tls = true"), "{error}");
+        assert!(api("0.0.0.0:8131", true, false).address().is_ok());
+        assert!(api("192.168.1.2:8131", true, false).address().is_ok());
+        assert!(api("[::]:8131", true, false).address().is_ok());
+        assert!(api("203.0.113.10:8131", true, false).address().is_ok());
     }
 
     #[test]

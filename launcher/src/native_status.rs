@@ -202,7 +202,7 @@ pub fn migrate_native_consents(settings: &mut backend::Settings) -> bool {
     if settings.native_consents_migrated {
         return false;
     }
-    let mut homes: Vec<PathBuf> = crate::instances::list()
+    let mut homes: Vec<PathBuf> = crate::instances::list_with_removed()
         .into_iter()
         .map(|instance| instance.home)
         .collect();
@@ -260,15 +260,15 @@ pub fn unconsented_enabled(settings: &backend::Settings, home: &Path) -> Vec<Str
 /// The native mods turned on in game folder `home`, read from their `.hmod`s as a build that
 /// holds them reads them ([`Rules::Built`](horizon_platform::mod_package::manifest::Rules::Built)):
 /// a mod an older build compiled still matches that build; a new build checks it under every
-/// rule. One that can't be read always counts, with its file name and no version, so it needs a
-/// build (which says why): the on/off list is keyed by the manifest id, which an unreadable file can't give. One that
-/// declares the removed `[[inject]]` gives its id ([`retired_inject`]) and counts only when on. One
+/// rule. One that can't be read has no version and needs a
+/// build (which says why), unless it is switched off ([`broken_on`]). One
 /// in the format from before the SDK never counts: no build can take it
 /// (`native_mods::stage_installed`).
 fn enabled_entries(home: &Path) -> Vec<(Mod, String)> {
     // The home page asks on every frame (`developer_offline::selected` resolves the selected
-    // instance's version, which asks whether any native mod is on). Reading and hashing every
-    // bundle each time made the window slower with each native mod installed (8 fps with nine),
+    // instance's version when developer-offline is opted in, which asks whether any native mod
+    // is on). Reading and hashing every bundle each time made the window slower with each native
+    // mod installed (8 fps with nine),
     // so the answer is kept while what it was read from stays the same ([`fingerprint`]).
     type Memo = Vec<(PathBuf, String, Vec<(Mod, String)>)>;
     static MEMO: Mutex<Memo> = Mutex::new(Vec::new());
@@ -340,19 +340,45 @@ fn read_enabled(home: &Path, list: &str) -> (Vec<(Mod, String)>, bool) {
                 out.push(((id.clone(), String::new(), None), id));
             }
             Err(_) if legacy_format(&path) => {}
-            Err(_) => match retired_inject(&path) {
-                Some(id) if java::is_enabled_in(list, &id) => {
+            Err(_) => {
+                if let Some(id) = broken_on(&path, list) {
                     out.push(((id.clone(), String::new(), None), id));
                 }
-                Some(_) => {}
-                None => {
-                    let id = stem(&path);
-                    out.push(((id.clone(), String::new(), None), id));
-                }
-            },
+            }
         }
     }
     (out, opened)
+}
+
+/// What an `.hmod` that can't be read counts as: its manifest's id while that is on, nothing while
+/// it is off (a mod switched off never holds up a build), and its file name when it gives no id.
+fn broken_on(path: &Path, list: &str) -> Option<String> {
+    match declared_id(path) {
+        Some(id) => java::is_enabled_in(list, &id).then_some(id),
+        None => Some(stem(path)),
+    }
+}
+
+/// The mod id an `.hmod`'s manifest declares, even when the file can't otherwise be read.
+pub(crate) fn declared_id(path: &Path) -> Option<String> {
+    horizon_platform::mod_package::index::native::declared_id(path)
+}
+
+/// The files behind [`unreadable_enabled`], each with the name it gives there. Reads every bundle.
+pub fn unreadable_files(home: &Path) -> Vec<(String, std::path::PathBuf)> {
+    use horizon_platform::mod_package::{index::native::Bundle, manifest::Rules};
+    let list = java::mods_list(home);
+    hmods(home)
+        .into_iter()
+        .filter(|path| Bundle::read_with(path, Rules::Built).is_err() && !legacy_format(path))
+        .filter_map(|path| Some((broken_on(&path, &list)?, path)))
+        .collect()
+}
+
+/// [`enabled`], read from the files again whatever is known of them.
+pub(crate) fn enabled_now(home: &Path) -> Vec<Mod> {
+    let (entries, _) = read_enabled(home, &java::mods_list(home));
+    entries.into_iter().map(|(entry, _)| entry).collect()
 }
 
 /// [`enabled`]'s mods without their names: see [`enabled_entries`].
@@ -628,6 +654,26 @@ pub fn built_profile(version: &str) -> Option<native_mods::Profile> {
     serde_json::from_value(record(version)?.get("profile")?.clone()).ok()
 }
 
+/// Whether native build `version` was made by the rules this launcher builds by
+/// (`native-mods.json`'s `rules`).
+pub fn built_by_these_rules(version: &str) -> bool {
+    record(version).is_some_and(|record| by_these_rules(&record))
+}
+
+fn by_these_rules(record: &serde_json::Value) -> bool {
+    record["rules"].as_u64() == Some(native_mods::RULES.into())
+}
+
+/// `state`, once the rules count: a build that another launcher made by other rules is made again,
+/// so a mod that those left out comes back by itself.
+pub fn in_rules(state: State, same: bool) -> State {
+    if state == State::UpToDate && !same {
+        State::Outdated
+    } else {
+        state
+    }
+}
+
 /// `state`, once the mode counts: a build made in another mode than `chosen` is not this mode's
 /// build, so it needs its own.
 pub fn in_mode(
@@ -803,7 +849,7 @@ fn wasm_hmods(home: &Path) -> Vec<std::path::PathBuf> {
     paths
 }
 
-fn hmods(home: &Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn hmods(home: &Path) -> Vec<std::path::PathBuf> {
     native_files(home, &["hmod"])
 }
 
@@ -1111,6 +1157,7 @@ mod tests {
                 skipped: vec![],
                 namespaces: vec![],
                 required_deps: vec![],
+                pinned_deps: Default::default(),
             }],
         }
         .save(&home)
@@ -1429,6 +1476,32 @@ capabilities = ['registries']
         assert_eq!(files[0].note(), None);
     }
 
+    /// A mod that can't be read holds up a build only while it is on, when its manifest still
+    /// says which mod it is.
+    #[test]
+    fn a_switched_off_mod_that_cant_be_read_holds_up_no_build() {
+        let home = tempfile::tempdir().unwrap();
+        write_hmod(home.path(), "good", "'good'", false);
+        write_hmod_rows(
+            home.path(),
+            "stale-1.0",
+            "'stale'",
+            "[[native.mixin]]\nid = 'x'\n",
+        );
+        java::set_enabled(home.path(), "good", true).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let stage = || native_mods::stage_installed(home.path(), out.path().join("mods"));
+
+        assert!(unreadable_enabled(home.path()).is_empty());
+        assert!(unreadable_files(home.path()).is_empty());
+        stage().unwrap();
+
+        java::set_enabled(home.path(), "stale", true).unwrap();
+        assert_eq!(unreadable_enabled(home.path()), ["stale"]);
+        assert_eq!(unreadable_files(home.path()).len(), 1);
+        assert!(stage().unwrap_err().contains("stale-1.0.hmod"));
+    }
+
     #[test]
     fn a_retired_inject_file_beside_its_replacement_switches_only_the_replacement() {
         let home = tempfile::tempdir().unwrap();
@@ -1603,6 +1676,21 @@ capabilities = ['registries']
         // No native build, or a record naming itself: the version stands.
         assert_eq!(unmodded_base("v1", None, &installed), "v1");
         assert_eq!(unmodded_base("v1", Some("v1"), &installed), "v1");
+    }
+
+    #[test]
+    fn a_build_made_by_other_rules_needs_a_build() {
+        // The records of the launchers before the rules counted say nothing of them.
+        for (record, same) in [
+            (serde_json::json!({}), false),
+            (serde_json::json!({"rules": native_mods::RULES - 1}), false),
+            (serde_json::json!({"rules": native_mods::RULES}), true),
+        ] {
+            assert_eq!(by_these_rules(&record), same, "{record}");
+        }
+        assert_eq!(in_rules(State::UpToDate, false), State::Outdated);
+        assert_eq!(in_rules(State::UpToDate, true), State::UpToDate);
+        assert_eq!(in_rules(State::NoMods, false), State::NoMods);
     }
 
     #[test]

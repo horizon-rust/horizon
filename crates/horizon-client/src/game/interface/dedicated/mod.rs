@@ -571,6 +571,21 @@ fn convert_old_users(props: &ServerProperties, world_dir: &Path) -> bool {
 }
 
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
+
+/// The world the dedicated server is about to open, for the data preload beside the resource
+/// load: `None` for a new world, whose packs and generator are not written yet, and in safe
+/// mode, which reads none of the world's packs.
+pub(in crate::game) fn setup_world_dir() -> Option<PathBuf> {
+    let setup = SETUP.get()?.lock().ok()?;
+    let setup = setup.as_ref().filter(|setup| !setup.safe_mode)?;
+    let dir = std::env::current_dir()
+        .ok()?
+        .join(&setup.universe)
+        .join(&setup.level_name);
+    horizon_client::save::level_dat_path(&dir)
+        .is_file()
+        .then_some(dir)
+}
 /// usercache.json (Services.nameToIdCache): used by the server thread only.
 static USER_CACHE: Mutex<Option<UserCache>> = Mutex::new(None);
 
@@ -741,6 +756,14 @@ fn load_chat_filter() -> Option<Box<dyn horizon_server_files::chat_guard::ChatGu
 /// without it would leave the server unguarded while its operator believes it guarded.
 fn load_provenance(world_dir: &Path) -> Result<Option<Arc<dyn horizon_core::provenance::Sink>>> {
     load_provenance_from(Path::new("server.toml"), world_dir)
+}
+
+/// Starts reading what [`load_provenance`] will need beside the resource load. It reports
+/// nothing: the load itself does, and stops the start where it did.
+pub(in crate::game) fn preload_provenance(world_dir: &Path) {
+    if let Ok(text) = std::fs::read_to_string("server.toml") {
+        horizon_core::provenance::preload(&text, world_dir);
+    }
 }
 
 /// [`load_provenance`] from `file`. Only a missing file means no anti-dupe: one that can't be read
@@ -1923,6 +1946,11 @@ mod preset_dimensions_tests {
             .unwrap();
         assert_eq!(preset, "minecraft:normal");
         assert!(fallback);
+        // A content mod's preset is below the pack even when the pack is below vanilla.
+        bundled.insert("fixture:terraces".into(), r#"{"dimensions":{}}"#.into());
+        let selection = vec!["file/b".into(), "vanilla".into()];
+        super::load_world_presets(&selection, &packs, &mut bundled).unwrap();
+        assert_eq!(bundled.keys().collect::<Vec<_>>(), ["minecraft:normal"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2010,11 +2038,11 @@ fn load_world_presets(
         };
         if let Some(filter) = pack.filter() {
             overrides.hide_lower(&filter);
-            if seen_vanilla {
-                bundled.retain(|preset_id, _| {
-                    !filter.hides_resource(WORLD_PRESET_FOLDER, preset_id, ".json")
-                });
-            }
+            // Content mods' presets sit below every world pack, those under vanilla too.
+            bundled.retain(|preset_id, _| {
+                (!seen_vanilla && preset_id.starts_with("minecraft:"))
+                    || !filter.hides_resource(WORLD_PRESET_FOLDER, preset_id, ".json")
+            });
         }
         for file in pack.list_folder(WORLD_PRESET_FOLDER) {
             if overrides.add_file(&pack.id, &file, || {
@@ -2146,7 +2174,10 @@ mod new_world_preset_tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
-        write("pack.mcmeta", r#"{"pack":{"description":"fixture","min_format":107,"max_format":107}}"#);
+        write(
+            "pack.mcmeta",
+            r#"{"pack":{"description":"fixture","min_format":107,"max_format":107}}"#,
+        );
         write(
             "data/fixture/worldgen/world_preset/islands.json",
             r#"{"dimensions":{"minecraft:overworld":{"type":"minecraft:overworld","generator":{"type":"minecraft:noise","settings":"minecraft:overworld","biome_source":{"type":"minecraft:fixed","biome":"minecraft:plains"}}}}}"#,
@@ -2155,8 +2186,8 @@ mod new_world_preset_tests {
         let game = server_game(&mut resources);
         let file = root.join("server.properties");
         std::fs::write(&file, format!("level-type={level_type}\n")).unwrap();
-        let props =
-            super::ServerProperties::from_file(&file, &mut super::SystemEntropy::default()).unwrap();
+        let props = super::ServerProperties::from_file(&file, &mut super::SystemEntropy::default())
+            .unwrap();
         game.write_world_gen(&root, &props, false, false).unwrap();
         let (preset, _) = horizon_client::save::read_saved_preset(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -2514,7 +2545,8 @@ impl Game<'_> {
         let _core = horizon_threads::server_core::dedicated_enabled()
             .then(super::integrated::take_server_core)
             .flatten();
-        self.join_world_rest()?;
+        use horizon_client::spans::startup;
+        startup::time("server.wait_rest", || self.join_world_rest())?;
         // The emergency signal reaches each level's streaming as the server
         // makes it (`share_emergency`), so its waits exit promptly on a
         // worker panic, before the teardown reaches abort_generation.
@@ -2537,6 +2569,7 @@ impl Game<'_> {
         // Main's WorldLoader: a new world's dimensions come from
         // server.properties before the server starts.
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
+        let level_data_step = startup::step("server.level_data");
         // Main.main's `validateAndCreateAccess`, before anything reads or writes the world: a
         // world holding a symbolic link is refused, so no write goes through one.
         horizon_client::title::world_management::validate_world_folder(&world_dir)?;
@@ -2576,6 +2609,7 @@ impl Game<'_> {
             )?
         };
         let initial_packs = captured_packs.into_inner();
+        drop(level_data_step);
         if let Some((upgrade, lock)) = upgrade.filter(|_| !new_world) {
             force_upgrade_existing_world(&world_dir, upgrade, lock)?;
         }
@@ -2640,6 +2674,7 @@ impl Game<'_> {
             ),
         );
         let port = port.unwrap_or(props.server_port as u16);
+        let init_step = startup::step("server.init");
         // MinecraftServer.initializeKeyPair (only online mode uses it).
         log("INFO", "Generating keypair");
         let online = if props.online_mode {
@@ -2709,7 +2744,9 @@ impl Game<'_> {
         load_entities();
         // Apply the ticket policy before the first level restores saved portal tickets.
         self.exploits = load_exploits();
+        drop(init_step);
         log("INFO", &format!("Preparing level \"{level_name}\""));
+        let before_world_step = startup::step("server.before_world");
         let folder = world_dir.to_string_lossy().into_owned();
         // The mods' common and server configs, read before the server starts.
         self.native_configs_server_start(&world_dir, true);
@@ -2752,7 +2789,8 @@ impl Game<'_> {
         }
         // The registries the server sends are read on a helper thread while the world prepares, as
         // single player's server thread does (`integrated::serve`): they need only the item data.
-        // `adopt` keeps them only for a world without data packs of its own.
+        // The world's open adopts them, only without data packs of its own, before its mod hooks
+        // can ask for them.
         let sync = super::lan::sync::preload_sync_data(&self.res.core.item_data);
         let startup_control = self.control.take().map(StartupControl::start).transpose()?;
         let mut request = WorldRequest::new(
@@ -2766,7 +2804,9 @@ impl Game<'_> {
         .with_feature_seed_salt(feature_seed_salt)
         .with_structure_seed_salt(structure_seed_salt);
         request.initial_packs = initial_packs;
+        drop(before_world_step);
         let prepared = self.prepare_world_and_rules(request)?;
+        let hooks_step = startup::step("server.hooks");
         *startup_began = true;
         self.native_server_about_to_start(true);
         self.gather_permission_nodes(&props.permission_handler);
@@ -2774,9 +2814,12 @@ impl Game<'_> {
         self.native_lifecycle_open_started();
         // `finish_open_world` loads the data packs, which admits the reloadable registries (WorldLoader)
         // before the server listens or reports Ready.
-        let provenance = load_provenance(&world_dir)?;
+        let provenance = startup::time("server.provenance", || load_provenance(&world_dir))?;
         prepared.save.set_provenance(provenance.is_some());
-        self.finish_open_world(prepared)?;
+        drop(hooks_step);
+        startup::time("server.open_world", || {
+            self.finish_open_world_with_sync(prepared, sync)
+        })?;
         // Main.main's `access.saveDataTag`: the packs loaded, so their selection is the world's.
         if let Some(safe_mode) = safe_mode {
             safe_mode.keep(self);
@@ -2818,8 +2861,9 @@ impl Game<'_> {
         self.settings.simulation_distance = props.simulation_distance;
         // Nothing is kept around the spawn while nobody is on.
         self.streaming.radius = -1;
-        self.settle_spawn()?;
-        self.prepare_levels()?;
+        startup::time("server.settle_spawn", || self.settle_spawn())?;
+        startup::time("server.prepare_levels", || self.prepare_levels())?;
+        let net_step = startup::step("server.net_config");
         let gate_lists = lists.clone();
         let gate: LoginGate = Arc::new(move |address, uuid, name| {
             // `ServerActivityMonitor.reportLoginActivity`: a login attempt, however it ends. The management
@@ -2893,6 +2937,9 @@ impl Game<'_> {
             compression_threshold: props.network_compression_threshold,
             rate_limit: props.rate_limit,
             enable_status: props.enable_status,
+            allowed_connection_ids: props.allowed_connection_id_list(),
+            status_contact_details: props.status_contact_details.clone(),
+            enable_legacy_status: props.enable_legacy_status,
             hide_online_players: props.hide_online_players,
             favicon,
             secure_chat: Some(secure_chat),
@@ -2970,9 +3017,8 @@ impl Game<'_> {
             guest_commands: true,
             force_game_mode: props.force_game_mode,
         };
-        if let Some(sync) = sync {
-            sync.adopt(&self.pack_files());
-        }
+        drop(net_step);
+        let host_step = startup::step("server.lan_host");
         if let Err(e) = self.lan_host(settings, net, config) {
             log("WARN", "**** FAILED TO BIND TO PORT!");
             log("WARN", &format!("The exception was: {e}"));
@@ -2996,6 +3042,8 @@ impl Game<'_> {
             );
             host.hub.transfers = Some(transfers);
         }
+        drop(host_step);
+        let tail_step = startup::step("server.tail");
         self.sync_ops(&lists);
         let anticheat = load_anticheat();
         let anticheat_on = anticheat.enabled;
@@ -3063,9 +3111,15 @@ impl Game<'_> {
                 .get(ADMIN_FEEDBACK_PROPERTY)
                 .is_none_or(|v| v.trim() != "false");
         }
-        if self.provenance_on() {
+        if self.provenance_on()
+            || self
+                .lan
+                .as_ref()
+                .is_some_and(|h| h.hub.anticheat_command_level().is_some())
+        {
             self.refresh_provenance_commands();
         }
+        drop(tail_step);
         log(
             "INFO",
             &format!(
@@ -3497,9 +3551,7 @@ impl Game<'_> {
         self.lan.as_ref().and_then(|h| {
             // A held player (arriving from another server) is sent the level too, so it
             // holds the world loaded around it as a placed player does.
-            h.hub
-                .loading_chunks(|g| super::game_mode::loads_chunks(rule, g.spectator()))
-                .next()
+            h.loading_chunks(rule).next()
         })
     }
 
@@ -3595,8 +3647,7 @@ impl Game<'_> {
             .iter()
             .filter(|g| {
                 let idle_ticks = host.hub.ticks.saturating_sub(g.last_action_tick);
-                let won_game = host.play.get(&g.conn).is_some_and(|play| play.won_game);
-                g.participates_online() && idles_out(idle_ticks, minutes, won_game)
+                g.participates_online() && idles_out(idle_ticks, minutes, g.won_game)
             })
             .map(|g| g.conn)
             .collect();
@@ -3722,6 +3773,7 @@ impl Game<'_> {
                     let _ = reply.send(serde_json::json!({ "output": output }).to_string());
                 }
             }),
+            self.regions.abandoned.as_deref(),
         );
         true
     }
@@ -4370,16 +4422,21 @@ impl Game<'_> {
     }
 
     pub(super) fn stop_dedicated(&mut self, crashed: bool) -> Result<()> {
+        use horizon_client::spans::startup;
+        let _stop = startup::quiet_step("stop.total");
         // The close request starts before player and world saves.
-        self.native_lifecycle.begin_close();
-        self.native_configs_server_stop();
+        startup::quiet_time("stop.native_close", || {
+            self.native_lifecycle.begin_close();
+            self.native_configs_server_stop();
+        });
         log("INFO", "Stopping server");
         // Each resident region stops on its own game, with none brought home: its players leave, are saved and
         // sent away there, and its part of the level is written (region_saves.rs). The leave, saves and kicks below
         // are for the players the server's own game holds.
         if !crashed {
-            self.stop_regions();
+            startup::quiet_time("stop.regions", || self.stop_regions());
         }
+        let players_step = startup::quiet_step("stop.players");
         self.native_players_leaving();
         log("INFO", "Saving players");
         // PlayerList.removeAll and the shutdown kick, shared with the integrated stop: each
@@ -4388,8 +4445,8 @@ impl Game<'_> {
         // after it, so what a player takes along is in exactly one of the two. A player the
         // crash interrupted is unplaced and keeps their last file.
         self.remove_all_players(false);
+        drop(players_step);
         self.lan_recorder_stop();
-        std::thread::sleep(Duration::from_millis(100));
         log("INFO", "Saving worlds");
         let save = self.save.clone();
         // Held past the hub, which the save drops before the regions' last writes: the ledger is
@@ -4399,9 +4456,9 @@ impl Game<'_> {
             .lan
             .as_ref()
             .and_then(|host| host.hub.provenance_sink());
-        let result = self.finish_server_save(crashed);
+        let result = startup::quiet_time("stop.worlds", || self.finish_server_save(crashed));
         if result.is_ok() && save.storage_failure().is_none() {
-            self.log_saved_levels();
+            startup::quiet_time("stop.log_levels", || self.log_saved_levels());
             if !crashed && let Some(sink) = provenance {
                 // A player whose latest file didn't land (in an autosave, at logout or now) has
                 // an older file than the ledger knows: the next start checks the world again.
@@ -4411,7 +4468,9 @@ impl Game<'_> {
                         "Horizon antidupe: a player's file is not saved, so the ledger is not marked clean; the next start checks the world as after a crash",
                     );
                 } else {
-                    sink.flush(horizon_core::provenance::Flush::Shutdown);
+                    startup::quiet_time("stop.ledger_mark", || {
+                        sink.flush(horizon_core::provenance::Flush::Shutdown)
+                    });
                 }
             }
         }
@@ -4681,8 +4740,14 @@ mod tests {
                 "{owner}"
             );
         }
-        assert_eq!(super::user_cache_legacy_owner_uuid_in(&cache, "ExpiredOwner"), None);
-        assert_eq!(super::user_cache_legacy_owner_uuid_in(&cache, "NobodyHere"), None);
+        assert_eq!(
+            super::user_cache_legacy_owner_uuid_in(&cache, "ExpiredOwner"),
+            None
+        );
+        assert_eq!(
+            super::user_cache_legacy_owner_uuid_in(&cache, "NobodyHere"),
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5970,35 +6035,12 @@ mod console_source_tests {
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources required"),
         );
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         game.set_allow_commands(true);
         game.world

@@ -20,6 +20,7 @@ pub mod biome_regions;
 pub mod block_entity_encode;
 mod block_entity_order;
 mod conversion;
+mod damaged_entities;
 pub use conversion::{decode_rest_strict, decode_saved_full_strict};
 pub mod far_changes;
 mod far_lod;
@@ -36,6 +37,8 @@ struct LodDecoded {
 mod far_regions;
 pub mod level_mods;
 mod respawn;
+mod saved_range;
+pub use saved_range::check_saved_ranges;
 mod section_nbt;
 mod writes;
 pub use writes::WriteFenced;
@@ -822,7 +825,9 @@ pub fn block_entity_id<'a>(e: &'a crate::containers::BlockEntity, block: &'a str
             | "minecraft:dropper"
             | "minecraft:ender_chest",
         ) => block,
-        (crate::containers::BlockEntity::Chest(_), b) if b.ends_with("shulker_box") => {
+        (crate::containers::BlockEntity::Chest(_), b)
+            if crate::containers::is_shulker_box_block(b) =>
+        {
             "minecraft:shulker_box"
         }
         _ => e.id(),
@@ -838,8 +843,7 @@ fn merge_block_entity(original: &Tag, loaded: &Tag, current: &Tag) -> Tag {
     let mut merged = crate::block_entity_nbt::overlay(original, loaded, current);
     let has_items = matches!(current.get("Items"), Some(Tag::List(items)) if !items.is_empty());
     if has_items && let Tag::Compound(map) = &mut merged {
-        map.remove(&"LootTable".into());
-        map.remove(&"LootTableSeed".into());
+        PendingContainerLoot::clear_tags(map);
     }
     let computed: &[&str] = match crate::block_entity_nbt::id(current).as_deref() {
         Some("minecraft:trial_spawner") => &["normal_config", "ominous_config"],
@@ -2081,13 +2085,14 @@ fn encode_root(
             if randomizable_container(e, &block)
                 && let Tag::Compound(map) = &mut saved
             {
-                map.remove(&"LootTable".into());
-                map.remove(&"LootTableSeed".into());
-                if let Some(pending) = extras.and_then(|x| x.pending_loot.get(p)) {
-                    pending.write_tags(map);
-                    if e.slots().iter().any(Option::is_some) {
+                PendingContainerLoot::clear_tags(map);
+                match extras.and_then(|x| x.pending_loot.get(p)) {
+                    Some(pending) if e.slots().iter().any(Option::is_some) => {
                         map.insert("Items".into(), encode_items(e.slots()));
+                        pending.write_beside_items(map);
                     }
+                    Some(pending) => pending.write_tags(map),
+                    None => {}
                 }
             }
             saved
@@ -2413,7 +2418,7 @@ pub(crate) fn retain_entity_metadata(
     let mut source = entry;
     strip_provenance(&mut source);
     if randomizable && let Tag::Compound(map) = &mut source {
-        map.retain(|key, _| !key_is(key, "LootTable") && !key_is(key, "LootTableSeed"));
+        PendingContainerLoot::clear_tags(map);
     }
     extras.block_entity_sources.push((be.0, source));
 }
@@ -3289,8 +3294,7 @@ impl std::error::Error for StorageFailed {}
 
 /// Replace the region-file storage for a dimension (`region`, `entities`, and `poi`).
 /// `SaveDir` still owns its write queue, writer thread, pending records, POI merge, and
-/// NBT data fixes. `horizon-server prune` and the world upgrader still assume region
-/// files.
+/// NBT data fixes. The world upgrader still assumes region files.
 pub trait Backend: Send + Sync {
     /// A fatal store error can outlive an acknowledged commit (e.g. failed
     /// maintenance). A barrier must see it even if no record reached `write_batch`.
@@ -3781,6 +3785,10 @@ pub struct SaveDir {
     outstanding: Arc<Outstanding>,
     /// Set by `Persistent` before the first load.
     pub tables: OnceLock<Arc<SaveTables>>,
+    /// Absent mods' saved records kept on disk across opens and saves; they
+    /// never enter the level's active or validated set. Unset until the saved
+    /// file has been read, so a failed read is not taken for no tickets.
+    inactive_mod_tickets: Mutex<Option<Vec<Tag>>>,
     professions: std::sync::RwLock<Option<Arc<crate::mobs::villager::ResolvedProfessions>>>,
     /// Tickets taken on each POI position (`PoiRecord.freeTickets`), installed
     /// by the game before it queues a save; `None` until the first install, when
@@ -3812,12 +3820,17 @@ pub struct SaveDir {
     /// a successful read, and whole when the level closes
     /// ([`Self::clear_failed_entity_reads`]).
     failed_entity_reads: Mutex<HashSet<(i32, i32)>>,
+    /// Chunks whose entity record is damaged and not copied yet ([`damaged_entities`]).
+    damaged_entities: Arc<damaged_entities::Marks>,
     /// Chunks whose entity record this folder knows holds entities. An empty
     /// save writes no record, and a delete of a record that was never written
     /// changes nothing, so [`Self::write_entities`] queues a delete only for a
     /// chunk in this set. A successful entity read refreshes what a chunk
     /// holds, and a save of entities adds its chunk.
     entity_records: Arc<Mutex<HashSet<(i32, i32)>>>,
+    /// Gone once this folder is closed ([`Self::closed`]). Last: fields drop in order, after `Drop` has
+    /// waited for the writer.
+    open: Arc<()>,
 }
 pub(crate) fn intern_saved_fluids(root: &NamedTag) {
     if let Some(Tag::List(entities)) = root.tag.get("block_entities") {
@@ -4006,6 +4019,9 @@ impl SaveDir {
         if backend.is_some() && root.join(NATIVE_STORE).is_dir() && is_native_world(world) {
             finish_native_creation(world)?;
         }
+        if backend.is_none() {
+            saved_range::check(&root, dimension, shape)?;
+        }
         Ok(Self::with_optional_backend(root, shape, backend))
     }
 
@@ -4052,6 +4068,7 @@ impl SaveDir {
             writer: Mutex::new(None),
             outstanding: Default::default(),
             tables: OnceLock::new(),
+            inactive_mod_tickets: Mutex::new(None),
             professions: Default::default(),
             poi_taken: Default::default(),
             trusted_fluid_load: false,
@@ -4064,8 +4081,15 @@ impl SaveDir {
             section_palettes: section_nbt::new_budget(),
             block_entities: Arc::default(),
             failed_entity_reads: Default::default(),
+            damaged_entities: Default::default(),
             entity_records: Default::default(),
+            open: Default::default(),
         }
+    }
+    /// Counts no owner any more only once this folder is closed: its queued writes done and its files let go.
+    /// A `Weak` of the `SaveDir` itself counts none from before the writer is waited for.
+    pub fn closed(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.open)
     }
     /// Mark this as a server-owned world save, not a remote cache.
     pub fn enable_trusted_fluid_load(&mut self) {
@@ -4185,24 +4209,63 @@ impl SaveDir {
             ticket
         }));
         put(&mut data, "tickets", Tag::List(tickets));
-        write_saved_data(&self.root, "chunk_tickets", data);
-        Ok(())
+        write_saved_data_checked(&self.root, "chunk_tickets", data)
     }
-    /// The chunk tickets of mods (`data/horizon/mod_chunk_tickets.dat`), kept
+    /// The saved records of the mods' chunk tickets (`data/horizon/mod_chunk_tickets.dat`), kept
     /// out of vanilla's `chunk_tickets.dat` because vanilla decodes its ticket
-    /// types through a registry. Each is saved under its controller's id;
-    /// `slot_of` gives the slot of an id a loaded mod registered. A ticket of
-    /// any other id (a mod that is gone, or a file from before controllers) is
-    /// dropped with a warning, and one that doesn't read is skipped.
+    /// types through a registry. None were saved when there is no file; one that is there
+    /// but doesn't read is an error, with its path, and never an empty list.
+    fn read_mod_tickets(&self) -> std::result::Result<Vec<Tag>, (PathBuf, String)> {
+        let path = self.mod_tickets_path();
+        // A crash between the renames of `put_in_place` leaves the `_old` file alone.
+        for path in [path.clone(), path.with_extension("dat_old")] {
+            match try_read_dat(&path) {
+                Err(DatIssue::Missing) => {}
+                Err(DatIssue::Unreadable(why)) => return Err((path, why)),
+                Ok(root) => {
+                    return match root.get("data").and_then(|data| data.get("tickets")) {
+                        Some(Tag::List(tickets)) => Ok(tickets.clone()),
+                        _ => Err((path, "no ticket list".to_owned())),
+                    };
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
+    /// The saved chunk tickets of mods, as [`Self::adopt_mod_tickets`] takes them from the file.
+    /// A file that doesn't read gives none, with an error in the log; the next save keeps it.
     pub fn load_mod_tickets(&self, slot_of: impl Fn(&str) -> Option<u32>) -> Vec<ModTicket> {
-        let Some(root) = read_dat(&self.mod_tickets_path()) else {
-            return Vec::new();
-        };
-        let Some(Tag::List(tickets)) = root.get("data").and_then(|data| data.get("tickets")) else {
-            return Vec::new();
-        };
-        let mut dropped = std::collections::BTreeSet::new();
-        let loaded = tickets
+        match self.read_mod_tickets() {
+            Ok(records) => self.adopt_mod_tickets(&records, slot_of),
+            Err((path, why)) => {
+                log::error!(
+                    "{}: {why}; the saved mod chunk tickets of this level are not active",
+                    path.display()
+                );
+                Vec::new()
+            }
+        }
+    }
+    /// Whether saves carry records of tickets the level doesn't hold; None while the saved mod
+    /// tickets have not been read, by a load or by a save since.
+    pub fn carries_mod_tickets(&self) -> Option<bool> {
+        (self.inactive_mod_tickets.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|carried| !carried.is_empty())
+    }
+    /// The tickets of the saved `records`. Each is saved under its controller's id;
+    /// `slot_of` gives the slot of an id a loaded mod registered. A ticket of
+    /// any other id (a mod that is gone) is excluded from the runtime with a warning and
+    /// kept in the file, and one that doesn't read is skipped.
+    pub fn adopt_mod_tickets(
+        &self,
+        records: &[Tag],
+        slot_of: impl Fn(&str) -> Option<u32>,
+    ) -> Vec<ModTicket> {
+        let mut absent = std::collections::BTreeSet::new();
+        let mut inactive = Vec::new();
+        let loaded = records
             .iter()
             .filter_map(|tag| {
                 let Some((controller, ticket)) = mod_ticket_from_nbt(tag) else {
@@ -4210,7 +4273,8 @@ impl SaveDir {
                     return None;
                 };
                 let Some(slot) = slot_of(&controller) else {
-                    dropped.insert(controller);
+                    absent.insert(controller);
+                    inactive.push(tag.clone());
                     return None;
                 };
                 Some(ModTicket {
@@ -4219,35 +4283,105 @@ impl SaveDir {
                 })
             })
             .collect();
-        for controller in dropped {
+        (self.inactive_mod_tickets.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(inactive);
+        for controller in absent {
             log::warn!(
-                "Dropping the saved chunk tickets of ticket controller {controller}: no loaded mod registers it"
+                "Skipping the saved chunk tickets of ticket controller {controller}: no loaded mod registers it"
             );
         }
         loaded
     }
+    /// Whether a registered controller requests this level, and the records read, for the
+    /// opening level to adopt. No records when the file didn't read: the opening reads it again.
+    pub fn startup_mod_tickets(
+        &self,
+        has_controller: impl Fn(&str) -> bool,
+    ) -> (bool, Option<Vec<Tag>>) {
+        match self.read_mod_tickets() {
+            Ok(records) => {
+                let active = records
+                    .iter()
+                    .filter_map(mod_ticket_from_nbt)
+                    .any(|(controller, _)| has_controller(&controller));
+                (active, Some(records))
+            }
+            Err((path, why)) => {
+                log::error!(
+                    "{}: {why}; its mod chunk tickets can't open their level",
+                    path.display()
+                );
+                (false, None)
+            }
+        }
+    }
     /// Save the tickets of mods under their controllers' ids (`id_of` gives the id of a slot);
-    /// nothing while there are none and never were.
+    /// nothing while there are none and never were. A failed save leaves the saved file as it was.
     pub fn save_mod_tickets(
         &self,
         tickets: &ModTickets,
         id_of: impl Fn(u32) -> Option<&'static str>,
     ) -> Result<()> {
         let path = self.mod_tickets_path();
-        let list: Vec<Tag> = tickets
+        let mut list: Vec<Tag> = tickets
             .to_save()
             .filter_map(|t| Some(mod_ticket_to_nbt(t, id_of(t.controller)?)))
             .collect();
-        if list.is_empty() && !path.exists() {
+        // Records this level never loaded (its read failed) are carried through once the file
+        // reads; a file that still doesn't is set aside below, whenever it stopped reading.
+        let read = self.read_mod_tickets();
+        let mut inactive = (self.inactive_mod_tickets.lock()).unwrap_or_else(|e| e.into_inner());
+        let unreadable = match read {
+            Ok(records) => {
+                inactive.get_or_insert(records);
+                None
+            }
+            Err(issue) => Some(issue),
+        };
+        if let Some(inactive) = inactive.as_mut() {
+            // A mod that asked for a carried ticket again owns it: releasing it drops it.
+            if !inactive.is_empty() {
+                let owned: HashSet<(String, ModTicket)> = tickets
+                    .to_save()
+                    .chain(tickets.released())
+                    .filter_map(|t| {
+                        let ticket = ModTicket {
+                            controller: 0,
+                            ..t.clone()
+                        };
+                        Some((id_of(t.controller)?.to_owned(), ticket))
+                    })
+                    .collect();
+                inactive.retain(|record| {
+                    mod_ticket_from_nbt(record).is_none_or(|ticket| !owned.contains(&ticket))
+                });
+            }
+            list.extend_from_slice(inactive);
+        }
+        // An empty list replaces a lone `_old` file too, or its tickets would come back.
+        if list.is_empty() && !path.exists() && !path.with_extension("dat_old").exists() {
             return Ok(());
         }
-        write_dat(
+        // Staged first: tickets that can't be written leave the saved file in place.
+        let temporary = stage_dat(
             &path,
             Tag::compound([
                 ("data", Tag::compound([("tickets", Tag::List(list))])),
                 ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ]),
-        )
+            false,
+        )?;
+        let placed = match &unreadable {
+            Some((bad, why)) => replace_unreadable(bad, why, &path, &temporary),
+            None => put_in_place(&path, &temporary, || true).map(|_| ()),
+        };
+        if placed.is_err() {
+            let _ = fs::remove_file(&temporary);
+        } else {
+            inactive.get_or_insert_default();
+        }
+        placed
     }
     fn mod_tickets_path(&self) -> PathBuf {
         self.root
@@ -4787,26 +4921,31 @@ impl SaveDir {
     /// record failed (or a native backend returned an invalid entity list), so callers
     /// performing a limbo-chunk merge can distinguish a read failure from a genuinely
     /// absent or empty record. A failed read is remembered in `failed_entity_reads` to
-    /// protect the stored record; a later successful read clears the mark.
+    /// protect the stored record; a later successful read clears the mark. A record that
+    /// is damaged in itself reads as empty ([`damaged_entities`]).
     pub fn try_load_entities(&self, x: i32, z: i32) -> Result<Vec<Tag>> {
-        let Ok(root) = self.try_read_record("entities", x, z) else {
-            self.note_entity_read_failure(x, z);
-            return Err(format!("failed to read saved entities for chunk ({x}, {z})").into());
-        };
-        let entities = match root.as_ref().and_then(|root| root.tag.get("Entities")) {
-            Some(Tag::List(list)) => {
-                self.note_entity_record(x, z, !list.is_empty());
-                list.clone()
-            }
-            _ if root.is_some() && self.backend.is_some() => {
-                self.report_read_failure("entities", x, z, &"invalid saved entity list");
+        let read = self.try_read_record("entities", x, z);
+        let stored = (read.as_ref().ok()).and_then(|root| root.as_ref()?.tag.get("Entities"));
+        let entities = if let Some(Tag::List(list)) = stored {
+            self.note_entity_record(x, z, !list.is_empty());
+            list.clone()
+        } else {
+            let error = match self.entity_record_is_damaged(x, z) {
+                Ok(true) => None,
+                Ok(false) if matches!(read, Ok(None)) => None,
+                Ok(false) => Some("invalid saved entity list".into()),
+                Err(error) => Some(error),
+            };
+            if let Some(error) = error {
+                // A read that failed is reported already.
+                if read.is_ok() {
+                    self.report_read_failure("entities", x, z, &error);
+                }
                 self.note_entity_read_failure(x, z);
-                return Err(format!("invalid saved entity list for chunk ({x}, {z})").into());
+                return Err(format!("failed to read saved entities for chunk ({x}, {z})").into());
             }
-            _ => {
-                self.note_entity_record(x, z, false);
-                Vec::new()
-            }
+            self.note_entity_record(x, z, false);
+            Vec::new()
         };
         self.forget_entity_read_failure(x, z);
         Ok(entities)
@@ -4833,6 +4972,13 @@ impl SaveDir {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert((x, z));
+    }
+    /// Whether an entity save leaves the chunk's record as it is, because it could not be read.
+    pub fn keeps_unread_entities(&self, x: i32, z: i32) -> bool {
+        self.failed_entity_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&(x, z))
     }
     fn forget_entity_read_failure(&self, x: i32, z: i32) {
         self.failed_entity_reads
@@ -5338,7 +5484,7 @@ fn read_dat_bytes(path: &Path, max: usize) -> std::result::Result<Vec<u8>, DatIs
 }
 
 /// `read_dat`, with why the file did not read.
-fn try_read_dat(path: &Path) -> std::result::Result<Tag, DatIssue> {
+pub fn try_read_dat(path: &Path) -> std::result::Result<Tag, DatIssue> {
     try_read_dat_with_bytes(path).map(|(_, tag)| tag)
 }
 /// What `LevelStorageAccess.collectIssues` finds wrong with a level.dat.
@@ -5847,21 +5993,89 @@ pub fn write_dat(path: &Path, tag: Tag) -> Result<()> {
     write_dat_as(path, tag, false)
 }
 
-/// Like [`write_dat`], checking `allow_commit` before staging and again immediately before
-/// renaming the staged file into place. Returns `Ok(false)` without replacing `path` when
-/// `allow_commit` rejects the commit, removing any staged temporary file.
-pub fn write_dat_fenced(path: &Path, tag: Tag, allow_commit: impl Fn() -> bool) -> Result<bool> {
+/// Like [`write_dat`], checking `allow_commit` before staging and again to put the staged file in
+/// place, which one writer of that file does at a time ([`turn_at`]). Returns `Ok(false)` without replacing
+/// `path` when `allow_commit` rejects the commit. The staged file has a name of its own and is
+/// removed when it doesn't get there: a writer that hangs shares nothing with the one that took over.
+/// Synced to the disk when `durable`, as [`write_dat_durable`] is.
+pub fn write_dat_fenced(
+    path: &Path,
+    tag: Tag,
+    durable: bool,
+    allow_commit: impl Fn() -> bool,
+) -> Result<bool> {
     if !allow_commit() {
         return Ok(false);
     }
     let bytes = encode_dat(tag)?;
-    let temporary = stage_dat_bytes(path, &bytes, false)?;
-    if !allow_commit() {
+    let temporary = own_staging(path)?;
+    let placed = stage_dat_bytes_at(&temporary, &bytes, durable)
+        .and_then(|()| put_in_place(path, &temporary, allow_commit));
+    if !matches!(placed, Ok(true)) {
         let _ = fs::remove_file(&temporary);
-        return Ok(false);
+        return placed;
     }
-    put_in_place(path, &temporary)?;
+    if durable {
+        sync_folder(path)?;
+    }
     Ok(true)
+}
+
+/// The lock held to put a staged file in place at `path`, so that nobody else does between the last
+/// look at whether it may be and its rename. Each file has its own: one that is stuck on the disk
+/// holds up no other.
+fn turn_at(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::sync::{Arc, Mutex, Weak};
+    static TURNS: Mutex<std::collections::BTreeMap<PathBuf, Weak<Mutex<()>>>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    // Never held during a file call.
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(turn) = turns.get(path).and_then(Weak::upgrade) {
+        return turn;
+    }
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    let turn = Arc::new(Mutex::new(()));
+    turns.insert(path.to_path_buf(), Arc::downgrade(&turn));
+    turn
+}
+
+/// A name beside `path` that no other writer stages at: `<name>_new-<start>-<n>`, with a number of
+/// this start of the program. The first write into a folder since then removes what an earlier one
+/// left at such names.
+fn own_staging(path: &Path) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static CLEANED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    static START: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    });
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let first = (CLEANED.lock().unwrap_or_else(|e| e.into_inner())).insert(dir.to_path_buf());
+    if first {
+        for entry in fs::read_dir(dir)?.flatten() {
+            let name = entry.file_name();
+            let left = name.to_str().and_then(|n| n.rsplit_once("_new-"));
+            if left.is_some_and(|(file, number)| {
+                let start = (number.split_once('-'))
+                    .filter(|(_, n)| n.parse::<u64>().is_ok())
+                    .and_then(|(start, _)| start.parse::<u128>().ok());
+                (file.ends_with(".dat") || file.ends_with(".json"))
+                    && start.is_some_and(|start| start != *START)
+            }) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    Ok(path.with_file_name(format!("{file}_new-{}-{n}", *START)))
 }
 
 /// Validate the NBT that a reload will see before replacing either file.
@@ -5902,9 +6116,28 @@ pub struct LevelDat {
     tag: Tag,
     atomic: bool,
     remove_after_write: Option<PathBuf>,
+    set_on_failure: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl LevelDat {
+    /// Another of the world's metadata files, replaced durably with one rename: a crash leaves the old file or the
+    /// new one under its name.
+    pub fn durable(path: PathBuf, tag: Tag) -> Self {
+        Self {
+            path,
+            tag,
+            atomic: true,
+            remove_after_write: None,
+            set_on_failure: None,
+        }
+    }
+
+    /// Set `flag` when this file could not be written: a later file that is written clears the writer's error.
+    pub fn set_on_failure(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.set_on_failure = Some(flag);
+        self
+    }
+
     /// Remove `path` only after this metadata file has been written successfully.
     pub fn remove_after_write(mut self, path: PathBuf) -> Self {
         self.remove_after_write = Some(path);
@@ -5912,10 +6145,16 @@ impl LevelDat {
     }
 
     fn write(self) -> Result<()> {
-        if self.atomic {
-            write_dat_atomic(&self.path, self.tag)?;
+        let written = if self.atomic {
+            write_dat_atomic(&self.path, self.tag)
         } else {
-            write_dat(&self.path, self.tag)?;
+            write_dat(&self.path, self.tag)
+        };
+        if let Err(error) = written {
+            if let Some(flag) = self.set_on_failure {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            }
+            return Err(error);
         }
         if let Some(path) = self.remove_after_write {
             let _ = fs::remove_file(path);
@@ -6113,7 +6352,6 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// [`write_durable`], keeping the operating system's error (its kind and code).
 pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -6121,14 +6359,50 @@ pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
     let temporary = path.with_file_name(format!("{file}_new"));
-    let mut file = horizon_core::no_follow::create(&temporary)?;
+    write_durable_at(path, &temporary, bytes, || true).map(|_| ())
+}
+
+/// [`write_durable_io`] for a region's game, whose mark `abandoned` is, with the checks and the
+/// staging name of [`write_dat_fenced`]. None: the server's own game.
+pub fn write_durable_fenced(
+    path: &Path,
+    bytes: &[u8],
+    abandoned: Option<&std::sync::atomic::AtomicBool>,
+) -> std::io::Result<bool> {
+    let Some(abandoned) = abandoned else {
+        return write_durable_io(path, bytes).map(|()| true);
+    };
+    let ours = || !abandoned.load(std::sync::atomic::Ordering::Acquire);
+    if !ours() {
+        return Ok(false);
+    }
+    write_durable_at(path, &own_staging(path)?, bytes, ours)
+}
+
+fn write_durable_at(
+    path: &Path,
+    temporary: &Path,
+    bytes: &[u8],
+    allow_commit: impl Fn() -> bool,
+) -> std::io::Result<bool> {
+    use std::io::Write;
+    let mut file = horizon_core::no_follow::create(temporary)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    if let Err(error) = written.and_then(|()| fs::rename(&temporary, path)) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
+    let placed = written.and_then(|()| {
+        let turn = turn_at(path);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !allow_commit() {
+            return Ok(false);
+        }
+        fs::rename(temporary, path).map(|()| true)
+    });
+    if !matches!(placed, Ok(true)) {
+        let _ = fs::remove_file(temporary);
+        return placed;
     }
-    sync_folder(path)
+    sync_folder(path)?;
+    Ok(true)
 }
 
 /// The folder of `path` synced, so that a rename into it is on the disk (POSIX; Windows has
@@ -6170,7 +6444,7 @@ fn encode_dat(tag: Tag) -> Result<Vec<u8>> {
 
 fn write_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     let temporary = stage_dat_bytes(path, bytes, durable)?;
-    put_in_place(path, &temporary)?;
+    put_in_place(path, &temporary, || true)?;
     if durable {
         sync_folder(path)?;
     }
@@ -6194,20 +6468,84 @@ fn stage_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<PathBuf> 
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let compressed = Compression::Gzip.encode(bytes)?;
     let file = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("data.dat");
     let temporary = path.with_file_name(format!("{file}_new"));
-    // A link at `<name>_new` is replaced, never written through. The rename then replaces a
-    // link at `path` itself, as vanilla's `Util.safeReplaceFile` does.
-    horizon_core::no_follow::write(&temporary, &compressed, durable)?;
+    stage_dat_bytes_at(&temporary, bytes, durable)?;
     Ok(temporary)
 }
 
-/// The staged `temporary` renamed to `path`, the file it replaces kept as `_old`.
-fn put_in_place(path: &Path, temporary: &Path) -> Result<()> {
+/// The unreadable file `path` moved to an unused `.dat.corrupt` name, so that a new one can take its place.
+pub fn set_aside_unreadable(path: &Path, why: &str) -> Result<()> {
+    let aside = unused_corrupt_name(path)?;
+    fs::rename(path, &aside).map_err(|e| format!("{}: {why}; {e}", path.display()))?;
+    log::warn!(
+        "{}: {why}; the file is kept as {}",
+        path.display(),
+        aside.display()
+    );
+    Ok(())
+}
+
+fn unused_corrupt_name(bad: &Path) -> Result<PathBuf> {
+    Ok((0u32..)
+        .map(|n| match n {
+            0 => bad.with_extension("dat.corrupt"),
+            _ => bad.with_extension(format!("dat.corrupt.{n}")),
+        })
+        .find(|candidate| fs::symlink_metadata(candidate).is_err())
+        .ok_or("no unused name for an unreadable file")?)
+}
+
+fn stage_dat_bytes_at(temporary: &Path, bytes: &[u8], durable: bool) -> Result<()> {
+    let compressed = Compression::Gzip.encode(bytes)?;
+    // A link at `<name>_new` is replaced, never written through. The rename then replaces a
+    // link at the file's own name, as vanilla's `Util.safeReplaceFile` does.
+    horizon_core::no_follow::write(temporary, &compressed, durable)?;
+    Ok(())
+}
+
+/// The staged `temporary` renamed to `path`, the unreadable file `bad` (`path` or its `_old`)
+/// kept under an unused `.dat.corrupt` name. Nothing is copied, so its size doesn't matter. A
+/// second name for it comes first: `path` is then never missing, which would bring back the
+/// tickets of an older `_old`.
+fn replace_unreadable(bad: &Path, why: &str, path: &Path, temporary: &Path) -> Result<()> {
+    // Only a file can be a damaged save; anything else at its name is left alone.
+    if !bad.is_file() {
+        return Err(format!("{}: {why}; it is not a file", bad.display()).into());
+    }
+    let aside = unused_corrupt_name(bad)?;
+    // Some file systems have no hard links: there the file moves.
+    let linked = fs::hard_link(bad, &aside).is_ok();
+    if !linked {
+        fs::rename(bad, &aside).map_err(|e| format!("{}: {why}; {e}", bad.display()))?;
+    }
+    if let Err(e) = fs::rename(temporary, path) {
+        let _ = if linked {
+            fs::remove_file(&aside)
+        } else {
+            fs::rename(&aside, bad)
+        };
+        return Err(format!("{}: {e}", path.display()).into());
+    }
+    log::warn!(
+        "{}: {why}; the file is kept as {}",
+        bad.display(),
+        aside.display()
+    );
+    Ok(())
+}
+
+/// The staged `temporary` renamed to `path`, the file it replaces kept as `_old`. False, with
+/// nothing renamed, when `allow` says no.
+fn put_in_place(path: &Path, temporary: &Path, allow: impl FnOnce() -> bool) -> Result<bool> {
+    let turn = turn_at(path);
+    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+    if !allow() {
+        return Ok(false);
+    }
     if path.exists() {
         let file = path
             .file_name()
@@ -6217,11 +6555,17 @@ fn put_in_place(path: &Path, temporary: &Path) -> Result<()> {
             Some(stem) => path.with_file_name(format!("{stem}.dat_old")),
             None => path.with_file_name(format!("{file}_old")),
         };
-        // Util.safeReplaceFile: no backup, no replacement.
-        fs::rename(path, old).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Util.safeReplaceFile: no backup, no replacement; and the backup comes back when the
+        // replacement fails.
+        fs::rename(path, &old).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Err(e) = fs::rename(temporary, path) {
+            let _ = fs::rename(&old, path);
+            return Err(e.into());
+        }
+        return Ok(true);
     }
     fs::rename(temporary, path)?;
-    Ok(())
+    Ok(true)
 }
 mod saved_data;
 use saved_data::{read_saved_data, saved_data_path, write_saved_data, write_saved_data_checked};
@@ -6304,10 +6648,6 @@ pub use horizon_client_core::uuid::{uuid_from_text, uuid_text};
 /// macOS): a pack of mobs generated together all had the same UUID, and a
 /// vanilla client keeps only one entity per UUID (the rest never moved).
 pub fn random_uuid() -> [i32; 4] {
-    use std::sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-    };
     static NEXT: OnceLock<AtomicU64> = OnceLock::new();
     let next = NEXT.get_or_init(|| {
         let t = std::time::SystemTime::now()
@@ -6619,8 +6959,7 @@ pub fn write_world_seed(dir: &Path, seed: i64) -> Result<()> {
     match read_saved_data(dir, "world_gen_settings") {
         Some(Tag::Compound(mut settings)) => {
             settings.insert("seed".into(), Tag::Long(seed));
-            write_saved_data(dir, "world_gen_settings", Tag::Compound(settings));
-            Ok(())
+            write_saved_data_checked(dir, "world_gen_settings", Tag::Compound(settings))
         }
         _ => write_world_gen_settings(dir, seed, WorldGen::default()),
     }
@@ -7874,6 +8213,7 @@ impl Level {
             tag: root,
             atomic: native,
             remove_after_write: None,
+            set_on_failure: None,
         })
     }
 }
@@ -7963,6 +8303,24 @@ fn lod_face_light(light: &[u8], x: usize, y: usize, z: usize) -> u16 {
     }
     u16::from(sky) << 4 | u16::from(block) << 12
 }
+fn classify_lod_state(
+    state: BlockStateId,
+    name: &str,
+    properties: &crate::assets::Properties,
+    water_state: Option<BlockStateId>,
+) -> (BlockStateId, bool, bool) {
+    let facts = properties.heightmap_state(state);
+    let fluid = matches!(name, "minecraft:water" | "minecraft:lava");
+    // Chorus is thin and non-solid but still far-End detail.
+    let chorus = matches!(name, "minecraft:chorus_plant" | "minecraft:chorus_flower");
+    let solid = facts.blocks_motion_in_heightmap();
+    // Kelp and seagrass: the water they hold. Left out, the
+    // water stopped short where they reach the surface.
+    match water_state {
+        Some(water) if !fluid && !solid && facts.has_fluid() => (water, true, true),
+        _ => (state, fluid, fluid || solid || chorus),
+    }
+}
 fn decode_lod_surfaces(
     root: &NamedTag,
     assets: &crate::assets::Assets,
@@ -7970,10 +8328,27 @@ fn decode_lod_surfaces(
     layout: ColumnLayout,
     sky_light: bool,
 ) -> Option<LodSurfaces> {
+    decode_lod_surfaces_with(
+        root,
+        assets.registry,
+        &assets.properties,
+        biomes,
+        layout,
+        sky_light,
+    )
+}
+fn decode_lod_surfaces_with(
+    root: &NamedTag,
+    registry: &BlockRegistry,
+    properties: &crate::assets::Properties,
+    biomes: &Biomes,
+    layout: ColumnLayout,
+    sky_light: bool,
+) -> Option<LodSurfaces> {
     let Tag::List(sections) = root.tag.get("sections")? else {
         return None;
     };
-    let water_state = assets.registry.default_state("minecraft:water");
+    let water_state = registry.default_state("minecraft:water");
     let mut sections: Vec<_> = sections
         .iter()
         .filter_map(|section| {
@@ -7991,6 +8366,8 @@ fn decode_lod_surfaces(
             spans: crate::lod::Spans::new(),
         }));
     let mut water = [None; 256];
+    // The height of each column's snow layer, if it has one over its top block.
+    let mut snow = [None; 256];
     let light = lod_light_layers(&sections, layout, sky_light);
     let mut states = BTreeMap::new();
     let mut indices = [0u16; 4096];
@@ -7999,43 +8376,33 @@ fn decode_lod_surfaces(
             let Tag::List(palette) = blocks.get("palette")? else {
                 return None;
             };
+            let mut layers = Vec::with_capacity(palette.len());
             // Resolve each state once per palette, rather than parsing NBT for every block.
             let palette: Vec<_> = palette
                 .iter()
                 .map(|entry| {
                     let descriptor = BlockState::from_nbt(entry).ok()?;
+                    layers.push(descriptor.name == "minecraft:snow");
                     let state = *states.entry(descriptor.clone()).or_insert_with(|| {
-                        assets
-                            .registry
+                        registry
                             .id(&descriptor)
-                            .or_else(|| assets.registry.default_state(&descriptor.name))
+                            .or_else(|| registry.default_state(&descriptor.name))
                     });
                     Some(state.map(|state| {
-                        let properties = assets.properties.heightmap_state(state);
-                        let fluid = matches!(
-                            descriptor.name.as_str(),
-                            "minecraft:water" | "minecraft:lava"
-                        );
-                        // Chorus is thin and non-solid but still far-End detail.
-                        let chorus = matches!(
-                            descriptor.name.as_str(),
-                            "minecraft:chorus_plant" | "minecraft:chorus_flower"
-                        );
-                        let solid = properties.blocks_motion_in_heightmap();
-                        // Kelp and seagrass: the water they hold. Left out, the
-                        // water stopped short where they reach the surface.
-                        match water_state {
-                            Some(water) if !fluid && !solid && properties.has_fluid() => {
-                                (water, true, true)
-                            }
-                            _ => (state, fluid, fluid || solid || chorus),
-                        }
+                        classify_lod_state(state, &descriptor.name, properties, water_state)
                     }))
                 })
                 .collect::<Option<_>>()?;
             let length = lod_palette_indices(blocks, &mut indices, 4)?;
             if indices.iter().any(|&index| usize::from(index) >= length) {
                 return None;
+            }
+            if layers.contains(&true) {
+                for (index, &block) in indices.iter().enumerate().rev() {
+                    if layers[usize::from(block)] {
+                        snow[index % 256].get_or_insert(section_y * 16 + (index / 256) as i32);
+                    }
+                }
             }
             // The air above the ground, mostly: nothing here is far terrain.
             if !palette.iter().flatten().any(|&(_, _, kept)| kept) {
@@ -8121,8 +8488,9 @@ fn decode_lod_surfaces(
     // Spans are pushed top down, so the reverse puts the topmost last, as
     // `Column::from_chunk` leaves them. Water keeps the chunk's own light,
     // a level less per block, as the generator's far columns shade it.
-    for column in &mut *columns {
+    for (column, snow) in columns.iter_mut().zip(snow) {
         column.spans.reverse();
+        column.mark_snow(|y| snow == Some(y));
     }
     Some(Arc::from(columns))
 }
@@ -8184,6 +8552,7 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             cache: Default::default(),
             details: Vec::new(),
             approximate: false,
+            max_saved_stride: far_lod::SAVED_LOD_STRIDE,
             generated,
             bake,
         })
@@ -8198,6 +8567,9 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         }
         chunk.entities.extend(self.save.load_entities(x, z));
         Some(chunk)
+    }
+    fn stored_entities(&self, x: i32, z: i32) -> Vec<Tag> {
+        self.save.load_entities(x, z)
     }
     fn lod_surface(&self, worker: &mut G::Worker, x: i32, z: i32) -> Option<crate::lod::Surface> {
         // Resident/visited summaries override this procedural fallback in the LOD cache.
@@ -8466,8 +8838,11 @@ fn write_dats_durable_with(
     let mut folders: Vec<(PathBuf, Vec<usize>)> = Vec::new();
     for (i, entry) in staged.into_iter().enumerate() {
         let (path, temporary) = entry.expect("every file is staged");
-        let placed = temporary
-            .and_then(|temporary| put_in_place(&path, &temporary).map_err(|e| e.to_string()));
+        let placed = temporary.and_then(|temporary| {
+            put_in_place(&path, &temporary, || true)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
         if placed.is_ok() {
             match folders
                 .iter_mut()
@@ -8597,13 +8972,7 @@ mod fresh_encode_canonical_tests {
     use super::*;
 
     fn stack(count: u32) -> horizon_items::items::ItemStack {
-        horizon_items::items::ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:stone".into(),
-            count,
-            damage: 0,
-            extra: None,
-        }
+        horizon_items::items::ItemStack::new("minecraft:stone", count)
     }
 
     /// A fresh encode with the name inserted as `CustomName`, before any

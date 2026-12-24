@@ -452,17 +452,24 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn start_local_player_gliding(&mut self) -> bool;
     /// Side: client.
-    /// The local player's chest armor stack (armor slot 1, container slot 501), `None` when
+    /// The local player's chest armor stack (armor slot 1, container slot 561), `None` when
     /// there is no logged-in client world or the chest armor slot is empty.
     #[access(ClientSetup)]
     fn local_chest_armor(&self) -> Option<ItemStack>;
     /// Side: client.
-    /// Swap the local player's chest armor (container slot 501) with an inventory slot
+    /// The local player's stack in `slot` (`LivingEntity.getItemBySlot`): the selected hotbar
+    /// stack, the off hand or a worn armor piece. `None` when the slot is empty, for `Body` and
+    /// `Saddle`, which a player has not, and outside a logged-in client world. This is the
+    /// client's own copy, and it sends nothing.
+    #[access(ClientSetup)]
+    fn local_equipment(&self, slot: EquipmentSlot) -> Option<ItemStack>;
+    /// Side: client.
+    /// Swap the local player's chest armor (container slot 561) with an inventory slot
     /// `slot` (0..36) using pickup clicks, as a player dragging the chest armor would. True
     /// when the swap was made (the chest armor stack changed); false, with nothing changed,
     /// outside a logged-in client world, for a slot past the 36, for a spectator, while the
     /// hand holds a stack, or when the creative screen or a non-inventory container (chest,
-    /// furnace, crafting table, etc.) is open — chest armor slot 501 is clickable only while
+    /// furnace, crafting table, etc.) is open — chest armor slot 561 is clickable only while
     /// the player's own inventory menu is active. Horizon's default mode (integrated
     /// singleplayer and multiplayer) runs over `remote`, so each click goes out as a
     /// `ContainerClick`; otherwise the click is applied locally and nothing is sent. Returns
@@ -485,12 +492,58 @@ pub trait PlayersClientHost {
     #[access(ClientSetup)]
     fn local_selected_slot(&self) -> Option<u8>;
     /// Side: client.
+    /// Sets the local player's head yaw (`Entity.setYHeadRot`) without wrapping, leaving the
+    /// previous head yaw untouched. The local body model is built first if it has not been;
+    /// the view yaw and body yaw are not changed. `NotFinite`, changing nothing, for a NaN or
+    /// infinite value; `NoWorld` outside a logged-in client world or without a local player.
+    /// Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_yaw(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's previous-frame head yaw (`Entity.yHeadRotO`) without wrapping,
+    /// leaving the current head yaw untouched. `NotFinite`, changing nothing, for a NaN or
+    /// infinite value; `NoWorld` outside a logged-in client world or without a local player.
+    /// Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_yaw_previous(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping, leaving
+    /// the previous body yaw untouched. The local body model is built first if it has not been.
+    /// `NotFinite`, changing nothing, for a NaN or infinite value; `NoWorld` outside a logged-in
+    /// client world or without a local player. Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_body_yaw(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's previous-frame body yaw (`LivingEntity.yBodyRotO`) without
+    /// wrapping, leaving the current body yaw untouched. `NotFinite`, changing nothing, for a
+    /// NaN or infinite value; `NoWorld` outside a logged-in client world or without a local
+    /// player. Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_body_yaw_previous(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
     /// The local player's 36 main inventory slots (`Inventory.getItems`), hotbar first (0 to 8),
     /// the off hand, armor, the crafting grid and the cursor excluded; each slot `None` when it is
     /// empty. This is the client's own copy, as the hotbar and the inventory screen draw it, not
     /// the server's. None outside a logged-in client world. It sends no packet.
     #[access(ClientSetup)]
     fn local_inventory(&self) -> Option<Vec<Option<ItemStack>>>;
+    /// Side: client.
+    /// The local player's synced progress on advancement `id`, as the same
+    /// [`AdvancementProgress`] snapshot the server read
+    /// `player_advancement_progress` returns: the criteria the client holds, in
+    /// the order it holds them, each with its stored grant date
+    /// (`yyyy-MM-dd HH:mm:ss Z`) or `None`, the requirement groups, the number
+    /// of satisfied groups, and `done`; an empty requirements list is not
+    /// done. A held but untouched advancement returns every criterion with
+    /// `obtained_at: None`, `completed_requirements == 0`, and `done == false`.
+    /// `None` outside a logged-in client world, before the tree is sent, and
+    /// for an id the client does not hold: unknown, withheld, removed, or
+    /// dropped because its parent chain never reached a root. `None` means
+    /// unknown here, never not started. It reads only what the server already
+    /// sent this client, sends no packet, and grants or revokes nothing. The
+    /// snapshot is owned: later packets do not change one already read.
+    #[access(ClientSetup)]
+    fn local_advancement_progress(&self, id: &Identifier) -> Option<AdvancementProgress>;
     /// Side: client.
     /// Whether the local player glides with an elytra (`Player.isFallFlying`): the shared
     /// fall-flying flag, which the server owns and syncs back. False outside a logged-in client
@@ -552,7 +605,7 @@ pub trait PlayersClientHost {
     /// restored). The swaps are not atomic: if a click fails or another mod
     /// cancels it through `client_packet_send`, some slots may already have
     /// changed. Works with chests, furnaces and crafting tables when both slots
-    /// map into the open menu (slot 501 is not required).
+    /// map into the open menu (slot 561 is not required).
     #[access(WorldOnly)]
     fn swap_inventory_slots(&mut self, slot_a: u8, slot_b: u8) -> bool;
 }
@@ -863,7 +916,9 @@ pub trait PlayersBackend {
     /// chest, 39 head, 40 the off hand, 41 body and 42 saddle
     /// (`Inventory.EQUIPMENT_SLOT_MAPPING`), lowest first. The numbers
     /// `player_set_inventory_slot` takes, and for 0 to 35 the `Slot` of a saved player's
-    /// `Inventory` list. None for a player that is not online (stale handle) and on a client.
+    /// `Inventory` list. A stack that does not convert for mods (an item the world lacks) is left
+    /// out, and its slot refuses a stack as `Unreadable`. None for a player that is not online
+    /// (stale handle) and on a client.
     #[access(WorldOnly)]
     fn player_inventory_slots(&self, player: PlayerRef) -> Option<Vec<(u32, ItemStack)>>;
     /// Side: server.
@@ -1030,6 +1085,11 @@ pub trait PlayersBackend {
     /// have none. The outer None is a stale or offline player, or no server list.
     #[access(WorldOnly)]
     fn player_nickname(&self, player: PlayerRef) -> Option<Option<String>>;
+    /// Side: server.
+    /// The server lines `player_hide_messages` keeps from the player (empty when none).
+    /// The outer None is a stale or offline player, or no server list.
+    #[access(WorldOnly)]
+    fn player_hidden_messages(&self, player: PlayerRef) -> Option<Vec<PlayerMessageKind>>;
     /// Side: both.
     /// `Player.hasCorrectToolForDrops(state)`: true when `state` needs no tool, else whether
     /// the stack in the player's selected hotbar slot is a correct tool for it
@@ -1320,6 +1380,14 @@ pub trait PlayersBackendMut {
     #[access(WorldOnly)]
     fn player_set_nickname(&mut self, player: PlayerRef, nickname: Option<&str>) -> bool;
     /// Side: server.
+    /// Stops the server sending `player` the lines of the kinds in `kinds`, which replace what was set
+    /// before (empty: all are sent again). Public chat is `chat_recipient`'s. The player's own death and advancement lines are sent as before. Kept by UUID in
+    /// every region until a mod sets it again or the server stops, so a rejoining player is still covered.
+    /// False, changing nothing, when the server list is unavailable, the handle is stale or the player
+    /// isn't online.
+    #[access(WorldOnly)]
+    fn player_hide_messages(&mut self, player: PlayerRef, kinds: &[PlayerMessageKind]) -> bool;
+    /// Side: server.
     /// Shows `sidebar` on that player's screen in place of the one shown before, or takes it
     /// away (None): an objective only their client holds, displayed in the sidebar slot, its
     /// lines as scores with fixed or blank number formats (`ClientboundSetObjectivePacket`,
@@ -1361,6 +1429,22 @@ pub trait PlayersBackendMut {
         player: PlayerRef,
         name: Option<Text>,
     ) -> Result<bool, TextFormError>;
+    /// Side: server.
+    /// Shows `score` under the name of `target` in `viewer`'s client only: in the Tab list next to
+    /// the name or under the name in the world, as `slot` says. Only that client holds the objective
+    /// (`ClientboundSetObjectivePacket`, `SetDisplayObjective`, `SetScore`): the scoreboard,
+    /// `/scoreboard` and the other players don't see it. `Some` sets the number, `None` takes the
+    /// target's number out of that slot. TAB-style layouts use it per viewer; Paper has no
+    /// per-viewer display slot. False when either player is not online or the viewer is a fake
+    /// player (no client).
+    #[access(WorldOnly)]
+    fn player_set_display_score(
+        &mut self,
+        viewer: PlayerRef,
+        slot: PlayerScoreSlot,
+        target: PlayerRef,
+        score: Option<i32>,
+    ) -> bool;
     /// Side: server.
     /// Spawns a client-only entity of `kind` (a type such as `minecraft:shulker` or
     /// `minecraft:block_display`) at `pos` for `viewer`'s client alone: an `AddEntity` to that one
@@ -2128,6 +2212,7 @@ pub trait PlayersBackendMut {
     /// `Client`, `Stale`, `NoConnection`, `NoObjective` (no such slot, or nothing shown in it),
     /// `EmptyTarget` and `TooLarge` (a text the network cannot carry).
     #[access(WorldOnly)]
+    #[deprecated(note = "use `PlayerRef::set_score_text`, which takes a `DisplaySlot`")]
     fn player_set_display_score_text(
         &mut self,
         player: PlayerRef,
@@ -2234,8 +2319,9 @@ pub trait PlayersBackendMut {
     /// equipment changes follow for 36 to 42. The client is sent the slot with the tick's
     /// inventory sync (`ContainerSetSlot`), as vanilla's `broadcastChanges`. Each refusal
     /// writes nothing and is named by `PlayerDataRefusal`: `Stale` (no online player behind
-    /// the handle), `Client`, `Dead`, `SlotOutOfRange` (a slot past 42, never a panic) and
-    /// `Stack` (an item the world lacks, a count or damage the item does not allow).
+    /// the handle), `Client`, `Dead`, `SlotOutOfRange` (a slot past 42, never a panic),
+    /// `Stack` (an item the world lacks, a count or damage the item does not allow) and
+    /// `Unreadable` (`stack` would replace one `player_inventory_slots` leaves out).
     /// An open transaction journals this write; an abort restores the previous value.
     /// Equipment effects wait for the outermost commit.
     #[access(WorldOnly)]

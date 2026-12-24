@@ -13,6 +13,7 @@ use crate::{
     projectiles::{Hit, Projectile, ProjectileKind},
     world::World,
 };
+use horizon_core::geometry::trig::atan2_degrees;
 use horizon_core::nbt::Tag;
 use horizon_core::{
     geometry::{Aabb, Direction, Vec3, VoxelShape, sweep_intersected_blocks},
@@ -28,7 +29,7 @@ use horizon_world::{
     entity_fluid_tick::{self, EntityFluidTickWorld},
     fluid::{FluidHeightWorld, FluidKind, FluidState},
     fluid_flow::FluidFlowWorld,
-    registry::BlockStateId,
+    registry::{BlockRegistry, BlockStateId},
     water_splash::{self, SplashParticle, WaterSplashWorld},
 };
 use std::{collections::HashSet, fmt};
@@ -98,7 +99,7 @@ pub enum Touch {
     Take,
 }
 /// What an arrow's tick asks the game to play or show.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ArrowEvent {
     /// `level().addParticle` (the client's copy of the arrow adds them).
     Particle {
@@ -133,6 +134,26 @@ pub enum ArrowEvent {
         owner: Option<Who>,
         /// On a server, the guest (by connection) a `Who::Player` owner means:
         /// the side that applies the reaction asks their `mayInteract`.
+        guest: Option<u32>,
+        /// The arrow's owner reference, which finds a player anywhere on the server.
+        owner_uuid: Option<[i32; 4]>,
+    },
+    /// `AbstractArrow.hitBlockEnchantmentEffects`: the block the arrow stuck
+    /// in, where it struck that block (clamped into it by the consumer, as
+    /// `BlockPos.clampLocationWithin` does), and the weapon it was shot
+    /// from, for the weapon's `minecraft:hit_block` enchantment effects.
+    /// Server only: a client's arrows never run them.
+    HitBlock {
+        pos: BlockPos,
+        location: Vec3,
+        /// `AbstractArrow.getWeaponStack`: the bow or crossbow the arrow was
+        /// shot from, or a trident's own stack.
+        weapon: crate::items::ItemStack,
+        /// The projectile's entity type id.
+        projectile: &'static str,
+        /// The arrow's owner (`Projectile.getOwner`).
+        owner: Option<Who>,
+        /// On a server, the guest (by connection) a `Who::Player` owner means.
         guest: Option<u32>,
     },
     /// The SPLASH and PROJECTILE_SHOOT game events.
@@ -169,8 +190,32 @@ pub enum BlockReaction {
     /// `TntBlock.prime` (primed TNT, its sound and PRIME_FUSE), then
     /// `removeBlock(pos, false)`.
     PrimeTnt,
-    /// `setBlock(pos, lit=true, 11)`: campfires and candles.
+    /// `setBlock(pos, lit=true, 11)`: a campfire.
     Light(BlockStateId),
+    /// The same for a candle, which asks no `Projectile.mayInteract`.
+    LightCandle(BlockStateId),
+}
+/// `onProjectileHit` of the blocks a burning projectile lights, before `Projectile.mayInteract`.
+pub fn burning_reaction(registry: &BlockRegistry, state: BlockStateId) -> Option<BlockReaction> {
+    let block = registry.state(state)?;
+    let flag = |key: &str| block.properties.get(key).is_some_and(|v| &**v == "true");
+    let lit = || {
+        let mut definition = block.clone();
+        definition.properties.insert("lit".into(), "true".into());
+        registry.id(&definition)
+    };
+    // CandleBlock.canBeLit and the campfire's: candle cakes have no `waterlogged`.
+    let unlit = !flag("lit") && !flag("waterlogged");
+    match block.name.as_str() {
+        "minecraft:tnt" => Some(BlockReaction::PrimeTnt),
+        "minecraft:campfire" | "minecraft:soul_campfire" if unlit => {
+            lit().map(BlockReaction::Light)
+        }
+        name if unlit && (name.ends_with("candle") || name.ends_with("candle_cake")) => {
+            lit().map(BlockReaction::LightCandle)
+        }
+        _ => None,
+    }
 }
 /// The arrow part of `AbstractArrow` and its `Entity` state.
 #[derive(Clone)]
@@ -224,12 +269,57 @@ pub struct ArrowState {
     pub events: Vec<ArrowEvent>,
     /// The speed (`deltaMovement.length()`) it hit a block at, before it stuck.
     pub hit_speed: f64,
+    /// This tick's block hit: what `AbstractArrow.onHitBlock` changed after
+    /// `super.onHitBlock` (`BlockState.onProjectileHit`) saw the arrow.
+    pub before_block_hit: Option<Box<BeforeBlockHit>>,
     /// Spawn position when this fresh arrow joined the level before its first tick.
     pub spawn_pos: Option<Vec3>,
     /// Spawn velocity when this fresh arrow joined the level before its first tick.
     pub spawn_velocity: Option<Vec3>,
     /// Spawn rotation (pitch, yaw) when this fresh arrow joined the level before its first tick.
     pub spawn_rot: Option<(f32, f32)>,
+}
+/// An arrow as `BlockState.onProjectileHit` sees it: still at the point it
+/// hit, with its flight's motion, crit, pierce level and sound, not yet in
+/// the ground ([`ArrowState::before_block_hit`]). Nor has the rest of the
+/// tick run: `Projectile.tick`'s `hasBeenShot` and `Entity.baseTick`'s fire
+/// countdown and lava fall damping come after `stepMoveAndHit` in vanilla,
+/// after the hit here too, but before the game reads the target block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeforeBlockHit {
+    position: Vec3,
+    velocity: Vec3,
+    critical: bool,
+    in_ground: bool,
+    shake: i32,
+    crossbow_hit_sound: bool,
+    pierce: u8,
+    has_been_shot: bool,
+    fire_ticks: i32,
+    fall_distance: f64,
+}
+/// The arrow `p` as its block hit this tick found it, before
+/// `AbstractArrow.onHitBlock` stuck it: what a target block's `target_hit`
+/// reads. Any other projectile, or an arrow that hit no block, as it is.
+pub fn before_block_hit(p: &Projectile) -> std::borrow::Cow<'_, Projectile> {
+    let Some(b) = p.arrow.as_ref().and_then(|a| a.before_block_hit.as_deref()) else {
+        return std::borrow::Cow::Borrowed(p);
+    };
+    let mut struck = p.clone();
+    struck.position = b.position;
+    struck.velocity = b.velocity;
+    struck.set_critical(b.critical);
+    if let Some(a) = struck.arrow.as_mut() {
+        a.in_ground = b.in_ground;
+        a.shake = b.shake;
+        a.crossbow_hit_sound = b.crossbow_hit_sound;
+        a.pierce = b.pierce;
+        a.has_been_shot = b.has_been_shot;
+        a.fire_ticks = b.fire_ticks;
+        a.fall_distance = b.fall_distance;
+        a.before_block_hit = None;
+    }
+    std::borrow::Cow::Owned(struck)
 }
 impl fmt::Debug for ArrowState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -316,6 +406,7 @@ impl ArrowState {
             removed: false,
             events: Vec::new(),
             hit_speed: 0.0,
+            before_block_hit: None,
             spawn_pos: None,
             spawn_velocity: None,
             spawn_rot: None,
@@ -684,11 +775,6 @@ pub fn lerp_rotation(mut old: f32, new: f32) -> f32 {
     }
     old + 0.2 * (new - old)
 }
-/// `(float)(Mth.atan2(y, x) * 180.0F / (float)Math.PI)`: compiled as one
-/// multiplication by the folded float constant.
-fn degrees(y: f64, x: f64) -> f32 {
-    horizon_core::geometry::trig::atan2_degrees(y, x)
-}
 fn signum(v: f64) -> f64 {
     if v > 0.0 {
         1.0
@@ -708,14 +794,33 @@ pub fn reads_targets(p: &Projectile) -> bool {
 }
 /// One arrow tick: whether to keep it and what it hit. An arrow that hit an
 /// entity stops there and is not kept: the game hands it to
-/// `finish_entity_hit` once it has hurt the entity.
+/// `finish_entity_hit` once it has hurt the entity. With no tree handed in
+/// (`tick`), the owner's own box alone keeps it from having left them.
 pub fn tick(p: &mut Projectile, scene: &ArrowScene, targets: &[(Who, Aabb)]) -> (bool, Hit) {
     horizon_threads::work::set_chunk(
         horizon_core::jmath::floor_i32(p.position.x) >> 4,
         horizon_core::jmath::floor_i32(p.position.z) >> 4,
     );
     horizon_threads::work::set_entity(horizon_threads::work::entity_id(p.entity_type()));
-    tick_with(p, scene, targets, true, false)
+    let (who, boxes) = legacy_owner_tree(p, targets);
+    tick_with(p, scene, targets, &who, &boxes, true, false)
+}
+/// `tick` with the owner's root-vehicle tree (`Projectile.checkLeftOwner`
+/// sweeps every box in it; `canHitEntity` refuses all of it until the arrow
+/// has left): `owner_who` skipped, `owner_boxes` swept.
+pub fn tick_tree(
+    p: &mut Projectile,
+    scene: &ArrowScene,
+    targets: &[(Who, Aabb)],
+    owner_who: &[Who],
+    owner_boxes: &[Aabb],
+) -> (bool, Hit) {
+    horizon_threads::work::set_chunk(
+        horizon_core::jmath::floor_i32(p.position.x) >> 4,
+        horizon_core::jmath::floor_i32(p.position.z) >> 4,
+    );
+    horizon_threads::work::set_entity(horizon_threads::work::entity_id(p.entity_type()));
+    tick_with(p, scene, targets, owner_who, owner_boxes, true, false)
 }
 /// One arrow tick whose hit is canceled (`ProjectileImpactEvent`): the arrow
 /// flies through its full movement: not stuck, nothing hurt, no hit.
@@ -724,12 +829,44 @@ pub fn tick_through(
     scene: &ArrowScene,
     targets: &[(Who, Aabb)],
 ) -> (bool, Hit) {
-    tick_with(p, scene, targets, false, false)
+    let (who, boxes) = legacy_owner_tree(p, targets);
+    tick_with(p, scene, targets, &who, &boxes, false, false)
+}
+/// `tick_through` with the owner's root-vehicle tree.
+pub fn tick_through_tree(
+    p: &mut Projectile,
+    scene: &ArrowScene,
+    targets: &[(Who, Aabb)],
+    owner_who: &[Who],
+    owner_boxes: &[Aabb],
+) -> (bool, Hit) {
+    tick_with(p, scene, targets, owner_who, owner_boxes, false, false)
+}
+/// The tree a caller with no vehicle graph can hand in: the collision owner
+/// (the owner, or the vehicle it rode when shot) and its box among the
+/// targets.
+fn legacy_owner_tree(p: &Projectile, targets: &[(Who, Aabb)]) -> (Vec<Who>, Vec<Aabb>) {
+    let mut who = Vec::new();
+    if let Some(owner) = p.owner {
+        who.push(owner);
+    }
+    let collision = p.collision_owner();
+    if let Some(owner) = collision
+        && !who.contains(&owner)
+    {
+        who.push(owner);
+    }
+    let boxes = targets
+        .iter()
+        .filter(|(w, _)| Some(*w) == collision)
+        .map(|(_, b)| *b)
+        .collect();
+    (who, boxes)
 }
 /// Simulate a remote arrow without server-only despawn or block reactions.
 /// Entity hits remain authoritative on the server.
 pub fn tick_client(p: &mut Projectile, scene: &ArrowScene) -> (bool, Hit) {
-    let out = tick_with(p, scene, &[], true, true);
+    let out = tick_with(p, scene, &[], &[], &[], true, true);
     // `Entity.playSound` passes no player to `Level.playSound`, and
     // `ClientLevel.playSeededSound` plays only for its own player: the server's
     // sound packets carry the hit and splash. The sounds' draws still happened.
@@ -742,6 +879,8 @@ fn tick_with(
     p: &mut Projectile,
     scene: &ArrowScene,
     targets: &[(Who, Aabb)],
+    owner_who: &[Who],
+    owner_boxes: &[Aabb],
     impact: bool,
     client: bool,
 ) -> (bool, Hit) {
@@ -752,11 +891,14 @@ fn tick_with(
     // and stuck alike; ServerLevel.tickNonPassenger counts the tick.
     p.set_old_pos_and_rot();
     p.age += 1;
+    st.before_block_hit = None;
     let hit = Ticker {
         p,
         st: &mut st,
         scene,
         client,
+        owner_who,
+        owner_boxes,
     }
     .tick(targets, impact);
     p.stuck = st.in_ground;
@@ -812,6 +954,8 @@ pub fn finish_entity_hit(p: &mut Projectile, scene: &ArrowScene, outcome: Entity
         st: &mut st,
         scene,
         client: false,
+        owner_who: &[],
+        owner_boxes: &[],
     };
     match outcome {
         EntityHit::Hurt | EntityHit::Refused if trident => ticker.trident_bounce(),
@@ -843,6 +987,10 @@ struct Ticker<'p, 's, 'a, 'r> {
     st: &'s mut ArrowState,
     scene: &'s ArrowScene<'a, 'r>,
     client: bool,
+    /// The owner's root-vehicle tree: refused as a hit until `left_owner`,
+    /// and its boxes swept for `checkLeftOwner`.
+    owner_who: &'s [Who],
+    owner_boxes: &'s [Aabb],
 }
 impl Ticker<'_, '_, '_, '_> {
     fn position(&self) -> Vec3 {
@@ -960,15 +1108,16 @@ impl Ticker<'_, '_, '_, '_> {
                 });
             }
         }
+        // Convert the Mth.atan2 result to degrees with one folded float constant.
         let y_rot = if physics {
-            degrees(movement.x, movement.z)
+            atan2_degrees(movement.x, movement.z)
         } else {
-            degrees(-movement.x, -movement.z)
+            atan2_degrees(-movement.x, -movement.z)
         };
-        let x_rot = degrees(movement.y, movement.horizontal_distance());
+        let x_rot = atan2_degrees(movement.y, movement.horizontal_distance());
         self.p.pitch = lerp_rotation(self.p.pitch, x_rot);
         self.p.yaw = lerp_rotation(self.p.yaw, y_rot);
-        self.check_left_owner(targets);
+        self.check_left_owner();
         let mut hit = Hit::None;
         let end = Vec3::new(
             original.x + movement.x,
@@ -1035,20 +1184,18 @@ impl Ticker<'_, '_, '_, '_> {
         let v = self.p.velocity;
         self.p.velocity = Vec3::new(v.x + 0.0, v.y + y, v.z + 0.0);
     }
-    /// `Projectile.checkLeftOwner`: out of the owner's box once the arrow's
-    /// box, swept by its motion and grown by 1, no longer touches it.
-    fn check_left_owner(&mut self, targets: &[(Who, Aabb)]) {
+    /// `Projectile.checkLeftOwner`
+    /// (`isOutsideOwnerCollisionRange`): out of the owner's root-vehicle
+    /// tree once the arrow's box, swept by its motion and grown by 1, touches
+    /// none of its boxes; true at once with no owner (an empty tree).
+    fn check_left_owner(&mut self) {
         if self.p.left_owner {
             return;
         }
-        let owner = targets
-            .iter()
-            .find(|(who, _)| Some(*who) == self.p.collision_owner())
-            .map(|(_, b)| *b);
         let swept = bounds(self.p.position)
             .expand_towards(self.p.velocity)
             .inflate(Vec3::new(1.0, 1.0, 1.0));
-        self.p.left_owner = owner.is_none_or(|b| !swept.intersects(b));
+        self.p.left_owner = !self.owner_boxes.iter().any(|b| swept.intersects(*b));
     }
     /// `AbstractArrow.shouldFall`.
     fn should_fall(&self) -> bool {
@@ -1095,6 +1242,7 @@ impl Ticker<'_, '_, '_, '_> {
         let scene = self.scene;
         for (who, b) in targets {
             if !b.intersects(area)
+                || (!self.p.left_owner && self.owner_who.contains(who))
                 || !self.p.can_hit_entity(*who, |owner, target| {
                     scene.can_harm_player.can_harm_player(owner, target)
                 })
@@ -1152,7 +1300,7 @@ impl Ticker<'_, '_, '_, '_> {
         if !impact {
             return Hit::None;
         }
-        self.on_hit_block(pos, state);
+        self.on_hit_block(pos, state, at);
         Hit::Block {
             pos: [pos.x, pos.y, pos.z],
             at,
@@ -1241,11 +1389,25 @@ impl Ticker<'_, '_, '_, '_> {
     }
     /// `AbstractArrow.onHitBlock`: back off the face by 0.05 along each axis
     /// it moved on, stop, and stick.
-    fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId) {
+    fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId, location: Vec3) {
         self.st.last_state = Some(state);
         // BlockState.onProjectileHit still sees the deltaMovement it hit at.
         self.st.hit_speed = self.p.velocity.length();
-        // Projectile.onHitBlock: BlockState.onProjectileHit.
+        // Projectile.onHitBlock: BlockState.onProjectileHit, before the arrow sticks below.
+        if !self.client {
+            self.st.before_block_hit = Some(Box::new(BeforeBlockHit {
+                position: self.p.position,
+                velocity: self.p.velocity,
+                critical: self.p.critical(),
+                in_ground: self.st.in_ground,
+                shake: self.st.shake,
+                crossbow_hit_sound: self.st.crossbow_hit_sound,
+                pierce: self.st.pierce,
+                has_been_shot: self.st.has_been_shot,
+                fire_ticks: self.st.fire_ticks,
+                fall_distance: self.st.fall_distance,
+            }));
+        }
         if !self.client
             && self.st.on_fire()
             && let Some(reaction) = self.block_reaction(state)
@@ -1255,7 +1417,26 @@ impl Ticker<'_, '_, '_, '_> {
                 reaction,
                 owner: self.p.owner,
                 guest: self.p.guest,
+                owner_uuid: self.p.owner_uuid,
             });
+        }
+        // `AbstractArrow.onHitBlock` runs the weapon's hit-block enchantment
+        // effects after the block reaction, before the arrow backs off.
+        if !self.client {
+            let weapon = match self.p.kind {
+                ProjectileKind::Trident { .. } => Some(self.st.pickup_item.clone()),
+                _ => self.st.fired_from_weapon.clone(),
+            };
+            if let Some(weapon) = weapon {
+                self.st.events.push(ArrowEvent::HitBlock {
+                    pos,
+                    location,
+                    weapon,
+                    projectile: self.p.kind.id(),
+                    owner: self.p.owner,
+                    guest: self.p.guest,
+                });
+            }
         }
         let v = self.p.velocity;
         let offset = f64::from(0.05f32);
@@ -1280,9 +1461,11 @@ impl Ticker<'_, '_, '_, '_> {
     /// `Projectile.mayInteract`: a mob's arrows need `mob_griefing`, or a
     /// mod's yes for the owner (NeoForge's `canEntityGrief(level, owner)`).
     /// A player's (`ServerPlayer.mayInteract`: spawn protection and the world
-    /// border) is asked where the event lands, which knows the player.
+    /// border) is asked where the event lands, which knows the player. `guest` says it is one:
+    /// `owner` is their entity while the arrow ticks.
     fn may_interact(&self) -> bool {
         match self.p.owner {
+            _ if self.p.guest.is_some() => true,
             Some(Who::Mob(owner)) => match self.scene.mob_hooks {
                 Some(hooks) => hooks.can_grief(owner, self.scene.mob_griefing),
                 None => self.scene.mob_griefing,
@@ -1299,29 +1482,11 @@ impl Ticker<'_, '_, '_, '_> {
     }
     /// `onProjectileHit` of the blocks a burning projectile lights.
     fn block_reaction(&self, state: BlockStateId) -> Option<BlockReaction> {
-        let name = self.scene.registry.state(state)?.name.as_str();
-        let flag = |key: &str| self.scene.property(state, key) == Some("true");
-        let lit = || {
-            let mut definition = self.scene.registry.state(state)?.clone();
-            definition.properties.insert("lit".into(), "true".into());
-            self.scene.registry.id(&definition)
-        };
-        match name {
-            "minecraft:tnt" if self.may_interact() && self.scene.tnt_explodes => {
-                Some(BlockReaction::PrimeTnt)
-            }
-            "minecraft:campfire" | "minecraft:soul_campfire"
-                if self.may_interact() && !flag("lit") && !flag("waterlogged") =>
-            {
-                lit().map(BlockReaction::Light)
-            }
-            // AbstractCandleBlock: candles also must be dry (CandleBlock.canBeLit).
-            _ if name.ends_with("candle_cake") && !flag("lit") => lit().map(BlockReaction::Light),
-            _ if name.ends_with("candle") && !flag("lit") && !flag("waterlogged") => {
-                lit().map(BlockReaction::Light)
-            }
-            _ => None,
-        }
+        burning_reaction(self.scene.registry, state).filter(|reaction| match reaction {
+            BlockReaction::PrimeTnt => self.may_interact() && self.scene.tnt_explodes,
+            BlockReaction::Light(_) => self.may_interact(),
+            BlockReaction::LightCandle(_) => true,
+        })
     }
     /// `Entity.applyEffectsFromBlocks`: the sweep keeps the arrow's
     /// bubble-column pushes and applies the fire effects; the part's contact
@@ -1416,6 +1581,13 @@ impl ArrowScene<'_, '_> {
     /// The water membership used by `AbstractArrow.tick` on the next tick.
     /// Only query the fluid; callers keep their own movement and splash logic.
     pub fn in_water(&self, at: Vec3) -> bool {
+        self.in_fluid(at, FluidKind::Water)
+    }
+    /// The lava membership from the tick's fluid scan.
+    pub fn in_lava(&self, at: Vec3) -> bool {
+        self.in_fluid(at, FluidKind::Lava)
+    }
+    fn in_fluid(&self, at: Vec3, kind: FluidKind) -> bool {
         let b = bounds(at).deflate(Vec3::new(0.001, 0.001, 0.001));
         let lo = b.min_position();
         let hi = b.max_position();
@@ -1437,7 +1609,7 @@ impl ArrowScene<'_, '_> {
                 for z in low.z..=high.z {
                     let fluid = self.fluids.fluid(self.block(BlockPos::new(x, y, z)));
                     let mut scene = self;
-                    if matches!(fluid.kind(), FluidKind::Water | FluidKind::FlowingWater)
+                    if fluid.kind().same_family(kind)
                         && let Ok(height) = fluid.height_at(&mut scene, [x, y, z])
                         && f64::from(y) + f64::from(height) >= lo.y
                         && f64::from(y) + f64::from(height) > at.y

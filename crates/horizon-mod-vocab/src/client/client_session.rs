@@ -143,6 +143,24 @@ impl ClientTabListEntry {
     }
 }
 
+/// One player `tab_list_players` may move or take out of the Tab overlay.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct TabListPlayer {
+    /// The player as `client_tab_list` tells of them.
+    pub player: ClientTabListEntry,
+    /// Their scoreboard team's name; `None` without a team.
+    pub team: Option<String>,
+}
+
+impl TabListPlayer {
+    /// A player from their entry and team.
+    pub fn new(player: ClientTabListEntry, team: Option<String>) -> Self {
+        Self { player, team }
+    }
+}
+
 /// The locator bar's tracked waypoints (`ClientWaypointManager`), read with
 /// `ClientSession::client_waypoints`: what this client has been sent, changing as the server
 /// tracks and untracks waypoints.
@@ -157,6 +175,23 @@ pub struct ClientWaypoints {
 impl ClientWaypoints {
     /// Waypoints from their entries.
     pub fn new(entries: Vec<ClientWaypointEntry>) -> Self {
+        Self { entries }
+    }
+}
+/// The listed players' skins as the Tab overlay draws them, read with
+/// `ClientSession::client_player_skins`: what this client has been sent, changing as the server
+/// updates the list and skins download.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientPlayerSkins {
+    /// The listed players' skins, in no order; join on `uuid`.
+    pub entries: Vec<ClientPlayerSkin>,
+}
+
+impl ClientPlayerSkins {
+    /// Skins from their entries.
+    pub fn new(entries: Vec<ClientPlayerSkin>) -> Self {
         Self { entries }
     }
 }
@@ -283,6 +318,7 @@ pub struct ClientFishingHook {
     /// tests, so it already answers during the lure wait, before any bite. Before the
     /// bobber has floated on water it only reflects the surroundings at its block, so a
     /// cast still in flight over land or high above water reads false.
+    #[wire(since = 3, absent = false)]
     pub open_water: bool,
 }
 
@@ -382,6 +418,36 @@ impl ClientDialogInput {
     /// An input from its parts.
     pub fn new(key: String, label: Text, kind: ClientDialogInputKind) -> Self {
         Self { key, label, kind }
+    }
+}
+
+/// One listed player's skin (`PlayerInfo`) as the Tab overlay draws it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientPlayerSkin {
+    /// The profile UUID.
+    pub uuid: u128,
+    /// The skin texture path as the Tab overlay draws it: a downloaded skin (`skins/<hash>`) or
+    /// the profile's default (`entity/player/{slim,wide}/<name>`). Draw the face with a blit of
+    /// uv [8, 8], src [8, 8] over tex [64, 64], then the hat at uv [40, 8] when `show_hat`.
+    pub skin: String,
+    /// Whether the skin uses the slim (Alex) model.
+    pub slim: bool,
+    /// Whether the Tab overlay draws the skin's hat layer for this player
+    /// (`PlayerInfo.showHat`).
+    pub show_hat: bool,
+}
+
+impl ClientPlayerSkin {
+    /// A player's skin from its parts.
+    pub fn new(uuid: u128, skin: String, slim: bool, show_hat: bool) -> Self {
+        Self {
+            uuid,
+            skin,
+            slim,
+            show_hat,
+        }
     }
 }
 

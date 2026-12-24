@@ -54,6 +54,7 @@ impl MobRenderHooks {
 struct EntityFrame {
     listened: MobRenderHooks,
     equipment: bool,
+    tint: bool,
     model_posed: bool,
     canceled: FxHashSet<u32>,
     mob_states: FxHashMap<(usize, usize, u32, u32), EntityRenderState>,
@@ -73,11 +74,14 @@ pub(in crate::game) fn begin_entity_frame() {
         player_pre: mod_api::__private::listened(HookId::RenderPlayerPre),
         player_post: mod_api::__private::listened(HookId::RenderPlayerPost),
     };
+    super::native_thing_draw::begin_entity_frame();
     let equipment = mod_api::__private::listened(HookId::RenderWornEquipment);
+    let tint = mod_api::__private::listened(HookId::RenderLivingTint);
     let model_posed = mod_api::__private::listened(HookId::LivingModelPosed);
     FRAME.with_borrow_mut(|frame| {
         frame.listened = hooks;
         frame.equipment = equipment;
+        frame.tint = tint;
         frame.model_posed = model_posed;
         frame.canceled.clear();
         frame.mob_states.clear();
@@ -87,7 +91,7 @@ pub(in crate::game) fn begin_entity_frame() {
 /// The entity id a mod is told for a drawn mob. This window's own player is
 /// drawn from a model made for the frame (`Mob::new(0, ..)`), so it is told
 /// `own_id` instead of the model's 0; every other entity carries its own id.
-fn render_id(mob_id: u32, local: bool, own_id: i32) -> u32 {
+pub(super) fn render_id(mob_id: u32, local: bool, own_id: i32) -> u32 {
     match local {
         true if own_id != 0 => super::wire_entity_id_to_u32(own_id),
         _ => mob_id,
@@ -215,13 +219,18 @@ impl Game<'_> {
     /// Whether a mod's pre hook canceled the drawing of entity `id` this frame: the model, name
     /// tag, and leash passes leave it out too, while flames and entity shadows are still submitted
     /// (matching vanilla/NeoForge where `EntityRenderDispatcher` submits them outside
-    /// `RenderLivingEvent.Pre`).
+    /// `RenderLivingEvent.Pre`). An entity that isn't living is left out by those passes too
+    /// (`native_thing_draw`).
     pub(in crate::game) fn render_canceled(&self, id: u32) -> bool {
         FRAME.with_borrow(|frame| !frame.canceled.is_empty() && frame.canceled.contains(&id))
     }
     /// Whether this window's own player was canceled this frame.
     pub(in crate::game) fn own_render_canceled(&self) -> bool {
         self.render_canceled(super::wire_entity_id_to_u32(self.own_entity_id()))
+    }
+    /// Leaves entity `id` out of the rest of this frame ([`Game::render_canceled`]).
+    pub(super) fn cancel_render(&self, id: u32) {
+        FRAME.with_borrow_mut(|frame| frame.canceled.insert(id));
     }
     /// The mobs of the level a pre hook didn't cancel this frame.
     pub(in crate::game) fn drawn_mobs(&self) -> impl Iterator<Item = &Mob> {
@@ -274,7 +283,7 @@ impl Game<'_> {
             return Some(hidden);
         }
         let id = render_id(mob.id, local, self.own_entity_id());
-        FRAME.with_borrow_mut(|frame| frame.canceled.insert(id));
+        self.cancel_render(id);
         None
     }
     /// What the mods' `render_worn_equipment` left of what `mob` wears and holds, asked after
@@ -295,6 +304,24 @@ impl Game<'_> {
         let mut equipment = EquipmentRender::new();
         self.native_render_worn_equipment(&entity, &mut equipment);
         (!equipment.is_empty()).then(|| render::EquipmentScope::enter(equipment))
+    }
+    /// The tint the mods' `render_living_tint` gave `mob`'s own model, asked after its pre hooks
+    /// didn't cancel (`local` marks this window's own player): a scope that draws its model in it
+    /// until it is dropped, or None when no mod listens or the tint stayed white.
+    pub(super) fn mod_render_tint(
+        &self,
+        mob: &Mob,
+        local: bool,
+        partial: f32,
+    ) -> Option<render::ModelTintScope> {
+        // Every mob in view each frame: only when a mod listens.
+        if !FRAME.with_borrow(|frame| frame.tint) {
+            return None;
+        }
+        let entity = mob_render(mob, render_id(mob.id, local, self.own_entity_id()), partial);
+        let mut tint = u32::MAX;
+        self.native_render_living_tint(&entity, &mut tint);
+        (tint != u32::MAX).then(|| render::ModelTintScope::enter(tint))
     }
     /// Enables `living_model_posed` for living models posed while the returned scope is held,
     /// returning `None` when no mod listens so the no-mod path allocates nothing.

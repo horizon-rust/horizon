@@ -3482,11 +3482,12 @@ pub fn hoglin_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     match who {
         Who::Player => cx
             .events
-            .push(cx.w.route_player_event(MobEvent::AttackPlayer(amount, from, m.id))),
+            .push(cx.w.route_player_event(MobEvent::AttackPlayer(amount, from, m.id, None))),
         Who::Mob(id) => cx.events.push(MobEvent::AttackMob {
             target: id,
             amount,
             source: super::Damage::mob(m.id, from),
+            motion: None,
         }),
     }
     // `HoglinBase.hurtAndThrowTarget` runs the post-attack effects once the
@@ -3974,8 +3975,7 @@ mod hurt_broadcast_tests {
         let far = Who::Mob(3);
         let position = |who, _current| match who {
             Who::Mob(2) => Some(Vec3::new(2.0, 0.0, 0.0)),
-            Who::Mob(3) => Some(Vec3::new(4.0, 0.0, 0.0)),
-            Who::Player => Some(Vec3::new(4.0, 0.0, 0.0)),
+            Who::Mob(3) | Who::Player => Some(Vec3::new(4.0, 0.0, 0.0)),
             _ => None,
         };
         assert_eq!(receive_attack_target(&receiver, far, position), Some(far));
@@ -5524,6 +5524,7 @@ mod crossbow_tests {
             mob_drops: true,
             world_seed: 0,
             raid_at: false,
+            custom_data: None,
         };
         let mut apple = piglin();
         hold_in_offhand(

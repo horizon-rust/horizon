@@ -119,6 +119,32 @@ pub fn contacts_around(
     contacts_near(world, facts, lo, hi)
 }
 
+/// [`contacts_around`] for every cell a move's block sweeps reach: an entity
+/// whose box went from `from` to `to`, straight or one axis at a time.
+pub fn contacts_moving(
+    world: &crate::world::World,
+    facts: &crate::blocks::BlockFacts,
+    from: horizon_core::geometry::Aabb,
+    to: horizon_core::geometry::Aabb,
+) -> u16 {
+    let (lo, hi) = moving_cells(from, to);
+    contacts_near(world, facts, lo, hi)
+}
+
+/// The cells [`contacts_moving`] asks about: from the first to the last of
+/// either end's [`around_cells`]. Each end is widened on its own: a thin box
+/// that moved along its thin axis has a union that is not thin.
+fn moving_cells(
+    from: horizon_core::geometry::Aabb,
+    to: horizon_core::geometry::Aabb,
+) -> ([i32; 3], [i32; 3]) {
+    let (a, b) = (around_cells(from), around_cells(to));
+    (
+        std::array::from_fn(|k| a.0[k].min(b.0[k])),
+        std::array::from_fn(|k| a.1[k].max(b.1[k])),
+    )
+}
+
 /// The largest inset a scan gated by [`contacts_around`] deflates its box by
 /// (`LivingEntity`'s 0.001; the others use 1.0E-5 or 1.0E-7).
 pub const MAX_INSET: f64 = 0.001;
@@ -765,6 +791,74 @@ pub fn sweep_movement_segments<E>(
     Ok(())
 }
 
+/// What a block does to a fall that passes through it, for [`FallBreak::along`].
+#[derive(Clone, Copy, Default)]
+pub struct FallCell {
+    /// In `#minecraft:fall_damage_resetting` (`Entity.onInsideBlock`).
+    pub resets: bool,
+    /// The water's box (`FluidState.getAABB`), if it holds water.
+    pub water: Option<horizon_core::geometry::Aabb>,
+}
+impl FallCell {
+    /// The box of a fluid `height` deep at `at`, as `Fluid.getAABB` adds it up (in `float`).
+    pub fn fluid_box(at: BlockPos, height: f32) -> horizon_core::geometry::Aabb {
+        use horizon_core::geometry::{Aabb, Vec3};
+        let (x, y, z) = (f64::from(at.x), f64::from(at.y), f64::from(at.z));
+        let top = f64::from(at.y as f32 + height);
+        Aabb::new(Vec3::new(x, y, z), Vec3::new(x + 1.0, top, z + 1.0))
+    }
+}
+
+/// What along an entity's move breaks its fall. Since 26.4 `Entity.applyEffectsFromBlocks` walks
+/// the blocks of the move (`checkInsideBlocks`) before it updates and checks the fall, so water or
+/// a cobweb first reached in the landing tick still counts, however thin the water is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FallBreak {
+    /// `Entity.onInsideBlock`: the entity's centre passed through a resetting block, which forgets
+    /// the fall before this move's drop is added.
+    pub reset: bool,
+    /// `EntityFluidInteraction.visitedFluidDuringMovement(water)`: the box touched water, which
+    /// zeroes the fall after this move's drop is added.
+    pub water: bool,
+}
+impl FallBreak {
+    /// `Entity.checkInsideBlocks` over `movement`, for the fall alone.
+    pub fn along(
+        movement: horizon_world::entity_move::MovementRecord,
+        bounds_at: impl Fn(horizon_core::geometry::Vec3) -> horizon_core::geometry::Aabb,
+        mut cell: impl FnMut(BlockPos) -> FallCell,
+    ) -> Self {
+        use horizon_core::geometry::{Vec3, VoxelShape, sweep_intersected_blocks};
+        let inset = f64::from(1.0e-5_f32);
+        let mut out = Self::default();
+        let mut visited = Vec::new();
+        let _ =
+            sweep_movement_segments::<std::convert::Infallible>(movement, |from, to, budget| {
+                let start = bounds_at(from);
+                let deflated = bounds_at(to).deflate(Vec3::new(inset, inset, inset));
+                let mut iterations = 0;
+                let _ = sweep_intersected_blocks(from, to, deflated, 1_000_000, |at, iteration| {
+                    if iteration >= budget {
+                        return false;
+                    }
+                    iterations = iteration;
+                    let found = cell(at);
+                    if (found.resets || found.water.is_some()) && !visited.contains(&at) {
+                        visited.push(at);
+                        out.reset |=
+                            found.resets && VoxelShape::block().clip(from, to, at).is_some();
+                        out.water |= found.water.is_some_and(|water| {
+                            start.collided_along_vector(to.subtract(from), &[water])
+                        });
+                    }
+                    true
+                });
+                Ok(iterations + 1)
+            });
+        out
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Contact<'a> {
     pub entity: i32,
@@ -1089,3 +1183,6 @@ mod around_cells_tests;
 
 #[cfg(test)]
 mod section_contacts_tests;
+
+#[cfg(test)]
+mod moving_cells_tests;

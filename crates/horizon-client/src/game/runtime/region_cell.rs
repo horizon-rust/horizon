@@ -31,6 +31,9 @@ use std::time::{Duration, Instant};
 /// How far behind its schedule a region may fall before it skips ahead instead of catching up (vanilla's
 /// `MinecraftServer.OVERLOADED_THRESHOLD_NANOS`).
 const OVERLOADED: Duration = Duration::from_secs(2);
+/// How often a region with chunks loading takes in what the workers finished, between its ticks: at most four
+/// more passes a tick, and a chunk's next step starts within this long.
+const PUMP_PERIOD: Duration = Duration::from_millis(10);
 
 /// How long a region may run one tick before the watchdog lets it go (`HORIZON_REGION_WATCHDOG_MS`, 60 s as
 /// vanilla's `max-tick-time`).
@@ -220,7 +223,8 @@ impl RegionCell {
     ) -> std::result::Result<(), Box<Game<'static>>> {
         let start = {
             let mut st = self.lock();
-            self.saved.store(game.regions.saves.saved, Ordering::Release);
+            self.saved
+                .store(game.regions.saves.saved, Ordering::Release);
             st.save_failed = game.regions.saves.last_save_error.clone();
             st.game = Some(game);
             st.wanted = false;
@@ -295,7 +299,8 @@ impl RegionCell {
                 }
                 Err(_) => {
                     let mut st = self.lock();
-                    st.failed = Some("a parked region task panicked during save-all flush".to_owned());
+                    st.failed =
+                        Some("a parked region task panicked during save-all flush".to_owned());
                     st.game = Some(w);
                     drop(st);
                     self.wake.notify_all();
@@ -313,7 +318,10 @@ impl RegionCell {
         if self.saved.load(Ordering::Acquire) >= target_round
             || self.abandoned.load(Ordering::Acquire)
             || st.failed.is_some()
-            || st.save_failed.as_ref().is_some_and(|(r, _)| *r >= target_round)
+            || st
+                .save_failed
+                .as_ref()
+                .is_some_and(|(r, _)| *r >= target_round)
             || st.retired
             || !st.thread
         {
@@ -347,6 +355,11 @@ impl RegionCell {
         st.thread = true;
         st.failed = None;
         st.save_failed = None;
+    }
+
+    /// Whether the region has been in one tick for so long that what waits for it waits for no fault of its own.
+    pub(super) fn hangs(&self) -> bool {
+        (self.lock().ticking).is_some_and(|since| since.elapsed() >= Duration::from_secs(1))
     }
 
     /// The watchdog's look at the region.
@@ -394,6 +407,48 @@ impl RegionCell {
         }
     }
 
+    /// The chunks the region's workers finished since its last tick, taken in and the next jobs handed out, as
+    /// the server's thread does while it waits for its next tick (`Game::pump_chunks`). Once a tick each step of
+    /// a chunk (generation, decoration, the final column, light) waited for the next tick.
+    fn pump<'a>(
+        &'a self,
+        mut st: MutexGuard<'a, CellState>,
+        block_states: &mut BlockStateScope,
+    ) -> MutexGuard<'a, CellState> {
+        if st.wanted || st.retired || st.failed.is_some() {
+            return st;
+        }
+        let Some(mut w) = st.game.take_if(|w| w.streaming.has_results()) else {
+            return st;
+        };
+        st.ticking = Some(Instant::now());
+        drop(st);
+        block_states.sync(w.pack.assets.registry);
+        Game::sync_block_change_causes();
+        let scope = w.regions.pass_owner.scope();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            w.pump_region_chunks().map_err(|e| e.to_string())
+        }))
+        .unwrap_or_else(|_| Err("a region thread panicked".to_owned()));
+        drop(scope);
+        let mut st = self.lock();
+        st.ticking = None;
+        if let Err(e) = result {
+            st.failed = Some(e);
+        }
+        if self.abandoned.load(Ordering::Acquire) {
+            // Let go while it pumped: as after a tick, nothing of it is saved or kept.
+            if let Some(link) = w.regions.link.as_ref() {
+                link.shared.map.release_all(link.id);
+            }
+            std::mem::forget(w);
+        } else {
+            st.game = Some(w);
+        }
+        self.wake.notify_all();
+        st
+    }
+
     /// The region's thread: a tick whenever one is due and the game is parked, until it is let go.
     fn run(self: Arc<Self>) {
         // The mods' phase and load-bound block-state index are each thread's own: a region ticks
@@ -404,6 +459,7 @@ impl RegionCell {
         let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
         let mut block_states = BlockStateScope::enter();
         horizon_threads::release_if_asked();
+        let mut pumped = Instant::now();
         loop {
             let (mut w, work, due_at) = {
                 let mut st = self.lock();
@@ -416,11 +472,25 @@ impl RegionCell {
                         let now = Instant::now();
                         match st.next {
                             Some(at) if at > now => {
+                                let loading = st.game.as_ref().is_some_and(|w| w.streaming.busy());
+                                // A notification may wake the wait early: passes stay a period apart.
+                                let most = if loading {
+                                    PUMP_PERIOD
+                                        .saturating_sub(pumped.elapsed())
+                                        .max(Duration::from_millis(1))
+                                } else {
+                                    horizon_threads::RELEASE_POLL
+                                };
                                 st = self
                                     .wake
-                                    .wait_timeout(st, (at - now).min(horizon_threads::RELEASE_POLL))
+                                    .wait_timeout(st, (at - now).min(most))
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .0;
+                                if loading && pumped.elapsed() >= PUMP_PERIOD && Instant::now() < at
+                                {
+                                    pumped = Instant::now();
+                                    st = self.pump(st, &mut block_states);
+                                }
                             }
                             _ => break,
                         }
@@ -447,6 +517,12 @@ impl RegionCell {
             };
             block_states.sync(w.pack.assets.registry);
             Game::sync_block_change_causes();
+            // A host shell it was given after its slot was made.
+            if let Some(host) = w.lan.as_mut()
+                && host.hub.abandoned.is_none()
+            {
+                host.hub.abandoned = Some(Arc::clone(&self.abandoned));
+            }
             #[cfg(test)]
             // A one-shot fault is taken when the tick starts: one set while a tick runs hits the next, not none.
             let fault = {
@@ -458,14 +534,17 @@ impl RegionCell {
             };
             let began = Instant::now();
             use super::region_profile::{Phase, detail_lap};
+            let capture = w.regions.tasks.profile.begin();
             super::region_profile::begin_worker();
             let mut report = Report::default();
             // The passes its tick takes are its own: its save waits for them, not for another region's.
             let scope = w.regions.pass_owner.scope();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut steps = horizon_client::spans::laps();
                 for job in work {
                     job(&mut w);
                 }
+                steps.lap("region_inbox");
                 #[cfg(test)]
                 match fault {
                     Some(Fault::Slow(d)) => std::thread::sleep(d),
@@ -485,6 +564,7 @@ impl RegionCell {
                 detail_lap(Phase::Inbox);
                 w.with_residency_tick(|w| w.tick_region_phases())
                     .map_err(|e| e.to_string())?;
+                steps.skip();
                 // Let go during its tick (a hang that ended): it claims nothing more.
                 if w.region_abandoned() {
                     return Ok(());
@@ -493,13 +573,18 @@ impl RegionCell {
                 detail_lap(Phase::Finish);
                 report = w.region_topology();
                 detail_lap(Phase::Topology);
+                steps.lap("region_topology");
                 w.fill_region_report(&mut report);
                 w.post_level_owned_copies();
                 detail_lap(Phase::Report);
+                steps.lap("region_report");
                 Ok(())
             }))
             .unwrap_or_else(|_| Err("a region thread panicked".to_owned()));
             drop(scope);
+            if let Some(capture) = capture {
+                capture.finish(result.is_ok() && report.seen.is_some());
+            }
             let took = began.elapsed();
             let interval = w.region_tick_interval();
             super::region_profile::record_region_tick(
@@ -563,6 +648,19 @@ impl RegionCell {
 }
 
 impl Game<'_> {
+    /// One pass of the chunk pipeline between this region's ticks.
+    pub(super) fn pump_region_chunks(&mut self) -> super::Result<()> {
+        if self.region_abandoned() {
+            return Ok(());
+        }
+        self.with_residency_tick(|w| {
+            w.streaming.between_ticks = true;
+            w.pump_chunk_lifecycle();
+            w.streaming.between_ticks = false;
+            Ok(())
+        })
+    }
+
     /// How long one tick of this region game is: the tick rate's, nothing while it sprints.
     fn region_tick_interval(&self) -> Duration {
         if self.clock.sprinting() {
@@ -656,7 +754,10 @@ mod block_state_scope_tests {
                 );
                 // Steady-state re-sync keeps the same Arc without panicking or changing pointers.
                 scope.sync(&registry);
-                assert!(Arc::ptr_eq(&block_state::current().unwrap(), &expected_index));
+                assert!(Arc::ptr_eq(
+                    &block_state::current().unwrap(),
+                    &expected_index
+                ));
                 horizon_world::level::change_cause::set_active(true);
                 assert!(horizon_world::level::change_cause::active());
             }

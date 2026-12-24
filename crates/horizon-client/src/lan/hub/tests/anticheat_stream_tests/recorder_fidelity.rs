@@ -560,10 +560,9 @@ fn raise_alone(bench: &mut Bench, yaw: f32) {
         bench.client.item_use_speed,
         bench.client.item_use_slows_sprint,
     ) = (Some(0.2), true);
-    let ping = S::Pong(Ping {
-        id: bench.hub.ticks as u32 as i32,
-    });
-    bench.serve(vec![ping, use_packet(yaw)]);
+    let mut packets = bench.pongs();
+    packets.push(use_packet(yaw));
+    bench.serve(packets);
     judged(bench);
 }
 
@@ -598,11 +597,14 @@ fn riptide(
     keys: u8,
 ) -> bool {
     let release = n - 1;
+    let strength = launch::stock_strength(level);
     let (mut packets, mut lift) = (Vec::new(), false);
     for k in 0..n {
         let (_, yaw) = pilot.next(rng);
         if k == release {
-            let push = Launch::new(level, yaw, 0.0, false).push().map(|v| v * 1.02);
+            let push = Launch::new(strength, yaw, 0.0, false)
+                .push()
+                .map(|v| v * 1.02);
             let c = &mut bench.client;
             c.velocity = c.velocity.add_vector(Vec3::new(push[0], push[1], push[2]));
             c.auto_spin_attack_ticks = i32::from(launch::SPIN);
@@ -630,7 +632,7 @@ fn riptide(
     bench.serve(packets);
     bench.hub.guests.update(0, |g| {
         if let Some(record) = g.record.as_mut() {
-            record.launched(level, lift);
+            record.launched(strength, lift);
         }
     });
     lift

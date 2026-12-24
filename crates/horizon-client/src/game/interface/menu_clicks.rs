@@ -405,7 +405,7 @@ impl Game<'_> {
                     9 => Kind::Dispenser,
                     27 if self.container.is_some_and(|(x, y, z)| {
                         let id = self.world.block(x, y, z);
-                        storage::is_shulker_box(&self.res.facts().get(id).name)
+                        storage::is_shulker_box(self.res.behaviours(), id)
                     }) =>
                     {
                         Kind::Shulker
@@ -794,9 +794,6 @@ impl Game<'_> {
         let equipped = std::mem::take(&mut menu.equipped);
         let item_crafted = std::mem::take(&mut menu.item_crafted);
         for (_, stack, _) in &item_crafted {
-            if !predicting {
-                self.award_stat("crafted", &stack.item, stack.count as i32);
-            }
             self.tutorial_get_item(Some(stack));
         }
         for (i, stack) in after.into_iter().enumerate() {

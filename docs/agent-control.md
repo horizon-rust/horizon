@@ -165,12 +165,12 @@ picture, the sound listener, camera-facing billboards and the optional roll/fiel
 pose; chunk streaming and server movement validation still follow the player. `camera status`
 returns the active pose and path state, and `camera off` returns to normal control. The coordinates and angles must
 be finite; pitch clamps to `-90..90` and FOV to `1..179`. `--roll` and `--fov` are independent;
-without one the game keeps its ordinary calculation. Studio freecam keeps its existing precedence while it is flying.
+without one the game keeps its ordinary calculation.
 
 Use `horizon-ctl camera-path` on the command line or `camera path` on the socket. Add at least two distinct keyframe times
 before playing. `camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV]`
 inserts or replaces a keyframe at `TIME_MS` milliseconds after playback starts; `camera path play` starts it and replies when the
-last keyframe is reached, and `camera path clear` removes the keyframes. Positions use Studio's Catmull-Rom interpolation and
+last keyframe is reached, and `camera path clear` removes the keyframes. Positions use Catmull-Rom interpolation and
 rotations use quaternion slerp, so multi-keyframe paths curve smoothly. An omitted roll or FOV repeats the path's last keyframe;
 the first keyframe defaults to roll `0` and the game's current FOV. Before the first keyframe time the camera holds its first pose.
 Playback leaves the final pose active. `camera pose` or `camera off` stops playback, while the stored keyframes remain until
@@ -420,6 +420,14 @@ A recording is one folder, a bundle is that folder plus the logs in one zip:
   the page also has the two buttons and a live recording/replay line.
 - `/profiler start` and `/profiler stop` in chat start and save a capture and print its file name; add `client` or `server` for one side. `/profiler status` shows whether one is running. In the official build the saved line has `[Open]` and `[Share]` (`/profiler open [id]`, `/profiler share [id]`): Open shows the capture in the viewer from your own computer, Share uploads it and prints the link, the only upload. The local `.hzperf` and private `.hzperf.share.json` owner receipt stay in reports/. Nothing uploads unless you share, and none of this depends on the telemetry switches.
   See [graphics.md](graphics.md) for what the capture holds.
+- Use `/profiler start detailed 30` for a 30-second recording. Add `client` or `server` before `detailed` for one side.
+  The default and maximum are 60 seconds. Stop early with `/profiler stop`. In the same session, `/profiler compare`
+  shows mean frame time and the mean of the slowest 1% for the last two saved client captures with frames.
+  Keep the scene, settings, capture mode and duration alike when comparing.
+- Read the local `.hzperf.summary.json` for a quick look at the recording owner's phases and worst frames or ticks.
+  Run `horizon-perf summary latest --json` for both sides, including sampled functions, waits, allocations, GPU passes,
+  workload and warnings. Follow a client function with `horizon-perf query callers ID latest --side client` or use `--side server` for a server ID. Compare saved profiles with
+  `horizon-perf diff BEFORE.hzperf AFTER.hzperf --calls --json`. See [capture coverage](perf-platform.md#5-the-agent-report-horizon-perf-summary).
 - `record-replay NAME [--stop] [--in-place] [--keep-world] [--timeout S]` is the best effort
   replay: it copies the recording's world into `saves/`, opens it, restores the recorded player
   position, rotation and velocity, and feeds the recorded keys, mouse, wheel, look, pad events
@@ -518,8 +526,8 @@ game itself uses. Pass the world's game directory with `--game-dir`: mods are se
 without it the current directory is used.
 
 ```sh
-horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.3 convert /path/to/world-copy --into native
-horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.3 convert /path/to/world-copy --into anvil
+horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.4.1 convert /path/to/world-copy --into native
+horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.4.1 convert /path/to/world-copy --into anvil
 ```
 
 For a stopped `horizon-server` instance, `horizon-server [--dir DIR] convert --into native|anvil`

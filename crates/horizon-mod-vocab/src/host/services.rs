@@ -140,7 +140,8 @@ pub trait ClientSession {
     /// The player list as the Tab overlay draws it: each listed player's drawn name, profile
     /// name, UUID, game mode and latency in drawn order, at most the 80 it draws, with the
     /// header and footer. What this client has been sent; None outside a logged-in client
-    /// world. Sends nothing.
+    /// world. Sends nothing. It is vanilla's list: what `tab_list_players` listeners reorder or
+    /// take out of the overlay does not show here.
     fn client_tab_list(&self) -> Option<ClientTabList> {
         crate::world::phase::unprovided(
             "ClientSession::client_tab_list",
@@ -156,6 +157,16 @@ pub trait ClientSession {
         crate::world::phase::unprovided(
             "ClientSession::client_waypoints",
             "client_waypoints",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// The listed players' skins as the Tab overlay draws them: each player's skin texture path
+    /// and whether it uses the slim model. What this client has been sent; None outside a
+    /// logged-in client world. Sends nothing.
+    fn client_player_skins(&self) -> Option<ClientPlayerSkins> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_player_skins",
+            "client_player_skins",
             crate::world::phase::LoadAccess::ClientSetup,
         )
     }

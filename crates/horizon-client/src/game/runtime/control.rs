@@ -893,7 +893,7 @@ impl Game<'_> {
                 .chain(super::pad::HELP)
                 .chain(super::input_trace::HELP)
                 .chain(super::repro::HELP)
-                .chain(super::studio::HELP)
+                .chain(super::replay::HELP)
                 .collect::<Vec<_>>() }))),
             "setblock" | "fill" | "particle" | "signedit" => self.render_command(&words, reply),
             "benchmark-fixture"
@@ -1488,13 +1488,7 @@ impl Game<'_> {
                 while given < count {
                     let n = (count - given).min(max);
                     let rest = self
-                        .add_stack_to_inventory(ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item: item.as_str().into(),
-                            count: n,
-                            damage: 0,
-                            extra: None,
-                        })
+                        .add_stack_to_inventory(ItemStack::new(item.as_str(), n))
                         .map_or(0, |r| r.count);
                     given += n - rest;
                     if rest > 0 {
@@ -2031,7 +2025,6 @@ impl Game<'_> {
             Screen::DebugOptions => "debug-options",
             Screen::Mod => "mod",
             Screen::HudEditor => "hud-editor",
-            Screen::Studio => "studio",
             Screen::Overlay(_) => self.overlay_control_name().unwrap_or("overlay"),
         }
     }
@@ -2288,7 +2281,7 @@ impl Game<'_> {
         status["projectiles"] = json!(self.projectiles_status());
         let mut fangs_vertices = Vec::new();
         {
-            let mut draw = self.fangs_geometry(glam::DVec3::ZERO, 0.5);
+            let mut draw = self.fangs_geometry(glam::DVec3::ZERO, 0.5, false);
             for fangs in &self.fangs.list {
                 draw(fangs, &mut fangs_vertices);
             }

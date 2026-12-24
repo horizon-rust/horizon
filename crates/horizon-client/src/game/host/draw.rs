@@ -280,6 +280,11 @@ impl DrawContext for GameDrawContext<'_, '_> {
     fn blur_behind(&mut self) {
         self.game.native_blur_behind(&mut *self.surface)
     }
+    fn blur_region(&mut self, rect: [f32; 4], corner_radius: f32, strength: Option<f32>) -> bool {
+        let rect = self.translated_rect(rect);
+        self.game
+            .native_blur_region(&mut *self.surface, rect, corner_radius, strength)
+    }
     fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: f32, argb: u32) -> bool {
         let rect = self.translated_rect(rect);
         self.game
@@ -745,6 +750,13 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
     ) -> Result<(), InstanceError> {
         self.game
             .native_world_draw_model_instances(&mut *self.surface, model, instances)
+    }
+    fn set_pack_uniform(&mut self, name: &str, value: PackUniformValue) -> bool {
+        self.game
+            .native_world_draw_set_pack_uniform(&mut *self.surface, name, value)
+    }
+    fn pack_override_state(&self, pipeline: RenderPipelineRef) -> PackOverrideState {
+        self.game.native_world_draw_pack_override_state(pipeline)
     }
 }
 

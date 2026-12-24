@@ -254,6 +254,21 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["CARGO_BUILD_JOBS"], "4")
         self.assertEqual(step.status, "pass")
 
+    def test_windows_cargo_tests_default_to_the_fixture_stack_size(self):
+        probe = "import os; print(os.getenv('RUST_MIN_STACK'), os.getenv('HORIZON_TEST_RESOURCES'))"
+        for supplied, expected in ((None, "16777216"), ("33554432", "33554432")):
+            with self.subTest(supplied=supplied):
+                env = os.environ.copy()
+                env["HORIZON_TEST_RESOURCES"] = "prepared"
+                env.pop("RUST_MIN_STACK", None)
+                if supplied is not None:
+                    env["RUST_MIN_STACK"] = supplied
+                step = pr_ready.Step("tests: horizon-client", shlex.join([sys.executable, "-c", probe]))
+                pr_ready.run_windows([step], verbose=False, environment=env)
+                self.assertEqual(step.status, "pass", step.output)
+                self.assertEqual(step.output.strip(), expected + " prepared")
+                self.assertEqual(env.get("RUST_MIN_STACK"), supplied)
+
     def test_paths_map_to_the_crates_that_own_them(self):
         self.assertEqual(pr_ready.touched_crates({"crates/horizon-core/src/jmath.rs", "crates/horizon-client/build.rs",
                                                   "xtask/src/main.rs", "tools/parity.py"}, PACKAGES),
@@ -663,13 +678,16 @@ class PrReadyTests(unittest.TestCase):
         self.assertIn("3200 lines of code: over 3000", warnings[0])
         self.assertEqual(warnings[1], "mixes CI, game, launcher")
 
-    def test_documentation_and_tests_are_not_counted_in_the_size(self):
+    def test_documentation_tests_and_translations_are_not_counted_in_the_size(self):
         self.assertTrue(pr_ready.reviewed("tools/pr_ready.py"))
         self.assertTrue(pr_ready.reviewed("crates/horizon-client/src/game.rs"))
         self.assertFalse(pr_ready.reviewed("CONTRIBUTING.md"))
         self.assertFalse(pr_ready.reviewed("tests/test_pr_ready.py"))
         self.assertFalse(pr_ready.reviewed("tools/test_food_parity.py"))
         self.assertFalse(pr_ready.reviewed("crates/horizon-core/tests/jmath.rs"))
+        self.assertFalse(pr_ready.reviewed("launcher/lang/zh.json"))
+        self.assertFalse(pr_ready.reviewed("crates/horizon-client/assets/horizon/lang/en_us.json"))
+        self.assertTrue(pr_ready.reviewed("crates/horizon-client-core/src/lang/plural.rs"))
 
     def size_skipped(self, before, after):
         """(moved, inline tests) for files given as {path: text} before and after, through a -U0 diff."""
@@ -1172,6 +1190,21 @@ class PrReadyTests(unittest.TestCase):
                 self.assertTrue((report_dir / "cargo-timing-tests-horizon-core.html").is_file())
                 (report_dir / "cargo-timing.html").unlink()
                 self.assertEqual(pr_ready.collect_timings(step, {}), [])
+
+
+class GpuSkipRow(unittest.TestCase):
+    def test_a_testbox_without_a_gpu_says_its_gpu_tests_were_skipped(self):
+        step = pr_ready.Step("tests: horizon-client", "true")
+        step.status = "pass"
+        with tempfile.TemporaryDirectory() as home, patched_environment(CARGO_HOME=home):
+            os.environ.pop("WGPU_BACKEND", None)
+            def block():
+                with mock.patch.object(pr_ready.sys, "platform", "linux"):
+                    return pr_ready.block(args(), "origin/main", "abcdef123", [], {}, [step], "skip-release", 0,
+                                          ("abc", "", ""))
+            self.assertNotIn("| GPU tests |", block())
+            Path(home, "config.toml").write_text('[env]\nWGPU_BACKEND = "dx12"\n', encoding="utf-8")
+            self.assertIn("| GPU tests | skipped", block())
 
 
 if __name__ == "__main__":

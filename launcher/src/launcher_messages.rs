@@ -19,6 +19,7 @@ impl Launcher {
             self.native_answers = answers;
             changed = true;
         }
+        self.read_after_late_keychain();
         self.perf.tick();
         match self.bench.as_mut().map(|b| b.tick(&self.perf)) {
             Some(perf::Step::Go(page)) => {
@@ -110,6 +111,11 @@ impl Launcher {
                             self.load_profile_heads();
                         }
                     }
+                    self.keychain = account::no_keychain(&self.accounts.accounts);
+                    // A start under way shows it itself, with the rest it has to say.
+                    if self.starting_client.is_none() {
+                        self.client_error = account::with_unsaved(self.client_error.take());
+                    }
                 }
                 Msg::AccountRemoved(uuid, generation, result) => {
                     if self.auth_busy.get(&uuid) != Some(&generation) {
@@ -123,6 +129,7 @@ impl Launcher {
                             self.accounts = Accounts::load();
                             self.auth_status.remove(&uuid);
                             self.owner = Some(owns);
+                            self.keychain = account::no_keychain(&self.accounts.accounts);
                         }
                         Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
                     }
@@ -141,7 +148,7 @@ impl Launcher {
                             self.client = Some(launched.running);
                             self.client_home = Some(home);
                             self.client_run = Some((id, Instant::now()));
-                            self.client_error = account::take_unsaved();
+                            self.client_error = account::with_unsaved(None);
                             if stopped {
                                 // Stop was pressed as the game was being created.
                                 self.stop_client();
@@ -157,6 +164,7 @@ impl Launcher {
                             } else {
                                 self.client_error = Some(e);
                             }
+                            self.client_error = account::with_unsaved(self.client_error.take());
                         }
                     }
                 }
@@ -223,6 +231,7 @@ impl Launcher {
                             account::discard_unread_sessions();
                         }
                     }
+                    self.client_error = account::with_unsaved(self.client_error.take());
                     // No game started: the registry update it stopped runs now.
                     if self.client.is_none() && std::mem::take(&mut self.registry_after_exit) {
                         self.mods_auto_update();
@@ -336,6 +345,7 @@ impl Launcher {
                             self.record_install_error(tag, e);
                         }
                     }
+                    self.check_held();
                     self.start_next_install();
                     // After the selection and the queued install: a build waiting for this
                     // install sees both.
@@ -390,6 +400,10 @@ impl Launcher {
                     self.checking_updates = false;
                     self.update_error = None;
                     self.updates = *updates;
+                    // Back online: a check that couldn't be made is made now.
+                    if self.held.unknown() {
+                        self.check_held();
+                    }
                     if self.settings.auto_install() {
                         self.install_update();
                     }
@@ -401,6 +415,9 @@ impl Launcher {
                     self.checking_updates = false;
                     self.update_error = Some(e);
                 }
+                Msg::Held(waiting) => self.held_checked(waiting),
+                Msg::HeldStep(step) => self.held_step(step),
+                Msg::HeldUpdated(result) => self.held_updated(result),
                 Msg::NativeRegistryConsent(inventory, reply) => {
                     native_registry_consent::show(window, inventory, reply, cx)
                 }
@@ -429,8 +446,19 @@ impl Launcher {
                     };
                     self.refresh_installed();
                     self.reload_instances();
+                    let request = self.native_failed_request.clone();
+                    if result.is_ok() {
+                        // An update's mods changed with it.
+                        if self.native_along.take().is_some() {
+                            self.instance_mods_changed();
+                            self.mods.reload_pending = true;
+                        }
+                    } else {
+                        // Checked again: a refused update can have another plan now.
+                        *self.mods.native_update.borrow_mut() = None;
+                    }
                     // A build attempt ended: an open panel reads the log it left.
-                    self.native_log.stale = true;
+                    self.native_log_mark_stale();
                     // No permission: the question is the answer, not the refusal's words —
                     // but only for the build's own instance, still selected, and only for
                     // mods that can be read. Another instance selected meanwhile keeps the
@@ -441,7 +469,11 @@ impl Launcher {
                         instances::list()
                             .into_iter()
                             .find(|i| &i.id == id)
-                            .map(|i| i.home)
+                            .map(|i| {
+                                let base =
+                                    request.as_ref().and_then(|(_, base, _)| base.as_deref());
+                                self.native_home(&i, base)
+                            })
                     });
                     let still_selected = self.native_for.is_some()
                         && self
@@ -475,21 +507,14 @@ impl Launcher {
                                     })
                                     .collect();
                                 if !named.is_empty() {
-                                    self.native_consent_build = None;
+                                    self.native_consent_build = (self.native_along.is_some())
+                                        .then(|| request.map(|(_, base, back_up)| (base, back_up)))
+                                        .flatten();
                                     self.pending_consent =
-                                        Some(PendingConsent::Build(named, home.clone()));
+                                        Some(PendingConsent::build(named, home.clone()));
                                     no_consent = true;
-                                } else if !unreadable.is_empty() {
-                                    let error = trf(
-                                        "These native mods can't be read, so they can't be \
-                                         allowed: {mods}. Remove or reinstall them, then \
-                                         build again.",
-                                        &[("mods", &unreadable.join(", "))],
-                                    )
-                                    .to_string();
-                                    self.native_log_preflight(&error);
-                                    self.native_error = Some(error);
-                                    no_consent = true;
+                                } else if let Some(id) = self.native_for.clone() {
+                                    no_consent = self.refuse_unreadable(&id, home);
                                 }
                             }
                         }
@@ -547,6 +572,11 @@ impl Launcher {
                         Err(e) => SelfUpdate::Failed(e),
                     };
                     self.follow_min_launcher(cx);
+                }
+                Msg::LauncherRestartFailed(why) => {
+                    self.launcher_restart_failed(why);
+                    // The restart had removed the router's ports.
+                    self.sync_router_ports();
                 }
                 Msg::PackLine(line) => {
                     self.pack_log.push_back(line);
@@ -663,16 +693,15 @@ impl Launcher {
                             let leases_refused = client
                                 .as_ref()
                                 .is_some_and(|client| client.leases_refused.load(Ordering::SeqCst));
-                            let native_crash = client
-                                .and_then(|client| {
-                                    client
-                                        .child
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .try_wait()
-                                        .ok()?
-                                })
-                                .is_some_and(backend::native_crash_exit);
+                            let status = client.and_then(|client| {
+                                client
+                                    .child
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .try_wait()
+                                    .ok()?
+                            });
+                            let native_crash = status.is_some_and(backend::native_crash_exit);
                             // Any session file the game didn't read (it crashed first).
                             account::discard_unread_sessions();
                             self.play_spawned = None;
@@ -742,15 +771,13 @@ impl Launcher {
                                     .and_then(|p| std::fs::read_to_string(p).ok())
                                     .and_then(|text| backend::crash_summary(&text))
                                     .or_else(|| {
-                                        let tail = self
-                                            .prepare_log
-                                            .iter()
-                                            .rev()
-                                            .find(|l| !l.trim().is_empty());
-                                        // A full sentence (a lease refusal) reads on into the line.
                                         error.as_ref().map(|e| {
-                                            let gap = if e.ends_with('.') { " " } else { ": " };
-                                            tail.map_or(e.clone(), |t| format!("{e}{gap}{t}"))
+                                            horizon_launcher::refusals::crash_text(
+                                                e,
+                                                leases_refused,
+                                                status.and_then(|status| status.code()),
+                                                self.prepare_log.iter().map(String::as_str),
+                                            )
                                         })
                                     })
                                     .unwrap_or_default();
@@ -804,6 +831,7 @@ impl Launcher {
         changed |= self.github_tick();
         changed |= self.native_log_read(cx);
         changed |= self.toast_tick();
+        changed |= self.mods_message_tick();
         changed |= self.console.tick_copy(Instant::now());
         if self.page == Page::Play && self.home_tab == home_tabs::HomeTab::Console {
             self.refresh_console(cx);
@@ -821,7 +849,9 @@ impl Launcher {
                     // Sign-in refuses accounts that don't own the game.
                     self.owner = Some(true);
                     self.owner_screen_open = false;
-                    self.client_error = None;
+                    // The sign-in opened the store already, so this doesn't wait for it.
+                    self.keychain = account::no_keychain(&self.accounts.accounts);
+                    self.client_error = account::no_keychain(std::slice::from_ref(account));
                     if !self.settings.owner_notice_seen {
                         self.settings.owner_notice_seen = true;
                         self.save_settings();
@@ -835,7 +865,7 @@ impl Launcher {
                 .checked
                 .is_some_and(|at| at.elapsed() > backend::CHECK_EVERY)
         {
-            self.check_updates();
+            self.check_updates(false);
             // The tiles switch to "Checking…": redraw without waiting for
             // the answer.
             changed = true;

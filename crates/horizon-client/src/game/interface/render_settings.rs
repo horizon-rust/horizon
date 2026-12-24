@@ -181,6 +181,10 @@ impl Game<'_> {
         // These settings change the mesh itself, so resident sections need rebuilding.
         let leaf_culling = self.effective_leaf_culling();
         let (s, st) = (&self.settings, &self.streaming);
+        let greedy_meshing = s
+            .horizon
+            .greedy_meshing_effective(s.smooth_lighting, s.biome_blend);
+        let prev_greedy = horizon_client_render::mesher::greedy_meshing();
         let reload = (
             s.biome_blend,
             s.smooth_lighting,
@@ -188,6 +192,8 @@ impl Game<'_> {
             s.better_grass_mode(),
             s.horizon.opaque_ice,
             leaf_culling,
+            greedy_meshing,
+            s.horizon.simple_distant_chunks,
         ) != (
             st.biome_blend,
             st.smooth_lighting,
@@ -195,6 +201,8 @@ impl Game<'_> {
             st.better_grass_mode,
             st.opaque_ice,
             st.leaf_culling,
+            prev_greedy,
+            st.distant_detail.from,
         );
         self.streaming.biome_blend = self.settings.biome_blend;
         self.streaming.smooth_lighting = self.settings.smooth_lighting;
@@ -202,6 +210,10 @@ impl Game<'_> {
         self.streaming.better_grass_mode = self.settings.better_grass_mode();
         self.streaming.opaque_ice = self.settings.horizon.opaque_ice;
         self.streaming.leaf_culling = leaf_culling;
+        self.streaming.distant_detail.from = self.settings.horizon.simple_distant_chunks;
+        if greedy_meshing != prev_greedy {
+            horizon_client_render::mesher::set_greedy_meshing(greedy_meshing);
+        }
         if reload {
             self.all_sections_changed();
         }

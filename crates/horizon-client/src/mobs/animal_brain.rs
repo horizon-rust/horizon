@@ -1797,10 +1797,10 @@ impl B {
                 }
             }
             B::LookAtTargetSink(t) => {
-                let visible = match mem(m).look_target.value() {
-                    Some(look) => tracker_visible(m, cx.w, look),
-                    None => false,
-                };
+                let visible = mem(m)
+                    .look_target
+                    .value()
+                    .is_some_and(|look| tracker_visible(m, cx.w, look));
                 if t.timed_out(now) || !visible {
                     self.do_stop(m, cx);
                 } else if let Some(at) = mem(m).look_target.value().and_then(|l| l.position(cx.w)) {
@@ -2537,12 +2537,11 @@ fn sense_axolotl_attackables(m: &mut Mob, w: &MobWorld) {
     let target = find_closest(m, w, |m, who| {
         let Who::Mob(id) = who else { return false };
         let Some(s) = w.seen(id) else { return false };
-        let id = format!("minecraft:{}", super::species::def(s.species).name);
         super::axolotl::prey_eligible(
             m.distance_sqr(s.position),
             s.in_water,
-            w.data.entity_has("minecraft:axolotl_always_hostiles", &id),
-            w.data.entity_has("minecraft:axolotl_hunt_targets", &id),
+            w.entity_type_is("minecraft:axolotl_always_hostiles", &s.kind.id),
+            w.entity_type_is("minecraft:axolotl_hunt_targets", &s.kind.id),
             cooldown,
             s.alive && !s.playing_dead,
         )

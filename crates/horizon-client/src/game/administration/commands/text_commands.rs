@@ -124,10 +124,7 @@ fn append_sibling(root: &mut serde_json::Value, sibling: serde_json::Value) {
         if let Some(serde_json::Value::Array(extra)) = fields.get_mut("extra") {
             extra.push(sibling);
         } else {
-            fields.insert(
-                "extra".into(),
-                serde_json::Value::Array(vec![sibling]),
-            );
+            fields.insert("extra".into(), serde_json::Value::Array(vec![sibling]));
         }
     }
 }
@@ -551,20 +548,12 @@ impl Game<'_> {
         let Some(text_tag) = raw.get("text").cloned() else {
             return;
         };
-        let value = match &text_tag {
-            Tag::Compound(_) | Tag::List(_) => horizon_client::scoreboard::tag_to_json(&text_tag),
-            Tag::String(s) => {
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(&s.to_string_lossy())
-                else {
-                    return;
-                };
-                match value {
-                    serde_json::Value::Object(_) | serde_json::Value::Array(_) => value,
-                    _ => return,
-                }
-            }
-            _ => return,
-        };
+        // A plain string is a literal (`ComponentSerialization`'s string branch), even one
+        // that holds JSON: nothing in it resolves.
+        if !matches!(text_tag, Tag::Compound(_) | Tag::List(_)) {
+            return;
+        }
+        let value = horizon_client::scoreboard::tag_to_json(&text_tag);
         let position = horizon_client::entity_nbt::position(&raw).unwrap_or_default();
         let source = super::execute::Source {
             entity: Some(Target::Other(id)),
@@ -677,21 +666,24 @@ impl Game<'_> {
                             .unwrap_or_default()
                             .to_owned();
                         (
-                            Some(
-                                self.resolve_selector_json(
-                                    &raw,
-                                    o.get("separator").cloned(),
-                                    target,
-                                    depth,
-                                )?,
-                            ),
+                            Some(self.resolve_selector_json(
+                                &raw,
+                                o.get("separator").cloned(),
+                                target,
+                                depth,
+                            )?),
                             &["selector", "separator"],
                         )
                     }
                     "nbt" => (
                         Some(self.resolve_nbt_json(&o, target, depth)?),
                         &[
-                            "nbt", "entity", "block", "storage", "interpret", "plain",
+                            "nbt",
+                            "entity",
+                            "block",
+                            "storage",
+                            "interpret",
+                            "plain",
                             "separator",
                         ],
                     ),
@@ -747,8 +739,7 @@ impl Game<'_> {
                                 // behind it instead of replacing it.
                                 if key == "extra"
                                     && let Value::Array(ref original) = value
-                                    && let Some(Value::Array(existing)) =
-                                        fields.get_mut("extra")
+                                    && let Some(Value::Array(existing)) = fields.get_mut("extra")
                                 {
                                     existing.extend(original.iter().cloned());
                                     continue;

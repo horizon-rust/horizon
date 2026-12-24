@@ -2054,6 +2054,34 @@ def loot_set_name_and_components():
     return ops + setup('/setblock 2 220 2 minecraft:air')
 
 
+def loot_block_slot_diagnostic():
+    """Block loot uses numeric slot IDs while /item reports the requested range name."""
+    table = '{pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:apple"}]}]}'
+    return [*setup('/setblock 3 206 3 barrel'),
+            cmd(f'/loot replace block 3 206 3 weapon.offhand loot {table}'),
+            cmd(f'/loot replace block 3 206 3 container.30 loot {table}'),
+            cmd('/item replace block 3 206 3 weapon.offhand with minecraft:apple')]
+
+
+def saved_passenger_horizontal_position():
+    """Saved riders take the vehicle's X/Z and keep their own Y and live position."""
+    stand = '@e[type=armor_stand,tag=saved_mount,limit=1]'
+    item = '@e[type=item,tag=saved_rider,limit=1]'
+    pig = '@e[type=pig,tag=saved_base,limit=1]'
+    return [*setup('/summon armor_stand 8.5 220 9.5 {NoGravity:1b,Tags:["saved_mount"]}',
+                   '/summon item 12.5 224 14.5 {Item:{id:"minecraft:stone",count:1},'
+                   'NoGravity:1b,PickupDelay:32767s,Tags:["saved_rider"]}',
+                   '/summon pig 5.5 222 6.5 {NoAI:1b,Tags:["saved_base"]}'),
+            cmd(f'/ride {item} mount {stand}', expect_result=1),
+            cmd(f'/data get entity {item} Pos', expect_result=3),
+            cmd(f'/data get entity {stand} Passengers[0].Pos', expect_result=3),
+            cmd('/execute positioned 12.5 224 14.5 if entity @e[type=item,tag=saved_rider,distance=..0.1]',
+                expect_result=1),
+            cmd(f'/ride {stand} mount {pig}', expect_result=1),
+            cmd(f'/data get entity {pig} Passengers[0].Pos', expect_result=3),
+            cmd(f'/data get entity {pig} Passengers[0].Passengers[0].Pos', expect_result=3)]
+
+
 def items_and_loot():
     return [
         *setup('/clear @s', '/gamemode survival'),
@@ -2993,8 +3021,19 @@ def advancement_reward_fixtures(group_names):
         def arrow(nbt):
             return hit('minecraft:player_hurt_entity', {'damage': {'type': {'direct_entity': {
                 'minecraft:entity_type': 'minecraft:arrow', 'minecraft:nbt': nbt}}}})
+        def struck(nbt):
+            return hit('minecraft:target_hit', {'projectile': {
+                'type': 'minecraft:entity_properties', 'entity': 'this', 'predicate': {'minecraft:nbt': nbt}}})
+        def kill(nbt):
+            return hit('minecraft:player_killed_entity', {'killing_blow': {'direct_entity': {
+                'minecraft:entity_type': 'minecraft:arrow', 'minecraft:nbt': nbt}}})
         fixtures.update({'h24865:snow_target': target('snowball'), 'h24865:egg_target': target('egg'),
-                         'h24865:crit': arrow('{crit:1b}'), 'h24865:pick2': arrow('{pickup:2b}')})
+                         'h24865:crit': arrow('{crit:1b}'), 'h24865:pick2': arrow('{pickup:2b}'),
+                         'h24865:crit_target': struck('{crit:1b,inGround:0b}'),
+                         'h24865:stuck_target': struck('{inGround:1b}'),
+                         'h24865:rider_target': struck('{Passengers:[{id:"minecraft:armor_stand"}]}'),
+                         'h24865:crit_kill': kill('{crit:1b}'), 'h24865:plain_kill': kill('{crit:0b}'),
+                         'h24865:damage_kill': kill('{pickup:2b}')})
     if 'inventory changed components' in group_names:
         def sword(predicates):
             return {'criteria': {'held': {'trigger': 'minecraft:inventory_changed', 'conditions': {
@@ -6564,6 +6603,24 @@ def item_count_predicate_cases():
     return cases(cmd)
 
 
+def item_override_empty_source():
+    """An override with no source slots clears the target; replace and fill require source slots."""
+    target, stone = '7207 200 6251', '7208 200 6251'
+    source = '@e[type=pig,tag=empty_override_source,limit=1]'
+    return [*setup('/forceload add 7207 6251'),
+            {'op': 'wait_chunks', 'chunks': [[450, 390]]},
+            *setup(f'/setblock {target} chest{{Items:[{{Slot:0b,id:"minecraft:stone",count:2}}]}}',
+                   f'/setblock {stone} stone',
+                   '/summon pig 7209.5 200 6251.5 {NoAI:1b,NoGravity:1b,Tags:["empty_override_source"]}'),
+            cmd(f'/item replace block {target} container.0 from entity {source} container.0'),
+            cmd(f'/item fill block {target} container.0 from entity {source} container.0'),
+            cmd(f'/item override block {target} container.0 from block {stone} container.0'),
+            cmd(f'/execute if items block {target} container.0 minecraft:stone', expect_result=2),
+            cmd(f'/item override block {stone} container.0 from entity {source} container.0'),
+            cmd(f'/item override block {target} container.0 from entity {source} container.0', expect_result=1),
+            cmd(f'/execute unless items block {target} container.0 *', expect_result=1)]
+
+
 def structured_item_slots():
     range3 = '{type:"minecraft:slot_range",slots:"container.3"}'
     range5 = '{type:"minecraft:slot_range",slots:"container.5"}'
@@ -7207,12 +7264,17 @@ def projectile_nbt_predicates():
     """`EntityNbtPredicate` on a projectile: `NbtPredicate.getEntityTagToCompare` is its `saveWithoutId`, so
     `target_hit`'s projectile and `player_hurt_entity`'s direct entity can be told apart by their saved data
     (#24865). The player's own snowball and arrow (Owner is the harness player); the egg and `pickup:2b`
-    criteria are the negative controls."""
+    criteria are the negative controls. A target block sees an arrow before `AbstractArrow.onHitBlock` sticks it:
+    still crit and not in the ground (`inGround:1b` the negative control). A snowball's compound carries its rider
+    as it lands, and `player_killed_entity`'s killing blow is the killing arrow's compound (`crit:0b` the negative
+    control). `/damage … by` an arrow gives the kill that arrow's compound."""
     owner = '[I;-1608632253,-450807400,-1786055591,-2146546415]'
     def granted(advancement, done):
         sign = 'if' if done else 'unless'
         return cmd(f'/execute {sign} entity @s[advancements={{{advancement}=true}}]', expect_result=1)
-    names = ('h24865:snow_target', 'h24865:egg_target', 'h24865:crit', 'h24865:pick2')
+    names = ('h24865:snow_target', 'h24865:egg_target', 'h24865:crit', 'h24865:pick2', 'h24865:crit_target',
+             'h24865:stuck_target', 'h24865:rider_target', 'h24865:crit_kill', 'h24865:plain_kill',
+             'h24865:damage_kill')
     ops = setup(*('/advancement revoke @s only ' + name for name in names), '/setblock 6 210 4 minecraft:target')
     ops += [cmd(f'/summon minecraft:snowball 4.5 210.5 4.5 {{NoGravity:1b,Motion:[1.0d,0d,0d],Owner:{owner}}}'),
             {'op': 'tick', 'n': 3},
@@ -7222,6 +7284,25 @@ def projectile_nbt_predicates():
                 f'Motion:[1.5d,0d,0d],Owner:{owner}}}'),
             {'op': 'tick', 'n': 3},
             granted('h24865:crit', True), granted('h24865:pick2', False)]
+    ops += [cmd('/summon minecraft:arrow 4.5 210.5 4.5 {NoGravity:1b,HasBeenShot:1b,crit:1b,'
+                f'Motion:[1.0d,0d,0d],Owner:{owner}}}'),
+            {'op': 'tick', 'n': 3},
+            granted('h24865:crit_target', True), granted('h24865:stuck_target', False)]
+    ops += [cmd('/summon minecraft:snowball 4.5 210.5 4.5 {NoGravity:1b,Motion:[1.0d,0d,0d],'
+                f'Owner:{owner},Passengers:[{{id:"minecraft:armor_stand",Marker:1b,NoGravity:1b}}]}}'),
+            {'op': 'tick', 'n': 3},
+            granted('h24865:rider_target', True)]
+    ops += setup('/summon minecraft:zombie 6.5 210 12.5 {NoAI:1b,NoGravity:1b,Health:1f}')
+    ops += [cmd('/summon minecraft:arrow 4.5 210.9 12.5 {NoGravity:1b,HasBeenShot:1b,crit:1b,'
+                f'Motion:[1.5d,0d,0d],Owner:{owner}}}'),
+            {'op': 'tick', 'n': 8},
+            granted('h24865:crit_kill', True), granted('h24865:plain_kill', False)]
+    ops += setup('/summon minecraft:zombie 6.5 210 16.5 {NoAI:1b,NoGravity:1b,Health:1f}',
+                 '/summon minecraft:arrow 2.5 215.5 16.5 {NoGravity:1b,pickup:2b,Tags:["h24865_by"]}')
+    ops += [cmd('/damage @e[type=minecraft:zombie,x=6.5,y=210,z=16.5,distance=..1,limit=1] 5 minecraft:arrow '
+                'by @e[type=minecraft:arrow,tag=h24865_by,limit=1] from @s'),
+            {'op': 'tick', 'n': 3},
+            granted('h24865:damage_kill', True)]
     return ops + setup('/kill @e[type=!player]', '/setblock 6 210 4 air')
 
 
@@ -7644,6 +7725,8 @@ def end_crystal_saved_motion():
     # The chunk saves and drops its entities, then loads them back.
     ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             {**cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1), 'guard': True},
+            *(gone(f'{TAG_CRYSTAL:08x}-0000-0000-0000-{n:04x}00000001')
+              for n in range(1, len(subjects) + 1)),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': ring}]
     reads()
     return ops + setup(f'/kill @e[type=end_crystal,x={x0},y={y0 - 8},z={z0},dx=16,dy=32,dz=16]',
@@ -7868,10 +7951,51 @@ def loaded_wolf_taming():
                        f'/forceload remove {x0} {z0}')
 
 
+def frozen_command_chunk_tickets():
+    """#16772: a block command's FULL lookup holds entities while ticket expiry is frozen."""
+    ops = setup('/tick unfreeze')
+    for index, touch in enumerate(('setblock', 'fill', 'cached fill', 'wide fill'), start=1):
+        x, y, z = 6336 + 160 * index, 200, 5504
+        block = f'{x} {y - 1} {z}'
+        wide = touch == 'wide fill'
+        end = f'{x + 64} {y - 1} {z + 1}' if wide else f'{x + 1} {y - 1} {z}'
+        forced = f'{x} {z} {x + 64} {z}' if wide else f'{x} {z}'
+        uuid = f'00004184-0000-0000-0000-{index:012x}'
+        ops += [*setup(f'/forceload add {forced}'),
+                {'op': 'wait_chunks', 'chunks': [[(x >> 4) + offset, z >> 4] for offset in range(5 if wide else 1)]},
+                *setup(f'/fill {block} {end} air'),
+                cmd(f'/summon wolf {x}.5 {y} {z}.5 '
+                    f'{{UUID:[I;16772,0,0,{index}],NoAI:1b,NoGravity:1b,PersistenceRequired:1b}}',
+                    expect_result=1),
+                {'op': 'tick', 'n': 30},
+                cmd(f'/execute if entity {uuid}', expect_result=1),
+                *setup('/tick freeze'),
+                {'op': 'tick', 'n': 2, 'allow_chunk_io': True}]
+        if touch in ('cached fill', 'wide fill'):
+            # The no-load status query primes the same lookup cache with no UNKNOWN ticket.
+            ops.append(cmd(f'/execute if loaded {x} {y} {z}', expect_result=1))
+        if touch == 'setblock':
+            ops.append(cmd(f'/setblock {block} stone', expect_result=1))
+        else:
+            ops.append(cmd(f'/fill {block} {end} stone', expect_result=130 if wide else 2))
+        # Let the chunk tracker see the FULL lookup before withdrawing the forced ticket.
+        ops += [{'op': 'tick', 'n': 2, 'allow_chunk_io': True},
+                *setup(f'/forceload remove {forced}'),
+                {'op': 'tick', 'n': 60, 'allow_chunk_io': True},
+                cmd(f'/execute unless loaded {x} {y} {z}', expect_result=1),
+                gone(uuid) if touch == 'cached fill' else cmd(f'/execute if entity {uuid}', expect_result=1),
+                *setup('/tick unfreeze'),
+                {'op': 'tick', 'n': 60, 'allow_chunk_io': True},
+                gone(uuid)]
+    return ops
+
+
 def loaded_dragon_health_above_max():
     """#16724: `LivingEntity.readAdditionalSaveData` reads the ender dragon's `Health` through
     `setHealth` too, which clamps it to its max health of 200. Read after summoning and after an
-    unload and reload (frozen, so only the save and the load count)."""
+    unload and reload. The reload is not frozen: under `/tick freeze` vanilla can keep the chunk's
+    entities loaded, so nothing would be loaded again. The `unless entity` reads show the dragon
+    gone before the chunk comes back."""
     x0, y0, z0 = 4032, 260, 3776
     chunk = [[x0 >> 4, z0 >> 4]]
     ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
@@ -7887,18 +8011,21 @@ def loaded_dragon_health_above_max():
             ops.append(cmd(f'/data get entity {uuid} Health'))
 
     reads()
-    ops += [cmd('/tick freeze', False), cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+    ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            *(gone(uuid) for uuid in uuids),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
     reads()
-    return ops + setup('/tick unfreeze', *[f'/kill {uuid}' for uuid in uuids], f'/forceload remove {x0} {z0}')
+    return ops + setup(*[f'/kill {uuid}' for uuid in uuids], f'/forceload remove {x0} {z0}')
 
 
 def loaded_minecart_fire():
     """#16736: a minecart has no `baseTick`, so nothing counts its fire ticks down, and `Entity.move`
     resets them only on an entity that is not on fire: a cart loaded with `Fire` above 0 keeps it.
-    Read after summoning, after a tick, and after an unload and reload (frozen, so only the save
-    and the load count). Water puts a burning cart out (`WaterFluid.entityInside`)."""
+    Read after summoning, after a tick, and after an unload and reload. The reload is not frozen:
+    under `/tick freeze` vanilla can keep the chunk's entities loaded, so nothing would be loaded
+    again. The `unless entity` reads show the carts gone before the chunk comes back. Water puts a
+    burning cart out (`WaterFluid.entityInside`)."""
     x0, y0, z0 = 3648, 260, 3776
     chunk = [[x0 >> 4, z0 >> 4]]
     subjects = [('minecart', 'Fire:100s'), ('chest_minecart', 'Fire:100s'), ('hopper_minecart', 'Fire:1s'),
@@ -7921,11 +8048,12 @@ def loaded_minecart_fire():
     reads()
     ops.append({'op': 'tick', 'n': 1})
     reads()
-    ops += [cmd('/tick freeze', False), cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+    ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            *(gone(uuid) for uuid in uuids),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
     reads()
-    return ops + setup('/tick unfreeze', f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=32,dz=16]',
+    return ops + setup(f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=32,dz=16]',
                        f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0} {z0 + 15} air',
                        f'/forceload remove {x0} {z0}')
 
@@ -8791,6 +8919,8 @@ def primed_tnt_base_fields():
     reads()
     ops.extend([cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
                 cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+                *(gone(f'00004092-0000-0000-0000-{n:04x}00000001')
+                  for n in range(1, len(cases) + 1)),
                 cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}])
     reads()
     return ops + setup(f'/kill @e[type=tnt,x={x0},y={y0 - 8},z={z0},dx=16,dy=24,dz=16]',
@@ -9343,6 +9473,7 @@ def groups():
         ('loaded dead mob', loaded_dead_mob()),
         ('loaded health above max', loaded_health_above_max()),
         ('loaded wolf taming', loaded_wolf_taming()),
+        ('frozen command chunk tickets', frozen_command_chunk_tickets()),
         ('loaded dragon health above max', loaded_dragon_health_above_max()),
         ('loaded minecart fire', loaded_minecart_fire()),
         ('falling block fall float', falling_block_fall_float()),
@@ -9383,6 +9514,8 @@ def groups():
         ('levels', levels()),
         ('end portal entities', end_portal_entities()),
         ('items and loot', items_and_loot()),
+        ('loot block slot diagnostic', loot_block_slot_diagnostic()),
+        ('saved passenger horizontal position', saved_passenger_horizontal_position()),
         ('loot world pack tables', loot_world_pack_tables()),
         ('numeric array edits', numeric_array_edits()),
         ('projectile saved UUID', projectile_saved_uuid()),
@@ -9408,6 +9541,7 @@ def groups():
         ('loot give full inventory', loot_give_full_inventory()),
         ('item NBT count bounds', item_nbt_count_bounds()),
         ('item block containers', item_block_containers()),
+        ('item override empty source', item_override_empty_source()),
         ('world', world_misc()),
         ('recipe special arguments', recipe_special_arguments()),
         ('progression', progression()),
