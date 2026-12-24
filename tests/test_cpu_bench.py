@@ -1,6 +1,7 @@
 """tools/cpu_bench_compare.py and tools/cpu_bench_callgrind.py verdict/parse logic (no box is used)."""
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -129,6 +130,21 @@ class CompareAnalyzeTests(unittest.TestCase):
             summary = compare.analyze(
                 write_compare_results(Path(tmp), branch_by_pair={4: 110}), compare_cfg())
         self.assertEqual(summary["verdict"], "NO WIN")
+
+    def test_analyze_cli_reports_a_zero_baseline_without_a_percent_delta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_compare_results(Path(tmp), base_by_pair={1: 0})
+            (root / "config.json").write_text(json.dumps(compare_cfg()), encoding="utf-8")
+            result = subprocess.run([sys.executable, compare.__file__, "--analyze-only", root], cwd=root,
+                                    capture_output=True, encoding="utf-8", timeout=20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+
+        self.assertIn(["1", "ABBA", "0", "90", "n/a"], [line.split() for line in result.stdout.splitlines()])
+        self.assertIn(["2", "BAAB", "100", "90", "-10.000"], [line.split() for line in result.stdout.splitlines()])
+        self.assertEqual(summary["verdict"], "INCONCLUSIVE (incomplete evidence)")
+        self.assertEqual(summary["valid_runs"], 16)
+        self.assertIsNone(summary["pairs"][0]["delta_pct"])
 
 
 def write_callgrind(path, summary_ir, body="fn=foo\n10 1\n"):

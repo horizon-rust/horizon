@@ -669,9 +669,11 @@ def print_table(summary: dict) -> None:
     print("\npair  order      base mean      branch mean    delta %")
     for row in summary["pairs"]:
         order = "ABBA" if row["pair"] % 2 == 1 else "BAAB"
+        delta = row.get("delta_pct", float("nan"))
+        delta_text = "n/a" if delta is None else f"{delta:.3f}"
         print(
             f"{row['pair']:>4}  {order}  {row.get('base_mean', float('nan')):>12.6g} "
-            f"{row.get('branch_mean', float('nan')):>14.6g}  {row.get('delta_pct', float('nan')):>8.3f}"
+            f"{row.get('branch_mean', float('nan')):>14.6g}  {delta_text:>8}"
         )
 
 
