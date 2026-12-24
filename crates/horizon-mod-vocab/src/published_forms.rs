@@ -406,85 +406,6 @@ pub fn registrar_menu_recipe_book(
     Ok(())
 }
 
-/// A struct as an earlier SDK declared it, today's `$today` without the fields that came later:
-/// those keep their defaults.
-macro_rules! earlier_settings {
-    ($(#[$doc:meta])* $name:ident of $today:path { $($field:ident: $kind:ty,)* }) => {
-        $(#[$doc])*
-        #[derive(Clone, Debug, PartialEq)]
-        // no wire: only native source names it.
-        // exhaustive: it stays as a published SDK had it
-        pub struct $name {
-            $(pub $field: $kind,)*
-        }
-
-        impl Default for $name {
-            fn default() -> Self {
-                let today = <$today>::default();
-                Self { $($field: today.$field,)* }
-            }
-        }
-
-        impl From<$name> for $today {
-            fn from(sent: $name) -> Self {
-                Self { $($field: sent.$field,)* ..Self::default() }
-            }
-        }
-    };
-}
-
-earlier_settings! {
-    /// [`crate::DimensionSettings`] as the SDK of 7ec3f5b46c had it, for the source of a native mod
-    /// made with it (`mod-renames.toml`): the sky had no `hide_sun`, `hide_moon` and `hide_sunrise`
-    /// then, and there was no flat generator.
-    DimensionSettingsWithoutFlat of crate::DimensionSettings {
-        min_y: i32,
-        height: i32,
-        logical_height: i32,
-        has_skylight: bool,
-        has_ceiling: bool,
-        generator: String,
-        noise_settings: String,
-        biome: String,
-        biome_source: crate::BiomeSourceKind,
-        mod_biome_source: Option<String>,
-        biomes: Vec<String>,
-        biome_points: Vec<crate::BiomePoint>,
-        biome_scale: u32,
-        biome_preset: String,
-        has_fixed_time: bool,
-        has_ender_dragon_fight: bool,
-        coordinate_scale: f64,
-        ambient_light: f32,
-        infiniburn: String,
-        monster_spawn_light_level: (i32, i32),
-        monster_spawn_block_light_limit: i32,
-        skybox: String,
-        cardinal_light: String,
-        water_evaporates: bool,
-        fast_lava: bool,
-        respawn_anchor_works: bool,
-        nether_portal_spawns_piglin: bool,
-        piglins_zombify: bool,
-        snow_golem_melts: bool,
-        can_start_raid: bool,
-        sky_light_level: f32,
-        sea_level: Option<i32>,
-        bed_can_sleep: String,
-        bed_can_set_spawn: String,
-        bed_destroy_on_use: bool,
-        bed_destroy_on_leave: bool,
-        straw_bed_can_sleep: String,
-        straw_bed_can_set_spawn: String,
-        straw_bed_destroy_on_use: bool,
-        straw_bed_destroy_on_leave: bool,
-        sky_color: Option<String>,
-        fog_color: Option<String>,
-        cloud_height: Option<f32>,
-        day_cycle: String,
-    }
-}
-
 /// The calls of [`crate::Registrar`] a native mod's source made with an earlier SDK, under
 /// names of their own: the launcher writes them for the old ones (`mod-renames.toml`).
 impl dyn crate::Registrar + '_ {
@@ -495,14 +416,6 @@ impl dyn crate::Registrar + '_ {
     #[doc(hidden)]
     pub fn block_energy_with_facing(&mut self, block: &crate::BlockKey, sent: ModEnergyBuffer) {
         registrar_block_energy(self, block, sent);
-    }
-    #[doc(hidden)]
-    pub fn register_dimension_without_flat(
-        &mut self,
-        name: &str,
-        settings: DimensionSettingsWithoutFlat,
-    ) {
-        self.register_dimension(name, settings.into());
     }
     #[doc(hidden)]
     pub fn menu_recipe_book_with_slots(

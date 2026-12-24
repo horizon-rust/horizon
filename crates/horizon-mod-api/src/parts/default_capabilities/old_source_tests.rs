@@ -326,22 +326,6 @@ fn full_declaration_literals_compile() {
     assert_eq!(settings, DimensionSettings::default());
 }
 
-/// The settings the SDK of 7ec3f5b46c had: what came later keeps its default.
-#[test]
-fn dimension_settings_of_an_earlier_sdk_are_todays() {
-    let earlier = crate::DimensionSettingsWithoutFlat {
-        min_y: -32,
-        cardinal_light: "nether".into(),
-        ..Default::default()
-    };
-    let today = DimensionSettings {
-        min_y: -32,
-        cardinal_light: "nether".into(),
-        ..DimensionSettings::default()
-    };
-    assert_eq!(DimensionSettings::from(earlier), today);
-}
-
 /// Source as mods made with the SDK of c666da0ce8 wrote it, with the names the launcher gives it
 /// (`mod-renames.toml`): every field again, with no `..Default::default()`.
 mod with_facing {
