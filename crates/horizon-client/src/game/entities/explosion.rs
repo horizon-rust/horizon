@@ -1911,11 +1911,15 @@ impl Game<'_> {
                     &mut velocity,
                 );
                 let push = Vec3::new(velocity[0], velocity[1], velocity[2]);
+                // A destroyed item or orb is out of its list: looking for it would read
+                // the whole list, to find nothing to push.
+                if destroyed {
+                    continue;
+                }
                 let Some(handle) = self.refresh_entity_handle(entity, handle) else {
                     continue;
                 };
                 match handle {
-                    EntityHandle::Item(_) | EntityHandle::Orb(_) if destroyed => {}
                     EntityHandle::Cart(i) => {
                         self.carts.update(i, |cart| cart.push_from_explosion(push))
                     }
