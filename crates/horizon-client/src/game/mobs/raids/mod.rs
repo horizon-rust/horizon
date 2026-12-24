@@ -242,6 +242,39 @@ impl Game<'_> {
             .find(|&y| !self.res.facts().is_air(self.world.block(x, y, z)))
             .map_or(self.world.bottom_y(), |y| y + 1)
     }
+    /// Process POI removals before either omens or raids look up the village.
+    /// The mob pass already logs every block edit for navigation, including
+    /// intermediate states when a block is removed and replaced in one tick.
+    fn release_removed_village_pois(&mut self) {
+        use horizon_client::mobs::villager_brain::{poi_of_state, release_removed_pois};
+        use horizon_world::registry::BlockStateId;
+        if self
+            .world
+            .path_writes
+            .get_or_insert_with(Vec::new)
+            .is_empty()
+        {
+            return;
+        }
+        let removed = {
+            let view = self.mob_world_base_without_teams(&[]);
+            let mut removed = HashSet::new();
+            for &((x, y, z), old, new, _) in self.world.path_writes.as_deref().unwrap_or_default() {
+                if let Some(kind) = poi_of_state(&view, BlockStateId(old))
+                    && poi_of_state(&view, BlockStateId(new)) != Some(kind)
+                {
+                    removed.insert([x, y, z]);
+                }
+            }
+            removed
+        };
+        if !removed.is_empty() {
+            for m in &mut self.mobs {
+                release_removed_pois(m, &removed);
+            }
+        }
+    }
+
     /// Every claimed village point of interest (job sites, beds, bells).
     fn village_pois(&self) -> Vec<[i32; 3]> {
         let mut out: Vec<[i32; 3]> = Vec::new();
@@ -421,6 +454,7 @@ impl Game<'_> {
         self.load_raids();
         match e.id {
             "bad_omen" => {
+                self.release_removed_village_pois();
                 if self.difficulty_id() != 0
                     && sections_to_village(&self.village_centers(), section(pos)) <= 1
                     && self
@@ -473,6 +507,7 @@ impl Game<'_> {
             return None;
         }
         self.load_raids();
+        self.release_removed_village_pois();
         let center = raid::raid_center(at, &self.village_pois());
         // The new raid's own random: `RandomSource.create()`, not the level's.
         let seed = random_source::unique_seed();
@@ -683,6 +718,7 @@ impl Game<'_> {
             return;
         }
         self.load_raids();
+        self.release_removed_village_pois();
         self.register_loaded_raiders();
         for id in self.raiding.raids.ids() {
             self.flush_raid_bar(id);
@@ -1391,7 +1427,7 @@ impl Game<'_> {
         mobs: &[Mob],
         mut visit: impl FnMut([i32; 3]),
     ) {
-        use horizon_client::mobs::villager_brain::poi_at;
+        use horizon_client::mobs::villager_brain::{poi_at, potential_job_site, ticket_current};
         use horizon_world::poi::{PoiIdentity, PoiType};
         let mut mob_world = self.mob_world_base_without_teams(&[]);
         mob_world.world = world;
@@ -1399,17 +1435,20 @@ impl Game<'_> {
             if m.species() != Species::Villager || !m.alive() {
                 continue;
             }
-            if let Some(p @ [x, y, z]) = m.extra.home
-                && (!world.loaded(x, z)
-                    || poi_at(&mob_world, x, y, z).is_some_and(PoiIdentity::is_job))
-            {
-                visit(p);
+            for p @ [x, y, z] in [m.extra.home, potential_job_site(m)].into_iter().flatten() {
+                if ticket_current(m, p)
+                    && (!world.loaded(x, z)
+                        || poi_at(&mob_world, x, y, z).is_some_and(PoiIdentity::is_job))
+                {
+                    visit(p);
+                }
             }
             for (pos, kind) in [
                 (m.extra.bed, PoiType::Home),
                 (m.extra.meeting, PoiType::Meeting),
             ] {
                 if let Some(p @ [x, y, z]) = pos
+                    && ticket_current(m, p)
                     && (!world.loaded(x, z)
                         || poi_at(&mob_world, x, y, z) == Some(PoiIdentity::Vanilla(kind)))
                 {

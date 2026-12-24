@@ -128,6 +128,7 @@ fn a_moved_workstation_cannot_pull_a_new_raid_into_the_upper_raid() {
         for y in [184, 239, 256, 288] {
             claim_table(game, y);
         }
+        game.world.path_writes = Some(Vec::new());
         game.load_raids();
         game.raiding
             .raids
@@ -145,14 +146,54 @@ fn a_moved_workstation_cannot_pull_a_new_raid_into_the_upper_raid() {
             .nearby([3, 184, 5])
             .expect("a separate lower raid");
         assert_eq!(lower.center, [3, 184, 5]);
-        // Move the bottom table and restore the next one. The lower raid
-        // follows the nearest village section, even before memories change.
-        game.world.set(3, 184, 5, moving).unwrap();
+        // Restoring a table creates a free POI. The old memory alone must
+        // not restore the village. The next held site is too far to reach.
         game.world.set(3, 239, 5, table).unwrap();
+        game.world.set(3, 184, 5, moving).unwrap();
         game.tick_raids();
-        assert_eq!(
-            game.raiding.raids.nearby([3, 184, 5]).unwrap().1.center,
-            [8, 216, 8]
-        );
+        assert!(game.raiding.raids.nearby([3, 184, 5]).is_none());
+        assert_eq!(game.village_pois(), [[3, 256, 5], [3, 288, 5]]);
+        // Reload the villager with its old job memory still intact.
+        use horizon_client::mobs::villager;
+        let v = game
+            .mobs
+            .iter_mut()
+            .find(|m| m.extra.home == Some([3, 239, 5]))
+            .unwrap();
+        let mut saved = horizon_core::nbt::Compound::new();
+        villager::write_nbt(v, &mut saved);
+        villager::ext_mut(v).released_pois.clear();
+        villager::read_nbt(v, &horizon_core::nbt::Tag::Compound(saved));
+        assert_eq!(v.extra.home, Some([3, 239, 5]));
+        assert_eq!(game.village_pois(), [[3, 256, 5], [3, 288, 5]]);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_lower_raid_moves_only_toward_a_still_claimed_workstation() {
+    with_guests(|game| {
+        let registry = game.pack.assets.registry;
+        let moving = registry.default_state("minecraft:moving_piston").unwrap();
+        let other = registry.default_state("minecraft:lectern").unwrap();
+        for y in [184, 239, 256, 288] {
+            claim_table(game, y);
+        }
+        game.load_raids();
+        game.world.path_writes = Some(Vec::new());
+        let (id, _) = game
+            .raiding
+            .raids
+            .create_or_extend([3, 184, 5], 2, Some(0), 1);
+        game.world.set(3, 184, 5, moving).unwrap();
+        game.tick_raids();
+        assert_eq!(game.raiding.raids.get(id).unwrap().center, [8, 216, 8]);
+        // A different workstation at the same spot is a new, unclaimed POI.
+        game.world.set(3, 239, 5, other).unwrap();
+        game.tick_raids();
+        assert_eq!(game.raiding.raids.get(id).unwrap().center, [8, 248, 8]);
+        game.world.set(3, 256, 5, moving).unwrap();
+        game.tick_raids();
+        assert_eq!(game.raiding.raids.get(id).unwrap().center, [8, 280, 8]);
     });
 }
