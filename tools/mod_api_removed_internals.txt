@@ -909,3 +909,6 @@ horizon_client::game::dragon::DragonHitOrigin<'_>::direct  #27644
 horizon_client::game::dragon::DragonHitOrigin<'_>::entity_id  #27644
 horizon_client::game::dragon::DragonHitOrigin<'_>::from  #27644
 horizon_client::game::dragon::DragonHitOrigin<'_>::invulnerability_checked  #27644
+# The host starts the wasm mods itself, before registration, so that one that fails takes its dependents out.
+horizon_client::entry::CodeRuntime::initialize  #27537
+horizon_client::entry::initialize_code  #27537
