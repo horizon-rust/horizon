@@ -95,7 +95,7 @@ const STORE_LIMIT: u32 = 4 << 20;
 /// keep signed zero and animation precision; collisions only replace an entry.
 /// Slots start pre-filled with the valid identity rotation `[0; 3]`, removing
 /// `Option` tags and avoiding sentinel collisions.
-struct Rotations(Box<[Rotation; 256]>);
+pub(crate) struct Rotations(Box<[Rotation; 256]>);
 
 #[derive(Clone, Copy)]
 struct Rotation {
@@ -455,12 +455,41 @@ pub struct Paint {
 
 /// Where a frame's posed draws go, and the bounds of the current mob's.
 pub struct Skin<'a> {
-    pub models: &'a mut SkinModels,
+    pub(crate) store: Store<'a>,
+    /// Whether a shared store lacked a model this draw asked for: what was
+    /// drawn is incomplete, and must be drawn again with the store its own.
+    pub missed: bool,
     pub frame: &'a mut SkinFrame,
     /// Camera-relative bounds of what this mob drew here (for culling).
     pub bounds: Option<(glam::Vec3, glam::Vec3)>,
     /// The last walk, for a draw that repeats it.
     last: Option<Walked>,
+}
+
+/// The models a [`Skin`] draws from: its own, which stores what it lacks, or
+/// one shared by the threads posing a frame's mobs, each with its own
+/// rotations ([`super::skin_batch`]).
+pub(crate) enum Store<'a> {
+    Own(&'a mut SkinModels),
+    Shared(&'a SkinModels, &'a mut Rotations),
+}
+
+impl Store<'_> {
+    /// [`SkinModels::item`]; a shared store only finds what was stored.
+    pub(crate) fn item(
+        &mut self,
+        model: &Arc<BakedItemModel>,
+        frame: &mut SkinFrame,
+    ) -> Option<&StoredItem> {
+        match self {
+            Store::Own(models) => models.item(model, frame),
+            Store::Shared(models, _) => models
+                .items
+                .get(&(Arc::as_ptr(model) as usize))
+                .and_then(|(_, stored)| stored.as_ref())
+                .map(|(stored, _)| stored),
+        }
+    }
 }
 
 /// Posed draws kept to push again, their parts relative to where the entity
@@ -486,8 +515,22 @@ struct Walked {
 impl<'a> Skin<'a> {
     /// One entity's draws into `frame`.
     pub fn new(models: &'a mut SkinModels, frame: &'a mut SkinFrame) -> Self {
+        Self::with_store(Store::Own(models), frame)
+    }
+
+    /// [`Self::new`] over a store other threads read too.
+    pub(super) fn shared(
+        models: &'a SkinModels,
+        rotations: &'a mut Rotations,
+        frame: &'a mut SkinFrame,
+    ) -> Self {
+        Self::with_store(Store::Shared(models, rotations), frame)
+    }
+
+    fn with_store(store: Store<'a>, frame: &'a mut SkinFrame) -> Self {
         Self {
-            models,
+            store,
+            missed: false,
             frame,
             bounds: None,
             last: None,
@@ -505,6 +548,13 @@ impl<'a> Skin<'a> {
             Some((l, h)) => (l.min(a), h.max(b)),
             None => (a, b),
         });
+    }
+
+    pub(super) fn models(&self) -> &SkinModels {
+        match &self.store {
+            Store::Own(models) => models,
+            Store::Shared(models, _) => models,
+        }
     }
 
     /// Keeps what `draw` posed under matrices relative to the entity's
@@ -563,7 +613,16 @@ impl<'a> Skin<'a> {
 
     /// Whether this model can be posed here (stored on first sight).
     pub fn supports(&mut self, model: &Arc<Part>) -> bool {
-        self.models.entry(model, self.frame).is_some()
+        match &mut self.store {
+            Store::Own(models) => models.entry(model, self.frame).is_some(),
+            Store::Shared(models, _) => match models.stored.get(&(Arc::as_ptr(model) as usize)) {
+                Some((_, stored)) => stored.is_some(),
+                None => {
+                    self.missed = true;
+                    false
+                }
+            },
+        }
     }
 
     /// `render::draw_scrolled` on the GPU: false (nothing done) when the
@@ -595,8 +654,18 @@ impl<'a> Skin<'a> {
             }
             return true;
         }
-        let cache_enabled = !self.models.rotation_cache_disabled;
-        let Some((stored, rotations)) = self.models.entry(model, self.frame) else {
+        let cache_enabled = !self.models().rotation_cache_disabled;
+        let entry = match &mut self.store {
+            Store::Own(models) => models.entry(model, self.frame),
+            Store::Shared(models, rotations) => match models.stored.get(&key) {
+                Some((_, stored)) => stored.as_ref().map(|s| (s, &mut **rotations)),
+                None => {
+                    self.missed = true;
+                    None
+                }
+            },
+        };
+        let Some((stored, rotations)) = entry else {
             return false;
         };
         let jobs = self.frame.jobs.len();

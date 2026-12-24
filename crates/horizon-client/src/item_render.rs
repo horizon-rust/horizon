@@ -355,7 +355,7 @@ impl ItemRenderState {
         sink: (u32, Option<(Vec3, Vec3)>, u8),
         skin: &mut crate::mobs::skin::Skin,
     ) -> bool {
-        // Common 1-layer fast path: single `skin.models.item()` lookup and stack-allocated
+        // Common 1-layer fast path: single store `item()` lookup and stack-allocated
         // live rect buffer across all poses.
         if let [layer] = self.layers.as_slice() {
             let LayerGeometry::Quads(baked) = &layer.geometry else {
@@ -364,7 +364,7 @@ impl ItemRenderState {
             if layer.foil != FoilType::None {
                 return false;
             }
-            let Some(stored) = skin.models.item(baked, skin.frame) else {
+            let Some(stored) = skin.store.item(baked, skin.frame) else {
                 return false;
             };
             if renderer.sprites.any_translucent(&stored.runs, baked) {
@@ -402,7 +402,7 @@ impl ItemRenderState {
             if layer.foil != FoilType::None {
                 return false;
             }
-            let Some(stored) = skin.models.item(baked, skin.frame) else {
+            let Some(stored) = skin.store.item(baked, skin.frame) else {
                 return false;
             };
             if renderer.sprites.any_translucent(&stored.runs, baked) {
@@ -418,7 +418,7 @@ impl ItemRenderState {
                 let LayerGeometry::Quads(baked) = &layer.geometry else {
                     continue;
                 };
-                let Some(stored) = skin.models.item(baked, skin.frame) else {
+                let Some(stored) = skin.store.item(baked, skin.frame) else {
                     continue;
                 };
                 let bounds = stored.bounds;
