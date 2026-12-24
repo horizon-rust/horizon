@@ -119,7 +119,7 @@ DataComponentPredicate.Type.unpackType	skip:java		codec helper
 EnchantmentsPredicate.matches	inline	crates/horizon-client/src/advancements.rs::item	the enchantments predicate inside item()
 FireworkExplosionPredicate.FireworkPredicate.test	missing		ignored by `advancements.rs::item`; no shipped data uses one — only minecraft:enchantments, map_id and jukebox_playable appear as item predicates in the 1866 advancements and the 1447 loot tables
 FireworksPredicate.matches	missing		ignored by `advancements.rs::item`, so a fireworks criterion matches any firework; no shipped data uses one — only minecraft:enchantments, map_id and jukebox_playable appear as item predicates in the 1866 advancements and the 1447 loot tables
-JukeboxPlayablePredicate.matches	missing		ignored by `advancements.rs::item`; the one item predicate shipped data does use besides enchantments and map_id, in adventure/play_jukebox_in_meadows, where it is the only test of that match_tool
+JukeboxPlayablePredicate.matches	port	crates/horizon-client/src/advancements.rs::jukebox_playable
 PotionsPredicate.matches	port	crates/horizon-client/src/advancements.rs::potions
 WritableBookPredicate.matches	missing		ignored by `advancements.rs::item`; no shipped data uses one — only minecraft:enchantments, map_id and jukebox_playable appear as item predicates in the 1866 advancements and the 1447 loot tables
 WrittenBookPredicate.matches	missing		ignored by `advancements.rs::item`; no shipped data uses one — only minecraft:enchantments, map_id and jukebox_playable appear as item predicates in the 1866 advancements and the 1447 loot tables
