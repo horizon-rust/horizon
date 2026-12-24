@@ -1010,7 +1010,7 @@ def prebuild(artifacts, jobs, tests=()):
                             # and the turn released.
                             compile_lock.wait_exited(process)
                             watchdog.cancel()
-                            watchdog.join()
+                            compile_lock.join(watchdog)
                         process.wait()
                         with lock:
                             running.discard(process)
@@ -1019,7 +1019,7 @@ def prebuild(artifacts, jobs, tests=()):
                         with compile_lock.Hurry():
                             if watchdog:
                                 watchdog.cancel()
-                                watchdog.join()
+                                compile_lock.join(watchdog)
                             compile_lock.stop_group(process)  # its whole group, as subprocess.run kills the process
                         raise
                 return process.returncode, lines
@@ -1080,7 +1080,7 @@ def prebuild(artifacts, jobs, tests=()):
                     thread.start()
                 run_lane(lanes[0])
                 for thread in threads:
-                    thread.join()
+                    compile_lock.join(thread)
             except BaseException:
                 with compile_lock.Hurry():
                     with lock:
@@ -1090,7 +1090,7 @@ def prebuild(artifacts, jobs, tests=()):
                         compile_lock.stop_group(process)
                     for thread in threads:
                         if thread.ident:
-                            thread.join()
+                            compile_lock.join(thread)
                 raise
             if failures:
                 raise failures[0]

@@ -841,7 +841,8 @@ class ParityRunnerTests(unittest.TestCase):
             def __init__(self, *args):
                 pass
 
-            start = cancel = join = lambda self: None
+            start = cancel = lambda self: None
+            is_alive = lambda self: False
 
         patches = [mock.patch.object(parity.threading, "Timer", Timer),
                    mock.patch.object(parity, "PREBUILD_LIMIT", {"main": 0.5})]

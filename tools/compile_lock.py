@@ -502,6 +502,14 @@ class Hurry:
         return False
 
 
+def join(thread):
+    """`thread.join()` for the main thread that still answers signals. Python runs a signal's handler in the main thread
+    only, but the kernel may deliver the signal to another one (a watchdog that has just started ps, say), and then
+    nothing wakes an untimed join: the handler waits as long as the thread lives. A sleep that ends lets it run."""
+    while thread.is_alive():
+        time.sleep(0.02)
+
+
 def group_alive(pgid, timeout=PROBE_TIMEOUT, hurry=None):
     """Whether anything but a zombie is left in the process group. ps (macOS and Linux) lists the group's processes
     with their state; it is given up after `timeout` seconds, or as soon as `hurry` is set. Without its answer,

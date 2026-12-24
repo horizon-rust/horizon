@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import types
 import unittest
@@ -837,6 +838,24 @@ class CompileLockTests(unittest.TestCase):
         self.assertLess(seconds, 4)
         self.assert_gone(pid)
         self.assertTrue(self.turn("pr").acquire())
+
+    @unittest.skipUnless(hasattr(signal, "pthread_kill"), "signals to one thread")
+    def test_join_answers_a_signal_another_thread_received(self):
+        # The kernel may deliver a process's signal to any thread, and nothing then wakes the main thread, which runs
+        # the handler: an untimed Thread.join here lasts until the worker gives up.
+        handled, seen = threading.Event(), []
+
+        def work():
+            time.sleep(0.2)  # the main thread is in the join
+            signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)
+            seen.append(handled.wait(10))
+
+        previous = signal.signal(signal.SIGUSR1, lambda *_: handled.set())
+        self.addCleanup(signal.signal, signal.SIGUSR1, previous)
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        compile_lock.join(worker)
+        self.assertEqual(seen, [True])
 
     @unittest.skipUnless(os.name == "posix", "process groups and signals")
     def test_a_signal_during_cleanup_hurries_a_group_stop_in_another_thread(self):
