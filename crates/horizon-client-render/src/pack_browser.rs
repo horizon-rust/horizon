@@ -242,16 +242,23 @@ fn parse_version_file_preferring(
 ) -> Result<(String, String, Option<String>), String> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let versions = value.as_array().ok_or("the reply is not a version list")?;
+    // Modrinth lists archived versions too; its author withdrew them, so they aren't installed.
+    let versions = || {
+        versions.iter().filter(|v| {
+            v.get("status")
+                .and_then(|s| s.as_str())
+                .is_none_or(|s| s == "listed")
+        })
+    };
     for preferred in preferred_versions {
-        if let Some(found) = versions
-            .iter()
+        if let Some(found) = versions()
             .filter(|v| version_targets(v, preferred))
             .find_map(extract_version_file)
         {
             return Ok(found);
         }
     }
-    if let Some(found) = versions.iter().find_map(extract_version_file) {
+    if let Some(found) = versions().find_map(extract_version_file) {
         return Ok(found);
     }
     Err("no version of this pack names this game version".into())
@@ -767,6 +774,22 @@ mod tests {
         std::fs::write(dir.join("p (2).zip"), b"x").unwrap();
         assert_eq!(free_path(&dir, "p.zip"), Some(dir.join("p (3).zip")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_archived_version_is_passed_over() {
+        let version = |name: &str, status: &str| {
+            serde_json::json!({"status": status, "game_versions": ["26.3"],
+                "files": [{"url": format!("https://cdn.modrinth.com/{name}"), "filename": name}]})
+        };
+        let old = version("old.zip", "listed");
+        let body = serde_json::json!([version("new.zip", "archived"), old]).to_string();
+        for preferred in [&[][..], &["26.3"][..]] {
+            let found = parse_version_file_preferring(&body, preferred).unwrap();
+            assert_eq!(found.1, "old.zip", "{preferred:?}");
+        }
+        let body = serde_json::json!([version("new.zip", "archived")]).to_string();
+        assert!(parse_version_file(&body).is_err());
     }
 
     #[test]

@@ -1357,12 +1357,12 @@ impl Launcher {
                 .flatten();
             let result = browser::source(source)
                 .ok_or_else(|| trf("{source} isn't set up.", &[("source", source.label())]))
-                .and_then(|s| s.search_page(&query))
-                .map(|mut page| {
+                .and_then(|s| {
+                    let mut page = s.search_page(&query)?;
                     if let Some(target) = &java {
-                        target.mark(&mut page.projects);
+                        target.mark(&mut page.projects, |p| s.versions(p));
                     }
-                    page
+                    Ok(page)
                 });
             let ids: Vec<_> = match (&result, source) {
                 (Ok(page), SourceId::Horizon) if page.projects.is_empty() => {

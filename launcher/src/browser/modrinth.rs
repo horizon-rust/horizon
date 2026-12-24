@@ -522,14 +522,6 @@ fn named_page(found: Option<&Value>, query: &Query) -> SearchPage {
     }
 }
 
-/// Whether a player may see and install this version: an unlisted one is left out of search,
-/// not withdrawn, and an unlisted project's can all be unlisted.
-fn offered(version: &Value) -> bool {
-    version["status"]
-        .as_str()
-        .is_none_or(|s| matches!(s, "listed" | "unlisted"))
-}
-
 impl Source for Modrinth {
     fn id(&self) -> SourceId {
         SourceId::Modrinth
@@ -574,7 +566,7 @@ impl Source for Modrinth {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|v| offered(v))
+                .filter(|v| v["status"].as_str().is_none_or(|s| s == "listed"))
                 .filter_map(parse_version),
         );
         if project.kind == Kind::Shader {
@@ -799,45 +791,49 @@ mod search_page_tests {
             .is_empty());
     }
 
-    #[test]
-    fn unlisted_versions_are_offered() {
-        for (status, shown) in [
-            ("listed", true),
-            ("unlisted", true),
-            ("archived", false),
-            ("draft", false),
-            ("scheduled", false),
-        ] {
-            assert_eq!(offered(&json!({"status": status})), shown, "{status}");
-        }
-        assert!(offered(&json!({})));
-    }
-
-    /// A Java instance's version is kept when the project lists it, so its fit can be said.
+    /// Its versions decide, not the project's lists: each may name what no one version has.
     #[test]
     fn a_named_project_says_whether_it_fits_a_java_instance() {
         let target = super::super::java_instance::Target {
             minecraft: "1.20.1".into(),
             loader: Some("quilt".into()),
         };
-        let query = target.query("#x", Kind::Mod);
-        let blocked = |games: Value, loader: &str| {
+        let blocked = |releases: &[(&str, &str)]| {
             let p = json!({"id": "x", "title": "X", "project_type": "mod",
-                "loaders": [loader], "game_versions": games});
-            let mut page = named_page(Some(&p), &query);
-            target.mark(&mut page.projects);
+                "loaders": releases.iter().map(|r| r.0).collect::<Vec<_>>(),
+                "game_versions": releases.iter().map(|r| r.1).collect::<Vec<_>>()});
+            let mut page = named_page(Some(&p), &target.query("#x", Kind::Mod));
+            target.mark(&mut page.projects, |_| {
+                Ok(releases
+                    .iter()
+                    .filter_map(|(loader, game)| {
+                        parse_version(&json!({"id": game, "version_number": game,
+                            "date_published": "2026-01-01T00:00:00Z",
+                            "loaders": [loader], "game_versions": [game],
+                            "files": [{"url": "https://cdn.modrinth.com/x.jar",
+                                "filename": "x.jar", "primary": true, "size": 1,
+                                "hashes": {"sha1": "0", "sha512": "0"}}]}))
+                    })
+                    .collect())
+            });
             page.projects[0].blocked.clone()
         };
-        assert_eq!(blocked(json!(["1.20.1", "1.21.1", GAME]), "fabric"), None);
+        assert_eq!(blocked(&[("fabric", "1.21.1"), ("fabric", "1.20.1")]), None);
         for other in [
-            blocked(json!(["1.21.1", GAME]), "fabric"),
-            blocked(json!(["1.20.1"]), "forge"),
+            blocked(&[("fabric", "1.21.1")]),
+            blocked(&[("forge", "1.20.1")]),
+            blocked(&[("fabric", "1.21.1"), ("forge", "1.20.1")]),
         ] {
             assert_eq!(
                 other.as_deref(),
                 Some("X has no version for Minecraft 1.20.1 with quilt.")
             );
         }
+        // Versions that can't be read block nothing: installing says what is wrong.
+        let p = json!({"id": "x", "title": "X", "project_type": "mod", "loaders": ["forge"]});
+        let mut page = named_page(Some(&p), &target.query("#x", Kind::Mod));
+        target.mark(&mut page.projects, |_| Err("offline".into()));
+        assert_eq!(page.projects[0].blocked, None);
     }
 
     #[test]

@@ -95,12 +95,17 @@ impl Target {
         )
     }
 
-    /// Says on each project a player asked for by name ([`super::SourceId::named`]) when it isn't
-    /// made for this instance: unlike a search's results, nothing filtered it.
-    pub fn mark(&self, named: &mut [Project]) {
+    /// Says on each project a player asked for by name ([`super::SourceId::named`]) when no
+    /// version of it can be installed here: unlike a search's results, nothing filtered it. The
+    /// versions decide, as [`Self::pick`] does on install: a project's loaders and Minecraft
+    /// versions can each fit and be of different versions. Unread, installing says it.
+    pub fn mark(
+        &self,
+        named: &mut [Project],
+        versions: impl Fn(&Project) -> Result<Vec<Version>, String>,
+    ) {
         for p in named.iter_mut().filter(|p| p.blocked.is_none()) {
-            let loads = p.kind != Kind::Mod || p.loaders.iter().any(|l| self.accepts(l));
-            if !loads || !p.game_versions.contains(&self.minecraft) {
+            if versions(p).is_ok_and(|all| self.pick(p.kind, &all).is_none()) {
                 p.blocked = Some(self.no_version(p));
             }
         }

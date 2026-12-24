@@ -2637,7 +2637,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 let (source, text) = (source.get()?, text.join(" "));
                 let mut found = source.search(&target.query(&text, kind))?;
                 if source.id().named(&text).is_some() {
-                    target.mark(&mut found);
+                    target.mark(&mut found, |p| source.versions(p));
                 }
                 if as_json {
                     json(found.iter().map(|p| serde_json::json!({

@@ -100,7 +100,8 @@ made for other Minecraft versions.
 **A project by its name.** Searching Modrinth for `#slug` or `#id` (`#pvc-plus`, `#oKsOeGEg`) asks for that one
 project (`GET /project/{id|slug}`), as Prism Launcher does: Modrinth's search leaves unlisted projects out. It is
 listed when it is of the tab's kind, whatever the filters and **Show everything** say, with how well it runs, and its
-newest file can be installed whatever Minecraft it was made for. A name Modrinth doesn't have finds nothing. The CLI
+newest file can be installed whatever Minecraft it was made for. Only its listed versions are offered: Modrinth's
+version list leaves unlisted ones out, and archived ones were withdrawn. A name Modrinth doesn't have finds nothing. The CLI
 (`mods search '#pvc-plus'`), MCP and the game's own **Select Resource Packs** → **Add** browser
 (`crates/horizon-client-render/src/pack_browser.rs`) read `#` the same way.
 
