@@ -148,7 +148,11 @@ impl Game<'_> {
             let thrower = items[i].thrower;
             let rows = items.len();
             // The entity holds the remainder while mods hear it, as on the guest path.
-            let (left, removed) = match self.native_pickup_insert(&items[i].stack) {
+            let rest = self.native_pickup_insert(&items[i].stack);
+            // Only part fit: `Inventory.add` answers false, so vanilla's `playerTouch` awards,
+            // triggers and shows nothing.
+            let partial = rest.is_some();
+            let (left, removed) = match rest {
                 Some(rest) if rest.count >= before => (Some(rest), None),
                 Some(rest) if listened(mod_api::HookId::ItemPickedUpPartial) => {
                     let during = rest.clone();
@@ -167,24 +171,39 @@ impl Game<'_> {
                 left => (left, None),
             };
             if let Some(original) = removed {
-                self.award_stat("picked_up", &kind, before as i32);
-                if let Some(thrower) = thrower {
-                    self.trigger_thrown_picked_up_by_player(&original, thrower);
+                if !partial {
+                    self.award_stat("picked_up", &kind, before as i32);
+                    if let Some(thrower) = thrower {
+                        self.trigger_thrown_picked_up_by_player(&original, thrower);
+                    }
                 }
                 // Still listed until the level's sweep of departed entities, or already gone.
                 i += usize::from(items.len() == rows);
                 continue;
             }
             let Some(left) = left else {
-                self.award_stat("picked_up", &kind, before as i32);
-                if let Some(thrower) = thrower {
-                    self.trigger_thrown_picked_up_by_player(&items[i].stack, thrower);
+                if !partial {
+                    self.award_stat("picked_up", &kind, before as i32);
+                    if let Some(thrower) = thrower {
+                        self.trigger_thrown_picked_up_by_player(&items[i].stack, thrower);
+                    }
                 }
                 let item = items.remove(i);
-                self.native_take_item(item, feet);
+                if !partial {
+                    self.native_take_item(item, feet);
+                }
                 continue;
             };
-            // Only part fit: `Inventory.add` answers false, so `playerTouch` does nothing more.
+            let taken = before.saturating_sub(left.count);
+            if !partial && taken > 0 {
+                // `ItemEntity.playerTouch` awards the count the stack had
+                // before `Inventory.add`; a mod may have put some back.
+                self.award_stat("picked_up", &kind, before as i32);
+                if let Some(thrower) = thrower {
+                    self.trigger_thrown_picked_up_by_player(&left, thrower);
+                }
+                self.native_take_item(items[i].clone(), feet);
+            }
             items[i].stack = left;
             i += 1;
         }
@@ -222,6 +241,7 @@ impl Game<'_> {
         let kind = stack.item.clone();
         let thrower = self.dropped[i].thrower;
         let rest = self.native_pickup_insert(&stack);
+        let partial = rest.is_some();
         let after = match rest {
             Some(rest) if rest.count >= before => return 0,
             Some(rest) if mod_api::__private::listened(mod_api::HookId::ItemPickedUpPartial) => {
@@ -259,11 +279,11 @@ impl Game<'_> {
         if count == 0 {
             return 0;
         }
-        // Only part fit: `Inventory.add` answers false, so `playerTouch` does nothing more.
-        if left > 0 {
-            return count;
-        }
         let (picked, take_entity) = match after {
+            Some(at) if left > 0 => (
+                self.dropped[at].stack.clone(),
+                Some(self.dropped[at].clone()),
+            ),
             Some(at) => {
                 let removed = self.remove_dropped(at);
                 let mut picked = removed.stack.clone();
@@ -276,6 +296,9 @@ impl Game<'_> {
                 (picked, None)
             }
         };
+        if partial {
+            return count;
+        }
         self.award_stat("picked_up", &kind, before as i32);
         if let Some(thrower) = thrower {
             self.trigger_thrown_picked_up_by_player(&picked, thrower);

@@ -100,8 +100,8 @@ impl Game<'_> {
     }
 
     /// One resident item entity pickup for guest `conn`: returns `(count_taken, take_before)`
-    /// where `take_before` is `Some(before)` when the whole stack was taken and the caller
-    /// should send `TakeItemEntity`. When only part fits, vanilla's `Inventory.add` answers
+    /// where `take_before` is `Some(before)` when the caller should send `TakeItemEntity`:
+    /// when the whole stack fit. When only part does, vanilla's `Inventory.add` answers
     /// false, so `ItemEntity.playerTouch` sends, awards and triggers nothing.
     fn guest_touch_item_inner(
         &mut self,
@@ -142,6 +142,7 @@ impl Game<'_> {
         let Some(rest) = self.as_guest_here(conn, |g| g.native_pickup_insert(&stack)) else {
             return (0, None);
         };
+        let partial = rest.is_some();
         // Where the entity is and what it holds once the pickup is told: `None` when a mod
         // removed it.
         let after = match rest {
@@ -187,21 +188,27 @@ impl Game<'_> {
         if count == 0 {
             return (0, None);
         }
-        // `ItemEntity.playerTouch` on an emptied stack: it is discarded, then awarded and
-        // told with `orgCount`.
-        let picked = (left == 0).then(|| {
-            let mut picked = match after {
-                Some(at) => self.remove_dropped(at).stack,
-                None => stack,
-            };
-            picked.count = count;
-            picked
-        });
-        if let Some(picked) = &picked {
+        let picked = match after {
+            Some(at) if left > 0 => self.dropped[at].stack.clone(),
+            // ItemEntity.playerTouch: an emptied stack is discarded with the count taken.
+            Some(at) => {
+                let mut picked = self.remove_dropped(at).stack;
+                picked.count = count;
+                picked
+            }
+            None => {
+                let mut picked = stack;
+                picked.count = count;
+                picked
+            }
+        };
+        if !partial {
             self.as_guest_here(conn, |g| {
+                // `ItemEntity.playerTouch` awards and tells `orgCount`, the stack
+                // before `Inventory.add`.
                 g.award_stat("picked_up", &kind, before as i32);
                 if let Some(thrower) = thrower {
-                    g.trigger_thrown_picked_up_by_player(picked, thrower);
+                    g.trigger_thrown_picked_up_by_player(&picked, thrower);
                 }
             });
         }
@@ -212,7 +219,7 @@ impl Game<'_> {
                 None,
             );
         }
-        (count, (after.is_some() && left == 0).then_some(before))
+        (count, (after.is_some() && !partial).then_some(before))
     }
 
     /// `Player.aiStep` touching arrows in the guest's box grown by (1, 0.5, 1):

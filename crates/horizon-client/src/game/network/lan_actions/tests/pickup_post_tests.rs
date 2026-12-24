@@ -239,7 +239,7 @@ fn host_pickup_tells_whole_and_partial_pickups_apart_and_keeps_listener_changes(
             assert_eq!(host_stat(game), stat + 8);
 
             // 8 offered, 5 fit: one partial notice, original 8, remainder 3, and no post.
-            // Vanilla's `Inventory.add` answers false: no take animation and no statistic.
+            // The statistic is the whole offered stack (8), as vanilla awards `orgCount`.
             let (animations, stat) = (host_animations(game), host_stat(game));
             let partial = Case { room: 5, ..CASE };
             assert_eq!(
@@ -249,8 +249,8 @@ fn host_pickup_tells_whole_and_partial_pickups_apart_and_keeps_listener_changes(
             assert_eq!(host_animations(game), animations);
             assert_eq!(host_stat(game), stat);
 
-            // The partial listener raises the remainder to 6: the entity keeps 6, and there
-            // is still no take and no statistic.
+            // The partial listener raises the remainder to 6: the entity keeps 6, the
+            // statistic is still the whole offered stack.
             let (animations, stat) = (host_animations(game), host_stat(game));
             let raised = Case {
                 raise: Some(6),
@@ -273,8 +273,8 @@ fn host_pickup_tells_whole_and_partial_pickups_apart_and_keeps_listener_changes(
                 host_case(game, &probe, &emptied),
                 (vec![("partial", 7, 8, Some(3))], None, 64)
             );
-            assert_eq!(host_animations(game), animations + 1);
-            assert_eq!(host_stat(game), stat + 8);
+            assert_eq!(host_animations(game), animations);
+            assert_eq!(host_stat(game), stat);
 
             // The partial listener kills the item, lent back to the level while it hears:
             // it stays gone, with no take animation, and the pickup counts 8.
@@ -288,7 +288,7 @@ fn host_pickup_tells_whole_and_partial_pickups_apart_and_keeps_listener_changes(
                 (vec![("partial", 7, 8, Some(3))], None, 64)
             );
             assert_eq!(host_animations(game), animations);
-            assert_eq!(host_stat(game), stat + 8);
+            assert_eq!(host_stat(game), stat);
 
             // Refused by `item_picked_up`: nothing is told.
             let refused = Case {

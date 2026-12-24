@@ -215,8 +215,8 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                 }
                 assert_eq!(
                     game.pickups.made().get("item").copied().unwrap_or(0),
-                    2,
-                    "full and partial pickup animations"
+                    1,
+                    "only the whole pickup is shown"
                 );
 
                 // A pickup the full inventory refuses is not heard.
