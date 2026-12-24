@@ -1891,8 +1891,10 @@ impl Game<'_> {
                 if destroyed {
                     match self.refresh_entity_handle(entity, handle) {
                         Some(EntityHandle::Item(i)) => {
-                            let id = self.dropped[i].id;
-                            self.note_leave(id, mod_api::LeaveReason::Discarded, None);
+                            // The stack goes with it: without it mods' leave search
+                            // the list for the item.
+                            let (id, stack) = (self.dropped[i].id, self.dropped[i].stack.clone());
+                            self.note_leave(id, mod_api::LeaveReason::Discarded, Some(&stack));
                             self.dropped.remove(i);
                         }
                         Some(EntityHandle::Orb(i)) => {
