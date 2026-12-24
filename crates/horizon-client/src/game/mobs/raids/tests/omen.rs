@@ -48,19 +48,47 @@ fn overlapping_guest_omens_start_each_raid_at_its_own_village() {
 #[test]
 #[ignore = "daily"]
 fn a_saved_omen_survives_a_new_game_and_is_consumed_once() {
-    let mut saved = None;
+    use horizon_client::lan::playerdata;
+    let dir = tempfile::tempdir().unwrap();
+    playerdata::directory(dir.path());
     with_guests(|game| {
-        enter_village(game, 12, 192);
-        saved = game.lan.as_ref().unwrap().hub.guests[0].saved.clone();
+        claim_table(game, 192);
+        game.as_guest(12, |game| {
+            game.player.as_mut().unwrap().position = Vec3::new(3.0, 192.0, 5.0);
+            game.potions
+                .effects
+                .add(EffectInstance::new("bad_omen", 120000, 0));
+            game.tick_mob_effects();
+        })
+        .unwrap();
+        let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+        assert!(playerdata::save_disk(guest, dir.path(), true));
     });
     with_guests(|game| {
+        claim_table(game, 192);
         game.lan
             .as_mut()
             .unwrap()
             .hub
-            .guests
-            .update(0, |g| g.saved = saved);
-        expire(game, 12);
+            .update_guest(12, |guest| {
+                assert!(playerdata::load_disk(
+                    guest,
+                    dir.path(),
+                    &Default::default(),
+                    true
+                ));
+            })
+            .unwrap();
+        game.as_guest(12, |game| {
+            game.player.as_mut().unwrap().position = Vec3::new(30.0, 64.0, 5.0);
+            assert_eq!(game.potions.effects.get("raid_omen").unwrap().duration, 600);
+            for _ in 0..601 {
+                game.tick_mob_effects();
+            }
+            assert!(game.potions.effects.get("raid_omen").is_none());
+        })
+        .unwrap();
+        assert_eq!(game.raiding.raids.ids().len(), 1);
         let (_, raid) = game.raiding.raids.nearby([3, 192, 5]).unwrap();
         assert_eq!(raid.center, [3, 192, 5]);
         assert!(

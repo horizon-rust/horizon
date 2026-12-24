@@ -928,3 +928,7 @@ horizon_client::game::commands::extra::PerfStart::console  #28217
 horizon_client::game::commands::extra::PerfStart::rcon  #28217
 horizon_client::game::commands::extra::PerfStart::source  #28217
 horizon_client::game::commands::extra::ProfileFetch::source  #28217
+horizon_client::game::raids::Game<'_>::load_raid_omen_position  #28288
+horizon_client::game::raids::Game<'_>::save_raid_omen_position  #28288
+horizon_client::game::raids::Raiding::omen_loaded  #28288
+horizon_client::game::raids::Raiding::omen_position  #28288
