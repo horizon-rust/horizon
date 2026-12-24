@@ -308,11 +308,11 @@ def compare_callgrind(results: Path):
         text = path.read_text(errors="replace")
         ir = None
         # callgrind_annotate prints "38,211,214,372 (100.0%)  PROGRAM TOTALS"
-        m = re.search(r"([\d,]+)\s+\(100(?:\.0)?%\)\s+PROGRAMME? TOTALS", text)
+        m = re.search(r"([\d,]+)\s+\(100(?:\.0)?%\)\s+PROGRAM(?:ME)? TOTALS", text)
         if m:
             ir = int(m.group(1).replace(",", ""))
         if ir is None:  # older/other annotate layout: "Ir  38,211,..." header form
-            m = re.search(r"PROGRAMME?\s+TOTALS.*?Ir\s+([\d,]+)", text, re.S)
+            m = re.search(r"PROGRAM(?:ME)?\s+TOTALS.*?Ir\s+([\d,]+)", text, re.S)
             if m:
                 ir = int(m.group(1).replace(",", ""))
         if ir is None:  # valgrind stderr summary fallback
