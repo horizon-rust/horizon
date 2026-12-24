@@ -51,6 +51,7 @@ use std::{
     sync::Arc,
 };
 mod exclusions;
+mod fall_resets;
 mod restitution;
 
 /// A living entity jumped (`LivingEvent.LivingJumpEvent`).
@@ -595,6 +596,10 @@ pub struct PlayerMotion {
     /// worked out by the caller (which knows the blocks); applied before the
     /// move.
     pub nudge: [Option<f64>; 2],
+    /// The server's replay of a client: the next tick meets the shulker boxes' lids as they were
+    /// after this server tick, the second whether they push the player before it. Taken by the
+    /// caller, which has them.
+    pub lids: Option<(u64, bool)>,
     pub last_climbable: Option<BlockPos>,
     /// Result of the latest `LivingEntity.onClimbable` query.
     pub on_climbable: bool,
@@ -1462,6 +1467,13 @@ impl MotionWorld<'_, '_, '_> {
                 .run_sprint_tick(keys, conditions, sprint_window)
         })
     }
+    /// A client's push by its own shulker box ([`Self::lid_push`]) played again: no hook hears it.
+    pub fn replayed_lid_push(&mut self, movement: Vec3) -> Result<()> {
+        self.player.replaying = true;
+        let result = entity_move::move_entity(self, MoverType::ShulkerBox, movement);
+        self.player.replaying = false;
+        result
+    }
     /// A client's tick played again by the server's movement prediction: the
     /// client's own keys, and the sprinting it said it had (its
     /// ServerboundPlayerCommandPacket comes before the tick's move).
@@ -2151,6 +2163,28 @@ impl MotionWorld<'_, '_, '_> {
         self.player.old_position = from;
         self.effects_from_blocks(BlockPass::ServerStuck)
     }
+    /// `ServerPlayer.fallDamageResettingHack` for a downward move its client sent, before that
+    /// move's fall check: portals and `#fall_damage_resetting` blocks its centre passes through
+    /// forget the fall, water its box touches zeroes it with the move's own drop. True if the
+    /// fall was forgotten. `portal_is_instant`: `players_nether_portal_default_delay` is 0.
+    pub fn server_fall_resets(
+        &mut self,
+        from: Vec3,
+        to: Vec3,
+        portal_is_instant: bool,
+    ) -> Result<bool> {
+        let mut resets = fall_resets::ServerFallResets {
+            m: self,
+            portal_is_instant,
+        };
+        use horizon_world::world_ray::{FallHackError, fall_reset_hack};
+        let count =
+            fall_reset_hack(&mut resets, to, from, 1_000_000).map_err(|error| match error {
+                FallHackError::Traversal(error) => error.into(),
+                FallHackError::World(error) => error,
+            })?;
+        Ok(count > 0)
+    }
     /// What `applyEffectsFromBlocks` does to a server's player along the
     /// moves its client sent since `from` (in its history): the damage of
     /// magma, cactus, lit campfires and grown sweet berry bushes, and powder
@@ -2326,6 +2360,25 @@ impl MotionWorld<'_, '_, '_> {
                     )
                     .map_err(|e| e.to_string())?;
             }
+            // BrittleIceBlock.stepOn: the server's level only, and not inside
+            // spawn protection.
+            if !self.player.client_side
+                && under.is_some_and(|s| s.name == "minecraft:brittle_ice")
+                && !self.tag_items.is_some_and(|items| {
+                    items
+                        .entity_type_tags
+                        .get("minecraft:does_not_break_brittle_ice")
+                        .is_some_and(|kinds| kinds.contains("minecraft:player"))
+                })
+                && !self
+                    .player
+                    .spawn_protection
+                    .is_some_and(|protection| protection.contains(on))
+            {
+                self.player.events.push(MotionEvent::Fall(
+                    crate::landing::FallEvent::BrittleIceStep { position: on },
+                ));
+            }
             // SlimeBlock.stepOn: a slow walk on slime drags the horizontal
             // speed (the client moves its own player, so not the server's copy).
             if slime && !damage_only && !self.player.shift_key_down {
@@ -2447,6 +2500,11 @@ impl MotionWorld<'_, '_, '_> {
         // `applyEffectsFromBlocks` sums the tick's movement records for the
         // fall update it runs after the inside blocks.
         let fall_dy: f64 = movements.iter().map(|m| m.to.y - m.from.y).sum();
+        // The water those moves touched, which the same walk tells the fall update of.
+        let touched_water = pass == BlockPass::Client
+            && had_history
+            && (fall_dy < 0.0 || self.player.fall_distance > 0.0)
+            && movements.iter().any(|m| self.move_touches_water(*m));
         drop(Restore(movements, visited, effects));
         sweep_result?;
         // `applyAndClear`: the plan applies in order, in this tick, until the
@@ -2487,9 +2545,37 @@ impl MotionWorld<'_, '_, '_> {
             let on_ground = self.player.ground.on_ground;
             let pos = self.legacy_on_position()?;
             let state = self.block(pos);
+            if touched_water {
+                self.player
+                    .fluids
+                    .interaction
+                    .visited_fluid_during_movement(horizon_world::fluid::FluidKind::Water);
+            }
             self.check_fall_damage(fall_dy, on_ground, state, pos)?;
         }
         Ok(())
+    }
+    /// `Entity.checkInsideBlocks`' fluid half over one move: whether the player's box touches
+    /// water on the way (`visitedFluidDuringMovement`).
+    fn move_touches_water(&mut self, movement: horizon_world::entity_move::MovementRecord) -> bool {
+        use crate::block_contact::{FallBreak, FallCell};
+        use horizon_world::fluid::FluidKind;
+        let dimensions = self.player.dimensions;
+        FallBreak::along(
+            movement,
+            |at| dimensions.bounds(at),
+            |at| {
+                let fluid = self.fluid_at(at);
+                let water = matches!(fluid.kind(), FluidKind::Water | FluidKind::FlowingWater)
+                    .then(|| fluid.height_at(self, [at.x, at.y, at.z]).ok())
+                    .flatten();
+                FallCell {
+                    resets: false,
+                    water: water.map(|height| FallCell::fluid_box(at, height)),
+                }
+            },
+        )
+        .water
     }
     /// `Entity.rideTick`: clear motion and run the passenger's base tick
     /// before the local player's flight toggle and travel.
@@ -4137,23 +4223,21 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
             }
             _ => {}
         }
-        // ServerPlayer.onInsideBlock: the server's pass reports it too, as the
-        // enter_block trigger is the server's to fire.
+        if !self.damage_only() {
+            match name {
+                "minecraft:cobweb" => self.m.web_inside(),
+                "minecraft:sweet_berry_bush" => self.m.sweet_berry_bush_inside(state)?,
+                "minecraft:bubble_column" => self.m.bubble_column_inside(state, p, precise)?,
+                "minecraft:nether_portal" => self
+                    .m
+                    .player
+                    .events
+                    .push(MotionEvent::InsidePortal { pos: p }),
+                _ => {}
+            }
+        }
+        // Entity invokes ServerPlayer.onInsideBlock after BlockState.entityInside.
         self.m.player.events.push(MotionEvent::EnterBlock { state });
-        if self.damage_only() {
-            return Ok(());
-        }
-        match name {
-            "minecraft:cobweb" => self.m.web_inside(),
-            "minecraft:sweet_berry_bush" => self.m.sweet_berry_bush_inside(state)?,
-            "minecraft:bubble_column" => self.m.bubble_column_inside(state, p, precise)?,
-            "minecraft:nether_portal" => self
-                .m
-                .player
-                .events
-                .push(MotionEvent::InsidePortal { pos: p }),
-            _ => {}
-        }
         Ok(())
     }
 }

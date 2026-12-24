@@ -224,6 +224,32 @@ impl Game<'_> {
                     .filter(close),
             );
         }
+        if !self.resident_entities.general.rows.is_empty() {
+            use super::entity::Entity as _;
+            let mut cart_root = None;
+            for row in self.resident_entities.general.rows.iter() {
+                if row.id == 0
+                    || !row.is_collidable()
+                    || self
+                        .persist
+                        .removals
+                        .contains(&super::commands::Target::General(row.id))
+                {
+                    continue;
+                }
+                let b = row.bounds();
+                if !close(&b) {
+                    continue;
+                }
+                if row.mount.is_some() {
+                    let root = *cart_root.get_or_insert_with(|| self.pick_root_vehicle(c.id));
+                    if self.pick_root_vehicle(row.id) == root {
+                        continue;
+                    }
+                }
+                boxes.push(b);
+            }
+        }
         boxes
     }
     fn max_speed(&self, c: &Minecart) -> f64 {
@@ -1774,6 +1800,7 @@ impl Game<'_> {
                     let first_tick = self.carts[i].first_tick_now;
                     self.cart_fire_tick(id, i);
                     self.cart_cactus_tick(id, i);
+                    self.cart_rider_falls(id, i);
                     self.cart_lava_tick(id, i, first_tick);
                 }
             }
@@ -2686,9 +2713,10 @@ impl Game<'_> {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|c| self.gui.atlas.glyph_cell(c),
-            glyphs: self.gui.atlas.font.epoch(),
+            glyphs: (self.gui.atlas.font.epoch(), horizon_client::lang::generation()),
             font: Some(&self.gui.atlas.font),
             dynamic_visible: None,
+            simple_from: 0,
         };
         self.res
             .block_entity_render()
@@ -3977,3 +4005,7 @@ mod cart_cost_bench;
 #[cfg(test)]
 #[path = "minecarts/minecart_riders_tests.rs"]
 mod minecart_riders_tests;
+
+#[cfg(test)]
+#[path = "minecarts/rider_fall_tests.rs"]
+mod rider_fall_tests;
