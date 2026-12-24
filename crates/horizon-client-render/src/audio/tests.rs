@@ -2228,3 +2228,10 @@ fn a_failed_device_change_keeps_the_previous_recording() {
     assert!(!last.failed);
     assert_eq!(last.frames_written, 1);
 }
+
+#[cfg(feature = "audio")]
+#[test]
+fn invalid_device_buffer_limits_use_the_backend_default() {
+    assert_eq!(target_buffer_size((4096, 64), 0, |_| None), None);
+    assert_eq!(target_buffer_size((0, 0), 0, |_| Some("256".into())), None);
+}
