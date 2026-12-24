@@ -325,8 +325,9 @@ impl World for Flat {
     fn smokey(&self, _: [i32; 3]) -> bool {
         false
     }
-    fn in_tag(&self, _: &str, tag: &str, id: &str) -> bool {
+    fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         (tag == "minecraft:stone_tool_materials" && id == "minecraft:cobblestone")
+            || (registry == "jukebox_song" && tag == "example:music" && id == "minecraft:cat")
             || (tag == "minecraft:sulfur_cube_archetype/explosive" && id == "minecraft:tnt")
             || (tag == "minecraft:is_projectile"
                 && matches!(id, "minecraft:fireball" | "minecraft:arrow"))
@@ -561,6 +562,8 @@ fn jukebox_playable_predicate_needs_the_component_and_its_song() {
     assert!(item(&cat, &disc, &Flat));
     assert!(item(&either, &disc, &Flat));
     assert!(!item(&thirteen, &disc, &Flat), "cat is not 13");
+    let tagged = song("#example:music".into());
+    assert!(item(&tagged, &disc, &Flat), "cat is in the tag");
 
     let stick = ItemView {
         id: "minecraft:stick".into(),
@@ -591,6 +594,7 @@ fn jukebox_playable_predicate_needs_the_component_and_its_song() {
         "the stack's own song wins"
     );
     assert!(!item(&cat, &changed, &Flat));
+    assert!(!item(&tagged, &changed, &Flat), "13 is not in the tag");
 
     // An inline song has the component but no registry key.
     let inline = ItemView {
