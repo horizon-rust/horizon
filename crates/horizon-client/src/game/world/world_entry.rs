@@ -80,6 +80,11 @@ impl Game<'_> {
         items: &Items,
         damage: &horizon_world::damage_source::Catalog,
     ) -> Result<BoundWorld> {
+        if let Some((kind, id, why)) =
+            horizon_world::loot::condition_shape::malformed_condition(overlay)
+        {
+            return Err(Refused::new(kind, &id, why).into());
+        }
         let mut files = Definitions::load_for_world(root, overlay, content)?;
         let (tests, transformers, spawners, sulfur) = loop {
             match self.bind_definitions(&files, items, damage) {

@@ -438,6 +438,8 @@ impl Enchantment {
     }
 }
 
+#[path = "loot/condition_shape.rs"]
+pub mod condition_shape;
 #[path = "loot/context_validation.rs"]
 mod context_validation;
 #[path = "loot/holder_sets.rs"]
