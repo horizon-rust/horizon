@@ -66,8 +66,9 @@ struct GridKey {
 /// behaviours and world generation each load the collision table (and the
 /// block support table, nearly the same shapes), about 2.5 MB apiece.
 ///
-/// A table equal to a live one takes its whole list; otherwise it takes the
-/// shapes the two have in step. Either way, entries that were distinct
+/// A table equal to a live one takes its whole list; one that has nine tenths
+/// of its entries in step with a live one (the support table has a few rows of
+/// its own) takes those shapes. Either way, entries that were distinct
 /// identities stay distinct.
 pub(crate) fn share_shapes(mut shapes: Vec<VoxelShape>) -> Arc<[VoxelShape]> {
     static LIVE: Mutex<Vec<Weak<[VoxelShape]>>> = Mutex::new(Vec::new());
@@ -102,7 +103,9 @@ pub(crate) fn share_shapes(mut shapes: Vec<VoxelShape>) -> Arc<[VoxelShape]> {
         if whole {
             return table;
         }
-        if best.as_ref().is_none_or(|(most, _)| matched > *most) {
+        // A table that is mostly its own keeps the storage its entries share.
+        if matched * 10 >= shapes.len() * 9 && best.as_ref().is_none_or(|(most, _)| matched > *most)
+        {
             best = Some((matched, taken));
         }
     }
@@ -536,26 +539,30 @@ mod share_tests {
         .unwrap()
     }
 
+    /// `first`, then twenty rows every table here has.
+    fn table(first: &[f64]) -> Arc<[VoxelShape]> {
+        let rows = (1..=20).map(|row| f64::from(row) / 64.0);
+        share_shapes(first.iter().copied().chain(rows).map(cube).collect())
+    }
+
     #[test]
     fn equal_tables_share_shapes_and_keep_identities_apart() {
-        let table = |heights: &[f64]| share_shapes(heights.iter().map(|h| cube(*h)).collect());
-        let first = table(&[0.25, 0.5, 0.5, 0.75]);
+        let first = table(&[0.5, 0.75, 0.75]);
         assert!(!first[1].same_identity(&first[2]));
-        assert!(Arc::ptr_eq(&first, &table(&[0.25, 0.5, 0.5, 0.75])));
+        assert!(Arc::ptr_eq(&first, &table(&[0.5, 0.75, 0.75])));
         // A table with a row of its own shares the others in step.
-        let other = table(&[0.25, 0.125, 0.5, 0.5, 0.75]);
+        let other = table(&[0.5, 0.875, 0.75, 0.75]);
         for (mine, theirs) in [(0, 0), (2, 1), (3, 2), (4, 3)] {
             assert!(other[mine].same_identity(&first[theirs]));
         }
-        assert_eq!(other[1].bounds().unwrap().max(Axis::Y), 0.125);
+        assert_eq!(other[1].bounds().unwrap().max(Axis::Y), 0.875);
     }
 
     #[test]
     fn several_live_tables_never_give_two_entries_one_identity() {
-        let table = |heights: &[f64]| share_shapes(heights.iter().map(|h| cube(*h)).collect());
-        let _first = table(&[0.3, 0.6, 0.3]);
-        let _second = table(&[0.6, 0.3]);
-        let third = table(&[0.3, 0.3]);
+        let _first = table(&[0.4, 0.6, 0.4]);
+        let _second = table(&[0.6, 0.4]);
+        let third = table(&[0.4, 0.4]);
         assert!(!third[0].same_identity(&third[1]));
     }
 }
