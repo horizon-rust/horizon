@@ -48,13 +48,24 @@ pub(crate) const DEFAULT_GROUP_MEMORY_MIB: u32 = 1024;
 const MAX_LOG_INPUT: usize = 5 + 4096;
 
 /// The guest's reason for a refusal, from its reply at the start of `reply` (a length and the
-/// text). Cut like a log line: the length is the guest's, so it could name its whole memory.
+/// text). Cut like a log line: the length is the guest's, so it could name its whole memory. A
+/// cut reason ends at a whole character and says so with `…`.
 fn refusal_reason(reply: &[u8]) -> String {
+    const MOST: usize = MAX_LOG_INPUT - 5;
     let Some((length, text)) = reply.split_first_chunk::<4>() else {
         return "refused".into();
     };
-    let length = (u32::from_le_bytes(*length) as usize).min(MAX_LOG_INPUT - 5);
-    String::from_utf8_lossy(&text[..length.min(text.len())]).into_owned()
+    let length = u32::from_le_bytes(*length) as usize;
+    let text = &text[..length.min(text.len())];
+    if text.len() <= MOST {
+        return String::from_utf8_lossy(text).into_owned();
+    }
+    let mut cut = MOST - '…'.len_utf8();
+    // Back over continuation bytes, to where a character starts.
+    while cut > 0 && text[cut] & 0xC0 == 0x80 {
+        cut -= 1;
+    }
+    format!("{}…", String::from_utf8_lossy(&text[..cut]))
 }
 
 /// Decodes a `HOST_LOG` payload into its level and text: a leading level byte (1..=5) marks
@@ -1907,5 +1918,27 @@ impl WasmMod {
         #[cfg(feature = "test-copy-probe")]
         crate::copy_probe::record(false, output.len());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn reply(text: &str) -> Vec<u8> {
+        [&(text.len() as u32).to_le_bytes()[..], text.as_bytes()].concat()
+    }
+
+    #[test]
+    fn a_long_refusal_is_cut_at_a_whole_character() {
+        assert_eq!(refusal_reason(&reply("no room")), "no room");
+        let most = "a".repeat(4096);
+        assert_eq!(refusal_reason(&reply(&most)), most);
+        // Three-byte characters across the limit.
+        let long = "€".repeat(1400);
+        assert_eq!(
+            refusal_reason(&reply(&long)),
+            format!("{}…", "€".repeat(1364))
+        );
     }
 }
