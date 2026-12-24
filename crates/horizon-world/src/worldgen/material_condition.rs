@@ -421,7 +421,6 @@ pub struct Facts {
     pub low: i32,
     pub high: i32,
     pub above_surface: Option<bool>,
-    pub below_floors: bool,
 }
 impl<R: RandomSource> Clone for Kind<R>
 where
@@ -518,16 +517,26 @@ where
     }
 }
 impl<R: RandomSource> Compiled<R> {
+    /// A provider can fail even when the guarded rule returns no block.
+    fn queries_provider(&self) -> bool {
+        match &self.kind {
+            Kind::Biome(_)
+            | Kind::BiomeIds(_)
+            | Kind::Simple(
+                MaterialCondition::Temperature | MaterialCondition::AbovePreliminarySurface,
+            ) => true,
+            Kind::Not(child) => child.queries_provider(),
+            _ => false,
+        }
+    }
     /// The value `facts` decide for this condition at every position they
     /// cover. Conditions read the position and the world, never change them,
     /// so one decided in advance gives what testing it would.
-    fn decided(&self, facts: Facts) -> Option<bool> {
+    fn decided(&self, facts: Facts, below_floors: bool) -> Option<bool> {
         match &self.kind {
             Kind::Constant(value) => Some(*value),
             Kind::Simple(MaterialCondition::AbovePreliminarySurface) => facts.above_surface,
-            Kind::Simple(MaterialCondition::StoneDepth { ceiling: false, .. })
-                if facts.below_floors =>
-            {
+            Kind::Simple(MaterialCondition::StoneDepth { ceiling: false, .. }) if below_floors => {
                 Some(false)
             }
             Kind::Gradient { low, high, .. } => {
@@ -539,7 +548,7 @@ impl<R: RandomSource> Compiled<R> {
                     None
                 }
             }
-            Kind::Not(child) => child.decided(facts).map(|value| !value),
+            Kind::Not(child) => child.decided(facts, below_floors).map(|value| !value),
             _ => None,
         }
     }
@@ -563,9 +572,7 @@ impl<R: RandomSource> Compiled<R> {
                     add_surface_depth: *add_surface_depth,
                     secondary_depth_range: *secondary_depth_range,
                 };
-                if !floors.contains(&range) {
-                    floors.push(range);
-                }
+                floors.push(range);
             }
             Kind::Not(child) => child.inputs(starts, surface, floors),
             _ => {}

@@ -1031,10 +1031,6 @@ where
                     // pending-update flag.
                     let filled = (col_top + 1) as usize;
                     let bottom = index(xi, 0, zi);
-                    // `note_skipped` only clears a flag that is read right
-                    // after a substance, so one call after the column's last
-                    // skipped cells leaves what a call per cell left.
-                    let mut skipped = false;
                     for (i, (&value, cell)) in density[bottom..bottom + filled]
                         .iter()
                         .zip(&mut cells)
@@ -1042,16 +1038,15 @@ where
                     {
                         if value > 0.0 {
                             *cell = NoiseCellView::Solid;
-                            skipped = true;
+                            aquifer.note_skipped();
                             continue;
                         }
                         let y = by0.wrapping_add(i as i32);
                         if air_above.is_some_and(|limit| y > limit) {
                             *cell = NoiseCellView::Air;
-                            skipped = true;
+                            aquifer.note_skipped();
                             continue;
                         }
-                        skipped = false;
                         *cell = match aquifer.compute_substance(
                             worker.sampler_context_mut(),
                             [bx, y, bz],
@@ -1064,9 +1059,6 @@ where
                                 NoiseCellView::Fluid(state)
                             }
                         };
-                    }
-                    if skipped {
-                        aquifer.note_skipped();
                     }
                     if filled < air_from {
                         cells[filled..air_from].fill(NoiseCellView::Air);

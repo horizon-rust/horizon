@@ -326,7 +326,7 @@ where
     /// with what can no longer produce a block, and a sequence stops at its
     /// first child that always produces one. For every position the facts
     /// cover it gives the block the whole rule gives.
-    fn specialize(&self, facts: Facts) -> Self {
+    fn specialize(&self, facts: Facts, below_floors: bool) -> Self {
         match self {
             Self::Empty => Self::Empty,
             Self::Block(block) => Self::Block(*block),
@@ -353,11 +353,19 @@ where
                     two_d: *two_d,
                 }
             }
-            Self::Condition { condition, rule } => match condition.decided(facts) {
+            Self::Condition { condition, rule } => match condition.decided(facts, below_floors) {
                 Some(false) => Self::Empty,
-                Some(true) => rule.specialize(facts),
-                None => match rule.specialize(facts) {
-                    Self::Empty => Self::Empty,
+                Some(true) => rule.specialize(facts, below_floors),
+                None => match rule.specialize(facts, below_floors) {
+                    // Preserve the outer query when only the new floor shortcut
+                    // eliminated its child. A failed provider must still stop generation.
+                    Self::Empty
+                        if !below_floors
+                            || !condition.queries_provider()
+                            || matches!(rule.specialize(facts, false), Self::Empty) =>
+                    {
+                        Self::Empty
+                    }
                     rule => Self::Condition {
                         condition: condition.clone(),
                         rule: Box::new(rule),
@@ -367,7 +375,7 @@ where
             Self::Sequence(children) => {
                 let mut result = Vec::new();
                 for child in children {
-                    let child = child.specialize(facts);
+                    let child = child.specialize(facts, below_floors);
                     if matches!(child, Self::Empty) {
                         continue;
                     }
@@ -587,7 +595,15 @@ impl SurfaceVariants {
         rule.inputs(&mut starts, &mut surface, &mut floors);
         starts.sort_unstable();
         starts.dedup();
-        floors.sort_by_key(|range| range.secondary_depth_range != 0);
+        floors.sort_unstable_by_key(|r| {
+            (
+                r.secondary_depth_range != 0,
+                r.secondary_depth_range,
+                r.add_surface_depth,
+                r.offset,
+            )
+        });
+        floors.dedup();
         let starts = starts.into_boxed_slice();
         let sides = if surface { 2 } else { 1 } + usize::from(!floors.is_empty());
         Self {
@@ -702,9 +718,8 @@ where
             low,
             high,
             above_surface: variants.surface.then_some(above),
-            below_floors,
         };
-        let rule = match self.rules[variants.base].specialize(facts) {
+        let rule = match self.rules[variants.base].specialize(facts, below_floors) {
             CompiledRule::Empty => None,
             rule => {
                 variants.retained_units =

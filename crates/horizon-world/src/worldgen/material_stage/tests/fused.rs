@@ -174,6 +174,17 @@ impl MaterialSurfaceQueries for Columns {
     fn biome(&mut self, _: BlockPos) -> Result<Option<Arc<str>>, MaterialRuleError> {
         Ok(Some(Arc::from(self.biome)))
     }
+    fn cold_enough_to_snow(
+        &mut self,
+        _: &str,
+        position: BlockPos,
+        _: i32,
+    ) -> Result<bool, MaterialRuleError> {
+        if position.y == MIN_Y + HEIGHT - 2 {
+            return Err(MaterialRuleError::BiomeQueryFailed);
+        }
+        Ok(true)
+    }
     fn surface_depth(&mut self, x: i32, z: i32) -> i32 {
         (6.0 * hash(self.salt, [x, 0, z])) as i32
     }
@@ -536,4 +547,41 @@ fn fused_terrain_matches_a_per_block_walk_around_the_end_of_floor_depths() {
             assert_same(&case.fused(&rule, &mut shared), &expected);
         }
     }
+}
+
+#[test]
+fn a_floor_cutoff_keeps_the_outer_temperature_error_on_the_second_block() {
+    let registry = registry();
+    let case = Case::new(0, "minecraft:plains", &registry);
+    let rule = MaterialRule::Sequence(vec![
+        condition(
+            MaterialCondition::Temperature,
+            condition(stone_depth(0, false, 0), MaterialRule::Block(GRASS)),
+        ),
+        MaterialRule::Block(STONE),
+    ]);
+    let result = build_terrain_fused::<LegacyRandom, _, _>(
+        &mut chunk(&registry, MIN_Y - 1),
+        &rule,
+        &mut None,
+        FusedTerrainInputs {
+            generation: Case::generation(),
+            noise_volume: Case::volume(),
+            root: case.root(),
+            surface: case.columns(),
+            preliminary_surface: case.preliminary(),
+            density_context: &mut SamplerContext::default(),
+        },
+        &test_extensions(case.root()),
+        WATER,
+        &horizon_core::density::ConstantSampler(1.0),
+        &mut case.pools(),
+        &CarvingMask::new(MIN_Y, MIN_Y + HEIGHT - 1).unwrap(),
+        &case.blocks,
+        |_| true,
+    );
+    assert!(matches!(
+        result,
+        Err(SurfaceError::Rule(MaterialRuleError::BiomeQueryFailed))
+    ));
 }
