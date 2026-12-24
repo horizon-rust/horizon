@@ -707,7 +707,7 @@ impl Launcher {
                 ))
                 .mt(px(4.)),
             );
-        let internet = self.glass_internet(port, cx);
+        let internet = self.glass_router_and_internet(port, cx);
         let mut card = glass::plate(radius::PANEL)
             .flex()
             .flex_col()
@@ -730,7 +730,7 @@ impl Launcher {
                         .flex()
                         .items_center()
                         .gap(px(12.))
-                        .child(self.head(&p.uuid, 28.).rounded(px(7.)))
+                        .child(self.head(&p.uuid, 28., 7.))
                         .child(
                             ui::text(14., FontWeight::NORMAL, ink::FULL)
                                 .flex_1()
@@ -915,7 +915,7 @@ impl Launcher {
 
     /// A switch with its name and note: a `SettingRow` in the glass look, the switch first in
     /// the other.
-    pub(super) fn toggle_row(&self, name: &str, about: String, toggle: Stateful<Div>) -> Div {
+    pub(crate) fn toggle_row(&self, name: &str, about: String, toggle: Stateful<Div>) -> Div {
         let t = self.theme;
         if t.glass {
             return glass_setting_row(name, about, None, toggle.into_any_element());

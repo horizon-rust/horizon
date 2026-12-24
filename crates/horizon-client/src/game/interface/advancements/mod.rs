@@ -222,6 +222,33 @@ struct PendingCompletion {
     superseded: bool,
 }
 
+/// The advancement tree another thread reads while the world opens
+/// (`prefetch_advancement_tree`), or the one its first reader read without that thread.
+#[derive(Default)]
+pub(super) struct TreeLoad {
+    thread: std::sync::Mutex<Option<std::thread::JoinHandle<Arc<Tree>>>>,
+    tree: std::sync::OnceLock<Arc<Tree>>,
+}
+impl TreeLoad {
+    fn thread(&self) -> std::sync::MutexGuard<'_, Option<std::thread::JoinHandle<Arc<Tree>>>> {
+        self.thread.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn started(&self) -> bool {
+        self.tree.get().is_some() || self.thread().is_some()
+    }
+    /// The tree, once the thread has read it; `read` here when there is none or it failed.
+    fn wait(&self, read: impl FnOnce() -> Arc<Tree>) -> Arc<Tree> {
+        self.tree
+            .get_or_init(|| {
+                let thread = self.thread().take();
+                thread
+                    .and_then(|thread| thread.join().ok())
+                    .unwrap_or_else(read)
+            })
+            .clone()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct AdvState {
     pub(super) tree: Arc<Tree>,
@@ -257,9 +284,9 @@ pub(super) struct AdvState {
     pub(super) changed: BTreeSet<usize>,
     pub(super) unlocked: Vec<String>,
     pub(super) announced: Vec<(Option<u128>, Text)>,
-    /// The tree being read on another thread since the world opened
-    /// (`prefetch_advancement_tree`), taken by the first `advancement_tree`.
-    pub(super) pending_tree: Option<std::thread::JoinHandle<Arc<Tree>>>,
+    /// The tree being read since the world opened, until the first `advancement_tree`
+    /// puts it in `tree`.
+    pub(super) pending_tree: TreeLoad,
     /// `inventory_changed`'s criteria by item, built for `tree`.
     inventory_index: Option<(Arc<Tree>, Arc<adv::InventoryIndex>)>,
     /// Reusable candidate list for `tick_advancements` so matching ticks avoid allocating.
@@ -272,7 +299,7 @@ impl AdvState {
     /// Drop the prefetched tree and the index built for the old one (a
     /// `/reload` rebuilt the tree).
     pub(super) fn reset_tree(&mut self) {
-        self.pending_tree = None;
+        self.pending_tree = TreeLoad::default();
         self.inventory_index = None;
         self.reloads = self.reloads.wrapping_add(1);
     }
@@ -290,11 +317,10 @@ impl adv::World for View<'_, '_> {
     fn entity_view(&self, who: Who) -> Option<EntityView> {
         use super::commands::Target;
         match who {
-            Who::Player => self
-                .0
-                .player
-                .as_ref()
-                .map(|_| self.0.entity_view_asking(Target::Player, adv::FactsAsked::ALL)),
+            Who::Player => self.0.player.as_ref().map(|_| {
+                self.0
+                    .entity_view_asking(Target::Player, adv::FactsAsked::ALL)
+            }),
             Who::Mob(id) => self
                 .0
                 .mobs
@@ -395,7 +421,7 @@ impl adv::World for View<'_, '_> {
         match registry {
             "item" => items.item_in_tag(tag, id),
             "block" => items.block_in_tag(tag, id),
-            "entity_type" => self.0.res.mob_data().entity_has(tag, id),
+            "entity_type" => self.0.entity_type_is(tag, id),
             "worldgen/biome" => self.0.res.mob_data().biome_has(tag, id),
             "worldgen/structure" => vanilla_structure_tags(&self.0.options.resources)
                 .get(tag)
@@ -690,17 +716,21 @@ impl Game<'_> {
         }
         self.ui.registries.advancements = self.adv.tree.list.iter().map(|a| a.id.clone()).collect();
     }
+    /// The advancement tree for a reader that only borrows the game: waits for the prefetch as
+    /// `advancement_tree` does, and leaves putting the tree in place to it.
+    pub(super) fn loaded_advancement_tree(&self) -> Arc<Tree> {
+        if !self.adv.tree.list.is_empty() {
+            return self.adv.tree.clone();
+        }
+        self.adv
+            .pending_tree
+            .wait(|| Tree::shared(&self.options.resources.join("data"), &self.pack_files()))
+    }
     /// The advancement tree, loaded once.
     pub(super) fn advancement_tree(&mut self) -> Arc<Tree> {
         if self.adv.tree.list.is_empty() {
-            let tree = match self.adv.pending_tree.take().map(|h| h.join()) {
-                Some(Ok(tree)) => tree,
-                _ => {
-                    let overlay = self.pack_files();
-                    Tree::shared(&self.options.resources.join("data"), &overlay)
-                }
-            };
-            self.adv.tree = tree;
+            self.adv.tree = self.loaded_advancement_tree();
+            self.adv.pending_tree = TreeLoad::default();
             self.sync_advancement_registries();
             // With the tree, while the world loads: built on the first
             // inventory change it cost that tick ~10 ms.
@@ -731,7 +761,7 @@ impl Game<'_> {
     /// loads. The first tick's first criterion trigger used to read and parse
     /// all of them on the game thread (about 60 ms).
     pub(super) fn prefetch_advancement_tree(&mut self, stack: &super::functions::PackStack) {
-        if !self.adv.tree.list.is_empty() || self.adv.pending_tree.is_some() {
+        if !self.adv.tree.list.is_empty() || self.adv.pending_tree.started() {
             return;
         }
         let data = self.options.resources.join("data");
@@ -751,7 +781,7 @@ impl Game<'_> {
             Some(tables) => tables.filters.clone(),
             None => super::functions::pack_filters(stack),
         };
-        self.adv.pending_tree = std::thread::Builder::new()
+        *self.adv.pending_tree.thread() = std::thread::Builder::new()
             .name("horizon-advancements".into())
             .spawn(move || {
                 Tree::shared(
@@ -824,7 +854,7 @@ impl Game<'_> {
                     position: g.position,
                     on_fire: body.is_some_and(|p| p.fire_ticks > 0),
                     sneaking: g.sneaking,
-                    input_sneak: g.input & 32 != 0,
+                    input: adv::InputView::from_flags(g.input),
                     sprinting: g.sprinting,
                     swimming: body.is_some_and(|p| p.swimming),
                     // `Abilities.flying`: the guest's own, as the client's toggle and the mods left it (the
@@ -1057,10 +1087,17 @@ impl Game<'_> {
             return EntityView::default();
         };
         let mut eq: [Option<ItemView>; 7] = Default::default();
-        eq[0] = self.held().map(|s| item_view(s, &self.items().component_defaults));
-        eq[1] = self.offhand.as_ref().map(|s| item_view(s, &self.items().component_defaults));
+        eq[0] = self
+            .held()
+            .map(|s| item_view(s, &self.items().component_defaults));
+        eq[1] = self
+            .offhand
+            .as_ref()
+            .map(|s| item_view(s, &self.items().component_defaults));
         for (i, a) in self.armor.iter().enumerate() {
-            eq[2 + i] = a.as_ref().map(|s| item_view(s, &self.items().component_defaults));
+            eq[2 + i] = a
+                .as_ref()
+                .map(|s| item_view(s, &self.items().component_defaults));
         }
         let vehicle = self.riding.and_then(|id| {
             self.mobs
@@ -1099,8 +1136,9 @@ impl Game<'_> {
             // Entity.isOnFire on a server: remainingFireTicks (players aren't fire immune).
             on_fire: p.fire_ticks > 0,
             sneaking: p.pose == horizon_client::pose::Pose::Crouching,
-            // Input.shift: the held key, as `BlockItem.place`'s sneaking reads it.
-            input_sneak: self.keys.held(Action::Sneak),
+            // Input: the held keys, as `ServerboundPlayerInputPacket` sends
+            // them (`Input.shift` being the sneak key).
+            input: self.player_input(),
             sprinting: p.sprinting,
             swimming: p.pose == horizon_client::pose::Pose::Swimming,
             flying: p.flying,
@@ -1129,12 +1167,33 @@ impl Game<'_> {
             ..Default::default()
         }
     }
+    /// The acting player's held inputs: the window player's held keys, or
+    /// the acting guest's client-input flags while a guest acts (the keys
+    /// left behind then hold only the guest's sneak, `turns.rs`).
+    fn player_input(&self) -> adv::InputView {
+        if let Some(conn) = self.lan_acting
+            && let Some(host) = self.lan.as_ref()
+            && let Some(g) = host.hub.guests.iter().find(|g| g.conn == conn)
+        {
+            return adv::InputView::from_flags(g.input);
+        }
+        adv::InputView {
+            forward: self.keys.held(Action::Forward),
+            backward: self.keys.held(Action::Back),
+            left: self.keys.held(Action::Left),
+            right: self.keys.held(Action::Right),
+            jump: self.keys.held(Action::Jump),
+            shift: self.keys.held(Action::Sneak),
+            sprint: self.keys.held(Action::Sprint),
+        }
+    }
     /// The player as a passenger of the vehicle `id` (`Entity.getPassengers`).
     fn rider_entity(&self, id: u32) -> Option<EntityView> {
         let p = self.player.as_ref().filter(|_| self.riding == Some(id))?;
         Some(EntityView {
             kind: "minecraft:player".into(),
             position: [p.position.x, p.position.y, p.position.z],
+            input: self.player_input(),
             supporting_block: p.ground.supporting_block.map(|b| [b.x, b.y, b.z]),
             gamemode: Some(self.mode.name().to_owned()),
             entity_tags: Some(
@@ -1146,10 +1205,33 @@ impl Game<'_> {
             ..Default::default()
         })
     }
+    /// The known movement of the player that sits first on `vehicle`
+    /// (`getControllingPassenger() instanceof Player`): the acting player's,
+    /// or that guest's. None when a mob or nobody sits first.
+    fn controlling_movement(&self, vehicle: u32) -> Option<Vec3> {
+        let &(_, first, player) = self.seated_passengers(vehicle).first()?;
+        if !player {
+            return None;
+        }
+        if first == self.lan_acting_entity.unwrap_or(0) {
+            return Some(self.known_player_movement());
+        }
+        let guests = &self.lan.as_ref()?.hub.guests;
+        let [x, y, z] = guests.find_entity(first as i32, |_| true)?.known_movement;
+        Some(Vec3::new(x, y, z))
+    }
     /// A boat as the predicates see it: its type, and its passengers (the
-    /// mobs seated on it, then the player riding it).
+    /// mobs seated on it, then the player riding it). Its known movement is
+    /// its driver's when a player drives it, else its own velocity
+    /// (`Entity.getKnownMovement`).
     pub(super) fn boat_entity(&self, b: &super::boats::Boat) -> EntityView {
+        let v = self.controlling_movement(b.id).unwrap_or(b.velocity);
+        let movement = adv::MovementView {
+            per_tick: [v.x, v.y, v.z],
+            fall_distance: b.fall_distance,
+        };
         EntityView {
+            movement: Some(movement),
             kind: b.entity_type(),
             position: [b.position.x, b.position.y, b.position.z],
             on_ground: b.on_ground,
@@ -1251,7 +1333,10 @@ impl Game<'_> {
             finalize::FEET,
             m.extra.slot_id(horizon_items::equipment::FEET),
         );
-        equipment[6] = m.extra.body_stack().map(|s| item_view(s, &self.items().component_defaults));
+        equipment[6] = m
+            .extra
+            .body_stack()
+            .map(|s| item_view(s, &self.items().component_defaults));
         // Only the new snapshot is adopted; the existing view fields stay as
         // constructed above. Body and other view consumers stay unprojected.
         for (view, slot) in equipment[..6].iter_mut().zip([
@@ -1311,18 +1396,19 @@ impl Game<'_> {
             super::persist::add_passengers(&mut tag, riders);
             tag
         });
-        let movement = (m.extra.mount.is_none()
-            && m.rider.is_none()
-            && self.riding != Some(m.id)
-            && self.lan.as_ref().is_none_or(|host| {
-                host.hub
-                    .guests
-                    .iter()
-                    .all(|guest| guest.vehicle != Some(m.id))
-            }))
-        .then_some(adv::MovementView {
-            per_tick: [m.velocity.x, m.velocity.y, m.velocity.z],
-            fall_distance: m.fall_distance,
+        // `Entity.getKnownMovement`: a living mount a player controls takes
+        // that player's movement, any other its own (`getDeltaMovement`). A
+        // mob that is itself a passenger keeps no movement view here.
+        let movement = m.extra.mount.is_none().then(|| {
+            let controlled = m.alive() && horizon_client::mobs::equine::controlled(m);
+            let v = controlled
+                .then(|| self.controlling_movement(m.id))
+                .flatten()
+                .unwrap_or(m.velocity);
+            adv::MovementView {
+                per_tick: [v.x, v.y, v.z],
+                fall_distance: m.fall_distance,
+            }
         });
         EntityView {
             movement,
@@ -2547,7 +2633,8 @@ impl Game<'_> {
             }
         };
         for_each_entity!(entity_lists_of!(self), e => {
-            if !e.is_removed() {
+            // `ProjectileUtil.getEntityHitResult`: `e -> !e.isSpectator()`.
+            if !e.is_removed() && !e.is_spectator() {
                 offer(e.selector_target(), e.bounds());
             }
         });
@@ -3026,7 +3113,9 @@ impl Game<'_> {
             return;
         };
         let me = self.player_entity_for("minecraft:bee_nest_destroyed");
-        let tool = tool.map(|s| item_view(s, &self.items().component_defaults)).unwrap_or_default();
+        let tool = tool
+            .map(|s| item_view(s, &self.items().component_defaults))
+            .unwrap_or_default();
         self.trigger("minecraft:bee_nest_destroyed", move |c, w| {
             let pctx = adv::Entities {
                 this: Some(&me),
@@ -3315,7 +3404,7 @@ impl Game<'_> {
                 }
             }
         }
-        self.draw_item(batch, icon, x + 8.0, y + 8.0);
+        self.draw_fake_item(batch, icon, x + 8.0, y + 8.0);
     }
 }
 /// Assign free slots in `0..Game::TOAST_SLOTS` to queued toasts in FIFO order.
@@ -3555,11 +3644,13 @@ impl Game<'_> {
                 log::warn!("Unknown advancement {id}");
                 continue;
             };
-            // The client only shows whether a criterion is obtained, not when.
+            // Keep when each criterion was obtained, in the save format, so
+            // a progress read can report the real date the server sent.
             let obtained: BTreeMap<String, String> = criteria
                 .into_iter()
-                .filter(|(_, at)| at.is_some())
-                .map(|(name, _)| (name, String::new()))
+                .filter_map(|(name, at)| {
+                    at.map(|millis| (name, adv::date_text(millis.div_euclid(1000))))
+                })
                 .collect();
             self.adv.progress.criteria.insert(id, obtained);
             self.adv.progress.memo = None;
@@ -3927,6 +4018,124 @@ mod tests {
                 "minecraft:speed": {"amplifier": 0, "duration": {"max": 399}}
             })
         ));
+    }
+
+    /// `Entity.getKnownMovement`: a mount a player controls (saddled, with
+    /// the player on it) is read with its controller's movement, not its
+    /// own velocity.
+    #[test]
+    #[ignore = "daily"]
+    fn a_controlled_mounts_movement_is_its_players() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let kind = game.res.mob_types()["minecraft:horse"].clone();
+            let mut horse =
+                horizon_client::mobs::Mob::new(32400, kind, Vec3::new(0.5, 64.0, 5.5), 0.0);
+            horse.extra.set_saddled(true);
+            horse.rider = Some(horizon_client::mobs::equine::Rider::default());
+            horse.velocity = Vec3::new(0.0, 0.0, 9.0);
+            horse.fall_distance = 2.5;
+            game.mobs.push(horse);
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 5.5))
+                    .unwrap(),
+            );
+            game.previous_position = Vec3::new(0.0, 64.0, 5.5);
+            game.riding = Some(32400);
+            let view = game.mob_entity(&game.mobs[0]);
+            assert_eq!(
+                view.movement.map(|m| (m.per_tick, m.fall_distance)),
+                Some(([0.5, 0.0, 0.0], 2.5)),
+                "the controller's move (0.5 a tick), the mount's fall distance"
+            );
+            assert!(adv::entity(
+                &serde_json::json!({"minecraft:movement": {"speed": 10.0}}),
+                &view,
+                &View(game),
+                view.position,
+            ));
+        });
+    }
+
+    /// A boat the window player rides alone is read with that player's
+    /// move, not the boat's own velocity.
+    #[test]
+    #[ignore = "daily"]
+    fn a_driven_boats_movement_is_the_window_players() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let at = Vec3::new(0.5, 64.0, 5.5);
+            let mut boat = super::super::boats::Boat::new(32430, "oak".into(), at, 0.0);
+            boat.velocity = Vec3::new(0.0, 0.0, 9.0);
+            game.boats.push(boat);
+            game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
+            game.previous_position = Vec3::new(0.0, 64.0, 5.5);
+            game.riding = Some(32430);
+            let view = game.boat_entity(&game.boats[0]);
+            assert_eq!(view.movement.map(|m| m.per_tick), Some([0.5, 0.0, 0.0]));
+        });
+    }
+
+    /// `Entity.getKnownMovement` fallback: a mount ridden without being
+    /// controlled (unsaddled here, its rider holding no stick on a pig)
+    /// is read with its own velocity, not left without movement.
+    #[test]
+    #[ignore = "daily"]
+    fn an_uncontrolled_mount_reads_its_own_velocity() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let kind = game.res.mob_types()["minecraft:horse"].clone();
+            let mut horse =
+                horizon_client::mobs::Mob::new(32420, kind, Vec3::new(0.5, 64.0, 5.5), 0.0);
+            horse.rider = Some(horizon_client::mobs::equine::Rider::default());
+            horse.velocity = Vec3::new(0.25, 0.0, 0.0);
+            horse.fall_distance = 1.5;
+            game.mobs.push(horse);
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 5.5))
+                    .unwrap(),
+            );
+            game.previous_position = Vec3::new(0.0, 64.0, 5.5);
+            game.riding = Some(32420);
+            let view = game.mob_entity(&game.mobs[0]);
+            assert_eq!(
+                view.movement.map(|m| (m.per_tick, m.fall_distance)),
+                Some(([0.25, 0.0, 0.0], 1.5)),
+                "the uncontrolled mount's own velocity"
+            );
+        });
+    }
+
+    /// `PlayerPredicate.lookingAt`: the ray's entity test is
+    /// `e -> !e.isSpectator()`, so a spectator in the crosshair is passed
+    /// through to what stands behind it.
+    #[test]
+    #[ignore = "daily"]
+    fn looking_at_passes_through_a_spectator_to_whats_behind() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5))
+                    .unwrap(),
+            );
+            game.yaw = 0.0;
+            game.pitch = 0.0;
+            // A spectator player mob (its flag set from the tab list,
+            // `tick_entities`); a zombie stands in here so the kind tells
+            // the two apart.
+            let ghost_kind = game.res.mob_types()["minecraft:zombie"].clone();
+            let mut ghost =
+                horizon_client::mobs::Mob::new(32410, ghost_kind, Vec3::new(0.5, 64.0, 5.5), 0.0);
+            ghost.extra.spectator = true;
+            game.mobs.push(ghost);
+            let pig_kind = game.res.mob_types()["minecraft:pig"].clone();
+            game.mobs.push(horizon_client::mobs::Mob::new(
+                32411,
+                pig_kind,
+                Vec3::new(0.5, 65.0, 9.5),
+                0.0,
+            ));
+            let seen = game
+                .looking_at_entity()
+                .expect("the pig behind the spectator");
+            assert_eq!(seen.kind, "minecraft:pig");
+        });
     }
 
     #[test]
@@ -4651,8 +4860,8 @@ mod custom_data_equipment_tests {
                         failures.push((i, pattern, actual, want));
                     }
                 }
-                // Existing non-equipment views are unprojected and retain unsupported legacy behavior.
-                assert!(game.loot_item_filter(&item_predicate("{h289:99b}"), &stack));
+                // A plain stack is matched on its custom data too.
+                assert!(!game.loot_item_filter(&item_predicate("{h289:99b}"), &stack));
                 assert_eq!(game.world.game_time, clock, "zero observation ticks");
             }
             assert!(
@@ -4921,7 +5130,10 @@ mod item_predicate_tests {
             let pred = json!({"items": "minecraft:iron_sword", "components": components});
             assert_eq!(adv::item(&pred, &plain, &Nowhere), want, "{components}");
         }
-        let patched = stack("minecraft:iron_sword", &[("minecraft:max_damage", json!(300))]);
+        let patched = stack(
+            "minecraft:iron_sword",
+            &[("minecraft:max_damage", json!(300))],
+        );
         let patched = item_view(&patched, &defaults);
         assert!(!adv::item(
             &json!({"components": {"minecraft:max_damage": 250}}),

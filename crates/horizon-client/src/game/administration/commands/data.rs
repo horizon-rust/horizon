@@ -128,6 +128,9 @@ impl Game<'_> {
     pub(in crate::game) fn command_target_nbt(&mut self, t: Target) -> Option<Tag> {
         self.in_read_target_level(t, |g| {
             let mut body = g.entity_nbt_in_level(t)?;
+            if !matches!(t, Target::Mob(_) | Target::Guest(_) | Target::General(_)) {
+                g.put_saved_passenger_position(&mut body, t);
+            }
             if !matches!(
                 t,
                 Target::Mob(_)
@@ -348,7 +351,12 @@ impl Game<'_> {
                 tag
             }
             Target::Projectile(id) => {
-                let p = self.creatures.projectiles.iter().find(|p| p.id == id)?.clone();
+                let p = self
+                    .creatures
+                    .projectiles
+                    .iter()
+                    .find(|p| p.id == id)?
+                    .clone();
                 self.projectile_nbt(&p)?
             }
             Target::Crystal(id) => {
@@ -863,7 +871,7 @@ impl Game<'_> {
                 let (no_gravity, drop_item) = entity_nbt::falling_block_flags(&tag);
                 let damage = horizon_client::falling_block::Damage::from_nbt(
                     &tag,
-                    self.res.facts().get(state).name.ends_with("anvil"),
+                    self.res.behaviours().is_anvil_tag(state),
                 );
                 let uuid = self.uuid_for(id);
                 let index = self
@@ -2303,9 +2311,11 @@ mod tests {
             game.block_ticks
                 .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
                 .unwrap();
-            assert!(!game.run_command(
-                "data modify block 4 200 4 fz.a[0] prepend string storage fz:probe"
-            ));
+            assert!(
+                !game.run_command(
+                    "data modify block 4 200 4 fz.a[0] prepend string storage fz:probe"
+                )
+            );
             let lines = game.ui.chat.recent_lines(4);
             assert!(
                 lines.iter().any(|l| l == "Expected a value: got {}"),

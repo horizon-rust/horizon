@@ -110,6 +110,22 @@ carry rather than reading back intermediate ones.
 
 Native and wasm mods use the same listener ordering and cancellation rules. Wasm subscription records carry the hook name, signed priority, and receive-cancelled flag through the shared-memory Wire boundary at load time. The event's `cancelled` field crosses with its other writable fields.
 
+## Who an event is about
+
+Newer hooks carry a handle (`EntityRef`, `LivingRef`, `PlayerRef`). Older ones carry an id, and the common ones among
+them turn it into a handle: `event.player_ref(host)` for a player, `event.entity_ref(host)` for an entity.
+
+```rust,ignore
+fn living_death(&self, host: &mut dyn ServerHost, event: &mut LivingDeathEvent<'_>) -> Flow {
+    let Some(entity) = event.entity_ref(host) else { return Flow::Continue };
+    // …
+}
+```
+
+Both answer `None` once the player or entity is gone, and `player_ref` also for a fake player. Ask inside the hook: an entity id can name another entity later, so
+a mod that needs it afterwards keeps the handle, not the event. For an event without them, use `host.player(uuid)` or
+`host.entity(id)`; a `LevelHost` has neither.
+
 ## Events and shared state
 
 Each hook method takes its host, where it has one, and one event:
@@ -213,7 +229,7 @@ Client draws never advance the server's stream, so don't assume both sides draw 
 same value when predicting movement.
 
 `LevelRandomHost` provides vanilla's `Level.random` so
-mod draws come in vanilla's order. Damage listeners (`living_incoming_damage`, `living_damage_pre`, `living_damage_post`) can call `level.hit()` on their `LevelRandomHost` to borrow a `HitHost` with read-only live views of the victim (`HitHost::victim`) and causing entity (`HitHost::causing`) as `LivingView`s, plus read-only access to their attachments via `view.holder()` (writes refuse with `AttachmentError::ReadOnlyHolder`). On wasm, `level.hit()` returns `None`: live bodies cannot cross the guest boundary. `LevelTicksHost` adds scheduling through
+mod draws come in vanilla's order. Damage listeners (`living_incoming_damage`, `living_damage_pre`, `living_damage_post`) can call `level.hit()` on their `LevelRandomHost` to borrow a `HitHost` with read-only live views of the victim (`HitHost::victim`) and causing entity (`HitHost::causing`) as `LivingView`s, plus read-only access to their attachments via `view.holder()` (writes refuse with `AttachmentError::ReadOnlyHolder`). On wasm, `level.hit()` returns `None`: live bodies cannot cross the guest boundary. On a server, `level.hit_mut()` lends the same `HitHost` for writing in these hooks and `living_shield_block`: push an entity or set its velocity or invulnerable time, add or remove an effect, play a sound, send particles. They are queued, also when the hook cancels the hit: the hurt entity's own velocity and invulnerable time change before the hit goes on, the rest once it is over. `LevelTicksHost` adds scheduling through
 `schedule_block_tick` and `schedule_fluid_tick`, while
 `LevelWriteHost` adds random access, `set_block`, `set_block_property`, `play_sound` and
 `send_particles` and `level_event` (`levelEvent`, queued in order with the write's own events)
@@ -222,6 +238,17 @@ In a native `BlockPart::tick_block` callback, call `level.game_time()` on the
 `LevelWriteHost` passed to the callback. It returns `Some(tick)` in game ticks
 since the world started, using the same clock as the scheduler. It returns
 `None` if a host has no level clock. This callback host read is native-only.
+
+The level host of `living_incoming_damage` (a `LevelRandomHost`) also answers `hit_entity()` for the entity the hit is about: a read-only
+`HitEntity` snapshot of its id, position (`Entity.position`), health and maximum health
+(`LivingEntity.getHealth`/`getMaxHealth`), absorption hearts and whether it is alive. The hurt entity
+is in the middle of its own tick and the level does not own it, so the hook cannot take an entity or
+victim handle for it. The snapshot is read in the same tick, where `living_incoming_damage` runs, so a
+listener can decide the hit on the victim's own state without queueing it to a later tick: to scale
+the damage by its health fraction, read `hit_entity()`, then change `event.container` as usual.
+Only that hook reads it, and only for its call in progress: `hit_entity()` is `None` in every other hook,
+the other damage hooks (`living_damage_pre`, `living_damage_post`, `living_knockback` and the rest)
+included.
 
 Outside a write, a `LevelRef` plays level events, and their global form for every player on the server
 ([Playing level events](../how-to/world/level-events.md)).

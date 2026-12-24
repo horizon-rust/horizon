@@ -2479,6 +2479,7 @@ dependencies = [
  "horizon-optifine",
  "horizon-perf",
  "horizon-perf-format",
+ "horizon-pregen-runner",
  "horizon-protocol",
  "horizon-server-files",
  "horizon-shader-api",
@@ -2569,6 +2570,7 @@ dependencies = [
  "horizon-bench",
  "horizon-client-core",
  "horizon-client-input",
+ "horizon-client-perf",
  "horizon-client-render",
  "horizon-command",
  "horizon-core",
@@ -2586,12 +2588,12 @@ dependencies = [
  "horizon-mod-wasm",
  "horizon-narrator",
  "horizon-optifine",
- "horizon-perf",
  "horizon-perf-format",
  "horizon-protocol",
  "horizon-server-files",
  "horizon-shader-api",
  "horizon-shaders",
+ "horizon-system",
  "horizon-telemetry",
  "horizon-theme",
  "horizon-threads",
@@ -2625,6 +2627,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-client-perf"
+version = "0.1.0"
+dependencies = [
+ "fs4",
+ "horizon-bench",
+ "horizon-client-core",
+ "horizon-client-render",
+ "horizon-hooks",
+ "horizon-perf",
+ "horizon-perf-format",
+ "horizon-protocol",
+ "horizon-threads",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
 name = "horizon-client-render"
 version = "0.1.0"
 dependencies = [
@@ -2642,7 +2664,6 @@ dependencies = [
  "horizon-command",
  "horizon-controllers",
  "horizon-core",
- "horizon-engine-slots",
  "horizon-guest-stack",
  "horizon-hdr",
  "horizon-hooks",
@@ -2668,6 +2689,7 @@ dependencies = [
  "horizon-threads",
  "horizon-world",
  "image-webp",
+ "indexmap",
  "log",
  "lz4_flex",
  "miniz_oxide 0.8.9",
@@ -2761,6 +2783,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "hidapi",
+ "libc",
  "libloading",
  "log",
  "windows 0.62.2",
@@ -3037,6 +3060,7 @@ dependencies = [
  "horizon-mod-render",
  "horizon-mod-wasm",
  "horizon-pack-formats",
+ "horizon-pregen-runner",
  "libloading",
  "log",
  "serde",
@@ -3182,6 +3206,7 @@ dependencies = [
  "horizon-game-discovery",
  "horizon-mod-api",
  "horizon-mod-api-gen",
+ "horizon-mod-api-macros",
  "horizon-mod-runtime",
  "horizon-world",
  "log",
@@ -3367,6 +3392,13 @@ version = "0.1.0"
 dependencies = [
  "horizon-hooks",
  "horizon-platform",
+]
+
+[[package]]
+name = "horizon-pregen-runner"
+version = "0.1.0"
+dependencies = [
+ "horizon-hooks",
 ]
 
 [[package]]
@@ -8849,6 +8881,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "horizon-addresses",
+ "horizon-core",
  "horizon-mod-api-gen",
  "horizon-mod-package",
  "horizon-theme",

@@ -390,6 +390,20 @@ impl Far {
         self.pool.forget(self.levels[level].id, self.id);
     }
 
+    /// Let go of every level this ring read, its saves and what is queued to be read of them: a level's terrain
+    /// is about to be removed, or the ring's game no longer holds a level. `set_level` takes one up again. A read
+    /// already running ends by itself.
+    pub fn release(&mut self) {
+        for level in 0..self.levels.len() {
+            let level = &self.levels[level];
+            self.pool.release(level.id, self.id, &level.source);
+        }
+        self.count(0, self.bytes);
+        self.here = None;
+        self.levels.clear();
+        self.order.clear();
+    }
+
     /// Once a second, with the average tick (`Brake::step`); what was kept too long is let go.
     pub fn brake(&mut self, mspt: f64, view: i32) {
         self.brake.step(mspt, view, self.max);
@@ -406,7 +420,7 @@ impl Far {
 
 impl Drop for Far {
     fn drop(&mut self) {
-        self.count(0, self.bytes);
+        self.release();
         self.pool.leave(self.id);
         if self.pool.rings.fetch_sub(1, Ordering::Relaxed) == 1 {
             self.pool.stop();
@@ -481,7 +495,7 @@ mod tests {
     }
 
     /// Reads (x, z) as a body of x when x is even, none otherwise; counts them.
-    fn far(reads: Arc<AtomicUsize>) -> Far {
+    pub(super) fn far(reads: Arc<AtomicUsize>) -> Far {
         far_reading(Arc::new(move |_: &Source, x, _| {
             reads.fetch_add(1, Ordering::Relaxed);
             (x % 2 == 0).then(|| vec![x as u8])
@@ -573,9 +587,43 @@ mod tests {
     }
 
     /// Asks for `count` chunks along x from `from`.
-    fn ask(far: &mut Far, from: i32, count: i32) {
+    pub(super) fn ask(far: &mut Far, from: i32, count: i32) {
         for x in from..from + count {
             let _ = far.saved(x, 0);
+        }
+    }
+
+    /// A level let go before its terrain is removed, by a region's ring that goes on or one that is dropped: what
+    /// is being read of it is not kept, and what is only listed is not read.
+    #[test]
+    fn nothing_read_of_a_released_level_is_kept() {
+        for dropped in [false, true] {
+            let gate = Arc::new(Mutex::new(()));
+            let held_reads = gate.lock().unwrap();
+            let (mut far, reads) = held(&gate);
+            let threads = far.pool.threads;
+            let mut region = far.sibling();
+            let source = &far.levels[0].source;
+            region.set_level("overworld", &source.save, &source.encoder);
+            region.serve(1);
+            region.window(64);
+            ask(&mut region, 0, threads as i32 + 5);
+            while reads.lock().unwrap().len() < threads {
+                std::thread::yield_now();
+            }
+            let region = if dropped {
+                drop(region);
+                None
+            } else {
+                region.release();
+                Some(region)
+            };
+            far.release();
+            drop(held_reads);
+            far.finish_reads();
+            assert_eq!(reads.lock().unwrap().len(), threads, "dropped {dropped}");
+            assert_eq!(far.pool.kept(), (0, 0), "dropped {dropped}");
+            drop(region);
         }
     }
 
@@ -591,7 +639,7 @@ mod tests {
         far.window(64);
         let threads = far.pool.threads;
         ask(&mut far, -100, threads as i32);
-        while reads.lock().unwrap().len() < far.pool.threads {
+        while reads.lock().unwrap().len() < threads {
             std::thread::yield_now();
         }
         for conn in [1, 2] {
@@ -602,12 +650,12 @@ mod tests {
         drop(held_reads);
         far.finish_reads();
         let reads = reads.lock().unwrap();
-        let made = &reads[far.pool.threads..];
+        let made = &reads[threads..];
         assert_eq!(made.len(), 1200);
-        // Two at the front of the queue are never far apart in turn.
-        for (i, &x) in made.iter().take(100).enumerate() {
+        // A reader can log late. At most the other readers took a turn without logging yet.
+        for (i, &x) in made.iter().enumerate() {
             let column = (x % 1000) as usize;
-            assert!(column.abs_diff(i / 2) <= far.pool.threads, "{i}: {x}");
+            assert!(2 * column < i + threads, "{i}: {x}");
         }
     }
 

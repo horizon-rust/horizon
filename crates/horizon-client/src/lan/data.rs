@@ -645,6 +645,27 @@ fn validate_pack_entry(dir: &str, value: &mut Value) -> Result<(), String> {
     }
 }
 
+/// Whether [`check_alone`] knows the registry folder `dir`.
+pub(crate) fn checked_alone(dir: &str) -> bool {
+    matches!(dir, "damage_type" | "worldgen/biome")
+        || world::KINDS.contains(&dir)
+        || (PACK_REGISTRIES.iter()).any(|key| key.strip_prefix("minecraft:") == Some(dir))
+}
+
+/// Why the load of the registry folder `dir` refuses the definition in `bytes` whatever else is
+/// loaded.
+pub(crate) fn check_alone(dir: &str, id: &str, bytes: &[u8]) -> Result<(), String> {
+    if dir == "damage_type" {
+        // Its parser takes numbers a `Value` can't hold.
+        return match horizon_world::damage_source::Definition::from_json(id, bytes) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    let mut value = serde_json::from_slice::<Value>(bytes).map_err(|error| error.to_string())?;
+    validate_pack_entry(dir, &mut value)
+}
+
 /// A synchronized registry's entries from the world's data packs (`<dir>/`
 /// files, the top pack's for each id) over the game's own. Each entry is
 /// ((namespace, path), JSON, from a pack); `file_order` sorts them.
@@ -686,6 +707,39 @@ fn pack_entries(
             }
             None => entries.push((key, value, true)),
         }
+    }
+}
+
+/// A mod's level with a held time runs on a clock of its own, named after it (or by the type's
+/// `default_clock`): no client has that clock, so its empty data (`WorldClock.DIRECT_CODEC`)
+/// is always sent.
+fn mod_world_clocks(
+    mods: &[horizon_world::worldgen::overrides::ModDimension],
+    entries: &mut Vec<((String, String), Value, bool)>,
+) {
+    for dimension in mods {
+        let Ok(fields) = serde_json::from_str::<Value>(&dimension.dimension_type) else {
+            continue;
+        };
+        if fields["horizon"]["fixed_time"].as_i64().is_none() {
+            continue;
+        }
+        let named = match &fields["default_clock"] {
+            Value::String(id) => Some(id.as_str()),
+            Value::Object(o) => o.get("id").and_then(Value::as_str),
+            _ => None,
+        };
+        let Some((ns, path)) = named.unwrap_or(&dimension.id).split_once(':') else {
+            continue;
+        };
+        if entries.iter().any(|((n, p), ..)| n == ns && p == path) {
+            continue;
+        }
+        entries.push((
+            (ns.to_owned(), path.to_owned()),
+            Value::Object(Default::default()),
+            true,
+        ));
     }
 }
 
@@ -2638,6 +2692,36 @@ mod tests {
             serde_json::json!({"min_y":0,"height":64})
         );
         assert!(!entry("overworld").2);
+    }
+
+    #[test]
+    fn a_held_time_levels_clock_is_sent() {
+        use horizon_world::worldgen::overrides::ModDimension;
+        let dimension = |id: &str, ty: &str| ModDimension {
+            id: id.into(),
+            stem: String::new(),
+            dimension_type: ty.into(),
+            sea_level: None,
+        };
+        let mut entries = vec![(
+            ("minecraft".to_owned(), "overworld".to_owned()),
+            Value::Object(Default::default()),
+            false,
+        )];
+        mod_world_clocks(
+            &[
+                dimension(
+                    "test:noon",
+                    r#"{"horizon":{"fixed_time":6000},"default_clock":"test:noon"}"#,
+                ),
+                dimension("test:plain", r#"{"has_fixed_time":true}"#),
+            ],
+            &mut entries,
+        );
+        assert_eq!(entries.len(), 2);
+        let (_, clock, sent) = entries.iter().find(|((_, p), ..)| p == "noon").unwrap();
+        assert!(*sent, "no client knows a mod's clock");
+        assert_eq!(*clock, Value::Object(Default::default()));
     }
 
     #[test]

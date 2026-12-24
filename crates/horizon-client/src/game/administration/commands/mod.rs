@@ -40,7 +40,7 @@ mod summon;
 mod targets;
 #[cfg(test)]
 mod team_chat_tests;
-mod terrain_cmds;
+pub(in crate::game) mod terrain_cmds;
 mod test_locate;
 mod test_runs;
 mod text_commands;
@@ -985,9 +985,7 @@ impl Game<'_> {
         // The End crystals and the dragon (EndCrystal and EnderDragon
         // are entities of their own).
         candidates.extend(self.crystals.iter().map(|c| Target::Crystal(c.id)));
-        if let Some(d) = self.dragon.as_ref() {
-            candidates.push(Target::Dragon(d.id));
-        }
+        candidates.extend(self.dragon.iter().map(|d| Target::Dragon(d.id)));
         candidates.extend(self.ominous_spawners.iter().map(|s| Target::Spawner(s.id)));
         candidates.extend(
             self.breath_clouds
@@ -1153,6 +1151,9 @@ impl Game<'_> {
     }
     // ---- dispatch -------------------------------------------------------
 
+    /// `inline(never)`: the match's frame is tens of kilobytes, too big to be part of a
+    /// recursion (`run_leaf` calls `function` without it).
+    #[inline(never)]
     fn execute_command(&mut self, id: &str, ctx: &Context) -> R<i32> {
         match id {
             "native_mod_command" => self.run_native_command(ctx.clone()),
@@ -1435,15 +1436,8 @@ impl Game<'_> {
         if empty {
             return wrapped;
         }
-        let mut rarity = self.item_rarity(item);
-        if !s.enchantments().is_empty() {
-            rarity = match rarity.as_str() {
-                "rare" => "epic".into(),
-                "epic" => rarity,
-                _ => "rare".into(),
-            };
-        }
-        let color = match rarity.as_str() {
+        let default_rarity = self.item_rarity(item);
+        let color = match horizon_client::item_tooltip::rarity(s, &default_rarity) {
             "uncommon" => text::YELLOW,
             "rare" => text::AQUA,
             "epic" => text::LIGHT_PURPLE,
@@ -2064,6 +2058,7 @@ impl Game<'_> {
                         );
                     },
                     None,
+                    self.regions.abandoned.as_deref(),
                 );
                 return Ok(true);
             }
@@ -2304,6 +2299,7 @@ impl Game<'_> {
                 );
             },
             None,
+            self.regions.abandoned.as_deref(),
         );
         self.feedback(Text::translate(
             "commands.teleport.success.entity.single",
@@ -3070,6 +3066,9 @@ impl Game<'_> {
         if self.world_debug {
             return Err(err("commands.setblock.failed", &[]));
         }
+        // Level.getBlockState reaches ServerChunkCache.getChunk(FULL, true).
+        self.streaming
+            .record_full_column_access(&self.world, (pos[0] >> 4, pos[2] >> 4));
         let current = self.world.block(pos[0], pos[1], pos[2]);
         if ctx.has("keep") && !self.res.facts().is_air(current) {
             return Err(err("commands.setblock.failed", &[]));
@@ -3231,9 +3230,18 @@ impl Game<'_> {
             std::collections::HashMap::new();
         // A tag can change a block entity whose block is already in place.
         let plain = !(destroy || hollow || outline) && block.nbt.is_none();
+        let mut last_column = None;
         for y in min[1]..=max[1] {
             for z in min[2]..=max[2] {
                 for x in min[0]..=max[0] {
+                    // Adjacent reads in one column hit the FULL cache. Revisit its ticket
+                    // when the walk crosses into it again after other columns.
+                    let column = (x >> 4, z >> 4);
+                    if last_column != Some(column) && self.world.chunks.contains_key(&column) {
+                        self.streaming
+                            .record_full_column_access(&self.world, column);
+                        last_column = Some(column);
+                    }
                     let current = self.world.block(x, y, z);
                     if keep && !self.res.facts().is_air(current) {
                         continue;
@@ -4150,8 +4158,7 @@ impl Game<'_> {
             .map_or(self.lan_acting.is_some() || self.player.is_some(), |s| {
                 s.origin_player
             });
-        let players: Vec<(u128, String)> = if source_is_player
-            && let Some(acting) = self.lan_acting
+        let players: Vec<(u128, String)> = if source_is_player && let Some(acting) = self.lan_acting
         {
             self.lan
                 .as_ref()
@@ -4197,10 +4204,7 @@ impl Game<'_> {
                         .and_then(|h| h.hub.node_hidden.get(&uuid).cloned())
                 {
                     self.kept_node_answer(&node, viewer)
-                        && !self
-                            .lan
-                            .as_ref()
-                            .is_some_and(|h| h.hub.is_refreshing(uuid))
+                        && !self.lan.as_ref().is_some_and(|h| h.hub.is_refreshing(uuid))
                 } else {
                     false
                 };
@@ -4257,9 +4261,7 @@ impl Game<'_> {
     fn source_chat_sender(&mut self) -> u128 {
         match self.command_source {
             Some(source) => match source.entity {
-                Some(Target::Guest(conn)) => {
-                    self.command_guest(conn).map_or(0, |guest| guest.uuid)
-                }
+                Some(Target::Guest(conn)) => self.command_guest(conn).map_or(0, |guest| guest.uuid),
                 Some(Target::Player) => self.acting_chat_sender(),
                 _ => 0,
             },
@@ -4968,7 +4970,7 @@ mod query_feedback_tests {
             "gamerule keep_inventory",
             "difficulty",
             "list",
-            "help seed",
+            "help kill",
         ];
         // A function's source (silent, like `run_command_quietly`) is told nothing.
         for command in queries {

@@ -107,15 +107,26 @@ impl LevelAccess for GameLevel<'_> {
         changed: horizon_world::level::BlockId,
         moved: bool,
     ) -> bool {
-        if self.native_authoritative
-            && api_values::block_state::block_listens(mod_api::HookId::NeighborChanged, state)
-        {
+        if !self.native_authoritative {
+            return false;
+        }
+        let reads = api_values::block_state::block_listens(mod_api::HookId::NeighborChanged, state);
+        let writes =
+            api_values::block_state::block_listens(mod_api::HookId::NeighborChangedV2, state);
+        if reads || writes {
             use api_values::TryIntoApi;
             let Ok(changed) = self.behaviours.table.default_state(changed).try_into_api() else {
                 return false;
             };
-            self.native_neighbor_changed(ticks, self.dimension, pos, state, changed.block(), moved);
-            return true;
+            let (dimension, changed) = (self.dimension, changed.block());
+            if reads {
+                self.native_neighbor_changed(ticks, dimension, pos, state, changed, moved);
+            }
+            if writes {
+                self.native_neighbor_changed_v2(ticks, dimension, pos, state, changed, moved);
+            }
+            // The first cannot write, so only the second can have changed the block.
+            return writes;
         }
         false
     }
@@ -977,6 +988,17 @@ impl LevelAccess for GameLevel<'_> {
         let chunk = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4))?;
         Some(&self.biomes.get(chunk.biome(pos.x, pos.y, pos.z)).name)
     }
+    fn biome_temperature(
+        &self,
+        pos: BlockPos,
+    ) -> Option<horizon_world::worldgen::biome_temperature::BiomeTemperatureSettings> {
+        let chunk = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4))?;
+        Some(
+            self.biomes
+                .get(chunk.biome(pos.x, pos.y, pos.z))
+                .temperature_settings(),
+        )
+    }
     fn world_seed(&self) -> i64 {
         self.seed
     }
@@ -1387,7 +1409,7 @@ impl LevelAccess for GameLevel<'_> {
         {
             entity.clean_stacks(&self.items.component_defaults);
             self.world.block_entities.insert(key, entity);
-            if tag.get("LootTable").is_some() {
+            if tag.get("LootTable").is_some() || tag.get(horizon_client::block_entity_nbt::WAITING_LOOT).is_some() {
                 self.emit(LevelEvent::ContainerLootTable { pos, tag });
             }
         }

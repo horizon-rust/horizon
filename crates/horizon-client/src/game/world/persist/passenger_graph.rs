@@ -158,7 +158,13 @@ impl Game<'_> {
         }
         let mut seen = std::collections::HashSet::new();
         let mut slots = Vec::new();
-        for slot in self.persist.passenger_slots.get(&id).cloned().unwrap_or_default() {
+        for slot in self
+            .persist
+            .passenger_slots
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
+        {
             match slot {
                 PassengerSlot::Live(rider) => {
                     let aboard = self
@@ -364,12 +370,16 @@ impl Game<'_> {
                 _ => None,
             })
             .collect();
+        if riders.is_empty() {
+            return;
+        }
         riders.sort_unstable();
         riders.dedup();
         // The same freeze as `position_riders`, for the saved tree: a mob
         // passenger of a lazy vehicle (or below one) keeps its place until
         // the vehicle ticks again.
         let lazy = self.lazy_vehicle_passengers(&self.creatures.ticked);
+        let entity_ticking = self.entity_ticking_area();
         let mut depths = std::collections::HashMap::new();
         riders.retain(|id| {
             if lazy.contains(id) {
@@ -384,7 +394,11 @@ impl Game<'_> {
                 // ServerLevel.tickPassenger: only a ticked vehicle's riders
                 // ride-tick, and a retained off-level root never ticks, so
                 // nothing below it is seated again.
-                if self.persist.off_level.contains_key(&parent) || lazy.contains(&parent) {
+                if self.persist.off_level.contains_key(&parent)
+                    || self
+                        .mob_object(parent)
+                        .is_some_and(|mob| self.mob_vehicle_is_lazy(mob, &lazy, &entity_ticking))
+                {
                     return false;
                 }
                 path.push(parent);
@@ -482,7 +496,7 @@ impl Game<'_> {
                 }
             }
             Target::Dragon(id) => {
-                if let Some(e) = self.dragon.as_mut().filter(|e| e.id == id) {
+                if let Some(e) = self.dragon.get_mut(id) {
                     e.position = at;
                 }
             }
@@ -551,8 +565,14 @@ impl Game<'_> {
         self.crystals.retain(|e| !gone.contains(&e.id));
         self.breath_clouds.retain(|e| !gone.contains(&e.id));
         self.ominous_spawners.retain(|e| !gone.contains(&e.id));
-        if self.dragon.as_ref().is_some_and(|e| gone.contains(&e.id)) {
-            self.dragon.discard();
+        let dragon_ids: Vec<_> = self
+            .dragon
+            .iter()
+            .filter(|dragon| gone.contains(&dragon.id))
+            .map(|dragon| dragon.id)
+            .collect();
+        for id in dragon_ids {
+            self.remove_resident_dragon(id);
         }
         for &id in gone {
             self.release_vehicle_container(id);

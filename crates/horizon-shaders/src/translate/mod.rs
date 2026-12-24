@@ -40,7 +40,7 @@ mod integer_bounds;
 mod interface_blocks;
 mod ordering;
 mod reachability;
-mod rewrite;
+pub(crate) mod rewrite;
 mod scan;
 mod varyings;
 

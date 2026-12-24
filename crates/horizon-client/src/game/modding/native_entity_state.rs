@@ -585,7 +585,7 @@ impl Game<'_> {
             .general
             .rows
             .iter_mut()
-            .find(|row| row.id == id)
+            .find(|row| row.id == id && !row.is_collidable())
             .is_some_and(|row| {
                 row.dimensions_override = Some((width, height));
                 true
@@ -615,6 +615,22 @@ impl Game<'_> {
             .find(|row| row.id == id)
             .is_some_and(|row| {
                 row.render_bounds_override = bounds;
+                true
+            })
+    }
+
+    /// Sets whether a declared general entity is pickable by the player crosshair (`Entity.isPickable`).
+    pub(super) fn entity_set_pickable(&mut self, entity: EntityRef, pickable: bool) -> bool {
+        let Some(Target::General(id)) = self.native_entity_target(entity) else {
+            return false;
+        };
+        self.resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .is_some_and(|row| {
+                row.pickable_override = Some(pickable);
                 true
             })
     }
@@ -857,7 +873,6 @@ impl Game<'_> {
         }
     }
 }
-
 
 fn world_push_reaction_to_api(
     reaction: horizon_world::level::data::PushReaction,
@@ -1532,7 +1547,8 @@ mod tests {
                 drop_item: false,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
-                damage: horizon_client::falling_block::Damage::falling("minecraft:sand"),
+                touched_water: false,
+                damage: horizon_client::falling_block::Damage::falling(false, false),
                 saved: None,
                 size_answer: None,
             });
@@ -1713,7 +1729,8 @@ mod tests {
                 drop_item: false,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
-                damage: horizon_client::falling_block::Damage::falling("minecraft:sand"),
+                touched_water: false,
+                damage: horizon_client::falling_block::Damage::falling(false, false),
                 saved: None,
                 size_answer: None,
             });
@@ -2396,15 +2413,18 @@ mod tests {
                 );
                 assert_eq!(cloud.is_hanging(game), Some(false));
 
-                assert!(game.spawn_entity_from_nbt(
-                    horizon_client::entity_nbt::ominous_item_spawner_to_nbt(
-                        &horizon_client::items::ItemStack::new("minecraft:air", 1),
-                        Vec3::new(7.0, 64.0, 1.0),
-                        0,
-                        [7, 6, 5, 4],
-                        None,
+                assert!(
+                    game.spawn_entity_from_nbt(
+                        horizon_client::entity_nbt::ominous_item_spawner_to_nbt(
+                            &horizon_client::items::ItemStack::new("minecraft:air", 1),
+                            Vec3::new(7.0, 64.0, 1.0),
+                            0,
+                            [7, 6, 5, 4],
+                            None,
+                        )
                     )
-                ).is_some());
+                    .is_some()
+                );
                 let spawner = game.entity(game.ominous_spawners[0].id).unwrap();
                 assert_eq!(
                     spawner.piston_push_reaction(game),
@@ -2496,12 +2516,13 @@ mod detonate_tests {
     fn entity_detonate_explodes_primed_tnt_and_refuses_a_zombie() {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
+            let id = game.take_entity_id();
             game.tnts.push(super::super::tnt::PrimedTnt {
                 ticks: 0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
-                id: 0,
+                id,
                 position: Vec3::ZERO,
                 previous: Vec3::ZERO,
                 velocity: Vec3::ZERO,
@@ -2550,12 +2571,13 @@ mod fuse_tests {
     fn entity_set_fuse_writes_primed_tnt_and_refuses_a_negative_count() {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
+            let id = game.take_entity_id();
             game.tnts.push(super::super::tnt::PrimedTnt {
                 ticks: 0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
-                id: 0,
+                id,
                 position: Vec3::ZERO,
                 previous: Vec3::ZERO,
                 velocity: Vec3::ZERO,

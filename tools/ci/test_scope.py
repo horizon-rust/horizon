@@ -45,7 +45,7 @@ MOD_API_GEN = [
     "crates/horizon-mod-api", "crates/horizon-mod-api-macros", "crates/horizon-mod-package/src",
     "crates/horizon-mod-render", "crates/horizon-mod-runtime/src", "crates/horizon-mod-vocab/behaviours",
     "crates/horizon-mod-vocab/src", "crates/horizon-world", "packaging/executable_link.rs",
-    "tools/layering/mod_vocab_state.json",
+    "tools/layering/mod_vocab_state.json", "crates/horizon-mod-surface/compatible-codecs.txt",
 ]
 READERS = {
     "cargo-horizon-mod": [
@@ -64,6 +64,8 @@ READERS = {
         "tests/fixtures/translation_text_rules.json", "tools/lang_unicode_tables.json",
         "tools/lang_unformattable.json",
     ],
+    # client_perf tests read the English language strings for capture-reason localization.
+    "horizon-client-perf": ["crates/horizon-client/assets/horizon/lang/en_us.json"],
     # The world's shaders include the HDR look from its pack, and the look pack's tests load the pack.
     "horizon-client-render": [
         "crates/horizon-client/assets/horizon/lang", "crates/horizon-client/assets/horizon/textures/gui",
@@ -83,7 +85,8 @@ READERS = {
     # The shared guest-stack tests read the sources that use its constants, and the jobs they wait on.
     "horizon-guest-stack": ["crates/horizon-client/src", "crates/horizon-threads/src"],
     "horizon-mod-api": MOD_API_GEN,
-    "horizon-mod-api-gen": MOD_API_GEN,
+    # The struct mapping tests read the block state value.
+    "horizon-mod-api-gen": [*MOD_API_GEN, "crates/horizon-gameplay/src/api_values/block_state.rs"],
     "horizon-mod-api-gen-tests": MOD_API_GEN,
     "horizon-mod-package": [
         "Cargo.lock", "docs/modding/src/how-to/native-mods/07-local-developer-builds.md",
@@ -138,6 +141,7 @@ NOT_READS = {
         "crates/horizon-client/src/lib.rs",
         "crates/horizon-engine-slots/Cargo.toml",
         "crates/horizon-mod-api-gen/internals.txt",
+        "docs/design/mod-api/struct-kinds.md",
     },
     "horizon-world": {"Cargo.lock"},
 }

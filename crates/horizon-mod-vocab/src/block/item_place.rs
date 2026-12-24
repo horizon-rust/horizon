@@ -16,6 +16,34 @@ use crate::{
 };
 use std::{fmt::Debug, marker::PhantomData};
 
+/// A stack's place in a mod's own storage: [`ItemPlace::Mod`]'s parts, where only such a place is
+/// asked for (`InventorySlot::place`).
+// no wire: only native inventory slots answer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ModPlace {
+    /// The place provider's registered name.
+    pub provider: &'static str,
+    /// The provider's own key for the place.
+    pub key: u64,
+}
+
+impl ModPlace {
+    /// The place `key` of the provider registered as `provider`.
+    pub fn new(provider: &'static str, key: u64) -> Self {
+        Self { provider, key }
+    }
+}
+
+impl From<ModPlace> for ItemPlace {
+    fn from(place: ModPlace) -> Self {
+        Self::Mod {
+            provider: place.provider,
+            key: place.key,
+        }
+    }
+}
+
 /// Where a stack lives.
 // no wire: preserves stable explicit variant tags (Equipment is 9) and interns Mod.provider into a bounded static string.
 #[non_exhaustive]

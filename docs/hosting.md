@@ -313,6 +313,11 @@ clients. Horizon translates packet layouts and registry IDs for each connection.
 Compatibility is still in progress (#10404). Older clients may show a substitute for content their version
 lacks, or omit it altogether. Test your world's content with the client versions you plan to support.
 
+26.4's winter content reaches them as the closest older thing: snow bricks as snow and quartz, calcite as
+diorite and quartz, packed ice bricks as prismarine bricks, icicles as pointed dripstone, ice crystals as
+amethyst clusters and frostbites as husks. A stand-in item keeps its real English name, and stays the real
+item when a creative player moves it.
+
 ### Seeing further: `max_view_distance`
 
 Off by default (0), a Horizon setting with no vanilla equivalent. Past `view_distance`, up to
@@ -570,8 +575,8 @@ with each dimension's share of the tick (`level_*`) and the 16 slowest ticks wit
 the chunks, entities and block entities of each dimension at the start and at the end, and gives what each mob type
 costs per dimension (one tick in four times every mob: ms a tick, mobs, µs a mob), the chunk workers' CPU by job
 (load, generate, decorate, finish, light), the bytes each player sends and receives in each block, and what recording
-cost the tick (measured, usually well under 1 % of MSPT). It holds no names, UUIDs or addresses (players are
-numbered in the order they joined), no seed and no world name, so you can attach it to an issue as it is. Past 30
+cost the tick (measured, usually well under 1 % of MSPT). It holds no UUIDs, addresses, seed or world name. It does
+hold the names of the connected players (`horizon-perf query net`), so remove them or ask before you attach it in public. Past 30
 files or 1 GiB the oldest `profile-*.hzperf` is deleted; a file you renamed is never touched. On Linux the tick thread is also sampled 250 times a second (about 0.05 % of the tick thread), and the capture
 holds where the CPU time went, by function and by what the server was doing (step, entity type, block, dimension,
 chunk); `--no-samples` leaves that out. Finishing the file after the window can take a few seconds and does not stall
@@ -595,20 +600,22 @@ Between reports, the server keeps its last 256 slow ticks in memory, each with i
 counts as slow from 250 ms (`HORIZON_SPIKES=MS` in the engine's environment sets another threshold), and every
 capture carries the ring as it stood at its start and adds the slow ticks of its own window. The log no longer has a
 line for them: `horizon-perf query spans --slow` says which steps they spent their time in, and `query ticks --worst 5`
-lists the five worst with their step trees (the newest capture, or name a file last). When a slow tick spent 10 ms or more on one player's packets or one event, the log says so in a `Horizon: … ms tick was busy with:` line with the player's name; the capture never holds names. A server more than two seconds behind still says `Can't keep up!` as
+lists the five worst with their step trees (the newest capture, or name a file last). When a slow tick spent 10 ms or more on one player's packets or one event, the log says so in a `Horizon: … ms tick was busy with:` line with the player's name; the capture's slow ticks hold none. A server more than two seconds behind still says `Can't keep up!` as
 vanilla's does, at most every 15 seconds.
 
 `config set` changes `server.toml` without opening it: `horizon-server config set world.difficulty=hard
 server.max_players=10`. Each key is a section and a name from the file (`properties.spawn-protection=0` for any
 other vanilla key). The values are checked as the server checks them, and nothing is written if one is wrong.
 A running server takes the difficulty, the default game mode, the whitelist, the message of the day, the
-player limit and the backup settings at once; the rest applies at its next start, and `config set` says which. `--json` prints that as `saved`, `applied`
-and `restart`.
+player limit, the view distance, the simulation distance and the backup settings at once; the rest applies at
+its next start, and `config set` says which. `--json` prints that as `saved`, `applied` and `restart`.
 
 **`/restart [reason]`** starts a one-minute countdown. An optional reason appears in the first
 warning only, e.g. `/restart to fix mob targeting`. Players get chat and action bar warnings at 60, 30 and 10
 seconds, then a title and sound each second for the last five seconds. Repeating the command keeps the
-original deadline. The server saves and restarts the game when the countdown ends.
+original deadline. The server saves and restarts the game when the countdown ends. With nobody to warn (no
+player online or logging in, and none a proxy announced with `[transfer]`), it restarts at once, and so does a
+countdown whose last player leaves.
 
 Players online at the handoff who return within the first minute of the new session get 15 seconds of
 damage protection. Their first movement or action starts a final one-second grace period. Reconnecting
@@ -1333,6 +1340,13 @@ tick before they do. A region lights the chunks at the edge of its ground with e
 it doesn't own, and lights them again once that ground arrives. If the neighbouring ground stays another region's,
 the edge keeps that approximate light: a known limitation, by design.
 
+**Joins.** A player is placed once the ground round their place is loaded. The part a region holds is loaded by that
+region, which the server thread asks between its ticks. A new player's spawn search reads the blocks itself: where it
+reaches a region's ground, that region goes on with it at the same moment. No region comes home for a join.
+
+**`/tick freeze`.** A frozen level ticks nothing, so its regions come home for a frozen tick and stay until it runs again;
+`/tick step` ticks the whole level on the server thread.
+
 **Level data.**
 
 - **The scoreboard, teams, custom boss bars and command storage** are the global tick's. A region changes its own
@@ -1364,8 +1378,25 @@ wait (bounded by `HORIZON_REGION_WATCHDOG_MS`, logging a warning naming any regi
 resident region has finished writing and flushing that save round, so backups taken once the command succeeds see every
 region's state on disk. A save that fails is logged (`the autosave failed`) and tried again; it never stops the server.
 `stop` brings no region home either: each region stops between two ticks, its players leave, are saved and sent away
-there, and it writes its own part with its chunks on disk, while the server thread does the same for what it holds. A
-save that drops any expected entities logs `regions: save lost entities` with per-entity diagnostics: please report it.
+there, and it writes its own part with its chunks on disk, while the server thread does the same for what it holds. The
+tasks the last ticks queued for a region or for the server run first, and what those queue, for up to five rounds; one
+queued for an entity does not. A save that drops any expected entities logs `regions: save lost entities` with
+per-entity diagnostics: please report it.
+
+**Entities on their way.** An entity that went through a portal is in neither level until the other side has loaded.
+From then until a save has it in its new level it is in one list for the whole server, whichever region has it, and
+every save and the stop write that list to `data/horizon_portal_arrivals.dat`; a save that cannot write it fails. An
+entity for a level that is not there now, of a mod or a data pack that was removed, stays in that file until the level
+is back. The list and the chunks are not written at one moment yet
+([#25473](https://github.com/horizon-rust/horizon/issues/25473)): a server killed in the middle of a save can lose an
+entity that left after the list was written, or have one twice. An entity that has landed stays in the file until a save
+that has it is complete, on the disk and with every region's part. If its new chunk is written before that, because it
+unloads for example, a killed server has the entity twice: until the next autosave as a rule (five minutes), and longer
+when that save fails or a region comes home before it has written its part. An entity that walks into another region is
+handed over in memory. It joins that region a tick or two later, or, while a save runs, once that region has written its
+part of it. It is lost if the region it left writes its old chunk in that time and the server is killed before the new
+region has saved. That gap is accepted: closing it would mean writing every crossing entity out as data. All this is
+about a killed server (`kill -9`, a crash); a power cut with `sync-chunk-writes=false` can lose more.
 
 **Native mods** are called on the region that owns the player or chunk a hook is about: a player's packets,
 commands, menus, Input and Sneak events and payloads, their region's block and entity hooks, and `level_tick_pre`
@@ -1383,7 +1414,9 @@ until it does so.
 **When a region fails.** A watchdog looks after each region alone. A region whose tick panics, or runs for longer
 than a minute (`HORIZON_REGION_WATCHDOG_MS`), is let go: its players are disconnected unsaved (their files stay as
 the last save left them), its part of the level is freed, and its chunks and entities are read again from disk by
-whoever needs them next, so what changed there since the last save is lost. A raid it held goes on in the server
+whoever needs them next, so what changed there since the last save is lost. An entity that left the region through a
+portal since that save still arrives, so it can be there twice: where the save had it and where it went. One that arrived
+in the region since is lost with the rest. A raid it held goes on in the server
 thread's game as the region last told it at the end of a tick (and in the region that owns its centre when one
 does); the End's fight it held is read again from its file, so its progress since the last save is lost. The other regions tick on, and the log names the region and why.
 

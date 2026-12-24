@@ -119,6 +119,7 @@ impl PlayerMotion {
             item_use_slows_sprint: false,
             slippery: false,
             nudge: [None; 2],
+            lids: None,
             last_climbable: None,
             on_climbable: false,
             steps: MovementDistances {
@@ -133,6 +134,7 @@ impl PlayerMotion {
             teleported_delta: [false; 3],
             events: Vec::new(),
             shoulder_removal_pending: false,
+            wake_pending: false,
             attributes,
             fluids: PlayerFluids::default(),
             in_powder_snow: false,

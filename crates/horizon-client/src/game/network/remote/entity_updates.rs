@@ -120,6 +120,7 @@ impl Game<'_> {
                     return;
                 }
             }
+            TrackedKind::Discarded => return,
             TrackedKind::Other => {}
         }
         // `falling` and `tnts` are searched from the back: AddEntity calls this right after
@@ -272,7 +273,11 @@ impl Game<'_> {
                     .end
                     .eye_positions()
                     .find(|(id, _)| *id == e.id as u32 && *id != 0)?;
-                let y = if e.anchor == EYES { at[1] + 0.2125 } else { at[1] };
+                let y = if e.anchor == EYES {
+                    at[1] + 0.2125
+                } else {
+                    at[1]
+                };
                 Some([at[0], y, at[2]])
             })
             .unwrap_or(p.target);

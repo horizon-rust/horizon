@@ -446,6 +446,15 @@ impl Game<'_> {
         let causing = Self::projectile_cause(owner, guest);
         (causing, self.causing_abilities(causing).0)
     }
+    /// The attack in place when `attacker` made it, else none: for a hit that goes on in a
+    /// guest's turn, whose combat state does not see this one's.
+    pub(super) fn attack_made_by(&self, attacker: i32) -> Attack {
+        if attacker != 0 && self.combat.attack.attacker == attacker {
+            self.combat.attack.clone()
+        } else {
+            Attack::default()
+        }
+    }
     /// The attack the hits on the player land in now (a reader of `combat.attack`).
     pub(super) fn current_attack(&self) -> Attack {
         self.combat.attack.clone()
@@ -677,6 +686,7 @@ impl Game<'_> {
 
     /// `CombatTracker.recordDamage` for the motion events of this tick.
     pub(super) fn record_combat(&mut self, events: &[MotionEvent]) {
+        self.apply_player_hit_writes();
         self.recheck_combat();
         // The attacker of the hit whose damage was just recorded, for its criterion.
         let mut recorded: Option<(String, u32)> = None;
@@ -1744,9 +1754,8 @@ mod held_item_tests {
         sword.data_mut().custom_name = Some(Tag::String("Peacemaker".into()));
         assert!(has_custom_name(&sword));
         // An empty stack never does, even with the component.
-        let mut gone = sword.clone();
-        gone.count = 0;
-        assert!(!has_custom_name(&gone));
+        sword.count = 0;
+        assert!(!has_custom_name(&sword));
     }
 }
 #[cfg(test)]
@@ -1890,8 +1899,12 @@ mod pet_credit_tests {
     #[ignore = "daily"]
     fn hurt_by_names_the_attacker_by_id_not_the_kill_credit() {
         use horizon_client::mobs::HurtWho;
+        use horizon_client::motion::PlayerMotion;
         use horizon_client::text::Text;
         crate::game::native_guest_turn_tests::with_guests(|game| {
+            let mut host = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+            host.entity_id = 14;
+            game.player = Some(host);
             let wolf_kind = game.res.mob_types().get("minecraft:wolf").cloned().unwrap();
             game.mobs.push(Mob::new(7, wolf_kind, Vec3::ZERO, 0.0));
             let at = game.world.game_time;
@@ -1956,6 +1969,7 @@ mod guest_hit_tests {
                     effect: "minecraft:poison",
                     ticks: 140,
                     amplifier: 0,
+                    motion: None,
                 },
                 MobEvent::Sting {
                     target: Who::Player,

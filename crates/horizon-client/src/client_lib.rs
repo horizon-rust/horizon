@@ -37,6 +37,7 @@ mod test_cwd_isolation {
         );
     }
 }
+pub use horizon_client_perf::{client_perf, perf_net, perf_overlay, profiler_chart, server_perf};
 pub use horizon_client_render::{
     assets, atlas_sources, audio, auth, autotune, ban_notice, bidi, biome, block_edit,
     block_entities, block_entity_anim, block_entity_render, block_sprites, block_states,
@@ -71,7 +72,8 @@ pub mod breathing;
 pub mod build_mismatch;
 pub mod cauldron;
 pub mod chunk_io;
-pub mod client_perf;
+pub mod chunk_ref_net;
+pub mod chunk_store;
 pub mod clock;
 pub mod command_storage;
 pub mod confirm_screen;
@@ -87,8 +89,10 @@ pub mod datapack_net;
 pub mod debug_chart;
 pub mod debug_entries;
 pub mod debug_keys;
+pub mod debug_layout;
 pub mod debug_overlay;
 pub mod debug_subscriber;
+pub mod debug_widgets;
 pub mod debugworld;
 pub mod desktop;
 pub mod dialog;
@@ -154,8 +158,6 @@ pub mod offline_name;
 pub mod old_world;
 pub mod osk;
 pub mod patrol;
-pub mod perf_net;
-pub mod perf_overlay;
 pub mod pick_item;
 pub mod player_sync;
 pub mod portal_sections;
@@ -189,7 +191,6 @@ pub mod world_geometry;
 pub use horizon_server_files as server;
 pub mod controller_notice;
 pub mod server_packs;
-pub mod server_perf;
 pub mod shadows;
 pub mod spawn_chunk_order;
 pub mod spear;

@@ -66,6 +66,13 @@ impl DataPack {
     pub fn list_folder(&self, folder: &str) -> Vec<String> {
         self.list_kinds(&[folder])
     }
+    /// The ids of the pack's `data/<namespace>/<kind>/<path>.json` files, unread.
+    pub fn ids(&self, kind: &str) -> Vec<String> {
+        self.list_folder(kind)
+            .iter()
+            .filter_map(|file| resource_id(file, kind, ".json"))
+            .collect()
+    }
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.source.read(path).ok()
     }
@@ -824,6 +831,8 @@ pub struct DataStore {
     /// `<kind-dir>/<ns>:<path>`, each id's files in pack order. The tables
     /// merge them over what they read from the resource root.
     pub files: BTreeMap<String, Vec<Vec<u8>>>,
+    /// Which of the loaded packs (its place in the list) supplied each version in `files`.
+    pub suppliers: BTreeMap<String, Vec<usize>>,
     /// Functions that failed to parse (id, message), for logging.
     pub errors: Vec<(String, String)>,
     /// The loaded packs' `pack.mcmeta` filters, lowest pack first. Each has
@@ -1028,7 +1037,7 @@ impl DataStore {
         // Ids with an entry in `s.errors`, so an override scans the errors only
         // when a lower pack's copy of that function failed.
         let mut failed_functions = std::collections::BTreeSet::<String>::new();
-        for pack in packs {
+        for (place, pack) in packs.iter().enumerate() {
             // `MultiPackResourceManager`: a pack's filter hides the matching
             // files of every pack pushed before it.
             if let Some(filter) = pack.filter() {
@@ -1068,6 +1077,7 @@ impl DataStore {
                     && (!builtin || s.files.contains_key(&id))
                     && let Some(bytes) = pack.read(&f)
                 {
+                    s.suppliers.entry(id.clone()).or_default().push(place);
                     s.files.entry(id).or_default().push(bytes);
                 }
                 if let Some(id) = resource_id(&f, "function", ".mcfunction") {
@@ -1171,6 +1181,7 @@ impl DataStore {
     /// pack and the packs above it start those ids afresh.
     fn hide_lower(&mut self, filter: &PackFilter) {
         self.files.retain(|key, _| !hides_content(filter, key));
+        self.suppliers.retain(|key, _| !hides_content(filter, key));
         self.functions
             .retain(|id, _| !filter.hides_resource("function", id, ".mcfunction"));
         self.errors
@@ -1856,12 +1867,78 @@ pub fn worldgen_overrides_over(
     packs: &[&DataPack],
     biomes: impl Fn(&str) -> bool,
 ) -> (WorldgenOverrides, Vec<String>) {
+    layered_worldgen(mods, &[], packs, biomes)
+}
+
+/// [`worldgen_overrides`] with what the content mods of the content root
+/// `resources` give that no prepared bundle holds (`mod_layer_file`): below the
+/// levels mods registered in code and every pack. Their other worldgen files are
+/// already in the root's bundles.
+pub fn worldgen_overrides_in(
+    resources: &Path,
+    packs: &[&DataPack],
+    biomes: impl Fn(&str) -> bool,
+) -> (WorldgenOverrides, Vec<String>) {
+    let mut content = Vec::new();
+    let mut unread = Vec::new();
+    for bundle in [
+        overrides::DIMENSIONS,
+        overrides::DIMENSION_TYPES,
+        overrides::MULTI_NOISE_PARAMETER_LISTS,
+    ] {
+        let path = resources.join(overrides::mod_layer_file(bundle));
+        let entries = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<BTreeMap<String, String>>(&bytes)
+                .map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => Err(e.to_string()),
+        };
+        match entries {
+            Ok(entries) => content.extend(entries.into_iter().map(|(id, json)| (bundle, id, json))),
+            Err(e) => unread.push(format!("{}: {e}", path.display())),
+        }
+    }
+    let (mut out, mut warnings) =
+        layered_worldgen(overrides::mod_dimensions(), &content, packs, biomes);
+    let filters: Vec<PackFilter> = packs.iter().filter_map(|pack| pack.filter()).collect();
+    if !filters.is_empty() {
+        for bundle in overrides::MOD_TERRAIN {
+            // The generator reports a bundle it can't read.
+            let entries: BTreeMap<String, String> =
+                std::fs::read(resources.join(format!("worldgen/{bundle}.json")))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default();
+            for filter in &filters {
+                out.hide_mod_terrain(filter, bundle, entries.keys());
+            }
+        }
+    }
+    warnings.extend(unread);
+    (out, warnings)
+}
+
+fn layered_worldgen(
+    mods: &[overrides::ModDimension],
+    content: &[(&str, String, String)],
+    packs: &[&DataPack],
+    biomes: impl Fn(&str) -> bool,
+) -> (WorldgenOverrides, Vec<String>) {
     let mut out = WorldgenOverrides::default();
+    for (bundle, id, json) in content {
+        if *bundle == overrides::DIMENSIONS {
+            out.set_content_level(id, json.clone());
+        } else {
+            out.set(bundle, id, json.clone());
+        }
+    }
+    // A level that a mod registers in code keeps its generator when the mod also carries a file
+    // for it: the file was never read before, and worlds were saved with the code's terrain.
     for dimension in mods {
         out.add_mod_dimension(dimension);
     }
     let (files, filters) = layered_pack_files(packs, &overrides::PACK_KINDS);
-    // Mod dimensions sit below every pack, so any pack's filter can hide them.
+    // The mods' entries sit below every pack, so any pack's filter can hide them.
     for filter in &filters {
         out.hide_lower(filter);
     }
@@ -2320,7 +2397,7 @@ mod tests {
         let second = manager(&after).template("example:nested/piece").unwrap();
         assert_eq!(first.size, [2, 3, 4]);
         assert_eq!(second.size, [5, 3, 4]);
-        let blocks = second.palettes()[0].blocks();
+        let blocks: Vec<_> = second.palettes()[0].blocks().collect();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].pos, [1, 0, 1]);
         assert_eq!(blocks[0].state.0, 1);

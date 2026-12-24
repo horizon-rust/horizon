@@ -262,7 +262,7 @@ fn fold(
     div()
         .flex()
         .flex_col()
-        .overflow_hidden()
+        .cut_straight()
         .rounded(px(radius::ROW))
         .when(warn, |d| {
             d.border_1().border_color(ui::warn().opacity(0.65))
@@ -278,7 +278,11 @@ fn fold(
                 div()
                     .p(px(6.))
                     .bg(gpui::black().opacity(0.25))
-                    .child(list.bg(gpui::transparent_black())),
+                    // Inside the frame's outline, when it has one.
+                    .rounded_b(px(radius::ROW - if warn { 1. } else { 0. }))
+                    .child(crate::pad_nav::viewport_scope(
+                        list.bg(gpui::transparent_black()),
+                    )),
             )
         })
 }

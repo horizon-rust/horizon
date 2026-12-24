@@ -226,7 +226,7 @@ impl Hub {
         for g in self
             .guests
             .iter()
-            .filter(|g| self.here(g) && g.tracker.is_tracking(id))
+            .filter(|g| self.watches(g) && g.tracker.is_tracking(id))
         {
             g.sender.send(body.clone());
         }
@@ -242,7 +242,8 @@ impl Hub {
     fn send_to_tracking_and_self_if(&self, id: i32, packet: &C, eligible: impl Fn(u32) -> bool) {
         let body = packet.encode();
         for g in self.guests.iter().filter(|g| {
-            self.here(g) && (g.entity_id == id || g.tracker.is_tracking(id)) && eligible(g.conn)
+            (self.watches(g) && g.tracker.is_tracking(id) || self.here(g) && g.entity_id == id)
+                && eligible(g.conn)
         }) {
             g.sender.send(body.clone());
         }
@@ -1128,12 +1129,12 @@ impl Hub {
         world: &World,
         vehicle_uuid: impl Fn(u32) -> Option<u128>,
     ) -> ((Vec<ItemStack>, Vec<usize>), Option<ObservedClick>) {
-        let Some(shared) = self.provenance.clone() else {
+        let Some(shared) = self.provenance_shared() else {
             return (self.run_click(prepared, p, rules), None);
         };
-        let observer = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(observer) = shared.lock() else {
+            return (self.run_click(prepared, p, rules), None);
+        };
         if p.input == menu::input::QUICK_CRAFT && p.button & 3 != 2 {
             return (self.run_click(prepared, p, rules), None);
         }
@@ -1203,9 +1204,9 @@ impl Hub {
         drop(observer);
         // The same shared host as `observer` above (the server's, also a region's): hygiene mints
         // and rekeys here, under its lock, and the view borrows it until `finish` below.
-        let mut observer = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut observer) = shared.lock() else {
+            return (outcome, None);
+        };
         let mut after = observer.hygiene_and_collect(&max);
         self.guests
             .update(prepared.i, |g| visit(&mut after, g, prepared));
@@ -1504,15 +1505,17 @@ impl Hub {
     /// timer, cooking total), each sent when it changes.
     fn sync_container_data(&mut self, i: usize, world: &World) {
         self.guests.update(i, |g| {
+            let horizon = g.brand == "horizon";
             let Some(m) = g.menu.as_mut() else {
                 return;
             };
             let Slots::Block(pos) = m.slots else {
                 return;
             };
+            let mut mod_data = false;
             // AbstractFurnaceBlockEntity.dataAccess, BrewingStandBlockEntity.dataAccess,
             // CrafterBlockEntity.containerData.
-            let data = match world.block_entities.get(&pos) {
+            let data: Vec<i32> = match world.block_entities.get(&pos) {
                 Some(BlockEntity::Furnace(f)) => vec![
                     f.lit_remaining,
                     f.lit_total,
@@ -1533,6 +1536,7 @@ impl Hub {
                 // `ContainerData` has as many as it declares, all sent on open
                 // (`sendInitialData`), 0 where the tick set none.
                 Some(BlockEntity::Mod(e)) if m.mod_type.is_some() || !e.data.is_empty() => {
+                    mod_data = true;
                     let mut data = e.data.clone();
                     if let Some(t) = m.mod_type {
                         data.resize(t.data_slots, 0);
@@ -1540,26 +1544,52 @@ impl Hub {
                     data
                 }
                 _ => return,
+            };
+            // Only grown: a client keeps the value of a slot that went away, so
+            // one that comes back is compared with what it still holds.
+            if m.sent_data.len() < data.len() {
+                m.sent_data.resize(data.len(), None);
             }
-            .into_iter()
-            .map(|v| v as i16)
-            .collect::<Vec<i16>>();
-            m.sent_data.resize(data.len(), None);
             let window = m.window;
-            let changed: Vec<(usize, i16)> = data
+            let outside = |value: i32| horizon_protocol::menu_data::short(value).1;
+            // Each changed slot, and whether its value or the one sent before is outside the short.
+            let changed: Vec<(usize, i32, bool)> = data
                 .iter()
                 .enumerate()
                 .filter(|&(k, v)| m.sent_data[k] != Some(*v))
-                .map(|(k, &v)| (k, v))
+                .map(|(k, &v)| (k, v, outside(v) || m.sent_data[k].is_some_and(outside)))
                 .collect();
-            for &(k, value) in &changed {
+            for &(k, value, _) in &changed {
                 m.sent_data[k] = Some(value);
             }
-            for (k, value) in changed {
+            // ContainerSetData's value is a short, but a mod's data slots are
+            // i32. When more than one changed, or one's value is outside the
+            // short, or was, a Horizon client is sent this broadcast's changed
+            // slots whole on `horizon:menu_data` first, so it never shows a
+            // short, or half of a value in two slots, in between; the shorts
+            // follow, and it keeps a value that already has its short.
+            if horizon
+                && mod_data
+                && (changed.len() > 1 || changed.iter().any(|&(_, _, wide)| wide))
+            {
+                let values = horizon_protocol::menu_data::Values {
+                    window,
+                    slots: changed
+                        .iter()
+                        .filter(|&&(k, _, _)| k < horizon_protocol::menu_data::MAX_SLOTS)
+                        .map(|&(k, value, _)| (k as u16, value))
+                        .collect(),
+                };
+                g.send(&C::CustomPayload(CustomPayload {
+                    channel: horizon_protocol::menu_data::CHANNEL.into(),
+                    data: horizon_protocol::menu_data::encode(&values),
+                }));
+            }
+            for (k, value, _) in changed {
                 g.send(&C::ContainerSetData(play::ContainerSetData {
                     container: window,
                     id: k as i16,
-                    value,
+                    value: value as i16,
                 }));
             }
         });

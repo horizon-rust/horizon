@@ -423,8 +423,8 @@ impl Game<'_> {
                 // `moveTowardsClosestSpace` draws the speed from the item's own random.
                 let escape_speed = no_physics.then(|| item.random.next_float() * 0.2 + 0.1);
                 let mut entered = Vec::new();
-                let (alive, discarded, landed, original, bubble_surfaces) =
-                    self.tick_item_with_block_contacts(
+                let (alive, discarded, landed, original, bubble_surfaces) = self
+                    .tick_item_with_block_contacts(
                         item,
                         escape_speed,
                         &nearby,
@@ -706,6 +706,13 @@ impl Game<'_> {
         self.item_cells_scratch = cells;
         for pos in bubble_tops {
             self.bubble_column_particles(pos);
+        }
+        // `ItemEntity.tick` ends an item with `discard()`: its stack and that
+        // reason are what `entity_leave_level` hears for it.
+        for (item, gone) in items.iter().zip(&removed) {
+            if *gone {
+                self.note_leave(item.id, mod_api::LeaveReason::Discarded, Some(&item.stack));
+            }
         }
         let mut removed = removed.into_iter();
         items.retain(|_| !removed.next().unwrap_or(false));
@@ -1162,15 +1169,27 @@ impl Game<'_> {
 
     /// Item entity `i` leaves the level (`Entity.discard`); mods hear it.
     pub(super) fn remove_dropped(&mut self, i: usize) -> ItemEntity {
+        self.remove_dropped_for(i, mod_api::LeaveReason::Discarded)
+    }
+
+    /// Item entity `i` leaves the level for `reason` (a portal's
+    /// `ChangedDimension`, else `Entity.discard`); mods hear it, with its
+    /// stack.
+    pub(super) fn remove_dropped_for(
+        &mut self,
+        i: usize,
+        reason: mod_api::LeaveReason,
+    ) -> ItemEntity {
         let e = self.dropped.remove(i);
-        self.native_entity_left(e.id);
+        self.note_leave(e.id, reason, Some(&e.stack));
+        self.native_entity_left(e.id, reason);
         e
     }
 
     /// Experience orb `i` leaves the level (`Entity.discard`); mods hear it.
     pub(super) fn remove_orb(&mut self, i: usize) -> ExperienceOrb {
         let o = self.orbs.remove(i);
-        self.native_entity_left(o.id);
+        self.native_entity_left(o.id, mod_api::LeaveReason::Discarded);
         o
     }
 
@@ -1299,7 +1318,7 @@ impl Game<'_> {
 
     /// Block.popResource
     pub(super) fn pop_resource(&mut self, pos: [i32; 3], mut stack: ItemStack) {
-        self.pending.attach(pos, &mut stack);
+        self.pending.attach(self.res.items(), pos, &mut stack);
         // Block.popResource: Mth.nextDouble offsets from the level random; the
         // motion is `new ItemEntity(..)`'s own, from the item's random.
         let p = spill::pop_position(&mut self.world.random, pos);
@@ -1342,7 +1361,7 @@ impl Game<'_> {
         face: [i32; 3],
         mut stack: ItemStack,
     ) {
-        self.pending.attach(pos, &mut stack);
+        self.pending.attach(self.res.items(), pos, &mut stack);
         let (p, v) = spill::pop_position_from_face(&mut self.world.random, pos, face);
         // The private overload checks the gamerule after the offsets are drawn.
         if !self
@@ -1387,7 +1406,12 @@ impl Game<'_> {
             .is_some_and(|(slot, _)| {
                 slot == self.selected && self.inventory[self.selected].is_none()
             })
-            .then(|| self.use_start.item.clone().unwrap_or_else(|| thrown.clone()));
+            .then(|| {
+                self.use_start
+                    .item
+                    .clone()
+                    .unwrap_or_else(|| thrown.clone())
+            });
         if let Some(stack) = &stop_stack {
             self.stop_using_item(stack);
         }

@@ -13,6 +13,9 @@ thread_local! {
     static SPANS: RefCell<Vec<Span>> = const { RefCell::new(Vec::new()) };
     /// Spans recorded on this thread alone, wall time only ([`record_here`]).
     static HERE: Cell<bool> = const { Cell::new(false) };
+    /// The profiler's pie chart wants this thread's spans ([`record_for_chart`]): its own
+    /// request, so opening or closing the chart never changes a capture's [`record_here`].
+    static CHART: Cell<bool> = const { Cell::new(false) };
     /// A resident tick in a server-only capture, including beside an integrated client.
     static WORKER_CPU: Cell<bool> = const { Cell::new(false) };
     /// How many timed spans the thread is inside: the next span's [`Span::depth`].
@@ -59,6 +62,11 @@ pub fn enabled() -> bool {
 pub fn record_here(on: bool) {
     HERE.with(|h| h.set(on));
 }
+/// [`record_here`] for the profiler's pie chart (F3+1), kept apart from it: each turns off
+/// only its own request.
+pub fn record_for_chart(on: bool) {
+    CHART.with(|c| c.set(on));
+}
 /// Request both clocks on this worker alone without turning on the render thread.
 pub fn record_worker(on: bool) {
     WORKER_CPU.set(on);
@@ -66,7 +74,11 @@ pub fn record_worker(on: bool) {
 /// Whether this thread records spans: all of them on, or a local recording.
 #[inline]
 pub fn recording_here() -> bool {
-    ENABLED.load(Ordering::Relaxed) || HERE.with(Cell::get) || WORKER_CPU.get() || timeline::on()
+    ENABLED.load(Ordering::Relaxed)
+        || HERE.with(Cell::get)
+        || CHART.with(Cell::get)
+        || WORKER_CPU.get()
+        || timeline::on()
 }
 /// Whether a [`guard`] here would be seen by anything: this thread records spans, the
 /// sampler runs, or a heap-census build tags allocations. A caller that boxes its guard
@@ -580,10 +592,29 @@ pub mod startup {
     pub fn init(origin: Instant) {
         ORIGIN.get_or_init(|| origin);
         let sink = SINK.get_or_init(|| {
-            let path = std::env::var_os("HORIZON_STARTUP_TRACE")?;
+            let mut path = std::env::var_os("HORIZON_STARTUP_TRACE")?;
+            // `{pid}` in the name: a restarted server does not overwrite the old process's trace.
+            if let Some(text) = path.to_str()
+                && text.contains("{pid}")
+            {
+                path = text
+                    .replace("{pid}", &std::process::id().to_string())
+                    .into();
+            }
             std::fs::File::create(&path).ok().map(Mutex::new)
         });
         ON.store(sink.is_some(), Ordering::Relaxed);
+        if sink.is_some() {
+            // Places this trace's times on the wall clock, beside another process's.
+            let unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .saturating_sub(origin.elapsed());
+            write(format_args!(
+                r#""ph":"i","name":"trace.origin","ts":0,"s":"p","args":{{"unix_us":{}}}"#,
+                unix.as_micros()
+            ));
+        }
     }
 
     /// Whether a trace is being written.
@@ -691,6 +722,26 @@ pub mod startup {
     #[inline]
     pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
         let _step = step(name);
+        f()
+    }
+
+    /// [`step`] without the platform's [`tick`], for play and the stop: there a step only
+    /// records, and with tracing off does nothing.
+    #[inline]
+    pub fn quiet_step(name: &'static str) -> Option<Step> {
+        let traced = on();
+        (traced || horizon_threads::HEAP_CENSUS).then(|| Step {
+            name,
+            started: Instant::now(),
+            traced,
+            _heap: horizon_threads::heap_tag(name),
+        })
+    }
+
+    /// Runs `f` as a [`quiet_step`] named `name`.
+    #[inline]
+    pub fn quiet_time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+        let _step = quiet_step(name);
         f()
     }
 

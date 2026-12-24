@@ -141,6 +141,7 @@ fn particle_invalid_options(
                 ParticleType::DustColorTransition => "from_color",
                 ParticleType::SculkCharge => "roll",
                 ParticleType::Shriek => "delay",
+                ParticleType::CurrentDown => "radius",
                 _ => "",
             };
             if first.is_empty() {
@@ -174,6 +175,7 @@ fn particle_needs_options(ty: horizon_client::particles::ParticleType) -> bool {
             | ParticleType::Flash
             | ParticleType::SculkCharge
             | ParticleType::Shriek
+            | ParticleType::CurrentDown
     )
 }
 
@@ -489,11 +491,6 @@ impl Game<'_> {
                 let attack = self.current_attack();
                 self.for_player(target, |g| {
                     g.with_attack(attack, |g| {
-                        // Player.hurtServer's `abilities.invulnerable`, which
-                        // `#bypasses_invulnerability` passes.
-                        if g.spectator() && !g.bypasses_invulnerability(ty) {
-                            return false;
-                        }
                         if let Some(name) = named {
                             g.note_direct_entity(ty, name);
                         }
@@ -988,10 +985,7 @@ impl Game<'_> {
         let Ok(namespaces) = std::fs::read_dir(&data) else {
             return out;
         };
-        let mut namespaces: Vec<_> = namespaces
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .collect();
+        let mut namespaces: Vec<_> = namespaces.flatten().filter(|e| e.path().is_dir()).collect();
         namespaces.sort_by_key(|e| e.file_name());
         for ns in namespaces {
             let ns = ns.file_name().to_string_lossy().into_owned();
@@ -1287,6 +1281,9 @@ impl Game<'_> {
                     Ok(_) => return Err(particle_invalid_options(&self.ui.registries, ty, &opts)),
                     Err(e) => return Err(e),
                 }
+            }
+            ParticleType::BubbleColumnUp if options_text.is_empty() => {
+                ParticleOptions::bubble_column_up(0.0)
             }
             // Every other type with options decodes its own codec
             // (`ParticleTypes.CODEC`): dust, spells, trail, vibration, sculk
@@ -1923,23 +1920,24 @@ impl Game<'_> {
         match target {
             Target::Mob(id) => {
                 let m = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
-                m.extra.live.read(
-                    &catalog,
-                    &m.kind.id,
-                    attribute,
-                    ValueKind::Base,
-                    || {
+                m.extra
+                    .live
+                    .read(&catalog, &m.kind.id, attribute, ValueKind::Base, || {
                         crate::entity_nbt::attribute_entries(m)
                             .into_iter()
                             .map(|(_, entry)| entry)
                             .collect()
-                    },
-                )
+                    })
             }
             Target::Stand(id) => {
                 let a = self.armor_stands.iter().find(|a| a.id == id)?;
-                a.live
-                    .read(&catalog, "minecraft:armor_stand", attribute, ValueKind::Base, Vec::new)
+                a.live.read(
+                    &catalog,
+                    "minecraft:armor_stand",
+                    attribute,
+                    ValueKind::Base,
+                    Vec::new,
+                )
             }
             _ => None,
         }
@@ -2145,8 +2143,7 @@ impl Game<'_> {
                 }
                 if removed != Some(true) {
                     if removed == Some(false) {
-                        let _ =
-                            self.write_attribute(target, attribute, AttributeWrite::Base(base));
+                        let _ = self.write_attribute(target, attribute, AttributeWrite::Base(base));
                     }
                     return Err(no_modifier());
                 }

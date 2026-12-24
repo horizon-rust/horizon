@@ -330,10 +330,9 @@ pub(crate) fn game_tree(project: &Path) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     };
     let Some(root) = dependency
-        .ends_with("crates/horizon-mod-api")
-        .then(|| dependency.parent().and_then(Path::parent))
-        .flatten()
-        .filter(|root| project.starts_with(root))
+        .ancestors()
+        .nth(2)
+        .filter(|root| dependency.ends_with("crates/horizon-mod-api") && project.starts_with(root))
     else {
         return Ok(None);
     };
@@ -381,37 +380,51 @@ pub(crate) fn pin(project: &Path) -> Result<String, String> {
     Ok(build)
 }
 
-/// Pins the project at `project` to `build`, a full sha, and drops the SDK of the old pin: the
-/// next command fetches the new one.
+/// Pins the wasm mod at `project` to `build`, a full sha, in its `Cargo.toml`, and drops the old
+/// pin's SDK.
 pub(crate) fn repin(project: &Path, build: &str) -> Result<(), String> {
+    let path = project.join("Cargo.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let item = &mut doc["package"]["metadata"]["horizon"]["sdk"];
     // The pin's own comment and spacing stay: only its value changes.
-    let edit = |name: &str, pin: &dyn Fn(&mut toml_edit::DocumentMut) -> &mut toml_edit::Item| {
-        let path = project.join(name);
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut doc: toml_edit::DocumentMut = text
-            .parse()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let item = pin(&mut doc);
-        match item.as_value_mut() {
-            Some(value) => crate::internals::set_string(value, build),
-            None => *item = toml_edit::value(build),
-        }
-        fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))
-    };
-    let manifest = Manifest::parse(
-        &fs::read_to_string(project.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?,
-    )?;
-    if manifest.native.is_some() {
-        edit(MANIFEST, &|doc| &mut doc["native"]["horizon"])?;
-    } else {
-        edit("Cargo.toml", &|doc| {
-            &mut doc["package"]["metadata"]["horizon"]["sdk"]
-        })?;
+    match item.as_value_mut() {
+        Some(value) => crate::internals::set_string(value, build),
+        None => *item = toml_edit::value(build),
     }
+    crate::internals::atomic_write_manifest(&path, doc.to_string())?;
+    drop_sdk(project)
+}
+
+/// Drops the SDK of the project's old pin: the next command fetches the new one.
+pub(crate) fn drop_sdk(project: &Path) -> Result<(), String> {
     match fs::remove_dir_all(project.join(DIR)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{DIR}: {e}")),
         _ => Ok(()),
     }
+}
+
+/// The verified index of the SDK of the build `text` names ([`resolve`]): what a new mod's pins
+/// come from. Only `sdk.json` is read, and nothing is kept.
+pub(crate) fn release_index(text: &str) -> Result<Index, String> {
+    let base = Base::from_env();
+    let trust = Trust::read(&base, !horizon_mod_package::manifest::revision(text))?;
+    release_index_from(&base, &trust, text)
+}
+
+fn release_index_from(base: &Base, trust: &Trust, text: &str) -> Result<Index, String> {
+    let build = resolve(base, trust, text)?;
+    let trust = trust.refreshed_if_missing(base, &build)?;
+    Ok(verified_index(base, &trust, &build)?.1)
+}
+
+/// The index a fetch verified and left in `sdk`'s folder.
+pub(crate) fn index_of(sdk: &PinnedSdk) -> Result<Index, String> {
+    let path = sdk.dir.join(sdk::INDEX);
+    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Index::read(&bytes, &sdk.build).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The build id `text` names: a full sha as written; `nightly` or `nightly-<date>` through the newest
@@ -551,6 +564,11 @@ pub(crate) struct Trust {
     list: Option<Releases>,
     /// Whether this reading has already refreshed Horizon's signed lists from the network.
     refreshed: bool,
+    /// Why a host gave that refresh no good releases list. Another host may still have given one.
+    list_problem: Option<String>,
+    /// The keys Horizon's releases are signed with, whichever the roles name. They never let an
+    /// SDK in: they only tell one the list doesn't name from one nobody at Horizon signed.
+    signers: Vec<PublicKey>,
     /// The trust anchor used when refreshing Horizon's signed lists.
     anchor: Anchor<'static>,
 }
@@ -581,6 +599,9 @@ impl Trust {
         }
         let mut trust = Self::from_snapshot(&snapshot);
         trust.refreshed = refreshed;
+        trust.list_problem = (snapshot.refused.iter().chain(&snapshot.failed))
+            .find(|(kind, _)| *kind == dist::Kind::Releases)
+            .map(|(_, why)| why.clone());
         trust.anchor = anchor;
         Ok(trust)
     }
@@ -666,6 +687,8 @@ impl Trust {
             kept_keys,
             list,
             refreshed: true,
+            list_problem: None,
+            signers: horizon_release_sign::trusted_keys(),
             anchor: Anchor::built_in(),
         }
     }
@@ -677,6 +700,8 @@ impl Trust {
             kept_keys: Vec::new(),
             list: None,
             refreshed: true,
+            list_problem: None,
+            signers: Vec::new(),
             anchor: Anchor::built_in(),
         }
     }
@@ -1174,21 +1199,15 @@ fn fresh(
     fetched
 }
 
-/// `build`'s SDK verified into the empty folder `dir`, stamped last: its index and the verified
-/// surface bytes (read no larger than the size that index lists). `missing` when every host
-/// answered it has no such release: no `sdk.json` where the releases list pins one, else no
-/// `SHA256SUMS` to fetch it by name.
-fn fetch_into(
-    base: &Base,
-    trust: &Trust,
-    build: &str,
-    dir: &Path,
-    api: bool,
-) -> Result<(Index, Vec<u8>), Unread> {
+/// An SDK's `sdk.json`, its parsed index, and for an SDK the releases list doesn't pin, the
+/// `SHA256SUMS` and signature that vouch for it.
+type VerifiedIndex = (Vec<u8>, Index, Option<(Vec<u8>, Vec<u8>)>);
+
+/// `build`'s verified `sdk.json`, from the first host with a copy that checks.
+fn verified_index(base: &Base, trust: &Trust, build: &str) -> Result<VerifiedIndex, Unread> {
     let tag = format!("sdk-{build}");
-    let hosts = base.hosts(trust);
     let listed = trust.list.as_ref().and_then(|list| list.tag(&tag));
-    let (bytes, index, proof) = first_of_release(&hosts, |host| {
+    first_of_release(&base.hosts(trust), |host| {
         let (bytes, proof) = match listed {
             Some(entry) => {
                 let pin = entry.file(sdk::INDEX).ok_or_else(|| {
@@ -1203,7 +1222,24 @@ fn fetch_into(
         };
         let index = Index::read(&bytes, build).map_err(|e| format!("{tag}: {e}"))?;
         Ok((bytes, index, proof))
-    })?;
+    })
+}
+
+/// `build`'s SDK verified into the empty folder `dir`, stamped last: its index and the verified
+/// surface bytes (read no larger than the size that index lists). `missing` when every host
+/// answered it has no such release: no `sdk.json` where the releases list pins one, else no
+/// `SHA256SUMS` to fetch it by name.
+fn fetch_into(
+    base: &Base,
+    trust: &Trust,
+    build: &str,
+    dir: &Path,
+    api: bool,
+) -> Result<(Index, Vec<u8>), Unread> {
+    let tag = format!("sdk-{build}");
+    let hosts = base.hosts(trust);
+    let listed = trust.list.as_ref().and_then(|list| list.tag(&tag));
+    let (bytes, index, proof) = verified_index(base, trust, build)?;
     agrees(listed, &index, SURFACE)?;
     let surface = first(&hosts, |host| {
         let size = index
@@ -1244,8 +1280,13 @@ fn by_name(
 ) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), Unread> {
     let sums = (host.read(tag, horizon_release_sign::SUMS, MAX_SUMS)).map_err(|e| Unread {
         why: format!(
-            "game build {build} has no signed SDK (release {tag}): {}",
-            e.why
+            "game build {build} has no signed SDK (release {tag}): {}{}",
+            e.why,
+            if e.missing && matches!(host, Host::Template(_)) {
+                ". If it was only just released, it can take an hour to get there: try again later"
+            } else {
+                ""
+            }
         ),
         ..e
     })?;
@@ -1285,13 +1326,25 @@ fn signed_index(
             "Horizon's signed lists haven't been fetched yet: {how} them"
         ));
     }
-    let listed =
-        horizon_release_sign::verify(tag, sums, &String::from_utf8_lossy(signature), keys)?;
+    let signature = String::from_utf8_lossy(signature);
     let digest = format!("{:x}", Sha256::digest(bytes));
-    if !listed
-        .iter()
-        .any(|(name, sha)| name == sdk::INDEX && *sha == digest)
-    {
+    let names_index = |listed: &[(String, String)]| {
+        (listed.iter()).any(|(name, sha)| name == sdk::INDEX && *sha == digest)
+    };
+    let listed = horizon_release_sign::verify(tag, sums, &signature, keys).map_err(|why| {
+        // Still refused, but an SDK Horizon did sign, with the `sdk.json` it signed, was not
+        // tampered with: the list is behind.
+        let message = horizon_release_sign::message(tag, sums);
+        if horizon_release_sign::signs(&message, &signature, &trust.signers)
+            && horizon_release_sign::parse_sums(&String::from_utf8_lossy(sums))
+                .is_ok_and(|listed| names_index(&listed))
+        {
+            not_listed(trust, tag)
+        } else {
+            why
+        }
+    })?;
+    if !names_index(&listed) {
         return Err(format!(
             "{tag}: its {} is not the one its signed {} list",
             sdk::INDEX,
@@ -1299,6 +1352,26 @@ fn signed_index(
         ));
     }
     Ok(())
+}
+
+/// Why `tag`, an SDK Horizon signed that the releases list at hand doesn't name, is refused, and
+/// what to do about it.
+fn not_listed(trust: &Trust, tag: &str) -> String {
+    let fix = if std::env::var_os("HORIZON_SDK_BASE").is_some_and(|base| !base.is_empty()) {
+        "HORIZON_SDK_BASE keeps the list from being updated: run once without it".to_owned()
+    } else {
+        let problem = (trust.list_problem.as_ref())
+            .map(|why| format!(". One download of the list failed: {why}"))
+            .unwrap_or_default();
+        format!(
+            "A new SDK is added to the list a few minutes after its files: try again then. If \
+             it's an old one, move to a newer build: cargo horizon-mod update{problem}"
+        )
+    };
+    format!(
+        "{tag} is signed by Horizon, but the releases list this computer has doesn't name it, so \
+         it was not installed. {fix}"
+    )
 }
 
 /// Whether the SDK cached in `dir` (its `sdk.json`, `bytes`) is still trusted today: by the

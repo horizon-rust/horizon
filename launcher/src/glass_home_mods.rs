@@ -276,13 +276,8 @@ impl Launcher {
                 .as_ref()
                 .is_some_and(|e| self.project_icon(e).is_some());
         let icon = if known {
-            div()
+            self.mod_icon(row.entry.as_ref(), row.icon.clone(), 36., 9.)
                 .relative()
-                .flex_none()
-                .size(px(36.))
-                .rounded(px(9.))
-                .overflow_hidden()
-                .child(self.mod_icon(row.entry.as_ref(), row.icon.clone(), 36.))
                 .into_any_element()
         } else {
             glass_home_lists::picture(None, "puzzle")
@@ -323,11 +318,14 @@ impl Launcher {
         };
         let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
             let key = (e.source, e.project.clone());
-            let number = self.mods.updates.get(&key)?.clone();
+            let offer = self.mods.updates.get(&key)?.clone();
             let (source, id) = key;
             let chip = ui::quiet(
                 SharedString::from(format!("mod-update-{id}")),
-                trf("Update {version}", &[("version", &number)]),
+                match offer.back {
+                    true => offer.label(),
+                    false => trf("Update {version}", &[("version", &offer.number)]),
+                },
                 32.,
                 &t,
             );
@@ -362,7 +360,8 @@ impl Launcher {
         let project = row
             .entry
             .as_ref()
-            .and_then(|entry| (!entry.page.trim().is_empty()).then(|| installed_project(entry)));
+            .filter(|entry| entry.listing().is_some())
+            .map(installed_project);
         let destination = project
             .map(|project| ModDestination::Project(Box::new(project)))
             .or_else(|| {
@@ -501,7 +500,7 @@ impl Launcher {
                 )
                 .into_any_element()
         };
-        ui::list_row_static(key, hovered, hover)
+        ui::list_row_static(key, hovered, hover, &t)
             .a11y_name(row.name.clone())
             .child(select)
             .child(title)
@@ -545,11 +544,17 @@ impl Launcher {
         let left = id
             .as_deref()
             .and_then(|id| left_out.iter().find(|l| l.id == id));
+        let refused = self.instance_mods.refused.get(&row.file);
         let (word, color) = match id.as_deref() {
             _ if row.missing => (tr("File missing"), ui::warn()),
             _ if !row.on => (tr("Off"), white(ink::QUIET)),
             _ if row.error.is_some() => (tr("Failed"), ui::danger()),
             _ if !row.missing_deps.is_empty() => (tr("Missing dependency"), ui::warn()),
+            // The game refuses to load it.
+            None if refused.is_some() => (tr("Does not fit"), ui::warn()),
+            None if self.instance_mods.unchecked.contains(&row.file) => {
+                (tr("Unchecked"), white(ink::QUIET))
+            }
             None => (tr("Ready"), ui::live()),
             // The last build left it out: the card above says why, with Switch off.
             Some(_) if left.is_some() => (tr("Left out"), ui::warn()),
@@ -591,6 +596,13 @@ impl Launcher {
                     "Missing required dependencies: {deps}",
                     &[("deps", &row.missing_deps.join(", "))],
                 ),
+            ),
+            None if word == tr("Does not fit") && id.is_none() => {
+                self.with_reason(shown, refused.map_or("", String::as_str))
+            }
+            None if word == tr("Unchecked") => self.with_reason(
+                shown,
+                horizon_launcher::browser::horizon::wasm::not_comparable(),
             ),
             None if word == tr("Needs permission") => self.with_reason(
                 shown,
@@ -732,28 +744,27 @@ impl Launcher {
                 this.mods.route_open = None;
                 cx.notify();
             }));
-        if let Some(entry) = row.entry.as_ref() {
+        if let Some((entry, page)) =
+            (row.entry.as_ref()).and_then(|e| Some((e, e.listing()?.to_owned())))
+        {
             let project = installed_project(entry);
-            let page = project.page.clone();
-            if !page.is_empty() {
-                let source = project.source.label().to_owned();
-                menu = menu.child(
+            menu = menu
+                .child(
                     item(
                         "page",
                         tr("Open mod page").into(),
-                        trf("{source} page", &[("source", &source)]),
+                        trf("{source} page", &[("source", project.source.label())]),
                         false,
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            this.mods_open_from_home(project.clone());
                             this.mods.route_open = None;
+                            this.mods_open_from_home(project.clone());
                             cx.notify();
                         },
                     )),
-                );
-                let page = page.clone();
-                menu = menu.child(
+                )
+                .child(
                     item(
                         "external",
                         tr("Open link").into(),
@@ -768,7 +779,6 @@ impl Launcher {
                         },
                     )),
                 );
-            }
         }
         if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
             let url = origin.source_url();

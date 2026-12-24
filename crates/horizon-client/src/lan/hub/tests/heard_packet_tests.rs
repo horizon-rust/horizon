@@ -114,6 +114,36 @@ fn an_acknowledgement_kept_through_a_freeze_is_not_asked_of_the_listeners() {
 }
 
 #[test]
+fn a_chunk_miss_from_a_frozen_player_queues_the_column_again() {
+    use horizon_protocol::chunk_ref::{self, Chunk, Message};
+    let miss = Message::Miss(Chunk {
+        x: 3,
+        z: -2,
+        hash: 7,
+    });
+    let mut capability = crate::lan::chunk_ref::Capability::default();
+    capability.query(1);
+    capability.receive(&chunk_ref::answer(&[7])).unwrap();
+    let mut hub = standing(
+        false,
+        vec![S::CustomPayload(
+            horizon_protocol::packets::configuration::CustomPayload {
+                channel: chunk_ref::CHANNEL.into(),
+                data: chunk_ref::encode(&miss),
+            },
+        )],
+    );
+    hub.guests.update(0, |g| {
+        g.sender.chunk_holds = capability.holds();
+        g.sent_chunks.insert((3, -2));
+        g.referenced.insert((3, -2), 7);
+    });
+    hub.keep_acknowledgements(0, &mut Vec::new());
+    assert!(!hub.guests[0].sent_chunks.contains(&(3, -2)));
+    assert_eq!(hub.guests[0].chunk_queue.first(), Some(&(3, -2)));
+}
+
+#[test]
 fn a_rewritten_packet_takes_the_place_of_the_held_one() {
     let mut hub = listening(vec![walking(1.0)]);
     let conn = hub.guests[0].conn;
@@ -125,4 +155,27 @@ fn a_rewritten_packet_takes_the_place_of_the_held_one() {
     hub.replace_heard_packet(conn + 1, walking(9.0));
     let (_, packet) = hub.heard_packet(conn).unwrap();
     assert!(matches!(packet, S::MovePlayerPos(p) if p.x == 5.0));
+}
+
+#[test]
+fn a_held_packet_goes_with_its_player_to_the_game_they_are_handed_to() {
+    let keys = |flags| S::PlayerInput(play::PlayerInput { flags });
+    let mut from = listening(vec![keys(1), keys(9)]);
+    let conn = from.guests[0].conn;
+    assert_eq!(heard(&drain(&mut from)), [conn]);
+    // Something read before it hands the player to another game: the ruling finds nobody here.
+    let moved = from.hand_guests(&[conn]);
+    from.rule_packet(conn, true);
+    let mut to = standing(false, vec![]);
+    to.guests.take_rows();
+    to.guests.extend(moved);
+    assert_eq!(to.guests[0].inbox.len(), 2);
+    drain(&mut to);
+    assert_eq!(to.guests[0].input, 9, "both reports were handled, in order");
+    // The game that let them go passes nothing unasked when they come back.
+    let back = to.hand_guests(&[conn]);
+    from.guests.extend(back);
+    from.guests
+        .update(0, |g| g.inbox.push_back(InboxItem::uncredited(keys(0))));
+    assert_eq!(heard(&drain(&mut from)), [conn]);
 }

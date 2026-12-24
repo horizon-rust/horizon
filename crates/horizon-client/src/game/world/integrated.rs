@@ -31,8 +31,8 @@ use horizon_protocol::{crypto::offline_uuid, text::translatable};
 use std::{
     net::TcpListener,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, Ordering},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel, sync_channel},
     },
     thread::JoinHandle,
@@ -130,12 +130,18 @@ struct Flags {
     upgrade: Arc<horizon_world::datafix::progress::UpgradeProgress>,
     /// Where the window's debug entries want the server's lines for (its
     /// dimension and feet), and the lines of the last tick there.
-    debug_at: Mutex<Option<(Dim, [i32; 3])>>,
+    debug_at: Mutex<Option<(Dim, [i32; 3], bool)>>,
     debug: Mutex<super::debug_lines::ServerDebug>,
     /// The world's station tables, its packs' stonecutter and smithing recipes
     /// included: the window lists its station menus by them, as the server
     /// takes the owner's buttons by them (`stonecutter_table`).
     stations: Mutex<Option<Arc<horizon_client::stations::StationData>>>,
+    /// Epoch bumped by the server thread when the window must drop its far-terrain
+    /// `Lod` and pending `LodRequest` (e.g. before removing vanilla native stores during
+    /// `reset_vanilla`), plus the acknowledgement state the window signals once cleared.
+    lod_evict_epoch: AtomicU64,
+    lod_evict_ack: Mutex<u64>,
+    lod_evict_done: Condvar,
 }
 
 impl Flags {
@@ -171,6 +177,57 @@ impl Flags {
             std::thread::sleep(left.min(Duration::from_millis(10)));
         }
         true
+    }
+
+    /// Ask the window thread to drop its far-terrain `Lod` and pending `LodRequest`,
+    /// waiting up to `timeout` (or until `stop` is requested) for it to acknowledge.
+    pub(super) fn evict_client_lod(&self, timeout: Duration) -> bool {
+        let target = self.lod_evict_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let deadline = Instant::now() + timeout;
+        let mut ack = self
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *ack < target && !self.stop.load(Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (guard, result) = self
+                .lod_evict_done
+                .wait_timeout(ack, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ack = guard;
+            if result.timed_out() && *ack < target {
+                return false;
+            }
+        }
+        *ack >= target
+    }
+
+    /// Run `clear` on the window thread if the server thread bumped `lod_evict_epoch`
+    /// since the last acknowledgement, then wake the waiting server thread.
+    #[cfg(test)]
+    pub(super) fn service_lod_eviction(&self, clear: impl FnOnce()) {
+        let target = self.lod_evict_epoch.load(Ordering::Acquire);
+        if target == 0 {
+            return;
+        }
+        let already = *self
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if already >= target {
+            return;
+        }
+        clear();
+        let mut ack = self
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *ack < target {
+            *ack = target;
+        }
+        self.lod_evict_done.notify_all();
     }
 }
 
@@ -244,6 +301,34 @@ pub(super) struct Integrated {
     pub rule_registry: Arc<horizon_client::gamerules::RuleRegistry>,
 }
 impl Integrated {
+    /// If the server thread bumped `lod_evict_epoch` since the last acknowledgement,
+    /// returns the target epoch for the window to clear and acknowledge.
+    pub(super) fn pending_lod_eviction(&self) -> Option<u64> {
+        let target = self.flags.lod_evict_epoch.load(Ordering::Acquire);
+        if target == 0 {
+            return None;
+        }
+        let already = *self
+            .flags
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (already < target).then_some(target)
+    }
+
+    /// Acknowledge a far-terrain eviction epoch after `Game::clear_lod` has finished.
+    pub(super) fn ack_lod_eviction(&self, target: u64) {
+        let mut ack = self
+            .flags
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *ack < target {
+            *ack = target;
+        }
+        self.flags.lod_evict_done.notify_all();
+    }
+
     pub(super) fn poll_lod_source(
         &self,
         dim: Dim,
@@ -298,10 +383,11 @@ impl Integrated {
     pub fn smoothed_tick_ms(&self) -> f32 {
         f32::from_bits(self.flags.smoothed_tick_ms.load(Ordering::Relaxed))
     }
-    /// Asks for the debug entries' server lines at `at`, or stops asking.
-    pub(super) fn request_debug(&self, at: Option<(Dim, [i32; 3])>) {
+    /// Asks for the debug entries' server lines at `at`, or stops asking; `load_map` for the
+    /// chunk statuses around it too.
+    pub(super) fn request_debug(&self, at: Option<(Dim, [i32; 3])>, load_map: bool) {
         if let Ok(mut want) = self.flags.debug_at.lock() {
-            *want = at;
+            *want = at.map(|(dim, feet)| (dim, feet, load_map));
         }
     }
     /// The debug entries' server lines of the last tick.
@@ -511,6 +597,34 @@ impl Serving {
     pub(super) fn set_saving(&self, saving: bool) {
         self.flags.saving.store(saving, Ordering::Relaxed);
     }
+
+    /// Drop the generators published for `dimensions` (`Integrated::terrain`): each reads its level's save.
+    pub(in crate::game) fn forget_terrain(&self, dimensions: &[&str]) {
+        if let Ok(mut terrains) = self.flags.terrain.lock() {
+            terrains.retain(|dimension, _| !dimensions.contains(dimension));
+        }
+    }
+
+    /// Ask the integrated window to drop its far-terrain `Lod` and pending `LodRequest`
+    /// so shared `SaveDir` / native store handles are released before terrain erasure.
+    pub(in crate::game) fn evict_client_lod(&self, timeout: Duration) -> bool {
+        self.flags.evict_client_lod(timeout)
+    }
+}
+impl Game<'_> {
+    /// Hand the window the generator of the level in place (`Integrated::terrain`).
+    fn publish_terrain(&self, flags: &Flags) {
+        if let (Some(terrain), Ok(mut terrains)) = (self.end.locator(), flags.terrain.lock()) {
+            terrains.insert(self.dim.id(), terrain);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_terrain_for_test(&self) {
+        if let Some(serving) = &self.serving {
+            self.publish_terrain(&serving.flags);
+        }
+    }
 }
 enum Publish {
     Open(TcpListener, LanSettings),
@@ -602,6 +716,9 @@ impl Game<'_> {
         create: Option<&WorldOptions>,
     ) -> Result<()> {
         self.client_logging_out();
+        if let Ok(mut swaps) = horizon_client::lan::handoff::SWAPS.lock() {
+            swaps.clear();
+        }
         horizon_client::command::vanilla::set_horizon_commands(
             self.options.pregen || horizon_hooks::engine::pregen_command(),
         );
@@ -984,7 +1101,6 @@ impl Game<'_> {
                 #[cfg(test)]
                 if flags.fail_tick.swap(false, Ordering::Relaxed) {
                     self.level.name = "saved after integrated tick panic".into();
-                    self.experience.total = 37;
                     panic!("integrated tick fixture");
                 }
                 if paused && !was_paused && !export_clock {
@@ -1020,11 +1136,7 @@ impl Game<'_> {
                         self.debug_charts.smoothed_tick_ms.to_bits(),
                         Ordering::Relaxed,
                     );
-                    if let (Some(terrain), Ok(mut terrains)) =
-                        (self.end.locator(), flags.terrain.lock())
-                    {
-                        terrains.insert(self.dim.id(), terrain);
-                    }
+                    self.publish_terrain(flags);
                 }
                 Ok(())
             });
@@ -1074,10 +1186,10 @@ impl Game<'_> {
             return;
         };
         let want = serving.flags.debug_at.lock().ok().and_then(|w| *w);
-        if let Some((at, feet)) = want
+        if let Some((at, feet, load_map)) = want
             && at == dim
         {
-            let lines = self.server_debug_lines(feet);
+            let lines = self.server_debug_lines(feet, load_map);
             if let Ok(mut debug) = serving.flags.debug.lock() {
                 *debug = lines;
             }
@@ -1112,11 +1224,8 @@ impl Game<'_> {
         startup::time("server.wait_rest", || self.join_world_rest())?;
         self.perf.world_opening();
         let open_step = startup::step("server.open_world");
-        self.finish_open_world(prepared)?;
+        self.finish_open_world_with_sync(prepared, opening.sync)?;
         drop(open_step);
-        if let Some(sync) = opening.sync {
-            startup::time("server.sync_adopt", || sync.adopt(&self.pack_files()));
-        }
         let saved = Box::new(self.level.clone());
         // IntegratedServer runs the server mods; the window the client mods.
         startup::time("server.start_mods", || self.start_mods());
@@ -2307,8 +2416,8 @@ pub(super) mod tests {
                 "the server thread panicked: integrated tick fixture"
             );
             let saved = horizon_client::save::Level::read(&root).unwrap();
+            // The world's own data; the players are the hub's guests, and this world has none.
             assert_eq!(saved.name, "saved after integrated tick panic");
-            assert_eq!(saved.xp_total, 37);
             assert_eq!(flags.published.load(Ordering::Relaxed), 0);
             assert!(game.session_lock.is_none());
             std::fs::remove_dir_all(&root).ok();

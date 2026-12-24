@@ -1225,7 +1225,8 @@ pub mod tests {
                     &from,
                     &to,
                     |host, resource| {
-                        (0..to.size(host)).any(|slot| to.resource(host, slot).as_ref() == Some(resource))
+                        (0..to.size(host))
+                            .any(|slot| to.resource(host, slot).as_ref() == Some(resource))
                     },
                     7,
                     tx,
@@ -1821,7 +1822,7 @@ pub mod tests {
         (&mut r as &mut dyn Registrar).place_provider("test:charms", Arc::new(Charms));
         (&mut r as &mut dyn Registrar).place_provider("charms", Arc::new(Charms));
         let invalid = r.block_entity_type_key("minecraft:");
-        (&mut r as &mut dyn Registrar).block_entity_capability(
+        (&mut r as &mut dyn Registrar).block_entity_capability_offer(
             &ITEMS,
             &invalid,
             |_, _, _, offer| offer.offer(|_, at| Box::new(Pipe(at))),
