@@ -1518,7 +1518,8 @@ impl Ticker<'_, '_, '_, '_> {
             },
         );
         self.st.fire_ticks = fire_ticks;
-        if !self.client && self.may_interact() {
+        // `mayInteract` runs mods' griefing hooks: asked only with a block to report.
+        if !self.client && !put_out_by.is_empty() && self.may_interact() {
             for pos in put_out_by {
                 self.st.events.push(ArrowEvent::Block {
                     pos,
