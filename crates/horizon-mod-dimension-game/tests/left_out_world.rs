@@ -245,14 +245,17 @@ impl Game {
         writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
     }
 
-    /// Waits until the game has ended by itself, with its whole log read.
+    /// Waits until the game has ended by itself, with its whole log read. A server that opens its
+    /// world meanwhile won't end.
     fn ended(&mut self) -> ExitStatus {
         let started = Instant::now();
         while let Ok(line) = self
             .lines
             .recv_timeout(LONG.saturating_sub(started.elapsed()))
         {
+            let opened = line.contains("Done (");
             self.log.push(line);
+            assert!(!opened, "the world opened:\n{}", self.log.join("\n"));
         }
         assert!(
             started.elapsed() < LONG,
@@ -338,7 +341,6 @@ fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
     for text in [LEFT_OUT, "Mods are missing", "--allowMissingMods"] {
         assert!(log.contains(text), "no {text:?}:\n{log}");
     }
-    assert!(!log.contains("Done ("), "{log}");
     assert_unchanged(&saved, &world, &server.log);
 
     // The client asks, for a world opened from the title and for one named at launch.
