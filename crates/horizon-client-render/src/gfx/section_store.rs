@@ -139,7 +139,9 @@ impl Renderer {
         // an arena of their own. With video and system memory both full, the
         // section is not drawn. The solid ones in the compact layout where the
         // mesher made it and the passes read it (`packed_quads`).
-        // A narrow layout meshed before the renderer left it goes up as vertices.
+        // A narrow layout meshed before the renderer left it goes up as vertices. So does a
+        // layout without the sources a pack reads (`narrow::source_quads`).
+        let pack = self.pack_post.as_ref().is_some_and(|p| p.1.is_some());
         let narrow_ok = if mesh.packed_far {
             self.far_narrow_quads && !self.terrain_looks
         } else {
@@ -148,7 +150,8 @@ impl Renderer {
         let packed = self.packed_quads
             && !mesh.packed.is_empty()
             && solid > 0
-            && (!mesh.narrow || narrow_ok);
+            && (!mesh.narrow || narrow_ok)
+            && (!pack || mesh.narrow_sourced || mesh.packed_far);
         let solid_slots = if packed {
             mesh.packed.len() as u64
         } else {
@@ -265,13 +268,9 @@ impl Renderer {
                 }
             }
         } else if solid_slots > 0 {
-            let expanded_sources;
-            let solid_sources = if packed && mesh.narrow {
-                // Nothing reads them (`follow_narrow_layout`).
+            // Narrow records carry theirs.
+            let solid_sources: &[_] = if packed || !pack {
                 &[]
-            } else if packed {
-                expanded_sources = arena::expand_packed_sources(&mesh.packed, &mesh.solid_sources);
-                expanded_sources.as_slice()
             } else {
                 &mesh.solid_sources
             };
@@ -287,7 +286,7 @@ impl Renderer {
         }
         if attributes.is_none() && translucent_slots > 0 {
             // Nothing reads records' sources or looks, as narrow ones'.
-            let sources: &[_] = if translucent_packed {
+            let sources: &[_] = if translucent_packed || !pack {
                 &[]
             } else {
                 &mesh.translucent_sources
@@ -1105,8 +1104,8 @@ impl Renderer {
     }
     /// Uploads solid quads in the compact layout (`packed_quads`) unless a pack reads the
     /// arena's vertices as `TerrainVertex`es: a `shaders/` pack's terrain and shadow
-    /// programs outside flat draws (flat ones unpack the records via `pack_atlas::PULL_FLAT`
-    /// and read per-slot `solid_sources`).
+    /// programs outside flat draws (flat ones unpack the records, narrow ones with their
+    /// quads' sources, via `pack_atlas::PULL_FLAT`).
     /// Leaving it drops every section and far tile for the game to mesh again.
     pub(super) fn follow_packed_layout(&mut self) {
         if self.world_held {
@@ -1123,7 +1122,17 @@ impl Renderer {
             self.pack_terrain_flat,
             self.packed_on,
         );
-        self.follow_narrow_layout(want && !pack);
+        narrow::source_quads(pack);
+        // Sections uploaded before a pack drew carry no sources for it: the first world
+        // frame with one meshes them all again.
+        if pack != self.pack_laid_out {
+            self.pack_laid_out = pack;
+            if pack && !self.sections.is_empty() {
+                self.sections_dropped = true;
+                self.clear_sections(self.layout);
+            }
+        }
+        self.follow_narrow_layout(want);
         self.follow_far_narrow_layout(want);
         if want == self.packed_quads {
             return;
@@ -1143,8 +1152,8 @@ impl Renderer {
         }
     }
     /// Meshes compact records in their 12-byte form (`mesher::narrow`) while nothing reads
-    /// per-slot side data: no shader pack, no looks, no visibility buffer. Leaving it drops
-    /// narrow sections for the game to mesh again.
+    /// per-slot side data: no looks, no visibility buffer. Leaving it drops narrow sections
+    /// for the game to mesh again.
     fn follow_narrow_layout(&mut self, compact: bool) {
         let want = compact && !self.terrain_looks && self.visbuf.is_none();
         if want == self.narrow_quads {
@@ -1159,13 +1168,17 @@ impl Renderer {
     }
     /// Uploads translucent quads as records (`mesher::fluid_records`) while solid ones go
     /// narrow and nothing else reads their vertices: the ray scene and a material's
-    /// pipelines do. Leaving it drops the sections that hold records.
+    /// pipelines do, and so does a shader pack. Leaving it drops the sections that hold
+    /// records.
     pub(super) fn follow_water_records(&mut self) {
         if self.world_held {
             return;
         }
         let material = self.external.as_deref().and_then(|e| e.terrain_layers());
-        let want = self.narrow_quads && self.ray_scene.is_none() && material.is_none();
+        let want = self.narrow_quads
+            && !self.pack_laid_out
+            && self.ray_scene.is_none()
+            && material.is_none();
         if want != self.water_records {
             self.water_records = want;
             if !want && self.sections.values().any(|s| s.translucent_packed) {
