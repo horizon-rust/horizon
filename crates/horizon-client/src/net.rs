@@ -10,7 +10,7 @@ use crate::auth::AuthSession;
 pub mod ingress;
 mod known_packs;
 pub use known_packs::with_own_entry;
-use known_packs::{fill_known_entries, select_known_packs};
+use known_packs::{fill_known_entries, select_known_packs, type_attribute_values};
 #[cfg(test)]
 #[path = "net/mod_packet_tests.rs"]
 mod mod_packet_tests;
@@ -2966,6 +2966,7 @@ fn configure(
             }
             cfg::Clientbound::RegistryData(mut r) => {
                 fill_known_entries(&mut r, resources.root());
+                type_attribute_values(&mut r);
                 registries
                     .try_add(r)
                     .map_err(|detail| Reason::peer_limit(lang, detail))?;
@@ -3989,6 +3990,14 @@ mod tests {
                 "keyframes",
                 Tag::List(vec![key(&zero, 0.25), key(&small, 0.5)]),
             )]);
+            // Attributes that hold a number and a boolean, both sent as 0 and 1.
+            let either = Tag::compound([(
+                "keyframes",
+                Tag::List(vec![Tag::compound([
+                    ("ticks", zero.clone()),
+                    ("value", zero.clone()),
+                ])]),
+            )]);
             vec![
                 one(
 "world_clock",
@@ -4007,7 +4016,11 @@ Tag::Compound(Default::default()),
                         ),
                         (
                             "tracks",
-                            Tag::compound([("minecraft:visual/star_brightness", track)]),
+                            Tag::compound([
+                                ("minecraft:visual/star_brightness", track),
+                                ("minecraft:gameplay/sky_light_level", either.clone()),
+                                ("minecraft:gameplay/creaking_active", either),
+                            ]),
                         ),
                     ]),
                 ),
@@ -4018,6 +4031,7 @@ Tag::Compound(Default::default()),
                         ("min_y", zero.clone()),
                         ("height", middling.clone()),
                         ("logical_height", middling),
+                        ("ambient_light", zero.clone()),
                         ("monster_spawn_block_light_limit", zero),
                         ("has_skylight", Tag::Byte(0)),
                         ("has_ceiling", Tag::Byte(1)),
@@ -4058,7 +4072,12 @@ Tag::Compound(Default::default()),
                 "only this configuration's entries"
             );
             let day = &definitions.timelines[timeline];
-            let ticks: Vec<i32> = day.tracks[0].keyframe_ticks().collect();
+            assert_eq!(day.tracks.len(), 3);
+            let stars = |t: &&horizon_world::environment_timeline::Track| {
+                t.attribute.id == "visual/star_brightness"
+            };
+            let track = day.tracks.iter().find(stars).unwrap();
+            let ticks: Vec<i32> = track.keyframe_ticks().collect();
             assert_eq!(ticks, [0, small]);
             let dimension = registries.dimension(0);
             assert_eq!((dimension.min_y, dimension.height), (0, 256));

@@ -1,7 +1,12 @@
 //! The known packs of configuration: which of the server's packs the client names, and the
 //! registry entries it then fills from its own copy of them.
 use crate::lan::data::world::Refused;
-use horizon_protocol::{packets::configuration as cfg, registry::Dynamic};
+use horizon_core::nbt::Tag;
+use horizon_protocol::{
+    packets::configuration as cfg,
+    registry::{Dynamic, tag_number, to_flag},
+};
+use horizon_world::environment_attributes::{Kind, attribute};
 use std::path::Path;
 
 /// `KnownPacksManager.trySelectingPacks`: the packs of the server's list the
@@ -14,6 +19,43 @@ pub(super) fn select_known_packs(offered: Vec<cfg::KnownPack>) -> Vec<cfg::Known
         .into_iter()
         .filter(|p| p.namespace == namespace && p.id == id && p.version == version)
         .collect()
+}
+
+/// The values of environment attributes, in a timeline's tracks and the `attributes` of dimension
+/// types and biomes, in the tag their type reads: vanilla takes a number or a boolean from any
+/// numeric tag, while ours tell a byte (a boolean) from the rest.
+pub(super) fn type_attribute_values(r: &mut cfg::RegistryData) {
+    if r.registry.starts_with("minecraft:") {
+        for data in r.entries.iter_mut().filter_map(|e| e.data.as_mut()) {
+            type_values(data, None);
+        }
+    }
+}
+
+fn type_values(tag: &mut Tag, kind: Option<Kind>) {
+    match tag {
+        Tag::Compound(map) => {
+            for (key, value) in map {
+                let key = key.to_string_lossy();
+                let kind = match key.as_str() {
+                    // A keyframe's time, whatever its attribute.
+                    "ticks" => Some(Kind::Float),
+                    _ => attribute(&key).map(|a| a.kind).or(kind),
+                };
+                type_values(value, kind);
+            }
+        }
+        Tag::List(items) => items.iter_mut().for_each(|item| type_values(item, kind)),
+        _ => match kind {
+            Some(Kind::Boolean | Kind::TriState) => to_flag(tag),
+            Some(Kind::Float | Kind::AngleDegrees | Kind::RgbColor | Kind::ArgbColor) => {
+                if let (Tag::Byte(_), Some(v)) = (&*tag, tag_number(tag)) {
+                    *tag = Tag::Int(v as i32);
+                }
+            }
+            Some(Kind::Other) | None => {}
+        },
+    }
 }
 
 fn valid_resource_segment(s: &str, allow_slash: bool) -> bool {

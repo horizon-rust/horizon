@@ -32,6 +32,7 @@ impl Game<'_> {
         Ok(())
     }
     fn apply_registries(&mut self, registries: Arc<Dynamic>) -> Result<()> {
+        registries.check_dimensions()?;
         let entries: Vec<(&str, serde_json::Value)> = registries
             .registries
             .get("minecraft:enchantment")
