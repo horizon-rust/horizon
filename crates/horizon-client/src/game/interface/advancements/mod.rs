@@ -3231,14 +3231,16 @@ impl Game<'_> {
             adv::conditions(&c["player"], &pctx, w)
         });
     }
-    /// `RecipeCraftedTrigger`: the recipe and the stacks that went into it
-    /// (`ServerPlayer.triggerRecipeCrafted`); an empty slot is air.
+    /// `RecipeCraftedTrigger`: the recipe and the stacks that went into it, for
+    /// `recipe_crafted` (`ServerPlayer.triggerRecipeCrafted`) and
+    /// `crafter_recipe_crafted`; an empty slot is air.
     pub(super) fn trigger_recipe_crafted(
         &mut self,
+        trigger: &str,
         recipe: &str,
         ingredients: &[Option<ItemStack>],
     ) {
-        let me = self.player_entity_for("minecraft:recipe_crafted");
+        let me = self.player_entity_for(trigger);
         let defaults = &self.items().component_defaults;
         let used: Vec<ItemView> = ingredients
             .iter()
@@ -3253,7 +3255,7 @@ impl Game<'_> {
             })
             .collect();
         let recipe = recipe.to_owned();
-        self.trigger("minecraft:recipe_crafted", move |c, w| {
+        self.trigger(trigger, move |c, w| {
             let pctx = adv::Entities {
                 this: Some(&me),
                 origin: me.position,
@@ -3261,8 +3263,7 @@ impl Game<'_> {
                 block_pos: None,
             };
             adv::conditions(&c["player"], &pctx, w)
-                && adv::id_matches(&c["recipes"], "recipe", &recipe, w)
-                && adv::recipe_ingredients(&c["ingredients"], &used, w)
+                && adv::recipe_crafted(c, &recipe, &used, w)
         });
     }
     /// `LootTableTrigger`: a container's loot table unpacked for this player

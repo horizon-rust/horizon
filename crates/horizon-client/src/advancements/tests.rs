@@ -456,6 +456,38 @@ fn a_recipe_crafted_criterion_matches_the_whole_id_only() {
         "the whole id award_crafted passes matches"
     );
 }
+/// `RecipeCraftedTrigger.TriggerInstance.matches`, for a player's craft and a
+/// crafter's: a recipe id may leave out its namespace, and each `ingredients`
+/// entry needs a stack of its own among those used.
+#[test]
+fn a_recipe_crafted_criterion_tests_the_recipe_and_its_ingredients() {
+    let stack = |id: &str| ItemView {
+        id: id.into(),
+        count: 1,
+        ..Default::default()
+    };
+    let used = [stack("minecraft:oak_planks"), stack("minecraft:oak_planks")];
+    let test = |c: serde_json::Value| recipe_crafted(&c, "minecraft:stick", &used, &Flat);
+    let planks = json!({"items": "minecraft:oak_planks"});
+    let diamond = json!({"items": "minecraft:diamond"});
+    assert!(test(json!({})));
+    assert!(test(json!({"recipes": "minecraft:stick"})));
+    assert!(test(json!({"recipes": "stick"})));
+    assert!(test(
+        json!({"recipes": ["minecraft:crafter", "minecraft:stick"]})
+    ));
+    assert!(!test(json!({"recipes": ["minecraft:crafter"]})));
+    assert!(test(
+        json!({"recipes": "minecraft:stick", "ingredients": [planks, planks]})
+    ));
+    assert!(!test(
+        json!({"recipes": "minecraft:stick", "ingredients": [diamond]})
+    ));
+    assert!(
+        !test(json!({"ingredients": [planks, planks, planks]})),
+        "only two were used"
+    );
+}
 /// `LockCode.canUnlock` for a chest with
 /// `lock:{items:"minecraft:gold_ingot"}`: a gold ingot opens it, an empty
 /// hand or another item does not, and a spectator always does.

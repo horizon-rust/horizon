@@ -4,13 +4,11 @@
 //! crafting animation ticks, and the menu with its toggleable slots.
 use super::*;
 use horizon_client::{
-    advancements as adv,
     containers::Crafter,
     hud::{HudBatch, rgba},
     menu::{Maps as _, Menu},
 };
 use horizon_protocol::packets::play::{self, Serverbound as S};
-use serde_json::Value;
 
 /// `CrafterBlock`'s crafting animation length.
 const CRAFTING_TICKS: i32 = 6;
@@ -60,14 +58,6 @@ fn witness_turns<'g>(
         .filter(|g| !g.dead && near.contains(&g.uuid))
         .map(|g| g.conn)
         .collect()
-}
-/// Whether an advancement condition's `recipes` entry names the recipe.
-fn recipe_matches(condition: &Value, id: &str) -> bool {
-    match condition {
-        Value::String(s) => s == id,
-        Value::Array(list) => list.iter().any(|v| v.as_str() == Some(id)),
-        _ => true,
-    }
 }
 
 impl Game<'_> {
@@ -280,31 +270,24 @@ impl Game<'_> {
         // the trigger reaches hears it in their own turn.
         let near = crafter_witnesses(pos, self.level_players_iter());
         if !near.is_empty() {
+            const TRIGGER: &str = "minecraft:crafter_recipe_crafted";
             let id = horizon_client::crafting::qualified(recipe);
+            // `CrafterBlockEntity.getItems`, before the craft takes its share.
+            let used = match self.world.block_entities.get(&pos) {
+                Some(BlockEntity::Crafter(c)) => c.items.clone(),
+                _ => Default::default(),
+            };
             let me = horizon_client::lan::playerdata::ints_uuid(self.acting_uuid());
             if self.player.is_some() && !self.lan_acting_fake && near.contains(&me) {
-                self.trigger_crafter_recipe_crafted(&id);
+                self.trigger_recipe_crafted(TRIGGER, &id, &used);
             }
             let guests = self.lan.iter().flat_map(|h| h.hub.guests.iter());
             for conn in witness_turns(&near, guests) {
-                self.as_guest(conn, |g| g.trigger_crafter_recipe_crafted(&id));
+                self.as_guest(conn, |g| g.trigger_recipe_crafted(TRIGGER, &id, &used));
             }
         }
         self.dispenser_event(1049, pos, 0);
         self.dispenser_event(2010, pos, facing as i32);
-    }
-    /// `CrafterRecipeCraftedTrigger` for the player in place.
-    fn trigger_crafter_recipe_crafted(&mut self, id: &str) {
-        let me = self.player_entity_for("minecraft:crafter_recipe_crafted");
-        self.trigger("minecraft:crafter_recipe_crafted", move |c, w| {
-            let ctx = adv::Entities {
-                this: Some(&me),
-                origin: me.position,
-                tool: None,
-                block_pos: None,
-            };
-            adv::conditions(&c["player"], &ctx, w) && recipe_matches(&c["recipes"], id)
-        });
     }
     /// The two insert loops of `dispenseItem`: one item at a time when the
     /// container holds fewer than the stack (`Container.getMaxStackSize`) or is
@@ -663,18 +646,6 @@ mod tests {
         // A full stack accepts nothing.
         c.items[2] = stack("minecraft:stick", 64);
         assert!(!c.can_place(2, &stick, 64));
-    }
-    #[test]
-    fn recipes_condition_accepts_a_name_or_a_list() {
-        assert!(recipe_matches(
-            &serde_json::json!("minecraft:crafter"),
-            "minecraft:crafter"
-        ));
-        assert!(!recipe_matches(
-            &serde_json::json!(["minecraft:stick"]),
-            "minecraft:crafter"
-        ));
-        assert!(recipe_matches(&Value::Null, "minecraft:crafter"));
     }
     /// `CrafterRecipeCraftedTrigger` reaches every player whose box meets the
     /// 17-block box around the crafter. A server has no player of its own, so

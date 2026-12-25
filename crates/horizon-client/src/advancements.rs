@@ -2007,9 +2007,14 @@ pub fn item_entity(
         && item(&v["item"], stack, w)
 }
 
-/// `RecipeCraftedTrigger.TriggerInstance.matches`: each ingredient predicate
-/// takes a different one of the stacks used, in order.
-pub fn recipe_ingredients(v: &Value, used: &[ItemView], w: &dyn World) -> bool {
+/// `RecipeCraftedTrigger.TriggerInstance.matches`: the recipe is one of
+/// `recipes`, and the stacks used meet `ingredients`.
+pub fn recipe_crafted(conditions: &Value, recipe: &str, used: &[ItemView], w: &dyn World) -> bool {
+    id_matches(&conditions["recipes"], "recipe", recipe, w)
+        && recipe_ingredients(&conditions["ingredients"], used, w)
+}
+/// Each ingredient predicate takes a different one of the stacks used, in order.
+fn recipe_ingredients(v: &Value, used: &[ItemView], w: &dyn World) -> bool {
     let Some(preds) = v.as_array() else {
         return true;
     };
