@@ -69,15 +69,15 @@ pub(in crate::game) struct ColumnWalk {
     shared_bytes: usize,
     /// Columns still to walk, by level: `None` is the one in place.
     left: Vec<(Option<Dim>, (i32, i32))>,
-    /// The levels not in place when the walk began.
-    parked: Vec<Dim>,
+    /// The level in place and the ones not in place when the walk began.
+    place: (Option<Dim>, Vec<Dim>),
 }
 
 impl ColumnWalk {
     /// A walk of every column of `levels`, none read yet.
     fn over<'a>(
         levels: impl IntoIterator<Item = (Option<Dim>, &'a World)>,
-        parked: Vec<Dim>,
+        place: (Option<Dim>, Vec<Dim>),
     ) -> Self {
         let left = levels
             .into_iter()
@@ -85,7 +85,7 @@ impl ColumnWalk {
             .collect();
         Self {
             left,
-            parked,
+            place,
             ..Default::default()
         }
     }
@@ -858,9 +858,10 @@ impl Game<'_> {
         server: Option<&ServerSide>,
         budget: Option<Duration>,
     ) -> bool {
-        let parked = self.levels.parked_dims();
-        // A change of dimension mid-walk moves the columns between levels: start over.
-        if walk.as_ref().is_some_and(|w| w.parked != parked) {
+        let place = (Some(self.dim), self.levels.parked_dims());
+        // A change of dimension mid-walk moves the columns between levels, or on a remote server
+        // replaces them: start over.
+        if walk.as_ref().is_some_and(|w| w.place != place) {
             *walk = None;
         }
         let level = |dim| match dim {
@@ -868,9 +869,9 @@ impl Game<'_> {
             Some(dim) => self.levels.parked_world(dim),
         };
         let walk = walk.get_or_insert_with(|| {
-            let levels = std::iter::once(None).chain(parked.iter().copied().map(Some));
+            let levels = std::iter::once(None).chain(place.1.iter().copied().map(Some));
             let levels = levels.filter_map(|dim| Some((dim, level(dim)?)));
-            ColumnWalk::over(levels, parked.clone())
+            ColumnWalk::over(levels, place.clone())
         });
         let others = server.map(|s| &s.addresses);
         let others = others.filter(|_| self.options.dedicated.is_none());
@@ -1173,7 +1174,7 @@ mod tests {
             .iter()
             .flat_map(|c| c.sections.iter().map(|s| Arc::as_ptr(s) as usize))
             .collect();
-        let mut walk = ColumnWalk::over([(None, &world)], Vec::new());
+        let mut walk = ColumnWalk::over([(None, &world)], Default::default());
         let mut steps = 1;
         while !walk.step(|_| Some(&world), Some(&server), Some(Duration::ZERO)) {
             steps += 1;

@@ -98,6 +98,20 @@ impl Game<'_> {
         }
     }
 
+    /// Writes the waiting snapshot at once if its server part came and the frame ending at `t` closes
+    /// the capture's window: a closed capture takes no more rows.
+    pub(super) fn finish_memory_before_window_ends(&mut self, t: f64) {
+        if !self.profile.perf.window_over(t) {
+            return;
+        }
+        if let Some(mut pending) = self.profile.memory_pending.take()
+            && let Some(server) = pending.server
+        {
+            self.walk_columns(&mut pending.walk, server.as_ref(), None);
+            self.write_memory_snapshot(pending.t, &pending.label, server, pending.walk);
+        }
+    }
+
     /// A capture's memory snapshots: one as it starts, then every `MEMORY_EVERY_S`.
     pub(super) fn poll_memory_snapshot(&mut self) {
         if !self.profile.perf.capturing() {
