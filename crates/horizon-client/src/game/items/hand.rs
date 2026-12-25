@@ -760,7 +760,10 @@ impl Game<'_> {
         state: horizon_world::registry::BlockStateId,
     ) -> Option<horizon_world::registry::BlockStateId> {
         self.lan_acting
-            .and_then(|conn| self.lan.as_ref()?.hub.guest(conn)?.sender.older_client)
+            .and_then(|conn| {
+                let guest = self.lan.as_ref()?.hub.guest(conn)?;
+                guest.sender.client_release()
+            })
             .and_then(|version| shown_instead(version, state))
     }
 

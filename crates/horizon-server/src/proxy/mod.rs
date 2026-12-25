@@ -601,7 +601,7 @@ fn serve(stream: TcpStream, inner: &Arc<Inner>, place: Place) -> Result<(), Stri
     let connection_id = handshake::connection_id(&hello.host);
     match hello.intent {
         handshake::STATUS if !inner.status_enabled => Ok(()),
-        handshake::STATUS => serve_status(&mut c, inner, connection_id.as_deref()),
+        handshake::STATUS => serve_status(&mut c, inner, hello.protocol, connection_id.as_deref()),
         handshake::LOGIN | handshake::TRANSFER => {
             use horizon_platform::protocol::adapter::ServerVersion;
             if let Some(version) = ServerVersion::from_protocol(hello.protocol).filter(|v| {
@@ -723,6 +723,7 @@ fn recv_unless_closed(c: &mut Connection) -> Result<Option<(i32, Vec<u8>)>, Stri
 fn serve_status(
     c: &mut Connection,
     inner: &Arc<Inner>,
+    protocol: i32,
     connection_id: Option<&str>,
 ) -> Result<(), String> {
     let e = |e: wire::Error| e.to_string();
@@ -741,7 +742,7 @@ fn serve_status(
                 answered = true;
                 let json = inner
                     .is_up()
-                    .then(|| backend::status_json(inner.game, connection_id).ok())
+                    .then(|| backend::status_json(inner.game, protocol, connection_id).ok())
                     .flatten()
                     .unwrap_or_else(restarting_status);
                 c.send(
