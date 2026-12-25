@@ -36,6 +36,8 @@ mod raid;
 pub(in crate::game) mod region_scatter;
 mod say;
 mod selector_bounds;
+#[cfg(test)]
+mod setblock_side_data_tests;
 mod summon;
 mod targets;
 #[cfg(test)]
@@ -3014,7 +3016,14 @@ impl Game<'_> {
                 );
                 super::block_change_cause::stash_cleared(key, data);
             }
-            self.world.block_entities.remove(&key);
+            // The level's own removal finds no mod block entity after this, so what is kept
+            // beside it (its name, lock, components and pending loot) has to go here too. For
+            // the game's own the level decides: copper chests keep it as they age.
+            let removed = self.world.block_entities.remove(&key);
+            if let Some(horizon_client::containers::BlockEntity::Mod(_)) = removed {
+                self.world.set_block_name(key, None);
+                self.world.forget_block_entity_source(key);
+            }
             self.world.clear_block_stack_id(key);
         }
         let written = self.place_state_written(pos, state, strict, command);

@@ -497,8 +497,8 @@ impl Game<'_> {
     fn pickable_mobs(&self) -> impl Iterator<Item = (usize, &horizon_client::mobs::Mob)> {
         // The camera root vehicle and the passenger links are resolved once
         // for the whole filter, not once per mob.
-        let parents = self.vehicle_parents();
         let camera_root = self.camera_root_vehicle();
+        let parents = self.vehicle_parents(camera_root);
         self.mobs.iter().enumerate().filter(move |(_, m)| {
             !m.removed
                 && !m.extra.spectator
