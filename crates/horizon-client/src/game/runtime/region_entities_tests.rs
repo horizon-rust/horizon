@@ -1649,6 +1649,86 @@ fn an_ender_pearl_goes_on_ticking_past_a_region_border_with_nobody_near() {
 
 #[test]
 #[ignore = "daily"]
+fn terminal_handoff_merges_an_unloaded_column_in_another_workers_section() {
+    stop_with_unloaded_column((301, 0), true, false);
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_merges_an_unloaded_column_on_server_ground() {
+    stop_with_unloaded_column((2000, 0), false, false);
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_merges_a_lent_column_after_its_section_was_released() {
+    stop_with_unloaded_column((2000, 0), false, true);
+}
+
+fn stop_with_unloaded_column(key: (i32, i32), worker_owned: bool, lent: bool) {
+    crate::game::region_teleport_tests::on_server_stack(move || {
+        region_of_two_far_players(|server, spare, shared, spares| {
+            spares.give(spare);
+            let mut b = server
+                .region_topology()
+                .born
+                .into_iter()
+                .next()
+                .unwrap()
+                .game;
+            let mut a = super::regions::tests::spare_game(server);
+            a.regions.link = server.regions.link.take();
+            server.regions.worker = false;
+            for w in [&mut a, &mut b] {
+                w.regions.worker = true;
+                w.save = server.save.clone();
+                w.world_root = server.world_root.clone();
+            }
+            assert_eq!(b.world.chunks.remove(&key).is_some(), worker_owned);
+            assert!(!server.world.chunks.contains_key(&key));
+            assert!(!a.world.chunks.contains_key(&key));
+            assert_eq!(a.chunk_owned_by_other_region(key), worker_owned);
+            assert!(!b.chunk_owned_by_other_region(key));
+            let old = [9, 3, 0, 0];
+            let tag = horizon_core::nbt::Tag::compound([
+                ("id", horizon_core::nbt::Tag::String("minecraft:cow".into())),
+                ("UUID", horizon_core::nbt::Tag::IntArray(old.to_vec())),
+            ]);
+            server.save.save_entities(vec![(key, vec![tag])]).unwrap();
+            let pos = Vec3::new(f64::from(key.0 * 16) + 2.5, 64., 4.);
+            let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+            a.mobs.push(Mob::new(931, cow.clone(), pos, 0.));
+            a.persist.uuids.insert(931, [9, 3, 1, 0]);
+            server.mobs.push(Mob::new(932, cow, pos, 0.));
+            server.persist.uuids.insert(932, [9, 3, 2, 0]);
+            let games = [a, b]
+                .into_iter()
+                .map(|w| {
+                    let uid = w.queue_id();
+                    super::regions::Slot::new(w, uid)
+                })
+                .collect();
+            let lent = std::sync::Arc::new(lent.then_some(key).into_iter().collect());
+            server.streaming.lent = Some(std::sync::Arc::clone(&lent));
+            server.regions.resident.insert(
+                server.dim,
+                super::regions::ResidentSet {
+                    games,
+                    lent,
+                    shared,
+                },
+            );
+            server.stop_regions();
+            server.save_entities_with(true, true).unwrap();
+            for uuid in [old, [9, 3, 1, 0], [9, 3, 2, 0]] {
+                assert_eq!(saved_copies_in(server, uuid, &[key]), 1, "{uuid:?}");
+            }
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn parcel_in_a_server_held_chunk_survives_both_terminal_writes() {
     crate::game::region_teleport_tests::on_server_stack(|| {
         region_of_two_far_players(|a, spare, shared, spares| {
@@ -1731,7 +1811,10 @@ fn two_parked_regions_save_passengers_with_the_holder_of_the_column() {
             second.persist.uuids.insert(921, [9, 2, 1, 0]);
             second.mobs.push(Mob::new(922, cow, pos, 0.));
             second.persist.uuids.insert(922, [9, 2, 0, 0]);
-            server.stop_handover(&mut [&mut holder, &mut first, &mut second]);
+            server.stop_handover(
+                &mut [&mut holder, &mut first, &mut second],
+                &Default::default(),
+            );
             assert!(first.boats.is_empty() && first.mobs.is_empty() && second.mobs.is_empty());
             assert_eq!(mob_ids(&holder), [911, 920, 921]);
             holder.save_entities_with(true, true).unwrap();
@@ -1777,7 +1860,7 @@ fn terminal_handoff_uses_the_cows_chunk_not_its_leash_anchor() {
             w.persist.uuids.insert(931, [9, 3, 1, 0]);
             let column = server.world.chunks.remove(&(1, 0)).unwrap();
             w.world.chunks.insert((1, 0), column);
-            server.stop_handover(&mut [&mut w]);
+            server.stop_handover(&mut [&mut w], &Default::default());
             server.save_entities_with(true, true).unwrap();
             assert_eq!(saved_copies_in(server, [9, 3, 1, 0], &[(0, 0)]), 1);
         });
@@ -1814,7 +1897,7 @@ fn terminal_handoff_keeps_unique_riders_and_skips_discarded_boats() {
             w.boats.push(boat(954));
             w.persist.uuids.insert(954, [9, 4, 4, 0]);
             w.persist.removals.push(super::commands::Target::Boat(954));
-            server.stop_handover(&mut [&mut w]);
+            server.stop_handover(&mut [&mut w], &Default::default());
             let unique = w.mobs.iter().find(|m| m.id == 951).unwrap();
             assert_eq!(unique.extra.mount, None);
             assert!(!server.boats.iter().any(|b| b.id == 954));
@@ -1862,7 +1945,7 @@ fn terminal_handoff_leaves_the_ridden_boat_in_the_player_file() {
                 0.,
             ));
             stray.persist.uuids.insert(971, uuid);
-            game.stop_handover(&mut [&mut holder, &mut stray]);
+            game.stop_handover(&mut [&mut holder, &mut stray], &Default::default());
             game.stop_players.get_or_insert_default();
             game.save_leaving_guests();
             holder.save_entities_with(true, true).unwrap();
@@ -1904,7 +1987,7 @@ fn terminal_handoff_keeps_leash_uuids_on_both_sides() {
             cow.extra.leash = Some(Holder::Boat(980));
             game.mobs.push(cow);
             game.persist.uuids.insert(981, [9, 8, 1, 0]);
-            game.stop_handover(&mut [&mut holder]);
+            game.stop_handover(&mut [&mut holder], &Default::default());
             holder.save_entities_with(true, true).unwrap();
             game.save_entities_with(true, true).unwrap();
             for (x, id, lead) in [

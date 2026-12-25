@@ -3255,7 +3255,7 @@ impl Game<'_> {
                 .filter_map(|slot| slot.game.as_deref_mut())
                 .filter(|w| w.region_write_allowed())
                 .collect();
-            self.stop_handover(&mut workers);
+            self.stop_handover(&mut workers, &set.shared);
             for slot in &mut set.games {
                 if let Some(w) = slot.game.as_deref_mut() {
                     for (_, parcel) in w.take_arrivals_by(|_, _| Some(())) {

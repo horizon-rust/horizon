@@ -821,7 +821,11 @@ impl Game<'_> {
 
     /// All games have parked. A vehicle the player takes on leaving has
     /// to stay with that player until the player file has been written.
-    pub(super) fn stop_handover(&mut self, workers: &mut [&mut Game<'static>]) {
+    pub(super) fn stop_handover(
+        &mut self,
+        workers: &mut [&mut Game<'static>],
+        shared: &super::regions::SetShared,
+    ) {
         let mut columns = FxHashMap::default();
         let mut prepare = |game: &mut Game<'_>, index: usize| {
             game.adopt_parcels_for_terminal_write();
@@ -837,6 +841,32 @@ impl Game<'_> {
             prepare(w, index + 1);
         }
 
+        // A terminal write can also merge into an unloaded column. Pick one
+        // writer for it, respecting the same fence as chunk_owned_by_other_region.
+        // The resident set is out of the server while the workers are parked.
+        let owners: FxHashMap<_, _> = workers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| w.regions.link.as_ref().map(|link| (link.id, i + 1)))
+            .collect();
+        let lent = self.streaming.lent.clone();
+        let have_worker = !workers.is_empty();
+        let writer = |key, source| {
+            if let Some(owner) = shared.map.owner_of_chunk(key) {
+                owners
+                    .get(&owner.id)
+                    .copied()
+                    .or_else(|| shared.server_holds(key).then_some(0))
+            } else if source == 0
+                && lent.as_ref().is_some_and(|l| l.contains(&key))
+                && !shared.server_holds(key)
+            {
+                // No worker claims the section, so any parked worker can merge it.
+                have_worker.then_some(1)
+            } else {
+                Some(source)
+            }
+        };
         let mut moving = Vec::new();
         loop {
             let mut present = FxHashSet::default();
@@ -857,7 +887,20 @@ impl Game<'_> {
                         continue;
                     }
                     let key = game.world.chunks.canonical(entity.chunk);
-                    let Some(&(to, read)) = columns.get(&key) else {
+                    let (to, read) = if let Some(&held) = columns.get(&key) {
+                        held
+                    } else if let Some(to) = writer(key, index) {
+                        let target = (to, horizon_client::chunk::EntityRead::Ready);
+                        columns.insert(key, target);
+                        target
+                    } else {
+                        log::error!(
+                            "regions: no writer at stop for {} {} in unloaded chunk {:?} of {}",
+                            entity.kind,
+                            entity.id,
+                            key,
+                            game.dim.id()
+                        );
                         continue;
                     };
                     let uuid = game.persist.uuids.get(&entity.id).copied();
