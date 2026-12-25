@@ -93,7 +93,12 @@ impl Game<'_> {
     // later save. `unsaved_players()` stays the unscoped anti-dupe ledger.
     pub(super) fn check_player_saves(&self) -> Result<()> {
         let covered = self.save_player_uuids();
-        let failed = self.failed_stop_saves_among(&covered);
+        // A departure that failed before this save need not be covered by it.
+        let failed = self
+            .stop
+            .failures()
+            .filter(|uuid| covered.contains(uuid))
+            .count();
         if failed > 0 {
             return Err(format!("player files not saved: {failed}").into());
         }
@@ -142,7 +147,7 @@ impl Game<'_> {
         self.save_fight();
         self.save_wandering_trader();
         self.save_portal_arrivals(wait);
-        if !self.keep_owner_files {
+        if !self.stop.keep_owner_files {
             self.save_stats();
             self.save_advancements();
         }
@@ -165,13 +170,13 @@ impl Game<'_> {
             .lan
             .as_ref()
             .and_then(|host| host.owner.as_ref())
-            .is_some_and(|o| self.stop_save(o.uuid) != super::lan::StopSave::Unsaved);
+            .is_some_and(|o| self.stop.result(o.uuid) != super::lan::StopSave::Unsaved);
         let stored_owner = if owner_saved {
             None
         } else {
             self.store_owner()
         };
-        if self.keep_owner_files || owner_saved {
+        if self.stop.keep_owner_files || owner_saved {
             // Crash teardown: `sync_level` filled the player from whatever is in place, not
             // from the owner's last consistent state.
             self.level.write_keeping_player(&self.world_root)?;
@@ -207,7 +212,7 @@ impl Game<'_> {
         // (`playerdata::load_owner`).
         // A stop saved its players before the world and writes none after it.
         if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
-            && self.stop_players.is_none()
+            && !self.stop.active()
             && let Some(host) = self.lan.as_mut()
         {
             // The vehicle tree goes into a player's file when they leave

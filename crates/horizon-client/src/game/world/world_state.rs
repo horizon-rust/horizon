@@ -142,27 +142,36 @@ pub(super) struct SpawnSearch {
     pub(super) spiral: horizon_client::world_spawn::ChunkSpiral,
     /// A new player's spawn search, while its candidates' chunks load.
     pub(super) player: Option<horizon_client::world_spawn::PlayerSpawnFinder>,
-    /// Joins waiting on a new player's spawn search
-    /// (`ServerPlayer.adjustSpawnLocation`): connection, the finder held
-    /// between tries, the entity snapshot for their placement, the world
-    /// spawn feet the search started from, the renamed-join note, the feet
-    /// once the search has chosen them (while the spawn area loads), and
-    /// whether the feet are a returning player's saved place.
-    pub(super) pending: Vec<(
-        u32,
-        Option<horizon_client::world_spawn::PlayerSpawnFinder>,
-        Vec<horizon_client::lan::entity::EntityState>,
-        [f64; 3],
-        Option<String>,
-        Option<[f64; 3]>,
-        bool,
-    )>,
+    pub(super) pending: Vec<PendingJoin>,
     /// Chunks a spawn search waits for, by the level that must load them,
     /// kept loading beside that level's own (taken by its `update_world`;
     /// another level's update leaves them for their own).
     pub(super) wait: Vec<(Dim, (i32, i32))>,
 }
 
+/// The announcement and entity snapshot are retained only for an actual wait.
+pub(super) struct PendingJoin {
+    pub(super) conn: u32,
+    pub(super) entities: Vec<horizon_client::lan::entity::EntityState>,
+    pub(super) renamed: Option<String>,
+    pub(super) spawn: initial_spawn::JoinSpawn,
+}
+
+impl SpawnSearch {
+    pub(super) fn defer_join(
+        &mut self,
+        conn: u32,
+        entities: &[horizon_client::lan::entity::EntityState],
+        spawn: initial_spawn::JoinSpawn,
+    ) {
+        self.pending.push(PendingJoin {
+            conn,
+            entities: entities.to_vec(),
+            renamed: None,
+            spawn,
+        });
+    }
+}
 #[derive(Default)]
 pub(super) struct MobCredit {
     /// Mobs a player hurt (`LivingEntity.lastHurtByPlayer`), by player UUID.

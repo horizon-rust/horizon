@@ -24,6 +24,64 @@ use horizon_world::{
     worldgen::terrain::TerrainBlockStates,
 };
 
+/// A join keeps the exact candidate to retry, or its chosen position while
+/// the surrounding 7×7 loads. A returning player never runs a new search.
+pub(super) enum JoinSpawn {
+    Searching(PlayerSpawnFinder),
+    New([f64; 3]),
+    Returning([f64; 3]),
+}
+
+impl JoinSpawn {
+    pub(super) fn around(game: &mut Game<'_>, spawn: [f64; 3]) -> Self {
+        Self::Searching(game.spawn_finder(spawn.map(|v| v.floor() as i32)))
+    }
+
+    pub(super) fn chosen(&self) -> Option<[f64; 3]> {
+        match self {
+            Self::Searching(_) => None,
+            Self::New(feet) | Self::Returning(feet) => Some(*feet),
+        }
+    }
+
+    /// Advance only through columns this game can see. A region can resume
+    /// the same finder without drawing another random starting offset.
+    pub(super) fn advance(
+        &mut self,
+        game: &mut Game<'_>,
+    ) -> std::result::Result<[f64; 3], (i32, i32)> {
+        match self {
+            Self::Searching(finder) => {
+                let pos = game.search_spawn_columns(finder)?;
+                let feet = [pos.x, pos.y, pos.z];
+                *self = Self::New(feet);
+                Ok(feet)
+            }
+            Self::New(feet) | Self::Returning(feet) => Ok(*feet),
+        }
+    }
+
+    /// `PrepareSpawnTask`: wait first for the candidate, then for its area.
+    pub(super) fn ready(&mut self, game: &mut Game<'_>) -> Option<[f64; 3]> {
+        let feet = match self.advance(game) {
+            Ok(feet) => feet,
+            Err(chunk) => {
+                game.spawn_search.wait.push((super::Dim::Overworld, chunk));
+                return None;
+            }
+        };
+        let missing = game.spawn_area_missing(feet);
+        if missing.is_empty() {
+            return Some(feet);
+        }
+        game.spawn_search.wait.extend(
+            missing
+                .into_iter()
+                .map(|chunk| (super::Dim::Overworld, chunk)),
+        );
+        None
+    }
+}
 /// The loaded world as the spawn searches query it.
 struct Columns<'a, 'r> {
     world: &'a World,
@@ -405,13 +463,23 @@ impl Game<'_> {
         let mut finder = state
             .take()
             .unwrap_or_else(|| self.spawn_finder(suggestion));
+        let result = self.search_spawn_columns(&mut finder);
+        if result.is_err() {
+            *state = Some(finder);
+        }
+        result
+    }
+
+    fn search_spawn_columns(
+        &mut self,
+        finder: &mut PlayerSpawnFinder,
+    ) -> std::result::Result<Vec3, (i32, i32)> {
         let suggestion = finder.suggestion;
         loop {
             let Some(candidate) = finder.next_candidate() else {
                 // Another game may have looked through the last columns (`serve_waiting_joins`).
                 let chunk = (suggestion[0] >> 4, suggestion[2] >> 4);
                 if !self.streaming.is_lit(chunk.0, chunk.1) {
-                    *state = Some(finder);
                     return Err(chunk);
                 }
                 return Ok(self.fixup_spawn_height(suggestion));
@@ -422,7 +490,6 @@ impl Game<'_> {
             };
             if !self.streaming.is_lit(x >> 4, z >> 4) {
                 finder.retry();
-                *state = Some(finder);
                 return Err((x >> 4, z >> 4));
             }
             match candidate {
@@ -478,24 +545,6 @@ impl Game<'_> {
         PlayerSpawnFinder::new(suggestion, radius, |n| {
             self.world.random.next_int_bound(n).unwrap_or(0)
         })
-    }
-    /// ServerPlayer.adjustSpawnLocation for a server's new player: where
-    /// PlayerSpawnFinder.findSpawn puts their feet around the world spawn
-    /// (`spawn`, the feet there), so that players new to a world don't all
-    /// stand in one spot. As in vanilla, each candidate's chunk is waited
-    /// for rather than passed over: `Err` is the chunk to load (kept in
-    /// `state`'s finder, retried by the caller), `Ok` the feet.
-    pub(super) fn server_player_spawn(
-        &mut self,
-        spawn: [f64; 3],
-        state: &mut Option<PlayerSpawnFinder>,
-    ) -> std::result::Result<[f64; 3], (i32, i32)> {
-        let suggestion = state.as_ref().map_or_else(
-            || spawn.map(|v| v.floor() as i32),
-            |finder| finder.suggestion,
-        );
-        self.search_spawn(suggestion, state)
-            .map(|feet| [feet.x, feet.y, feet.z])
     }
     /// The chunks of the 7x7 around `feet`'s chunk that are not there yet
     /// (neither resident nor lit): `PrepareSpawnTask.Preparing` loads that

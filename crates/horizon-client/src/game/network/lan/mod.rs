@@ -21,6 +21,7 @@ mod viewed_areas;
 
 use super::{
     Game,
+    initial_spawn::JoinSpawn,
     native_living_effects::{active_effect, mob_effect},
     shield::OFFHAND_SLOT,
 };
@@ -394,13 +395,14 @@ pub(super) struct Owner {
     pub saved: Option<Box<horizon_client::save::Level>>,
 }
 
-/// Where a player is in a server's stop (`Game::stop_players`, `save_leaving_guests`). Only a
+/// Where a player is in a server's stop (`ServerStop`, `save_leaving_guests`). Only a
 /// saved player is skipped later: the stop's fallback saves the others again. A player a panic
 /// left displaced has no state of their own here: `keep_interrupted_players` unplaces them, and
 /// no save writes an unplaced player, so they keep their last file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum StopSave {
     /// Not written yet: a player the stop has no entry for.
+    #[default]
     Unsaved,
     /// Their file is written: the write reported success.
     Saved,
@@ -1815,7 +1817,7 @@ impl Game<'_> {
         }
         if let Some(host) = self.lan.as_ref() {
             for guest in host.hub.guests.iter() {
-                if matches!(self.stop_save(guest.uuid), StopSave::Failed { .. }) {
+                if matches!(self.stop.result(guest.uuid), StopSave::Failed { .. }) {
                     log::error!("Could not save the player file of {}", guest.name);
                 }
             }
@@ -1843,12 +1845,7 @@ impl Game<'_> {
                 break;
             };
             let (uuid, simulated) = (guest.uuid, guest.participates_in_player_simulation());
-            let wanted = match self.stop_save(uuid) {
-                StopSave::Saved => false,
-                StopSave::Unsaved => !retry,
-                StopSave::Failed { retried } => retry && !retried,
-            };
-            if !simulated || !wanted {
+            if !simulated || !self.stop.needs_write(uuid, retry) {
                 continue;
             }
             let Some(host) = self.lan.as_mut() else {
@@ -1860,11 +1857,9 @@ impl Game<'_> {
                 // PlayerList.remove: their ender pearls go into their file and leave the world,
                 // once a stop: a retry or the fallback writes the ones taken, which are no longer
                 // in the world for another take to find.
-                if !self.stop_pearls_taken.contains(&uuid) {
+                if !self.stop.pearls_taken(uuid) {
                     self.take_ender_pearls(&mut g);
-                    if self.stop_players.is_some() {
-                        self.stop_pearls_taken.insert(uuid);
-                    }
+                    self.stop.record_pearls(uuid);
                 }
                 crate::game::dedicated::crash_fixture("pearls_taken", || true);
                 self.take_parent_vehicle(&mut g);
@@ -1886,13 +1881,6 @@ impl Game<'_> {
                 break;
             }
         }
-    }
-
-    /// Where player `uuid` is in the server's stop: unsaved outside one.
-    pub(super) fn stop_save(&self, uuid: u128) -> StopSave {
-        (self.stop_players.as_ref())
-            .and_then(|players| players.get(&uuid).copied())
-            .unwrap_or(StopSave::Unsaved)
     }
 
     /// Save a guest when they leave or the world closes (after
@@ -1958,15 +1946,7 @@ impl Game<'_> {
                 }
                 host.hub.record_player_logout_save(guest.uuid, saved);
             }
-            if let Some(players) = self.stop_players.as_mut() {
-                let retried = matches!(players.get(&guest.uuid), Some(StopSave::Failed { .. }));
-                let state = if saved {
-                    StopSave::Saved
-                } else {
-                    StopSave::Failed { retried }
-                };
-                players.insert(guest.uuid, state);
-            }
+            self.stop.record_write(guest.uuid, saved);
             if saved {
                 let directory = playerdata::directory(&self.world_root);
                 self.native_player_save_to_file(guest.uuid, &guest.name, &directory);
@@ -2879,8 +2859,13 @@ impl Game<'_> {
                     self.lan.as_ref()?;
                     // A spawn search the join is waiting on replays the
                     // announcements from `resume_pending_spawns` instead.
-                    if let Some(p) = self.spawn_search.pending.iter_mut().find(|p| p.0 == conn) {
-                        p.4 = renamed.clone();
+                    if let Some(p) = self
+                        .spawn_search
+                        .pending
+                        .iter_mut()
+                        .find(|p| p.conn == conn)
+                    {
+                        p.renamed = renamed.clone();
                     }
                     self.announce_guest_joined(conn, renamed);
                     // With regions out, the player goes on to the region that owns where they stand.
@@ -3806,46 +3791,12 @@ impl Game<'_> {
             // (`managedBlock`); the join waits with it, resuming from
             // `resume_pending_spawns` once the chunk is in.
             let feet = if self.dim == super::Dim::Overworld {
-                let mut state = None;
-                match self.server_player_spawn(spawn, &mut state) {
-                    Ok(feet) => {
-                        // `PrepareSpawnTask` after the candidate: the 7x7
-                        // around the spawn chunk loads and its entities are
-                        // waited for before the placement.
-                        let missing = self.spawn_area_missing(feet);
-                        if !missing.is_empty() {
-                            self.spawn_search.wait.extend(
-                                missing
-                                    .into_iter()
-                                    .map(|chunk| (super::Dim::Overworld, chunk)),
-                            );
-                            self.spawn_search.pending.push((
-                                conn,
-                                state,
-                                entities.to_vec(),
-                                spawn,
-                                None,
-                                Some(feet),
-                                false,
-                            ));
-                            return;
-                        }
-                        feet
-                    }
-                    Err(chunk) => {
-                        self.spawn_search.wait.push((super::Dim::Overworld, chunk));
-                        self.spawn_search.pending.push((
-                            conn,
-                            state,
-                            entities.to_vec(),
-                            spawn,
-                            None,
-                            None,
-                            false,
-                        ));
-                        return;
-                    }
-                }
+                let mut placement = JoinSpawn::around(self, spawn);
+                let Some(feet) = placement.ready(self) else {
+                    self.spawn_search.defer_join(conn, entities, placement);
+                    return;
+                };
+                feet
             } else {
                 spawn
             };
@@ -3861,25 +3812,12 @@ impl Game<'_> {
                 .and_then(|host| host.hub.guest(conn))
                 .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
                 .map(|g| g.position);
-            if let Some(feet) = saved
-                && let missing = self.spawn_area_missing(feet)
-                && !missing.is_empty()
-            {
-                self.spawn_search.wait.extend(
-                    missing
-                        .into_iter()
-                        .map(|chunk| (super::Dim::Overworld, chunk)),
-                );
-                self.spawn_search.pending.push((
-                    conn,
-                    None,
-                    entities.to_vec(),
-                    spawn,
-                    None,
-                    Some(feet),
-                    true,
-                ));
-                return;
+            if let Some(feet) = saved {
+                let mut placement = JoinSpawn::Returning(feet);
+                if placement.ready(self).is_none() {
+                    self.spawn_search.defer_join(conn, entities, placement);
+                    return;
+                }
             }
         }
         self.finish_guest_joined(conn, entities);
@@ -3985,7 +3923,8 @@ impl Game<'_> {
             return;
         }
         let pending = std::mem::take(&mut self.spawn_search.pending);
-        for (conn, mut state, entities, spawn, renamed, chosen, returning) in pending {
+        for mut join in pending {
+            let conn = join.conn;
             let waiting = self
                 .lan
                 .as_ref()
@@ -3995,50 +3934,19 @@ impl Game<'_> {
                 continue;
             }
             if self.dim != super::Dim::Overworld {
-                self.spawn_search
-                    .pending
-                    .push((conn, state, entities, spawn, renamed, chosen, returning));
+                self.spawn_search.pending.push(join);
                 continue;
             }
-            // A chosen place (a finished search, or a returning player's
-            // saved one) is held until its 7x7 is lit; only an unchosen
-            // search runs here.
-            let feet = match chosen {
-                Some(feet) => feet,
-                None => match self.server_player_spawn(spawn, &mut state) {
-                    Ok(feet) => feet,
-                    Err(chunk) => {
-                        self.spawn_search.wait.push((super::Dim::Overworld, chunk));
-                        self.spawn_search
-                            .pending
-                            .push((conn, state, entities, spawn, renamed, None, false));
-                        continue;
-                    }
-                },
+            let Some(feet) = join.spawn.ready(self) else {
+                self.spawn_search.pending.push(join);
+                continue;
             };
-            let missing = self.spawn_area_missing(feet);
-            if !missing.is_empty() {
-                self.spawn_search.wait.extend(
-                    missing
-                        .into_iter()
-                        .map(|chunk| (super::Dim::Overworld, chunk)),
-                );
-                self.spawn_search.pending.push((
-                    conn,
-                    state,
-                    entities,
-                    spawn,
-                    renamed,
-                    Some(feet),
-                    returning,
-                ));
-                continue;
-            }
-            if returning || self.place_new_guest_at(conn, feet) {
-                self.finish_guest_joined(conn, &entities);
+            if matches!(join.spawn, JoinSpawn::Returning(_)) || self.place_new_guest_at(conn, feet)
+            {
+                self.finish_guest_joined(conn, &join.entities);
                 // The join announcements the Joined arm held back
                 // while this spawn waited, now the player is in.
-                self.announce_guest_joined(conn, renamed);
+                self.announce_guest_joined(conn, join.renamed);
                 // With regions out, the player goes on to the region
                 // that owns where they stand, as in the Joined arm.
                 self.hand_joined_to_region(conn);

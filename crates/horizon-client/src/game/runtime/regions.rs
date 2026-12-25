@@ -2500,14 +2500,11 @@ impl Game<'_> {
         if self.dim == super::Dim::Overworld {
             // A search the server's game started: it reads the finder's columns wherever they are, so each game
             // takes it as far as its own ground goes.
-            for p in &mut self.spawn_search.pending {
-                if p.5.is_some() || p.1.is_none() {
-                    continue;
-                }
-                match w.server_player_spawn(p.3, &mut p.1) {
-                    Ok(feet) => p.5 = Some(feet),
-                    Err(c) if owned(c) => w.regions.join_load.push(c),
-                    Err(_) => {}
+            for join in &mut self.spawn_search.pending {
+                if let Err(chunk) = join.spawn.advance(w)
+                    && owned(chunk)
+                {
+                    w.regions.join_load.push(chunk);
                 }
             }
         }
@@ -2529,7 +2526,7 @@ impl Game<'_> {
         self.spawn_search
             .pending
             .iter()
-            .filter_map(|p| p.5)
+            .filter_map(|join| join.spawn.chosen())
             .flat_map(|feet| {
                 let (cx, cz) = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
                 (-3..=3).flat_map(move |dz| (-3..=3).map(move |dx| (cx + dx, cz + dz)))
@@ -3253,11 +3250,7 @@ impl Game<'_> {
                         horizon_client::spans::startup::quiet_time("stop.regions.region", || {
                             w.stop_region()
                         });
-                    if let Some(region_stop_players) = w.stop_players.take() {
-                        self.stop_players
-                            .get_or_insert_default()
-                            .extend(region_stop_players);
-                    }
+                    self.stop.absorb_region(&mut w.stop);
                     if let Err(e) = stop_res {
                         log::error!("regions: stop_region failed in {}: {e}", dim.id());
                     }

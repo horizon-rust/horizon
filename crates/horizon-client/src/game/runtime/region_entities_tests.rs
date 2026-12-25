@@ -1986,7 +1986,7 @@ fn terminal_handoff_leaves_the_ridden_boat_in_the_player_file() {
             ));
             stray.persist.uuids.insert(971, uuid);
             game.stop_handover(&mut [&mut holder, &mut stray], &Default::default());
-            game.stop_players.get_or_insert_default();
+            game.stop.begin();
             game.save_leaving_guests();
             holder.save_entities_with(true, true).unwrap();
             let file = horizon_client::lan::playerdata::path(&game.world_root, player);

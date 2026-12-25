@@ -1,9 +1,105 @@
 //! The server's run/stop boundary, shared by integrated and dedicated servers.
 
 use super::Game;
+use super::lan::StopSave;
 use horizon_client::{Result, spans::startup};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+/// The departure save is one operation even if a tick failure or a mod panic
+/// makes shutdown enter it twice. Outside a stop, ordinary logouts keep no ledger.
+#[derive(Default)]
+pub(super) struct ServerStop {
+    players: Option<HashMap<u128, Departure>>,
+    /// A failed integrated tick can run its crash stop before the lifecycle's finally.
+    pub(super) tick_crashed: bool,
+    /// A lost hub or a displaced owner must retain the last committed player files,
+    /// including when the world save runs after the player phase.
+    pub(super) keep_owner_files: bool,
+}
+
+#[derive(Default)]
+struct Departure {
+    result: StopSave,
+    /// A retry must write the pearls already taken, not take from the world again.
+    pearls_taken: bool,
+}
+
+impl ServerStop {
+    pub(super) fn begin(&mut self) {
+        self.players.get_or_insert_default();
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.players.is_some()
+    }
+
+    pub(super) fn begin_region(&mut self) {
+        for player in self.players.get_or_insert_default().values_mut() {
+            player.pearls_taken = false;
+        }
+    }
+
+    /// Transfer write outcomes only. Pearl extraction belongs to the world
+    /// that held the player, and is not itself a write attempt.
+    pub(super) fn absorb_region(&mut self, region: &mut Self) {
+        if let Some(players) = region.players.take() {
+            let records = self.players.get_or_insert_default();
+            for (uuid, player) in players {
+                if player.result != StopSave::Unsaved {
+                    records.entry(uuid).or_default().result = player.result;
+                }
+            }
+        }
+    }
+
+    pub(super) fn result(&self, uuid: u128) -> StopSave {
+        self.players
+            .as_ref()
+            .and_then(|players| players.get(&uuid))
+            .map_or(StopSave::Unsaved, |player| player.result)
+    }
+
+    pub(super) fn needs_write(&self, uuid: u128, retry: bool) -> bool {
+        match self.result(uuid) {
+            StopSave::Saved => false,
+            StopSave::Unsaved => !retry,
+            StopSave::Failed { retried } => retry && !retried,
+        }
+    }
+
+    pub(super) fn record_write(&mut self, uuid: u128, saved: bool) {
+        if let Some(players) = self.players.as_mut() {
+            let player = players.entry(uuid).or_default();
+            player.result = if saved {
+                StopSave::Saved
+            } else {
+                StopSave::Failed {
+                    retried: matches!(player.result, StopSave::Failed { .. }),
+                }
+            };
+        }
+    }
+
+    pub(super) fn pearls_taken(&self, uuid: u128) -> bool {
+        self.players
+            .as_ref()
+            .and_then(|players| players.get(&uuid))
+            .is_some_and(|player| player.pearls_taken)
+    }
+
+    pub(super) fn record_pearls(&mut self, uuid: u128) {
+        if let Some(players) = self.players.as_mut() {
+            players.entry(uuid).or_default().pearls_taken = true;
+        }
+    }
+
+    pub(super) fn failures(&self) -> impl Iterator<Item = u128> + '_ {
+        self.players.iter().flatten().filter_map(|(&uuid, player)| {
+            matches!(player.result, StopSave::Failed { .. }).then_some(uuid)
+        })
+    }
+}
 impl Game<'_> {
     /// `MinecraftServer.runServer`'s finally: once startup begins, every exit
     /// stops and saves the server, including a failed init or tick.
@@ -13,15 +109,14 @@ impl Game<'_> {
         run: impl FnOnce(&mut Self, &mut bool) -> Result<()>,
     ) -> Result<()> {
         let mut startup_began = false;
-        self.tick_loop_crashed = false;
-        self.stop_players = None;
-        self.stop_pearls_taken.clear();
+        self.stop.tick_crashed = false;
+        self.stop.players = None;
         let run = catch_unwind(AssertUnwindSafe(|| run(self, &mut startup_began)));
         // The integrated tick loop's crash stop may have begun it already.
-        self.stop_players.get_or_insert_default();
+        self.stop.begin();
         // A failed integrated tick returns its error after its own crash stop, which may have
         // unwound: the stop below finishes it as a crash's.
-        let crashed = run.is_err() || std::mem::take(&mut self.tick_loop_crashed);
+        let crashed = run.is_err() || std::mem::take(&mut self.stop.tick_crashed);
         let result = match run {
             Ok(result) => result,
             Err(payload) => {
@@ -31,16 +126,15 @@ impl Game<'_> {
                 Err(format!("the server thread panicked: {message}").into())
             }
         };
-        if !startup_began {
-            self.stop_players = None;
-            self.stop_pearls_taken.clear();
-            return result;
-        }
-        let run_error = result.as_ref().err().map(ToString::to_string);
-        let shutdown = self.shutdown_started_server(dedicated, crashed, run_error.as_deref());
-        self.stop_players = None;
-        self.stop_pearls_taken.clear();
-        result.and(shutdown)
+        let result = if startup_began {
+            let run_error = result.as_ref().err().map(ToString::to_string);
+            let shutdown = self.shutdown_started_server(dedicated, crashed, run_error.as_deref());
+            result.and(shutdown)
+        } else {
+            result
+        };
+        self.stop.players = None;
+        result
     }
 
     /// Vanilla's nested `stopServer` finally: a listener panic still reaches
@@ -119,7 +213,7 @@ impl Game<'_> {
         // The order's contract: a player whose file still cannot be written keeps their last one
         // while the world is saved all the same (`save_leaving_guests` names them), and the stop
         // fails.
-        let failed = self.failed_stop_saves();
+        let failed = self.stop.failures().count();
         if failed > 0 {
             remember_shutdown(&mut failure, format!("player files not saved: {failed}"));
         }
@@ -132,26 +226,6 @@ impl Game<'_> {
             Some(message) => Err(message.into()),
             None => Ok(()),
         }
-    }
-
-    pub(super) fn failed_stop_saves(&self) -> usize {
-        self.stop_players
-            .iter()
-            .flatten()
-            .filter(|(_, state)| matches!(state, super::lan::StopSave::Failed { .. }))
-            .count()
-    }
-
-    /// The stop failures among `uuids` only: a save is judged by the players it
-    /// covered, so a departed player's failed stop write does not fail later saves.
-    pub(super) fn failed_stop_saves_among(&self, uuids: &[u128]) -> usize {
-        self.stop_players
-            .iter()
-            .flatten()
-            .filter(|(uuid, state)| {
-                matches!(state, super::lan::StopSave::Failed { .. }) && uuids.contains(uuid)
-            })
-            .count()
     }
 
     /// `PlayerList.removeAll` and the shutdown kick, in vanilla's order: an integrated
@@ -238,7 +312,7 @@ impl Game<'_> {
             .chain(self.guest_turns.interrupted.drain(..))
             .collect();
         if self.lan.is_none() {
-            self.keep_owner_files = true;
+            self.stop.keep_owner_files = true;
             return Some(
                 "The panic interrupted the network tick: players are not saved, only the world",
             );
@@ -261,7 +335,7 @@ impl Game<'_> {
             let _ = host.hub.guests.update_connection(conn, |guest| {
                 guest.placed = false;
                 if Some(guest.uuid) == owner {
-                    self.keep_owner_files = true;
+                    self.stop.keep_owner_files = true;
                 }
             });
         }

@@ -1483,3 +1483,12 @@ horizon_client::game::turn_state::LevelOutbox::cushion_breaks  kind=field  #2890
 horizon_client::game::turn_state::LevelOutbox::global_events  kind=field  #28905
 horizon_client::game::turn_state::LevelOutbox::kinetic_hits  kind=field  #28905
 horizon_client::game::turn_state::LevelOutbox::songs  kind=field  #28905
+# A pending join owns its finder and a server stop owns its departure ledger.
+horizon_client::game::Game<'_>::keep_owner_files  kind=field  #28905
+horizon_client::game::Game<'_>::stop_pearls_taken  kind=field  #28905
+horizon_client::game::Game<'_>::stop_players  kind=field  #28905
+horizon_client::game::Game<'_>::tick_loop_crashed  kind=field  #28905
+horizon_client::game::initial_spawn::Game<'_>::server_player_spawn  kind=method  #28905
+horizon_client::game::lan::Game<'_>::stop_save  kind=method  #28905
+horizon_client::game::server_lifecycle::Game<'_>::failed_stop_saves  kind=method  #28905
+horizon_client::game::server_lifecycle::Game<'_>::failed_stop_saves_among  kind=method  #28905

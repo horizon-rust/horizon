@@ -1986,19 +1986,7 @@ struct Game<'a> {
     guest_turns: turn_state::GuestTurns,
     provenance_gone: Vec<lan_actions::Gone>,
     provenance_finished_guests: Vec<u32>,
-    /// Crash teardown left the integrated server's owner unplaced, or lost the hub: the save keeps
-    /// the owner's player file, stats and advancements as last saved (`save_game_metadata`).
-    keep_owner_files: bool,
-    /// The integrated tick loop failed and began its crash stop (`stop_after_crash`): the stop
-    /// the server's lifecycle runs after it is a crash's too, even if that one unwound.
-    tick_loop_crashed: bool,
-    /// Inside a server's stop: where each player is in its player phase (`StopSave`; a player
-    /// not here is unsaved). The stop's fallback skips the saved, and the world's save after
-    /// them writes no player file.
-    stop_players: Option<HashMap<u128, lan::StopSave>>,
-    /// Inside a server's stop: the players whose ender pearls the stop already took out of the
-    /// world into their record. A retry or the fallback writes those, and doesn't take again.
-    stop_pearls_taken: std::collections::HashSet<u128>,
+    stop: server_lifecycle::ServerStop,
     /// Live attachments and original snapshots retained during player replacement.
     player_state: original_player::PlayerState,
     /// The block the acting player is breaking (`break_block`): its destroy
@@ -12358,10 +12346,7 @@ impl<'a> Game<'a> {
             guest_turns: Default::default(),
             provenance_gone: Vec::new(),
             provenance_finished_guests: Vec::new(),
-            keep_owner_files: false,
-            tick_loop_crashed: false,
-            stop_players: None,
-            stop_pearls_taken: Default::default(),
+            stop: Default::default(),
             player_state: Default::default(),
             lan_break_pos: None,
             break_collect: None,

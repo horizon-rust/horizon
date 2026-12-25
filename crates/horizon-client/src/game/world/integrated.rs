@@ -1251,7 +1251,7 @@ impl Game<'_> {
                     super::dedicated::panic_message(payload.as_ref())
                 );
             }
-            self.tick_loop_crashed = true;
+            self.stop.tick_crashed = true;
             let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.stop_after_crash(&error)
             }));
