@@ -3830,8 +3830,23 @@ fn entity_record((x, z): (i32, i32), entities: Vec<Tag>) -> NamedTag {
             ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ("Position", Tag::IntArray(vec![x, z])),
             ("Entities", Tag::List(entities)),
+            (EFFECT_MODIFIERS_SAVED, Tag::Byte(1)),
         ]),
     }
+}
+
+/// The entities of a stored record, with the effects marked that an earlier build saved
+/// without their modifiers. None when it has no list of them.
+fn record_entities(record: &Tag) -> Option<Vec<Tag>> {
+    let Some(Tag::List(list)) = record.get("Entities") else {
+        return None;
+    };
+    let mut list = list.clone();
+    if record.get(EFFECT_MODIFIERS_SAVED).is_none() {
+        list.iter_mut()
+            .for_each(crate::entity_nbt::mark_effects_without_modifiers);
+    }
+    Some(list)
 }
 
 /// One dimension folder (`dimensions/minecraft/<name>`). Region files are
@@ -5026,8 +5041,8 @@ impl SaveDir {
             let stored = read
                 .as_ref()
                 .ok()
-                .and_then(|root| root.as_ref()?.tag.get("Entities"));
-            let (list, damage, error) = if let Some(Tag::List(list)) = stored {
+                .and_then(|root| record_entities(&root.as_ref()?.tag));
+            let (list, damage, error) = if let Some(list) = stored {
                 (Some(list), None, None)
             } else {
                 match self.entity_record_damage(x, z) {
@@ -5070,7 +5085,7 @@ impl SaveDir {
                 .entity_records
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if list.is_some_and(|list| !list.is_empty()) {
+            if list.as_ref().is_some_and(|list| !list.is_empty()) {
                 records.insert(key);
             } else if edits.is_empty() && !pending.contains_key(&(Folder::Entities, x, z)) {
                 // A damaged record reads as empty and should stay untouched.
@@ -5080,10 +5095,7 @@ impl SaveDir {
             drop(records);
             drop(state);
             drop(pending);
-            return Ok(together::with_edits(
-                list.cloned().unwrap_or_default(),
-                edits,
-            ));
+            return Ok(together::with_edits(list.unwrap_or_default(), edits));
         }
     }
     /// Write `chunks` into their region files and wait until they are on disk.
@@ -5587,6 +5599,9 @@ pub use horizon_world::world_storage::{
     has_conversion_journal, is_native as is_native_world, is_native_store_dir, is_own_native_store,
     require_no_conversion_journal, store_dir_kind,
 };
+/// On an entity record: its mobs saved the modifiers of their effects in `attributes`.
+/// Earlier builds saved the effects alone, so a record without it gets them on load.
+const EFFECT_MODIFIERS_SAVED: &str = "horizon:effect_modifiers_saved";
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
 const NATIVE_INITIALIZING: &str = "HorizonNativeInitializing";
@@ -8773,6 +8788,9 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
     }
     fn forget_kept_starts(&self) {
         self.inner.forget_kept_starts();
+    }
+    fn forget_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        self.inner.forget_starts_of(which);
     }
     fn all_idle(&self) {
         self.inner.all_idle();

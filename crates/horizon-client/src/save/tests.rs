@@ -7382,6 +7382,52 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
     assert_eq!(save.try_load_entities(0, 0).unwrap(), vec![cow]);
 }
 
+/// Only a record that an earlier build wrote marks its mobs' effects for the load to repair.
+#[test]
+fn effects_are_marked_in_an_entity_record_an_earlier_build_wrote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    let pig = || {
+        Tag::compound([
+            ("id", string("minecraft:pig")),
+            ("active_effects", Tag::List(Vec::new())),
+        ])
+    };
+    let ridden = Tag::compound([
+        ("id", string("minecraft:boat")),
+        ("Passengers", Tag::List(vec![pig()])),
+    ]);
+    save.save_entities(vec![((0, 0), vec![ridden.clone()])])
+        .unwrap();
+    assert_eq!(save.load_entities(0, 0), vec![ridden.clone()]);
+
+    let mut old = save.read_record("entities", 0, 0).unwrap();
+    let Tag::Compound(root) = &mut old.tag else {
+        panic!("no record");
+    };
+    root.remove(&EFFECT_MODIFIERS_SAVED.into()).unwrap();
+    save.write_records_fenced(
+        "entities",
+        vec![((1, 0), Some(old))],
+        writes::Wait::All,
+        None,
+    )
+    .unwrap();
+    let mut marked = pig();
+    let Tag::Compound(map) = &mut marked else {
+        unreachable!();
+    };
+    map.insert(
+        crate::entity_nbt::EFFECTS_WITHOUT_MODIFIERS.into(),
+        Tag::Byte(1),
+    );
+    let expected = Tag::compound([
+        ("id", string("minecraft:boat")),
+        ("Passengers", Tag::List(vec![marked])),
+    ]);
+    assert_eq!(save.load_entities(1, 0), vec![expected]);
+}
+
 #[test]
 fn a_save_folder_is_settled_again_once_a_failed_write_has_been_made_good() {
     let tmp = tempfile::tempdir().unwrap();
