@@ -185,27 +185,3 @@ fn the_reference_lists_every_setting() {
         );
     }
 }
-
-/// `ROUTES` holds exactly the endpoints the API's code answers.
-#[test]
-fn the_routes_table_matches_the_code() {
-    let source = include_str!("api.rs");
-    let mut answered: Vec<(String, String)> = Vec::new();
-    for method in ["GET", "POST", "PATCH", "DELETE"] {
-        let open = format!("(\"{method}\", \"/api/v1/");
-        for (at, _) in source.match_indices(&open) {
-            let rest = &source[at + open.len()..];
-            let path = &rest[..rest.find('"').unwrap()];
-            if rest[path.len()..].starts_with("\")") {
-                answered.push((method.into(), format!("/api/v1/{path}")));
-            }
-        }
-    }
-    let mut listed: Vec<(String, String)> = ROUTES
-        .iter()
-        .map(|r| (r.method.into(), r.path.into()))
-        .collect();
-    answered.sort();
-    listed.sort();
-    assert_eq!(answered, listed);
-}

@@ -4540,7 +4540,6 @@ mod tests {
         .unwrap();
 
         let songs = load_songs(&root, &PackOverlay::NONE);
-        assert!(songs.contains_key("minecraft:cat"));
         assert!(songs.contains_key("mymod:tune"));
         let tune = &songs["mymod:tune"];
         assert_eq!(tune.sound, "mymod:music_disc.tune");

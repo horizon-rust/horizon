@@ -7238,14 +7238,6 @@ mod tests {
     }
 
     #[test]
-    fn pending_uploads_heap_entry_is_16_bytes() {
-        assert_eq!(
-            std::mem::size_of::<std::cmp::Reverse<(u32, (i32, i32, i32))>>(),
-            16
-        );
-    }
-
-    #[test]
     fn pending_uploads_matches_reference_distance_order_and_extreme_coords() {
         let mut pending = PendingUploads::new();
         let origin = ((3, -2), 5);

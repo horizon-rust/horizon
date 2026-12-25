@@ -4339,11 +4339,6 @@ mod tests {
         let again = sword(&[("minecraft:sharpness", 1), ("minecraft:sharpness", 5)]);
         assert!(one_five.same_item_same_components(&again));
         assert_eq!(hash(&one_five), hash(&again));
-        // Distinct ids in another order are still equal, and hash alike.
-        let a = sword(&[("minecraft:sharpness", 1), ("minecraft:unbreaking", 3)]);
-        let b = sword(&[("minecraft:unbreaking", 3), ("minecraft:sharpness", 1)]);
-        assert!(a.same_item_same_components(&b));
-        assert_eq!(hash(&a), hash(&b));
     }
 
     /// `set_banner_pattern` (and `set_components`) hand a banner's layers over

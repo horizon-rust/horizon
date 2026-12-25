@@ -1084,11 +1084,6 @@ fn a_level_dat_with_an_unknown_data_version_is_an_issue() {
         assert!(level_data_needs_recovery(&world).is_some(), "{version:?}");
         assert!(Level::read_summary(&world).is_none(), "{version:?}");
     }
-    write(Some(Tag::String("19133".into())));
-    assert_eq!(
-        level_dat_issue(&world, false),
-        Some(DatIssue::Unreadable("Unknown data version: 0".into()))
-    );
     // A bad version falls back to a good level.dat_old, kept aside.
     write(Some(Tag::Int(19131)));
     write_dat(

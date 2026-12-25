@@ -44,7 +44,6 @@ EMBEDDED = {
         "crates/horizon-client/src/advancements/tests.rs",
         "crates/horizon-client/src/game/interface/advancements/mod.rs",
     ),
-    "docs/play-with-friends.md": ("crates/horizon-relay/src/lib.rs",),
 }
 
 
