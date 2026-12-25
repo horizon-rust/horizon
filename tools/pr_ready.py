@@ -1639,11 +1639,11 @@ def main():
     warning = old_rust(rust_version(), datetime.date.today()) if args.host == "local" else None
     if warning and any(step.name.endswith("clippy") and step.skip is None for step in steps):
         print(f"pr_ready: Rust {warning}", file=sys.stderr)
-    mark_old_rust(steps, warning)
 
     changed_during_run = revision_state() != revision
     if args.results:
         save_results(args.results, args.part, base_commit, revision, changed_during_run, time.monotonic() - started, steps)
+    mark_old_rust(steps, warning)  # after the save: a merge shows only the plan's rows, so not the one this points at
     label = suggested_label(changed, release_train.exporters())
     print(block(args, args.base, merge_base, sorted(changed), counts, steps, label,
                 time.monotonic() - started, revision, changed_during_run, skipped))

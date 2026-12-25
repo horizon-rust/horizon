@@ -128,7 +128,7 @@ It looks at what your branch changes and runs what matters: rustfmt, clippy with
 crates you touched (and the launcher's), generated files, `Cargo.lock` and the Python tests. Like CI, it runs the
 vanilla harnesses only when your branch changes a harness, an oracle, a probe or the runner; otherwise it lists the
 ones your change can affect, and main's parity run checks them after the merge. `--harnesses` runs them on your
-machine anyway (it needs the machine anyway (it needs the vanilla data). It exits non-zero when something fails.
+machine anyway (it needs the vanilla data). It exits non-zero when something fails.
 
 If your machine is small or busy, your fork can run the same checks on GitHub's free runners, one runner per part, and
 print the same block in the run's summary (sync your fork's `main` first, so that it has the workflow):
