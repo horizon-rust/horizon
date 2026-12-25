@@ -2463,11 +2463,6 @@ impl Game<'_> {
             self.entity_attachments.remove(id);
         }
         self.enter_level(back)?;
-        // The level leaves memory after its save: its failed entity reads are
-        // forgotten with it, not carried into a later open of the level.
-        if let Some(parked) = self.levels.parked.get(&dim) {
-            parked.save.clear_failed_entity_reads();
-        }
         self.levels.parked.remove(&dim);
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Unload, &census);
@@ -2551,18 +2546,6 @@ impl Game<'_> {
     pub(in crate::game) fn level_saves(&self) -> impl Iterator<Item = &SaveDir> {
         let parked = self.levels.parked.values().map(|level| &*level.save);
         parked.chain([&*self.save])
-    }
-
-    /// Forget every level's failed entity reads. Only once no save can
-    /// follow: a closing that precedes the final save (a failed or crashing
-    /// stop saves afterwards, in `finish_server_save`) must keep its marks
-    /// until that save has skipped the unread records, so this is not part
-    /// of `native_levels_closing`.
-    pub(in crate::game) fn clear_failed_entity_reads(&mut self) {
-        self.save.clear_failed_entity_reads();
-        for parked in self.levels.parked.values() {
-            parked.save.clear_failed_entity_reads();
-        }
     }
 
     /// Save the levels mods asked for since the last tick, each as an autosave does but with its

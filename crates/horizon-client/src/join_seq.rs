@@ -1206,6 +1206,11 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
         }
         self.locate_plain(join)
     }
+    /// [`Self::locate`], looked for at `hint` and before it first: a read or two
+    /// for a caller that walks the list in join order, not a search of the whole list.
+    pub fn locate_hinted(&self, join: JoinSeq, hint: usize) -> Option<usize> {
+        grid::locate_near(&self.0, join, hint).or_else(|| self.locate(join))
+    }
     /// [`Self::locate`] by the search alone.
     fn locate_plain(&self, join: JoinSeq) -> Option<usize> {
         match self.0.binary_search_by_key(&join, Joined::join_seq) {

@@ -415,7 +415,9 @@ impl MobTypes {
         Self::load_with_models(root, true, Some(document), Some(defaults), attributes)
     }
 
-    fn root_catalog(root: &Path) -> crate::Result<horizon_world::attributes::entity::Catalog> {
+    pub(crate) fn root_catalog(
+        root: &Path,
+    ) -> crate::Result<horizon_world::attributes::entity::Catalog> {
         let json = horizon_world::json_file::read(&root.join("attributes.json"))?;
         Ok(horizon_world::attributes::entity::Catalog::from_json(
             &json,
