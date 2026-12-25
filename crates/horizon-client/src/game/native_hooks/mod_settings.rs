@@ -191,8 +191,10 @@ mod tests {
             assert_eq!(texts("skip", false), None, "a list is not a text");
             assert!(store(&a, "a", "prefix", " b "));
             assert_eq!(read_kept(&a, "a", "prefix"), Some(" b ".into()));
-            assert!(store(&a, "a", "on", " true "));
-            assert_eq!(read_kept(&a, "a", "on"), Some("true".into()));
+            // A fresh folder: `on` above is a directory by now.
+            let c = root.join("c");
+            assert!(store(&c, "a", "on", " true "));
+            assert_eq!(read_kept(&c, "a", "on"), Some("true".into()));
             assert_eq!(texts("prefix", false), Some(vec![" b ".into()]));
             assert!(store(&a, "a", "skip", " dirt\n\n"));
             assert_eq!(
