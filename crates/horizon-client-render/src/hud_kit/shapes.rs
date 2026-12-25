@@ -125,14 +125,15 @@ impl HudBatch {
     }
 
     /// A textured triangle (GUI px corners, normalised sprite/texture UVs, packed RGBA tint per
-    /// corner, any winding).
+    /// corner, any winding). Emits a 6-vertex unit with a degenerate second triangle (`a,b,c,a,c,c`)
+    /// matching [`Self::triangle_shaded`], so `HudBatch::clip_since` retains it cleanly.
     pub fn textured_triangle(
         &mut self,
         corners: [[f32; 2]; 3],
         uvs: [[f32; 2]; 3],
         colors: [u32; 3],
     ) {
-        for i in 0..3 {
+        for i in [0, 1, 2, 0, 2, 2] {
             self.flat(corners[i], uvs[i], colors[i]);
         }
     }
@@ -529,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn textured_triangle_emits_positions_uvs_and_colors() {
+    fn textured_triangle_emits_six_vertex_unit_and_survives_clip() {
         let mut b = batch();
         let corners = [[1.0, 2.0], [10.0, 2.0], [1.0, 12.0]];
         let uvs = [[0.0, 0.25], [0.5, 0.25], [0.0, 0.75]];
@@ -538,12 +539,17 @@ mod tests {
             rgba(0, 255, 0, 128),
             rgba(0, 0, 255, 64),
         ];
+        let start = b.vertices.len();
         b.textured_triangle(corners, uvs, colors);
-        assert_eq!(b.vertices.len(), 3);
-        for i in 0..3 {
-            assert_eq!(b.vertices[i].pos, corners[i]);
-            assert_eq!(b.vertices[i].uv, uvs[i]);
-            assert_eq!(b.vertices[i].color, colors[i]);
+        let expected = [0, 1, 2, 0, 2, 2];
+        assert_eq!(b.vertices.len(), expected.len());
+        for (v, &i) in b.vertices.iter().zip(&expected) {
+            assert_eq!(v.pos, corners[i]);
+            assert_eq!(v.uv, uvs[i]);
+            assert_eq!(v.color, colors[i]);
         }
+        // A single fully in-bounds textured triangle must survive HudBatch::clip_since.
+        b.clip_since(start, 0.0, 0.0, 20.0, 20.0);
+        assert_eq!(b.vertices.len(), expected.len());
     }
 }
