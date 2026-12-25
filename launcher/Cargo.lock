@@ -3207,6 +3207,7 @@ dependencies = [
  "horizon-mcp",
  "horizon-mod-api-gen",
  "horizon-mod-vocab",
+ "horizon-modrinth",
  "horizon-platform",
  "horizon-port-pack",
  "horizon-release-sign",
@@ -3379,6 +3380,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-modrinth"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "horizon-perf-format"
 version = "0.1.0"
 dependencies = [
@@ -3413,6 +3421,7 @@ version = "0.1.0"
 dependencies = [
  "horizon-mod-api-gen",
  "horizon-mod-package",
+ "horizon-modrinth",
  "serde",
  "serde_json",
  "sha1",
