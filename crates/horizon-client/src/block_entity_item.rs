@@ -601,15 +601,18 @@ pub fn place(saved: &Tag, components: &Compound, game_master: bool) -> Tag {
         match *part {
             Part::Same(key, component) => {
                 read.push(component);
-                // A sign item that carries no text leaves the block's own: a content
-                // sign's declared colour and glow (`createDefaultSignText`).
-                let keeps_text = SIGN_TEXT.contains(&component)
+                // SignBlockEntity.applyImplicitComponents defaults to empty text.
+                // Take the freshly created side, before block_entity_data was
+                // merged, so content signs retain their declared colour and glow.
+                let value = if SIGN_TEXT.contains(&component)
                     && !components.contains_key(&JavaString::from(component))
-                    && !components
-                        .contains_key(&JavaString::from(format!("!{component}").as_str()));
-                if !keeps_text {
-                    set(key, get(component));
-                }
+                    && !components.contains_key(&JavaString::from(format!("!{component}").as_str()))
+                {
+                    saved.get(key).cloned().or_else(|| item_default(component))
+                } else {
+                    get(component)
+                };
+                set(key, value);
             }
             Part::Items(size) => {
                 read.push(CONTAINER);
@@ -1277,6 +1280,22 @@ mod tests {
                 "minecraft:custom_data":{"k":1}}})),
             "a component the chest does not carry does not"
         );
+    }
+
+    #[test]
+    fn sign_defaults_clear_text_loaded_from_block_entity_data() {
+        let fresh = saved(r#"{id:"minecraft:sign",x:0,y:0,z:0}"#);
+        let data = snbt(
+            r#"{id:"minecraft:sign",
+            front_text:{messages:["front","","",""],color:"red"},
+            back_text:{messages:["back","","",""],has_glowing_text:1b}}"#,
+        );
+        let patch = Compound::from_iter([(BLOCK_ENTITY_DATA.into(), data)]);
+        let placed = place(&fresh, &patch, true);
+        let empty = snbt(r#"{messages:["","","",""],color:"black",has_glowing_text:0b}"#);
+        for side in ["front_text", "back_text"] {
+            assert_eq!(placed.get(side), Some(&empty), "{side}");
+        }
     }
 
     /// A content sign's block entity starts with its declared colour and glow. An item with
