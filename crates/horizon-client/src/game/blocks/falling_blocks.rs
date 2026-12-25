@@ -90,6 +90,70 @@ impl Game<'_> {
         self.lit_entity(start..out.len());
     }
 
+    /// [`Self::instance_falling_block`] for a block [`Self::moving_block_vertices`] would write:
+    /// each face lit at its own cell. False when a face is tinted, which depends on where it is.
+    pub(super) fn instance_moving_block(
+        &self,
+        state: BlockStateId,
+        pos: BlockPos,
+        origin: glam::Vec3,
+        out: &[Vertex],
+    ) -> bool {
+        let seed = horizon_core::random::position_seed(pos);
+        let Ok(models) = self.pack.render.model_catalog.collect_seeded(state, seed) else {
+            return false;
+        };
+        let tables = &self.pack.context.tables;
+        let mut lights = [0; 6];
+        let mut faces = 0;
+        for face in models.iter().flat_map(|(_, model)| &model.faces).filter(|face| {
+            self.pack
+                .layer_names
+                .get(&face.layer)
+                .is_some_and(|name| self.gui.atlas.sprites.contains_key(name))
+        }) {
+            if face.quad.tint_index >= 0 || faces == lights.len() {
+                return false;
+            }
+            let coords = tables.flat_light(state, [pos.x, pos.y, pos.z], &face.quad, |p| {
+                self.world.light(p[0], p[1], p[2])
+            });
+            // Light coords (block << 4 | sky << 20) as the vertex packs them.
+            lights[faces] = ((coords >> 16 & 0xF0) | ((coords & 0xF0) << 8)) as u16;
+            faces += 1;
+        }
+        let mut blocks = self.block_instances.borrow_mut();
+        let mesh = self.falling_mesh(state, pos, |entry, vertices| {
+            // Keys of their own: a falling block's mesh carries the entity's tint.
+            let key = (u64::from(state.0) << 32) | 1 << 31 | entry? as u64;
+            blocks.mesh(key, || {
+                let blended = models
+                    .iter()
+                    .any(|(_, model)| model.faces.iter().any(|face| face.translucent));
+                (!blended).then(|| vertices.to_vec())
+            })
+        });
+        let Some(Some(mesh)) = mesh else {
+            return false;
+        };
+        blocks.push(
+            &mut self.prepared_model_draws.borrow_mut(),
+            out.len() as u32,
+            mesh,
+            origin.to_array(),
+            lights,
+        );
+        true
+    }
+
+    /// Whether this frame's blocks can be drawn as instances: nothing wants their vertices,
+    /// neither a pack nor the renderer's own passes over them.
+    pub(super) fn instances_blocks(&self) -> bool {
+        self.pack_ids.is_none()
+            && self.native_shaders.picked.is_empty()
+            && self.renderer.as_ref().is_some_and(|r| r.instances_blocks())
+    }
+
     /// Stages the block [`Self::falling_model_vertices`] would write, tinted `tint`, as an
     /// instance drawn after `out`. False when its model can't be one: not a plain cube, blended,
     /// or one model too many this frame.
@@ -130,7 +194,7 @@ impl Game<'_> {
             out.len() as u32,
             mesh,
             origin.to_array(),
-            light,
+            [light as u16; 6],
         );
         true
     }

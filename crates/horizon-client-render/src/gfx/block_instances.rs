@@ -1,4 +1,5 @@
-//! Falling blocks drawn as instances: each distinct model's vertices once, and 20 bytes a block,
+//! Falling and just-landed blocks drawn as instances: each distinct model's vertices once, and 28
+//! bytes a block,
 //! instead of its vertices rebuilt and uploaded every frame. A run of blocks is staged among the
 //! prepared draws, so it is drawn where its vertices would have been in the entity stream.
 
@@ -24,8 +25,9 @@ type Corner = [u32; 8];
 #[derive(Clone, Copy, Debug, bytemuck::Pod, Zeroable)]
 struct Instance {
     origin: [f32; 3],
-    light: u32,
     mesh: u32,
+    /// Each face's [`Vertex::light`], in the mesh's face order.
+    lights: [u16; 6],
 }
 
 /// The frame's blocks to draw as instances. The game fills it and the renderer takes it; both
@@ -69,21 +71,21 @@ impl BlockInstances {
         })
     }
 
-    /// Adds a block with `mesh`'s model at `origin`, lit as [`Vertex::light`], after the
-    /// `cpu_vertices` of the entity stream written so far.
+    /// Adds a block with `mesh`'s model at `origin`, each face lit as [`Vertex::light`], after
+    /// the `cpu_vertices` of the entity stream written so far.
     pub fn push(
         &mut self,
         draws: &mut Vec<PreparedModelDraw>,
         cpu_vertices: u32,
         mesh: u32,
         origin: [f32; 3],
-        light: u32,
+        lights: [u16; 6],
     ) {
         let at = self.instances.len() as u32;
         self.instances.push(Instance {
             origin,
-            light,
             mesh,
+            lights,
         });
         if let Some(draw) = draws.last()
             && draw.generation == RUN
@@ -165,7 +167,7 @@ impl BlockDraws {
             bind_group_layouts: &[Some(bindings), Some(&mesh_bindings)],
             immediate_size: 0,
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32x2];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32x3];
         let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Instance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -288,7 +290,7 @@ mod tests {
         assert_eq!(blocks.mesh(9, || Some(cube.clone())), Some(1));
         let mut draws = Vec::new();
         for cpu in [0, 0, 4, 4, 4] {
-            blocks.push(&mut draws, cpu, 0, [0.0; 3], 0);
+            blocks.push(&mut draws, cpu, 0, [0.0; 3], [0; 6]);
         }
         assert_eq!(blocks.runs, [(0, 2), (2, 3)]);
         assert_eq!(

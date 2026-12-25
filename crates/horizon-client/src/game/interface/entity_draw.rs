@@ -280,14 +280,11 @@ impl Game<'_> {
             .as_ref()
             .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
         let tables = &self.pack.context.tables;
-        // As instances unless something wants the vertices themselves: a pack, a mod's hooks,
-        // a glowing entity's outline, or the renderer's own passes over them.
-        let instanced = self.pack_ids.is_none()
-            && self.native_shaders.picked.is_empty()
+        // Nor as instances when a mod hooks the draw or an entity's outline is drawn.
+        let instanced = self.instances_blocks()
             && !super::native_thing_draw::pre_listened()
             && !super::native_thing_draw::post_listened()
-            && !self.remote.as_ref().is_some_and(|r| !r.glowing.is_empty())
-            && self.renderer.as_ref().is_some_and(|r| r.instances_blocks());
+            && !self.remote.as_ref().is_some_and(|r| !r.glowing.is_empty());
         let falling_forward = self.camera_orientation() * -glam::Vec3::Z;
         move |f, out| {
             let p = f.model_origin(alpha, |state, x, z| tables.offset(state, x, z)) - camera;
