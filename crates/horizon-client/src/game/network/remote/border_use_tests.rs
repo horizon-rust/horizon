@@ -129,6 +129,8 @@ fn a_block_placed_during_a_swing_drops_the_hand() {
         game.world.set(0, 64, 2, stone).unwrap();
         hold(game);
         for y in [65, 66] {
+            // A swing on its first tick may restart; one tick later it may not.
+            game.tick_hand();
             game.heights.main = 1.0;
             game.forced_hit = Some(crate::game::Hit {
                 pos: [0, y - 1, 2],
