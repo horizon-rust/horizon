@@ -241,14 +241,16 @@ LAUNCHER_LOCALES: dict[str, tuple[str, ...]] = {
 }
 
 # Crowdin exports every project language for every file. Pirate English (en-PT)
-# and Traditional Chinese (zh-TW) have no Horizon game or launcher catalog yet.
-# Keep their translations and approvals in Crowdin until those catalogs exist;
-# never import them as European Portuguese or Simplified Chinese.
-PROJECT_ONLY_EXPORTS = frozenset({"en-pt", "zh-tw"})
+# has no Horizon game or launcher catalog yet. Keep its translations and
+# approvals in Crowdin until that catalog exists; never import it as European
+# Portuguese.
+PROJECT_ONLY_EXPORTS = frozenset({"en-pt"})
 
-# The project also has both Serbian variants for the game's sr_cs/sr_sp.
-# The launcher has one sr catalog (sr_sp's text), so sr_cs is skipped there.
-LAUNCHER_EXCLUDED_EXPORTS = PROJECT_ONLY_EXPORTS | {"sr-cs"}
+# The project also has both Serbian variants for the game's sr_cs/sr_sp, and
+# Traditional Chinese (zh-TW) for the game's zh_tw. The launcher has one sr
+# catalog (sr_sp's text) and no Traditional Chinese catalog yet, so sr_cs and
+# zh_TW are skipped there (and never imported as Simplified Chinese).
+LAUNCHER_EXCLUDED_EXPORTS = PROJECT_ONLY_EXPORTS | {"sr-cs", "zh-tw"}
 
 GAME_ENGLISH = "en_us.json"
 LAUNCHER_ENGLISH = "en.json"
