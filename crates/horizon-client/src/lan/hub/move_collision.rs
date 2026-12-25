@@ -26,10 +26,48 @@ pub(super) struct MoveCheck {
 
 impl Guest {
     pub fn sees_icicles_as_dripstone(&self) -> bool {
-        self.sender.older_client == Some(horizon_protocol::adapter::ServerVersion::V26_3)
+        self.sender
+            .older_client
+            .is_some_and(|version| version.at_most(horizon_protocol::adapter::ServerVersion::V26_3))
     }
 
-    fn with_client_collisions<T>(&self, run: impl FnOnce() -> T) -> T {
+    /// Capture the client's shape choice before the replay borrows the guest.
+    pub fn replay_motion<F>(
+        &self,
+        mut run: F,
+    ) -> impl FnMut(&mut crate::motion::PlayerMotion, crate::sprint::Keys, bool) -> crate::Result<()>
+    + use<F>
+    where
+        F: FnMut(&mut crate::motion::PlayerMotion, crate::sprint::Keys, bool) -> crate::Result<()>,
+    {
+        let dripstone = self.sees_icicles_as_dripstone();
+        move |body, keys, sprinting| {
+            horizon_world::dynamic_support::with_icicle_as_dripstone(dripstone, || {
+                run(body, keys, sprinting)
+            })
+        }
+    }
+
+    pub fn safe_setback(
+        &self,
+        world: &World,
+        collision: &BlockCollisionRegistry<'_>,
+        border: &horizon_core::geometry::border::BorderGeometry,
+        at: [f64; 3],
+    ) -> [f64; 3] {
+        self.with_client_collisions(|| {
+            crate::lan::prediction::setback::safe_setback_position(
+                world,
+                collision,
+                Some(border),
+                self.dimensions(),
+                &self.collision_exclusions,
+                at,
+            )
+        })
+    }
+
+    pub(crate) fn with_client_collisions<T>(&self, run: impl FnOnce() -> T) -> T {
         horizon_world::dynamic_support::with_icicle_as_dripstone(
             self.sees_icicles_as_dripstone(),
             run,

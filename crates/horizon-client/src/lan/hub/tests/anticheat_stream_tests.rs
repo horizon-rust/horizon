@@ -538,29 +538,26 @@ impl<'a> Bench<'a> {
         let fixture = self.f;
         let world = &mut *self.world;
         let over = self.hub.guests.update(0, |g| {
-            let dripstone = g.sees_icicles_as_dripstone();
+            let mut run = g.replay_motion(|body: &mut PlayerMotion, keys, sprinting| {
+                MotionWorld {
+                    entities: &[],
+                    player: body,
+                    scene: &mut *world,
+                    assets: &fixture.assets,
+                    collision_binding: &fixture.collision,
+                    resources: &fixture.motion,
+                    health: &fixture.motion.health,
+                    tag_items: None,
+                    block_registries: None,
+                    loop_context: crate::test_resources::server_loop_context(),
+                    damage_hooks: &crate::health::DamageHooks::NONE,
+                }
+                .replayed_tick(keys, sprinting)
+            });
             let waiting = g.awaiting_teleport.is_some();
             let (Some(record), Some(server)) = (g.record.as_deref_mut(), g.motion.as_deref())
             else {
                 return None;
-            };
-            let mut run = |body: &mut PlayerMotion, keys, sprinting| {
-                horizon_world::dynamic_support::with_icicle_as_dripstone(dripstone, || {
-                    MotionWorld {
-                        entities: &[],
-                        player: body,
-                        scene: &mut *world,
-                        assets: &fixture.assets,
-                        collision_binding: &fixture.collision,
-                        resources: &fixture.motion,
-                        health: &fixture.motion.health,
-                        tag_items: None,
-                        block_registries: None,
-                        loop_context: crate::test_resources::server_loop_context(),
-                        damage_hooks: &crate::health::DamageHooks::NONE,
-                    }
-                    .replayed_tick(keys, sprinting)
-                })
             };
             if let Some(restart) = record.take_restart() {
                 let mut excused = restart.kept_motion;
@@ -1484,5 +1481,72 @@ fn icicle_collision_still_rejects_occupied_positions() {
             assert_eq!(guest.position[2], start.z, "{block} {version:?}");
             assert!(guest.awaiting_teleport.is_some(), "{block} {version:?}");
         }
+    }
+}
+
+#[test]
+fn a_26_3_walk_on_a_waterlogged_icicle_keeps_its_ground() {
+    use horizon_protocol::adapter::ServerVersion;
+    let Some(f) = fixture() else { return };
+    let mut server = scene(f, Yard::Bare, &mut Rng::new(1));
+    let mut client = scene(f, Yard::Bare, &mut Rng::new(1));
+    server
+        .set(10, FLOOR, 12, state(f, "minecraft:icicle", true).unwrap())
+        .unwrap();
+    client
+        .set(
+            10,
+            FLOOR,
+            12,
+            state(f, "minecraft:pointed_dripstone", true).unwrap(),
+        )
+        .unwrap();
+    let start = Vec3::new(9.95, f64::from(FLOOR + 1), 12.1);
+    let mut bench = Bench::new(f, &mut server, start);
+    bench
+        .hub
+        .guests
+        .update(0, |g| g.sender.older_client = Some(ServerVersion::V26_3));
+    let mut claims = 0;
+    for tick in 0..5 {
+        std::mem::swap(bench.world, &mut client);
+        let (packets, grounded) = bench.step(FORWARD, 0.0, Claim::Honest, tick);
+        std::mem::swap(bench.world, &mut client);
+        bench.serve(packets);
+        if grounded {
+            claims += 1;
+            assert!(bench.hub.guests[0].on_ground);
+            assert_eq!(bench.level(Check::Ground), 0.0);
+        }
+    }
+    assert!(claims >= 2, "{claims}");
+}
+
+#[test]
+fn a_26_3_setback_after_placing_icicles_uses_the_dripstone_edge() {
+    use horizon_protocol::adapter::ServerVersion;
+    let Some(f) = fixture() else { return };
+    let mut world = scene(f, Yard::Bare, &mut Rng::new(1));
+    let (mut hub, _) = hub_with_a_guest();
+    hub.guests
+        .update(0, |g| g.sender.older_client = Some(ServerVersion::V26_3));
+    let guest = &hub.guests[0];
+    let border = crate::worldborder::WorldBorder::default();
+    let safe = |w: &World, at| guest.safe_setback(w, &f.collision, border.geometry(), at);
+    let left = [9.95, f64::from(FLOOR), 12.5];
+    let right = [10.95, f64::from(FLOOR), 12.5];
+    assert_eq!(safe(&world, left), left);
+    for z in 12..=15 {
+        world
+            .set(10, FLOOR, z, state(f, "minecraft:icicle", false).unwrap())
+            .unwrap();
+    }
+    for version in [ServerVersion::V26_3, ServerVersion::V1_21_4] {
+        hub.guests
+            .update(0, |g| g.sender.older_client = Some(version));
+        let guest = &hub.guests[0];
+        let safe = |at| guest.safe_setback(&world, &f.collision, border.geometry(), at);
+        assert_ne!(safe(left), left);
+        assert_eq!(safe(right), right);
     }
 }
