@@ -422,3 +422,23 @@ fn a_blocked_rocket_credits_its_shooter_without_health_loss() {
         assert_eq!(game.combat.kill_credit(game.world.game_time), Some(12));
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn an_ownerless_rocket_cannot_take_the_next_shooters_credit() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        guest_crossbow_blast(game, true, 2.0, &[], false);
+        game.player
+            .as_mut()
+            .unwrap()
+            .internal_set_absorption(7.0)
+            .unwrap();
+        game.rocket_hurt_player(Vec3::new(10.0, 64.0, 6.0), 7.0, &Attack::default());
+        fire_guest_rockets(game, &[(13, 2)], false);
+        assert_eq!(game.player.as_ref().unwrap().health.health(), 0.0);
+        let death = game
+            .combat_death_message_for(Text::literal("Victim"))
+            .component();
+        assert!(death.to_string().contains("guest13"), "{death}");
+    });
+}

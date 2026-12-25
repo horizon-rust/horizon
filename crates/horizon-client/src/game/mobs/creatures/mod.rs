@@ -5224,7 +5224,7 @@ impl Game<'_> {
                 })
             })
         });
-        self.combat.forget_noted(refused || !recorded);
+        self.combat.finish_hit(damage_type, !refused && recorded);
         if let Ok(o) = damage_outcome
             && let Some(player) = self.player.as_mut()
             && {
