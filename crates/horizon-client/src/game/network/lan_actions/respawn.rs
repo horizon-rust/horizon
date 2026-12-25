@@ -180,7 +180,7 @@ impl Game<'_> {
         let back = self.dim;
         let left = crate::game::Dim::from_name(host.hub.guests[i].dimension);
         let away = level != back || host.hub.guests[i].dimension != level.id();
-        self.server_trips.retain(|t| !t.is(conn));
+        self.transfers.server_trips.retain(|t| !t.is(conn));
         if away && let Err(e) = self.enter_level(level) {
             log::error!("could not open {}: {e}", level.id());
             return;
@@ -378,7 +378,7 @@ impl Game<'_> {
         // them (a bed or anchor in another level, the world spawn's free
         // column) does when it arrives (`arrive_server_trips`).
         if away {
-            if let Some(trip) = self.server_trips.iter_mut().find(|t| t.is(conn)) {
+            if let Some(trip) = self.transfers.server_trips.iter_mut().find(|t| t.is(conn)) {
                 trip.left = Some(left);
             } else {
                 self.tell_mods_changed_dimension(conn, Some(left), level);

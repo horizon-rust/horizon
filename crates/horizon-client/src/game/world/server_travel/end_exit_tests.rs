@@ -162,7 +162,7 @@ fn the_end_exit_arrives_level_at_the_bed_it_slept_in() {
         g.yaw = 12.0;
     });
     let trip = exit_trip(&mut game);
-    game.server_trips.push(trip);
+    game.transfers.server_trips.push(trip);
     game.arrive_server_trips();
     let guest = &game.lan.as_ref().unwrap().hub.guests[0];
     assert_eq!(
@@ -209,7 +209,7 @@ fn a_gone_bed_at_the_end_exit_sends_no_respawn_block_available() {
     // The Overworld's respawn data, which createDefault and missingRespawnBlock use.
     game.level.world_spawn_angle = [30.0, -25.0];
     let trip = exit_trip(&mut game);
-    game.server_trips.push(trip);
+    game.transfers.server_trips.push(trip);
     game.arrive_server_trips();
     // The world-spawn trip the missing block queued lands too.
     game.arrive_server_trips();
@@ -236,7 +236,7 @@ fn a_player_with_no_respawn_point_leaves_the_end_facing_the_spawn_angle() {
     });
     game.level.world_spawn_angle = [30.0, -25.0];
     let trip = exit_trip(&mut game);
-    game.server_trips.push(trip);
+    game.transfers.server_trips.push(trip);
     game.arrive_server_trips();
     let guest = &game.lan.as_ref().unwrap().hub.guests[0];
     assert_eq!(guest.yaw, 30.0, "the level's spawn yaw");

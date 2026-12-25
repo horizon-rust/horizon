@@ -11,8 +11,8 @@ impl Game<'_> {
         // the game layer keyed by the old mob's id, so it moves to the new
         // one (the copied `last_hurt_by_player_ref` already names the same
         // player; the map entry is what kill credit and the save read).
-        if let Some(credit) = self.last_hurt_by_player.remove(&from) {
-            self.last_hurt_by_player.insert(to, credit);
+        if let Some(credit) = self.mob_credit.last_hurt_by_player.remove(&from) {
+            self.mob_credit.last_hurt_by_player.insert(to, credit);
         }
         let tags = self.tags_of(Target::Mob(from));
         if !tags.is_empty() {
@@ -229,7 +229,7 @@ mod tests {
             let villager = Mob::new(500, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
             game.mobs.push(villager.clone());
             let credit = crate::game::combat::PlayerCredit(99);
-            game.last_hurt_by_player.insert(500, credit);
+            game.mob_credit.last_hurt_by_player.insert(500, credit);
             let params = Params {
                 keep_equipment: false,
                 preserve_can_pick_up_loot: false,
@@ -237,9 +237,12 @@ mod tests {
             let witch = game
                 .convert_to(&villager, "minecraft:witch", params, false, |_, _| {})
                 .unwrap();
-            assert_eq!(game.last_hurt_by_player.get(&witch), Some(&credit));
+            assert_eq!(
+                game.mob_credit.last_hurt_by_player.get(&witch),
+                Some(&credit)
+            );
             assert!(
-                !game.last_hurt_by_player.contains_key(&500),
+                !game.mob_credit.last_hurt_by_player.contains_key(&500),
                 "moved, not copied"
             );
         });

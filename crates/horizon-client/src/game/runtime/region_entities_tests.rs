@@ -1034,7 +1034,7 @@ fn hands_over_and_writes(let_go: bool) {
             std::fs::write(&file, b"as the last save left it").unwrap();
 
             a.regions.abandoned = Some(Arc::new(AtomicBool::new(let_go)));
-            a.player_autosaves.abandoned = a.regions.abandoned.clone();
+            a.autosave.players.abandoned = a.regions.abandoned.clone();
 
             let mut guest = a.lan.as_mut().unwrap().hub.guests.take_for_save(0);
             a.save_guest(&mut guest);

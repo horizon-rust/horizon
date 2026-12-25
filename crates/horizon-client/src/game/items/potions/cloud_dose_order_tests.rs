@@ -222,7 +222,7 @@ fn a_lethal_tail_dose_dies_in_the_same_tick() {
             .expect("the pig is there");
         assert!(!game.mobs[at].alive(), "the tail dose killed the pig");
         assert!(
-            game.died.contains(&game.mobs[at].id),
+            game.mob_credit.died.contains(&game.mobs[at].id),
             "its death is enqueued in the dose's tick"
         );
     });

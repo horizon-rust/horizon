@@ -143,7 +143,7 @@ impl Game<'_> {
         dir: [f64; 3],
         reach: f64,
     ) -> Option<([i32; 3], [f64; 3], horizon_world::registry::BlockStateId)> {
-        let lod = self.lod.as_ref()?;
+        let lod = self.far.tiles.as_ref()?;
         let mut t = 0.0;
         while t <= reach {
             let p = [

@@ -34,7 +34,7 @@ fn finalization_never_retargets_stale_items_or_replaced_placeholders() {
             let taken = std::mem::take(&mut **holder);
             let placeholder_identity = holder.revision().identity();
             let original_items = taken.items.clone();
-            game.block_entity_tick_key = Some(Key {
+            game.block_entity_tick.key = Some(Key {
                 pos,
                 placeholder_identity,
                 failure_generation: game.wasm_dispatch_failures.get(),
@@ -101,11 +101,11 @@ fn finalization_never_retargets_stale_items_or_replaced_placeholders() {
                 }
                 _ => unreachable!("fixture case"),
             }
-            game.block_entity_tick_items.as_mut().unwrap().snapshot =
+            game.block_entity_tick.items.as_mut().unwrap().snapshot =
                 Some(Box::new((snapshot, before)));
             game.finish_tick_item_writeback(pos, taken, &original_items, (None, None), true);
-            assert!(game.block_entity_tick_items.is_none());
-            assert!(game.block_entity_tick_key.is_none());
+            assert!(game.block_entity_tick.items.is_none());
+            assert!(game.block_entity_tick.key.is_none());
             assert!(game.transactions.is_empty());
             assert_eq!(
                 game.dropped

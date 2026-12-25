@@ -718,14 +718,14 @@ impl Game<'_> {
                 if let Some((Some(uuid), memory)) = merged_player_hurt
                     && memory > 0
                 {
-                    self.last_hurt_by_player.insert(
+                    self.mob_credit.last_hurt_by_player.insert(
                         id,
                         crate::game::combat::PlayerCredit(
                             horizon_client::lan::playerdata::ints_uuid(uuid),
                         ),
                     );
                 } else if merged_player_hurt.is_some() {
-                    self.last_hurt_by_player.remove(&id);
+                    self.mob_credit.last_hurt_by_player.remove(&id);
                 }
                 if replaces_mount_inventory {
                     self.invalidate_mount_windows(id);
@@ -1766,7 +1766,10 @@ impl Game<'_> {
         tag: &Tag,
     ) -> bool {
         let mut normalized;
-        let tag = if ["components", "CustomName", "lock"].iter().any(|key| tag.get(key).is_some()) {
+        let tag = if ["components", "CustomName", "lock"]
+            .iter()
+            .any(|key| tag.get(key).is_some())
+        {
             normalized = tag.clone();
             self.normalize_command_block_data([key.0, key.1, key.2], &mut normalized);
             &normalized

@@ -37,7 +37,7 @@ impl Game<'_> {
             // rotation is the player's own (`Relative.ROTATION`). The owner
             // leaves their own level, and the 5 damage lands on the player the
             // teleport returns, once they are in the pearl's level.
-            self.level_teleports.push(LevelTeleport {
+            self.transfers.teleports.push(LevelTeleport {
                 conn,
                 dim: self.dim,
                 from: Some(owner),

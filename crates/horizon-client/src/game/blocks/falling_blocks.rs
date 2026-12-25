@@ -36,7 +36,7 @@ impl Game<'_> {
         // The slot list is written into the reused scratch, so a cache hit
         // allocates nothing; a miss collects the models once to build it.
         let seed = horizon_core::random::position_seed(start_pos);
-        let mut slots = self.falling_slots.borrow_mut();
+        let mut slots = self.spatial.falling_slots.borrow_mut();
         self.pack
             .render
             .model_catalog

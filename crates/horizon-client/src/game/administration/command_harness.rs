@@ -341,7 +341,7 @@ impl Game<'_> {
             "random_tick" => return self.harness_random_tick_capture(op),
             "settle" => {
                 // Finish portal arrivals using connection-only passes too.
-                while !self.server_trips.is_empty() {
+                while !self.transfers.server_trips.is_empty() {
                     self.tick_server(true)?;
                     if Instant::now() > deadline {
                         return Err("command harness: portal did not arrive".into());

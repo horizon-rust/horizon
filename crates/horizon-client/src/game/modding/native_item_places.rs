@@ -195,7 +195,7 @@ impl Game<'_> {
         if let ItemPlace::Scratch(id) | ItemPlace::ScratchSlots(id) = place {
             return self.scratch_held(*id);
         }
-        if self.block_entity_tick_items.is_some() {
+        if self.block_entity_tick.items.is_some() {
             return self.scoped_game_stack(place);
         }
         self.unscoped_game_stack(place)

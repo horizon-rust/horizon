@@ -487,10 +487,14 @@ impl VillagerLevel for Game<'_> {
     }
     fn hurt_by_uuid(&mut self, id: u32, attacker: Who) -> Option<[i32; 4]> {
         match attacker {
-            Who::Player => self.last_hurt_by_player.get(&id).and_then(|credit| {
-                self.resolve_player_credit(*credit)
-                    .and_then(|who| self.player_uuid_of(who))
-            }),
+            Who::Player => self
+                .mob_credit
+                .last_hurt_by_player
+                .get(&id)
+                .and_then(|credit| {
+                    self.resolve_player_credit(*credit)
+                        .and_then(|who| self.player_uuid_of(who))
+                }),
             Who::Mob(mob_id) => Some(self.mob_uuid(mob_id)),
         }
     }

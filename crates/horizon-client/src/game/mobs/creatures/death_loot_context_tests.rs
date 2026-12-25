@@ -266,7 +266,8 @@ fn death_loot_killer_is_not_the_acting_guest() {
                 let mut victim = Mob::new(id, ty.clone(), Vec3::ZERO, 0.0);
                 victim.ai.last_hurt_by_player = 100;
                 victim.last_damage = Some((Damage::player([0.0; 3]), 0));
-                game.last_hurt_by_player
+                game.mob_credit
+                    .last_hurt_by_player
                     .insert(id, crate::game::combat::PlayerCredit(12));
                 if let Some(conn) = acting {
                     game.as_guest(conn, |g| g.mob_died(&victim)).unwrap();

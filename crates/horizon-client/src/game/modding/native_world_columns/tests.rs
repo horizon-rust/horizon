@@ -97,7 +97,7 @@ fn a_client_reads_the_far_terrains_surface_past_its_chunks() {
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
         game.connect_local(client, "far-surface-client").unwrap();
         game.remote.as_mut().unwrap().logged_in = true;
-        game.lod = None;
+        game.far.tiles = None;
         assert_eq!(
             game.client_far_surface(&columns).unwrap(),
             [None, None, None, None],
@@ -135,7 +135,7 @@ fn a_client_reads_the_far_terrains_surface_past_its_chunks() {
             },
             samples,
         );
-        game.lod = Some(lod);
+        game.far.tiles = Some(lod);
         let got = game.client_far_surface(&columns).unwrap();
         for (column, at) in got.iter().zip(&columns).take(3) {
             let column = column

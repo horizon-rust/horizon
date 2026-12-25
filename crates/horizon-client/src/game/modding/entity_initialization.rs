@@ -211,7 +211,7 @@ impl Game<'_> {
         let accepted_hit = self
             .mob_object_mut(id)
             .and_then(|mob| mob.accepted_hit.take());
-        let died = self.died.remove(&id);
+        let died = self.mob_credit.died.remove(&id);
         let unsaved = self.persist.unsaved.remove(&id);
         TransferredEntityState {
             attachments,
@@ -239,7 +239,7 @@ impl Game<'_> {
             self.journal_travel(source, id);
         }
         if state.died {
-            self.died.insert(id);
+            self.mob_credit.died.insert(id);
         }
         if state.unsaved {
             self.persist.unsaved.insert(id);

@@ -270,7 +270,7 @@ impl Game<'_> {
     /// while a server is still sending a view's columns.
     pub(super) fn terrain_loading(&self) -> bool {
         self.title.is_none()
-            && (self.view_arriving
+            && (self.arrival.arriving
                 || self.streaming.terrain_loading()
                 || !self.pending_uploads.is_empty()
                 || self.remote_backlog() > 0)

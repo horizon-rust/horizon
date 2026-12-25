@@ -674,12 +674,12 @@ impl Game<'_> {
             // Primed TNT and falling blocks through their indexes: a burst sends each of
             // thousands its data, and a walk of the list per value freezes the frame.
             if kind != TrackedKind::FallingBlock
-                && let Some(i) = self.tnt_index.find(&self.tnts, |t| t.id, id)
+                && let Some(i) = self.spatial.tnt.find(&self.tnts, |t| t.id, id)
             {
                 if let Some(t) = self.tnts.get_mut(i) {
                     super::tnt_sync::apply_tnt_data(t, *index, value, self.pack.assets.registry);
                 }
-            } else if let Some(i) = self.falling_index.find(&self.falling, |f| f.id, id) {
+            } else if let Some(i) = self.spatial.falling.find(&self.falling, |f| f.id, id) {
                 // FallingBlockEntity.DATA_START_POS (the model's seed).
                 if let (8, Value::Pos(p)) = (index, value) {
                     self.falling
@@ -1032,10 +1032,10 @@ impl Game<'_> {
         // (the batched `RemoveEntities` path in `remove_entities` still
         // filters both lists once per packet). The removal shifts the tail
         // of its list; the index's next lookup validates and rebuilds.
-        if let Some(i) = self.tnt_index.find(&self.tnts, |t| t.id, id) {
+        if let Some(i) = self.spatial.tnt.find(&self.tnts, |t| t.id, id) {
             self.tnts.remove(i);
         }
-        if let Some(i) = self.falling_index.find(&self.falling, |f| f.id, id) {
+        if let Some(i) = self.spatial.falling.find(&self.falling, |f| f.id, id) {
             self.falling.remove(i);
         }
         self.crystals.retain(|c| c.id != id);
@@ -1057,11 +1057,11 @@ impl Game<'_> {
     pub(super) fn clear_remote_projectiles(&mut self) {
         self.fangs.list.clear();
         self.tnts.clear();
-        self.tnt_index.clear();
+        self.spatial.tnt.clear();
         self.falling.clear();
-        self.falling_index.clear();
-        self.dropped_index.clear();
-        self.orb_index.clear();
+        self.spatial.falling.clear();
+        self.spatial.dropped.clear();
+        self.spatial.orbs.clear();
         // The cached falling models name this world's pack and atlas; the
         // pack swap clears them too, and a fresh world starts them empty.
         self.falling_vertices.get_mut().clear();

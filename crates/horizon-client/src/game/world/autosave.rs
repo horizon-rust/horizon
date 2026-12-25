@@ -42,21 +42,21 @@ impl Game<'_> {
     pub(super) fn on_tick_rate_changed(&mut self) {
         self.native_server_tick_rate_changed();
         let interval = self.next_autosave_interval();
-        if interval < self.ticks_until_autosave {
-            self.ticks_until_autosave = interval;
+        if interval < self.autosave.ticks_until {
+            self.autosave.ticks_until = interval;
         }
     }
 
     pub(super) fn finish_player_autosaves(&mut self, wait: bool) -> Result<bool> {
-        let saved = self.player_autosaves.completed(wait);
+        let saved = self.autosave.players.completed(wait);
         if !saved.is_empty() {
             let directory = horizon_client::lan::playerdata::directory(&self.world_root);
             for player in saved {
                 self.native_player_save_to_file(player.uuid, &player.name, &directory);
             }
         }
-        let result = self.player_autosaves.writes_finished();
-        if std::mem::take(&mut self.pending_autosave_notification) {
+        let result = self.autosave.players.writes_finished();
+        if std::mem::take(&mut self.autosave.notify) {
             return self.complete_autosave(result?, wait);
         }
         result
@@ -76,7 +76,7 @@ impl Game<'_> {
         // while the player or level.dat writer is still running.
         self.check_portal_arrivals_saved()?;
         if !players_finished || !metadata_finished {
-            arm_autosave_notification(&self.save, &mut self.pending_autosave_notification)?;
+            arm_autosave_notification(&self.save, &mut self.autosave.notify)?;
             return Ok(false);
         }
         self.save.check_storage()?;
@@ -97,7 +97,7 @@ impl Game<'_> {
         if failed > 0 {
             return Err(format!("player files not saved: {failed}").into());
         }
-        if self.player_autosaves.unsaved_among(covered) {
+        if self.autosave.players.unsaved_among(covered) {
             return Err("player files not saved".into());
         }
         Ok(())
@@ -129,7 +129,7 @@ impl Game<'_> {
     /// metadata writer put the file in place.
     pub(super) fn save_game_metadata(&mut self, wait: bool) -> Result<()> {
         // A closing or control save also supersedes any deferred announcement.
-        self.pending_autosave_notification = false;
+        self.autosave.notify = false;
         self.save.check_storage()?;
         // An earlier autosave's `level.dat` may still be in flight: it goes before this
         // tick's, so the tag built below and any synchronous write cannot be overtaken.
@@ -238,7 +238,7 @@ impl Game<'_> {
                         view.saved_vehicle(g);
                         sealed.push((g.conn, view.finish()));
                     } else {
-                        self.player_autosaves.enqueue(g, &self.world_root);
+                        self.autosave.players.enqueue(g, &self.world_root);
                     }
                 }
             });
@@ -248,7 +248,7 @@ impl Game<'_> {
                         guests.iter().find(|g| g.conn == conn).map(|g| (g, held))
                     })
                     .collect();
-                self.player_autosaves.save_disk_sealed(
+                self.autosave.players.save_disk_sealed(
                     players,
                     &self.world_root,
                     |player, held| {
@@ -294,7 +294,7 @@ impl Game<'_> {
             return Ok(());
         }
         // Supersede the old announcement even if this save fails before reaching metadata.
-        self.pending_autosave_notification = false;
+        self.autosave.notify = false;
         self.admit_level_save()?;
         // `DedicatedServer.saveAllChunks` tells the management protocol's clients when a save starts and when
         // it ends without failing, for every save: the command, the autosave, the pause.
@@ -626,7 +626,7 @@ mod tests {
                 game.save_portal_arrivals(false);
                 game.world_writes.flush().unwrap_err();
                 game.finish_player_autosaves(false).unwrap_err();
-                assert!(!game.pending_autosave_notification);
+                assert!(!game.autosave.notify);
                 // The same failure with players already finished must not announce either.
                 game.complete_autosave(true, false).unwrap_err();
                 assert!(game.message.is_none());
@@ -735,20 +735,20 @@ mod autosave_retry_tests {
                 let owner = PassOwner::default();
                 let _scope = owner.scope();
                 let lease = PassLease::enter();
-                game.ticks_until_autosave = 1;
+                game.autosave.ticks_until = 1;
                 game.tick_server(false)
                     .expect("an autosave that failed ended the server's tick");
-                assert_eq!(game.autosave_failures, 1);
-                assert_eq!(game.ticks_until_autosave, i64::from(AUTOSAVE_RETRY_TICKS));
+                assert_eq!(game.autosave.failures, 1);
+                assert_eq!(game.autosave.ticks_until, i64::from(AUTOSAVE_RETRY_TICKS));
                 drop(lease);
                 for _ in 0..=AUTOSAVE_RETRY_TICKS {
                     game.tick_server(false).unwrap();
-                    if game.autosave_failures == 0 {
+                    if game.autosave.failures == 0 {
                         break;
                     }
                 }
-                assert_eq!(game.autosave_failures, 0, "the autosave never ran again");
-                assert!(game.ticks_until_autosave > i64::from(AUTOSAVE_RETRY_TICKS));
+                assert_eq!(game.autosave.failures, 0, "the autosave never ran again");
+                assert!(game.autosave.ticks_until > i64::from(AUTOSAVE_RETRY_TICKS));
             });
         });
     }

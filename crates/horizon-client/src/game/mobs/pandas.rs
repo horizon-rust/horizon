@@ -80,7 +80,7 @@ impl PandaLevel for Game<'_> {
         let panda = &self.mobs[index];
         let id = panda.id;
         let kind = super::native_hooks::mob_kind(panda);
-        self.love_cause.insert(id, self.lan_acting);
+        self.mob_credit.love_cause.insert(id, self.lan_acting);
         // Animal.setInLove: the feeder, saved as LoveCause.
         self.mobs[index].extra.love_cause = Some(self.acting_player_uuid());
         self.native_entity_enter_love_mode(id, &kind, self.lan_acting_uuid);

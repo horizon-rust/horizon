@@ -9,7 +9,7 @@ impl Game<'_> {
     /// yet. Emptied in one, it stays, empty, until the root commit removes it, so an abort can
     /// put its stack back. False where no such item entity is.
     pub(super) fn journal_set_item_entity(&mut self, id: u32, stack: ItemStack) -> bool {
-        if self.block_entity_tick_key.is_some() {
+        if self.block_entity_tick.key.is_some() {
             return self
                 .stage_tick_item(id, (stack.count != 0).then_some(stack))
                 .unwrap_or(false);

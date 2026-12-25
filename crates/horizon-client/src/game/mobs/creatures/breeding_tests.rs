@@ -402,7 +402,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
             game.player =
                 Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let feeder = horizon_client::lan::playerdata::uuid_ints(game.native_acting_id());
-            game.love_cause.insert(fox_base + 1, None);
+            game.mob_credit.love_cause.insert(fox_base + 1, None);
             let fox_child = game.breed(
                 fox_base + 1,
                 fox_base + 2,

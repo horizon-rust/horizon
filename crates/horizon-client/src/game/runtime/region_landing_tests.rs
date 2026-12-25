@@ -88,15 +88,17 @@ fn a_level_teleport_of_a_regions_player_hands_them_off_with_no_landing() {
                 .update_guest(12, |g| g.xp_level = 17)
                 .unwrap();
             let dim = a.dim;
-            a.level_teleports.push(super::server_travel::LevelTeleport {
-                conn: 12,
-                dim: super::Dim::Nether,
-                from: None,
-                at: [40.5, 70.0, -8.5],
-                rotation: Some([45.0, 5.0]),
-                vehicle: None,
-                hurt: None,
-            });
+            a.transfers
+                .teleports
+                .push(super::server_travel::LevelTeleport {
+                    conn: 12,
+                    dim: super::Dim::Nether,
+                    from: None,
+                    at: [40.5, 70.0, -8.5],
+                    rotation: Some([45.0, 5.0]),
+                    vehicle: None,
+                    hurt: None,
+                });
             a.run_level_teleports();
             assert_eq!(a.dim, dim, "the region still holds its own level alone");
             assert_eq!(guest_conns(a), [13]);

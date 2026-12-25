@@ -209,7 +209,7 @@ fn native_tick_publishes_or_rejects_item_proposals_with_writeback() {
             let root = super::mods::content_root(&base, &Default::default()).unwrap();
             super::native_entity_refs::tests::with_game_at(root.prepared().to_owned(), |game| {
                 game.options.dedicated = Some(Vec::new());
-                assert!(game.block_entity_tick_items.is_none());
+                assert!(game.block_entity_tick.items.is_none());
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -276,7 +276,7 @@ fn native_tick_publishes_or_rejects_item_proposals_with_writeback() {
                 } else {
                     game.tick_mod_block_entity(pos);
                 }
-                assert!(game.block_entity_tick_items.is_none());
+                assert!(game.block_entity_tick.items.is_none());
                 let rejected = matches!(
                     case.as_str(),
                     "invalid_stack" | "wasm_malformed" | "invalid_setter" | "removed"
@@ -379,8 +379,8 @@ fn native_tick_publishes_or_rejects_item_proposals_with_writeback() {
                             .count,
                         4
                     );
-                    assert!(game.block_entity_tick_items.is_none());
-                    assert!(game.block_entity_tick_key.is_none());
+                    assert!(game.block_entity_tick.items.is_none());
+                    assert!(game.block_entity_tick.key.is_none());
                 }
             });
         });

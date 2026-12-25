@@ -174,7 +174,7 @@ impl Game<'_> {
         dismounts: bool,
         hand: Hand,
     ) -> Option<PlayerStab> {
-        let candidate = *self.stab_players.get(target)?;
+        let candidate = *self.kinetic.stab_players.get(target)?;
         let victim = candidate.conn;
         let at = self.lan.as_ref()?.hub.guest(victim)?.position;
         if !self.secondary_attack_allowed(
@@ -191,7 +191,7 @@ impl Game<'_> {
             .map(|p| [p.position.x, p.position.y, p.position.z])?;
         let magic_boost = self.enchant_damage_bonus(
             "minecraft:player",
-            Some(self.stab_players[target].entity_id as u32),
+            Some(self.kinetic.stab_players[target].entity_id as u32),
         );
         let (base_damage, magic_boost) = if self.stab_scales(hand) {
             let scale = self.attack_strength_scale();
@@ -272,7 +272,7 @@ impl Game<'_> {
         let Some(attacker) = self.lan_acting.filter(|_| !stabs.is_empty()) else {
             return;
         };
-        self.player_stabs.push(StabBatch {
+        self.kinetic.player_stabs.push(StabBatch {
             attacker,
             kinetic,
             charge,
@@ -284,7 +284,7 @@ impl Game<'_> {
     /// The queued stabs on players landing, each then followed by the
     /// attacker's side of a stab that affected its victim.
     pub(super) fn land_player_stabs(&mut self) {
-        for batch in std::mem::take(&mut self.player_stabs) {
+        for batch in std::mem::take(&mut self.kinetic.player_stabs) {
             let landed: Vec<Landed> = (batch.stabs.iter())
                 .filter_map(|s| self.land_player_stab(batch.attacker, s))
                 .collect();

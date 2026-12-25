@@ -150,7 +150,7 @@ impl Game<'_> {
             // A ceiling starts the search at the generator's spawn height.
             has_ceiling: self.level_shapes.get(self.dim.id()).has_ceiling,
             spawn_height: if self.dim == super::Dim::Overworld {
-                self.spawn_origin.map_or(64, |(_, height)| height)
+                self.spawn_search.origin.map_or(64, |(_, height)| height)
             } else {
                 64
             },
@@ -204,25 +204,25 @@ impl Game<'_> {
     /// valid respawn column gives the world spawn, else the origin chunk's
     /// centre at the spawn height. None while a chunk to test is loading.
     pub(super) fn find_world_spawn(&mut self) -> Result<Option<[i32; 3]>> {
-        if !self.spawn_hook_fired {
-            self.spawn_hook_fired = true;
+        if !self.spawn_search.hook_fired {
+            self.spawn_search.hook_fired = true;
             let mut position = self.level.world_spawn.unwrap_or([0, 0, 0]);
             let mut rotation = self.level.world_spawn_angle;
             let mut cancel = false;
             self.native_create_spawn_position(&mut position, &mut rotation, &mut cancel);
             if cancel {
-                self.spawn_hook_cancelled = true;
+                self.spawn_search.hook_cancelled = true;
                 self.level.world_spawn = Some(position);
                 self.level.world_spawn_angle = rotation;
                 return Ok(Some(position));
             }
         }
-        let ((ox, oz), height) = match self.spawn_origin {
+        let ((ox, oz), height) = match self.spawn_search.origin {
             Some(origin) => origin,
-            None => *self.spawn_origin.insert(self.spawn_origin()?),
+            None => *self.spawn_search.origin.insert(self.spawn_origin()?),
         };
-        while let Some((dx, dz)) = self.spawn_spiral.current() {
-            if self.spawn_spiral.tested() {
+        while let Some((dx, dz)) = self.spawn_search.spiral.current() {
+            if self.spawn_search.spiral.tested() {
                 let (cx, cz) = (ox + dx, oz + dz);
                 if self.is_dedicated_server() {
                     // getChunk(FULL) of the tested chunk alone: its 3x3 is decorated.
@@ -242,24 +242,24 @@ impl Game<'_> {
                     return Ok(Some(pos));
                 }
             }
-            self.spawn_spiral.advance();
+            self.spawn_search.spiral.advance();
         }
         Ok(Some([ox * 16 + 8, height, oz * 16 + 8]))
     }
     /// The chunk `find_world_spawn` waits for while a reset's spawn search runs, as an area to keep loading: the
     /// search walks outward from the origin and the players' own chunks do not reach it.
     pub(super) fn world_spawn_search_area(&self) -> Option<((i32, i32), i32)> {
-        if !self.world_spawn_pending || self.dim != super::Dim::Overworld {
+        if !self.spawn_search.world_pending || self.dim != super::Dim::Overworld {
             return None;
         }
-        let ((ox, oz), _) = self.spawn_origin?;
-        let (dx, dz) = self.spawn_spiral.current()?;
+        let ((ox, oz), _) = self.spawn_search.origin?;
+        let (dx, dz) = self.spawn_search.spiral.current()?;
         Some(((ox + dx, oz + dz), -1))
     }
     /// The world spawn a reset of the vanilla levels cleared, found again once the Overworld's chunks around the
     /// search origin are there: the Overworld's turn in the server tick calls this until it has the spawn.
     pub(super) fn find_pending_world_spawn(&mut self) -> Result<()> {
-        if !self.world_spawn_pending {
+        if !self.spawn_search.world_pending {
             return Ok(());
         }
         let Some([x, y, z]) = self.find_world_spawn()? else {
@@ -273,7 +273,7 @@ impl Game<'_> {
             f64::from(z) + 0.5,
         ));
         self.streaming.extra.clear();
-        self.world_spawn_pending = false;
+        self.spawn_search.world_pending = false;
         // Players already placed hold the spawn from before the reset.
         self.lan_broadcast_world_spawn();
         Ok(())
@@ -440,12 +440,12 @@ impl Game<'_> {
     /// PlayerSpawnFinder.findSpawn around the world spawn: the feet of a
     /// player who has no position yet. None while a candidate's chunk loads.
     pub(super) fn find_player_spawn(&mut self, suggestion: [i32; 3]) -> Result<Option<Vec3>> {
-        let mut state = self.player_spawn.take();
+        let mut state = self.spawn_search.player.take();
         match self.search_spawn(suggestion, &mut state) {
             Ok(feet) => Ok(Some(feet)),
             Err(chunk) => {
                 self.streaming.center = chunk;
-                self.player_spawn = state;
+                self.spawn_search.player = state;
                 Ok(None)
             }
         }
@@ -759,9 +759,9 @@ mod server_spawn_tests {
             game.lan_guest_joined(13, &[], [1000.5, 64.0, 1000.5]);
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             assert!(!guest.placed, "the join waits on the spawn search");
-            assert_eq!(game.pending_spawns.len(), 1);
+            assert_eq!(game.spawn_search.pending.len(), 1);
             assert!(
-                !game.spawn_wait.is_empty(),
+                !game.spawn_search.wait.is_empty(),
                 "the candidate chunk is kept loading"
             );
             // `PrepareSpawnTask` after the candidate: the whole 7x7 around
@@ -778,13 +778,17 @@ mod server_spawn_tests {
                 }
             }
             game.resume_pending_spawns();
-            assert_eq!(game.pending_spawns.len(), 1, "the spawn area still loads");
+            assert_eq!(
+                game.spawn_search.pending.len(),
+                1,
+                "the spawn area still loads"
+            );
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             assert!(!guest.placed, "the placement waits for the last corner");
             game.streaming
                 .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(65, 65));
             game.resume_pending_spawns();
-            assert!(game.pending_spawns.is_empty());
+            assert!(game.spawn_search.pending.is_empty());
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             assert!(guest.placed, "the finished search places the guest");
             assert_eq!(guest.position[0], 1000.5);
@@ -806,25 +810,31 @@ mod server_spawn_tests {
                 .update_guest(13, |g| g.placed = false)
                 .unwrap();
             game.lan_guest_joined(13, &[], [1000.5, 64.0, 1000.5]);
-            assert_eq!(game.pending_spawns.len(), 1);
+            assert_eq!(game.spawn_search.pending.len(), 1);
             assert!(
-                game.spawn_wait
+                game.spawn_search
+                    .wait
                     .iter()
                     .all(|(d, _)| *d == crate::game::Dim::Overworld)
-                    && !game.spawn_wait.is_empty(),
+                    && !game.spawn_search.wait.is_empty(),
                 "the candidate chunk is kept loading for its level"
             );
             game.enter_level(crate::game::Dim::Nether).unwrap();
             assert!(
-                game.spawn_wait
+                game.spawn_search
+                    .wait
                     .iter()
                     .all(|(d, _)| *d == crate::game::Dim::Overworld),
                 "the Overworld wait is kept for its own level, not drained here"
             );
-            assert_eq!(game.pending_spawns.len(), 1, "the search itself survives");
+            assert_eq!(
+                game.spawn_search.pending.len(),
+                1,
+                "the search itself survives"
+            );
             game.enter_level(crate::game::Dim::Overworld).unwrap();
             assert!(
-                !game.spawn_wait.is_empty(),
+                !game.spawn_search.wait.is_empty(),
                 "the wait is still queued for the Overworld"
             );
             for x in 59..=65 {
@@ -834,7 +844,7 @@ mod server_spawn_tests {
                 }
             }
             game.resume_pending_spawns();
-            assert!(game.pending_spawns.is_empty());
+            assert!(game.spawn_search.pending.is_empty());
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             assert!(guest.placed, "the finished search places the guest");
             assert_eq!(guest.position[0], 1000.5);
@@ -862,7 +872,11 @@ mod server_spawn_tests {
                 })
                 .unwrap();
             game.lan_guest_joined(13, &[], [1000.5, 64.0, 1000.5]);
-            assert_eq!(game.pending_spawns.len(), 1, "the spawn area loads first");
+            assert_eq!(
+                game.spawn_search.pending.len(),
+                1,
+                "the spawn area loads first"
+            );
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             assert!(!guest.placed, "the returning login waits");
             for x in 59..=65 {
@@ -876,13 +890,17 @@ mod server_spawn_tests {
                 }
             }
             game.resume_pending_spawns();
-            assert_eq!(game.pending_spawns.len(), 1, "the last corner still loads");
+            assert_eq!(
+                game.spawn_search.pending.len(),
+                1,
+                "the last corner still loads"
+            );
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             assert!(!guest.placed, "the placement waits for the last corner");
             game.streaming
                 .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(65, 65));
             game.resume_pending_spawns();
-            assert!(game.pending_spawns.is_empty());
+            assert!(game.spawn_search.pending.is_empty());
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             assert!(guest.placed, "the loaded area places the returning guest");
             assert_eq!(guest.position[0], 1000.5);

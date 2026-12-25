@@ -16,7 +16,8 @@ impl Game<'_> {
                 // is out of reach (the same None the other players'
                 // handles read while the hub is out).
                 Who::Player => {
-                    let conn = self.resolve_player_credit(*self.last_hurt_by_player.get(&id)?)?;
+                    let conn =
+                        self.resolve_player_credit(*self.mob_credit.last_hurt_by_player.get(&id)?)?;
                     let attacker = match conn {
                         None if self.lan_acting.is_some() => None,
                         None => Some(self.player.as_ref()?.entity_id as u32),

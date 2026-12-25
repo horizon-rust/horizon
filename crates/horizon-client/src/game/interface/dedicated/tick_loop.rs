@@ -183,8 +183,8 @@ impl Game<'_> {
             // `MinecraftServer.autoSave` keeps its schedule while every level's
             // `noSave` flag is set, but writes nothing. The tick below counts down
             // once, so reset one tick early when this save would have been due.
-            if self.ticks_until_autosave <= 1 {
-                self.ticks_until_autosave = self.next_autosave_interval() + 1;
+            if self.autosave.ticks_until <= 1 {
+                self.autosave.ticks_until = self.next_autosave_interval() + 1;
             }
         }
         Ok(paused)

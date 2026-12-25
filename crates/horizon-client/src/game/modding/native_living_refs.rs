@@ -658,7 +658,7 @@ impl Game<'_> {
                 if revived {
                     m.death_canceled = false;
                     m.death_time = 0;
-                    self.died.remove(&id);
+                    self.mob_credit.died.remove(&id);
                 }
                 true
             }
@@ -720,7 +720,7 @@ impl Game<'_> {
                 .guest_combat
                 .get(&conn)
                 .and_then(|combat| combat.player_credit(self.world.game_time)),
-            Target::Mob(id) => self.last_hurt_by_player.get(&id).copied(),
+            Target::Mob(id) => self.mob_credit.last_hurt_by_player.get(&id).copied(),
             _ => None,
         };
         if let Some(credit) = credit {
@@ -1892,7 +1892,7 @@ mod tests {
             assert_eq!(living.kill_credit(game), None);
 
             // Once the player reference expires, the mob can be credited.
-            game.last_hurt_by_player.remove(&100);
+            game.mob_credit.last_hurt_by_player.remove(&100);
             assert_eq!(living.kill_credit(game).map(|e| e.id()), Some(101));
             // A mob that has left this level is no longer resolvable by its old ID.
             game.mobs[1].removed = true;
@@ -1954,7 +1954,8 @@ mod tests {
             assert_eq!(pig_living.last_attacker(game).map(|a| a.id()), Some(15));
             // The host's hit, read in the host's own turn: the host's handle.
             game.mobs[0].ai.last_hurt_by = Some(Who::Player);
-            game.last_hurt_by_player
+            game.mob_credit
+                .last_hurt_by_player
                 .insert(12, super::super::combat::PlayerCredit(123));
             assert_eq!(pig_living.last_attacker(game).map(|a| a.id()), Some(20));
             // The same record inside a guest's turn: the host's displaced

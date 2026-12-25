@@ -370,7 +370,7 @@ fn a_deflected_projectile_does_not_count_toward_spear_mobs() {
             "the charge deflected the fireball"
         );
         assert!(
-            game.stabbed.contains_key(&(None, ball_id)),
+            game.kinetic.stabbed.contains_key(&(None, ball_id)),
             "the cooldown still remembers the projectile"
         );
         assert_eq!(

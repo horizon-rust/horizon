@@ -93,7 +93,7 @@ impl Game<'_> {
             .find(|m| m.id == target && !m.alive() && !m.removed)
             .cloned()
         {
-            if self.died.insert(target) {
+            if self.mob_credit.died.insert(target) {
                 self.mob_died(&m);
             }
             if let Some(m) = self.mobs.iter_mut().find(|m| m.id == target) {

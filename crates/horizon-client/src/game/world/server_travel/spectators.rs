@@ -163,8 +163,8 @@ impl Game<'_> {
         }
         self.bind_player_attachments(conn, false);
         self.as_guest(conn, |g| g.trigger_dimension(source, along.to, origin));
-        self.server_trips.retain(|t| !t.is(conn));
-        self.server_trips.push(Trip {
+        self.transfers.server_trips.retain(|t| !t.is(conn));
+        self.transfers.server_trips.push(Trip {
             conn,
             dim: along.to,
             source,
@@ -263,7 +263,7 @@ impl Game<'_> {
     /// The entity of this UUID found its exit: the spectators it took along
     /// land there.
     pub(in crate::game) fn spectators_landed(&mut self, uuid: [i32; 4], at: Vec3, yaw: f32) {
-        for t in &mut self.server_trips {
+        for t in &mut self.transfers.server_trips {
             if t.with == Some(With::Entity(uuid)) {
                 t.with = Some(With::Landed(at, yaw));
             }
@@ -283,7 +283,7 @@ impl Game<'_> {
     /// watched to land.
     pub(super) fn spectator_waits(&self, trip: &Trip) -> bool {
         match trip.with {
-            Some(With::Player(conn)) => self.server_trips.iter().any(|t| t.is(conn)),
+            Some(With::Player(conn)) => self.transfers.server_trips.iter().any(|t| t.is(conn)),
             Some(With::Entity(uuid)) => self.arrival_pending(uuid),
             _ => false,
         }

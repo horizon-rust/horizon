@@ -1630,8 +1630,8 @@ struct TickEffects<'a> {
 
 impl TickEffects<'_> {
     fn swap_live(&mut self, game: &mut Game<'_>, bindings: &mut FxHashMap<u32, u32>) {
-        std::mem::swap(&mut game.last_hurt_by_player, self.player_credit);
-        std::mem::swap(&mut game.died, self.died);
+        std::mem::swap(&mut game.mob_credit.last_hurt_by_player, self.player_credit);
+        std::mem::swap(&mut game.mob_credit.died, self.died);
         std::mem::swap(&mut game.creatures.ticked, self.ticked);
         if let Some(host) = game.lan.as_mut() {
             std::mem::swap(&mut host.mob_players, bindings);
@@ -1694,6 +1694,7 @@ impl TickEffects<'_> {
         }
     }
 }
+
 impl Game<'_> {
     /// The killing blow of a mob as the death hooks name it: its damage
     /// type and the causing entity's id (0 for none).
@@ -1705,6 +1706,7 @@ impl Game<'_> {
         let attacker = match attacker {
             Some(Who::Mob(id)) => id,
             Some(Who::Player) => self
+                .mob_credit
                 .last_hurt_by_player
                 .get(&m.id)
                 .and_then(|credit| self.resolve_player_credit(*credit))

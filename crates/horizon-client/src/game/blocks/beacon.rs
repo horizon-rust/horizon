@@ -706,10 +706,10 @@ impl Game<'_> {
         // terrain extends that to its own distance.
         let view = f64::from(self.terrain_distance() * 16);
         let world = &self.world;
-        if self.lod.is_some() {
+        if self.far.tiles.is_some() {
             // The beam stays after its chunk unloads; once the chunk is back,
             // its block entity decides whether the beam is still there.
-            self.far_beacons.retain(|&pos, _| {
+            self.far.beacons.retain(|&pos, _| {
                 let (x, _, z) = pos;
                 !world.chunks.contains_key(&(x >> 4, z >> 4))
                     || world
@@ -718,7 +718,7 @@ impl Game<'_> {
                         .is_some_and(|e| beam(e).is_some() || is_test_instance_beam(e))
             });
         } else {
-            self.far_beacons.clear();
+            self.far.beacons.clear();
         }
         let test_beams: Vec<_> = world
             .block_entities
@@ -730,22 +730,22 @@ impl Game<'_> {
             .listed(horizon_client::block_entities::Listed::Beacon)
         {
             if let Some(sections) = beam(e) {
-                match self.far_beacons.get_mut(k) {
+                match self.far.beacons.get_mut(k) {
                     Some(kept) if kept.as_slice() == sections => {}
                     Some(kept) => {
                         kept.clear();
                         kept.extend_from_slice(sections);
                     }
                     None => {
-                        self.far_beacons.insert(*k, sections.to_vec());
+                        self.far.beacons.insert(*k, sections.to_vec());
                     }
                 }
             }
         }
         for (k, sections) in test_beams {
-            self.far_beacons.insert(k, sections);
+            self.far.beacons.insert(k, sections);
         }
-        for (k, sections) in &self.far_beacons {
+        for (k, sections) in &self.far.beacons {
             let base = glam::DVec3::new(f64::from(k.0) + 0.5, f64::from(k.1), f64::from(k.2) + 0.5);
             let offset = base - camera;
             let horizontal = glam::DVec2::new(offset.x, offset.z).length();

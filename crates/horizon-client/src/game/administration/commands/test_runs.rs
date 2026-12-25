@@ -139,7 +139,8 @@ impl Game<'_> {
     fn finder_tests(&self, finder: &Finder) -> Vec<(String, TestDef)> {
         let keys: Vec<String> = match finder {
             Finder::Failed(only_required) => self
-                .game_tests
+                .test_world
+                .tests
                 .failed
                 .iter()
                 .filter(|k| !only_required || self.test_def(k).is_some_and(|def| def.required))
@@ -195,7 +196,7 @@ impl Game<'_> {
             return None;
         }
         let rotation = self.test_rotation(pos);
-        let id = self.game_tests.next_id();
+        let id = self.test_world.tests.next_id();
         Some(Info::new(id, key, def, Some(pos), self.dim, rotation).with_retry(retry))
     }
 
@@ -226,7 +227,7 @@ impl Game<'_> {
             return Ok(None);
         };
         let rotation = rotation_for_steps(steps).ok_or_else(|| err("command.failed", &[]))?;
-        let id = self.game_tests.next_id();
+        let id = self.test_world.tests.next_id();
         Ok(Some(
             Info::new(id, key, def, None, dim, rotation).with_retry(retry),
         ))
@@ -268,7 +269,7 @@ impl Game<'_> {
             self.feedback_unbroadcast(Text::translate("commands.test.no_tests", &[]));
             return Ok(0);
         }
-        self.game_tests.failed.clear();
+        self.test_world.tests.failed.clear();
         self.feedback_unbroadcast(Text::translate(
             "commands.test.run.running",
             &[Text::literal(infos.len().to_string())],
@@ -313,8 +314,8 @@ impl Game<'_> {
         for (key, def) in self.finder_tests(&finder) {
             infos.extend(self.test_info_for(key, def, 0, Retry::none())?);
         }
-        self.game_tests.failed.clear();
-        let batches = verify_batches(&infos, || self.game_tests.next_id());
+        self.test_world.tests.failed.clear();
+        let batches = verify_batches(&infos, || self.test_world.tests.next_id());
         let grid = Grid::new(self.test_around(), 10).clearing();
         self.track_and_start_verify(batches, grid);
         Ok(1)

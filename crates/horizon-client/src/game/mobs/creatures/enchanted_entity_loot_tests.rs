@@ -113,7 +113,8 @@ fn a_kills_loot_uses_the_level_a_mod_answers() {
             };
             let mut victim = zombie(game, by_player);
             victim.ai.last_hurt_by_player = 100;
-            game.last_hurt_by_player
+            game.mob_credit
+                .last_hurt_by_player
                 .insert(victim.id, PlayerCredit(127));
             game.mob_died(&victim);
             let looted = |level| {
@@ -142,7 +143,8 @@ fn a_kills_loot_uses_the_level_a_mod_answers() {
             seen.lock().unwrap().clear();
             let mut victim = zombie(game, by_player);
             victim.ai.last_hurt_by_player = 100;
-            game.last_hurt_by_player
+            game.mob_credit
+                .last_hurt_by_player
                 .insert(victim.id, PlayerCredit(127));
             game.as_guest(5, |g| g.mob_died(&victim)).unwrap();
             assert_eq!(*seen.lock().unwrap(), [looted(2), looted(2)]);
@@ -197,7 +199,9 @@ fn the_hosts_kill_hands_the_host_as_the_attacker() {
             };
             let mut victim = zombie(game, by_player);
             victim.ai.last_hurt_by_player = 100;
-            game.last_hurt_by_player.insert(victim.id, PlayerCredit(99));
+            game.mob_credit
+                .last_hurt_by_player
+                .insert(victim.id, PlayerCredit(99));
             game.mob_died(&victim);
             let looted = || {
                 heard(

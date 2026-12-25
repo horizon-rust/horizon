@@ -117,7 +117,7 @@ impl Game<'_> {
     /// level there: a level change, the one extra Respawn packet a moved
     /// respawn costs.
     pub(super) fn respawn_into_other_level(&mut self, conn: u32, to: Respawn) {
-        self.level_teleports.push(LevelTeleport {
+        self.transfers.teleports.push(LevelTeleport {
             conn,
             dim: to.dim,
             from: None,

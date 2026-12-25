@@ -140,8 +140,8 @@ impl Game<'_> {
         replacement: Option<ItemStack>,
         removal: mod_api::LeaveReason,
     ) -> Option<bool> {
-        let key = self.block_entity_tick_key?;
-        if self.block_entity_tick_items.is_none() {
+        let key = self.block_entity_tick.key?;
+        if self.block_entity_tick.items.is_none() {
             let mut scope = Scope::new(key.pos, key.placeholder_identity, key.failure_generation);
             scope.savepoints.resize_with(
                 self.transactions
@@ -149,7 +149,7 @@ impl Game<'_> {
                     .saturating_sub(key.transaction_depth),
                 || None,
             );
-            self.block_entity_tick_items = Some(Box::new(scope));
+            self.block_entity_tick.items = Some(Box::new(scope));
         }
         let EntityLookup::Found { location, .. } = self.server_resident_entity(id) else {
             return Some(false);
@@ -163,10 +163,11 @@ impl Game<'_> {
             return Some(false);
         };
         let generation = self
-            .block_entity_tick_items
+            .block_entity_tick
+            .items
             .as_ref()
             .and_then(|scope| self.world.block_entities.generation(&scope.pos));
-        if let Some(scope) = self.block_entity_tick_items.as_mut() {
+        if let Some(scope) = self.block_entity_tick.items.as_mut() {
             if scope.generation.is_none() {
                 scope.generation = generation;
             }
@@ -185,22 +186,22 @@ impl Game<'_> {
     ) {
         use super::api_values::{BlockEntitySnapshotError, finish_block_entity_writeback};
         use horizon_client::containers::BlockEntity;
-        if let Some(key) = self.block_entity_tick_key
+        if let Some(key) = self.block_entity_tick.key
             && key.unbalanced
         {
-            if let Some(scope) = &mut self.block_entity_tick_items {
+            if let Some(scope) = &mut self.block_entity_tick.items {
                 scope.poisoned = true;
             }
             self.abort_tick_item_transactions(key.transaction_depth);
         }
-        let Some(mut scope) = self.block_entity_tick_items.take() else {
+        let Some(mut scope) = self.block_entity_tick.items.take() else {
             if changed {
                 self.put_back_mod_block_entity(pos, taken, original_items);
             } else {
                 self.restore_unchanged_tick(pos, taken);
             }
-            self.block_entity_tick_key = parent.0;
-            self.block_entity_tick_items = parent.1;
+            self.block_entity_tick.key = parent.0;
+            self.block_entity_tick.items = parent.1;
             return;
         };
         if scope.snapshot.is_none() && !scope.unchanged {
@@ -209,8 +210,8 @@ impl Game<'_> {
             } else {
                 self.restore_unchanged_tick(pos, taken);
             }
-            self.block_entity_tick_key = parent.0;
-            self.block_entity_tick_items = parent.1;
+            self.block_entity_tick.key = parent.0;
+            self.block_entity_tick.items = parent.1;
             return;
         }
         let owns_placeholder = self.world.block_entities.generation(&pos) == scope.generation
@@ -268,8 +269,8 @@ impl Game<'_> {
         } else {
             self.drop_unreturned_tick_contents(pos, taken);
         }
-        self.block_entity_tick_key = parent.0;
-        self.block_entity_tick_items = parent.1;
+        self.block_entity_tick.key = parent.0;
+        self.block_entity_tick.items = parent.1;
         for (id, reason) in removed {
             self.native_entity_left(id, reason);
         }
@@ -277,7 +278,7 @@ impl Game<'_> {
 
     #[inline(always)]
     pub(super) fn tick_item_view(&self, id: u32) -> Option<Option<&ItemStack>> {
-        let scope = self.block_entity_tick_items.as_ref()?;
+        let scope = self.block_entity_tick.items.as_ref()?;
         self.pending_tick_item_view(scope, id)
     }
 

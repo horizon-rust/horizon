@@ -22,7 +22,7 @@ impl Game<'_> {
             }
             self.level.position = None;
             p
-        } else if self.spawn.is_none() || self.player_spawn.is_some() {
+        } else if self.spawn.is_none() || self.spawn_search.player.is_some() {
             // A new world: its spawn, then the first player around it.
             if self.spawn.is_none() {
                 let Some([x, y, z]) = self.find_world_spawn()? else {
@@ -38,7 +38,7 @@ impl Game<'_> {
                 // before the first save must not become it.
                 self.level.world_spawn.get_or_insert([x, y, z]);
                 // The "Bonus Chest" create-world option, placed once with the spawn.
-                if !self.spawn_hook_cancelled
+                if !self.spawn_search.hook_cancelled
                     && self
                         .level
                         .world_gen(&self.world_root)

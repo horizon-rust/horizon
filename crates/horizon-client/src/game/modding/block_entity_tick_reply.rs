@@ -68,7 +68,7 @@ impl Game<'_> {
                 entity.nbt.insert("Items".into(), items);
             }
         }
-        if let Some(scope) = &mut self.block_entity_tick_items
+        if let Some(scope) = &mut self.block_entity_tick.items
             && scope.items.is_some()
         {
             scope.unchanged = !changed;
@@ -86,7 +86,7 @@ impl Game<'_> {
             revision,
             self.items(),
             "block_entity_tick",
-            if self.block_entity_tick_key.as_ref().is_none_or(|key| {
+            if self.block_entity_tick.key.as_ref().is_none_or(|key| {
                 !key.unbalanced && key.failure_generation == self.wasm_dispatch_failures.get()
             }) {
                 Ok(())

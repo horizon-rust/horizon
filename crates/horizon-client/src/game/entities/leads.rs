@@ -782,7 +782,11 @@ impl Game<'_> {
     /// `Leashable.dropLeash`; `from` is where the mob stood when it let go,
     /// when that is not where it is now.
     fn drop_leash(&mut self, id: u32, drop: bool, sound: bool, used: bool, from: Option<[f64; 3]>) {
-        let killer = self.lead_killers.remove(&id).map(|(killer, _)| killer);
+        let killer = self
+            .mob_credit
+            .lead_killers
+            .remove(&id)
+            .map(|(killer, _)| killer);
         let Some((at, kind, holder)) = self.mobs.iter_mut().find(|m| m.id == id).and_then(|m| {
             let holder = m.extra.leash;
             horizon_client::mobs::leash::remove(m)?;
@@ -877,9 +881,10 @@ impl Game<'_> {
     pub(super) fn tick_leads(&mut self) {
         // A corpse gone without dropping its lead takes its killer along.
         // Only this level's: the others' mobs aren't in place.
-        if !self.lead_killers.is_empty() {
+        if !self.mob_credit.lead_killers.is_empty() {
             let (mobs, dim) = (&self.mobs, self.dim);
-            self.lead_killers
+            self.mob_credit
+                .lead_killers
                 .retain(|id, (_, at)| *at != dim || mobs.iter().any(|m| m.id == *id && !m.removed));
         }
         for i in 0..self.mobs.len() {

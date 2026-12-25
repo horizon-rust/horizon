@@ -679,7 +679,7 @@ impl Game<'_> {
         // only grew is not in love).
         if loved && self.mobs[index].extra.in_love > 0 {
             let id = self.mobs[index].id;
-            self.love_cause.insert(id, self.lan_acting);
+            self.mob_credit.love_cause.insert(id, self.lan_acting);
             let kind = self.mobs[index].kind.id.clone();
             self.native_entity_enter_love_mode(id, &kind, self.lan_acting_uuid);
             if let Some(current_index) = self.feeding_animal_index(index, id) {

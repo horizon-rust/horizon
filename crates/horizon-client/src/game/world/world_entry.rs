@@ -169,7 +169,7 @@ impl Game<'_> {
         if let Some(remote) = &self.remote {
             return remote.level_data.environment.as_ref().map(|env| &env.base);
         }
-        if let Some((_, env)) = self.test_timelines.get(&dim) {
+        if let Some((_, env)) = self.test_world.timelines.get(&dim) {
             return Some(env);
         }
         self.world_tables
@@ -185,7 +185,7 @@ impl Game<'_> {
         dim: Dim,
         next: Option<Vec<String>>,
     ) -> Option<Vec<String>> {
-        let old = self.test_timelines.remove(&dim).map(|(ids, _)| ids);
+        let old = self.test_world.timelines.remove(&dim).map(|(ids, _)| ids);
         self.sky_darken_memo.set(None);
         if let Some(ids) = next
             && let Some(tables) = &self.world_tables
@@ -200,7 +200,7 @@ impl Game<'_> {
                     .environment_of(name)
                     .with_timelines(json, &base, &extra)
                     .expect("validated environment and test timelines");
-                self.test_timelines.insert(dim, (ids, env));
+                self.test_world.timelines.insert(dim, (ids, env));
             }
         }
         old
@@ -1128,7 +1128,7 @@ impl Game<'_> {
                 tables.bound.files.entries("decorated_pot_pattern"),
             );
         }
-        self.test_timelines.clear();
+        self.test_world.timelines.clear();
         self.sky_darken_memo.set(None);
         self.world_tables = tables;
         self.publish_world_stations();

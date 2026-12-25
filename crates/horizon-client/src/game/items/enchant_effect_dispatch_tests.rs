@@ -264,7 +264,7 @@ fn a_queued_stab_keeps_the_spear_after_a_hand_swap() {
             prepare_survival_guest(game, 13, Vec3::new(3.0, 64.0, 6.0));
             let targets = game.stab_players_for(12);
             game.as_guest(12, |g| {
-                g.stab_players = targets;
+                g.kinetic.stab_players = targets;
                 g.attack_ticks = 40;
                 *g.held_mut() = Some(enchanted_weapon("minecraft:iron_spear"));
                 let stab = g

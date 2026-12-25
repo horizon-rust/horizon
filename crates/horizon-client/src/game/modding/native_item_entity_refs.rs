@@ -39,7 +39,7 @@ impl Game<'_> {
 
     /// `ItemEntity.getItem`: the complete stack, or None if unavailable.
     pub(super) fn item_entity_stack(&self, item: ItemEntityRef) -> Option<ItemStack> {
-        if self.block_entity_tick_items.is_some() {
+        if self.block_entity_tick.items.is_some() {
             return self.scoped_item_entity_stack(item);
         }
         self.unscoped_item_entity_stack(item)
