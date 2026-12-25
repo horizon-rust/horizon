@@ -449,6 +449,10 @@ impl Game<'_> {
                 near.push(j);
             }
         });
+        if !near.is_empty() {
+            let under = self.vehicles_under(id);
+            near.retain(|&j| !under.contains(&self.mobs[j].id));
+        }
         let outside = self.players_outside(id);
         let touching = !near.is_empty()
             || outside

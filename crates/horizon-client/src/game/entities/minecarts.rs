@@ -1432,6 +1432,10 @@ impl Game<'_> {
             let m = &self.mobs[j as usize];
             !m.removed && m.extra.mount != Some(id) && hitbox.intersects(m.bounds())
         });
+        if !near.is_empty() {
+            let under = self.vehicles_under(id);
+            near.retain(|&j| !under.contains(&self.mobs[j as usize].id));
+        }
         let candidates: Vec<u32> = if near.is_empty() {
             Vec::new()
         } else {
@@ -1507,6 +1511,7 @@ impl Game<'_> {
         vertical_collision: bool,
     ) -> bool {
         let mut picked_up = false;
+        let under = self.vehicles_under(c.id);
         if c.kind == CartKind::Rideable && !self.cart_is_vehicle(c.id) {
             let hitbox = c
                 .bounds()
@@ -1518,6 +1523,7 @@ impl Game<'_> {
                 .find(|m| {
                     !m.removed
                         && m.extra.mount != Some(c.id)
+                        && !under.contains(&m.id)
                         && hitbox.intersects(m.bounds())
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
@@ -1557,6 +1563,7 @@ impl Game<'_> {
                 .iter()
                 .filter(|m| {
                     !m.removed
+                        && !under.contains(&m.id)
                         && hitbox.intersects(m.bounds())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
@@ -2739,7 +2746,10 @@ impl Game<'_> {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|c| self.gui.atlas.glyph_cell(c),
-            glyphs: (self.gui.atlas.font.epoch(), horizon_client::lang::generation()),
+            glyphs: (
+                self.gui.atlas.font.epoch(),
+                horizon_client::lang::generation(),
+            ),
             font: Some(&self.gui.atlas.font),
             dynamic_visible: None,
             simple_from: 0,

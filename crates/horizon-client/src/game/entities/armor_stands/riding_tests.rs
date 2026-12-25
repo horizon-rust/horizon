@@ -120,3 +120,31 @@ fn a_riding_boat_and_cart_keep_one_tick_of_gravity() {
         assert_eq!(boat.fall_distance, fall, "tick {tick}");
     }
 }
+
+/// `Entity.startRiding` seats nobody in what rides them: a boat or a cart on a pig does not take the pig
+/// aboard. The two rode each other, and the server's tick never ended.
+#[test]
+#[ignore = "daily"]
+fn a_boat_or_cart_on_a_pig_does_not_take_it_aboard() {
+    let mut resources = None;
+    let mut game = super::loaded_stand_game(&mut resources);
+    for command in [
+        "summon pig 4.5 200 8.5 {NoAI:1b,NoGravity:1b,Tags:[\"a\"]}",
+        "summon pig 10.5 200 8.5 {NoAI:1b,NoGravity:1b,Tags:[\"b\"]}",
+        "summon oak_boat 4.5 204 8.5 {Tags:[\"boat\"]}",
+        "summon minecart 10.5 204 8.5 {Tags:[\"cart\"]}",
+        "ride @e[tag=boat,limit=1] mount @e[tag=a,limit=1]",
+        "ride @e[tag=cart,limit=1] mount @e[tag=b,limit=1]",
+    ] {
+        assert!(game.run_command(command), "{command}");
+    }
+    game.sync_tick_chunks();
+    game.position_saved_passengers();
+    for _ in 0..3 {
+        game.tick_boats();
+        let mut cart = game.carts[0].clone();
+        assert!(!game.new_cart_push_and_pickup(&mut cart, false, false));
+        game.position_saved_passengers();
+        assert!(game.mobs.iter().all(|m| m.extra.mount.is_none()));
+    }
+}

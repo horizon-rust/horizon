@@ -105,6 +105,22 @@ impl Game<'_> {
             })
     }
 
+    /// What `id` rides, down to the root vehicle. `Entity.startRiding` seats none of these in it, and
+    /// `Entity.push` moves neither (`isPassengerOfSameVehicle`).
+    pub(in crate::game) fn vehicles_under(&self, id: u32) -> Vec<u32> {
+        let mut under = Vec::new();
+        let mut rider = id;
+        while let Some(vehicle) = self.slot_passenger_vehicle(rider).or_else(|| {
+            let mob = self.mobs.iter().find(|m| m.id == rider)?;
+            mob.extra.mount
+        }) && !under.contains(&vehicle)
+        {
+            under.push(vehicle);
+            rider = vehicle;
+        }
+        under
+    }
+
     /// Whether a server's boat or cart rides something: such a vehicle rides through its slot only.
     pub(in crate::game) fn vehicle_rides(&self, id: u32) -> bool {
         self.remote.is_none()
