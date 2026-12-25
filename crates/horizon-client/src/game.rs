@@ -1808,6 +1808,10 @@ struct Game<'a> {
     /// Swings of uses whose client predicts them (`SwingSource.PREDICTED`):
     /// a server does not send these back to the player who swung.
     predicted_swings: u32,
+    /// How the main and off hand swing for a click (`swing_arm`): their stacks'
+    /// `interact_animation` during a right click, else the default. None during a
+    /// guest's attack, whose Punch swings the arm.
+    click_animations: Option<[horizon_client::first_person::SwingAnimation; 2]>,
     /// The first-person equip heights and the items the hands show (with
     /// the slot each came from).
     heights: horizon_client::first_person::HandHeights,
@@ -12346,6 +12350,7 @@ impl<'a> Game<'a> {
             swings_started: 0,
             host_swings_sent: 0,
             predicted_swings: 0,
+            click_animations: Some(Default::default()),
             heights: Default::default(),
             sway: Default::default(),
             visible_hands: [(0, None), (0, None)],

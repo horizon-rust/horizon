@@ -3669,6 +3669,8 @@ impl Renderer {
         if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("the graphics device was lost".into());
         }
+        // Nothing is drawn until the renderer is built, so its shaders may take every core.
+        let _compiling = horizon_hdr::CompileOnAllCores::new(&device);
         // The shared atlas is laid out for this device's texture limit from
         // now on, noted before the adapter wait below wakes a load beside
         // this renderer, so that load reads it.
