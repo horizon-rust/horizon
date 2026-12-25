@@ -18,8 +18,9 @@
 //!   swap (`/proc/self/status`), for a machine whose real limit is not visible to it, and for tests.
 //!
 //! On Windows, the machine is `GlobalMemoryStatusEx`'s physical memory and what is available of it, and
-//! the budget counts this process's private memory in RAM. Other systems are not read: the pressure
-//! there is always [`Pressure::Normal`].
+//! the budget counts this process's private commit, which includes what Windows moved out of RAM and
+//! pages not touched yet. Other systems are not read: the pressure there is always
+//! [`Pressure::Normal`].
 //!
 //! The reading is cached for [`REFRESH`], so [`pressure`] is an atomic load on the caller's thread and
 //! one thread in a second reads three small files (on Windows, makes two system calls).
@@ -228,10 +229,9 @@ fn read() -> Option<Reading> {
     let machine =
         crate::process_memory::machine().map(|[total, available]| Reading { total, available });
     let budget = budget_mb().and_then(|budget| {
-        let [private, ..] = crate::process_memory::usage()?;
         Some(Reading {
             total: budget << 20,
-            available: (budget << 20).saturating_sub(private),
+            available: (budget << 20).saturating_sub(crate::process_memory::committed()?),
         })
     });
     tightest(machine.into_iter().chain(budget))
@@ -242,7 +242,8 @@ fn read() -> Option<Reading> {
     None
 }
 
-/// `HORIZON_MEMORY_BUDGET_MB`: the MiB this process may hold, anonymous memory and swap.
+/// `HORIZON_MEMORY_BUDGET_MB`: the MiB this process may hold, anonymous memory and swap (on Windows,
+/// its private commit).
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 fn budget_mb() -> Option<u64> {
     static BUDGET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();

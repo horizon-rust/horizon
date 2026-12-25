@@ -39,6 +39,13 @@ pub(crate) fn machine() -> Option<[u64; 2]> {
     }
 }
 
+/// The private memory Windows has promised this process, in bytes: in RAM, in the page file, or not
+/// touched yet.
+#[cfg(windows)]
+pub(crate) fn committed() -> Option<u64> {
+    Some(counters()?.PrivateUsage as u64)
+}
+
 /// The private memory this process holds in RAM, all it holds in RAM and the machine's RAM, in
 /// bytes.
 #[cfg(windows)]
