@@ -769,48 +769,15 @@ pub(crate) fn removable(
         && !removing.iter().any(|t| t == tag)
 }
 
-/// The row menu a press on a sidebar row leaves open: that row's, or none when it was already
-/// that row's (the ⋮ and a right click on the row toggle the same way).
-pub(crate) fn row_menu_after_press(
-    open: Option<(String, bool)>,
-    id: &str,
-) -> Option<(String, bool)> {
-    if open.as_ref().is_some_and(|(current, _)| current == id) {
-        return None;
-    }
-    Some((id.to_owned(), false))
-}
-
-/// The row menu a press on row `id` leaves open when that same press may first have closed
-/// a menu from outside it: `closed_at` is where the press went down and whose menu it
-/// closed, `press_at` where this row's press went down. A press on the row whose menu just
-/// closed leaves it closed; a press on another row moves the menu there; any other press
-/// (a new one, at another position, or a keyboard click) toggles as
-/// [`row_menu_after_press`] does.
-pub(crate) fn row_menu_after_press_closed(
-    open: Option<(String, bool)>,
-    closed_at: Option<(Point<Pixels>, String)>,
-    press_at: Option<Point<Pixels>>,
-    id: &str,
-) -> Option<(String, bool)> {
-    let closed_owner = closed_at
-        .filter(|(at, _)| press_at.as_ref() == Some(at))
-        .map(|(_, owner)| owner);
-    match closed_owner.as_deref() {
-        Some(owner) if owner == id => None,
-        Some(_) => Some((id.to_owned(), false)),
-        None => row_menu_after_press(open, id),
-    }
-}
-
 pub(crate) fn disabled(b: Stateful<Div>) -> Stateful<Div> {
     b.opacity(theme::DISABLED).cursor_default().tab_stop(false)
 }
 
-/// A page's title in the pixel face and one line on what it is for.
+/// A page's title in the pixel face and one line on what it is for. None in the glass look: its
+/// sidebar says where the page is.
 pub(crate) fn page_header(title: &str, description: &str, t: &Theme) -> Div {
     if t.glass {
-        return glass_ui::page_head(tr(title), tr(description));
+        return div();
     }
     div()
         .flex()

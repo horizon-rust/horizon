@@ -183,12 +183,6 @@ pub fn render(t: &Theme) -> gpui::Div {
             crate::Kind::Ghost,
             t,
         ));
-    let nav = div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(ui::nav_tab("spec-nav-open", "Open page", true, t))
-        .child(ui::nav_tab("spec-nav-shut", "Another page", false, t));
     let segments = crate::segments(
         "spec-seg",
         &[(Seg::One, "One"), (Seg::Two, "Two"), (Seg::Three, "Three")],
@@ -210,7 +204,6 @@ pub fn render(t: &Theme) -> gpui::Div {
         .child(ui::text(24., gpui::FontWeight::SEMIBOLD, 1.).child("Motion specimen"))
         .child(cards)
         .child(buttons)
-        .child(nav)
         .child(segments)
         .child(ui::text(13., gpui::FontWeight::NORMAL, 0.5).child(
             "Hover each part; click the segmented control to slide its pill. Reduced motion \

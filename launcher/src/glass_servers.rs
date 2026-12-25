@@ -29,12 +29,6 @@ fn tone(status: &Status) -> Tone {
 
 impl Launcher {
     pub(super) fn glass_servers_page(&mut self, cx: &mut Context<Self>) -> Div {
-        let head = glass_ui::page_head(
-            tr("Servers"),
-            tr(
-                "Host a world for your friends with buttons and no commands. The same program runs on a rented server too.",
-            ),
-        );
         // The mockup always shows a server: the open one, else the first.
         if self.servers.open.is_none() {
             if let Some(first) = self.servers.list.first() {
@@ -60,7 +54,7 @@ impl Launcher {
             .gap(px(10.))
             .child(self.glass_server_list(cx))
             .children(open.is_some().then(|| self.glass_addresses(&status, cx)));
-        let mut page = div().flex().flex_col().child(head).child(
+        let mut page = div().flex().flex_col().child(
             div()
                 .flex()
                 .items_start()
@@ -375,9 +369,6 @@ impl Launcher {
                         })),
                 ),
             );
-        }
-        if let Some(n) = self.servers.note.clone() {
-            out.push(line(Some(ui::live()), n));
         }
         if running && !self.servers.restart_needed.is_empty() {
             let names: Vec<String> = self
@@ -871,6 +862,7 @@ pub(super) fn glass_setting_row(
 ) -> Div {
     let note = match error {
         Some(e) => ui::card_note(e).text_color(gpui::rgb(horizon_theme::glass::DANGER)),
+        None if about.is_empty() => div(),
         None => ui::card_note(about).text_color(white(0.6)),
     };
     div()

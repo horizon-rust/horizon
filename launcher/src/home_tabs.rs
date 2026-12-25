@@ -65,16 +65,20 @@ impl Launcher {
         tabs
     }
 
+    /// The tab Home has open. One that went away (no screenshots left, another instance) falls
+    /// back to Overview.
+    pub(super) fn open_home_tab(&mut self, cx: &mut Context<Self>) -> HomeTab {
+        (self.home_tab_list(cx).into_iter())
+            .map(|(tab, _)| tab)
+            .find(|tab| *tab == self.home_tab)
+            .unwrap_or_default()
+    }
+
     /// The tab strip and the open tab's content; `overview` is what Play needs (Home's rows).
     pub(super) fn home_tabs(&mut self, overview: Div, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let tabs = self.home_tab_list(cx);
-        // A tab that went away (no screenshots left, another instance) falls back to Overview.
-        let open = tabs
-            .iter()
-            .map(|(tab, _)| *tab)
-            .find(|tab| *tab == self.home_tab)
-            .unwrap_or(HomeTab::Overview);
+        let open = self.open_home_tab(cx);
         let strip = div()
             .flex()
             .flex_wrap()

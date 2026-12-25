@@ -208,11 +208,20 @@ impl BodyMotion for Played {
 impl Launcher {
     pub(crate) fn shop_page(&mut self, cx: &mut Context<Self>) -> Div {
         let page = div().flex().flex_col().gap(px(28.));
-        let title = ui::page_head(
-            tr("Shop"),
-            tr("Try cosmetics on here. You pay on playhorizon.dev."),
-        )
-        .mb(px(0.));
+        // The way back to the Wardrobe, which opened it.
+        let back = ui::link("shop-back", tr("Wardrobe"), &self.theme).on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                this.go(Page::Wardrobe);
+                cx.notify();
+            },
+        ));
+        let title = div()
+            .child(div().flex().child(back))
+            .child(crate::page_header(
+                "Shop",
+                "Try cosmetics on here. You pay on playhorizon.dev.",
+                &self.theme,
+            ));
         if self.wardrobe.is_none() && self.wardrobe_account().is_none() {
             return page.child(title).child(self.wardrobe_sign_in(cx));
         }

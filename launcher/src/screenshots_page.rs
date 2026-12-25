@@ -263,7 +263,7 @@ impl Launcher {
                     );
         }
         let note = match &self.screenshots.note {
-            Some(Ok(m)) => Some(text(theme::CAPTION).text_color(t.muted).child(m.clone())),
+            Some(Ok(_)) => None,
             Some(Err(e)) => Some(text(theme::CAPTION).text_color(t.danger).child(e.clone())),
             None => None,
         };

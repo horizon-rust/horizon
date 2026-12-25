@@ -1,7 +1,7 @@
 //! The Settings page in the glass look: the mockup's `SettingsView`. A list of the sections on
-//! the left, and the sections as glass cards in a pane that scrolls on its own under the title;
-//! the list follows the scroll and takes the pane to a section. The rows inside are the mockup's
-//! `SettingRow`s ([`glass_ui::flat_rows`]).
+//! the left, and the open one beside it, each a page of its own that scrolls only when it is
+//! taller than the window. The rows inside are the mockup's `SettingRow`s
+//! ([`glass_ui::flat_rows`]).
 //!
 //! Not in the mockup, kept in its patterns: the appearance, the Home background, the data and
 //! logs folders and the applications menu (About's rows), the AI clients and the hidden developer options. The mockup's About tiles for Horizon and
@@ -14,8 +14,8 @@ use horizon_theme::glass::{fill, ink, radius};
 
 /// The index of Updates in [`SECTIONS`], for deep-linking straight to Settings → Updates.
 pub(super) const UPDATES_SECTION: usize = 3;
-/// Total number of sections in [`SECTIONS`].
-pub(super) const SECTION_COUNT: usize = SECTIONS.len();
+/// The index of Accounts in [`SECTIONS`], for Manage accounts.
+pub(super) const ACCOUNTS_SECTION: usize = 2;
 
 /// The list's entries: name and icon. The settings sections, in the mockup's order.
 const SECTIONS: [(&str, &str); 10] = [
@@ -176,29 +176,33 @@ fn tile(lead: AnyElement, title: String, note: String, action: AnyElement) -> Di
         .child(div().mt(px(16.)).flex().items_start().child(action))
 }
 
-/// The scroll spy: which section is being read, given each section's top from the pane's top
-/// (`tops`, in order), the pane's `height`, how far it is `scrolled` and how far it can be (`max`).
-/// The last section whose top passed a reading line, which sits at 30 % of the pane (the mockup's)
-/// and slides down to the pane's bottom over the last 70 % of a pane of scroll: the short last
-/// sections, which never reach 30 %, each come in turn as the end nears, instead of the mockup's
-/// jump from wherever it was to the last one at the very end.
-fn spy(tops: &[f32], height: f32, scrolled: f32, max: f32) -> usize {
-    let rest = height * 0.3;
-    let travel = height - rest;
-    let tail = travel.min(max);
-    let line = if tail > 0. {
-        rest + travel * ((scrolled - (max - tail)) / tail).clamp(0., 1.)
-    } else {
-        rest
-    };
-    tops.iter().rposition(|&top| top <= line + 0.5).unwrap_or(0)
-}
-
 fn note(s: &str) -> Option<AnyElement> {
     Some(div().child(tr(s).to_string()).into_any_element())
 }
 
 impl Launcher {
+    /// Discord and the project's links: one quiet row of buttons.
+    fn about_links(&self) -> Div {
+        let l = &self.links;
+        let links = [
+            ("about-discord", tr("Discord"), "discord", &l.discord),
+            ("about-roadmap", tr("Roadmap"), "map", &l.roadmap),
+            ("about-docs", tr("Documentation"), "book", &l.docs),
+            ("about-website", tr("Website"), "globe-02", &l.website),
+        ];
+        let mut row = div().flex().flex_wrap().gap(px(8.)).p(px(12.));
+        for (id, name, icon, url) in links {
+            if !url.is_empty() {
+                let url = url.clone();
+                row = row.child(
+                    ui::quiet_icon(id, Some(icon), name, 36., &self.theme)
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                );
+            }
+        }
+        row
+    }
+
     pub(super) fn glass_settings(&mut self, b: Built, cx: &mut Context<Self>) -> Div {
         if crate::glass_storage::count_now(
             self.storage_report.is_some(),
@@ -213,53 +217,28 @@ impl Launcher {
         let query = self.settings_query.text().trim().to_string();
         let searching = !query.is_empty();
         let hits = search(&query);
-        // While searching, the list shows what was found and the pane only the cards it is in.
-        let mut shown: Vec<usize> = hits.iter().map(|h| h.0).collect();
-        shown.dedup();
-        let active = if searching {
-            usize::MAX
-        } else {
-            let active = self.settings_section(sections.len());
-            self.settings_marked = active;
-            active
-        };
-        let found = !searching || !shown.is_empty();
-        let sections: Vec<Div> = if searching {
-            sections
-                .into_iter()
-                .enumerate()
-                .filter(|(i, _)| shown.contains(i))
-                .map(|(_, d)| d)
-                .collect()
-        } else {
-            sections
-        };
-        let wide = self.window_width >= crate::glass_home::COMPACT;
+        // While searching, the list shows what was found, and the page is one it was found on.
+        let found = !searching || !hits.is_empty();
+        if searching && found && !hits.iter().any(|h| h.0 == self.settings_marked) {
+            self.settings_open(hits[0].0);
+        }
+        let active = self.settings_marked;
+        let page = sections.into_iter().nth(active);
         let items: Vec<Stateful<Div>> = if searching {
             hits.iter()
                 .enumerate()
                 .map(|(k, &(i, row))| {
                     let (label, icon) = SECTIONS[i];
-                    let at = shown.iter().position(|&s| s == i).unwrap_or(0);
                     let (title, sub) = match row {
                         Some(row) => (tr(row).to_string(), Some(tr(label).to_string())),
                         None => (tr(label).to_string(), None),
                     };
-                    nav_item(
-                        format!("settings-hit-{k}"),
-                        icon,
-                        title,
-                        sub,
-                        false,
-                        wide,
-                        &t,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.settings_pane.scroll_to_top_of_item(at);
+                    nav_item(format!("settings-hit-{k}"), icon, title, sub, false, &t).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.settings_open(i);
                             cx.notify();
-                        },
-                    ))
+                        }),
+                    )
                 })
                 .collect()
         } else {
@@ -274,12 +253,11 @@ impl Launcher {
                         title,
                         None,
                         i == active,
-                        wide,
                         &t,
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            this.settings_pane.scroll_to_top_of_item(i);
+                            this.settings_open(i);
                             cx.notify();
                         },
                     ))
@@ -287,60 +265,41 @@ impl Launcher {
                 .collect()
         };
         let field = self.settings_search_field(&query, cx);
-        let nav = if wide {
-            card()
-                .flex_none()
-                .w(px(220.))
-                .gap(px(4.))
-                .child(field.mb(px(6.)))
-                .when(!found, |d| {
-                    d.child(
-                        ui::text(13., FontWeight::NORMAL, ink::QUIET)
-                            .px(px(12.))
-                            .py(px(8.))
-                            .child(tr("No setting has that name.")),
-                    )
-                })
-                .children(items)
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w_full()
-                .gap(px(8.))
-                .child(field)
-                .child(crate::pad_nav::viewport_scope(
-                    crate::glass::plate(radius::PANEL)
-                        .id("settings-nav-strip")
-                        .flex_none()
-                        .w_full()
-                        .flex_row()
-                        .overflow_x_scroll()
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .gap(px(4.))
-                        .p(px(6.))
-                        .children(items),
-                ))
-                .into_any_element()
-        };
-        let sections = if found {
-            sections
-        } else {
-            vec![card()
-                .items_center()
-                .gap(px(10.))
-                .py(px(48.))
-                .child(ui::icon("search-01", 28., white(ink::DIM)))
-                .child(ui::text(15., FontWeight::MEDIUM, ink::FULL).child(trf(
-                    "Nothing in Settings matches “{query}”",
-                    &[("query", &query)],
-                )))
-                .child(
+        // The list floats beside the cards, with no card of its own.
+        let nav = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(220.))
+            .gap(px(4.))
+            .child(field.mb(px(6.)))
+            .when(!found, |d| {
+                d.child(
                     ui::text(13., FontWeight::NORMAL, ink::QUIET)
-                        .child(tr("Try another word, or clear the search.")),
-                )]
+                        .px(px(12.))
+                        .py(px(8.))
+                        .child(tr("No setting has that name.")),
+                )
+            })
+            .children(items);
+        let page = if found {
+            page
+        } else {
+            Some(
+                card()
+                    .items_center()
+                    .gap(px(10.))
+                    .py(px(48.))
+                    .child(ui::icon("search-01", 28., white(ink::DIM)))
+                    .child(ui::text(15., FontWeight::MEDIUM, ink::FULL).child(trf(
+                        "Nothing in Settings matches “{query}”",
+                        &[("query", &query)],
+                    )))
+                    .child(
+                        ui::text(13., FontWeight::NORMAL, ink::QUIET)
+                            .child(tr("Try another word, or clear the search.")),
+                    ),
+            )
         };
         let pane = crate::pad_nav::viewport_scope(
             div()
@@ -350,43 +309,20 @@ impl Launcher {
                 .h_full()
                 .overflow_y_scroll()
                 .track_scroll(&self.settings_pane)
-                // A scroll redraws the pane from its layer without rendering the page again, so the
-                // list follows it here: on the next frame, once the offset has moved, and only when
-                // the section changed.
-                .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, window, cx| {
-                    cx.on_next_frame(window, |this, _, cx| {
-                        if this.settings_section(SECTIONS.len()) != this.settings_marked {
-                            cx.notify();
-                        }
-                    });
-                }))
                 .rounded(px(radius::PANEL))
                 .flex()
                 .flex_col()
-                .gap(px(16.))
                 .pb(px(8.))
-                .children(sections),
+                .children(page),
         );
-        let content = if wide {
-            div()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(px(12.))
-                .flex_1()
-                .min_h_0()
-                .child(nav)
-                .child(pane)
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .flex_1()
-                .min_h_0()
-                .child(nav)
-                .child(pane)
-        };
+        let content = div()
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .flex_1()
+            .min_h_0()
+            .child(nav)
+            .child(pane);
         div()
             .flex()
             .flex_col()
@@ -445,10 +381,11 @@ impl Launcher {
             this.go(this.behind);
             cx.notify();
         }));
-        // The dimming fades in and the card rises into place as Settings opens, and the other
+        // The dimming fades in and the page rises into place as Settings opens, and the other
         // way as it closes.
         let shown = p.clamp(0., 1.);
-        let card = ui::dialog_plate(radius::MODAL)
+        // The whole window, the content in a centred column.
+        let card = div()
             .id("settings-card")
             .occlude()
             .relative()
@@ -457,11 +394,10 @@ impl Launcher {
             .flex()
             .flex_col()
             .w_full()
-            .max_w(px(960.))
+            .max_w(px(1120.))
             .h_full()
-            .max_h(px(660.))
-            .px(px(18.))
-            .pb(px(16.))
+            .px(px(32.))
+            .pb(px(24.))
             .child(
                 div()
                     .relative()
@@ -471,7 +407,7 @@ impl Launcher {
                     .min_h_0()
                     .child(body),
             )
-            .child(div().absolute().top(px(14.)).right(px(14.)).child(close));
+            .child(div().absolute().top(px(14.)).right(px(32.)).child(close));
         div()
             .id("settings-dialog")
             .absolute()
@@ -479,40 +415,28 @@ impl Launcher {
             .left_0()
             .size_full()
             .flex()
-            .items_center()
             .justify_center()
-            .p(px(24.))
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            // Frosted glass over the page the player was on: the blurred sky laid partly over it,
-            // so the page shows through softened, then the dimming. Performance mode keeps only
-            // the dimming, as the mockup does.
-            .when(!self.settings.performance(), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .opacity(0.62 * shown)
-                        .child(ui::scrim_backdrop()),
-                )
-            })
+            // The blurred sky covers the page the player was on, then the dimming.
             .child(
                 div()
                     .absolute()
                     .top_0()
                     .left_0()
                     .size_full()
-                    .bg(ui::scrim().opacity(if ui::light() { 0.2 } else { 0.4 }))
+                    .bg(self.theme.page)
                     .opacity(shown)
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            this.go(this.behind);
-                            cx.notify();
-                        }),
-                    ),
+                    .child(ui::scrim_backdrop()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(ui::scrim().opacity(if ui::light() { 0.3 } else { 0.55 }))
+                    .opacity(shown),
             )
             .child(card)
             // Easing out, it is already closed: a cover takes the presses meant for it.
@@ -521,23 +445,10 @@ impl Launcher {
             })
     }
 
-    /// The section the list marks, from where the pane's sections are now ([`spy`]). A section's
-    /// bounds are where layout put it, before the scroll (`ScrollHandle` keeps the offset apart):
-    /// the scroll is taken off them here. Reading them as they were left the list on the first
-    /// section until the pane hit its end.
-    pub(super) fn settings_section(&self, count: usize) -> usize {
-        let pane = self.settings_pane.bounds();
-        let scrolled = -self.settings_pane.offset().y;
-        let tops: Vec<f32> = (0..count)
-            .map_while(|i| self.settings_pane.bounds_for_item(i))
-            .map(|b| f32::from(b.top() - pane.top() - scrolled))
-            .collect();
-        spy(
-            &tops,
-            f32::from(pane.size.height),
-            f32::from(scrolled),
-            f32::from(self.settings_pane.max_offset().y),
-        )
+    /// Turns the open Settings to a page of [`SECTIONS`], from its top.
+    pub(super) fn settings_open(&mut self, section: usize) {
+        self.settings_marked = section;
+        self.settings_pane.set_offset(gpui::Point::default());
     }
 
     /// The Game card's switch for registry mods' automatic updates (`horizon::auto`).
@@ -614,11 +525,8 @@ impl Launcher {
             .bg(white(0.08))
             .child(ui::icon("computer", 21., white(0.8)))
             .into_any_element();
-        let wide = self.window_width >= crate::glass_home::SIDE_BY_SIDE;
         div()
             .flex()
-            .when(wide, |d| d.flex_row())
-            .when(!wide, |d| d.flex_col())
             .gap(px(8.))
             .child(tile(
                 self.horizon_mark(42.),
@@ -645,9 +553,25 @@ impl Launcher {
     fn glass_settings_sections(&mut self, b: Built, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme;
         let n = 0;
-        let account = section(2).child(self.glass_account(cx));
+        // The pages the sidebar has no row for.
+        let page_row = |id: &'static str, name: &'static str, page: Page| {
+            let open = button(id, "Open", Kind::Secondary, &t).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.go(page);
+                    cx.notify();
+                },
+            ));
+            index_row(0, name, None, Some(open.into_any_element()), &t)
+        };
+        let wardrobe = (self.wardrobe_shown())
+            .then(|| page_row("settings-wardrobe", tr("Wardrobe"), Page::Wardrobe));
+        let versions = page_row("settings-versions", tr("Versions"), Page::Versions);
+        let account = section(ACCOUNTS_SECTION)
+            .child(self.glass_account(cx))
+            .children(wardrobe);
         let updates = section(3)
             .child(self.update_tiles(b.horizon, b.horizon_action, b.launcher, b.launcher_action))
+            .child(versions)
             .child(index_row(
                 0,
                 tr("Install new versions automatically"),
@@ -760,7 +684,8 @@ impl Launcher {
                     Some(b.cli_path.into_any_element()),
                     &t,
                 ))
-            });
+            })
+            .child(self.about_links());
         vec![
             launcher,
             appearance,
@@ -807,18 +732,16 @@ impl Launcher {
 }
 
 /// An entry of the settings list: a section, or while searching a setting found (its section
-/// under it). The one being read is tinted with the accent, outlined in it and marked by a bar.
+/// under it). A soft fill marks the open one.
 pub(super) fn nav_item(
     id: String,
     icon: &'static str,
     title: String,
     sub: Option<String>,
     on: bool,
-    wide: bool,
     t: &Theme,
 ) -> Stateful<Div> {
     let id = SharedString::from(id);
-    let accent = ui::look().accent;
     let soft = ui::look().accent_soft;
     let d = div()
         .id(id.clone())
@@ -826,29 +749,19 @@ pub(super) fn nav_item(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(if wide { 12. } else { 8. }))
-        .min_h(px(if wide { 40. } else { 34. }))
+        .gap(px(12.))
+        .min_h(px(40.))
         .py(px(if sub.is_some() { 6. } else { 0. }))
-        .px(px(if wide { 12. } else { 10. }))
+        .px(px(12.))
         .rounded(px(radius::ROW))
         .cursor_pointer()
         .font_family(horizon_theme::glass::FONT)
         .text_size(px(14.))
         .active(|s| s.bg(white(0.1)));
     let d = if on {
-        d.bg(ui::color(accent).opacity(0.16))
+        d.bg(white(0.08))
             .font_weight(FontWeight::MEDIUM)
             .text_color(white(ink::FULL))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(-1.))
-                    .top(px(10.))
-                    .bottom(px(10.))
-                    .w(px(3.))
-                    .rounded_full()
-                    .bg(ui::color(soft)),
-            )
     } else {
         d.text_color(white(0.7))
             .hover(|s| s.text_color(white(ink::FULL)))
@@ -956,7 +869,7 @@ impl Launcher {
                             this.settings_query.set(String::new());
                         }
                     }
-                    line_edit::Key::Edited => this.settings_pane.scroll_to_item(0),
+                    line_edit::Key::Edited => this.settings_pane.set_offset(gpui::Point::default()),
                     _ => {}
                 }
                 cx.stop_propagation();
@@ -977,8 +890,9 @@ mod search_tests {
     use super::{search, SECTIONS};
 
     #[test]
-    fn updates_section_constant_matches_updates_entry() {
+    fn section_constants_match_their_entries() {
         assert_eq!(SECTIONS[super::UPDATES_SECTION].0, "Updates");
+        assert_eq!(SECTIONS[super::ACCOUNTS_SECTION].0, "Accounts");
     }
 
     #[test]
@@ -991,60 +905,5 @@ mod search_tests {
             .any(|h| h.1 == Some("Delete old versions automatically")));
         assert!(search("zzzz nothing").is_empty());
         assert!(search("   ").is_empty());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::spy;
-
-    /// A 600 px pane over the eight settings cards: tall ones, then About, too short for its
-    /// top ever to reach 30 % of the pane.
-    const TOPS: [f32; 8] = [0., 420., 700., 1000., 1300., 1600., 1900., 2200.];
-    const HEIGHT: f32 = 600.;
-    const MAX: f32 = 2400. - HEIGHT;
-
-    fn at(scrolled: f32) -> usize {
-        let tops: Vec<f32> = TOPS.iter().map(|t| t - scrolled).collect();
-        spy(&tops, HEIGHT, scrolled, MAX)
-    }
-
-    #[test]
-    fn the_list_follows_the_section_read_at_30_percent() {
-        assert_eq!(at(0.), 0);
-        assert_eq!(
-            at(300.),
-            1,
-            "Updates' top is 120 px down: in the upper 30 %"
-        );
-        assert_eq!(at(600.), 2);
-        assert_eq!(
-            at(1000.),
-            3,
-            "Network's top at the pane's top, Game's 300 px down"
-        );
-        assert_eq!(at(1150.), 4, "Game's top 150 px down: in the upper 30 %");
-    }
-
-    #[test]
-    fn near_the_end_the_short_last_section_is_marked_for_a_stretch() {
-        let seen: Vec<usize> = (0..=MAX as usize)
-            .step_by(10)
-            .map(|s| at(s as f32))
-            .collect();
-        // Every section is marked on the way down, in order, never skipped.
-        let mut order = seen.clone();
-        order.dedup();
-        assert_eq!(order, (0..8).collect::<Vec<_>>());
-        // About is marked for a stretch of scroll before the end, not for one step.
-        let about = seen.iter().filter(|&&s| s == 7).count();
-        assert!(about >= 8, "About marked for {about} steps of 10 px");
-        assert_eq!(at(MAX), 7);
-    }
-
-    #[test]
-    fn a_pane_that_does_not_scroll_marks_the_first() {
-        assert_eq!(spy(&[0., 200.], 600., 0., 0.), 0);
-        assert_eq!(spy(&[], 600., 0., 0.), 0);
     }
 }

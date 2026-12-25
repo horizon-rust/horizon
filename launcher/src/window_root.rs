@@ -1,5 +1,5 @@
 //! The window's root: what is behind the launcher (the sunset scene or a theme's painted sky,
-//! Hypr Neon's rain, the dimming away from Home) and the launcher over it, as two sibling views.
+//! Hypr Neon's rain) and the launcher over it, as two sibling views.
 //! A view's frame dirties the views it sits in, so a drifting sky inside the launcher drew the
 //! whole launcher again on every sky frame. As siblings, a sky frame draws the sky and this thin
 //! root; the launcher is drawn from its last frame (GPUI Fast retains views).
@@ -14,8 +14,6 @@ pub struct Back {
     /// The sunset scene (the glass look's own) rather than a theme's sky.
     pub sunset: bool,
     pub rains: bool,
-    /// The sunset dimmed behind the work, away from Home.
-    pub dim: bool,
 }
 
 pub struct Backdrop {
@@ -61,16 +59,6 @@ impl Render for Backdrop {
             back.child(self.sky.clone())
         };
         back.when(b.rains, |d| d.child(self.rain.clone()))
-            .when(b.dim, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .bg(gpui::black().opacity(0.38)),
-                )
-            })
     }
 }
 

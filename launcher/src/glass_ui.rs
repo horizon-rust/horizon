@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{
     canvas, div, prelude::*, px, rgb, rgba, svg, AnimationExt, AnyElement, App, ClickEvent, Div,
-    ElementId, FontWeight, Hsla, Pixels, SharedString, Stateful, Svg, TextRun, Window,
+    ElementId, FontWeight, Hsla, Pixels, SharedString, Stateful, Svg, Window,
 };
 use horizon_launcher::effects::Effects;
 use horizon_theme::glass::{fill, ink, radius, Glass};
@@ -45,6 +45,15 @@ pub fn set_light(light: bool) {
 /// Whether the light appearance is drawn.
 pub fn light() -> bool {
     LIGHT.get()
+}
+
+/// The accent, and its shade for text and thin marks.
+pub fn accent() -> Hsla {
+    color(look().accent)
+}
+
+pub fn accent_text() -> Hsla {
+    color(look().accent_soft)
 }
 
 /// A solid control's fill (`SOLID`'s white, the sliders' knob): white, or the ink in light.
@@ -368,50 +377,30 @@ pub fn tabular<E: Styled>(el: E) -> E {
     el.font_features(tabular_nums())
 }
 
-/// The widths text was laid out in, by key, as [`room`] recorded them on the last frame: what
-/// [`cut`] compares a text's own width against.
-pub type Rooms = Rc<RefCell<HashMap<SharedString, f32>>>;
-
-/// Fills its (relative) parent and records the parent's laid-out width in `rooms` under `key`.
-pub fn room(rooms: &Rooms, key: SharedString) -> impl IntoElement {
-    let rooms = rooms.clone();
-    gpui::canvas(
-        move |bounds, _, _| {
-            rooms.borrow_mut().insert(key, f32::from(bounds.size.width));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
-/// Whether `text` in `family` at `size` and `weight` is wider than the room recorded under `key`,
-/// so a truncating parent cuts it: decides a full-text hover label. False until a room is known.
-pub fn cut(
+/// How wide `text` is on one line, in px.
+pub fn text_width(
     cx: &App,
-    rooms: &Rooms,
-    key: &str,
     text: &str,
     family: &'static str,
     size: f32,
     weight: FontWeight,
-) -> bool {
-    let Some(room) = rooms.borrow().get(key).copied() else {
-        return false;
-    };
+) -> f32 {
     let system = cx.text_system();
     let font = system.resolve_font(&gpui::Font {
         weight,
         ..gpui::font(family)
     });
-    let width: f32 = text
-        .chars()
+    text.chars()
         .filter_map(|c| system.advance(font, px(size), c).ok())
         .map(|a| f32::from(a.width))
-        .sum();
-    width > room + 0.5
+        .sum()
+}
+
+/// Text in the display face, `line` times its size high.
+pub fn title(size: f32, line: f32) -> Div {
+    text(size, FontWeight::BOLD, ink::FULL)
+        .font_family(horizon_theme::glass::DISPLAY_FONT)
+        .line_height(px((size * line).round()))
 }
 
 /// One of the mockup's Hugeicons, stroked in `color`.
@@ -685,24 +674,6 @@ pub fn dot(tone: Tone) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(c)
 }
 
-/// The progress bar (`Bar`): 4 px, white at 12 %, filled in the accent's soft shade.
-pub fn bar(value: f32, accent_soft: u32) -> Div {
-    div()
-        .h(px(4.))
-        .w_full()
-        .rounded_full()
-        .bg(white(fill::ACTIVE))
-        .child(
-            div()
-                .h_full()
-                .rounded_full()
-                // Never narrower than its round ends, which would stick out of the track's.
-                .when(value > 0., |d| d.min_w(px(4.)))
-                .w(gpui::relative(value.clamp(0., 1.)))
-                .bg(color(accent_soft)),
-        )
-}
-
 /// A sidebar row (an instance, a server): `rounded-[12px] p-2`, white at 10 % when it is the one
 /// shown, 5 % under the pointer. Its icon and lines go in as children; `pr` leaves room for a
 /// button laid over its right end.
@@ -726,37 +697,6 @@ pub fn row(id: impl Into<SharedString>, current: bool, pr: f32, t: &Theme) -> St
         d.child(hover_edge(&id, radius::ROW, fill::ROW_HOVER))
     };
     keyboard(track_hover(d, id), t)
-}
-
-/// A row's two lines: the name (14 px semibold) and its state after a dot (12.5 px, white at
-/// 65 %), both at the page's 1.5 line height.
-pub fn row_text(name: impl Into<SharedString>, state: (Tone, String)) -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .child(
-            text(14., FontWeight::SEMIBOLD, ink::FULL)
-                .line_height(px(21.))
-                .truncate()
-                .child(name.into()),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .min_w_0()
-                .child(dot(state.0))
-                .child(
-                    text(12.5, FontWeight::NORMAL, ink::MUTED)
-                        .line_height(px(18.75))
-                        .truncate()
-                        .child(state.1),
-                ),
-        )
 }
 
 /// A square button with one icon (`ICON_BUTTON`): white at 65 %, white with a 8 % fill under
@@ -807,121 +747,11 @@ pub fn icon_button(
     )
 }
 
-/// A top-bar page, as the site's nav: a naked tab — no plate, no pill — its label brightening and
-/// a faint fill arriving under the pointer, with the sunrise bar growing under it: a gradient
-/// line, half out on hover and all the way out with a glow on the page it names (`open`).
-pub fn nav_tab(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    open: bool,
-    t: &Theme,
-) -> Stateful<Div> {
-    let id = id.into();
-    let look = look();
-    let bar = div()
-        .absolute()
-        .bottom(px(1.))
-        .h(px(2.))
-        .rounded(px(2.))
-        .bg(grad(90., color(look.accent_soft), color(look.accent)));
-    let bar = if open {
-        bar.left(px(12.))
-            .right(px(12.))
-            .shadow(glows(vec![gpui::BoxShadow {
-                color: color(look.accent).opacity(0.9),
-                offset: gpui::point(px(0.), px(0.)),
-                blur_radius: px(10.),
-                spread_radius: px(0.),
-                inset: false,
-            }]))
-            .into_any_element()
-    } else {
-        // Grows from the middle out to 80 % of the tab, at 70 % strength, on the spring.
-        crate::hover_ease(
-            &id,
-            move || {
-                div()
-                    .absolute()
-                    .bottom(px(1.))
-                    .h(px(2.))
-                    .rounded(px(2.))
-                    .bg(grad(90., color(look.accent_soft), color(look.accent)))
-            },
-            move |d, t| {
-                d.left(gpui::relative(0.5 - 0.4 * t))
-                    .right(gpui::relative(0.5 - 0.4 * t))
-                    .opacity(0.7 * t)
-            },
-            crate::motion::SPRING,
-        )
-    };
-    let label: SharedString = label.into();
-    let name = label.clone();
-    let a11y_id = id.clone();
-    crate::a11y::tab(
-        a11y_id,
-        keyboard(
-            track_hover(
-                div()
-                    .id(id.clone())
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(36.))
-                    .px(px(13.))
-                    .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
-                    .font_family(horizon_theme::glass::FONT)
-                    .text_size(px(14.5))
-                    .line_height(px(20.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(white(if open { ink::FULL } else { ink::MUTED }))
-                    .when(!open, |d| {
-                        d.hover(|s| s.text_color(white(ink::FULL)))
-                            .child(back_tint(radius::CONTROL, white(0.04)))
-                    })
-                    .child(div().relative().child(label))
-                    .child(bar),
-                id,
-            ),
-            t,
-        ),
-        name,
-        open,
-    )
-}
 const MENU_FONT_SIZE: f32 = 14.;
 const MENU_ICON_SIZE: f32 = 17.;
 const MENU_ROW_GAP: f32 = 12.;
 const MENU_ROW_PADDING: f32 = 12.;
 const POPOVER_PADDING: f32 = 6.;
-
-/// Width needed to fit the longest translated row, including the icon and both paddings.
-pub fn menu_content_width(window: &Window, labels: &[&str]) -> f32 {
-    let font = gpui::font(horizon_theme::glass::FONT);
-    let widest = labels
-        .iter()
-        .map(|&label| {
-            let run = TextRun {
-                len: label.len(),
-                font: font.clone(),
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = window.text_system().shape_line(
-                SharedString::from(label.to_owned()),
-                px(MENU_FONT_SIZE),
-                &[run],
-                None,
-            );
-            f32::from(line.width)
-        })
-        .fold(0., f32::max);
-    widest.ceil() + MENU_ICON_SIZE + MENU_ROW_GAP + 2. * (MENU_ROW_PADDING + POPOVER_PADDING)
-}
 
 /// A popover's row (`MENU_ROW`): 40 px, 14 px text after a 17 px icon at 60 %, white at 7 %
 /// under the pointer. `danger` colours it as the mockup's Delete.
@@ -974,7 +804,7 @@ pub fn menu_row(
 /// material beside them), round at 16 with 6 px around its rows, a shadow setting it above the
 /// card under it.
 pub fn popover(width: f32) -> Div {
-    crate::glass::glass_plate(radius::POPOVER)
+    crate::glass::plate(radius::POPOVER)
         .shadow_lg()
         .w(px(width))
         .p(px(POPOVER_PADDING))
@@ -982,7 +812,7 @@ pub fn popover(width: f32) -> Div {
         .flex_col()
 }
 
-/// What a dialog or the palette lays over the launcher (`bg-[#07050f]/50 backdrop-blur-xl`):
+/// What a dialog lays over the launcher (`bg-[#07050f]/50 backdrop-blur-xl`):
 /// GPUI can't blur what it drew, so the scene's blurred copy (a menu's, `hzl-float`) covers the
 /// page. The scrim goes over it.
 pub fn scrim_backdrop() -> impl IntoElement {
@@ -1007,7 +837,7 @@ pub fn dialog_plate(radius: f32) -> Div {
             .rounded(px(radius))
             .bg(c)
     };
-    crate::glass::glass_plate(radius)
+    crate::glass::plate(radius)
         // Light plates are already day-lit: no dimming under them.
         .child(layer(
             color(horizon_theme::glass::SCRIM).opacity(if light() { 0. } else { 0.5 }),
@@ -1059,41 +889,6 @@ pub fn solid(
         .text_color(on_paper())
         .child(label);
     crate::a11y::control(a11y_id, keyboard(el, t), gpui::Role::Button, name)
-}
-
-/// A big square button with one icon (`BIG_ICON`): 56 px, white at 8 %, 13 % under the pointer;
-/// the glyph white at 80 %, white under the pointer.
-pub fn big_icon(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    name: &'static str,
-    t: &Theme,
-) -> Stateful<Div> {
-    let id = id.into();
-    let label: SharedString = label.into();
-    let a11y_id = id.clone();
-    let group = SharedString::from(format!("{id}-group"));
-    let glyph = icon(name, 21., white(ink::STRONG))
-        .group_hover(group.clone(), |s| s.text_color(white(ink::FULL)));
-    let el = keyboard(
-        div()
-            .id(id)
-            .group(group)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(56.))
-            .rounded(px(radius::LARGE))
-            .bg(white(fill::BUTTON))
-            .active(|s| s.bg(white(0.18)))
-            .cursor_pointer()
-            .child(back_edge(radius::LARGE, 0.05))
-            .child(glyph.relative()),
-        t,
-    );
-    crate::a11y::control(a11y_id, el, gpui::Role::Button, label)
 }
 
 /// A menu row with a note under its label (`MENU_ITEM`): 14 px medium over 12 px at 55 %, white
@@ -1372,6 +1167,16 @@ pub fn list_text(name: impl Into<SharedString>, note: impl Into<SharedString>) -
                 .truncate()
                 .child(note.into()),
         )
+}
+
+/// The buttons over a tab's list, at its right.
+pub fn list_tools() -> Div {
+    div()
+        .flex()
+        .justify_end()
+        .gap(px(12.))
+        .px(px(12.))
+        .pb(px(8.))
 }
 
 /// A tab's line while it has nothing to list (`Empty`): 14 px, white at 60 %, `px-3 py-10`.
@@ -1838,37 +1643,6 @@ pub fn segments<T: Copy + PartialEq + 'static>(
     seg.children(pill)
 }
 
-/// A page's head (`PageHead`): its title in Bricolage, 46 px at this width
-/// (`clamp(2.25rem, 3.6vw, 3rem)`), its note under it at 15 px on 1.55, white at 70 %, at most
-/// 62 characters wide; 40 px above, 28 below.
-pub fn page_head(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div {
-    let note: SharedString = note.into();
-    div()
-        .flex()
-        .flex_col()
-        .pt(px(28. - crate::glass::CONTENT_INSET))
-        .mb(px(20.))
-        .child(
-            // A compact title: the page's content, not its name, gets the height.
-            div()
-                .font_family(horizon_theme::glass::DISPLAY_FONT)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(32.))
-                .line_height(px(36.))
-                .text_color(white(ink::FULL))
-                .child(title.into()),
-        )
-        .when(!note.is_empty(), |d| {
-            d.child(
-                text(14., FontWeight::NORMAL, ink::BODY)
-                    .mt(px(8.))
-                    .max_w(px(615.))
-                    .line_height(px(23.25))
-                    .child(note),
-            )
-        })
-}
-
 /// A small heading in a card (`h3`): 13 px, medium, white at 70 %.
 pub fn card_heading(label: impl Into<SharedString>) -> Div {
     text(13., FontWeight::MEDIUM, ink::BODY)
@@ -2061,7 +1835,6 @@ mod rounded_clip_tests {
                 .child(button(on.clone(), "Play".into(), Kind::Primary, t))
                 .child(progress_button("clip-some", "Installing", Some(0.4), 36.))
                 .child(progress_button("clip-none", "Installing", None, 36.))
-                .child(bar(0.01, look().accent_soft))
                 .child(progress_bar(Some((0.2, 0.4)), t))
                 .child(blocks::slot(None, "Sodium", 40., 8., t))
                 .child(heads.draw(None, 26., 7., 1., t))

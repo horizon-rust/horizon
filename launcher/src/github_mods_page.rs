@@ -375,12 +375,8 @@ impl Launcher {
                 self.github.stage = Stage::Plan(found, chosen, plan, home);
             }
         }
-        match &self.github.message {
-            Some(Ok(done)) => {
-                panel = panel.child(plate(&t).p(px(12.)).text_color(t.ink).child(done.clone()))
-            }
-            Some(Err(e)) => panel = panel.child(notice(e.clone(), &t)),
-            None => {}
+        if let Some(Err(e)) = &self.github.message {
+            panel = panel.child(notice(e.clone(), &t));
         }
         panel
     }

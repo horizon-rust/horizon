@@ -564,9 +564,7 @@ impl Launcher {
     fn internet_message(&self, panel: Div) -> Div {
         let t = self.theme;
         match &self.internet.message {
-            Some(Ok(m)) => {
-                panel.child(text(theme::CAPTION).text_color(t.ink_soft).child(m.clone()))
-            }
+            Some(Ok(_)) => panel,
             Some(Err(e)) => panel.child(text(theme::CAPTION).text_color(t.danger).child(e.clone())),
             None => panel,
         }

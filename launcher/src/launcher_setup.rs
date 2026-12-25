@@ -136,7 +136,6 @@ impl Launcher {
             content_scroll: Scrollbar::default(),
             rubber: glide::Rubber::default(),
             sheet_scroll: Scrollbar::default(),
-            nav_strip: nav_strip::NavStrip::default(),
             settings_pane: gpui::ScrollHandle::new(),
             settings_query: line_edit::LineEdit::new(String::new(), 80, 40),
             settings_query_focus: cx.focus_handle(),
@@ -216,7 +215,6 @@ impl Launcher {
             native_failed_request: None,
             native_tools_install: None,
             native_built_mods: Vec::new(),
-            rooms: Default::default(),
             native_builds: Default::default(),
             native_log: Default::default(),
             confirm_remove: None,
@@ -230,10 +228,10 @@ impl Launcher {
             hue_dragging: false,
             language_menu: false,
             account_menu: false,
-            row_menu: Default::default(),
-            rail: Default::default(),
+            instance_menu: false,
             sheet_tab: Default::default(),
             look: horizon_theme::glass::Glass::default_look(),
+            tint: None,
             menu_closed_at: None,
             wardrobe: None,
             wardrobe_marks: Default::default(),
@@ -289,8 +287,6 @@ impl Launcher {
             servers: servers_page::Servers::new(),
             internet: internet::Internet::new(),
             root_focus: cx.focus_handle(),
-            palette: None,
-            palette_leaving: None,
             toast_seen: None,
             accounts: Accounts::load(),
             auth_status: HashMap::new(),
@@ -337,11 +333,8 @@ impl Launcher {
             download_seen: None,
             home_tab: home_tabs::HomeTab::from_env(),
             mods_back_home: false,
-            home_menu: Default::default(),
-            folder_hovered: false,
             list_hover: None,
             list_menu: None,
-            home_strip: Default::default(),
             instance_mods: Default::default(),
             mod_preview: Default::default(),
             project_icons: Default::default(),
@@ -361,8 +354,6 @@ impl Launcher {
             pack_busy: false,
             pack_log: VecDeque::new(),
             pack_error: None,
-            found_packs: Vec::new(),
-            found_scanning: false,
             starting_pack: None,
             starting_work: None,
             porting: None,
@@ -572,35 +563,19 @@ impl Launcher {
         self.account_menu = false;
     }
 
-    /// Opens Settings straight on the Updates section (in both Glass and Blocky), clearing any
-    /// active Settings search so Updates is always visible and scrolling after layout completes.
-    pub(crate) fn open_settings_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the glass Settings on one of its pages, with its search cleared.
+    pub(crate) fn open_settings(&mut self, section: usize) {
         self.settings_query.set(String::new());
+        self.settings_open(section);
         self.go(Page::Settings);
+    }
+
+    /// Opens Settings straight on Updates: its page in Glass; in Blocky, scrolled to once layout
+    /// completes.
+    pub(crate) fn open_settings_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(glass_settings::UPDATES_SECTION);
         if self.theme.glass {
-            self.settings_pane
-                .scroll_to_top_of_item(glass_settings::UPDATES_SECTION);
             cx.notify();
-            // Next-frame callbacks run before that frame paints: two frames ensures Settings has
-            // laid out its sections before scrolling, then a third refreshes the active nav tab.
-            cx.on_next_frame(window, |_, window, cx| {
-                cx.on_next_frame(window, |this, window, cx| {
-                    if this.theme.glass && this.page == Page::Settings {
-                        this.settings_pane
-                            .scroll_to_top_of_item(glass_settings::UPDATES_SECTION);
-                        cx.notify();
-                        cx.on_next_frame(window, |this, _, cx| {
-                            if this.theme.glass
-                                && this.page == Page::Settings
-                                && this.settings_section(glass_settings::SECTION_COUNT)
-                                    != this.settings_marked
-                            {
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-            });
         } else {
             self.blocks_updates_top.set(None);
             cx.notify();

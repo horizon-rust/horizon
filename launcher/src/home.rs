@@ -712,6 +712,39 @@ fn time_left(spent: Duration, from: usize, done: usize, total: usize) -> Option<
         .then(|| spent.mul_f64(total.saturating_sub(done) as f64 / (done - from) as f64))
 }
 
+impl Launcher {
+    /// "· 120 hours across all instances", beside the play time of the one Play starts.
+    fn total_played_text(&self) -> Option<String> {
+        if matches!(
+            self.selected_game_state(),
+            SelectedGameState::SelectedRunning { .. }
+        ) {
+            return None;
+        }
+        let instance = self.selected_instance()?;
+        instance.last_played?;
+        let time = total_for(instance.played, self.instances.total_played)?;
+        let total = trf("{time} across all instances", &[("time", &time)]);
+        Some(format!("· {total}"))
+    }
+}
+
+/// How long an instance was played, as the mockup writes it: "41 hours", "1 hour", "25 min".
+fn played_for(played: Duration) -> String {
+    match played.as_secs() / 60 {
+        0 => tr("under a minute").into(),
+        m @ 1..=59 => trf("{count} min", &[("count", &m.to_string())]),
+        60..=119 => tr("1 hour").into(),
+        m => trf("{count} hours", &[("count", &(m / 60).to_string())]),
+    }
+}
+
+/// How long all instances were played together, when that reads as more than this one's time.
+fn total_for(played: Duration, total: Duration) -> Option<String> {
+    let time = played_for(total);
+    (total > played && time != played_for(played)).then_some(time)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,5 +765,25 @@ mod tests {
         for s in backend::PrepareStep::ALL {
             assert_eq!(backend::PrepareStep::ALL[s as usize], s);
         }
+    }
+
+    #[test]
+    fn played_time_reads_as_the_mockup_writes_it() {
+        let h = |s: u64| played_for(Duration::from_secs(s));
+        assert_eq!(h(148_000), "41 hours");
+        assert_eq!(h(5_400), "1 hour");
+        assert_eq!(h(1_500), "25 min");
+    }
+
+    #[test]
+    fn the_total_shows_only_when_it_says_more_than_the_instance() {
+        let total = |played: u64, all: u64| {
+            total_for(Duration::from_secs(played), Duration::from_secs(all))
+        };
+        assert_eq!(total(148_000, 432_000).as_deref(), Some("120 hours"));
+        // The only one played, minutes more elsewhere, and a total that could not be read.
+        assert_eq!(total(148_000, 148_000), None);
+        assert_eq!(total(148_000, 148_600), None);
+        assert_eq!(total(148_000, 0), None);
     }
 }

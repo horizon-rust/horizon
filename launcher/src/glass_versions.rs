@@ -331,15 +331,6 @@ impl Launcher {
                 cx.notify();
             }),
         );
-        let wide = self.window_width >= crate::glass_home::SIDE_BY_SIDE;
-        let page_title = ui::page_head(
-            tr("Versions"),
-            tr(
-                "Horizon's Nightly builds, newest first. Your worlds live in the game \
-                folder, so removing a version never touches them.",
-            ),
-        )
-        .mb_0();
         let auto_switch = div()
             .flex()
             .flex_none()
@@ -350,26 +341,7 @@ impl Launcher {
                     .child(tr("Install new versions automatically")),
             )
             .child(auto);
-        let head = if wide {
-            div()
-                .flex()
-                .flex_row()
-                .items_end()
-                .justify_between()
-                .gap(px(20.))
-                .child(page_title)
-                .child(auto_switch)
-                .mb(px(28.))
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(16.))
-                .child(page_title.w_full())
-                .child(auto_switch)
-                .mb(px(28.))
-        };
+        let head = div().flex().justify_end().mb(px(28.)).child(auto_switch);
         // The space they take and Import a game build (not in the mockup): a quiet line above
         // the list.
         let import: AnyElement = if self.importing_build {
@@ -1182,22 +1154,6 @@ impl Launcher {
 }
 
 impl Launcher {
-    /// The tag Home's "What's new" opens: the played build's, else the newest with notes.
-    pub(super) fn whats_new_tag(&self) -> Option<String> {
-        let Load::Ready(list) = &self.releases else {
-            return None;
-        };
-        let has = |r: &&Release| crate::glass_home_tabs::patch_notes(&r.body).is_some();
-        let played = self
-            .selected()
-            .filter(|_| self.selected_instance().is_some_and(|i| i.java.is_none()));
-        list.iter()
-            .filter(has)
-            .find(|r| Some(&r.tag) == played)
-            .or_else(|| list.iter().filter(has).find(|r| r.nightly.is_some()))
-            .map(|r| r.tag.clone())
-    }
-
     /// A card's "What's new" toggle and, opened, its notes by section. None without notes.
     fn glass_whats_new(
         &self,

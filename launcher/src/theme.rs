@@ -145,7 +145,12 @@ pub fn pinned_dark(choice: Appearance) -> Option<bool> {
 /// theme is one look: Horizon's own is the night (an old light appearance became Taiga when the
 /// settings were read).
 pub fn from_settings(settings: &Settings, system: WindowAppearance) -> Theme {
-    let mut theme = Theme::for_appearance(Appearance::Dark, settings.accent, system);
+    in_accent(settings, settings.accent, system)
+}
+
+/// [`from_settings`] in `accent` instead of the player's.
+pub fn in_accent(settings: &Settings, accent: Accent, system: WindowAppearance) -> Theme {
+    let mut theme = Theme::for_appearance(Appearance::Dark, accent, system);
     if let Some(picked) = themes::theme(settings.theme.as_deref()) {
         theme = theme.with_launcher_theme(picked);
     }

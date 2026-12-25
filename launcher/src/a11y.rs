@@ -168,7 +168,6 @@ mod tests {
             .child(ui::solid("sample-more", tr("More"), 36., 14., &t))
             .child(ui::quiet("sample-close", tr("Close"), 36., &t))
             .child(ui::link("sample-notes", tr("Patch notes"), &t))
-            .child(ui::nav_tab("sample-home", tr("Home"), true, &t))
             .child(ui::pill_tab(
                 "sample-mods",
                 tr("Installed mods"),

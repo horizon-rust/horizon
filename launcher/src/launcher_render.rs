@@ -14,7 +14,9 @@ impl Render for Launcher {
                 .child(specimen::render(&t));
         }
         motion::begin_frame();
-        if std::mem::take(&mut self.restyle) {
+        let instance_tint = self.instance_tint();
+        let tinted = std::mem::replace(&mut self.tint, instance_tint) != instance_tint;
+        if std::mem::take(&mut self.restyle) || tinted {
             self.theme = self.settings_theme(window);
         }
         glass_ui::set_on(self.theme.glass);
@@ -138,8 +140,6 @@ impl Render for Launcher {
                 side: t.side,
                 sunset,
                 rains,
-                // The sunset is Home's scenery; elsewhere it is dimmed behind the work.
-                dim: sunset && self.page != Page::Play,
             },
         };
         if self.pushed != Some(pushed) {
@@ -156,21 +156,6 @@ impl Render for Launcher {
             }
             self.backdrop.update(cx, |b, cx| b.set(pushed.back, cx));
         }
-        // Dark: the glass frame over the scene, grounded on one pane; Light keeps the night one
-        // over the dawn.
-        let (topbar, sidebar) = if t.glass {
-            (
-                self.glass_topbar(window, cx),
-                self.glass_rail(window, cx).into_any_element(),
-            )
-        } else {
-            (self.topbar(cx), self.sidebar(window, cx).into_any_element())
-        };
-        let row_menu = if t.glass {
-            self.row_menu(window, cx)
-        } else {
-            None
-        };
         // Past the page's top or end it is pulled a little further, then springs back.
         let pull = self.rubber.shown(window);
         let page = self
@@ -190,12 +175,11 @@ impl Render for Launcher {
                             .w_full()
                             .min_w_0()
                             .px(px(theme::PAGE_GUTTER))
-                            // The glass look's page heads hold their
-                            // own 40 px above the title.
-                            .pt(px(if self.page == Page::Play || t.glass {
-                                0.
-                            } else {
-                                28.
+                            // Level with the glass look's sidebar.
+                            .pt(px(match self.page {
+                                _ if t.glass => frame::MARGIN,
+                                Page::Play => 0.,
+                                _ => 28.,
                             }))
                             .pb(px(48.))
                             .child(content),
@@ -242,8 +226,22 @@ impl Render for Launcher {
             )
             .flex_1()
             .min_h_0()
-            .when(t.glass, |d| d.mt(px(crate::glass::CONTENT_INSET)))
             .child(self.rubber_lift(cx));
+        // Dark: the glass frame over the scene; Light keeps the night one over the dawn.
+        let frame = if t.glass {
+            self.glass_frame(page, cx)
+        } else {
+            let (topbar, sidebar) = (self.topbar(cx), self.sidebar(window, cx));
+            div().relative().flex().size_full().child(sidebar).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(topbar)
+                    .child(page),
+            )
+        };
         let mut root = div()
             .id("root")
             .track_focus(&self.root_focus)
@@ -279,25 +277,6 @@ impl Render for Launcher {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            // ⌘K (Ctrl+K elsewhere) wherever the focus is, even in a field: the palette.
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let k = &ev.keystroke;
-                let command = if cfg!(target_os = "macos") {
-                    k.modifiers.platform
-                } else {
-                    k.modifiers.control
-                        && !line_edit::altgr_text(
-                            &k.modifiers,
-                            k.key_char.as_deref(),
-                            line_edit::ALTGR_IS_CTRL_ALT,
-                        )
-                };
-                if this.theme.glass && command && !k.modifiers.shift && k.key == "k" {
-                    this.palette_toggle(window, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .capture_any_mouse_down(|_, _, _| {
                 KEYBOARD.store(false, Ordering::Relaxed);
                 crate::pad_nav::cancel_pointer_follow();
@@ -317,55 +296,7 @@ impl Render for Launcher {
             .overflow_hidden()
             // First, so it takes a wheel notch before any scroll area does.
             .child(glide::wheel())
-            .child(if t.glass {
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    // The bar and the rail are one solid frame along the window's top and left;
-                    // the page lies on the scene inside it, its corner rounded into the frame.
-                    .child(topbar)
-                    // The page keeps the collapsed rail's room; the rail opens over it, so the
-                    // page never moves or squeezes when the pointer reaches for an instance.
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .min_h_0()
-                            .child(div().flex_none().w(px(frame::RAIL)))
-                            .child(div().flex().flex_col().flex_1().min_w_0().child(page))
-                            // The page's corner rounds into the frame; the opening rail covers it.
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left(px(frame::RAIL))
-                                    .child(crate::glass::fillet()),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left_0()
-                                    .flex()
-                                    .child(sidebar),
-                            ),
-                    )
-            } else {
-                div().relative().flex().size_full().child(sidebar).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(topbar)
-                        .child(page),
-                )
-            });
-        root = root.children(row_menu);
+            .child(frame);
         if self.page == Page::Servers {
             if let Some(dialog) = self.create_dialog(cx) {
                 root = root.child(dialog);
@@ -391,9 +322,6 @@ impl Render for Launcher {
             if let Some(viewer) = self.screenshot_viewer(cx) {
                 root = root.child(viewer);
             }
-        }
-        if let Some(palette) = self.palette_overlay(window, cx) {
-            root = root.child(palette);
         }
         if self.pending_consent.is_some() {
             root = root.child(self.native_consent(cx));
@@ -439,7 +367,7 @@ pub(crate) struct Pushed {
 
 impl Launcher {
     /// Hears the finger leave the trackpad wherever the pointer is: the page's own scroll
-    /// listener hears only what lands over it, and a pull let go over the rail must still
+    /// listener hears only what lands over it, and a pull let go over the sidebar must still
     /// spring back ([`glide::Rubber::lift`]). Paints nothing.
     fn rubber_lift(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();

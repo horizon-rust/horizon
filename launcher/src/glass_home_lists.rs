@@ -9,7 +9,6 @@ use crate::glass_ui::{self as ui, white};
 use gpui::{deferred, ExternalPaths};
 use horizon_launcher::worlds::World;
 use horizon_theme::glass::{fill, ink, radius};
-use std::path::Path;
 use worlds_page::Action;
 
 /// A listener of the launcher's, boxed so a helper can return it.
@@ -43,18 +42,9 @@ impl Launcher {
         self.load_worlds(home.clone(), cx);
         let list = self.worlds.list.clone();
         let mut body = div().flex().flex_col();
-        // What the last back up, copy or delete did, where the mockup's toast would say it.
-        match self.worlds.done.clone() {
-            Some(Ok((message, zip))) => {
-                let open = zip.map(|zip| {
-                    let dir = zip.parent().map(Path::to_path_buf).unwrap_or(zip);
-                    ui::quiet("world-backups", tr("Open backups"), 36., &t)
-                        .on_click(move |_, _, cx| crate::glass_toast::open(cx, &dir))
-                });
-                body = body.child(ui::list_head(message).children(open));
-            }
-            Some(Err(e)) => body = body.child(danger_line(e)),
-            None => {}
+        // Only a failed back up, copy or delete is said.
+        if let Some(Err(e)) = self.worlds.done.clone() {
+            body = body.child(danger_line(e));
         }
         if list.is_empty() {
             let saves = home.join("saves");
@@ -62,16 +52,25 @@ impl Launcher {
                 body.child(
                     ui::empty()
                         .flex()
-                        .gap(px(4.))
+                        .flex_col()
+                        .items_start()
+                        .gap(px(14.))
                         .child(tr(
                             "No worlds yet. Make one in the game and it shows up here.",
                         ))
-                        .child(ui::link("worlds-folder", tr("Open folder"), &t).on_click(
-                            move |_, _, cx| {
+                        .child(
+                            ui::quiet_icon(
+                                "worlds-folder",
+                                Some("folder-01"),
+                                tr("Open folder"),
+                                38.,
+                                &t,
+                            )
+                            .on_click(move |_, _, cx| {
                                 let _ = std::fs::create_dir_all(&saves);
                                 crate::glass_toast::open(cx, &saves);
-                            },
-                        )),
+                            }),
+                        ),
                 ),
             );
         }
@@ -289,7 +288,7 @@ impl Launcher {
     pub(super) fn glass_multiplayer(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
         let instance = self.selected_instance()?;
-        let (home, name) = (instance.home.clone(), instance.name.clone());
+        let home = instance.home.clone();
         self.load_servers(home, cx);
         self.ping_servers(cx);
         let list = self.multiplayer.list.clone();
@@ -300,24 +299,25 @@ impl Launcher {
                 body.child(
                     ui::empty()
                         .flex()
-                        .gap(px(4.))
+                        .flex_col()
+                        .items_start()
+                        .gap(px(14.))
                         .child(tr("No servers saved in this instance."))
                         .child(
-                            ui::link("server-add", tr("Add server"), &t).on_click(toggle_add(cx)),
+                            ui::quiet_icon(
+                                "server-add",
+                                Some("plus-sign"),
+                                tr("Add server"),
+                                38.,
+                                &t,
+                            )
+                            .on_click(toggle_add(cx)),
                         ),
                 ),
             );
         }
-        let count = list.len().to_string();
-        let note = match list.len() {
-            1 => trf("1 server in {name}", &[("name", &name)]),
-            _ => trf(
-                "{count} servers in {name}",
-                &[("count", &count), ("name", &name)],
-            ),
-        };
         body = body.child(
-            ui::list_head(note).child(
+            ui::list_tools().child(
                 ui::quiet_icon("server-add", Some("plus-sign"), tr("Add server"), 36., &t)
                     .on_click(toggle_add(cx)),
             ),

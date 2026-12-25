@@ -73,7 +73,7 @@ fn entry(name: &str, ip: &str) -> Compound {
 }
 
 /// An address as the game connects to it: any case, 25565 when no port is given.
-fn same_address(a: &str, b: &str) -> bool {
+pub fn same_address(a: &str, b: &str) -> bool {
     let norm = |ip: &str| {
         let ip = ip.trim().to_ascii_lowercase();
         ip.strip_suffix(":25565").map(str::to_owned).unwrap_or(ip)

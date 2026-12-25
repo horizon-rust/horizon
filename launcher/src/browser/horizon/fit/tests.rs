@@ -305,36 +305,6 @@ fn game_code_answers_come_from_the_signed_archive_not_a_same_length_edit() {
 }
 
 #[test]
-fn palette_caps_ranked_actions_not_raw_matches_and_keeps_removals() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut index = native(dir.path(), "5.0.0", "palette");
-    let template = index.projects.remove(0);
-    index.projects = (0..10)
-        .map(|i| {
-            let mut p = template.clone();
-            p.name = format!("HUD {i}");
-            p.id = format!("hud_{i}");
-            p.downloads = 100 - i;
-            if i >= 5 {
-                p.versions[0].api = format!("native-1/{PLAYED}/{MIXINS}");
-            }
-            p
-        })
-        .collect();
-    let page = browser(
-        index,
-        LocalFit::for_registry_test(dir.path(), PLAYED, "palette"),
-    );
-    let (found, offers) = page.palette("hud", &["hud_4".to_owned()].into());
-    assert_eq!(
-        found.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-        ["hud_4", "hud_5", "hud_6", "hud_7"]
-    );
-    assert!(!offers.contains_key("hud_4"));
-    assert!(offers["hud_5"].native());
-}
-
-#[test]
 fn install_rechecks_the_pin_after_download_before_publishing() {
     use crate::{backend, instances};
     const CHILD: &str = "HORIZON_TEST_REGISTRY_PIN";

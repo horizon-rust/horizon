@@ -975,11 +975,7 @@ impl Launcher {
                 d.child(
                     div()
                         .flex_none()
-                        .pt(px(if t.glass {
-                            40. - glass::CONTENT_INSET + 5.
-                        } else {
-                            4.
-                        }))
+                        .when(!t.glass, |d| d.pt(px(4.)))
                         .child(self.shop_link("wardrobe-shop", cx)),
                 )
             });
@@ -1363,7 +1359,7 @@ impl Launcher {
             &t,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.go(Page::Settings);
+            this.open_settings(glass_settings::ACCOUNTS_SECTION);
             this.start_sign_in();
             cx.notify();
         }));

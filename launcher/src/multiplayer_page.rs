@@ -15,6 +15,8 @@ pub(super) struct Multiplayer {
     /// The game folder the list is of, and the list as last read with each picture decoded.
     home: Option<PathBuf>,
     pub(super) list: Vec<(Server, Option<Arc<Image>>)>,
+    /// The servers joined from the instance, the last first (`server_history`).
+    pub(super) joined: Vec<horizon_launcher::server_history::Joined>,
     fresh: bool,
     /// Whether a read of `home` has arrived: until then the list is empty, not read.
     arrived: bool,
@@ -113,6 +115,10 @@ impl Launcher {
             &self.links.official_server_previous,
         );
         let read = self.multiplayer.reads.ask();
+        let of = home.clone();
+        let logs = home.clone();
+        let joined = (cx.background_executor())
+            .spawn(async move { horizon_launcher::server_history::joined(&logs) });
         let task = cx.background_executor().spawn(async move {
             server_list::List::load(&home)
                 .servers()
@@ -133,6 +139,13 @@ impl Launcher {
                     this.multiplayer.list = list;
                     this.multiplayer.fresh = true;
                     this.multiplayer.arrived = true;
+                    cx.notify();
+                }
+            });
+            let joined = joined.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.multiplayer.home.as_ref() == Some(&of) {
+                    this.multiplayer.joined = joined;
                     cx.notify();
                 }
             });

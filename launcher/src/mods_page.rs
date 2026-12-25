@@ -66,8 +66,6 @@ pub(super) enum Event {
     AutoUpdated(Vec<String>),
     /// A project page's part, an image or a filter's values (`mods_project`).
     Loaded(super::mods_project::Loaded),
-    /// A search token expires on query change, close or instance/build change.
-    Palette(Weak<()>, Vec<Project>, HashMap<String, horizon::fit::Offer>),
 }
 
 pub(super) struct UpdateOffer {
@@ -201,26 +199,21 @@ pub(super) enum InstallRequest {
     /// A companion package reached from its primary's page: installed as its
     /// own kind, whatever tab is open.
     Companion(Box<Project>),
-    Palette(Box<Project>),
     Installed(SourceId, String),
 }
 
 impl InstallRequest {
     pub(super) fn item(&self) -> (SourceId, &str) {
         match self {
-            Self::Browse(p) | Self::Companion(p) | Self::Palette(p) => (p.source, &p.id),
+            Self::Browse(p) | Self::Companion(p) => (p.source, &p.id),
             Self::Installed(source, id) => (*source, id),
         }
     }
 
     pub(super) fn display_name(&self) -> &str {
         match self {
-            Self::Browse(p) | Self::Companion(p) | Self::Palette(p)
-                if !p.title.trim().is_empty() =>
-            {
-                p.title.trim()
-            }
-            Self::Browse(p) | Self::Companion(p) | Self::Palette(p) => &p.id,
+            Self::Browse(p) | Self::Companion(p) if !p.title.trim().is_empty() => p.title.trim(),
+            Self::Browse(p) | Self::Companion(p) => &p.id,
             Self::Installed(_, id) => id,
         }
     }
@@ -319,7 +312,6 @@ pub(super) struct Mods {
     /// Missing while checking; None when the registry could not be read.
     about: HashMap<String, Option<horizon::fit::About>>,
     discovery: Arc<()>,
-    pub(super) palette_offers: HashMap<String, horizon::fit::Offer>,
     /// The project page, filters and images.
     pub(super) browse: super::mods_project::Browse,
     pub(super) tx: Sender<Event>,
@@ -494,7 +486,6 @@ impl Mods {
             checks: HashMap::new(),
             about: HashMap::new(),
             discovery: Arc::default(),
-            palette_offers: HashMap::new(),
             browse: Default::default(),
             tx,
             rx,
@@ -523,11 +514,6 @@ impl Mods {
     fn install_kind(&self, request: &InstallRequest) -> Option<PackKind> {
         match request {
             InstallRequest::Browse(p) if p.kind == self.kind && p.source == self.source() => {
-                Some(p.kind)
-            }
-            InstallRequest::Palette(p)
-                if p.kind == PackKind::Mod && p.source == SourceId::Horizon =>
-            {
                 Some(p.kind)
             }
             // A companion installs as its own kind (a shader companion of a
@@ -697,7 +683,6 @@ impl Mods {
         if changed {
             self.reset_browse_context();
             self.update_check += 1;
-            self.palette_offers.clear();
             self.instance_id = instance_id;
             self.home = home;
             self.java = java;
@@ -1107,23 +1092,6 @@ impl Launcher {
             changed = true;
             let m = &mut self.mods;
             match event {
-                Event::Palette(search, mut found, offers) => {
-                    // A follow-latest update can land even outside the Mods page.
-                    if search.strong_count() == 0 {
-                        continue;
-                    }
-                    self.mods_load();
-                    found.retain(|project| {
-                        offers.contains_key(&project.id) || self.mods.entry(project).is_some()
-                    });
-                    if self
-                        .palette
-                        .as_mut()
-                        .is_some_and(|p| p.accept_mods(&search, found))
-                    {
-                        self.mods.palette_offers = offers;
-                    }
-                }
                 Event::Found(search, offset, result) if search == m.search => {
                     m.searching = false;
                     m.searched = true;
@@ -1159,9 +1127,6 @@ impl Launcher {
                 Event::Done(result, modpack) => {
                     done = true;
                     m.busy = None;
-                    if let Ok(said) = &result {
-                        crate::glass_toast::say(said.clone());
-                    }
                     m.message = Some(result);
                     m.reload_pending = true;
                     m.installed_list.reset();
@@ -1870,7 +1835,6 @@ impl Launcher {
                 InstallRequest::Browse(p) | InstallRequest::Companion(p) => {
                     self.mods.about(p).and_then(|a| a.offer.clone())
                 }
-                InstallRequest::Palette(_) => self.mods.palette_offers.get(id).cloned(),
                 InstallRequest::Installed(..) => None,
             };
             if offer.is_none() && !matches!(request, InstallRequest::Installed(..)) {
@@ -1896,9 +1860,7 @@ impl Launcher {
         }
         let id = id.to_owned();
         let known = match request {
-            InstallRequest::Browse(p)
-            | InstallRequest::Companion(p)
-            | InstallRequest::Palette(p) => Some(*p),
+            InstallRequest::Browse(p) | InstallRequest::Companion(p) => Some(*p),
             InstallRequest::Installed(..) => None,
         };
         self.mods.message = None;
@@ -2235,12 +2197,6 @@ impl Launcher {
         // that fit change, so look for updates again.
         let plays = self.selected().cloned();
         let build_changed = self.mods.set_build(plays);
-        if target_changed || (self.mods.java.is_none() && build_changed) {
-            if let Some(palette) = &mut self.palette {
-                palette.reset_mods();
-            }
-            self.mods.palette_offers.clear();
-        }
         if self.mods.loaded && !target_changed && self.mods.java.is_none() && build_changed {
             self.mods.updates.clear();
             self.mods_check_updates();
@@ -2383,48 +2339,11 @@ impl Launcher {
             None => installed::remove(&home, id),
         }
         .map(|e| trf("Removed {name}.", &[("name", &e.title)]));
-        if let Ok(said) = &removed {
-            crate::glass_toast::say(said.clone());
-        }
         self.mods.message = Some(removed.clone());
         self.mods.reload_installed();
         self.mods.installed_list.reset();
         self.mods.confirm_remove = None;
         removed
-    }
-
-    /// The palette's search (`glass_palette`): up to four of Horizon's registry mods for `text`,
-    /// answered as [`Event::Palette`]. None for a Java instance, which takes Modrinth's files.
-    pub(super) fn palette_mods(&mut self, text: String, search: Weak<()>) {
-        if self.mods.java.is_some() {
-            return;
-        }
-        let instance = self.selected_instance().cloned();
-        let tx = self.mods.tx.clone();
-        let installed = self
-            .mods
-            .installed
-            .iter()
-            .filter(|e| e.source == SourceId::Horizon && e.kind == PackKind::Mod)
-            .map(|e| e.project.clone())
-            .collect();
-        std::thread::spawn(move || {
-            if search.strong_count() == 0 {
-                return;
-            }
-            let _game = instance
-                .as_ref()
-                .map(|i| horizon_launcher::game_shader_api::for_home(&i.home));
-            let (found, offers) = horizon::fit::Browser::new(instance.as_ref())
-                .map(|b| b.palette(&text, &installed))
-                .unwrap_or_default();
-            let _ = tx.send(Event::Palette(search, found, offers));
-        });
-    }
-
-    /// Whether the selected instance has `p` (the palette's Install or Remove).
-    pub(super) fn mods_has(&self, p: &Project) -> bool {
-        self.mods.entry(p).is_some()
     }
 
     pub(super) fn mods_page(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2691,7 +2610,10 @@ impl Launcher {
             return false;
         }
         if let Some(Ok(done)) = self.mods.message.take() {
-            crate::glass_toast::say(done);
+            // The glass look's lists show what a click did.
+            if !self.theme.glass {
+                crate::glass_toast::say(done);
+            }
         }
         true
     }
@@ -3820,51 +3742,6 @@ mod tests {
                 mods.found_about(&new, p.id.clone(), None);
                 assert!(!mods.checking(&p));
             }
-        });
-    }
-
-    #[gpui::test]
-    fn late_palette_results_cannot_replace_the_reopened_or_retargeted_commands(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::glass_palette::Palette;
-        cx.update(|cx| {
-            let result = || vec![project(PackKind::Mod, SourceId::Horizon)];
-            let stale = Palette::new(cx.focus_handle()).begin_mods("example");
-            let mut palette = Palette::new(cx.focus_handle());
-            let current = palette.begin_mods("example");
-            assert!(palette.accept_mods(&current, result()));
-            assert!(!palette.accept_mods(&stale, Vec::new()));
-            assert_eq!(palette.mods[0].title, "Example");
-            palette.reset_mods();
-            assert!(!palette.accept_mods(&current, result()));
-            assert!(palette.mods.is_empty());
-            let old = palette.begin_mods("example");
-            palette.begin_mods("other");
-            assert!(!palette.accept_mods(&old, result()));
-            assert!(palette.mods.is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn palette_install_is_independent_of_the_active_pack_tab(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            let mut mods = Mods::new(cx);
-            mods.set_kind(PackKind::ResourcePack);
-            let registry_mod = Box::new(project(PackKind::Mod, SourceId::Horizon));
-            let browse = InstallRequest::Browse(registry_mod.clone());
-            let palette = InstallRequest::Palette(registry_mod);
-            assert_eq!(mods.source(), SourceId::Modrinth);
-            assert_eq!(mods.install_kind(&browse), None);
-            let kind = mods.install_kind(&palette).unwrap();
-            let (source, _) = palette.item();
-            assert!(can_install_in(kind, source, None));
-
-            let java = Target {
-                minecraft: "1.21.1".into(),
-                loader: Some("fabric".into()),
-            };
-            assert!(!can_install_in(kind, source, Some(&java)));
         });
     }
 

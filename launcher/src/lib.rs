@@ -58,6 +58,7 @@ pub mod router_port;
 mod run_leases;
 pub mod rust_toolchain;
 pub mod screenshots;
+pub mod server_history;
 pub mod server_list;
 pub mod servers;
 pub mod setup_args;

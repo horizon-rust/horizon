@@ -227,12 +227,6 @@ mod tests {
         ))));
         assert_eq!(browse.name(), "Fast Ore");
 
-        let palette = PendingConsent::Install(InstallRequest::Palette(Box::new(sample_project(
-            "hitbox_plus",
-            "Hitbox Plus",
-        ))));
-        assert_eq!(palette.name(), "Hitbox Plus");
-
         let blank_title = PendingConsent::Install(InstallRequest::Browse(Box::new(
             sample_project("fast_ore", "   "),
         )));

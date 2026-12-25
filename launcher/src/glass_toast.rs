@@ -1,6 +1,5 @@
-//! What the launcher just did, said for 4.2 s (the mockup's `say`): on a wide window (1280 px
-//! and more) a line in the top bar between the pages and the account, right-aligned at 70 %;
-//! narrower, a glass toast along the window's bottom (`hzl-float`, 20 px corners).
+//! What the launcher just did, said for 4.2 s (the mockup's `say`): a small card at the window's
+//! top right.
 //!
 //! Any handler can say something, even one with only `&mut App`: the line waits here and the
 //! launcher's drain (every 80 ms) draws it, then lets it go.
@@ -46,21 +45,9 @@ fn shown(leaving: bool) -> f32 {
     crate::motion::toward("toast", !leaving, crate::motion::POP)
 }
 
-/// `/Users/me/x` as `~/x`, as the mockup writes folders.
-pub(super) fn tilde(path: &Path) -> String {
-    let shown = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && shown.starts_with(&home) => {
-            format!("~{}", &shown[home.len()..])
-        }
-        _ => shown,
-    }
-}
-
-/// Opens `path` in the system's file manager (or its app), and says so.
+/// Opens `path` in the system's file manager (or its app).
 pub(super) fn open(cx: &mut App, path: &Path) {
     cx.open_with_system(path);
-    say(trf("Opened {path}", &[("path", &tilde(path))]));
 }
 
 impl Launcher {
@@ -75,31 +62,9 @@ impl Launcher {
         changed
     }
 
-    /// The top bar's line, on a wide window (`hidden … xl:block`).
-    pub(super) fn toast_in_topbar(&self) -> Option<Div> {
-        (self.window_width >= 1280.).then(|| {
-            let line = current();
-            let p = line.as_ref().map_or(0., |l| shown(l.2));
-            ui::text(13., FontWeight::NORMAL, 0.7)
-                .flex_1()
-                .min_w_0()
-                .pl(px(16.))
-                .text_right()
-                .truncate()
-                .opacity(p)
-                .children(line.map(|l| l.0))
-        })
-    }
-
-    /// The toast along the bottom, on a narrower window (`xl:hidden`), and on any window while
-    /// the consent or owner screen covers the top bar: the root draws it above them. The Blocks
-    /// look has no top bar line, so it always floats there, on its own plate.
+    /// The toast, over every page and screen.
     pub(super) fn toast_float(&self) -> Option<Div> {
         let t = self.theme;
-        let covered = self.asking_consent() || self.asking_owner();
-        if t.glass && self.window_width >= 1280. && !covered {
-            return None;
-        }
         let (said, _, leaving) = current()?;
         let p = shown(leaving);
         let (toast, line) = if t.glass {
@@ -112,12 +77,9 @@ impl Launcher {
         Some(
             div()
                 .absolute()
-                .left(px(16.))
-                .right(px(16.))
-                .bottom(px(16.))
-                // As wide as what it says, in the middle.
-                .flex()
-                .justify_center()
+                .top(px(24.))
+                .right(px(24.))
+                .max_w(px(420.))
                 .child(
                     toast
                         .relative()

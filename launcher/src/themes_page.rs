@@ -83,7 +83,16 @@ impl Launcher {
     /// The theme Settings ask for, under the window's own light or dark: the player's look,
     /// under the launcher theme's sky if they picked one.
     pub(super) fn settings_theme(&self, window: &Window) -> Theme {
-        crate::theme::from_settings(&self.settings, window.appearance())
+        let accent = self.tint.map_or(self.settings.accent, Accent::from_rgb);
+        crate::theme::in_accent(&self.settings, accent, window.appearance())
+    }
+
+    /// The colour the instance gives the glass look, while the player picked neither an accent nor
+    /// a launcher theme.
+    pub(super) fn instance_tint(&self) -> Option<u32> {
+        let own = self.settings.accent != Accent::VIOLET
+            || themes::theme(self.settings.theme.as_deref()).is_some();
+        (!own).then(|| frame::colour_of(self.selected_instance()?))?
     }
 
     /// Picks a launcher theme: the accent picked under the theme left is kept for it, and the
@@ -203,12 +212,7 @@ impl Launcher {
                 })),
             );
         }
-        let note = Some(
-            div()
-                .child(tr("Each theme remembers the accent you pick under it."))
-                .into_any_element(),
-        );
-        ui::setting_row_stacked(tr("Theme"), note, cards.into_any_element())
+        ui::setting_row_stacked(tr("Theme"), None, cards.into_any_element())
     }
 
     /// Reduced motion: follow the system's, hold everything still, or keep it moving.
@@ -314,13 +318,7 @@ impl Launcher {
         index_row(
             0,
             tr("Accent colour"),
-            Some(
-                div()
-                    .child(tr(
-                        "Horizon's violet by default. Every colour keeps text as easy to read.",
-                    ))
-                    .into_any_element(),
-            ),
+            None,
             Some(
                 div()
                     .flex()
@@ -390,29 +388,16 @@ impl Launcher {
                     })),
             )
             .child(self.field(Field::AccentHex, "#6b4bff", 96., cx).ml(px(4.)));
-        let wide = self.window_width >= crate::glass_home::WIDE;
         let control = div()
             .flex()
             .flex_col()
-            .when(wide, |d| d.items_end())
-            .when(!wide, |d| d.items_start())
+            .items_end()
             .gap(px(10.))
             .child(row)
             .when(self.accent_strip, |d| {
                 d.child(self.hue_strip(6., &t, cx).w(px(212.)).h(px(24.)))
             });
-        let note = Some(
-            div()
-                .child(tr(
-                    "Colours the buttons, the switches and the sky. Pick one, or type any hex colour.",
-                ))
-                .into_any_element(),
-        );
-        if wide {
-            ui::setting_row(tr("Accent colour"), note, Some(control.into_any_element()))
-        } else {
-            ui::setting_row_stacked(tr("Accent colour"), note, control.into_any_element())
-        }
+        ui::setting_row(tr("Accent colour"), None, Some(control.into_any_element()))
     }
 
     /// The Glass or Blur row: the mockup's slider (a 6 px track filled in the soft accent, an
@@ -565,13 +550,7 @@ impl Launcher {
         let on = self.settings.performance();
         ui::setting_row(
             tr("Performance mode"),
-            Some(
-                div()
-                    .child(tr(
-                        "Smoother on older computers: a simpler sky and blur, and resizing the window stays smooth.",
-                    ))
-                    .into_any_element(),
-            ),
+            None,
             Some(
                 crate::switch("performance", on, &t)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -682,11 +661,11 @@ impl Launcher {
                     this.theme = this.settings_theme(window);
                     // A failed write keeps the save notice and its retry; the toast must not
                     // claim the old look is gone for good.
-                    crate::glass_toast::say(if saved {
-                        tr("The launcher's look is back to how Horizon ships")
-                    } else {
-                        tr("The launcher's look is reset for now, but it could not be saved")
-                    });
+                    if !saved {
+                        crate::glass_toast::say(tr(
+                            "The launcher's look is reset for now, but it could not be saved",
+                        ));
+                    }
                     cx.notify();
                 }))
                 .into_any_element(),

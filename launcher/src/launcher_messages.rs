@@ -586,10 +586,6 @@ impl Launcher {
                 }
                 Msg::PackDone(result) => self.pack_done(result),
                 Msg::ImportedPacks(asked, packs) => self.packs_read(asked, packs),
-                Msg::FoundPacks(found) => {
-                    self.found_scanning = false;
-                    self.found_packs = found;
-                }
                 // Old versions log their session; it never reaches the window.
                 Msg::Line(_, line) if line.contains("Session ID is") => {}
                 Msg::Line(job, line) => {

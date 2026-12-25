@@ -267,6 +267,7 @@ fn chinese_translations_are_complete() {
         "25 GB",
         "50 GB",
         "Ctrl K",
+        "Discord",
         "Esc",
         "Horizon",
         "Horizon SMP",

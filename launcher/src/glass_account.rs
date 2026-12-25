@@ -10,28 +10,17 @@ use horizon_theme::glass::{ink, radius};
 
 impl Launcher {
     pub(super) fn glass_account(&mut self, cx: &mut Context<Self>) -> Div {
-        let wide = self.window_width >= crate::glass_home::WIDE;
         // Signed out, "who plays" would only repeat the Microsoft card's call to sign in.
         if self.accounts.selected().is_none() {
             return div().child(self.glass_microsoft_card(cx).w_full());
         }
         let left = self.glass_who_plays();
         let right = self.glass_microsoft_card(cx);
-        if wide {
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.))
-                .child(left.flex_1().min_w(px(280.)).p(px(20.)))
-                .child(right.flex_none().w(px(360.)))
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .child(left.w_full().min_w_0().p(px(20.)))
-                .child(right.w_full())
-        }
+        div()
+            .flex()
+            .gap(px(8.))
+            .child(left.flex_1().min_w(px(280.)).p(px(20.)))
+            .child(right.flex_none().w(px(360.)))
     }
 
     /// The player now.
@@ -66,7 +55,7 @@ impl Launcher {
                     div()
                         .font_family(horizon_theme::glass::DISPLAY_FONT)
                         .font_weight(FontWeight::SEMIBOLD)
-                        // A compact summary: the top bar and the account rows name the
+                        // A compact summary: the sidebar and the account rows name the
                         // player too, so this is no page headline.
                         .text_size(px(22.))
                         .line_height(px(28.))

@@ -511,132 +511,46 @@ impl Launcher {
             }
             _ => tr("Play downloads the game from Mojang the first time, with the Java it needs."),
         };
-        // One made in the launcher can switch what it plays; the game's home and modpacks
-        // play what they were made with.
-        let switches = editing.is_none_or(|i| i.kind == instances::Kind::Own);
-        let kinds = [NewKind::Horizon, NewKind::Vanilla, NewKind::Modded];
-        let names: Vec<&str> = loaders().iter().map(|l| l.name()).collect();
-        let modded = match names.split_last() {
-            Some((last, [])) => last.to_string(),
-            Some((last, rest)) => trf(
-                "{first} or {last}",
-                &[("first", &rest.join(", ")), ("last", last)],
-            ),
-            None => String::new(),
-        };
-        let mut cards = Vec::new();
-        for k in kinds {
-            let (id, title, note) = match k {
-                NewKind::Horizon => (
-                    "horizon",
-                    tr("Horizon"),
-                    tr("Minecraft rebuilt in Rust, with Horizon mods").to_string(),
-                ),
-                NewKind::Vanilla => (
-                    "vanilla",
-                    tr("Vanilla"),
-                    tr("Minecraft as Mojang ships it").to_string(),
-                ),
-                NewKind::Modded => ("modded", tr("Modded"), modded.clone()),
-            };
-            let tile = match k {
-                NewKind::Modded => div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(42.))
-                    .rounded(px(11.))
-                    .bg(white(fill::BUTTON))
-                    .child(ui::icon("puzzle", 21., white(0.85)))
-                    .into_any_element(),
-                _ => self.auto_mark(k, loader, 42.),
-            };
-            let card = choice(format!("new-kind-{id}"), k == kind, &t)
-                .items_center()
-                .gap(px(14.))
-                .p(px(12.))
-                .child(tile)
-                .child(choice_text(title, note));
-            cards.push(if !switches {
-                card.cursor_default().when(k != kind, |c| c.opacity(0.5))
-            } else {
-                card.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.pick_kind(k, cx);
-                    cx.notify();
-                }))
-            });
-        }
-        // A modpack becomes an instance by being imported, on the Mods page. Edit offers it too,
-        // as the mockup's does.
-        let import = (!self.instances.dialog.as_ref().is_some_and(|d| d.busy)).then(|| {
+        // The default instance was removed: the way back to its worlds, where a player who
+        // misses it looks to add one.
+        let removed = self.instances.removed.clone();
+        let busy = self.instances.dialog.as_ref().is_some_and(|d| d.busy);
+        let restore = removed.filter(|_| editing.is_none() && !busy).map(|name| {
             keyboard(
                 div()
-                    .id("instance-import")
+                    .id("instance-restore")
                     .relative()
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .h(px(40.))
-                    .px(px(8.))
+                    .p(px(8.))
                     .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .font_family(horizon_theme::glass::FONT)
-                    .text_size(px(14.))
-                    .text_color(white(ink::BODY))
-                    .hover(|s| s.text_color(white(ink::FULL)))
                     .child(ui::back_tint(radius::CONTROL, white(fill::ROW_HOVER)))
-                    .child(ui::icon("package-01", 18., white(ink::BODY)).relative())
-                    .child(div().relative().child(tr("Import a modpack…"))),
+                    .child(ui::icon("refresh", 18., white(ink::BODY)).relative())
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                ui::text(14., FontWeight::NORMAL, ink::FULL)
+                                    .truncate()
+                                    .child(trf("Restore {name}", &[("name", &name)])),
+                            )
+                            .child(
+                                ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
+                                    .child(tr("You removed it. Its worlds are still here.")),
+                            ),
+                    ),
                 &t,
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.instances.close_dialog();
-                this.show_modpack(None);
+                this.restore_default();
                 cx.notify();
             }))
         });
-        // The default instance was removed: the way back to its worlds, where a player who
-        // misses it looks to add one.
-        let removed = self.instances.removed.clone();
-        let restore = removed
-            .filter(|_| editing.is_none() && import.is_some())
-            .map(|name| {
-                keyboard(
-                    div()
-                        .id("instance-restore")
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .p(px(8.))
-                        .rounded(px(radius::CONTROL))
-                        .cursor_pointer()
-                        .child(ui::back_tint(radius::CONTROL, white(fill::ROW_HOVER)))
-                        .child(ui::icon("refresh", 18., white(ink::BODY)).relative())
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    ui::text(14., FontWeight::NORMAL, ink::FULL)
-                                        .truncate()
-                                        .child(trf("Restore {name}", &[("name", &name)])),
-                                )
-                                .child(
-                                    ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
-                                        .child(tr("You removed it. Its worlds are still here.")),
-                                ),
-                        ),
-                    &t,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.restore_default();
-                    cx.notify();
-                }))
-            });
         div()
             .id("instance-aside")
             .flex()
@@ -689,17 +603,8 @@ impl Launcher {
                     .line_height(px(20.))
                     .child(note),
             )
-            .child(
-                div()
-                    .mt(px(32.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .children(cards),
-            )
             .child(div().flex_1().min_h(px(32.)))
             .children(restore)
-            .children(import)
     }
 }
 

@@ -124,6 +124,26 @@ impl Launcher {
         let left = self.download_left();
         let steps = self.preparing.then(|| self.steps(&version, left));
 
+        if t.glass {
+            // The sidebar has the instance and Play, and the instance sheet the rest.
+            fn any(el: impl IntoElement) -> AnyElement {
+                el.into_any_element()
+            }
+            let failed = self.client_error.clone();
+            let notices = [
+                self.prepare_notice(cx).map(any),
+                self.held_notice(cx).map(any),
+                self.stable_failed_notice().map(any),
+                failed.map(|e| any(glass_home::play_notice(e, &t))),
+                steps.map(any),
+                self.glass_build_notice(cx).map(any),
+                (self.crash.clone()).map(|crash| any(self.crash_notice(crash, cx))),
+                self.api_notice(cx).map(any),
+                (self.stale_list.clone()).map(|text| any(notice(text, &t))),
+            ];
+            return self.glass_home(notices.into_iter().flatten().collect(), cx);
+        }
+
         // Not prepared: an owner can have Horizon download Minecraft from Mojang; without an
         // owner there is nothing to play, so signing in comes first.
         let first = (!prepared && !self.preparing)
@@ -230,13 +250,10 @@ impl Launcher {
         let mut rows = div()
             .flex()
             .flex_col()
-            // The glass look's sidebar ⋮ menu holds what the Instance row offers.
-            .children((!t.glass).then(|| self.instance_row(1, cx)).flatten())
-            // The glass look keeps these in the instance sheet (`glass_sheet.rs`).
-            .children((!t.glass).then(|| self.export_panel(cx)).flatten())
-            .children((!t.glass).then(|| self.launch_panel(cx)).flatten())
-            // The glass look keeps Maximum memory in the instance's Edit dialog.
-            .children((!t.glass).then(|| self.memory_row(cx)).flatten());
+            .children(self.instance_row(1, cx))
+            .children(self.export_panel(cx))
+            .children(self.launch_panel(cx))
+            .children(self.memory_row(cx));
         rows = match &java {
             Some(java) => rows.child(index_row(
                 2,
@@ -252,9 +269,6 @@ impl Launcher {
                 None,
                 &t,
             )),
-            // The glass look's Overview ends with the screenshots and the patch log: Prepare is in
-            // Play's ⋯ menu, the Minecraft folder in the folder menu, signing in in the top bar.
-            None if t.glass => rows,
             None => rows
                 .child(index_row(
                     2,
@@ -276,181 +290,159 @@ impl Launcher {
             )),
         };
         // The top bar shows who plays; a row only when there is something to do about it: no
-        // account that owns the game (Play needs one), or offline. The glass look's top bar has
-        // Sign in with Microsoft and says Offline itself.
-        if !t.glass {
-            if self.owner == Some(false) {
-                rows = rows.child(index_row(
-                    5,
-                    tr("Microsoft account"),
-                    Some(
-                        div()
-                            .child(format!("{}.", tr(account::NEEDS_OWNER)))
-                            .into_any_element(),
-                    ),
-                    Some(
-                        microsoft::sign_in_button("gate-sign-in", &t)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.sign_in_to_play();
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ),
-                    &t,
-                ));
-            } else if self.accounts.selected().is_none() && account::client_id().is_some() {
-                rows = rows.child(index_row(
-                    5,
-                    tr("Playing offline"),
-                    Some(
-                        div()
-                            .child(tr("Online servers need a Microsoft account."))
-                            .into_any_element(),
-                    ),
-                    Some(
-                        button("accounts", "Accounts…", Kind::Ghost, &t)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.go(Page::Settings);
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ),
-                    &t,
-                ));
-            }
+        // account that owns the game (Play needs one), or offline.
+        if self.owner == Some(false) {
+            rows = rows.child(index_row(
+                5,
+                tr("Microsoft account"),
+                Some(
+                    div()
+                        .child(format!("{}.", tr(account::NEEDS_OWNER)))
+                        .into_any_element(),
+                ),
+                Some(
+                    microsoft::sign_in_button("gate-sign-in", &t)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.sign_in_to_play();
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                &t,
+            ));
+        } else if self.accounts.selected().is_none() && account::client_id().is_some() {
+            rows = rows.child(index_row(
+                5,
+                tr("Playing offline"),
+                Some(
+                    div()
+                        .child(tr("Online servers need a Microsoft account."))
+                        .into_any_element(),
+                ),
+                Some(
+                    button("accounts", "Accounts…", Kind::Ghost, &t)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.go(Page::Settings);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                &t,
+            ));
         }
 
-        // The glass look's head (the mockup's `HomeView`) replaces the banner; the preparation's
-        // steps stay right under it, where the player looks after pressing Play.
-        let banner = if t.glass {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(24.))
-                .child(self.glass_home_head(&tag, prepared, cx))
-                .children(steps)
-                .children(self.glass_build_notice(cx))
-        } else {
-            let hero = match &java {
-                // Its own game: the Minecraft version and the loader, never Horizon's.
-                Some(j) => {
-                    let game = match &j.loader {
-                        Some(l) => format!("{version} · {} {}", l.kind.name(), l.version),
-                        None => version.clone(),
-                    };
-                    self.hero("", &game, true, cx)
-                }
-                None => self.hero(&tag, &version, prepared, cx),
-            };
-            let actions = self.home_actions(prepared || java.is_some(), java.is_some(), cx);
-            // The banner: the hero and the Play row over the sky (`sky.rs`), or over the player's
-            // own picture under a veil of the page colour. It reaches the content's edges and the top
-            // bar.
-            let veil = |angle: f32, from: f32, to: f32, at: f32| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .bg(gpui::linear_gradient(
-                        angle,
-                        gpui::linear_color_stop(t.page.opacity(from), 0.),
-                        gpui::linear_color_stop(t.page.opacity(to), at),
-                    ))
-            };
-            // At the window's size (`picture_cache`): a chosen picture may be far bigger.
-            let side = picture_cache::Look::Fit(self.window_side());
-            let picture = self
-                .home_background()
-                .and_then(|path| self.picture(&path, side, cx))
-                .map(|image| {
-                    [
-                        gpui::img(image)
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Cover)
-                            .into_any_element(),
-                        veil(90., 0.82, 0., 0.62).into_any_element(),
-                        veil(180., 0., 0.75, 1.).into_any_element(),
-                    ]
-                });
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .justify_end()
-                .min_h(px(340.))
-                .mx(px(-theme::PAGE_GUTTER))
-                .px(px(theme::PAGE_GUTTER))
-                .pb(px(28.))
-                .gap(px(24.))
-                .overflow_hidden()
-                .children(picture.into_iter().flatten())
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .items_end()
-                        .gap(px(32.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(28.))
-                                .child(hero)
-                                .child(actions)
-                                // The preparation's steps right under Play, where the player looks
-                                // after pressing it, not below the fold (arismoko/horizon#666).
-                                .children(steps),
-                        )
-                        // Notes and friends are Horizon's.
-                        .children(java.is_none().then(|| self.home_card(&tag, cx))),
-                )
+        let hero = match &java {
+            // Its own game: the Minecraft version and the loader, never Horizon's.
+            Some(j) => {
+                let game = match &j.loader {
+                    Some(l) => format!("{version} · {} {}", l.kind.name(), l.version),
+                    None => version.clone(),
+                };
+                self.hero("", &game, true, cx)
+            }
+            None => self.hero(&tag, &version, prepared, cx),
         };
+        let actions = self.home_actions(prepared || java.is_some(), java.is_some(), cx);
+        // The banner: the hero and the Play row over the sky (`sky.rs`), or over the player's
+        // own picture under a veil of the page colour. It reaches the content's edges and the top
+        // bar.
+        let veil = |angle: f32, from: f32, to: f32, at: f32| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(gpui::linear_gradient(
+                    angle,
+                    gpui::linear_color_stop(t.page.opacity(from), 0.),
+                    gpui::linear_color_stop(t.page.opacity(to), at),
+                ))
+        };
+        // At the window's size (`picture_cache`): a chosen picture may be far bigger.
+        let side = picture_cache::Look::Fit(self.window_side());
+        let picture = self
+            .home_background()
+            .and_then(|path| self.picture(&path, side, cx))
+            .map(|image| {
+                [
+                    gpui::img(image)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .into_any_element(),
+                    veil(90., 0.82, 0., 0.62).into_any_element(),
+                    veil(180., 0., 0.75, 1.).into_any_element(),
+                ]
+            });
+        let banner = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .min_h(px(340.))
+            .mx(px(-theme::PAGE_GUTTER))
+            .px(px(theme::PAGE_GUTTER))
+            .pb(px(28.))
+            .gap(px(24.))
+            .overflow_hidden()
+            .children(picture.into_iter().flatten())
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_end()
+                    .gap(px(32.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(28.))
+                            .child(hero)
+                            .child(actions)
+                            // The preparation's steps right under Play, where the player looks
+                            // after pressing it, not below the fold (arismoko/horizon#666).
+                            .children(steps),
+                    )
+                    // Notes and friends are Horizon's.
+                    .children(java.is_none().then(|| self.home_card(&tag, cx))),
+            );
         let mut page = div()
             .flex()
             .flex_col()
             .gap(px(28.))
             .child(banner)
-            .children((!t.glass).then(|| self.prepare_notice(cx)).flatten());
-        // Home's Stable Update failed, its one retry included: its offer is gone until the list
-        // is read again, so Home says why.
-        let stable_failed = self.install_error.as_ref().filter(|(tag, _)| {
-            self.stable_failed
-                .as_ref()
-                .is_some_and(|failed| failed.tag == *tag)
-        });
-        if let Some((_, e)) = stable_failed {
-            page = page.child(notice(
-                format!("{} {e}", tr("Couldn't download Horizon.")),
-                &t,
-            ));
-        }
+            .children(self.prepare_notice(cx))
+            .children(self.stable_failed_notice());
         // On the instance, before its tabs: what crashed and the way back into the game.
         if let Some(crash) = self.crash.clone() {
             page = page.child(self.crash_notice(crash, cx));
         }
         page = page.children(self.api_notice(cx));
         page = page.children(self.stale_list.clone().map(|text| notice(text, &t)));
-        page = if t.glass {
-            // What Play still needs (and an open export or launch panel), above the tabs.
-            page.child(rows).child(self.glass_home_tabs(cx))
-        } else {
-            page.child(self.home_tabs(rows, cx))
-        };
-        if !t.glass {
-            page = page.children(self.held_notice(cx));
-            page = page.children(
+        page.child(self.home_tabs(rows, cx))
+            .children(self.held_notice(cx))
+            .children(
                 self.client_error
                     .clone()
                     .map(|error| notice(tr(&error).into(), &t)),
-            );
-        }
-        page
+            )
+    }
+
+    /// Home's Stable Update failed, its one retry included: its offer is gone until the list is
+    /// read again, so Home says why.
+    fn stable_failed_notice(&self) -> Option<Div> {
+        let (tag, e) = self.install_error.as_ref()?;
+        let failed = self.stable_failed.as_ref()?;
+        (failed.tag == *tag).then(|| {
+            notice(
+                format!("{} {e}", tr("Couldn't download Horizon.")),
+                &self.theme,
+            )
+        })
     }
 
     /// The last preparation's error, with what can be done about it: Reinstall a version deleted

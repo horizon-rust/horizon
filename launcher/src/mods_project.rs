@@ -1540,7 +1540,7 @@ impl Launcher {
         let current = &gallery[shot];
         // The plate's own.
         let corners = if glass_ui::on() {
-            crate::glass::SECTION_RADIUS
+            horizon_theme::glass::radius::PANEL
         } else {
             0.
         };

@@ -505,43 +505,10 @@ impl Browser {
         }
     }
 
-    /// The command palette never starts a download while the player types.
+    /// What installing `id` would take, without downloading anything to check it.
     pub fn offer(&self, id: &str) -> Option<Offer> {
         let p = self.loaded.index.project(id)?;
         self.candidate(p, false)?.offer
-    }
-
-    /// The palette matches titles in download order. Apply its cap to commands, not
-    /// matches: an unchecked result is only actionable if it can be removed.
-    pub fn palette(
-        &self,
-        query: &str,
-        installed: &std::collections::HashSet<String>,
-    ) -> (Vec<Project>, HashMap<String, Offer>) {
-        let index = &self.loaded.index;
-        let mut matches: Vec<_> = index
-            .projects
-            .iter()
-            .filter(|p| {
-                kind_of(&p.kind) == Some(Kind::Mod) && p.name.to_lowercase().contains(query)
-            })
-            .collect();
-        matches.sort_by_key(|p| std::cmp::Reverse(p.downloads));
-        let mut found = Vec::new();
-        let mut offers = HashMap::new();
-        for p in matches {
-            if !installed.contains(&p.id) {
-                let Some(offer) = self.candidate(p, false).and_then(|c| c.offer) else {
-                    continue;
-                };
-                offers.insert(p.id.clone(), offer);
-            }
-            found.push(project_of(index, p).expect("filtered to registry mods"));
-            if found.len() == 4 {
-                break;
-            }
-        }
-        (found, offers)
     }
 
     pub fn about(&self, id: &str, download: bool) -> Option<About> {
