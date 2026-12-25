@@ -202,9 +202,9 @@ impl Game<'_> {
                 [key.0, key.1, key.2],
             );
         }
-        self.crafter_eject(key, facing, result, &recipe);
+        self.crafter_eject(key, facing, result, &recipe, &grid);
         for rest in remainders.into_iter().flatten() {
-            self.crafter_eject(key, facing, rest, &recipe);
+            self.crafter_eject(key, facing, rest, &recipe, &grid);
         }
         // One of each input used, from the slots that held one: a part in front may have handed
         // the output on into an empty slot of this grid.
@@ -228,7 +228,15 @@ impl Game<'_> {
         Ok(())
     }
     /// `CrafterBlock.dispenseItem`: into the container in front, else out as an item.
-    fn crafter_eject(&mut self, pos: Pos, facing: Direction, stack: ItemStack, recipe: &str) {
+    /// `used` is the grid as the craft began: a mod's part may hand output back into it.
+    fn crafter_eject(
+        &mut self,
+        pos: Pos,
+        facing: Direction,
+        stack: ItemStack,
+        recipe: &str,
+        used: &[Option<ItemStack>],
+    ) {
         let target = offset(pos, facing);
         let mut rest = stack;
         let side = facing.opposite();
@@ -243,7 +251,7 @@ impl Game<'_> {
                 return;
             }
             self.spawn_dispensed(pos, facing, rest, 6);
-            self.crafter_crafted_notice(pos, facing, recipe);
+            self.crafter_crafted_notice(pos, facing, recipe, used);
             return;
         }
         self.with_container_at(target, side, |game, into| match into {
@@ -261,10 +269,16 @@ impl Game<'_> {
             return;
         }
         self.spawn_dispensed(pos, facing, rest, 6);
-        self.crafter_crafted_notice(pos, facing, recipe);
+        self.crafter_crafted_notice(pos, facing, recipe, used);
     }
     /// The trigger and the sound and particle events after an ejected result.
-    fn crafter_crafted_notice(&mut self, pos: Pos, facing: Direction, recipe: &str) {
+    fn crafter_crafted_notice(
+        &mut self,
+        pos: Pos,
+        facing: Direction,
+        recipe: &str,
+        used: &[Option<ItemStack>],
+    ) {
         // The crafter crafts in its scheduled tick, outside any player's turn,
         // and a server has no player of its own: each of the level's players
         // the trigger reaches hears it in their own turn.
@@ -272,18 +286,13 @@ impl Game<'_> {
         if !near.is_empty() {
             const TRIGGER: &str = "minecraft:crafter_recipe_crafted";
             let id = horizon_client::crafting::qualified(recipe);
-            // `CrafterBlockEntity.getItems`, before the craft takes its share.
-            let used = match self.world.block_entities.get(&pos) {
-                Some(BlockEntity::Crafter(c)) => c.items.clone(),
-                _ => Default::default(),
-            };
             let me = horizon_client::lan::playerdata::ints_uuid(self.acting_uuid());
             if self.player.is_some() && !self.lan_acting_fake && near.contains(&me) {
-                self.trigger_recipe_crafted(TRIGGER, &id, &used);
+                self.trigger_recipe_crafted(TRIGGER, &id, used);
             }
             let guests = self.lan.iter().flat_map(|h| h.hub.guests.iter());
             for conn in witness_turns(&near, guests) {
-                self.as_guest(conn, |g| g.trigger_recipe_crafted(TRIGGER, &id, &used));
+                self.as_guest(conn, |g| g.trigger_recipe_crafted(TRIGGER, &id, used));
             }
         }
         self.dispenser_event(1049, pos, 0);
@@ -713,6 +722,7 @@ mod tests {
                 Direction::East,
                 ItemStack::new("minecraft:pumpkin_pie", 3),
                 "minecraft:pumpkin_pie",
+                &[],
             );
             let cart = game.carts.first().expect("the cart is still there");
             assert_eq!(cart.items[0].as_ref().map(|s| s.count), Some(3));
@@ -726,6 +736,7 @@ mod tests {
             Direction::East,
             ItemStack::new("minecraft:pumpkin_pie", 3),
             "minecraft:pumpkin_pie",
+            &[],
         );
         let boat = game.boats.first().expect("the boat is still there");
         assert_eq!(boat.items[0].as_ref().map(|s| s.count), Some(3));
@@ -754,6 +765,7 @@ mod tests {
             Direction::Down,
             ItemStack::new("minecraft:pumpkin_pie", 9),
             "minecraft:pumpkin_pie",
+            &[],
         );
         assert_eq!(game.composter_level([pos.0, pos.1, pos.2]), Some(1));
         let dropped: Vec<(String, u32)> = game
