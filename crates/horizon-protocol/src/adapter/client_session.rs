@@ -6549,6 +6549,71 @@ mod tests {
         }
     }
 
+    /// A freezing splash potion (46) in an inventory slot reaches both clients with no base potion, and with its
+    /// colour and custom effect. 26.3 also gets the custom name, which 1.21.1 has no field for.
+    #[test]
+    fn a_freezing_potion_in_a_slot_keeps_its_colour_effect_and_name() {
+        use crate::adapter::pinned_ids::item::SPLASH_POTION;
+        use crate::item::{Component, Slot, Stack, component::POTION_CONTENTS};
+        let contents = |potion: Option<i32>, name: Option<&str>| {
+            let mut rest = Writer::new();
+            // One effect (5), level 1 for 100 ticks: not ambient, with particles and an icon, hiding none.
+            for v in [1, 5, 0, 100] {
+                rest.varint(v);
+            }
+            for v in [false, true, true, false] {
+                rest.bool(v);
+            }
+            rest.bool(name.is_some());
+            if let Some(name) = name {
+                rest.string(name);
+            }
+            Component::Potion {
+                potion,
+                color: Some(0x0011_2233),
+                rest: rest.data,
+            }
+        };
+        for (version, name) in [
+            (ServerVersion::V26_3, Some("Frost")),
+            (ServerVersion::V1_21_1, None),
+        ] {
+            let mut potion = Stack::new(SPLASH_POTION, 1);
+            potion
+                .added
+                .push((POTION_CONTENTS, contents(Some(46), Some("Frost"))));
+            let packet = play::Clientbound::SetPlayerInventory(play::SetPlayerInventory {
+                slot: 0,
+                item: Some(potion),
+            });
+            let sent = old_in_play(version)
+                .clientbound(&packet.encode())
+                .unwrap()
+                .unwrap();
+            let mut r = Reader::new(&sent);
+            r.varint().unwrap();
+            if version == ServerVersion::V1_21_1 {
+                // container_set_slot: the window, the state and the slot.
+                r.i8().unwrap();
+                r.varint().unwrap();
+                r.i16().unwrap();
+            } else {
+                r.varint().unwrap();
+            }
+            let stack = {
+                let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
+                Slot::read(&mut r).unwrap().unwrap()
+            };
+            assert_eq!((stack.item, stack.count), (SPLASH_POTION, 1), "{version:?}");
+            assert_eq!(
+                stack.component(POTION_CONTENTS),
+                Some(&contents(None, name)),
+                "{version:?}"
+            );
+            assert_eq!(r.remaining(), 0, "{version:?}");
+        }
+    }
+
     /// An enchanted stack sent as the cursor or an inventory slot reaches a 1.21.1 client with its enchantments
     /// renumbered once: `slot_sync` copies the stack bytes and `down` renumbers them, so mending (the client's 1,
     /// 26.3's 2) is neither dropped as the pinned 1 nor sent as another enchantment.
