@@ -195,6 +195,35 @@ fn a_save_whose_arrivals_file_is_not_written_fails() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn failed_arrivals_quarantine_prevents_autosave_success_until_retry() {
+    with_region(|server, _region, _| {
+        let path = file(server);
+        std::fs::create_dir_all(&path).unwrap();
+        server.portals.loaded = false;
+        server.load_portal_arrivals();
+        let uuid = cow_leaves(server, 930, Dim::Nether);
+        server.message = None;
+        let error = server.save_game_with(false).unwrap_err().to_string();
+        assert!(error.contains("horizon_portal_arrivals.dat"), "{error}");
+        server.finish_player_autosaves(true).unwrap();
+        assert!(server.message.is_none());
+        assert!(path.is_dir());
+
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"damaged arrivals").unwrap();
+        server.save_game_with(false).unwrap();
+        server.finish_player_autosaves(true).unwrap();
+        assert!(server.message.is_some());
+        assert_eq!(on_their_way(server, &[uuid]), [true]);
+        assert_eq!(
+            std::fs::read(path.with_extension("dat.corrupt")).unwrap(),
+            b"damaged arrivals"
+        );
+    });
+}
+
 /// What the last ticks before a stop sent to a region and to the server, which neither will take in a tick.
 #[test]
 #[ignore = "daily"]

@@ -2684,8 +2684,7 @@ impl Game<'_> {
         }
     }
 
-    /// An error when the last write of the file failed. The metadata writer forgets that with its next file, and a
-    /// save without these entities is not complete.
+    /// A failed quarantine never reached the metadata writer. It too makes the save incomplete.
     pub(super) fn check_portal_arrivals_saved(&self) -> horizon_client::Result<()> {
         if self.regions.tasks.arrivals.write_failed() {
             let path = self.arrivals_path();

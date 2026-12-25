@@ -3856,6 +3856,8 @@ pub struct SaveDir {
     /// never enter the level's active or validated set. Unset until the saved
     /// file has been read, so a failed read is not taken for no tickets.
     inactive_mod_tickets: Mutex<Option<Vec<Tag>>>,
+    /// Never replace attachments we could neither load nor move aside. A fresh load can recover.
+    attachments_blocked: Mutex<bool>,
     professions: std::sync::RwLock<Option<Arc<crate::mobs::villager::ResolvedProfessions>>>,
     /// Tickets taken on each POI position (`PoiRecord.freeTickets`), installed
     /// by the game before it queues a save; `None` until the first install, when
@@ -4001,30 +4003,31 @@ fn is_portal_ticket(ticket: &Tag) -> bool {
 }
 impl SaveDir {
     /// This dimension's server-owned mod attachments: `data/horizon/attachments.dat`, Horizon's
-    /// own namespace. A file that doesn't read is moved aside to `attachments.dat.corrupt`, with
-    /// a warning, and the level opens without them (as vanilla's `SavedDataStorage` starts a
-    /// saved data over when its file is broken), so the next save can't overwrite it.
+    /// own namespace. A broken file is moved aside under an unused `.dat.corrupt` name before
+    /// the level starts over without its attachments. If that fails, protect the original.
     pub fn load_attachments(&self) -> horizon_mod_runtime::attachments::Attachments {
+        let mut blocked = self.attachments_blocked.lock().unwrap();
         let path = self.attachments_path();
-        let data = match try_read_dat(&path) {
+        *blocked = false;
+        let why = match try_read_dat(&path) {
             Err(DatIssue::Missing) => return Default::default(),
-            Ok(root) => match root.get("data") {
-                Some(Tag::Compound(data)) => Ok(data.clone()),
-                _ => Err("no data compound".to_owned()),
+            Ok(Tag::Compound(mut root)) => match root.remove(&JavaString::from("data")) {
+                Some(Tag::Compound(data)) => {
+                    return horizon_mod_runtime::attachments::Attachments::from_nbt(data);
+                }
+                _ => "no data compound".to_owned(),
             },
-            Err(DatIssue::Unreadable(why)) => Err(why),
+            Ok(_) => "no data compound".to_owned(),
+            Err(DatIssue::Unreadable(why)) => why,
         };
-        data.map(horizon_mod_runtime::attachments::Attachments::from_nbt)
-            .unwrap_or_else(|why| {
-                let aside = path.with_extension("dat.corrupt");
-                log::warn!(
-                    "{}: {why}; mod attachments start over, the file is kept as {}",
-                    path.display(),
-                    aside.display()
-                );
-                let _ = fs::rename(&path, &aside);
-                Default::default()
-            })
+        if let Err(error) = set_aside_unreadable(&path, &why) {
+            *blocked = true;
+            log::error!(
+                "{}: cannot set aside mod attachments: {error}",
+                path.display()
+            );
+        }
+        Default::default()
     }
 
     /// Save this dimension's server-owned mod attachments; nothing while it has none and never had.
@@ -4032,9 +4035,18 @@ impl SaveDir {
         &self,
         attachments: &horizon_mod_runtime::attachments::Attachments,
     ) -> Result<()> {
-        let path = self.attachments_path();
+        // Encode before taking the file lock: a mod's codec may run here.
         let data = attachments.to_nbt();
-        if data.is_empty() && !path.exists() {
+        let blocked = self.attachments_blocked.lock().unwrap();
+        let path = self.attachments_path();
+        if *blocked {
+            return Err(format!(
+                "{}: unreadable mod attachments not set aside",
+                path.display()
+            )
+            .into());
+        }
+        if data.is_empty() && !path.try_exists()? {
             return Ok(());
         }
         write_dat(
@@ -4134,6 +4146,7 @@ impl SaveDir {
             outstanding: Default::default(),
             tables: OnceLock::new(),
             inactive_mod_tickets: Mutex::new(None),
+            attachments_blocked: Mutex::new(false),
             professions: Default::default(),
             poi_taken: Default::default(),
             trusted_fluid_load: false,
@@ -6291,7 +6304,7 @@ impl LevelDat {
         }
     }
 
-    /// Set `flag` when this file could not be written: a later file that is written clears the writer's error.
+    /// Set `flag` when this file could not be written, so its owner can retry it.
     pub fn set_on_failure(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.set_on_failure = Some(flag);
         self
@@ -6304,21 +6317,23 @@ impl LevelDat {
     }
 
     fn write(self) -> Result<()> {
+        self.write_with_path().1
+    }
+
+    fn write_with_path(self) -> (PathBuf, Result<()>) {
         let written = if self.atomic {
             write_dat_atomic(&self.path, self.tag)
         } else {
             write_dat(&self.path, self.tag)
         };
-        if let Err(error) = written {
+        if written.is_err() {
             if let Some(flag) = self.set_on_failure {
                 flag.store(true, std::sync::atomic::Ordering::Release);
             }
-            return Err(error);
-        }
-        if let Some(path) = self.remove_after_write {
+        } else if let Some(path) = self.remove_after_write {
             let _ = fs::remove_file(path);
         }
-        Ok(())
+        (self.path, written)
     }
 }
 
@@ -6327,7 +6342,7 @@ struct DatWriter {
     done: mpsc::Receiver<DatWriteResult>,
     thread: std::thread::JoinHandle<()>,
 }
-type DatWriteResult = std::result::Result<(), String>;
+type DatWriteResult = (PathBuf, std::result::Result<(), String>);
 
 /// One FIFO writer for the world's metadata files, so the autosave does not compress and
 /// write `level.dat` on the tick thread. Each tag is built on the caller's thread from the
@@ -6337,7 +6352,8 @@ type DatWriteResult = std::result::Result<(), String>;
 pub struct DatWrites {
     writer: Option<DatWriter>,
     pending: usize,
-    error: Option<String>,
+    /// None means the writer stopped without reporting which queued files landed.
+    errors: BTreeMap<Option<PathBuf>, String>,
 }
 
 impl DatWrites {
@@ -6351,7 +6367,8 @@ impl DatWrites {
                 .name("horizon-world-writer".into())
                 .spawn(move || {
                     for dat in receive {
-                        let _ = results.send(dat.write().map_err(|e| e.to_string()));
+                        let (path, result) = dat.write_with_path();
+                        let _ = results.send((path, result.map_err(|e| e.to_string())));
                     }
                 }) {
                 Ok(thread) => {
@@ -6368,120 +6385,87 @@ impl DatWrites {
                 }
             }
         }
-        let Some(send) = self.writer.as_ref().map(|writer| writer.send.clone()) else {
-            return match dat.write() {
+        let dat = if let Some(writer) = &self.writer {
+            match writer.send.send(dat) {
                 Ok(()) => {
-                    self.error = None;
-                    Ok(())
+                    self.pending += 1;
+                    return Ok(());
                 }
-                Err(error) => {
-                    self.error = Some(error.to_string());
-                    Err(error)
+                Err(mpsc::SendError(dat)) => {
+                    // Collect any results the stopped writer did deliver before falling back.
+                    self.collect(true);
+                    if let Some(writer) = self.writer.take() {
+                        drop(writer.send);
+                        let _ = writer.thread.join();
+                    }
+                    dat
                 }
-            };
+            }
+        } else {
+            dat
         };
-        match send.send(dat) {
-            Ok(()) => {
-                self.pending += 1;
-                Ok(())
-            }
-            Err(mpsc::SendError(dat)) => {
-                // The writer stopped: collect what it reported, drop it, and write here.
-                // Whatever it had queued and did not write is gone, so the save reports that
-                // rather than waiting on a count that can no longer reach zero.
-                self.drain();
-                if let Some(writer) = self.writer.take() {
-                    drop(writer.send);
-                    let _ = writer.thread.join();
-                }
-                self.pending = 0;
-                match dat.write() {
-                    Ok(()) => {
-                        self.error = None;
-                        Ok(())
-                    }
-                    Err(error) => {
-                        self.error = Some(error.to_string());
-                        Err(error)
-                    }
-                }
-            }
-        }
+        let (path, result) = dat.write_with_path();
+        self.record(path, result.as_ref().err().map(ToString::to_string));
+        result
     }
 
-    /// Whether every write queued so far is on the disk. Unlike [`Self::flush`] this does not
-    /// wait: a failure stays latched until a later write succeeds (or [`Self::clear_error`] is
-    /// called after a synchronous replacement write or world close).
+    /// Whether every queued write has landed. A pending retry may still repair a previous
+    /// failure; once drained, only a successful replacement of the same file clears it.
     pub fn writes_finished(&mut self) -> Result<bool> {
-        self.drain();
-        if let Some(error) = &self.error {
-            return Err(error.clone().into());
+        self.collect(false);
+        if self.pending != 0 {
+            return Ok(false);
         }
-        Ok(self.pending == 0)
+        self.check_errors()?;
+        Ok(true)
     }
 
     /// Wait for every write queued so far, reporting any unrecovered failure.
     pub fn flush(&mut self) -> Result<()> {
-        self.collect();
-        if let Some(error) = &self.error {
+        self.collect(true);
+        self.check_errors()
+    }
+
+    fn check_errors(&self) -> Result<()> {
+        if let Some((_, error)) = self.errors.first_key_value() {
             return Err(error.clone().into());
         }
         Ok(())
     }
 
-    /// Clear a latched write failure after a synchronous replacement write succeeded or the
-    /// world closed.
+    /// Clear latched failures after synchronous replacement or world close.
     pub fn clear_error(&mut self) {
-        self.error = None;
+        self.errors.clear();
     }
 
-    fn collect(&mut self) {
-        let Some(writer) = &self.writer else {
-            return;
-        };
-        let mut pending = std::mem::take(&mut self.pending);
-        while pending > 0 {
-            match writer.done.recv() {
-                Ok(Ok(())) => {
-                    self.error = None;
-                    pending -= 1;
-                }
-                Ok(Err(error)) => {
-                    log::warn!("Horizon: {error}");
-                    self.error = Some(error);
-                    pending -= 1;
-                }
-                Err(_) => {
-                    self.error = Some("the world metadata writer stopped".into());
-                    self.pending = 0;
-                    return;
-                }
-            }
+    fn record(&mut self, path: PathBuf, error: Option<String>) {
+        if let Some(error) = error {
+            let error = format!("{}: {error}", path.display());
+            log::warn!("Horizon: {error}");
+            self.errors.insert(Some(path), error);
+        } else {
+            self.errors.remove(&Some(path));
         }
-        self.pending = 0;
     }
 
-    /// Collect the results of writes that already finished, without waiting for the rest.
-    fn drain(&mut self) {
-        let Some(writer) = &self.writer else {
-            return;
-        };
+    fn collect(&mut self, wait: bool) {
         while self.pending > 0 {
-            match writer.done.try_recv() {
-                Ok(Ok(())) => {
-                    self.error = None;
+            let done = &self.writer.as_ref().unwrap().done;
+            let result = if wait {
+                done.recv().map_err(|_| mpsc::TryRecvError::Disconnected)
+            } else {
+                done.try_recv()
+            };
+            match result {
+                Ok((path, result)) => {
+                    self.record(path, result.err());
                     self.pending -= 1;
                 }
-                Ok(Err(error)) => {
-                    log::warn!("Horizon: {error}");
-                    self.error = Some(error);
-                    self.pending -= 1;
-                }
-                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.error = Some("the world metadata writer stopped".into());
+                    self.errors
+                        .insert(None, "the world metadata writer stopped".into());
                     self.pending = 0;
-                    return;
                 }
             }
         }
@@ -6638,6 +6622,9 @@ fn stage_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<PathBuf> 
 
 /// The unreadable file `path` moved to an unused `.dat.corrupt` name, so that a new one can take its place.
 pub fn set_aside_unreadable(path: &Path, why: &str) -> Result<()> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(format!("{}: {why}; it is not a file", path.display()).into());
+    }
     let aside = unused_corrupt_name(path)?;
     fs::rename(path, &aside).map_err(|e| format!("{}: {why}; {e}", path.display()))?;
     log::warn!(
@@ -6649,13 +6636,18 @@ pub fn set_aside_unreadable(path: &Path, why: &str) -> Result<()> {
 }
 
 fn unused_corrupt_name(bad: &Path) -> Result<PathBuf> {
-    Ok((0u32..)
-        .map(|n| match n {
+    for n in 0..=u32::MAX {
+        let candidate = match n {
             0 => bad.with_extension("dat.corrupt"),
             _ => bad.with_extension(format!("dat.corrupt.{n}")),
-        })
-        .find(|candidate| fs::symlink_metadata(candidate).is_err())
-        .ok_or("no unused name for an unreadable file")?)
+        };
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err("no unused name for an unreadable file".into())
 }
 
 fn stage_dat_bytes_at(temporary: &Path, bytes: &[u8], durable: bool) -> Result<()> {
