@@ -1334,7 +1334,7 @@ fn list_row_impl(
         hover_fill(&id, radius::ROW, 0., fill::ROW_HOVER)
     };
     let d = div()
-        .id(id.clone())
+        .id(id)
         .relative()
         .flex()
         .items_center()
@@ -1533,7 +1533,6 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
     });
     let d = match kind {
         Kind::Primary => {
-            let id2 = id.clone();
             let accent2 = self::accent2();
             d.cut_straight()
                 .bg(grad(135., color(look.accent), color(accent2)))
@@ -1555,7 +1554,7 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
                         inset: false,
                     }]))
                 })
-                .child(sheen(&id2, radius::CONTROL))
+                .child(sheen(&id, radius::CONTROL))
         }
         Kind::Secondary => d
             .bg(white(fill::BUTTON))

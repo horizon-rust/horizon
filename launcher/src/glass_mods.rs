@@ -872,7 +872,7 @@ impl Launcher {
                             ui::text(13., FontWeight::NORMAL, 0.75)
                                 .flex_1()
                                 .min_w_0()
-                                .child(c.title.clone()),
+                                .child(c.title),
                         )
                         .child(right),
                 );

@@ -4,6 +4,7 @@
 use crate::i18n::trf;
 use crate::{account, mojang, sources};
 use horizon_platform::{prepare, prepared_files};
+pub use horizon_release_sign::dist_store::ReleaseSource;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -724,33 +725,52 @@ const FRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// The signed lists for one operation ([`crate::dist::snapshot`]), refreshed first when the last
 /// refresh is older than [`FRESH`] (`fresh`: always). A refresh that fails keeps the record, so
 /// offline still works; without a record its error is said.
-fn release_list_with(fresh: bool) -> Result<crate::dist::Snapshot, String> {
+fn release_list_with(fresh: bool) -> Result<(crate::dist::Snapshot, ReleaseSource), String> {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let due = fresh || {
         let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
         last.is_none_or(|t| t.elapsed() >= FRESH)
     };
-    let refreshed = if due {
-        let refreshed = crate::dist::refresh();
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-        refreshed
-    } else {
-        Ok(())
-    };
-    // An invalid `HORIZON_DIST` fails both the same way: said once.
-    crate::dist::snapshot().map_err(|e| match refreshed {
-        Err(why) if why != e => format!("{e} ({why})"),
-        _ => e,
-    })
+    let stored = || crate::dist::snapshot().map(|s| (s, ReleaseSource::Stored));
+    if !due {
+        return stored();
+    }
+    let refreshed = crate::dist::refresh();
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    match refreshed {
+        // Keep the snapshot that was checked, not a later read of a possibly different record.
+        Ok(r) => Ok((r.snapshot, r.release_source)),
+        // An invalid `HORIZON_DIST` fails both the same way: said once.
+        Err(why) => stored().map_err(|e| if why == e { e } else { format!("{e} ({why})") }),
+    }
 }
 
 pub(crate) fn release_list() -> Result<crate::dist::Snapshot, String> {
-    release_list_with(false)
+    release_list_with(false).map(|(snapshot, _)| snapshot)
+}
+
+/// A window may display a stored list, but only a confirmed one clears a failed Stable offer.
+pub struct ReleaseCatalog {
+    pub builds: Vec<Release>,
+    pub source: ReleaseSource,
+}
+
+pub fn release_catalog() -> Result<ReleaseCatalog, String> {
+    let (snapshot, source) = release_list_with(false)?;
+    Ok(ReleaseCatalog {
+        builds: game_releases(snapshot.releases()?),
+        source,
+    })
 }
 
 /// The game's builds as the bases list them now, never only the record.
 pub fn releases_from_network() -> Result<Vec<Release>, String> {
-    Ok(game_releases(release_list_with(true)?.releases()?))
+    let (snapshot, source) = release_list_with(true)?;
+    let list = snapshot.releases()?;
+    if source == ReleaseSource::Stored {
+        return Err("No host confirmed the saved releases list.".into());
+    }
+    Ok(game_releases(list))
 }
 
 /// The tags in `list` that pass `keep`, newest first, with the file named `asset`.
@@ -799,7 +819,7 @@ fn is_launcher_tag(tag: &str) -> bool {
 /// The newest Nightly with a build for this platform is current. Launcher, SDK and tool tags
 /// are left out.
 pub fn releases() -> Result<Vec<Release>, String> {
-    Ok(game_releases(release_list()?.releases()?))
+    Ok(release_catalog()?.builds)
 }
 
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
@@ -1368,7 +1388,6 @@ fn install_release(release: &Release, progress: impl Fn(f32)) -> Result<(), Stri
             "{tag} has no build for the selected game architecture.",
             &[("tag", tag)],
         )
-        .to_string()
     };
     let snapshot = crate::dist::snapshot()?;
     let (listed, releases) = (
@@ -4361,7 +4380,7 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
 /// page's Refresh).
 pub fn releases_and_updates(
     fresh: bool,
-    on_releases: impl FnOnce(Result<Vec<Release>, String>),
+    on_releases: impl FnOnce(Result<ReleaseCatalog, String>),
 ) -> Result<Updates, String> {
     releases_and_updates_with(
         || release_list_with(fresh),
@@ -4372,18 +4391,18 @@ pub fn releases_and_updates(
 }
 
 fn releases_and_updates_with(
-    load: impl FnOnce() -> Result<crate::dist::Snapshot, String>,
+    load: impl FnOnce() -> Result<(crate::dist::Snapshot, ReleaseSource), String>,
     installed: impl FnOnce() -> Vec<String>,
     launchers: impl FnOnce(&horizon_release_sign::dist::Releases) -> Vec<Release>,
-    on_releases: impl FnOnce(Result<Vec<Release>, String>),
+    on_releases: impl FnOnce(Result<ReleaseCatalog, String>),
 ) -> Result<Updates, String> {
     let snapshot = load();
-    let list = match snapshot
+    let (list, source) = match snapshot
         .as_ref()
         .map_err(String::clone)
-        .and_then(|s| s.releases())
+        .and_then(|(s, source)| s.releases().map(|list| (list, *source)))
     {
-        Ok(list) => list,
+        Ok(found) => found,
         Err(e) => {
             on_releases(Err(e.clone()));
             return Err(e);
@@ -4393,7 +4412,10 @@ fn releases_and_updates_with(
     let installed_versions = installed();
     let horizon = horizon_update(&releases, &installed_versions)
         .or_else(|| architecture_update(&releases, &installed_versions));
-    on_releases(Ok(releases));
+    on_releases(Ok(ReleaseCatalog {
+        builds: releases,
+        source,
+    }));
     Ok(Updates {
         horizon,
         launcher: launcher_update(&launchers(list)),
@@ -4965,7 +4987,7 @@ pub fn update_work_dir() -> PathBuf {
 }
 
 /// How long a stage whose process has gone is kept: the installer may still be working from it.
-/// The window marks it when it hands it over ([`mark_handed_over`]), so this counts from there.
+/// The window marks it when it hands it over ([`PendingUpdate::hand_over`]), so this counts from there.
 const STAGE_GRACE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 const HANDED_OVER: &str = "handed-over";
 const UNPACKED: &str = "unpacked";
@@ -5020,11 +5042,49 @@ pub fn remove_stage(work: &Path, payload: &Path) {
     }
 }
 
-/// The window is about to start the installer for `staged`: from here its folder is in use by a
-/// process no other launcher can tell from its name.
-pub fn mark_handed_over(staged: &Staged) {
-    if let Some(stage) = stage_folder(&update_work_dir(), &staged.payload) {
-        let _ = fs::write(stage.join(HANDED_OVER), b"");
+/// Owns the exact directory created by this worker, even during download or a data move.
+struct StageDirectory {
+    path: PathBuf,
+    handed_over: bool,
+}
+
+impl Drop for StageDirectory {
+    fn drop(&mut self) {
+        if !self.handed_over {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// The worker, its queued message and the window pass this single cleanup owner along.
+pub struct PendingUpdate {
+    directory: StageDirectory,
+    staged: Staged,
+}
+
+impl PendingUpdate {
+    pub(crate) fn prepare(
+        work: &Path,
+        fill: impl FnOnce(&Path) -> Result<Staged, String>,
+    ) -> Result<Self, String> {
+        let directory = StageDirectory {
+            path: new_stage_folder(work)?,
+            handed_over: false,
+        };
+        let staged = fill(&directory.path)?;
+        Ok(Self { directory, staged })
+    }
+
+    pub(crate) fn hand_over(
+        mut self,
+        spawn: impl FnOnce(&Staged) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Other launchers cannot identify the installer by the worker's PID. Start the
+        // grace period before spawning, but leave cleanup armed until the spawn succeeds.
+        let _ = fs::write(self.directory.path.join(HANDED_OVER), b"");
+        spawn(&self.staged)?;
+        self.directory.handed_over = true;
+        Ok(())
     }
 }
 
@@ -5158,18 +5218,15 @@ pub(crate) fn already_in_place(installed: Option<&str>, tag: &str) -> bool {
 /// working; `restart` starts the new one. When the file there already is that release or
 /// a newer one (updated from the command line or another window), there is nothing to do.
 pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
-    if let Some(staged) = stage_update(release, &progress)? {
-        let work = update_work_dir();
+    if let Some(pending) = stage_update(release, &progress)? {
         let target = update_target();
-        let placed = lock_update(&update_lock_file(&target)).and_then(|_lock| {
-            // An installer may have put this release in while this one downloaded.
-            if already_in_place(installed_launcher_version(&target).as_deref(), &staged.tag) {
-                return Ok(());
-            }
-            place_checked(&work, &staged, place_staged)
-        });
-        remove_stage(&work, &staged.payload);
-        placed?;
+        let _lock = lock_update(&update_lock_file(&target))?;
+        // An installer may have put this release in while this one downloaded.
+        let staged = &pending.staged;
+        if !already_in_place(installed_launcher_version(&target).as_deref(), &staged.tag) {
+            let work = pending.directory.path.parent().expect("stage under work");
+            place_checked(work, staged, place_staged)?;
+        }
     }
     progress(1.0);
     Ok(())
@@ -5179,7 +5236,10 @@ pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), Stri
 /// ([`place_checked`] does, in this process or in the installer `update_handoff` starts), in a new
 /// stage folder that no other launcher writes to. None when the file there already is that release
 /// or a newer one.
-pub fn stage_update(release: &Release, progress: impl Fn(f32)) -> Result<Option<Staged>, String> {
+pub fn stage_update(
+    release: &Release,
+    progress: impl Fn(f32),
+) -> Result<Option<PendingUpdate>, String> {
     let target = launcher_version(&release.tag).unwrap_or("0");
     if installed_launcher_version(&update_target())
         .is_some_and(|v| v != VERSION && compare_launcher_versions(&v, target).is_ge())
@@ -5191,18 +5251,17 @@ pub fn stage_update(release: &Release, progress: impl Fn(f32)) -> Result<Option<
         launcher_pinned(&crate::dist::snapshot()?, &release.tag, &own_tag(), asset)?;
     let work = update_work_dir();
     remove_abandoned_stages(&work, std::time::SystemTime::now(), process_alive);
-    let stage = new_stage_folder(&work)?;
-    // The proof stays with the stage: the handoff checks it again with the roles of its day.
-    let staged = [horizon_release_sign::SUMS, horizon_release_sign::SIGNATURE]
-        .iter()
-        .zip(&proof)
-        .try_for_each(|(name, bytes)| fs::write(stage.join(name), bytes))
-        .map_err(|e| e.to_string())
-        .and_then(|()| fill_stage(&stage, &release.tag, &pinned, &progress));
-    if staged.is_err() {
-        let _ = fs::remove_dir_all(&stage);
-    }
-    staged.map(Some)
+    PendingUpdate::prepare(&work, |stage| {
+        // The proof stays with the stage: the handoff checks it again with the roles of its day.
+        for (name, bytes) in [horizon_release_sign::SUMS, horizon_release_sign::SIGNATURE]
+            .into_iter()
+            .zip(proof)
+        {
+            fs::write(stage.join(name), bytes).map_err(|e| e.to_string())?;
+        }
+        fill_stage(stage, &release.tag, &pinned, &progress)
+    })
+    .map(Some)
 }
 
 /// The launcher archive `asset` of `tag`, as the snapshot offers it ([`offered_launcher`]), with
@@ -5630,6 +5689,50 @@ mod tests {
             "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         ]);
         assert_eq!(get_bytes(&local).unwrap(), b"body");
+    }
+
+    #[test]
+    fn offline_releases_stay_visible_but_only_a_host_can_confirm_the_same_build_again() {
+        use horizon_release_sign::dist_store::{refresh, Anchor};
+        let keys = crate::dist::tests::Keys::new();
+        let roles = keys.roles(1);
+        let anchor = Anchor {
+            root: keys.root(),
+            chain: &[&roles],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bases = ["https://dl.example/{tag}/{file}".to_owned()];
+        let bytes = keys.releases_at(
+            1,
+            1,
+            serde_json::json!([{
+                "tag": "v0.3.0", "title": "Stable", "sums": "0".repeat(64), "files": []
+            }]),
+        );
+        let check = |online: bool| {
+            let result = refresh(dir.path(), &anchor, &bases, |url, _| {
+                if online && url.ends_with("/releases.json") {
+                    Ok(bytes.clone())
+                } else {
+                    Err("offline".into())
+                }
+            })
+            .unwrap();
+            let mut shown = None;
+            releases_and_updates_with(
+                || Ok((result.snapshot, result.release_source)),
+                Vec::new,
+                launcher_releases_in,
+                |catalog| shown = Some(catalog.unwrap()),
+            )
+            .unwrap();
+            let catalog = shown.unwrap();
+            assert_eq!(catalog.builds[0].tag, "v0.3.0");
+            catalog.source
+        };
+        assert_eq!(check(true), ReleaseSource::Network);
+        assert_eq!(check(false), ReleaseSource::Stored);
+        assert_eq!(check(true), ReleaseSource::Network);
     }
 
     /// A launcher installs only when its `SHA256SUMS` is the one the list pins and is signed for

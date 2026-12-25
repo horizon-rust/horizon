@@ -57,7 +57,7 @@ impl Render for Launcher {
         self.args_focused = self.args_focus.is_focused(window);
         self.proxy_focused = self.proxy_focus.is_focused(window);
         self.cert_focused = self.cert_focus.is_focused(window);
-        self.settings_query_focused = self.settings_query_focus.is_focused(window);
+        self.settings_pane.note_focus(window);
         let size = window.viewport_size();
         self.window_width = f32::from(size.width);
         self.window_long_side = f32::from(size.width).max(f32::from(size.height));
@@ -446,7 +446,6 @@ impl Launcher {
         gpui::canvas(
             |_, _, _| (),
             move |_, _, window, _| {
-                let this = this.clone();
                 window.on_mouse_event(move |ev: &gpui::ScrollEvent, phase, _, cx| {
                     if phase.bubble()
                         && matches!(

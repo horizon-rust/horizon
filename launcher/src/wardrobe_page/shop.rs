@@ -384,13 +384,15 @@ impl Launcher {
 
     /// What each slot shows now: what the account wears, then the open offer's items.
     fn shop_tried(&self, me: &Me, c: &Catalogue) -> BTreeMap<String, String> {
-        let items: Vec<&str> = (self.shop.selected.iter())
+        let tried = self
+            .shop
+            .selected
+            .iter()
             .flat_map(|id| unpack(id, c, me))
-            .collect();
-        let tried = items.into_iter().filter_map(|id| {
-            let e = c.items.iter().find(|e| e.id == id)?;
-            Some((e.slot.as_str(), e.id.as_str()))
-        });
+            .filter_map(|id| {
+                let e = c.items.iter().find(|e| e.id == id)?;
+                Some((e.slot.as_str(), e.id.as_str()))
+            });
         rules::try_on(&me.equipped, tried)
     }
 

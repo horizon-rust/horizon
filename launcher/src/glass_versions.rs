@@ -313,13 +313,8 @@ impl Launcher {
             .collect()
     }
 
-    /// The glass Versions page; `on_disk` and `used` as `versions_page` measured them.
-    pub(super) fn glass_versions(
-        &self,
-        on_disk: &dyn Fn(&String) -> Option<u64>,
-        used: u64,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The glass Versions page, with the current scan's total.
+    pub(super) fn glass_versions(&self, used: u64, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let auto = switch("versions-auto-install", self.settings.auto_install(), &t).on_click(
             cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -440,7 +435,6 @@ impl Launcher {
                 "Native mod builds",
                 &native_mods::is_native,
                 None,
-                on_disk,
                 cx,
             ))
             .children(self.glass_local_builds(
@@ -450,7 +444,6 @@ impl Launcher {
                     "Unsigned: you picked these programs yourself, and Horizon can't \
                     check where they came from. Updates never replace them.",
                 )),
-                on_disk,
                 cx,
             ));
         // Installed versions the release list doesn't hold (it failed, came back empty, or no
@@ -470,7 +463,6 @@ impl Launcher {
                 Some(tr(
                     "Not in Horizon's version list right now. You can still play or remove them.",
                 )),
-                on_disk,
                 cx,
             ));
         }
@@ -537,14 +529,7 @@ impl Launcher {
                     latest,
                     older,
                     outdated,
-                } => self.glass_build_card(
-                    &releases[*index],
-                    *latest,
-                    *older,
-                    *outdated,
-                    on_disk,
-                    cx,
-                ),
+                } => self.glass_build_card(&releases[*index], *latest, *older, *outdated, cx),
                 Row::Group {
                     minecraft,
                     builds,
@@ -622,7 +607,6 @@ impl Launcher {
                                             !*outdated && k == 0,
                                             !*outdated && k == 1,
                                             *outdated,
-                                            on_disk,
                                             cx,
                                         )
                                     })),
@@ -724,7 +708,6 @@ impl Launcher {
         latest: bool,
         older: bool,
         outdated: bool,
-        on_disk: &dyn Fn(&String) -> Option<u64>,
         cx: &mut Context<Self>,
     ) -> Div {
         let release = release.clone();
@@ -750,7 +733,6 @@ impl Launcher {
                 title,
                 &mut line,
                 CardBadges { latest, outdated },
-                on_disk,
                 right,
             )
             .children(notes);
@@ -774,7 +756,6 @@ impl Launcher {
         title: String,
         line: &mut String,
         badges: CardBadges,
-        on_disk: &dyn Fn(&String) -> Option<u64>,
         right: AnyElement,
     ) -> Div {
         let t = self.theme;
@@ -801,7 +782,7 @@ impl Launcher {
             // The Installed badge says it is here; the line says nothing plays it yet.
             add(tr("No instance plays it").to_string());
         }
-        if let Some(n) = on_disk(&tag.to_string()) {
+        if let Some(n) = self.version_scan.size(tag) {
             add(trf("{size} on disk", &[("size", &megabytes(n))]));
         }
         let error = self
@@ -1053,7 +1034,6 @@ impl Launcher {
         title: &str,
         is: &dyn Fn(&str) -> bool,
         notice_: Option<&str>,
-        on_disk: &dyn Fn(&String) -> Option<u64>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let tags: Vec<String> = self
@@ -1105,7 +1085,6 @@ impl Launcher {
                     title,
                     &mut line,
                     CardBadges::default(),
-                    on_disk,
                     right,
                 ));
             }

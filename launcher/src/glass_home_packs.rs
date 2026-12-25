@@ -200,7 +200,7 @@ impl Launcher {
         ui::list_row_static(key, hovered || confirming, hover, &t)
             .a11y_name(pack.title.clone())
             .child(picture(icon, "package-01"))
-            .child(ui::list_text(pack.title.clone(), note.join(" · ")))
+            .child(ui::list_text(pack.title, note.join(" · ")))
             .children(remove.map(|r| div().relative().child(r)))
             .child(toggle.relative())
     }
@@ -295,7 +295,7 @@ impl Launcher {
                             .line_height(px(18.))
                             .pt(px(8.))
                             .truncate()
-                            .child(shot.name.clone()),
+                            .child(shot.name),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.screenshots.viewing = Some(i);

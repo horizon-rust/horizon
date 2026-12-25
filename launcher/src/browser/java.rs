@@ -391,7 +391,7 @@ impl Job<'_> {
             dependency: dependency && old.as_ref().is_none_or(|o| o.dependency),
             verdict: Some(check.verdict.label().to_owned()),
             skipped,
-            namespaces: check.namespaces.clone(),
+            namespaces: check.namespaces,
             required_deps: version.required.clone(),
             pinned_deps: Default::default(),
         };

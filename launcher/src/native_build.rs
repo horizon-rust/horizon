@@ -252,8 +252,7 @@ impl Launcher {
             "These native mods can't be read, so they can't be allowed: {mods}. \
              Remove or reinstall them, then build again.",
             &[("mods", &unreadable.join(", "))],
-        )
-        .to_string();
+        );
         self.refuse_native_build(id.to_owned(), error);
         self.native_unreadable = native_status::unreadable_files(home);
         true

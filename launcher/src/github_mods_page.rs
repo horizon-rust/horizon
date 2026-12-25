@@ -704,7 +704,7 @@ impl Launcher {
         // Canceling its prompt turns `mod.<id>` off: only a row that may switch it asks.
         if native && row.switch && self.settings.native_mods_allowed_at.is_none() {
             let id = row.id.clone();
-            let display_name = display_name.clone();
+
             right = right
                 .child(blocks::badge(tr("Needs permission"), t.muted, &t))
                 .child(

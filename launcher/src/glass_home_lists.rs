@@ -178,7 +178,6 @@ impl Launcher {
         )
         .tooltip(ui::tip(tr("More for this world")))
         .on_click(cx.listener({
-            let key = key.clone();
             move |this, event: &ClickEvent, _, cx| {
                 if !this.closed_by_this_press(event) {
                     this.list_menu = match this.list_menu.take() {

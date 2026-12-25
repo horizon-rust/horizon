@@ -641,7 +641,7 @@ pub(super) fn prepare<'a>(
         )?;
         patched
     } else {
-        workspace.clone()
+        workspace
     };
     let applied = started.elapsed();
     if loop_count > 0 {

@@ -1,6 +1,40 @@
 //! Quick play, joining a friend, and the blocky look's Versions page.
 use super::*;
 
+/// Keep showing known sizes for builds still installed while the new scan runs.
+#[derive(Default)]
+pub(super) struct VersionScan {
+    installed: Vec<String>,
+    generation: u64,
+    sizes: HashMap<String, u64>,
+}
+
+impl VersionScan {
+    fn begin(&mut self, installed: &[String]) -> Option<u64> {
+        if self.installed == installed {
+            return None;
+        }
+        self.generation += 1;
+        installed.clone_into(&mut self.installed);
+        self.sizes.retain(|tag, _| installed.contains(tag));
+        (!installed.is_empty()).then_some(self.generation)
+    }
+
+    pub(super) fn finish(&mut self, generation: u64, sizes: HashMap<String, u64>) {
+        if generation == self.generation {
+            self.sizes = sizes;
+        }
+    }
+
+    pub(super) fn size(&self, tag: &str) -> Option<u64> {
+        self.sizes.get(tag).copied()
+    }
+
+    fn total(&self) -> u64 {
+        self.sizes.values().sum()
+    }
+}
+
 impl Launcher {
     /// Join a friend: a code field and Join, which starts the game straight
     /// into the friend's world (errors show in the game).
@@ -77,12 +111,7 @@ impl Launcher {
 
     /// One installed build made here on the Versions page, a native build or an imported one:
     /// what it was made from, and Use and Remove.
-    pub(crate) fn local_build_row(
-        &self,
-        tag: &str,
-        on_disk: &dyn Fn(&String) -> Option<u64>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(crate) fn local_build_row(&self, tag: &str, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let selected = self.selected().map(String::as_str) == Some(tag);
         let mut meta = Vec::new();
@@ -94,7 +123,7 @@ impl Launcher {
             meta.push(trf("Game files from {base}", &[("base", &base)]));
             meta.push(about.file);
         }
-        if let Some(n) = on_disk(&tag.to_string()) {
+        if let Some(n) = self.version_scan.size(tag) {
             meta.push(trf("{size} on disk", &[("size", &megabytes(n))]));
         }
         let right = if self.removing.iter().any(|r| r == tag) {
@@ -161,7 +190,6 @@ impl Launcher {
         title: &str,
         is: fn(&str) -> bool,
         notice_: Option<&str>,
-        on_disk: &dyn Fn(&String) -> Option<u64>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let t = self.theme;
@@ -178,10 +206,7 @@ impl Launcher {
                 .gap(px(8.))
                 .child(caps(tr(title)).text_color(t.muted))
                 .children(notice_.map(|n| notice(n.to_string(), &t)))
-                .children(
-                    tags.into_iter()
-                        .map(|tag| self.local_build_row(tag, on_disk, cx)),
-                )
+                .children(tags.into_iter().map(|tag| self.local_build_row(tag, cx)))
         })
     }
 
@@ -192,27 +217,22 @@ impl Launcher {
             "Builds from GitHub. Each one installs into its own folder.",
             &t,
         );
-        // Measured again when the installed versions change.
-        if self.disk_for != self.installed {
-            self.disk_for = self.installed.clone();
+        if let Some(generation) = self.version_scan.begin(&self.installed) {
             let (tags, tx) = (self.installed.clone(), self.tx.clone());
             std::thread::spawn(move || {
-                let disk = tags.into_iter().map(|t| {
-                    let n = backend::disk_use(&t);
-                    (t, n)
-                });
-                let _ = tx.send(Msg::DiskUse(disk.collect()));
+                let sizes = tags
+                    .into_iter()
+                    .map(|tag| {
+                        let size = backend::disk_use(&tag);
+                        (tag, size)
+                    })
+                    .collect();
+                let _ = tx.send(Msg::DiskUse { generation, sizes });
             });
         }
-        let on_disk = |tag: &String| {
-            let found = self.disk.iter().find(|(t, _)| t == tag);
-            found
-                .filter(|_| self.installed.contains(tag))
-                .map(|(_, n)| *n)
-        };
-        let used: u64 = self.installed.iter().filter_map(on_disk).sum();
+        let used = self.version_scan.total();
         if t.glass {
-            return self.glass_versions(&on_disk, used, cx);
+            return self.glass_versions(used, cx);
         }
         // The list's own action at the end of the line above it: a build the player has.
         let import: AnyElement = if self.importing_build {
@@ -255,13 +275,7 @@ impl Launcher {
             .children(self.import_error.clone().map(|e| notice(e, &t)));
         // Builds made here, not downloaded, are listed apart from the releases.
         let page = page
-            .children(self.local_builds(
-                "Native mod builds",
-                native_mods::is_native,
-                None,
-                &on_disk,
-                cx,
-            ))
+            .children(self.local_builds("Native mod builds", native_mods::is_native, None, cx))
             .children(self.local_builds(
                 "Imported builds",
                 build_import::is_imported,
@@ -269,7 +283,6 @@ impl Launcher {
                     "Unsigned: you picked these programs yourself, and Horizon can't \
                     check where they came from. Updates never replace them.",
                 )),
-                &on_disk,
                 cx,
             ));
         let releases = match &self.releases {
@@ -362,7 +375,7 @@ impl Launcher {
             keep,
             |row| match &rows[row] {
                 BlocksRow::Build { index, outdated } => self
-                    .blocks_release_row(&releases[*index], *outdated, false, &on_disk, cx)
+                    .blocks_release_row(&releases[*index], *outdated, false, cx)
                     .into_any_element(),
                 BlocksRow::Group {
                     minecraft,
@@ -517,13 +530,7 @@ impl Launcher {
                         .when(open, |d| {
                             d.child(div().flex().flex_col().gap(px(8.)).children(
                                 builds.iter().map(|&i| {
-                                    self.blocks_release_row(
-                                        &releases[i],
-                                        *outdated,
-                                        true,
-                                        &on_disk,
-                                        cx,
-                                    )
+                                    self.blocks_release_row(&releases[i], *outdated, true, cx)
                                 }),
                             ))
                         })
@@ -563,7 +570,6 @@ impl Launcher {
         release: &Release,
         outdated: bool,
         grouped: bool,
-        on_disk: &dyn Fn(&String) -> Option<u64>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let t = self.theme;
@@ -586,7 +592,7 @@ impl Launcher {
         if let Some((_, size)) = release.asset {
             meta.push(megabytes(size));
         }
-        if let Some(n) = on_disk(&tag) {
+        if let Some(n) = self.version_scan.size(&tag) {
             meta.push(trf("{size} on disk", &[("size", &megabytes(n))]));
         }
         let summary = blocks_release_summary(&release);
@@ -773,6 +779,25 @@ fn blocks_release_summary(release: &Release) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_disk_scan_cannot_replace_newer_rows_or_total() {
+        let mut scan = VersionScan::default();
+        let old = scan.begin(&["a".into()]).unwrap();
+        let new = scan.begin(&["a".into(), "b".into()]).unwrap();
+        scan.finish(new, HashMap::from([("a".into(), 12), ("b".into(), 30)]));
+        scan.finish(old, HashMap::from([("a".into(), 8)]));
+        assert_eq!(scan.size("a"), Some(12));
+        assert_eq!(scan.size("b"), Some(30));
+        assert_eq!(scan.total(), 42);
+
+        let pending = scan.begin(&["b".into()]).unwrap();
+        assert_eq!(scan.size("a"), None);
+        assert_eq!(scan.total(), 30);
+        assert!(scan.begin(&[]).is_none());
+        scan.finish(pending, HashMap::from([("b".into(), 30)]));
+        assert_eq!(scan.total(), 0);
+    }
 
     fn release(tag: &str, name: &str, nightly: bool) -> Release {
         Release {

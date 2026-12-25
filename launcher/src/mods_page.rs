@@ -2008,7 +2008,7 @@ impl Launcher {
                                 ("mods", &pack.mods.join(", ")),
                             ],
                         )
-                        .to_string();
+                        ;
                         if !pack.held_off.is_empty() {
                             text.push_str(&format!(
                                 " {}",
@@ -2444,7 +2444,6 @@ impl Launcher {
         let this = cx.entity().downgrade();
         let open = self.mods.kind;
         let kinds = blocks::tabs("mods-kind", &KINDS, open, &t, {
-            let this = this.clone();
             move |kind, _, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.mods_set_kind(kind);

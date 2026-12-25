@@ -547,8 +547,7 @@ fn styled(text: &str, spans: &Spans, t: &Theme) -> StyledText {
         };
         (range.clone(), style)
     });
-    StyledText::new(SharedString::from(text.to_owned()))
-        .with_highlights(highlights.collect::<Vec<_>>())
+    StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights)
 }
 
 /// The space between blocks. The glass look sets notes as the mockup's: 14 px on 1.55 at 75 %,

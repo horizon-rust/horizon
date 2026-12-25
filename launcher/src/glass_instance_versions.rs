@@ -383,9 +383,7 @@ impl Launcher {
                 })
                 .map(|i| releases[i].tag.clone())
                 .collect(),
-            SelectedMinecraft::Earlier { group: None, .. } => {
-                effective_tag.clone().into_iter().collect()
-            }
+            SelectedMinecraft::Earlier { group: None, .. } => effective_tag.into_iter().collect(),
             SelectedMinecraft::LegacyUnknown => Vec::new(),
             SelectedMinecraft::Current => match channel {
                 Channel::Stable => stable.iter().map(|b| b.tag.clone()).collect::<Vec<_>>(),

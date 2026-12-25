@@ -115,7 +115,7 @@ fn run_launcher() {
     // What the launcher downloads goes through the player's proxy, if they set one: the parts
     // that build their own agents (`horizon-port-pack`) are told before anything starts.
     let settings = horizon_launcher::backend::Settings::load();
-    horizon_launcher::proxy::announce(settings.proxy.clone(), settings.custom_cert_path.clone());
+    horizon_launcher::proxy::announce(settings.proxy, settings.custom_cert_path);
 
     // The setup wizard and `horizon-launcher.exe uninstall` (what Control Panel runs) are windows,
     // not CLI commands: asked of the CLI parser first, `uninstall` was refused as an unknown

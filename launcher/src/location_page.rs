@@ -131,7 +131,7 @@ impl Launcher {
                                         tr("Choose an empty folder for Horizon's data.").into(),
                                     );
                                 }
-                                Err(error) => this.location_picker_error(error.to_string()),
+                                Err(error) => this.location_picker_error(error),
                             }
                         }
                         Ok(None) => {}

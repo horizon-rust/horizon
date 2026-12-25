@@ -523,8 +523,7 @@ fn spawn_inner(
                     directory: cwd,
                     raw_windows: None,
                 };
-                let prepared =
-                    holder::Prepared::new(data.clone(), trees, program, &selection.context)?;
+                let prepared = holder::Prepared::new(data, trees, program, &selection.context)?;
                 let marker = horizon_platform::mod_package::local_control::Marker::runtime()?;
                 let mut holder_command = Command::new(executable);
                 // Private bootstrap ignores arguments; retaining the final command's arguments

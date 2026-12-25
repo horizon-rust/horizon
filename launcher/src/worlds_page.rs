@@ -351,7 +351,7 @@ impl Launcher {
                         blocks::pixel(15., FontWeight::MEDIUM)
                             .text_color(t.ink)
                             .truncate()
-                            .child(w.name.clone()),
+                            .child(w.name),
                     )
                     .child(
                         text(theme::CAPTION)

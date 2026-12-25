@@ -421,7 +421,7 @@ impl Launcher {
                     .gap(px(10.))
                     .children(Loader::ALL.map(card)),
             );
-            if let Some(mc) = chosen.clone() {
+            if let Some(mc) = chosen {
                 self.ask_loader_versions(&mc, cx);
                 rows = rows
                     .child(heading("Version"))

@@ -373,7 +373,7 @@ pub fn benchmark(repeats: usize) -> Result<PathBuf, String> {
         report
             .frames
             .extend(Frames::of("scroll", repeat as u32, &scroll, &[], &[]));
-        let mut sorted = scroll.clone();
+        let mut sorted = scroll;
         sorted.sort_by(f32::total_cmp);
         let at = |q: f32| {
             sorted

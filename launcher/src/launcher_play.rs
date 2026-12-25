@@ -142,8 +142,11 @@ impl Launcher {
             let (done, result) = horizon_launcher::nightly::install_stable(
                 release,
                 backend::releases_from_network,
-                |list, next| {
-                    let _ = tx.send(Msg::ReleasesFromNetwork(list));
+                |builds, next| {
+                    let _ = tx.send(Msg::Releases(Ok(backend::ReleaseCatalog {
+                        builds,
+                        source: backend::ReleaseSource::Network,
+                    })));
                     if let Some(next) = next {
                         let _ = tx.send(Msg::StableRetry(next.clone()));
                     }

@@ -157,7 +157,7 @@ pub(crate) fn install_as(
         .collect();
     let top = match entries.as_slice() {
         [only] if only.path().is_dir() => only.path(),
-        _ => unpacked.clone(),
+        _ => unpacked,
     };
     if !top.join(CLIENT).exists() {
         return Err(format!("The download has no {CLIENT}"));

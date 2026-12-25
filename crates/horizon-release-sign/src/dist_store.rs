@@ -337,12 +337,22 @@ pub fn with_snapshot<T>(
     out
 }
 
+/// Whether this operation verified the releases record against a host's response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseSource {
+    /// No accepted response: only a previously stored record, if any, is available.
+    Stored,
+    /// A host supplied the accepted list, even if its bytes were already stored.
+    Network,
+}
+
 /// What a refresh did: the state after it, with each list copy refused ([`Snapshot::refused`]),
 /// and how the roles walk ended.
 #[derive(Debug)]
 pub struct Refreshed {
     pub snapshot: Snapshot,
     pub roles: WalkEnd,
+    pub release_source: ReleaseSource,
 }
 
 /// The bases a refresh tries, in order: the first two built-in ones, then the others the stored
@@ -510,6 +520,7 @@ pub fn refresh(
     }
     let roles = walk.roles;
 
+    let mut release_source = ReleaseSource::Stored;
     for (kind, list) in [Kind::Releases, Kind::Registry].into_iter().zip(lists) {
         let record = match read_record(&state, kind, &roles)? {
             Some(Record::Damaged(_)) => continue,
@@ -518,10 +529,14 @@ pub fn refresh(
         };
         let Some(list) = list else { continue };
         match dist::accept(kind, &list.bytes, &roles, record.as_ref()) {
-            Ok(list) if record.as_ref().is_none_or(|r| r.bytes != list.bytes) => {
-                store(&state.join(record_file(kind)), &list.bytes)?;
+            Ok(list) => {
+                if record.as_ref().is_none_or(|r| r.bytes != list.bytes) {
+                    store(&state.join(record_file(kind)), &list.bytes)?;
+                }
+                if kind == Kind::Releases {
+                    release_source = ReleaseSource::Network;
+                }
             }
-            Ok(_) => {}
             Err(e) => refused.push((kind, e)),
         }
     }
@@ -536,6 +551,7 @@ pub fn refresh(
     Ok(Refreshed {
         snapshot,
         roles: end,
+        release_source,
     })
 }
 

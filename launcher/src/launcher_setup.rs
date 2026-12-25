@@ -4,7 +4,7 @@ use super::*;
 
 /// Whether a launcher download page may be offered: a package-managed copy updates through
 /// its package manager, and a blank website is "hide the link" (see `Links`): no page.
-fn download_page_offered(website: &str, package_managed: bool) -> bool {
+pub(super) fn download_page_offered(website: &str, package_managed: bool) -> bool {
     !package_managed && !website.trim().is_empty()
 }
 
@@ -137,14 +137,9 @@ impl Launcher {
             rubber: glide::Rubber::default(),
             sheet_scroll: Scrollbar::default(),
             nav_strip: nav_strip::NavStrip::default(),
-            settings_pane: gpui::ScrollHandle::new(),
-            settings_query: line_edit::LineEdit::new(String::new(), 80, 40),
-            settings_query_focus: cx.focus_handle(),
-            settings_query_focused: false,
+            settings_pane: glass_settings::SettingsPane::new(cx),
             whats_new_open: None,
             versions_open: HashMap::new(),
-            settings_marked: 0,
-            blocks_updates_top: std::rc::Rc::new(std::cell::Cell::new(None)),
             version_menu: false,
             minecraft_menu: false,
             sheet_size: None,
@@ -172,7 +167,7 @@ impl Launcher {
             installed_minecraft,
             installing: None,
             removing: Vec::new(),
-            disk: Vec::new(),
+            version_scan: blocks_versions::VersionScan::default(),
             storage_report: None,
             storage_pending: false,
             storage_tried: 0,
@@ -186,7 +181,6 @@ impl Launcher {
             storage_revoke_error: None,
             native_consent_build: None,
             native_along: None,
-            disk_for: Vec::new(),
             install_error: None,
             importing_build: false,
             import_error: None,
@@ -575,25 +569,21 @@ impl Launcher {
     /// Opens Settings straight on the Updates section (in both Glass and Blocky), clearing any
     /// active Settings search so Updates is always visible and scrolling after layout completes.
     pub(crate) fn open_settings_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_query.set(String::new());
         self.go(Page::Settings);
+        self.settings_pane.open_updates(self.theme.glass);
+        cx.notify();
         if self.theme.glass {
-            self.settings_pane
-                .scroll_to_top_of_item(glass_settings::UPDATES_SECTION);
-            cx.notify();
             // Next-frame callbacks run before that frame paints: two frames ensures Settings has
             // laid out its sections before scrolling, then a third refreshes the active nav tab.
             cx.on_next_frame(window, |_, window, cx| {
                 cx.on_next_frame(window, |this, window, cx| {
                     if this.theme.glass && this.page == Page::Settings {
-                        this.settings_pane
-                            .scroll_to_top_of_item(glass_settings::UPDATES_SECTION);
+                        this.settings_pane.scroll_to_updates();
                         cx.notify();
                         cx.on_next_frame(window, |this, _, cx| {
                             if this.theme.glass
                                 && this.page == Page::Settings
-                                && this.settings_section(glass_settings::SECTION_COUNT)
-                                    != this.settings_marked
+                                && this.settings_pane.section_changed()
                             {
                                 cx.notify();
                             }
@@ -602,12 +592,10 @@ impl Launcher {
                 });
             });
         } else {
-            self.blocks_updates_top.set(None);
-            cx.notify();
             cx.on_next_frame(window, |_, window, cx| {
                 cx.on_next_frame(window, |this, _, cx| {
                     if !this.theme.glass && this.page == Page::Settings {
-                        if let Some(top) = this.blocks_updates_top.get() {
+                        if let Some(top) = this.settings_pane.blocks_updates_top.get() {
                             let pane = this.content_scroll.handle.bounds();
                             let scrolled = -this.content_scroll.handle.offset().y;
                             let target = (top - pane.top() + scrolled - px(20.)).max(px(0.));
@@ -638,14 +626,7 @@ impl Launcher {
         // A failed Stable download is offered again only after a list read from the network.
         let failed = self.stable_failed.is_some();
         std::thread::spawn(move || {
-            if let Some(list) = failed
-                .then(backend::releases_from_network)
-                .and_then(Result::ok)
-            {
-                let _ = tx.send(Msg::ReleasesFromNetwork(list));
-            }
-            // A failed Stable's read above was already the network's.
-            let updates = backend::releases_and_updates(fresh && !failed, |releases| {
+            let updates = backend::releases_and_updates(fresh || failed, |releases| {
                 if releases.is_ok() {
                     let _ = tx.send(Msg::Releases(releases));
                 }
@@ -681,10 +662,6 @@ impl Launcher {
             "Close this launcher, move it to {folder}, and open it there to enable updates.",
             &[("folder", &folder.display().to_string())],
         )
-    }
-
-    pub(crate) fn launcher_download_available(&self) -> bool {
-        download_page_offered(&self.links.website, backend::package_managed_launcher())
     }
 
     pub(crate) fn update_launcher(&mut self, release: Release) {
@@ -803,7 +780,7 @@ impl Launcher {
         self.notes.clear();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Releases(backend::releases()));
+            let _ = tx.send(Msg::Releases(backend::release_catalog()));
         });
     }
 

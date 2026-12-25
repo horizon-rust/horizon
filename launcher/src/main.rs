@@ -12,6 +12,8 @@ mod launcher_messages;
 mod launcher_play;
 mod launcher_render;
 mod launcher_setup;
+mod launcher_update;
+use launcher_update::{UpdateAction, UpdateNotice};
 mod widgets;
 pub(crate) use widgets::*;
 mod a11y;
@@ -286,21 +288,12 @@ struct Launcher {
     sheet_scroll: Scrollbar,
     /// The top bar's page tabs, including their horizontal overflow controls.
     nav_strip: nav_strip::NavStrip,
-    /// The glass Settings page's own scroll: its sections beside their list.
-    settings_pane: gpui::ScrollHandle,
-    /// The glass Settings page's search, its focus and whether it has it.
-    settings_query: line_edit::LineEdit,
-    settings_query_focus: FocusHandle,
-    settings_query_focused: bool,
+    settings_pane: glass_settings::SettingsPane,
     /// The tags whose "What's new" the glass Versions page shows open; None is the newest's.
     whats_new_open: Option<std::collections::HashSet<String>>,
     /// Explicit open/closed choice per Minecraft version on the Versions page (#23669).
     /// Absent entries use the default (current open, earlier closed unless an error is shown).
     versions_open: HashMap<String, bool>,
-    /// The section the glass Settings list marked when last drawn (`glass_settings`).
-    settings_marked: usize,
-    /// Window-space top of the Blocky Settings "Updates" heading, for scrolling straight to it.
-    blocks_updates_top: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
     /// The Game version dropdown of the instance dialog and sheet is open.
     version_menu: bool,
     /// The instance dialog's Minecraft version picker is open (#23669).
@@ -335,7 +328,7 @@ struct Launcher {
     /// The Stable build Home's Update is installing (`nightly::install_stable`).
     stable_install: Option<Release>,
     /// A Stable build whose download failed: not offered again until the release list is read
-    /// from the network (`Msg::ReleasesFromNetwork`).
+    /// from the network (`backend::ReleaseSource::Network`).
     stable_failed: Option<Release>,
     /// The install bar's previous and current fraction, so it moves rather than jumps.
     bar: (f32, f32),
@@ -351,9 +344,7 @@ struct Launcher {
     /// nothing can launch, select or prepare it, and its row can't install or remove it again.
     /// More than one may run at once: a row's Remove stays usable while another version goes.
     removing: Vec<String>,
-    /// What each installed version takes on disk, measured on a thread for the Versions page, and
-    /// the installed list it was measured for.
-    disk: Vec<(String, u64)>,
+    version_scan: blocks_versions::VersionScan,
     storage_report: Option<storage::Report>,
     storage_pending: bool,
     /// The Settings visit (`storage_visit`) the last count or cleanup started in: a count that
@@ -381,7 +372,6 @@ struct Launcher {
     native_consent_build: Option<(Option<String>, native_mods::BackUp)>,
     /// The native update whose mods change with it: builds of its instance on its base use them.
     native_along: Option<native_build::Along>,
-    disk_for: Vec<String>,
     install_error: Option<(String, String)>,
     /// Import a game build (`build_import`, on the Versions page): whether one is being copied in,
     /// and why the last one failed.

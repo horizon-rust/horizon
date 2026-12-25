@@ -678,9 +678,7 @@ fn project_of(index: &Index, p: &index::Project) -> Option<Project> {
     let why = blocked(index, p);
     let built_for = built_for(index, p, why.as_ref());
     let blocked = why.map(|why| match why {
-        Blocked::TakenDown(reason) => {
-            trf("Taken down: {reason}", &[("reason", &reason)]).to_string()
-        }
+        Blocked::TakenDown(reason) => trf("Taken down: {reason}", &[("reason", &reason)]),
         Blocked::EarlierSystem => {
             tr("Made for Horizon's earlier mod system: it can't be installed yet.").to_string()
         }
@@ -1420,7 +1418,6 @@ fn package_refusal(
                 "{mod} uses game internals and needs an update for Minecraft {game}.",
                 &[("mod", &p.name), ("game", GAME)],
             )
-            .to_string()
         }),
     )
 }
@@ -2322,8 +2319,7 @@ fn newest<'a>(index: &Index, p: &'a index::Project) -> Result<&'a index::Version
             (None, None, None, None, None) => trf(
                 "{mod} has no version for {game} to install.",
                 &[("mod", &p.name), ("game", GAME)],
-            )
-            .to_string(),
+            ),
         },
     )
 }
@@ -2748,8 +2744,7 @@ fn install_staged_with_jars<G>(
             return Err(trf(
                 "{mod} has no version for {game} to install.",
                 &[("mod", &p.name), ("game", GAME)],
-            )
-            .to_string());
+            ));
         }
         let native = p.kind == index::Kind::NativeMod;
         let relative = match native {
@@ -2898,7 +2893,7 @@ fn install_staged_with_jars<G>(
             number: v.version.clone(),
             file: relative,
             checksum: format!("SHA-256:{}", v.file.sha256),
-            page: project.page.clone(),
+            page: project.page,
             dependency: old.as_ref().map_or(step.as_dependency == Some(true), |o| {
                 o.dependency && step.as_dependency != Some(false)
             }),

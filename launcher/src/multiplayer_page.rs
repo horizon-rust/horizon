@@ -347,7 +347,7 @@ impl Launcher {
                         text(theme::CAPTION)
                             .text_color(t.muted)
                             .truncate()
-                            .child(server.ip.clone()),
+                            .child(server.ip),
                     ),
             )
             .child(actions)

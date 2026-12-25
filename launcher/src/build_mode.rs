@@ -1320,7 +1320,6 @@ impl Launcher {
             &t,
         )
         .on_click(cx.listener({
-            let id = id.clone();
             move |this, _: &ClickEvent, _, cx| {
                 this.mods.route_open = match this.mods.route_open.as_deref() {
                     Some(open) if open == id => None,
@@ -1370,7 +1369,6 @@ impl Launcher {
         // backup that keeps its worlds' content.
         let named = self.stop_names(mod_id);
         let off = {
-            let id = id.clone();
             ui::menu_item(
                 "route-off",
                 trf("Turn off {mod}", &[("mod", mod_id)]).into(),

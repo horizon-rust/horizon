@@ -278,9 +278,7 @@ fn is_game(program: &[u8]) -> bool {
         &[b"\x7fELF"]
     };
     magic.iter().any(|m| program.starts_with(m))
-        && program
-            .windows(horizon_platform::mod_package::game_identity::MARK.len())
-            .any(|w| w == horizon_platform::mod_package::game_identity::MARK)
+        && horizon_platform::game_identity::has_marker(program)
 }
 
 /// Installs `program` in `versions` as a copy of installed version `base` with it in place of
@@ -514,6 +512,7 @@ mod tests {
     #[test]
     fn only_a_horizon_game_for_this_computer_is_imported() {
         assert!(is_game(&program(b"")));
+        assert!(is_game(&[&program(b"before")[..], b"after"].concat()));
         let marked = program(b"");
         let unmarked =
             &marked[..marked.len() - horizon_platform::mod_package::game_identity::MARK.len()];

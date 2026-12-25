@@ -38,10 +38,7 @@ pub enum Msg {
     Playing(Option<u64>),
     OfficialPlayers(Option<u64>),
     Storage(Result<Box<crate::storage::Report>, String>),
-    Releases(Result<Vec<Release>, String>),
-    /// The release list as GitHub (or its mirror) answered it just now, never a kept copy: a
-    /// failed Stable download may be offered again.
-    ReleasesFromNetwork(Vec<Release>),
+    Releases(Result<ReleaseCatalog, String>),
     /// Home's Stable update moved on to this build, `nightly` having moved on since the offer.
     StableRetry(Release),
     Links(Links),
@@ -51,14 +48,17 @@ pub enum Msg {
     Removed(String, Result<(), String>),
     /// `prune_old_versions` ended; these versions were deleted.
     Pruned(Vec<String>),
-    /// What each installed version takes on disk (`disk_use`).
-    DiskUse(Vec<(String, u64)>),
+    /// The Versions scan and what each installed version takes on disk (`disk_use`).
+    DiskUse {
+        generation: u64,
+        sizes: std::collections::HashMap<String, u64>,
+    },
     Line(Job, String),
     Exit(Job, Result<(), String>),
     /// Boxed: two releases, the largest message by far.
     Updates(Result<Box<Updates>, String>),
     LauncherProgress(f32),
-    LauncherUpdated(Result<Option<Staged>, String>),
+    LauncherUpdated(Result<Option<PendingUpdate>, String>),
     /// The restarted launcher could not start, and why.
     LauncherRestartFailed(String),
     /// `reuse_prepared_everywhere` prepared these versions.

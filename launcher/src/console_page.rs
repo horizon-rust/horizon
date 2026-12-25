@@ -491,8 +491,7 @@ impl Launcher {
                         return Err(trf(
                             "Could not read the log: {error}",
                             &[("error", &plain_error(&e))],
-                        )
-                        .to_string());
+                        ));
                     }
                 },
             };

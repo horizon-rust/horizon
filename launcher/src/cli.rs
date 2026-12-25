@@ -1975,8 +1975,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 serve now, even ones older than those it had."
             );
             horizon_launcher::dist::reset()?;
-            horizon_launcher::dist::refresh()?;
-            horizon_launcher::dist::snapshot()?.releases()?;
+            horizon_launcher::dist::refresh()?.snapshot.releases()?;
             println!("Horizon's update lists were fetched again.");
         }
         Cmd::BugReport { text, log } => {
@@ -2741,7 +2740,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             )?;
             if as_json {
                 let mut v = serde_json::to_value(&c).unwrap_or_default();
-                v["version"] = version.number.clone().into();
+                v["version"] = version.number.into();
                 v["label"] = c.verdict.label().into();
                 println!("{v}");
                 return Ok(());

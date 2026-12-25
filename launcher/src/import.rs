@@ -394,7 +394,7 @@ fn fill(
                 Some(r) => r.to_string(),
                 None => continue,
             },
-            None => name.clone(),
+            None => name,
         };
         let Some(to) = target(home, &relative, java) else {
             continue;

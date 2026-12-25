@@ -62,15 +62,19 @@ const MOST_BYTES: u64 = 32 << 20;
 
 /// The releases of `offered` (newest first) worth comparing by their files. An exact pin needs no
 /// file, so it is found however old it is ([`exact`]).
-pub(super) fn compared<'a>(
-    offered: &[&'a index::Version],
-) -> impl Iterator<Item = &'a index::Version> {
+pub(super) fn compared<'a, 's>(
+    offered: &'s [&'a index::Version],
+) -> impl Iterator<Item = &'a index::Version> + 's {
     let mut bytes = 0u64;
-    let offered: Vec<_> = offered.iter().copied().take(MOST_COMPARED).collect();
-    offered.into_iter().enumerate().map_while(move |(i, v)| {
-        bytes = bytes.saturating_add(v.file.size);
-        (i == 0 || bytes <= MOST_BYTES).then_some(v)
-    })
+    offered
+        .iter()
+        .copied()
+        .take(MOST_COMPARED)
+        .enumerate()
+        .map_while(move |(i, v)| {
+            bytes = bytes.saturating_add(v.file.size);
+            (i == 0 || bytes <= MOST_BYTES).then_some(v)
+        })
 }
 
 /// The newest of `offered` made for exactly this build.

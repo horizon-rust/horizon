@@ -13,9 +13,83 @@ use crate::glass_ui::{self as ui, white};
 use horizon_theme::glass::{fill, ink, radius};
 
 /// The index of Updates in [`SECTIONS`], for deep-linking straight to Settings → Updates.
-pub(super) const UPDATES_SECTION: usize = 3;
-/// Total number of sections in [`SECTIONS`].
-pub(super) const SECTION_COUNT: usize = SECTIONS.len();
+const UPDATES_SECTION: usize = 3;
+
+/// Search and scroll survive closing the dialog. Opening Updates explicitly clears the filter.
+pub(super) struct SettingsPane {
+    scroll: gpui::ScrollHandle,
+    marked: usize,
+    query: line_edit::LineEdit,
+    focus: FocusHandle,
+    focused: bool,
+    /// Window-space top of the Blocky Updates heading, measured after layout.
+    pub(super) blocks_updates_top: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
+}
+
+impl SettingsPane {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            scroll: gpui::ScrollHandle::new(),
+            marked: 0,
+            query: line_edit::LineEdit::new(String::new(), 80, 40),
+            focus: cx.focus_handle(),
+            focused: false,
+            blocks_updates_top: Default::default(),
+        }
+    }
+
+    pub(super) fn note_focus(&mut self, window: &Window) {
+        self.focused = self.focus.is_focused(window);
+    }
+
+    fn clear(&mut self) {
+        self.query.set(String::new());
+    }
+
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+        match line_edit::handle(&mut self.query, ev, cx) {
+            line_edit::Key::Pass => return false,
+            line_edit::Key::Escape if self.query.text().is_empty() => window.blur(cx),
+            line_edit::Key::Escape => self.clear(),
+            line_edit::Key::Edited => self.scroll.scroll_to_item(0),
+            _ => {}
+        }
+        true
+    }
+
+    pub(super) fn section_changed(&self) -> bool {
+        self.section(SECTIONS.len()) != self.marked
+    }
+
+    /// Layout bounds precede scrolling, so take the current offset off each section's top.
+    fn section(&self, count: usize) -> usize {
+        let pane = self.scroll.bounds();
+        let scrolled = -self.scroll.offset().y;
+        let tops: Vec<f32> = (0..count)
+            .map_while(|i| self.scroll.bounds_for_item(i))
+            .map(|b| f32::from(b.top() - pane.top() - scrolled))
+            .collect();
+        spy(
+            &tops,
+            f32::from(pane.size.height),
+            f32::from(scrolled),
+            f32::from(self.scroll.max_offset().y),
+        )
+    }
+
+    pub(super) fn open_updates(&mut self, glass: bool) {
+        self.clear();
+        if glass {
+            self.scroll_to_updates();
+        } else {
+            self.blocks_updates_top.set(None);
+        }
+    }
+
+    pub(super) fn scroll_to_updates(&self) {
+        self.scroll.scroll_to_top_of_item(UPDATES_SECTION);
+    }
+}
 
 /// The list's entries: name and icon. The settings sections, in the mockup's order.
 const SECTIONS: [(&str, &str); 10] = [
@@ -210,17 +284,17 @@ impl Launcher {
         }
         let t = self.theme;
         let sections = ui::flat_rows(|| self.glass_settings_sections(b, cx));
-        let query = self.settings_query.text().trim().to_string();
+        let query = self.settings_pane.query.text().trim();
         let searching = !query.is_empty();
-        let hits = search(&query);
+        let hits = search(query);
         // While searching, the list shows what was found and the pane only the cards it is in.
         let mut shown: Vec<usize> = hits.iter().map(|h| h.0).collect();
         shown.dedup();
         let active = if searching {
             usize::MAX
         } else {
-            let active = self.settings_section(sections.len());
-            self.settings_marked = active;
+            let active = self.settings_pane.section(sections.len());
+            self.settings_pane.marked = active;
             active
         };
         let found = !searching || !shown.is_empty();
@@ -256,7 +330,7 @@ impl Launcher {
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            this.settings_pane.scroll_to_top_of_item(at);
+                            this.settings_pane.scroll.scroll_to_top_of_item(at);
                             cx.notify();
                         },
                     ))
@@ -279,14 +353,14 @@ impl Launcher {
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            this.settings_pane.scroll_to_top_of_item(i);
+                            this.settings_pane.scroll.scroll_to_top_of_item(i);
                             cx.notify();
                         },
                     ))
                 })
                 .collect()
         };
-        let field = self.settings_search_field(&query, cx);
+        let field = self.settings_search_field(searching, cx);
         let nav = if wide {
             card()
                 .flex_none()
@@ -335,7 +409,7 @@ impl Launcher {
                 .child(ui::icon("search-01", 28., white(ink::DIM)))
                 .child(ui::text(15., FontWeight::MEDIUM, ink::FULL).child(trf(
                     "Nothing in Settings matches “{query}”",
-                    &[("query", &query)],
+                    &[("query", query)],
                 )))
                 .child(
                     ui::text(13., FontWeight::NORMAL, ink::QUIET)
@@ -349,13 +423,13 @@ impl Launcher {
                 .min_w_0()
                 .h_full()
                 .overflow_y_scroll()
-                .track_scroll(&self.settings_pane)
+                .track_scroll(&self.settings_pane.scroll)
                 // A scroll redraws the pane from its layer without rendering the page again, so the
                 // list follows it here: on the next frame, once the offset has moved, and only when
                 // the section changed.
                 .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, window, cx| {
                     cx.on_next_frame(window, |this, _, cx| {
-                        if this.settings_section(SECTIONS.len()) != this.settings_marked {
+                        if this.settings_pane.section_changed() {
                             cx.notify();
                         }
                     });
@@ -519,25 +593,6 @@ impl Launcher {
             .when(leaving, |d| {
                 d.child(div().absolute().top_0().left_0().size_full().occlude())
             })
-    }
-
-    /// The section the list marks, from where the pane's sections are now ([`spy`]). A section's
-    /// bounds are where layout put it, before the scroll (`ScrollHandle` keeps the offset apart):
-    /// the scroll is taken off them here. Reading them as they were left the list on the first
-    /// section until the pane hit its end.
-    pub(super) fn settings_section(&self, count: usize) -> usize {
-        let pane = self.settings_pane.bounds();
-        let scrolled = -self.settings_pane.offset().y;
-        let tops: Vec<f32> = (0..count)
-            .map_while(|i| self.settings_pane.bounds_for_item(i))
-            .map(|b| f32::from(b.top() - pane.top() - scrolled))
-            .collect();
-        spy(
-            &tops,
-            f32::from(pane.size.height),
-            f32::from(scrolled),
-            f32::from(self.settings_pane.max_offset().y),
-        )
     }
 
     /// The Game card's switch for registry mods' automatic updates (`horizon::auto`).
@@ -787,8 +842,7 @@ impl Launcher {
                     self.selected().map_or(nightly.as_str(), String::as_str),
                 ),
             ],
-        )
-        .to_string();
+        );
         let copied = line.clone();
         index_row(
             0,
@@ -879,14 +933,14 @@ pub(super) fn nav_item(
 impl Launcher {
     /// The search over the settings list: what it holds filters the list and the pane. Escape
     /// clears it, then leaves it.
-    fn settings_search_field(&mut self, query: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn settings_search_field(&self, searching: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        let focused = self.settings_query_focused;
+        let focused = self.settings_pane.focused;
         let soft = ui::look().accent_soft;
         let field = div()
             .id("settings-search")
-            .track_focus(&self.settings_query_focus)
-            .child(crate::pad_nav::field(&self.settings_query_focus))
+            .track_focus(&self.settings_pane.focus)
+            .child(crate::pad_nav::field(&self.settings_pane.focus))
             .relative()
             .flex()
             .items_center()
@@ -916,14 +970,14 @@ impl Launcher {
                 },
             ))
             .child(div().flex_1().min_w_0().child(line_edit::content_with(
-                &self.settings_query,
+                &self.settings_pane.query,
                 &t,
                 focused,
                 false,
                 false,
                 tr("Search settings").into(),
             )))
-            .when(!query.is_empty(), |d| {
+            .when(searching, |d| {
                 d.child(
                     ui::icon_button(
                         "settings-search-clear",
@@ -936,39 +990,29 @@ impl Launcher {
                         &t,
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.settings_query.set(String::new());
+                        this.settings_pane.clear();
                         cx.stop_propagation();
                         cx.notify();
                     })),
                 )
             })
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                window.focus(&this.settings_query_focus, cx);
+                window.focus(&this.settings_pane.focus, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                match line_edit::handle(&mut this.settings_query, ev, cx) {
-                    line_edit::Key::Pass => return,
-                    line_edit::Key::Escape => {
-                        if this.settings_query.text().is_empty() {
-                            window.blur(cx);
-                        } else {
-                            this.settings_query.set(String::new());
-                        }
-                    }
-                    line_edit::Key::Edited => this.settings_pane.scroll_to_item(0),
-                    _ => {}
+                if this.settings_pane.key(ev, window, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
-                cx.stop_propagation();
-                cx.notify();
             }));
         let field = crate::a11y::text_input(
             "settings-search",
             field,
             tr("Search settings"),
-            self.settings_query.text().to_string(),
+            self.settings_pane.query.text().to_string(),
         );
-        line_edit::mouse(field, cx, |this| &mut this.settings_query)
+        line_edit::mouse(field, cx, |this| &mut this.settings_pane.query)
     }
 }
 

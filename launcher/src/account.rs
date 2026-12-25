@@ -2941,7 +2941,7 @@ fn launch_inner(
             Check::Trusted(kept, secrets) => {
                 if plays {
                     pass.session = Some((kept.clone(), secrets.clone()));
-                    pass.recheck = Some(kept.uuid.clone());
+                    pass.recheck = Some(kept.uuid);
                 }
                 // Not the download owner: only a current "owns" ([`Check::Owns`]) authorizes
                 // downloading Mojang's files; the kept answer only lets Play start.
@@ -2967,7 +2967,7 @@ fn launch_inner(
             if let Some(text) = after {
                 // The game still starts; the player hears why the next launch may ask again.
                 if let Err(e) = keep_renewed(store, &account.uuid, &account.name, &text) {
-                    let said = unsaved_notice(&account.name, &e.to_string());
+                    let said = unsaved_notice(&account.name, &e);
                     note_unsaved(said.clone());
                     pass.unsaved = Some(said);
                 }
@@ -3455,7 +3455,7 @@ fn account_sessions_until(
         let after = serde_json::to_string(&secrets).ok();
         if let (true, Some(text)) = (after != before, after) {
             if let Err(e) = keep_renewed(store, &uuid, &partner_name, &text) {
-                let said = unsaved_notice(&partner_name, &e.to_string());
+                let said = unsaved_notice(&partner_name, &e);
                 log_line(format_args!("Horizon: {said}"));
                 note_unsaved(said);
             }

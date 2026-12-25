@@ -255,7 +255,7 @@ impl Launcher {
                                 text(theme::CAPTION)
                                     .text_color(t.muted)
                                     .truncate()
-                                    .child(pack.description.clone()),
+                                    .child(pack.description),
                             ),
                     )
                     .child(actions),

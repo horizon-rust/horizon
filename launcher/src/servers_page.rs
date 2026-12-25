@@ -1464,7 +1464,7 @@ impl Launcher {
             let dir = e.dir.clone();
             list = list.child(index_row(
                 i + 1,
-                e.name.clone(),
+                e.name,
                 Some(detail.into_any_element()),
                 Some(
                     button(
@@ -2220,7 +2220,7 @@ impl Launcher {
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .child(person(name.clone()))
+                            .child(person(name))
                             .children(about.map(|a| person_note(a.to_string()))),
                     )
                     .child(actions),
