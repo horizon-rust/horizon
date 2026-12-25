@@ -2152,7 +2152,6 @@ pub fn stack_with_blocks(
 ) -> Option<Stack> {
     Some(encode_stack(&item_id, &synced_id, s.as_ref()?, blocks))
 }
-/// `ProvidesTrimMaterial.STREAM_CODEC`, `ProvidesBannerPatterns.STREAM_CODEC`,
 /// `AdventureModePredicate.STREAM_CODEC` and `ItemAttributeModifiers.STREAM_CODEC`:
 /// encode supported typed saved forms.
 /// A failed child discards this entire local buffer, including its prefix.
@@ -2168,41 +2167,6 @@ fn builtin_component(
         "minecraft:attribute_modifiers" => {
             return crate::item_sync::attribute_modifiers::encode(value, ids);
         }
-        "minecraft:provides_trim_material" => match value {
-            Tag::String(name) => {
-                let name = name.to_string().ok()?;
-                let id = ids(
-                    "minecraft:trim_material",
-                    &horizon_world::datafix::dynamic::namespaced(&name),
-                )?;
-                if id < 0 {
-                    return None;
-                }
-                w.varint(id.checked_add(1)?);
-            }
-            Tag::Compound(map) => {
-                if map.keys().any(|k| {
-                    !matches!(
-                        k.to_string().ok().as_deref(),
-                        Some("palette_id" | "description")
-                    )
-                }) {
-                    return None;
-                }
-                let Tag::String(palette) = value.get("palette_id")? else {
-                    return None;
-                };
-                let description @ Tag::String(_) = value.get("description")? else {
-                    return None;
-                };
-                w.varint(0);
-                w.string(&horizon_world::datafix::dynamic::namespaced(
-                    &palette.to_string().ok()?,
-                ));
-                w.bytes(&horizon_core::nbt::write_network(description, Default::default()).ok()?);
-            }
-            _ => return None,
-        },
         "minecraft:can_place_on" | "minecraft:can_break" => {
             let predicates = match value {
                 Tag::List(list) if !list.is_empty() => list.as_slice(),
@@ -2950,10 +2914,9 @@ fn write_effect_details(effect: &horizon_core::nbt::Tag, w: &mut horizon_protoco
     }
 }
 /// The components `network_stack` writes through `builtin_component`.
-const BUILTIN_COMPONENTS: [(&str, i32); 11] = {
+const BUILTIN_COMPONENTS: [(&str, i32); 10] = {
     use horizon_protocol::item::component::*;
     [
-        ("minecraft:provides_trim_material", PROVIDES_TRIM_MATERIAL),
         ("minecraft:can_place_on", CAN_PLACE_ON),
         ("minecraft:can_break", CAN_BREAK),
         // The client predicts mining with the stack's own tool and shows
@@ -3125,7 +3088,10 @@ fn encode_stack(
         // Glider too: the client starts a glide on its own (`LocalPlayer.aiStep`:
         // `tryToStartFallFlying` reads `canGlideUsing`), so a chestplate given
         // `glider` by a command or a mod glides only if its client sees it.
-        if d.other("minecraft:glider").is_some() {
+        if matches!(
+            d.other("minecraft:glider"),
+            Some(horizon_core::nbt::Tag::Compound(_))
+        ) {
             stack.added.push((
                 horizon_protocol::item::component::GLIDER,
                 horizon_protocol::item::Component::Unit,
@@ -3156,6 +3122,9 @@ fn encode_stack(
         }
         let template = |tag: &horizon_core::nbt::Tag| {
             let inner = horizon_items::item_data::template_from(tag)?;
+            if &*inner.item == "minecraft:air" || item_id(&inner.item) <= 0 {
+                return None;
+            }
             let mut w = horizon_protocol::buf::Writer::new();
             <horizon_protocol::item::Template as horizon_protocol::buf::Codec<_>>::write(
                 &encode_stack(item_id, synced_id, &inner, blocks),
@@ -3178,9 +3147,7 @@ fn encode_stack(
             ))
         };
         // Kept in its own field rather than among `other`.
-        if d.pot_decorations
-            .as_ref()
-            .is_some_and(|sides| sides.iter().any(Option::is_some))
+        if d.pot_decorations.is_some()
             && let Some(value) = horizon_items::item_data::components_tag(0, Some(d))
                 .as_ref()
                 .and_then(|c| c.get("minecraft:pot_decorations"))
@@ -3512,7 +3479,10 @@ fn encode_stack(
                 },
             ));
         }
-        if let Some(w) = &d.written {
+        if let Some(w) = &d.written
+            && w.generation <= 3
+            && w.title.encode_utf16().count() <= 32
+        {
             stack.added.push((
                 horizon_protocol::item::component::WRITTEN_BOOK_CONTENT,
                 horizon_protocol::item::Component::WrittenBook(
@@ -3688,24 +3658,37 @@ fn encode_stack(
 /// `ResolvableProfile.CODEC` read from its saved form (a bare name, or a compound with `name`,
 /// `id` and `properties`), for its stream codec.
 fn profile_component(t: &horizon_core::nbt::Tag) -> Option<horizon_protocol::item::Component> {
+    if !matches!(
+        t,
+        horizon_core::nbt::Tag::String(_) | horizon_core::nbt::Tag::Compound(_)
+    ) {
+        return None;
+    }
     let p = crate::entity_nbt::profile_from_nbt(t)?;
-    Some(horizon_protocol::item::Component::Profile(
-        horizon_protocol::item::Profile {
-            name: p.name,
-            id: p.uuid,
-            properties: p
-                .properties
-                .into_iter()
-                .map(|p| (p.name, p.value, p.signature))
-                .collect(),
-            skin: horizon_protocol::item::SkinPatch {
-                body: p.body,
-                cape: p.cape,
-                elytra: p.elytra,
-                slim: p.slim,
-            },
+    if t.get("name").is_some() && p.name.is_none()
+        || t.get("id").is_some() && p.uuid.is_none()
+        || t.get("model")
+            .is_some_and(|v| !matches!(tag_text(v).as_deref(), Some("slim" | "wide")))
+    {
+        return None;
+    }
+    let profile = horizon_protocol::item::Profile {
+        name: p.name,
+        id: p.uuid,
+        properties: p
+            .properties
+            .into_iter()
+            .map(|p| (p.name, p.value, p.signature))
+            .collect(),
+        skin: horizon_protocol::item::SkinPatch {
+            body: p.body,
+            cape: p.cape,
+            elytra: p.elytra,
+            slim: p.slim,
         },
-    ))
+    };
+    crate::item_sync::valid_profile(&profile)
+        .then_some(horizon_protocol::item::Component::Profile(profile))
 }
 
 /// A player on the server: its name, id and profile properties.

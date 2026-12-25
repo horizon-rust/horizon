@@ -8190,10 +8190,23 @@ impl Hub {
     /// A stack a client sent (`SetCreativeModeSlot`), read with this
     /// server's registries.
     pub fn stack_from_network(
-        &self,
+        &mut self,
+        gi: usize,
         s: &horizon_protocol::item::Stack,
     ) -> Option<crate::items::ItemStack> {
-        crate::item_sync::creative_stack(s, &self.sync.builtin, &self.sync.dynamic)
+        let stack = crate::item_sync::creative_stack(
+            s,
+            &self.sync.builtin,
+            &self.sync.dynamic,
+            self.encoder.blocks,
+        );
+        // Vanilla fails in validatedStreamCodec before the handler. Our
+        // decoder can reject more, so undo the client's prediction without
+        // disconnecting it or treating a failed decode as an empty slot.
+        if stack.is_none() && self.guests[gi].creative() {
+            self.send_inventory(gi);
+        }
+        stack
     }
 
     /// ServerLevel.removePlayerImmediately, then addRespawnedPlayer: the other players

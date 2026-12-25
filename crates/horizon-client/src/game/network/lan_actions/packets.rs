@@ -803,7 +803,7 @@ impl Game<'_> {
             S::SetCreativeModeSlot(p) if p.slot < 0 => {
                 // The codec's count range is read before the handler's own checks, so the stack is
                 // validated before the creative and slot filters below.
-                let Ok(Some(stack)) = self.item_from_network(&p.item) else {
+                let Ok(Some(stack)) = self.item_from_network(gi, &p.item) else {
                     return;
                 };
                 if !self.creative_stack_valid(gi, &stack) {
@@ -836,7 +836,7 @@ impl Game<'_> {
             }
             S::SetCreativeModeSlot(p) => {
                 // Slot 0 is the crafting result: not a slot to set.
-                let Ok(item) = self.item_from_network(&p.item) else {
+                let Ok(item) = self.item_from_network(gi, &p.item) else {
                     return;
                 };
                 // As above: the codec's count range comes before the creative and slot filters.
@@ -1575,18 +1575,14 @@ impl Game<'_> {
         self.item_enabled(&s.item) && s.count <= item_max
     }
 
-    pub(super) fn item_from_network(
-        &self,
+    fn item_from_network(
+        &mut self,
+        gi: usize,
         stack: &Option<horizon_protocol::item::Stack>,
     ) -> Result<Option<ItemStack>, ()> {
         let Some(s) = stack else { return Ok(None) };
-        let out = self
-            .lan
-            .as_ref()
-            .ok_or(())?
-            .hub
-            .stack_from_network(s)
-            .ok_or(())?;
+        let hub = &mut self.lan.as_mut().ok_or(())?.hub;
+        let out = hub.stack_from_network(gi, s).ok_or(())?;
         Ok((out.count > 0 && &*out.item != "minecraft:air").then_some(out))
     }
 

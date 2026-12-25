@@ -4,7 +4,7 @@
 //! `item_sync` is not listed here.
 use horizon_core::nbt::Tag;
 use horizon_protocol::buf::{Reader, Writer};
-use horizon_world::datafix::dynamic::{as_bool_opt, as_number, namespaced};
+use horizon_world::datafix::dynamic::{as_bool_opt, as_number};
 
 pub(crate) enum Shape {
     Bool,
@@ -18,7 +18,8 @@ pub(crate) enum Shape {
     /// Saved and sent as the same NBT (a codec with no stream codec of its own).
     /// The client refuses the whole packet if it can't decode it, so what
     /// names a registry entry is checked first.
-    Nbt,
+    Recipes,
+    ContainerLoot,
     /// NBT naming an entry of a registry.
     NbtEntry(&'static str),
     /// `MapDecorations.CODEC`: each decoration's type is a registry entry.
@@ -257,12 +258,12 @@ pub(crate) fn shape(name: &str) -> Option<Shape> {
         "block_entity_data" => Shape::Typed("minecraft:block_entity_type"),
         "bucket_entity_data" | "intangible_projectile" => Shape::Compound,
         "debug_stick_state" => Shape::DebugStickState,
-        "recipes" | "container_loot" => Shape::Nbt,
+        "recipes" => Shape::Recipes,
+        "container_loot" => Shape::ContainerLoot,
         "map_decorations" => Shape::MapDecorations,
         "lock" => Shape::Lock,
         "dispense_behavior" => Shape::NbtEntry("minecraft:dispense_behavior"),
         "jukebox_playable" => Shape::Holder("minecraft:jukebox_song"),
-        // Written by `lan::guest`; described here to be read back.
         "provides_trim_material" => Shape::Holder("minecraft:trim_material"),
         "glider" => Shape::Unit,
         "note_block_sound" => Shape::Ident,
@@ -364,6 +365,8 @@ pub(crate) struct Encode<'a> {
 
 /// What reading needs from the connection.
 pub(crate) struct Decode<'a> {
+    pub creative: Option<super::Creative<'a>>,
+    pub id: &'a dyn Fn(&str, &str) -> Option<i32>,
     /// The name of a network id in a registry.
     pub name: &'a dyn Fn(&str, i32) -> Option<String>,
     pub template: &'a dyn Fn(&mut Reader) -> Option<Tag>,
@@ -390,7 +393,144 @@ fn checked_float(n: f32, min: f32, max: f32) -> Option<f32> {
     (n.total_cmp(&min).is_ge() && n.total_cmp(&max).is_le()).then_some(n)
 }
 
+// ComponentSerialization.CODEC accepts a literal, a nonempty sequence or a
+// contents record. Keep the original NBT, including style and siblings.
+fn description(value: &Tag) -> Option<&Tag> {
+    let mut pending = vec![value];
+    while let Some(part) = pending.pop() {
+        match part {
+            Tag::String(_) => {}
+            Tag::List(parts) if !parts.is_empty() => pending.extend(parts),
+            Tag::Compound(_) => {
+                if ![
+                    "text",
+                    "translate",
+                    "selector",
+                    "keybind",
+                    "nbt",
+                    "sprite",
+                    "player",
+                ]
+                .iter()
+                .any(|key| matches!(part.get(key), Some(Tag::String(_))))
+                    && !matches!(
+                        part.get("score").or_else(|| part.get("player")),
+                        Some(Tag::Compound(_))
+                    )
+                {
+                    return None;
+                }
+                if let Some(extra) = part.get("extra") {
+                    let Tag::List(parts) = extra else { return None };
+                    if parts.is_empty() {
+                        return None;
+                    }
+                    pending.extend(parts);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(value)
+}
+
 impl Shape {
+    /// The persistent codec also decodes the wire NBT. Check it before
+    /// broadcasting saved data and before committing a creative edit.
+    fn check_nbt(
+        &self,
+        value: &Tag,
+        blocks: Option<&horizon_world::registry::BlockRegistry>,
+        id: &dyn Fn(&str, &str) -> Option<i32>,
+    ) -> Option<()> {
+        let entry = |registry: &str, tag: &Tag| id(registry, &identifier(&text(tag)?)?);
+        match self {
+            Self::Recipes => {
+                let Tag::List(keys) = value else { return None };
+                for key in keys {
+                    identifier(&text(key)?)?;
+                }
+            }
+            Self::ContainerLoot => {
+                let (table, _) =
+                    horizon_items::item_data::ingredient_components::container_loot_fields(value)
+                        .ok()?;
+                identifier(&text(table)?)?;
+            }
+            Self::DebugStickState => {
+                let Tag::Compound(entries) = value else {
+                    return None;
+                };
+                for (block, property) in entries {
+                    let block = identifier(&block.to_string().ok()?)?;
+                    let registry = blocks?;
+                    registry
+                        .state(registry.default_state(&block)?)?
+                        .properties
+                        .get(&text(property)?)?;
+                }
+            }
+            Self::NbtEntry(registry) => {
+                entry(registry, value)?;
+            }
+            Self::MapDecorations => {
+                let Tag::Compound(decorations) = value else {
+                    return None;
+                };
+                for decoration in decorations.values() {
+                    entry("minecraft:map_decoration_type", decoration.get("type")?)?;
+                    for number in ["x", "z", "rotation"] {
+                        as_number(decoration.get(number)?)?;
+                    }
+                }
+            }
+            Self::Lock => {
+                let Tag::Compound(_) = value else { return None };
+                if let Some(items) = value.get("items") {
+                    if let Some(tag) =
+                        text(items).and_then(|s| s.strip_prefix('#').map(str::to_owned))
+                    {
+                        identifier(&tag)?;
+                    } else {
+                        let list = match items {
+                            Tag::List(list) => list.as_slice(),
+                            _ => std::slice::from_ref(items),
+                        };
+                        for item in list {
+                            entry("minecraft:item", item)?;
+                        }
+                    }
+                }
+                if let Some(count) = value.get("count") {
+                    if matches!(count, Tag::Compound(_)) {
+                        for key in ["min", "max"] {
+                            if let Some(bound) = count.get(key) {
+                                as_number(bound)?;
+                            }
+                        }
+                    } else {
+                        as_number(count)?;
+                    }
+                }
+                for (key, registry) in [
+                    ("components", "minecraft:data_component_type"),
+                    ("predicates", "minecraft:data_component_predicate_type"),
+                ] {
+                    if let Some(tag) = value.get(key) {
+                        let Tag::Compound(matchers) = tag else {
+                            return None;
+                        };
+                        for name in matchers.keys() {
+                            id(registry, &identifier(&name.to_string().ok()?)?)?;
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
     /// The wire bytes of the saved `value`, or `None` if it has none.
     pub(crate) fn encode(&self, value: &Tag, cx: &Encode) -> Option<Vec<u8>> {
         let mut w = Writer::new();
@@ -412,52 +552,33 @@ impl Shape {
                 let n = as_number(value)?.float_value();
                 w.f32(checked_float(n, *min, *max)?);
             }
-            Self::DebugStickState => {
-                let Tag::Compound(entries) = value else {
-                    return None;
-                };
-                for (block, property) in entries {
-                    let block = identifier(&block.to_string().ok()?)?;
-                    let registry = cx.blocks?;
-                    let state = registry.state(registry.default_state(&block)?)?;
-                    state.properties.get(&text(property)?)?;
-                }
-                w.nbt(value);
-            }
             Self::Ident => w.string(&identifier(&text(value)?)?),
-            Self::Nbt => w.nbt(value),
-            Self::NbtEntry(registry) => {
-                (cx.id)(registry, &identifier(&text(value)?)?)?;
-                w.nbt(value);
-            }
-            Self::MapDecorations => {
-                let Tag::Compound(decorations) = value else {
-                    return None;
-                };
-                for decoration in decorations.values() {
-                    let kind = identifier(&text(decoration.get("type")?)?)?;
-                    (cx.id)("minecraft:map_decoration_type", &kind)?;
-                    for number in ["x", "z", "rotation"] {
-                        as_number(decoration.get(number)?)?;
-                    }
-                }
-                w.nbt(value);
-            }
-            Self::Lock => {
-                let Tag::Compound(_) = value else { return None };
-                if let Some(items) = value.get("items") {
-                    (cx.holder_set)("minecraft:item", items, &mut Writer::new())?;
-                }
+            Self::DebugStickState
+            | Self::Recipes
+            | Self::ContainerLoot
+            | Self::NbtEntry(_)
+            | Self::MapDecorations
+            | Self::Lock => {
+                self.check_nbt(value, cx.blocks, cx.id)?;
                 w.nbt(value);
             }
             Self::Compound => match value {
                 Tag::Compound(_) => w.nbt(value),
                 _ => return None,
             },
-            Self::Unit => {}
-            Self::Id(registry) => w.varint((cx.id)(registry, &namespaced(&text(value)?))?),
+            Self::Unit => {
+                let Tag::Compound(_) = value else { return None };
+            }
+            Self::Id(registry) => w.varint((cx.id)(registry, &identifier(&text(value)?)?)?),
+            Self::Holder("minecraft:trim_material") if matches!(value, Tag::Compound(_)) => {
+                let palette = identifier(&text(value.get("palette_id")?)?)?;
+                let description = description(value.get("description")?)?;
+                w.varint(0);
+                w.string(&palette);
+                w.nbt(description);
+            }
             Self::Holder(registry) => {
-                w.varint((cx.id)(registry, &namespaced(&text(value)?))?.checked_add(1)?)
+                w.varint((cx.id)(registry, &identifier(&text(value)?)?)?.checked_add(1)?)
             }
             Self::HolderSet(registry) => (cx.holder_set)(registry, value, w)?,
             Self::Sound => (cx.sound)(value, w)?,
@@ -512,7 +633,7 @@ impl Shape {
                 };
                 let mut data = data.clone();
                 let kind = text(&data.remove(&"id".into())?)?;
-                w.varint((cx.id)(registry, &namespaced(&kind))?);
+                w.varint((cx.id)(registry, &identifier(&kind)?)?);
                 w.nbt(&Tag::Compound(data));
             }
         }
@@ -541,12 +662,19 @@ impl Shape {
                 let n = r.f32().ok()?;
                 Tag::Float(checked_float(n, *min, *max)?.to_bits())
             }
-            Self::Ident => string(&namespaced(&r.string(32767).ok()?)),
+            Self::Ident => string(&identifier(&r.string(32767).ok()?)?),
             Self::DebugStickState
-            | Self::Nbt
+            | Self::Recipes
+            | Self::ContainerLoot
             | Self::NbtEntry(_)
             | Self::MapDecorations
-            | Self::Lock => r.nbt().ok()?,
+            | Self::Lock => {
+                let value = r.nbt().ok()?;
+                if let Some(creative) = cx.creative {
+                    self.check_nbt(&value, creative.blocks, cx.id)?;
+                }
+                value
+            }
             Self::Compound => match r.nbt().ok()? {
                 value @ Tag::Compound(_) => value,
                 _ => return None,
@@ -556,13 +684,13 @@ impl Shape {
             Self::Holder(registry) => match r.varint().ok()? {
                 0 if *registry == "minecraft:trim_material" => Tag::compound([
                     ("palette_id", string(&identifier(&r.string(32767).ok()?)?)),
-                    ("description", r.nbt().ok()?),
+                    ("description", description(&r.nbt().ok()?)?.clone()),
                 ]),
                 id if id > 0 => string(&(cx.name)(registry, id - 1)?),
                 _ => return None,
             },
             Self::HolderSet(registry) => match r.varint().ok()? {
-                0 => string(&format!("#{}", r.string(32767).ok()?)),
+                0 => string(&format!("#{}", identifier(&r.string(32767).ok()?)?)),
                 n => {
                     let n = usize::try_from(n.checked_sub(1)?).ok()?;
                     if n > r.remaining() {
@@ -579,7 +707,7 @@ impl Shape {
             },
             Self::Sound => match r.varint().ok()? {
                 0 => {
-                    let id = string(&r.string(32767).ok()?);
+                    let id = string(&identifier(&r.string(32767).ok()?)?);
                     let mut fields = vec![("sound_id", id)];
                     if r.bool().ok()? {
                         fields.push(("range", Tag::Float(r.f32().ok()?.to_bits())));
@@ -597,7 +725,7 @@ impl Shape {
                 if r.bool().ok()? {
                     number.read(r, cx)?
                 } else {
-                    string(&r.string(32767).ok()?)
+                    string(&identifier(&r.string(32767).ok()?)?)
                 }
             }
             Self::Record(fields) => {
@@ -669,6 +797,8 @@ mod tests {
         shape(name).unwrap().decode(
             bytes,
             &Decode {
+                creative: None,
+                id: &id,
                 name: &|_, id| {
                     ENTRIES
                         .get(usize::try_from(id).ok()?)

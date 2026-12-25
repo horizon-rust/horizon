@@ -7,6 +7,7 @@ const CONSUMABLE: i32 = component::CONSUMABLE;
 // The pinned name of the pre-1.21.2 fire_resistant component.
 const FIRE_RESISTANT: i32 = component::DAMAGE_RESISTANT;
 const OLD_FOOD: i32 = 20;
+const EAT_SOUND_HOLDER: i32 = 501; // Pinned entity.generic.eat (500) plus one.
 const OLD_FIRE_RESISTANT: i32 = 21;
 
 pub(super) fn reading() -> bool {
@@ -103,6 +104,9 @@ pub(super) fn read_stack(r: &mut Reader) -> Result<Option<Stack>> {
             };
             remove(&mut stack, kind);
         }
+    }
+    if stand_in::Restoring::active() {
+        restore_consumable(&mut stack);
     }
     Ok(Some(stack))
 }
@@ -237,7 +241,7 @@ fn read_food(r: &mut Reader, stack: &mut Stack) -> Result<()> {
     consumable.f32(seconds);
     consumable.varint(1); // ItemUseAnimation.EAT
     consumable.bool(true); // 26.4's optional sound is present.
-    consumable.varint(501); // Pinned entity.generic.eat (500), as a sound holder.
+    consumable.varint(EAT_SOUND_HOLDER);
     consumable.bool(true);
     consumable.varint(n as i32);
     for _ in 0..n {
@@ -303,6 +307,7 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
     };
     let (additional_id, hide_id) = v1_21_4::tooltip_ids();
     let mut added = Vec::new();
+    let mut lossy_food = false;
     for (kind, value) in &stack.added {
         let old = ids::component(*kind);
         if old < 0 {
@@ -313,9 +318,10 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
             if stack.removed.contains(&CONSUMABLE) || stack.removed.contains(&FOOD) {
                 continue;
             }
-            let Ok(bytes) = write_food(stack, value) else {
+            let Ok((bytes, lossy)) = write_food(stack, value) else {
                 continue;
             };
+            lossy_food = lossy;
             body.bytes(&bytes);
         } else if *kind == FIRE_RESISTANT {
             if !matches!(value,Component::Raw(bytes) if *bytes==fire_types()) {
@@ -344,6 +350,9 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
         }
         added.push((old, body.data));
     }
+    if lossy_food && !stand_in::Exact::active() {
+        preserve_consumable(stack, &mut added);
+    }
     if hide {
         added.push((hide_id, Vec::new()));
     }
@@ -357,7 +366,10 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
         } else {
             ids::component(*kind)
         };
-        if old >= 0 && !removed.contains(&old) {
+        if old >= 0
+            && !removed.contains(&old)
+            && !(*kind == component::CUSTOM_DATA && lossy_food && !stand_in::Exact::active())
+        {
             removed.push(old);
         }
     }
@@ -386,7 +398,81 @@ fn raw(value: &Component) -> Result<&[u8]> {
         Err(Error::new("food component is not encoded"))
     }
 }
-fn write_food(stack: &Stack, value: &Component) -> Result<Vec<u8>> {
+// Like the item stand-in, keep the part of a modern patch an older
+// creative client cannot carry in its FoodProperties. Only the server
+// writes the marker, and only the creative return path consumes it.
+const CONSUMABLE_MARK: &str = "horizon:legacy_consumable";
+
+fn preserve_consumable(stack: &Stack, added: &mut Vec<(i32, Vec<u8>)>) {
+    let Some(Component::Raw(bytes)) = stack.component(CONSUMABLE) else {
+        return;
+    };
+    let mut data = match stack.component(component::CUSTOM_DATA) {
+        Some(Component::Nbt(Tag::Compound(data))) => data.clone(),
+        _ => Default::default(),
+    };
+    let mut marker = vec![("value", Tag::ByteArray(bytes.clone()))];
+    if let Some(previous) = data.remove(&CONSUMABLE_MARK.into()) {
+        marker.push(("previous", previous));
+    }
+    if stack.removed.contains(&component::CUSTOM_DATA) {
+        marker.push(("removed", Tag::Byte(1)));
+    } else if stack.component(component::CUSTOM_DATA).is_some() {
+        marker.push(("present", Tag::Byte(1)));
+    }
+    data.insert(CONSUMABLE_MARK.into(), Tag::compound(marker));
+    let mut w = Writer::new();
+    w.nbt(&Tag::Compound(data));
+    let kind = ids::component(component::CUSTOM_DATA);
+    added.retain(|(id, _)| *id != kind);
+    added.push((kind, w.data));
+}
+
+fn restore_consumable(stack: &mut Stack) {
+    if stack.component(FOOD).is_none() {
+        return;
+    }
+    let Some(Component::Nbt(Tag::Compound(data))) = stack.component(component::CUSTOM_DATA) else {
+        return;
+    };
+    let Some(marker) = data.get(&CONSUMABLE_MARK.into()) else {
+        return;
+    };
+    let Some(Tag::ByteArray(bytes)) = marker.get("value") else {
+        return;
+    };
+    // Custom data is client-controlled. Parse exactly one pinned component
+    // before putting anything into the translated packet.
+    let _pinned = ids::pinned();
+    let mut r = Reader::new(bytes);
+    let Ok(value) = Component::read(CONSUMABLE, &mut r) else {
+        return;
+    };
+    if r.remaining() != 0 {
+        return;
+    }
+    let mut data = data.clone();
+    data.remove(&CONSUMABLE_MARK.into());
+    if let Some(previous) = marker.get("previous") {
+        data.insert(CONSUMABLE_MARK.into(), previous.clone());
+    }
+    let present = marker.get("present").is_some();
+    let removed = marker.get("removed").is_some();
+    stack
+        .added
+        .retain(|(kind, _)| !matches!(*kind, CONSUMABLE | component::CUSTOM_DATA));
+    stack.added.push((CONSUMABLE, value));
+    if present || !data.is_empty() {
+        stack
+            .added
+            .push((component::CUSTOM_DATA, Component::Nbt(Tag::Compound(data))));
+    } else if removed {
+        remove(stack, component::CUSTOM_DATA);
+    }
+}
+
+fn write_food(stack: &Stack, value: &Component) -> Result<(Vec<u8>, bool)> {
+    let mut lossy = false;
     let mut food = Reader::new(raw(value)?);
     let mut w = Writer::new();
     w.varint(food.varint()?);
@@ -396,15 +482,20 @@ fn write_food(stack: &Stack, value: &Component) -> Result<Vec<u8>> {
     let seconds = if let Some(value) = stack.component(CONSUMABLE) {
         let mut r = Reader::new(raw(value)?);
         let seconds = r.f32()?;
-        r.varint()?; // animation has no field in old FoodProperties
+        lossy |= r.varint()? != 1; // read_food supplies EAT
         if r.bool()? {
-            skip_sound(&mut r)?; // 26.4's optional consuming sound
+            lossy |= skip_sound(&mut r)? != EAT_SOUND_HOLDER;
+        } else {
+            lossy = true;
         }
-        r.bool()?;
+        lossy |= !r.bool()?;
         for _ in 0..r.count(65536)? {
-            match r.varint()? {
+            let action = r.varint()?;
+            lossy |= action != 0;
+            match action {
                 0 => {
                     let n = r.count(65536)?;
+                    lossy |= n != 1;
                     let mut group = r.vec_for(n)?;
                     for _ in 0..n {
                         let mut value = Writer::new();
@@ -421,7 +512,9 @@ fn write_food(stack: &Stack, value: &Component) -> Result<Vec<u8>> {
                     r.f32()?;
                     r.bool()?;
                 }
-                4 => skip_sound(&mut r)?,
+                4 => {
+                    skip_sound(&mut r)?;
+                }
                 _ => return Err(Error::new("unknown consume effect")),
             }
         }
@@ -447,16 +540,17 @@ fn write_food(stack: &Stack, value: &Component) -> Result<Vec<u8>> {
         w.bytes(&effect);
         w.f32(probability);
     }
-    Ok(w.data)
+    Ok((w.data, lossy))
 }
-fn skip_sound(r: &mut Reader) -> Result<()> {
-    if r.varint()? == 0 {
+fn skip_sound(r: &mut Reader) -> Result<i32> {
+    let holder = r.varint()?;
+    if holder == 0 {
         r.string(32767)?;
         if r.bool()? {
             r.f32()?;
         }
     }
-    Ok(())
+    Ok(holder)
 }
 fn skip_holder_set(r: &mut Reader) -> Result<()> {
     let count = r.varint()?;
@@ -491,6 +585,39 @@ mod tests {
         }
         stack
     }
+    #[test]
+    fn creative_return_preserves_consumption_actions_missing_from_legacy_food() {
+        let food = Component::Raw(bytes("033fa0000000"));
+        // 1.6 seconds, eat, generic eat sound, particles, teleport 16 blocks.
+        let consumable = Component::Raw(bytes("3fcccccd0101f5030101034180000001"));
+        let custom = Component::Nbt(Tag::compound([
+            ("a", Tag::Int(7)),
+            (CONSUMABLE_MARK, Tag::Int(3)),
+        ]));
+        for version in [ServerVersion::V1_20_6, ServerVersion::V1_21_1] {
+            let ids = version.ids().unwrap();
+            let mut original = Stack::new(1060, 1);
+            original.added = vec![
+                (FOOD, food.clone()),
+                (CONSUMABLE, consumable.clone()),
+                (component::CUSTOM_DATA, custom.clone()),
+            ];
+            let mut w = Writer::new();
+            {
+                let _down = ids::renumbering(ids, Way::Down);
+                Slot::write(&Some(original), &mut w);
+            }
+            let _up = ids::renumbering(ids, Way::Up);
+            let _creative = stand_in::Restoring::start();
+            let returned = DelimitedSlot::read(&mut Reader::new(&w.data))
+                .unwrap()
+                .unwrap();
+            assert_eq!(returned.component(FOOD), Some(&food));
+            assert_eq!(returned.component(CONSUMABLE), Some(&consumable));
+            assert_eq!(returned.component(component::CUSTOM_DATA), Some(&custom));
+        }
+    }
+
     #[test]
     fn only_the_fire_tag_downgrades_to_fire_resistance() {
         for (label, pinned, old) in [
