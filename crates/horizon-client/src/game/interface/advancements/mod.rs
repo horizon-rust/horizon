@@ -902,6 +902,33 @@ impl Game<'_> {
                 // `updateSwimming` sets) and `isInWater` (`wasTouchingWater`).
                 let body = g.motion.as_deref();
                 let defaults = &self.items().component_defaults;
+                // While their turn is open, or was cut short, the record holds an outer
+                // player's belongings (`enter_guest_at`): none are shown for theirs.
+                let own = !self.lan_guest_swaps.contains(&conn)
+                    && !self.lan_interrupted_turns.contains(&conn);
+                let (equipment, effects, slots) = if own {
+                    (
+                        worn_views(
+                            g.inventory.get(g.selected).and_then(Option::as_ref),
+                            g.offhand.as_ref(),
+                            &g.armor,
+                            defaults,
+                        ),
+                        effect_views(&g.effects),
+                        player_slot_map(
+                            &g.inventory,
+                            g.selected,
+                            &g.armor,
+                            &g.offhand,
+                            &g.carried,
+                            &g.craft_grid,
+                            2,
+                            defaults,
+                        ),
+                    )
+                } else {
+                    Default::default()
+                };
                 EntityView {
                     kind: self.target_type(t),
                     position: g.position,
@@ -932,23 +959,9 @@ impl Game<'_> {
                         }
                         .to_owned(),
                     ),
-                    equipment: worn_views(
-                        g.inventory.get(g.selected).and_then(Option::as_ref),
-                        g.offhand.as_ref(),
-                        &g.armor,
-                        defaults,
-                    ),
-                    effects: effect_views(&g.effects),
-                    slots: player_slot_map(
-                        &g.inventory,
-                        g.selected,
-                        &g.armor,
-                        &g.offhand,
-                        &g.carried,
-                        &g.craft_grid,
-                        2,
-                        defaults,
-                    ),
+                    equipment,
+                    effects,
+                    slots,
                     ..EntityView::default()
                 }
             }

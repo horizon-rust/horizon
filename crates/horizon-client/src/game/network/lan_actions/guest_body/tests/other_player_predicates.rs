@@ -36,4 +36,14 @@ fn another_players_equipment_effects_and_slots_are_read() {
     for predicate in &all {
         assert!(holds(&g, predicate.clone()), "{predicate}");
     }
+    // In player 2's turn inside player 1's, player 1's record holds what the
+    // server's own player had: it answers for neither.
+    g.lan.as_mut().unwrap().hub.guests.push(super::guest(2));
+    let nested = g.as_guest(1, |g| {
+        g.as_guest(2, |g| all.iter().filter(|p| holds(g, (*p).clone())).count())
+    });
+    assert_eq!(nested, Some(Some(0)));
+    for predicate in &all {
+        assert!(holds(&g, predicate.clone()), "{predicate}: after the turns");
+    }
 }
