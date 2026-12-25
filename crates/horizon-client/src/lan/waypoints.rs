@@ -883,6 +883,19 @@ impl Waypoints {
             self.update_or_create(t, self.players[k], source);
         }
     }
+    /// Whether `transmitters()` holds `source`.
+    pub fn tracks(&self, source: u128) -> bool {
+        self.waypoints.contains(&source)
+    }
+    /// `WaypointCommand.mutateIcon` tracks the waypoint at once, whatever its range; the next
+    /// tick tells the receivers of the new icon.
+    pub fn retrack(&mut self, source: u128) {
+        // One the manager has not met yet joins with its icon.
+        if self.memo.contains_key(&source) && !self.tracks(source) {
+            self.epoch += 1;
+            self.waypoints.push(source);
+        }
+    }
     /// `untrackWaypoint`.
     fn untrack(&mut self, t: &mut Tick, source: u128) {
         self.epoch += 1;

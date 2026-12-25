@@ -156,6 +156,29 @@ fn a_hidden_players_changed_icon_shows_nobody_anything() {
     assert_eq!(icons(&out, 10), [(waypoint_operation::TRACK, flag, None)]);
 }
 
+/// `/waypoint modify` on a hidden player: tracked at once, until its range changes back to 0.
+#[test]
+fn a_retracked_hidden_player_stays_until_its_range_changes() {
+    let (a, mut b) = (
+        player(1, 10, [0.5, 64.0, 0.5]),
+        player(2, 20, [4.5, 64.0, 0.5]),
+    );
+    b.transmit_range = 0.0;
+    let mut w = Waypoints::default();
+    w.tick(&[a.clone(), b.clone()], &[], true);
+    assert!(w.tracks(1) && !w.tracks(2));
+    w.retrack(2);
+    assert!(w.tracks(2));
+    b.position[0] += 5.0;
+    assert!(to(&w.tick(&[a.clone(), b.clone()], &[], true), 10).is_empty());
+    assert!(w.tracks(2));
+    b.transmit_range = PLAYER_RANGE;
+    w.tick(&[a.clone(), b.clone()], &[], true);
+    b.transmit_range = 0.0;
+    w.tick(&[a, b], &[], true);
+    assert!(!w.tracks(2));
+}
+
 #[test]
 fn a_player_leaving_the_level_loses_its_waypoints() {
     let (a, b) = (
