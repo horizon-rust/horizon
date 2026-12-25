@@ -224,10 +224,7 @@ impl ModAnswers for Game<'_> {
 
 impl PermissionHost for Game<'_> {
     fn permission_parts(&mut self) -> (&mut PermissionService, &mut QueryState) {
-        (
-            &mut self.permission_service,
-            &mut self.permission_query_state,
-        )
+        (&mut self.permissions.service, &mut self.permissions.state)
     }
 
     /// A guest still joining counts: its first command tree is decided while it is not placed yet,
@@ -271,9 +268,10 @@ impl Game<'_> {
     pub(super) fn copy_region_permissions(&mut self, from: &Game<'_>) {
         let lists = from.server_lists.clone();
         let levels = self
-            .permission_query_state
+            .permissions
+            .state
             .level_source(move |uuid| listed_level(lists.as_ref(), uuid));
-        self.permission_service = from.permission_service.for_region(levels);
+        self.permissions.service = from.permissions.service.for_region(levels);
     }
 
     /// Gathers this server's permission nodes and handlers and selects the handler
@@ -284,7 +282,8 @@ impl Game<'_> {
     pub(super) fn gather_permission_nodes(&mut self, configured_handler: &str) {
         let lists = self.server_lists.clone();
         let levels = self
-            .permission_query_state
+            .permissions
+            .state
             .level_source(move |uuid| listed_level(lists.as_ref(), uuid));
         let mut service = PermissionService::new();
         service.set_level_source(levels);
@@ -298,7 +297,7 @@ impl Game<'_> {
                 log::error!(
                     "permission nodes were not gathered ({error}): no permission query is answered and command usages with a permission node are refused"
                 );
-                self.permission_service = PermissionService::failed();
+                self.permissions.service = PermissionService::failed();
                 return;
             }
         };
@@ -313,7 +312,7 @@ impl Game<'_> {
             log::error!(
                 "permission handlers were not gathered (a mod panicked): no permission query is answered and command usages with a permission node are refused"
             );
-            self.permission_service = PermissionService::failed();
+            self.permissions.service = PermissionService::failed();
             return;
         }
         let gathered: Vec<(&str, &str)> = handlers
@@ -325,16 +324,16 @@ impl Game<'_> {
                 "permission handlers were not gathered ({error}): no permission query is answered and command usages with a permission node are refused"
             );
         }
-        self.permission_service = service;
+        self.permissions.service = service;
     }
 
     /// Drops this server's permission service when the server closes; a reopened server gathers
     /// afresh. Side: server.
     pub(super) fn reset_permission_service(&mut self) {
-        self.permission_service = PermissionService::new();
-        self.permission_query_state = QueryState::default();
-        self.node_answers.clear();
-        self.node_hidden.clear();
+        self.permissions.service = PermissionService::new();
+        self.permissions.state = QueryState::default();
+        self.permissions.node_answers.clear();
+        self.permissions.node_hidden.clear();
         if let Some(host) = self.lan.as_mut() {
             host.hub.clear_node_hidden();
         }

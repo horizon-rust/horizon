@@ -3423,7 +3423,8 @@ impl Game<'_> {
         self.guest_entity_view(id, "minecraft:entity_hurt_player")
             .or_else(|| {
                 let player = self
-                    .lan_outer_players
+                    .guest_turns
+                    .outer_players
                     .iter()
                     .filter_map(|outer| outer.player.as_ref())
                     .find(|p| p.entity_id as u32 == id)?;

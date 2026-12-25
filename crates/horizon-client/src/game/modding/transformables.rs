@@ -186,7 +186,7 @@ impl Game<'_> {
     /// server sent.
     pub(in crate::game) fn transformables(&self) -> Option<&Transformables> {
         let maps = match &self.remote {
-            Some(remote) => remote.data_maps.as_ref(),
+            Some(remote) => remote.pack_data.data_maps.as_ref(),
             None => self.world_tables.as_ref().map(|tables| &tables.data_maps),
         };
         maps.map(|maps| &maps.transformables)

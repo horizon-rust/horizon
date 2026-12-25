@@ -29,7 +29,7 @@ impl Game<'_> {
             uuid,
         ));
         let acting = self.lan_acting_uuid == Some(uuid);
-        if !acting && self.lan_guest_swaps.contains(&conn) {
+        if !acting && self.guest_turns.swaps.contains(&conn) {
             return;
         }
         let map = if acting {

@@ -32,7 +32,7 @@ impl Game<'_> {
             return Vec3::ZERO;
         }
         let bounds = p.bounds();
-        let order = |id: u32| r.ticked_before_player.contains(&id) == before_player;
+        let order = |id: u32| r.tick_scratch.before_player.contains(&id) == before_player;
         // `mob_teams` rebuilds its sets over every team member; when no mob
         // ticks in this pass none of them needs the sets.
         let teams = if self.mobs.iter().any(|m| order(m.id)) {
@@ -60,7 +60,8 @@ impl Game<'_> {
                 continue;
             }
             let listed = r
-                .level_players
+                .roster
+                .players
                 .get(&(m.id as i32))
                 .and_then(|uuid| r.tab_players.get(uuid));
             let mob_team =
@@ -206,7 +207,8 @@ impl Game<'_> {
             if let Some(r) = self.remote.as_ref() {
                 // The visited set also terminates cycles and shared vehicle chains.
                 for id in r
-                    .level_players
+                    .roster
+                    .players
                     .keys()
                     .copied()
                     .chain(self.riding.map(|v| v as i32))
@@ -248,15 +250,15 @@ impl Game<'_> {
                 .as_mut()
                 .expect("remote entity tick without remote state");
             (
-                std::mem::take(&mut r.tick_fluids),
-                std::mem::take(&mut r.tick_rain),
-                std::mem::take(&mut r.tick_standings),
-                std::mem::take(&mut r.tick_water_fx),
+                std::mem::take(&mut r.tick_scratch.fluids),
+                std::mem::take(&mut r.tick_scratch.rain),
+                std::mem::take(&mut r.tick_scratch.standings),
+                std::mem::take(&mut r.tick_scratch.water_fx),
             )
         };
         let thundering = {
             let w = self.mob_world_base(&[]);
-            let players = self.remote.as_ref().map(|r| &r.level_players);
+            let players = self.remote.as_ref().map(|r| &r.roster.players);
             fluids.clear();
             fluids.extend(self.mobs.iter().map(|m| {
                 (running || players.is_some_and(|p| p.contains_key(&(m.id as i32))))
@@ -395,9 +397,9 @@ impl Game<'_> {
             let others = self.remote.as_ref().into_iter().flat_map(|r| {
                 self.mobs
                     .iter()
-                    .filter(move |m| m.alive() && r.level_players.contains_key(&(m.id as i32)))
+                    .filter(move |m| m.alive() && r.roster.players.contains_key(&(m.id as i32)))
                     .filter(move |m| {
-                        let listed = r.level_players.get(&(m.id as i32));
+                        let listed = r.roster.players.get(&(m.id as i32));
                         !listed
                             .and_then(|uuid| r.tab_players.get(uuid))
                             .is_some_and(|t| t.game_mode == SPECTATOR)
@@ -430,7 +432,7 @@ impl Game<'_> {
                     self.mobs
                         .iter()
                         .filter(|m| {
-                            r.level_players.contains_key(&(m.id as i32)) && m.extra.ints[1] != 0
+                            r.roster.players.contains_key(&(m.id as i32)) && m.extra.ints[1] != 0
                         })
                         .map(|m| {
                             let p = m.position;
@@ -465,7 +467,7 @@ impl Game<'_> {
                     .filter(|m| {
                         m.extra.mount.is_some()
                             && horizon_client::mobs::riders::is_mob(m)
-                            && !r.level_players.contains_key(&(m.id as i32))
+                            && !r.roster.players.contains_key(&(m.id as i32))
                     })
                     .map(|m| m.id)
                     .collect()
@@ -476,8 +478,8 @@ impl Game<'_> {
         let Some(r) = self.remote.as_mut() else {
             return;
         };
-        let mut lerps = std::mem::take(&mut r.lerps);
-        let mut cart_lerps = std::mem::take(&mut r.cart_lerps);
+        let mut lerps = std::mem::take(&mut r.interpolation.entities);
+        let mut cart_lerps = std::mem::take(&mut r.interpolation.carts);
         let mut using = Vec::new();
         let mut mob_fx = water_fx;
         let tick_listened = mod_api::__private::listened(mod_api::HookId::PlayerTickPre)
@@ -488,7 +490,8 @@ impl Game<'_> {
                 .remote
                 .as_ref()
                 .unwrap()
-                .level_players
+                .roster
+                .players
                 .contains_key(&(id as i32));
             if (!running && !player) || driven == Some(id) {
                 continue;
@@ -509,7 +512,7 @@ impl Game<'_> {
             let player_ref = tick_listened
                 .then(|| {
                     self.remote.as_ref().and_then(|r| {
-                        let uuid = *r.level_players.get(&(id as i32))?;
+                        let uuid = *r.roster.players.get(&(id as i32))?;
                         Some(mod_api::__private::game::player_ref(
                             mod_api::EntityRef::new(self.native_lifecycle.epoch()?, id),
                             uuid,
@@ -518,8 +521,8 @@ impl Game<'_> {
                 })
                 .flatten();
             let r = self.remote.as_mut().unwrap();
-            let stepped = &mut r.stepped;
-            let players = &r.level_players;
+            let stepped = &mut r.interpolation.stepped;
+            let players = &r.roster.players;
             let tab_players = &r.tab_players;
             let m = &mut self.mobs[i];
             let section_from = m.position;
@@ -641,7 +644,7 @@ impl Game<'_> {
             if let Some(player) = player_ref {
                 self.native_player_tick_pre(mod_api::__private::PlayerTickPreCall { player });
             }
-            let head_lerps = &mut self.remote.as_mut().unwrap().head_lerps;
+            let head_lerps = &mut self.remote.as_mut().unwrap().interpolation.heads;
             let m = &mut self.mobs[i];
             // LivingEntity.aiStep: the head's own interpolation.
             if let Some((yaw, steps)) = head_lerps.get_mut(&(m.id as i32))
@@ -856,7 +859,8 @@ impl Game<'_> {
         self.remote
             .as_mut()
             .unwrap()
-            .head_lerps
+            .interpolation
+            .heads
             .retain(|_, (_, steps)| *steps > 0);
         let mut entered = Vec::new();
         if running {
@@ -870,10 +874,10 @@ impl Game<'_> {
         }
         let _ = self.handle_mob_events_reusable(&mut mob_fx);
         if let Some(r) = self.remote.as_mut() {
-            r.tick_fluids = fluids;
-            r.tick_rain = rain;
-            r.tick_standings = standings;
-            r.tick_water_fx = mob_fx;
+            r.tick_scratch.fluids = fluids;
+            r.tick_scratch.rain = rain;
+            r.tick_scratch.standings = standings;
+            r.tick_scratch.water_fx = mob_fx;
         }
         for (stack, ticks, at, eye, pitch, yaw) in using {
             self.remote_player_eating(&stack, ticks, at, eye, pitch, yaw);
@@ -899,6 +903,7 @@ impl Game<'_> {
             if let Some(r) = self.remote.as_mut() {
                 for a in &mut self.armor_stands {
                     let step = r
+                        .interpolation
                         .stepped
                         .get_mut(&(a.id as i32))
                         .and_then(|h| h.interpolate(relative_tick_speed));
@@ -952,10 +957,10 @@ impl Game<'_> {
         lerps.retain(|_, l| l.steps > 0);
         if let Some(r) = self.remote.as_mut() {
             for (id, l) in lerps {
-                r.lerps.entry(id).or_insert(l);
+                r.interpolation.entities.entry(id).or_insert(l);
             }
             for (id, l) in cart_lerps {
-                r.cart_lerps.entry(id).or_insert(l);
+                r.interpolation.carts.entry(id).or_insert(l);
             }
         }
     }

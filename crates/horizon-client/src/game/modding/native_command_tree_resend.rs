@@ -33,7 +33,7 @@ impl Game<'_> {
         // the trees are decided (`player_commands_sent`): the resend waits until that ends
         // (`run_deferred_tree_resends`), so it asks no node inside the running query and what that
         // pass decided is asked again. Asks for one player meanwhile make one resend.
-        if self.permission_query_state.is_active() || self.native_commands.filtering {
+        if self.permissions.state.is_active() || self.native_commands.filtering {
             if !self.native_commands.deferred_resends.contains(&player) {
                 self.native_commands.deferred_resends.push(player);
             }
@@ -62,7 +62,7 @@ impl Game<'_> {
         if self.far_of(player).is_none() {
             return Err(Refusal::Stale);
         }
-        if self.permission_query_state.is_active() || self.native_commands.filtering {
+        if self.permissions.state.is_active() || self.native_commands.filtering {
             if !self.native_commands.deferred_resends.contains(&player) {
                 self.native_commands.deferred_resends.push(player);
             }
@@ -112,7 +112,7 @@ impl Game<'_> {
             || state.resending
             || state.filtering
             || state.publishing > 0
-            || self.permission_query_state.is_active()
+            || self.permissions.state.is_active()
         {
             return;
         }

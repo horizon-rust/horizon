@@ -462,7 +462,7 @@ fn right_click_block_explicit_allow_overrides_sneak_skip_on_both_sides() {
                 game.forced_hit = Some(hit());
                 game.keys.insert(winit::keyboard::KeyCode::ShiftLeft);
                 if let Some(remote) = game.remote.as_mut() {
-                    remote.last_input |= super::SHIFT_INPUT;
+                    remote.sent.input |= super::SHIFT_INPUT;
                 }
                 // Either hand being full activates the vanilla secondary-use
                 // skip. TRUE overrides it; Default and FALSE skip the lever.

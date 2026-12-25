@@ -1305,7 +1305,7 @@ fn guest_damage_unwind_restores_and_next_same_connection_hit_lands() {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hit(game))).unwrap_err();
             assert_eq!(panic.downcast_ref::<u32>(), Some(&73129));
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-            assert!(game.lan_guest_swaps.is_empty());
+            assert!(game.guest_turns.swaps.is_empty());
             assert_eq!(game.lan_acting, outer);
             assert_eq!(game.player.as_ref().map(|p| p.position), position);
             assert!(hit(game).is_some());
@@ -1324,7 +1324,7 @@ fn guest_damage_unwind_restores_and_next_same_connection_hit_lands() {
                     .health()
                     < health
             );
-            assert!(game.lan_guest_swaps.is_empty());
+            assert!(game.guest_turns.swaps.is_empty());
             assert_eq!(game.lan_acting, outer);
             assert_eq!(game.player.as_ref().map(|p| p.position), position);
             assert_eq!(
@@ -1383,7 +1383,7 @@ fn guest_message_capture_is_restored_after_a_real_native_panic() {
             assert_eq!(panic.downcast_ref::<u32>(), Some(&73129));
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
             assert!(
-                game.lan_guest_swaps.is_empty(),
+                game.guest_turns.swaps.is_empty(),
                 "guest swap fix must have run"
             );
             assert_eq!(game.lan_acting, outer);
@@ -1400,7 +1400,7 @@ fn guest_message_capture_is_restored_after_a_real_native_panic() {
                 "the same connection's next messaged turn runs"
             );
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-            assert!(game.chat_capture.is_none() && game.lan_guest_swaps.is_empty());
+            assert!(game.chat_capture.is_none() && game.guest_turns.swaps.is_empty());
         });
     });
 }
@@ -1455,7 +1455,7 @@ fn a_panic_in_a_turn_end_callback_still_restores_the_guest() {
             assert_eq!(panic.downcast_ref::<u32>(), Some(&52417));
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
             assert!(
-                game.lan_guest_swaps.is_empty(),
+                game.guest_turns.swaps.is_empty(),
                 "the guest swap was restored"
             );
             assert_eq!(game.lan_acting, outer);
@@ -1472,7 +1472,7 @@ fn a_panic_in_a_turn_end_callback_still_restores_the_guest() {
             assert_eq!(next, Some(7), "the same connection's next turn runs");
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
             assert_eq!(food(game), before - 4);
-            assert!(game.lan_guest_swaps.is_empty());
+            assert!(game.guest_turns.swaps.is_empty());
         });
     });
 }

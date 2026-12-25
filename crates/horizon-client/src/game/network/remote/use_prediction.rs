@@ -7,7 +7,7 @@ impl Game<'_> {
     pub(super) fn is_level_player_body(&self, id: i32) -> bool {
         self.remote
             .as_ref()
-            .is_some_and(|r| r.level_players.contains_key(&id))
+            .is_some_and(|r| r.roster.players.contains_key(&id))
     }
 
     /// Whether a main-hand right click with `held` would end on the block hit, for the gameplay

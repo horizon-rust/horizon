@@ -353,7 +353,7 @@ fn stale_handles_and_client_side_refuse_server_base_state() {
         let pig = game.entity(15).unwrap();
 
         assert_eq!(local.is_on_fire(game), Some(false));
-        game.remote.as_mut().unwrap().own_on_fire = true;
+        game.remote.as_mut().unwrap().own_state.on_fire = true;
         assert_eq!(local.is_on_fire(game), Some(true));
         assert_eq!(pig.is_on_fire(game), None);
 

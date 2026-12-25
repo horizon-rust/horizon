@@ -770,7 +770,10 @@ impl Game<'_> {
             // the camel. Its point already carries the camel's own scale.
             // Camel.getPassengerAttachmentPoint uses the passenger's place
             // in getPassengers(): the second rider sits behind the driver.
-            let seat = self.remote.as_ref().map_or(0, |r| r.passenger_index);
+            let seat = self
+                .remote
+                .as_ref()
+                .map_or(0, |r| r.mount_view.passenger_index);
             let count = self.seated_passengers(m.id).len().max(1);
             seat_of(
                 m,
@@ -781,7 +784,10 @@ impl Game<'_> {
         };
         if m.species() == Species::HappyGhast {
             // The attachment of the player's seat on the harnessed back.
-            let seat = self.remote.as_ref().map_or(0, |r| r.passenger_index);
+            let seat = self
+                .remote
+                .as_ref()
+                .map_or(0, |r| r.mount_view.passenger_index);
             at = seat_of(
                 m,
                 horizon_client::mobs::riders::happy_ghast_attachment(seat),
@@ -1181,7 +1187,11 @@ impl Game<'_> {
     /// moves (`Camel.canJump` adds `!refuseToMove`), when the player controls
     /// it (`getControlledVehicle`).
     pub(super) fn jumpable_mount_id(&self) -> Option<u32> {
-        if !self.remote.as_ref().is_none_or(|r| r.first_passenger) {
+        if !self
+            .remote
+            .as_ref()
+            .is_none_or(|r| r.mount_view.first_passenger)
+        {
             return None;
         }
         let i = self.mount_index()?;

@@ -57,7 +57,7 @@ impl Game<'_> {
     /// The Boolean `node`'s answer for `uuid`, from the kept answers or, the first time, from the
     /// selected handler (an error is kept as not granted). Side: server.
     pub(crate) fn kept_node_answer(&mut self, node: &PermissionNode, uuid: u128) -> bool {
-        if let Some(allowed) = self.node_answers.get(uuid, &node.name) {
+        if let Some(allowed) = self.permissions.node_answers.get(uuid, &node.name) {
             return allowed;
         }
         // A resend the handler asks for runs once the answer is kept (`publishing`).
@@ -68,7 +68,9 @@ impl Game<'_> {
             let keep = !matches!(answer, Err(PermissionError::Recursive));
             let allowed = allows(node, answer);
             if keep {
-                game.node_answers.insert(uuid, &node.name, allowed);
+                game.permissions
+                    .node_answers
+                    .insert(uuid, &node.name, allowed);
             }
             allowed
         })
@@ -77,8 +79,8 @@ impl Game<'_> {
     /// Drops the kept answers of `uuid`, or of everyone, so the next decision asks the handler.
     pub(crate) fn forget_node_answers(&mut self, uuid: Option<u128>) {
         match uuid {
-            Some(uuid) => self.node_answers.forget(uuid),
-            None => self.node_answers.clear(),
+            Some(uuid) => self.permissions.node_answers.forget(uuid),
+            None => self.permissions.node_answers.clear(),
         }
     }
 }

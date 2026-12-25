@@ -224,8 +224,8 @@ impl Game<'_> {
             self.hold_command(c);
             return Some((true, Vec::new()));
         }
-        if !self.save_after_guest_turn.is_empty() {
-            let deferred = std::mem::take(&mut self.save_after_guest_turn);
+        if !self.guest_turns.save_after.is_empty() {
+            let deferred = std::mem::take(&mut self.guest_turns.save_after);
             ok = self.finish_deferred_save_all(deferred, &mut lines) && ok;
         }
         if let Some(host) = self.lan.as_mut() {

@@ -27,7 +27,7 @@ impl Game<'_> {
             // The server's synced data maps after a `/reload`.
             C::CustomPayload(p) if p.channel == horizon_client::data_maps_net::CHANNEL => {
                 if let Some(remote) = &mut self.remote
-                    && let Some(bytes) = remote.data_map_transfer.push(&p.data)?
+                    && let Some(bytes) = remote.pack_data.transfer.push(&p.data)?
                 {
                     self.install_remote_data_maps(&bytes)?;
                 }
@@ -72,7 +72,7 @@ impl Game<'_> {
                     Ok(message) => {
                         if let Some(r) = self.remote.as_mut() {
                             for head in message.heads {
-                                r.head_lerps.insert(head.id, (head.yaw, 3));
+                                r.interpolation.heads.insert(head.id, (head.yaw, 3));
                             }
                         }
                     }
@@ -142,7 +142,7 @@ impl Game<'_> {
                 let present = p.entity_id == self.own_entity_id()
                     || self.remote.as_ref().is_some_and(|r| {
                         r.entities.contains_key(&p.entity_id)
-                            || r.level_players.contains_key(&p.entity_id)
+                            || r.roster.players.contains_key(&p.entity_id)
                     });
                 if present {
                     self.debug_subscriber.update_entity(
@@ -278,7 +278,7 @@ impl Game<'_> {
             C::RotateHead(p) => {
                 if let Some(r) = self.remote.as_mut() {
                     let yaw = horizon_protocol::buf::unpack_degrees(p.head_yaw);
-                    r.head_lerps.insert(p.id, (yaw, 3));
+                    r.interpolation.heads.insert(p.id, (yaw, 3));
                 }
             }
             C::SetEntityData(p) => self.apply_set_entity_data_packet(&p),
@@ -402,10 +402,10 @@ impl Game<'_> {
                             .name("minecraft:world_clock", clock.clock)
                             .is_some()
                         {
-                            r.clocks.insert(clock.clock, clock);
+                            r.time.clocks.insert(clock.clock, clock);
                         }
                     }
-                    self.world.day_time = r.clock_time(r.default_clock);
+                    self.world.day_time = r.clock_time(r.time.default_clock);
                 }
             }
             C::GameEvent(p) => self.apply_game_event_packet(&p),
@@ -594,10 +594,10 @@ impl Game<'_> {
             C::ServerData(p) => {
                 if let Some(r) = self.remote.as_mut()
                     && let Some(enforced) = r.session.legacy_secure_chat_enforcement()
-                    && r.enforces_secure_chat != enforced
+                    && r.chat_stream.enforces_secure != enforced
                 {
-                    r.enforces_secure_chat = enforced;
-                    r.chat_validators.clear();
+                    r.chat_stream.enforces_secure = enforced;
+                    r.chat_stream.validators.clear();
                 }
                 self.remote_server_data(p.icon.as_deref());
             }

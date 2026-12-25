@@ -379,7 +379,7 @@ impl Game<'_> {
         if FULL.get() {
             return self.guest_view_in_a_turn(conn, view);
         }
-        if !gate(11, self.lan_acting.is_none()) || !gate(12, self.lan_guest_swaps.is_empty()) {
+        if !gate(11, self.lan_acting.is_none()) || !gate(12, self.guest_turns.swaps.is_empty()) {
             return self.guest_view_in_a_turn(conn, view);
         }
         let host = self.lan.as_mut()?;

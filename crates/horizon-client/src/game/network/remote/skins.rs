@@ -153,7 +153,7 @@ impl Game<'_> {
             .iter()
             .filter(|p| {
                 (p.name == "Dinnerbone" || p.name == "Grumm")
-                    && (p.uuid == r.profile || r.level_players.values().any(|u| *u == p.uuid))
+                    && (p.uuid == r.profile || r.roster.players.values().any(|u| *u == p.uuid))
             })
             .map(|p| p.uuid)
             .collect();
@@ -266,9 +266,9 @@ impl Game<'_> {
         r.settle_skin_signatures();
         let local = local.unwrap_or(r.profile);
         let mut entries = skin_entries(
-            &r.level_players,
+            &r.roster.players,
             &r.appearance.skin_textures,
-            &mut r.level_player_textures,
+            &mut r.roster.textures,
         );
         let own = match &r.appearance.own_profile {
             OwnProfile::Done(Some(t)) => Some(t.clone()),
@@ -366,7 +366,8 @@ impl Game<'_> {
         let skins: HashMap<_, _> = resolved.into_iter().collect();
         let Some((level, own)) = self.remote.as_ref().map(|r| {
             (
-                r.level_players
+                r.roster
+                    .players
                     .iter()
                     .map(|(id, uuid)| (*id as u32, *uuid))
                     .collect::<Vec<_>>(),

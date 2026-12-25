@@ -164,7 +164,9 @@ impl Game<'_> {
                 return None;
             }
             let p = self.player.as_ref()?;
-            return Some(p.fire_ticks > 0 || self.remote.as_ref().is_some_and(|r| r.own_on_fire));
+            return Some(
+                p.fire_ticks > 0 || self.remote.as_ref().is_some_and(|r| r.own_state.on_fire),
+            );
         }
         Some(self.read_entity_base(target)?.is_on_fire())
     }

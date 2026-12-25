@@ -106,17 +106,17 @@ impl crate::game::Game<'_> {
             && !Dim::is_vanilla(&r.level)
             && !r.levels.contains(&r.level)
         {
-            if r.added_levels.remove(&r.level) {
+            if r.level_data.added_levels.remove(&r.level) {
                 Dim::remove_extra(&r.level);
             }
-            r.facts_cache.remove(&r.level);
+            r.level_data.facts_cache.remove(&r.level);
         }
         if !Dim::is_vanilla(entered)
             && !Dim::exists(entered)
             && let Some(r) = self.remote.as_mut()
         {
             Dim::add_extra(entered);
-            r.added_levels.insert(entered.to_owned());
+            r.level_data.added_levels.insert(entered.to_owned());
         }
     }
 }
@@ -131,9 +131,9 @@ impl Remote {
     ) -> LevelFormat {
         level_format_from(
             &self.registries,
-            self.definitions.as_ref(),
+            self.level_data.definitions.as_ref(),
             &self.chunk_format,
-            &mut self.facts_cache,
+            &mut self.level_data.facts_cache,
             spawn,
             Some(base),
         )
@@ -142,9 +142,9 @@ impl Remote {
     pub(in crate::game) fn terrain_format(&mut self, spawn: &play::SpawnInfo) -> LevelFormat {
         level_format_from(
             &self.registries,
-            self.definitions.as_ref(),
+            self.level_data.definitions.as_ref(),
             &self.chunk_format,
-            &mut self.facts_cache,
+            &mut self.level_data.facts_cache,
             spawn,
             None,
         )

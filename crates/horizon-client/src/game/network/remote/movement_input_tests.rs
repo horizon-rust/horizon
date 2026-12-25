@@ -26,8 +26,8 @@ fn reset_player(game: &mut Game<'_>, food: i32) {
     game.using = None;
     let remote = game.remote.as_mut().unwrap();
     remote.health = (20.0, food, 5.0);
-    remote.was_sprinting = false;
-    remote.last_input = 0;
+    remote.sent.sprinting = false;
+    remote.sent.input = 0;
 }
 
 fn connect(game: &mut Game<'_>) -> horizon_protocol::connection::Pipe {
@@ -122,12 +122,12 @@ fn matrix(mods: mod_api::Mods) {
                     "injected forward must move, food={food}"
                 );
                 assert_eq!(player.sprinting, food > 6, "food={food}");
-                assert_eq!(game.remote.as_ref().unwrap().last_input, 1 | 64);
-                assert_eq!(game.remote.as_ref().unwrap().was_sprinting, food > 6);
+                assert_eq!(game.remote.as_ref().unwrap().sent.input, 1 | 64);
+                assert_eq!(game.remote.as_ref().unwrap().sent.sprinting, food > 6);
                 let position = player.position;
                 let sprinting = player.sprinting;
                 let replay_keys =
-                    crate::game::lan_vehicles::input_keys(game.remote.as_ref().unwrap().last_input);
+                    crate::game::lan_vehicles::input_keys(game.remote.as_ref().unwrap().sent.input);
                 MotionWorld {
                     entities: &[],
                     player: &mut predicted,
@@ -153,13 +153,13 @@ fn matrix(mods: mod_api::Mods) {
             tick(game);
             assert_eq!(game.player.as_ref().unwrap().move_vector, [0.0, 0.0]);
             assert_eq!(game.player.as_ref().unwrap().position.z, 8.0);
-            assert_eq!(game.remote.as_ref().unwrap().last_input, 1 | 2 | 4 | 8 | 64);
+            assert_eq!(game.remote.as_ref().unwrap().sent.input, 1 | 2 | 4 | 8 | 64);
             reset_player(game, 20);
             game.keys.insert(KeyCode::KeyA);
             tick(game);
             assert_eq!(game.player.as_ref().unwrap().move_vector, [0.25, -0.5]);
             assert_eq!(
-                game.remote.as_ref().unwrap().last_input,
+                game.remote.as_ref().unwrap().sent.input,
                 2 | 4 | 16 | 32 | 64
             );
 
@@ -184,13 +184,13 @@ fn matrix(mods: mod_api::Mods) {
                 let player = game.player.as_mut().unwrap();
                 player.sprint_input.trigger_time = 5;
                 player.set_sprinting(already_sprinting).unwrap();
-                game.remote.as_mut().unwrap().was_sprinting = already_sprinting;
+                game.remote.as_mut().unwrap().sent.sprinting = already_sprinting;
                 tick(game);
                 let player = game.player.as_ref().unwrap();
                 assert!(!player.sprinting);
                 assert_eq!(player.sprint_input.trigger_time, 0);
-                assert!(!game.remote.as_ref().unwrap().was_sprinting);
-                assert_eq!(game.remote.as_ref().unwrap().last_input, 1 | 8);
+                assert!(!game.remote.as_ref().unwrap().sent.sprinting);
+                assert_eq!(game.remote.as_ref().unwrap().sent.input, 1 | 8);
             }
             server.shutdown();
         });

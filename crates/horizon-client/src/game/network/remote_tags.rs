@@ -28,7 +28,7 @@ impl Game<'_> {
             {
                 let banners = self.stations().banners.synced(&r.registries).map(Arc::new);
                 if let Some(r) = self.remote.as_mut() {
-                    r.banners = banners;
+                    r.pack_data.banners = banners;
                 }
             }
             if tags
@@ -42,7 +42,7 @@ impl Game<'_> {
                     &self.painting_variants,
                 );
                 if let Some(r) = self.remote.as_mut() {
-                    r.painting_variants = painting_variants;
+                    r.pack_data.painting_variants = painting_variants;
                 }
             }
             if tags
@@ -54,7 +54,7 @@ impl Game<'_> {
                 match self.synced_enchantments(&r.registries) {
                     Ok(enchantments) => {
                         if let Some(r) = self.remote.as_mut() {
-                            r.enchantments = enchantments;
+                            r.pack_data.enchantments = enchantments;
                         }
                     }
                     Err(why) => {
@@ -82,8 +82,8 @@ impl Game<'_> {
             return;
         };
         if r.registries.tags.is_empty() {
-            r.tags = None;
-            r.has_item_tags = false;
+            r.pack_data.tags = None;
+            r.pack_data.has_item_tags = false;
             self.refresh_recipe_property_context();
             self.resolve_enchantment_answers();
             self.resolve_enchant_particles();
@@ -171,8 +171,8 @@ impl Game<'_> {
         };
         self.install_parts(parts);
         if let Some(r) = self.remote.as_mut() {
-            r.tags = Some(items);
-            r.has_item_tags = has_item_tags;
+            r.pack_data.tags = Some(items);
+            r.pack_data.has_item_tags = has_item_tags;
         }
         self.refresh_recipe_property_context();
         self.announce_data_bound(mod_api::TagsUpdateCause::ClientPacketReceived {

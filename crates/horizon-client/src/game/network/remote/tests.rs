@@ -28,8 +28,8 @@ fn vehicle_tick_groups_boat_pushes_and_preserves_the_drivers_codec() {
         assert_eq!(game.remote_pushes(true), Vec3::ZERO);
         assert_eq!(game.remote_pushes(false), one_push);
         let remote = game.remote.as_mut().unwrap();
-        remote.ticked_before_player.insert(9);
-        remote.first_passenger = true;
+        remote.tick_scratch.before_player.insert(9);
+        remote.mount_view.first_passenger = true;
         assert_eq!(game.remote_pushes(true), one_push);
         assert_eq!(game.remote_pushes(false), Vec3::ZERO);
         game.riding = Some(9);
@@ -43,7 +43,7 @@ fn vehicle_tick_groups_boat_pushes_and_preserves_the_drivers_codec() {
             }))
         };
         game.handle_packet(step()).unwrap();
-        game.remote.as_mut().unwrap().first_passenger = false;
+        game.remote.as_mut().unwrap().mount_view.first_passenger = false;
         game.tick_remote_entities(true);
         assert_eq!(
             game.boats[0].position.x, 1.5,
@@ -583,19 +583,19 @@ fn stopping_a_retained_client_dig_aborts_only_once() {
             })));
             let held = game.main_hand_key();
             let remote = game.remote.as_mut().unwrap();
-            remote.destroying = Some((pos, 1, 0.5));
-            remote.destroying_item = held;
-            remote.is_destroying = true;
+            remote.mining.target = Some((pos, 1, 0.5));
+            remote.mining.item = held;
+            remote.mining.active = true;
             game.remote_continue_attack(true);
             assert_eq!(vetoes.load(Ordering::Relaxed), 1);
             let remote = game.remote.as_ref().unwrap();
-            assert!(remote.is_destroying);
-            assert_eq!(remote.destroying, Some((pos, 1, 0.5)));
+            assert!(remote.mining.active);
+            assert_eq!(remote.mining.target, Some((pos, 1, 0.5)));
             assert_eq!(count.load(Ordering::Relaxed), 0);
             game.remote_continue_attack(false);
             game.remote_continue_attack(false);
             assert_eq!(
-                game.remote.as_ref().unwrap().destroying,
+                game.remote.as_ref().unwrap().mining.target,
                 Some((pos, 1, 0.0))
             );
         })
@@ -641,7 +641,7 @@ fn remote_player_use_animation_dispatches_once() {
             game.connect_local(client, "animation-client").unwrap();
             let remote = game.remote.as_mut().unwrap();
             remote.entity_id = 42;
-            remote.level_players.insert(66, 789);
+            remote.roster.players.insert(66, 789);
             let kind = remote.player_type.as_ref().unwrap().clone();
             let mut mob =
                 horizon_client::mobs::Mob::new(66, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
@@ -813,7 +813,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
         remote.logged_in = true;
         remote.loaded_sent = true;
         remote.entity_id = 42;
-        remote.level_players.insert(66, 789);
+        remote.roster.players.insert(66, 789);
         let kind = remote.player_type.as_ref().unwrap().clone();
         let authoritative = Vec3::new(8.5, 70.0, 8.5);
         game.player = Some(PlayerMotion::new(game.motion, authoritative).unwrap());
@@ -3093,7 +3093,15 @@ fn client_handles_reach_a_custom_level() {
             assert_eq!(level.dimension_type(game).unwrap().ambient_light, ambient);
         }
         // Disconnect drops the connection-owned table; the server table is untouched.
-        let lifetime = Arc::downgrade(game.remote.as_ref().unwrap().level_facts.as_ref().unwrap());
+        let lifetime = Arc::downgrade(
+            game.remote
+                .as_ref()
+                .unwrap()
+                .level_data
+                .facts
+                .as_ref()
+                .unwrap(),
+        );
         game.leave_server(None).unwrap();
         assert!(
             lifetime.upgrade().is_none(),
@@ -3867,8 +3875,8 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         assert_eq!(remote.entities[&31].kind, "minecraft:creeper");
         assert_eq!(remote.entities[&31].position, [10.0, 64.0, 12.0]);
         assert_eq!(remote.camera, Some(31));
-        assert_eq!(remote.level_players.get(&31), None);
-        assert!(!remote.seen_players.contains(&stranger));
+        assert_eq!(remote.roster.players.get(&31), None);
+        assert!(!remote.roster.seen.contains(&stranger));
         assert!(!bound[0].state().removed, "its sound is untouched");
         assert!(!game.controls_camera());
         assert!(game.hides_as_camera(31));
@@ -3900,8 +3908,8 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         .unwrap();
         let remote = game.remote.as_ref().unwrap();
         assert!(!remote.entities.contains_key(&32));
-        assert_eq!(remote.level_players.get(&32), None);
-        assert!(!remote.seen_players.contains(&stranger));
+        assert_eq!(remote.roster.players.get(&32), None);
+        assert!(!remote.roster.seen.contains(&stranger));
         assert!(game.mobs.iter().all(|m| m.id != 32));
 
         // The roster entry arrives (unlisted): the same packet now spawns
@@ -3919,8 +3927,8 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         game.handle_packet(add_player(31)).unwrap();
         let remote = game.remote.as_ref().unwrap();
         assert_eq!(remote.entities[&31].kind, "minecraft:player");
-        assert_eq!(remote.level_players.get(&31), Some(&stranger));
-        assert!(remote.seen_players.contains(&stranger));
+        assert_eq!(remote.roster.players.get(&31), Some(&stranger));
+        assert!(remote.roster.seen.contains(&stranger));
         assert_eq!(remote.camera, None);
         assert!(game.controls_camera());
         assert!(!game.hides_as_camera(31));
@@ -4015,8 +4023,8 @@ fn add_entity_spawns_a_known_but_unlisted_player() {
         .unwrap();
         let remote = game.remote.as_ref().unwrap();
         assert_eq!(remote.entities[&41].kind, "minecraft:player");
-        assert_eq!(remote.level_players.get(&41), Some(&known));
-        assert!(remote.seen_players.contains(&known));
+        assert_eq!(remote.roster.players.get(&41), Some(&known));
+        assert!(remote.roster.seen.contains(&known));
         let mob = game.mobs.iter().find(|m| m.id == 41).unwrap();
         assert_eq!(&*mob.kind.id, "minecraft:player");
     });
@@ -5762,7 +5770,7 @@ fn a_standalone_replay_resolves_the_recorded_world_clock() {
         sea_level: 63,
     };
     game.enter_remote_dimension(&spawn, false, horizon_client::level_loading::Reason::Other);
-    let overworld = game.remote.as_ref().unwrap().default_clock;
+    let overworld = game.remote.as_ref().unwrap().time.default_clock;
     assert!(
         overworld.is_some(),
         "the Overworld's default clock resolves"
@@ -7602,7 +7610,8 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
             game.remote
                 .as_ref()
                 .unwrap()
-                .level_player_textures
+                .roster
+                .textures
                 .get(&901)
                 .map(|stored| &stored.textures),
             Some(&tex)
@@ -7849,7 +7858,7 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
         let remote = game.remote.as_mut().unwrap();
         remote.entity_id = 42;
         remote.logged_in = true;
-        remote.level_players.insert(66, 0x1234);
+        remote.roster.players.insert(66, 0x1234);
         let skin =
             |game: &super::Game<'_>| game.mobs.iter().find(|m| m.id == 66).unwrap().skin.clone();
 
@@ -8303,14 +8312,14 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         game.riding = None;
         assert_eq!((&*game as &dyn ClientHost).jumpable_vehicle(), None);
         game.riding = Some(30);
-        game.remote.as_mut().unwrap().first_passenger = true;
+        game.remote.as_mut().unwrap().mount_view.first_passenger = true;
         assert_eq!(
             (&*game as &dyn ClientHost).jumpable_vehicle(),
             Some(horse_ref)
         );
-        game.remote.as_mut().unwrap().first_passenger = false;
+        game.remote.as_mut().unwrap().mount_view.first_passenger = false;
         assert_eq!((&*game as &dyn ClientHost).jumpable_vehicle(), None);
-        game.remote.as_mut().unwrap().first_passenger = true;
+        game.remote.as_mut().unwrap().mount_view.first_passenger = true;
         game.riding = Some(31); // saddled pig cannot jump
         assert_eq!((&*game as &dyn ClientHost).jumpable_vehicle(), None);
         // Past the stand-up transition, or refuse_to_move would still hold.
@@ -8542,7 +8551,7 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
         let at = game.player.as_ref().unwrap().position;
         assert_eq!([at.x, at.y, at.z], [start.x + 10.0, 80.0, 3.5]);
         assert_eq!(game.previous_position.x, start.x + 10.0);
-        assert!(game.remote.as_ref().unwrap().local_position_base.is_none());
+        assert!(game.remote.as_ref().unwrap().sent.local_base.is_none());
 
         // A move of the mod's, then a displacement of the server's before the report: the
         // server's base moves by the displacement too, and a relative teleport counts from it.

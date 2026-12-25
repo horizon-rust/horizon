@@ -1739,10 +1739,10 @@ impl Game<'_> {
         self.world.light_log = None;
         self.audio.capture = None;
         self.bound_sounds.clear();
-        self.lan_events.clear();
-        self.lan_songs.clear();
-        self.lan_critical_hits.clear();
-        self.lan_cushion_breaks.clear();
+        self.level_outbox.events.clear();
+        self.level_outbox.songs.clear();
+        self.level_outbox.critical_hits.clear();
+        self.level_outbox.cushion_breaks.clear();
         self.streaming.extra.clear();
         if announce {
             self.system_message(Text::translate(
@@ -3500,7 +3500,7 @@ impl Game<'_> {
             // before them (`lan_broadcast_changes`): the guest re-runs a
             // piston's `triggerEvent` on the blocks as they were before the
             // move, a base the last tick restored included.
-            for (pos, b0, b1, state) in std::mem::take(&mut self.lan_block_events) {
+            for (pos, b0, b1, state) in std::mem::take(&mut self.level_outbox.block_events) {
                 host.hub.block_event(&self.world, pos, b0, b1, state);
             }
             let entities = states.as_slice();
@@ -3512,7 +3512,7 @@ impl Game<'_> {
             // ChunkMap.TrackedEntity sends to its current viewers. Drain before
             // tick_level changes those pairs, including before equipment clears
             // and removals. Only an entity still awaiting AddEntity has to wait.
-            self.lan_entity_events.retain(|queued| {
+            self.level_outbox.entity_events.retain(|queued| {
                 let (id, event) = queued.packet;
                 if !host.hub.tracks(id)
                     && horizon_client::mobs::item_break::equipment_break_slot(event).is_none()
@@ -4187,7 +4187,7 @@ impl Game<'_> {
                     data,
                     source,
                 } => {
-                    self.lan_events.push(super::QueuedLevelEvent {
+                    self.level_outbox.events.push(super::QueuedLevelEvent {
                         kind: *id,
                         pos: [pos.x, pos.y, pos.z],
                         data: *data,
@@ -4200,7 +4200,8 @@ impl Game<'_> {
                 // what animates the move there. `state` is the block the
                 // event named, read before it ran (the packet's `block`).
                 horizon_world::level::LevelEvent::BlockEntityEvent { pos, state, a, b } => {
-                    self.lan_block_events
+                    self.level_outbox
+                        .block_events
                         .push(([pos.x, pos.y, pos.z], *a, *b, state.0));
                 }
                 _ => {}
@@ -4212,12 +4213,13 @@ impl Game<'_> {
     pub(super) fn lan_block_event(&mut self, pos: [i32; 3], b0: i32, b1: i32) {
         if self.audio.capture.is_some() {
             let state = self.world.block(pos[0], pos[1], pos[2]).0;
-            self.lan_block_events.push((pos, b0, b1, state));
+            self.level_outbox.block_events.push((pos, b0, b1, state));
         }
     }
     #[cfg(test)]
     pub(super) fn queued_entity_packets(&self) -> Vec<(i32, i8)> {
-        self.lan_entity_events
+        self.level_outbox
+            .entity_events
             .iter()
             .map(|event| event.packet)
             .collect()
@@ -4230,10 +4232,12 @@ impl Game<'_> {
                 host.hub
                     .entity_event_viewers(id, || self.known_mob_uuid(id as u32))
             });
-            self.lan_entity_events.push(super::QueuedEntityEvent {
-                packet: (id, event),
-                viewers,
-            });
+            self.level_outbox
+                .entity_events
+                .push(super::QueuedEntityEvent {
+                    packet: (id, event),
+                    viewers,
+                });
         }
         // Event 16: zombie villagers play their cure sound on each client.
         if event == 16 && self.options.execution_role.is_client() {
@@ -4403,7 +4407,7 @@ impl Game<'_> {
             body,
         );
         if self.audio.capture.is_some() {
-            self.lan_critical_hits.push((attacker, id, magic));
+            self.level_outbox.critical_hits.push((attacker, id, magic));
         }
     }
     /// Send the tick's level events, sounds and mob animations.
@@ -4411,9 +4415,9 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
-        let critical_hits = std::mem::take(&mut self.lan_critical_hits);
-        let kinetic_hits = std::mem::take(&mut self.lan_kinetic_hits);
-        for (state, at) in std::mem::take(&mut self.lan_cushion_breaks) {
+        let critical_hits = std::mem::take(&mut self.level_outbox.critical_hits);
+        let kinetic_hits = std::mem::take(&mut self.level_outbox.kinetic_hits);
+        for (state, at) in std::mem::take(&mut self.level_outbox.cushion_breaks) {
             if let Some(id) = host
                 .hub
                 .registry_id("minecraft:particle_type", "minecraft:block")
@@ -4445,7 +4449,7 @@ impl Game<'_> {
             pos,
             data,
             source,
-        } in std::mem::take(&mut self.lan_events)
+        } in std::mem::take(&mut self.level_outbox.events)
         {
             if kind == 2001 {
                 host.broken
@@ -4461,7 +4465,7 @@ impl Game<'_> {
             host.hub.level_event(kind, pos, data, except);
         }
         // Level events 1010 and 1011: the guests' parrots dance or stop.
-        for (pos, song) in std::mem::take(&mut self.lan_songs) {
+        for (pos, song) in std::mem::take(&mut self.level_outbox.songs) {
             match song {
                 Some(name) => {
                     let id = host.hub.registry_id("minecraft:jukebox_song", &name);
@@ -4470,15 +4474,15 @@ impl Game<'_> {
                 None => host.hub.level_event(1011, pos, 0, None),
             }
         }
-        for (pos, b0, b1, state) in std::mem::take(&mut self.lan_block_events) {
+        for (pos, b0, b1, state) in std::mem::take(&mut self.level_outbox.block_events) {
             host.hub.block_event(&self.world, pos, b0, b1, state);
         }
-        for queued in self.lan_entity_events.drain(..) {
+        for queued in self.level_outbox.entity_events.drain(..) {
             let (id, event) = queued.packet;
             host.hub
                 .queued_entity_event(id, event, queued.viewers.as_ref());
         }
-        for (level, kind, pos, data) in std::mem::take(&mut self.lan_global_events) {
+        for (level, kind, pos, data) in std::mem::take(&mut self.level_outbox.global_events) {
             host.hub.global_level_event(level, kind, pos, data);
         }
         self.lan_broadcast_effects();

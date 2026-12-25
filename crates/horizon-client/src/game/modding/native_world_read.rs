@@ -173,7 +173,7 @@ impl Game<'_> {
     /// world lock is installed after they are built). None before that.
     pub(super) fn native_tag_items(&self) -> Option<&Items> {
         if self.options.execution_role.is_client() {
-            return self.remote.as_ref()?.tags.as_ref();
+            return self.remote.as_ref()?.pack_data.tags.as_ref();
         }
         self.session_lock.is_some().then(|| self.items())
     }

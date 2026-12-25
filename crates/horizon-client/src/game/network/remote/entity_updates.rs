@@ -231,7 +231,7 @@ impl Game<'_> {
         if let Some(handler) = self
             .remote
             .as_mut()
-            .and_then(|r| r.stepped.get_mut(&(id as i32)))
+            .and_then(|r| r.interpolation.stepped.get_mut(&(id as i32)))
         {
             handler.cancel();
         }
@@ -301,7 +301,7 @@ impl Game<'_> {
     /// placed the player another way since.
     pub(in crate::game) fn drop_local_position_base(&mut self) {
         if let Some(r) = self.remote.as_mut() {
-            r.local_position_base = None;
+            r.sent.local_base = None;
         }
     }
 
@@ -319,7 +319,7 @@ impl Game<'_> {
         let pending_base = self
             .remote
             .as_mut()
-            .and_then(|r| r.local_position_base.take())
+            .and_then(|r| r.sent.local_base.take())
             .filter(|_| had_player);
         let base = pending_base.unwrap_or(current);
         let velocity = self
@@ -433,7 +433,11 @@ impl Game<'_> {
                 position_packet_pitch(m.previous_head_pitch, p.pitch, relative_pitch);
             m.head_pitch = pitch;
         }
-        if let Some(id) = self.remote.as_mut().and_then(|r| r.ghast_dismount.take()) {
+        if let Some(id) = self
+            .remote
+            .as_mut()
+            .and_then(|r| r.mount_view.ghast_dismount.take())
+        {
             self.place_ghast_under(id, position);
         }
         // handleMovePlayer does not change LocalPlayer.sendPosition's baseline:

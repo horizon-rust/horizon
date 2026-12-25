@@ -155,6 +155,7 @@ impl Game<'_> {
     pub(super) fn transformers(&self) -> &Transformers {
         if let Some(remote) = &self.remote {
             return remote
+                .level_data
                 .transformers
                 .as_ref()
                 .unwrap_or_else(|| self.res.transformers());
@@ -166,7 +167,7 @@ impl Game<'_> {
 
     pub(super) fn bound_environment(&self, dim: Dim) -> Option<&Environment> {
         if let Some(remote) = &self.remote {
-            return remote.level_environment.as_ref().map(|env| &env.base);
+            return remote.level_data.environment.as_ref().map(|env| &env.base);
         }
         if let Some((_, env)) = self.test_timelines.get(&dim) {
             return Some(env);
@@ -334,7 +335,11 @@ pub(super) fn build_pack_overlay(
 impl Game<'_> {
     /// The server's data-pack enchantments, or the local world's registry.
     pub(super) fn item_enchantments(&self) -> &Arc<horizon_client::enchant::Enchantments> {
-        match self.remote.as_ref().and_then(|r| r.enchantments.as_ref()) {
+        match self
+            .remote
+            .as_ref()
+            .and_then(|r| r.pack_data.enchantments.as_ref())
+        {
             Some(e) => e,
             None => &self.stations().enchantments,
         }
@@ -712,7 +717,7 @@ impl Game<'_> {
         if let Some(v) = self
             .remote
             .as_ref()
-            .and_then(|r| r.painting_variants.as_ref())
+            .and_then(|r| r.pack_data.painting_variants.as_ref())
         {
             return v;
         }
@@ -1308,14 +1313,22 @@ impl Game<'_> {
 
 impl Game<'_> {
     pub(super) fn active_enchantment_definitions(&self) -> &horizon_client::enchant::Enchantments {
-        match self.remote.as_ref().and_then(|r| r.enchantments.as_ref()) {
+        match self
+            .remote
+            .as_ref()
+            .and_then(|r| r.pack_data.enchantments.as_ref())
+        {
             Some(e) => e,
             None => &self.stations().enchantments,
         }
     }
     /// The host's synchronized loom choices and textures, otherwise the local table.
     pub(super) fn active_banners(&self) -> &horizon_client::banner::Banners {
-        match self.remote.as_ref().and_then(|r| r.banners.as_ref()) {
+        match self
+            .remote
+            .as_ref()
+            .and_then(|r| r.pack_data.banners.as_ref())
+        {
             Some(b) => b,
             None => &self.stations().banners,
         }

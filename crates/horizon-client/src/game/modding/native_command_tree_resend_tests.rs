@@ -136,10 +136,10 @@ fn a_resend_from_inside_player_commands_sent_comes_after_the_pass() {
     mod_platform::testing::with_mods(mods.into(), || {
         with_guests(|game| {
             let rx = listen(game, 13);
-            game.node_answers.insert(13, "test.kept", false);
+            game.permissions.node_answers.insert(13, "test.kept", false);
             game.native_filter_commands(Some(13));
             assert_eq!(
-                game.node_answers.get(13, "test.kept"),
+                game.permissions.node_answers.get(13, "test.kept"),
                 None,
                 "the player's kept answers are asked again"
             );
@@ -169,13 +169,13 @@ fn resend_forwards_to_the_players_owning_region() {
             let rx_b = listen(&mut b, 13);
 
             // Region A asks to resend the command tree for a player held by Region B.
-            a.node_answers.insert(13, "test.kept", false);
-            b.node_answers.insert(13, "test.kept", false);
+            a.permissions.node_answers.insert(13, "test.kept", false);
+            b.permissions.node_answers.insert(13, "test.kept", false);
             let p13 = a.player(13).expect("far player held by region B");
             assert!(a.lan.as_ref().unwrap().hub.guest(13).is_none());
             assert_eq!(a.player_resend_command_tree(p13), Ok(()));
             assert_eq!(
-                a.node_answers.get(13, "test.kept"),
+                a.permissions.node_answers.get(13, "test.kept"),
                 None,
                 "calling region drops its cached answers for the player"
             );
@@ -187,7 +187,7 @@ fn resend_forwards_to_the_players_owning_region() {
             );
             b.run_region_tasks();
             assert_eq!(
-                b.node_answers.get(13, "test.kept"),
+                b.permissions.node_answers.get(13, "test.kept"),
                 None,
                 "owning region drops its cached answers before resending"
             );
@@ -195,14 +195,14 @@ fn resend_forwards_to_the_players_owning_region() {
             assert_eq!(trees(&rx_a), 0, "the other region's player got nothing");
 
             // Global server game asks to resend the command tree for a player held by Region A.
-            a.node_answers.insert(12, "test.kept", false);
+            a.permissions.node_answers.insert(12, "test.kept", false);
             let p12 = global.player(12).expect("far player held by region A");
             assert!(global.lan.as_ref().unwrap().hub.guest(12).is_none());
             assert_eq!(global.player_resend_command_tree(p12), Ok(()));
             b.run_region_tasks();
             assert_eq!(trees(&rx_a), 0);
             a.run_region_tasks();
-            assert_eq!(a.node_answers.get(12, "test.kept"), None);
+            assert_eq!(a.permissions.node_answers.get(12, "test.kept"), None);
             assert_eq!(trees(&rx_a), 1, "region A sent the command tree once");
             assert_eq!(trees(&rx_b), 0);
 

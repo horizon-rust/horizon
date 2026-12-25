@@ -170,7 +170,7 @@ impl Game<'_> {
         player: mod_api::PlayerRef,
         input: PlayerInput,
     ) -> Option<SimulatedMove> {
-        if !self.lan_guest_swaps.is_empty() {
+        if !self.guest_turns.swaps.is_empty() {
             return None;
         }
         let index = self.fake_guest_index(player)?;

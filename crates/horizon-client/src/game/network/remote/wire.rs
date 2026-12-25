@@ -56,7 +56,7 @@ impl Game<'_> {
     pub(super) fn remote_shift_down_body(&self) -> bool {
         self.remote
             .as_ref()
-            .is_some_and(|r| r.last_input & SHIFT_INPUT != 0)
+            .is_some_and(|r| r.sent.input & SHIFT_INPUT != 0)
     }
     pub(super) fn next_sequence_body(&mut self) -> i32 {
         let r = self.remote.as_mut().expect("remote");

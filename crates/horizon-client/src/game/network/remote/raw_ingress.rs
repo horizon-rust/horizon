@@ -345,7 +345,7 @@ impl Game<'_> {
                 }
                 Event::DataMaps(bytes) => {
                     if let Some(remote) = &mut self.remote {
-                        remote.initial_data_maps = Some(bytes);
+                        remote.pack_data.initial_maps = Some(bytes);
                     }
                 }
                 Event::FarTerrain(offer) => {
@@ -365,13 +365,11 @@ impl Game<'_> {
                     // own features again.
                     if let Some(remote) = &mut self.remote {
                         remote.viewed.clear();
-                        remote.inventory_extra_slots.clear();
-                        remote.inventory_extra_geometry_rev =
-                            remote.inventory_extra_geometry_rev.wrapping_add(1);
+                        remote.extra_inventory.clear();
                         remote.far_terrain = None;
-                        remote.initial_data_maps = None;
-                        remote.data_map_transfer = Default::default();
-                        remote.data_maps = None;
+                        remote.pack_data.initial_maps = None;
+                        remote.pack_data.transfer = Default::default();
+                        remote.pack_data.data_maps = None;
                         remote.quiet_commands = false;
                         remote.custom_books = false;
                     }
@@ -396,8 +394,8 @@ impl Game<'_> {
                         r.reconfiguring = Some(ticks);
                         r.chat_tree_received = false;
                         r.abilities = None;
-                        r.last_input = 0;
-                        r.was_sprinting = false;
+                        r.sent.input = 0;
+                        r.sent.sprinting = false;
                     }
                 }
                 Event::ResetChat => {
@@ -443,10 +441,7 @@ impl Game<'_> {
                         r.appearance.skins.clear();
                         r.appearance.skins_revision = r.appearance.skins_revision.wrapping_add(1);
                         r.listed.clear();
-                        r.signatures = Default::default();
-                        r.next_chat_index = 0;
-                        r.chat_validators.clear();
-                        r.chat_sessions.clear();
+                        r.chat_stream.reset_session();
                         r.custom_completions.clear();
                     }
                     self.ui.registries.custom_completions.clear();

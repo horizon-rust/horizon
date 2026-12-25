@@ -36,8 +36,8 @@ impl Game<'_> {
         };
         // handlePlayerChat: the global index counts every chat packet; one out of
         // order disconnects.
-        let expected = r.next_chat_index;
-        r.next_chat_index = r.next_chat_index.wrapping_add(1);
+        let expected = r.chat_stream.next_index;
+        r.chat_stream.next_index = r.chat_stream.next_index.wrapping_add(1);
         if p.global_index != expected {
             log::error!(
                 "Missing or out-of-order chat message from server, expected index {expected} but got {}",
@@ -46,8 +46,11 @@ impl Game<'_> {
             let reason = Text::translate("multiplayer.disconnect.bad_chat_index", &[]);
             return self.leave_server(Some(reason));
         }
-        let last_seen: Option<Vec<Signature>> =
-            p.last_seen.iter().map(|s| r.signatures.unpack(s)).collect();
+        let last_seen: Option<Vec<Signature>> = p
+            .last_seen
+            .iter()
+            .map(|s| r.chat_stream.signatures.unpack(s))
+            .collect();
         let Some(last_seen) = last_seen else {
             log::error!(
                 "Message from player with ID {:032x} referenced unrecognized signature id",
@@ -60,7 +63,9 @@ impl Game<'_> {
             .signature
             .as_deref()
             .and_then(horizon_protocol::secure_chat::signature);
-        r.signatures.push(&last_seen, signature.as_ref());
+        r.chat_stream
+            .signatures
+            .push(&last_seen, signature.as_ref());
         // The sender's PlayerInfo: none is an error line; else their
         // `SignedMessageValidator` decides (`updateAndValidate`), and a message it
         // takes without a signature of its own shows as unsigned.
@@ -167,8 +172,10 @@ impl Game<'_> {
             // player's validator is made again when their chat is next read.
             if p.actions & 2 != 0 {
                 for e in &p.entries {
-                    r.chat_sessions.insert(e.uuid, e.chat_session.clone());
-                    r.chat_validators.remove(&e.uuid);
+                    r.chat_stream
+                        .sessions
+                        .insert(e.uuid, e.chat_session.clone());
+                    r.chat_stream.validators.remove(&e.uuid);
                 }
             }
             if p.actions & 1 != 0 {
@@ -262,8 +269,8 @@ impl Game<'_> {
             for u in p.uuids {
                 r.players.remove(&u);
                 r.tab_players.remove(&u);
-                r.chat_sessions.remove(&u);
-                r.chat_validators.remove(&u);
+                r.chat_stream.sessions.remove(&u);
+                r.chat_stream.validators.remove(&u);
                 r.appearance.skin_textures.remove(&u);
                 r.listed.remove(&u);
                 r.attachments.remove(&Holder::Player(u));

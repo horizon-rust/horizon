@@ -4076,7 +4076,7 @@ pub(super) mod tests {
             game.leave_guest(nested);
             assert_eq!(game.lan_acting, Some(12));
             game.leave_guest(swap);
-            assert!(game.lan_guest_swaps.is_empty());
+            assert!(game.guest_turns.swaps.is_empty());
             // A player saved in creative (game mode 1, mayfly and instabuild)
             // joins again: without force they stay creative; forced into the
             // default mode (survival) they get its abilities.

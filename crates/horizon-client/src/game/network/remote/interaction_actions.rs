@@ -15,7 +15,7 @@ impl Game<'_> {
     fn remote_use_inner(&mut self, attempt: mod_api::InteractionAttempt) {
         // Minecraft.startUseItem returns before resetting rightClickDelay
         // while a survival block break is active.
-        if self.remote.as_ref().is_some_and(|r| r.is_destroying) {
+        if self.remote.as_ref().is_some_and(|r| r.mining.active) {
             return;
         }
         self.use_delay = 4;

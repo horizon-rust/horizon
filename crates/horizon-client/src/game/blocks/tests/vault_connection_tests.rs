@@ -58,7 +58,8 @@ fn an_activated_vault_streams_towards_every_tracked_connected_player_in_range() 
     let remote = game.remote.as_mut().unwrap();
     for (id, uuid, x) in [(66, NEAR, 3.5), (67, FAR, 12.5)] {
         remote
-            .level_players
+            .roster
+            .players
             .insert(id, horizon_client::lan::playerdata::ints_uuid(uuid));
         game.mobs.push(Mob::new(
             id as u32,

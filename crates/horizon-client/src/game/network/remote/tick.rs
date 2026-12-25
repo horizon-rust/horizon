@@ -461,7 +461,7 @@ impl Game<'_> {
         // the predicted tick's countdown must not end it while it is set.
         player.fire_ticks = hold_server_fire(
             player.fire_ticks,
-            self.remote.as_ref().is_some_and(|r| r.own_on_fire),
+            self.remote.as_ref().is_some_and(|r| r.own_state.on_fire),
         );
         // LocalPlayer.onUpdateAbilities: flight turned on or off (a double
         // jump, a spectator, landing) is sent to the server.
@@ -723,7 +723,7 @@ mod tests {
                     remote.online_mode = true;
                     remote.profile = uuid;
                     remote.loaded_sent = true;
-                    remote.carried.set(Some(0));
+                    remote.sent.carried.set(Some(0));
                 }
                 game.selected = 2;
                 game.streaming

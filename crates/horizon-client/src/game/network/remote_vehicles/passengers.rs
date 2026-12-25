@@ -176,8 +176,8 @@ impl Game<'_> {
         }
         let aboard = riders.contains(&me);
         if aboard && let Some(r) = self.remote.as_mut() {
-            r.first_passenger = accepted.first() == Some(&me);
-            r.passenger_index = accepted.iter().position(|&p| p == me).unwrap_or(0);
+            r.mount_view.first_passenger = accepted.first() == Some(&me);
+            r.mount_view.passenger_index = accepted.iter().position(|&p| p == me).unwrap_or(0);
         }
         if aboard {
             // The seat places the player now: an unsent move of a client mod's is gone.
@@ -262,7 +262,7 @@ impl Game<'_> {
             }) {
                 m.extra.counter = 10;
                 if let Some(r) = self.remote.as_mut() {
-                    r.ghast_dismount = Some(vehicle_id);
+                    r.mount_view.ghast_dismount = Some(vehicle_id);
                 }
             }
         }

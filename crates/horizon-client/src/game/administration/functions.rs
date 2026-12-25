@@ -1703,7 +1703,7 @@ impl Game<'_> {
     /// ones. The whole reload waits for the next tick then (`run_deferred_reload`).
     pub(super) fn cmd_reload(&mut self) -> R<i32> {
         self.feedback(Text::translate("commands.reload.success", &[]));
-        if self.permission_query_state.is_active() {
+        if self.permissions.state.is_active() {
             log::warn!(
                 "Horizon: a reload asked inside a permission answer is done at the next tick"
             );
@@ -1721,7 +1721,7 @@ impl Game<'_> {
     /// the front as it is done, so a change asked while one is applied is checked with the ones
     /// not done yet (`cmd_datapack`) and waits for the next drain.
     pub(in crate::game) fn run_deferred_reload(&mut self) {
-        if self.permission_query_state.is_active() {
+        if self.permissions.state.is_active() {
             return;
         }
         let quiet = Source {
@@ -1966,7 +1966,7 @@ impl Game<'_> {
     /// while the live selection, which `list` shows, stays as it is.
     pub(super) fn cmd_datapack(&mut self, id: &str, ctx: &Context) -> R<i32> {
         if !matches!(id, "datapack.enable" | "datapack.disable")
-            || !self.permission_query_state.is_active()
+            || !self.permissions.state.is_active()
         {
             return self.datapack_command(id, ctx);
         }
@@ -2193,7 +2193,7 @@ impl Game<'_> {
     /// Applies the selection a `/datapack enable` or `disable` just made and answers the selected
     /// packs' count. Inside a permission answer the change is only checked (`cmd_datapack`).
     fn finish_pack_change(&mut self, previous: PackSelection) -> R<i32> {
-        if !self.permission_query_state.is_active() {
+        if !self.permissions.state.is_active() {
             self.apply_pack_change(previous)?;
         }
         Ok(self.selected_packs().len() as i32)

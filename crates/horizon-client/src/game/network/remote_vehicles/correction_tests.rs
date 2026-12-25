@@ -56,7 +56,7 @@ fn with_driven_horse(test: impl FnOnce(&mut Game<'_>, &mut ConnReader)) {
         .unwrap();
         let remote = game.remote.as_mut().unwrap();
         remote.joined = true;
-        remote.first_passenger = true;
+        remote.mount_view.first_passenger = true;
         game.streaming
             .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(0, 0));
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());

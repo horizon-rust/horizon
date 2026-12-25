@@ -63,7 +63,7 @@ fn a_reeled_in_hook_pulls_this_player_and_the_boat_it_steers() {
 
         // The boat this player steers moves on this client.
         game.riding = Some(50);
-        game.remote.as_mut().unwrap().first_passenger = true;
+        game.remote.as_mut().unwrap().mount_view.first_passenger = true;
         reel(game, 50);
         close(
             game.boats.iter().find(|b| b.id == 50).unwrap().velocity,

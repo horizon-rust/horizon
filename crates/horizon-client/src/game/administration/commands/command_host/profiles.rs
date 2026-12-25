@@ -46,7 +46,7 @@ impl ProfilesHost for ListsTarget<'_, '_> {
         // rules, read now, while it is current. Each execution is kept: one
         // turn can run `/save-all` for several sources.
         let deferred = self.game.deferred_save_all();
-        self.game.save_after_guest_turn.push(deferred);
+        self.game.guest_turns.save_after.push(deferred);
     }
     fn save_game(&mut self) -> Result<(), String> {
         Game::save_game(self.game).map_err(|e| e.to_string())

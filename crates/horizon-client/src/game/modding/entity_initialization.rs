@@ -287,7 +287,7 @@ impl Game<'_> {
         if let Some(uuid) = self
             .remote
             .as_ref()
-            .and_then(|r| r.level_players.get(&id))
+            .and_then(|r| r.roster.players.get(&id))
             .copied()
         {
             self.forget_entity_initialization(Holder::Player(uuid));

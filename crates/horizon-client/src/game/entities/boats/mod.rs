@@ -1480,7 +1480,8 @@ impl Game<'_> {
         // other dimensions.
         if self.lan_acting.is_some()
             && self
-                .lan_building_boxes
+                .guest_turns
+                .building_boxes
                 .boxes(self.dim, self.lan.as_ref())
                 .iter()
                 .any(|(lo, hi)| tuple_box((*lo, *hi)))
@@ -1762,7 +1763,8 @@ impl Game<'_> {
     }
     /// Whether a spectator must be refused this boat's menu.
     pub(super) fn boat_loot_pending(&self, id: u32) -> bool {
-        (self.persist.raw.get(&id)).is_some_and(|tag| horizon_client::save::PendingContainerLoot::from_tag(tag).is_some())
+        (self.persist.raw.get(&id))
+            .is_some_and(|tag| horizon_client::save::PendingContainerLoot::from_tag(tag).is_some())
     }
 
     /// Existing boat access routes all use the shared unpack operation.

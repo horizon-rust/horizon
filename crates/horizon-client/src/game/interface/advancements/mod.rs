@@ -1694,7 +1694,7 @@ impl Game<'_> {
         use horizon_client::lan::hub::advancements::{AdvancementOwners, AdvancementState};
         let host = self.lan.as_mut()?;
         let mut owners = AdvancementOwners::active(
-            &self.lan_guest_swaps,
+            &self.guest_turns.swaps,
             AdvancementState {
                 progress: &mut self.adv.progress,
                 changed: &mut self.adv.changed,

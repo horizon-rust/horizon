@@ -21,12 +21,13 @@ fn stale(player: PlayerRef) -> PlayerRef {
 fn a_stale_handle_with_the_same_uuid_is_an_unknown_player_and_the_current_one_is_answered() {
     with_guests(|game| {
         let node = PermissionNode::new("a.flag", PermissionValueType::Boolean);
-        let levels = game.permission_query_state.level_source(|_| None);
-        game.permission_service.set_level_source(levels);
-        game.permission_service
+        let levels = game.permissions.state.level_source(|_| None);
+        game.permissions.service.set_level_source(levels);
+        game.permissions
+            .service
             .register_node(node.clone(), NodeDefault::Level(PermissionLevel::All))
             .unwrap();
-        game.permission_service.finish_gathering(None);
+        game.permissions.service.finish_gathering(None);
         let player = game.player(13).unwrap();
         assert_eq!(player.permission_bool(game, &node), Ok(true));
         assert_eq!(

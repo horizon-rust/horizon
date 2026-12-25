@@ -49,7 +49,7 @@ fn ops_listing(
 fn admin_node(game: &mut super::Game<'_>) -> mod_api::PermissionNode {
     let node = mod_api::PermissionNode::new("test.admin", mod_api::PermissionValueType::Boolean);
     let mut service = super::permission_service::PermissionService::new();
-    service.set_level_source(game.permission_query_state.level_source(|_| None));
+    service.set_level_source(game.permissions.state.level_source(|_| None));
     service
         .register_node(
             node.clone(),
@@ -57,7 +57,7 @@ fn admin_node(game: &mut super::Game<'_>) -> mod_api::PermissionNode {
         )
         .unwrap();
     service.finish_gathering(None);
-    game.permission_service = service;
+    game.permissions.service = service;
     node
 }
 
@@ -196,12 +196,13 @@ fn the_world_owner_is_online_at_the_level_its_world_allows() {
 fn a_node_hidden_player_is_seen_by_whom_the_node_grants_until_a_resend_asks_again() {
     with_guests(|game| {
         let node = PermissionNode::new("staff.see", PermissionValueType::Boolean);
-        let levels = game.permission_query_state.level_source(|_| None);
-        game.permission_service.set_level_source(levels);
-        game.permission_service
+        let levels = game.permissions.state.level_source(|_| None);
+        game.permissions.service.set_level_source(levels);
+        game.permissions
+            .service
             .register_node(node.clone(), NodeDefault::Level(PermissionLevel::Admins))
             .unwrap();
-        game.permission_service.finish_gathering(None);
+        game.permissions.service.finish_gathering(None);
         set_level(game, 13, 3);
         let (hidden, viewer) = (game.player(12).unwrap(), game.player(13).unwrap());
         assert!(game.player_hide_node(hidden, Some(&node)));

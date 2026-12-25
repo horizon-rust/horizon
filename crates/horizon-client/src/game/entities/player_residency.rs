@@ -199,7 +199,7 @@ impl Game<'_> {
             host.hub
                 .guests
                 .bind_residency(journal, |id| super::Dim::from_id(id).key());
-            for &conn in &self.lan_guest_swaps {
+            for &conn in &self.guest_turns.swaps {
                 if let Some(index) = host.hub.guests.connection_index(conn) {
                     let guest = &host.hub.guests[index];
                     if self.lan_acting != Some(conn) || body_id != Some(guest.entity_id as u32) {
@@ -275,7 +275,7 @@ impl Game<'_> {
                         Target::Player,
                     )
                 } else {
-                    if self.lan_guest_swaps.contains(&conn) {
+                    if self.guest_turns.swaps.contains(&conn) {
                         return None;
                     }
                     (
@@ -307,7 +307,7 @@ impl Game<'_> {
                         let hook = if self.lan_acting == Some(conn) {
                             self.hook.as_ref()?
                         } else {
-                            if self.lan_guest_swaps.contains(&conn) {
+                            if self.guest_turns.swaps.contains(&conn) {
                                 return None;
                             }
                             host.play.get(&conn)?.hook.as_ref()?

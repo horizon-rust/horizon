@@ -1428,10 +1428,16 @@ impl Game<'_> {
         swap(&mut self.persist, &mut p.persist);
         swap(&mut self.lectern_pulses, &mut p.lectern_pulses);
         swap(&mut self.lid_openers, &mut p.lid_openers);
-        swap(&mut self.lan_events, &mut p.lan_events);
-        swap(&mut self.lan_block_events, &mut p.lan_block_events);
-        swap(&mut self.lan_entity_events, &mut p.lan_entity_events);
-        swap(&mut self.lan_critical_hits, &mut p.lan_critical_hits);
+        swap(&mut self.level_outbox.events, &mut p.lan_events);
+        swap(&mut self.level_outbox.block_events, &mut p.lan_block_events);
+        swap(
+            &mut self.level_outbox.entity_events,
+            &mut p.lan_entity_events,
+        );
+        swap(
+            &mut self.level_outbox.critical_hits,
+            &mut p.lan_critical_hits,
+        );
         let (a, b) = (&mut self.be_anims, &mut p.anims);
         swap(&mut a.chests, &mut b.chests);
         swap(&mut a.books, &mut b.books);
@@ -1944,7 +1950,7 @@ impl Game<'_> {
     ) -> Result<()> {
         let started = Instant::now();
         // The game carried on past any turn a caught panic interrupted before this tick.
-        self.lan_interrupted_turns.clear();
+        self.guest_turns.interrupted.clear();
         horizon_threads::work::tick_start();
         let result = self.tick_server_recorded(paused, record);
         horizon_threads::work::tick_end(started.elapsed().as_nanos() as u64);

@@ -52,9 +52,10 @@ impl Game<'_> {
         }
         let item_tags = if let Some(remote) = &self.remote {
             remote
+                .pack_data
                 .tags
                 .as_ref()
-                .filter(|_| remote.has_item_tags)
+                .filter(|_| remote.pack_data.has_item_tags)
                 .map(|tags| {
                     filter_item_tags(
                         &tags.item_tag_order,

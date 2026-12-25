@@ -620,6 +620,243 @@ struct PlayerAppearance {
     published_skins: Option<(usize, u128, u64, u64)>,
 }
 
+#[derive(Default)]
+pub(super) struct ServerPackData {
+    /// The block, item and fluid tags of `registries` by name, as native mods read them
+    /// (`install_remote_tags`).
+    pub(super) tags: Option<horizon_client::items::Items>,
+    pub(super) has_item_tags: bool,
+    /// Synced data maps sent by the server on join or `/reload` (`install_remote_data_maps`).
+    pub(in crate::game) data_maps: Option<crate::game::native_data_maps::DataMaps>,
+    initial_maps: Option<Vec<u8>>,
+    transfer: horizon_client::data_maps_net::Assembly,
+    /// The game's enchantments and the server's that it lacks (a data
+    /// pack's), from their synced data; `None` when the server has none.
+    pub(super) enchantments: Option<Arc<horizon_client::enchant::Enchantments>>,
+    /// The host's banner patterns and ordered loom tags, when synchronized.
+    pub(super) banners: Option<Arc<horizon_client::banner::Banners>>,
+    /// The host's painting variants and `#minecraft:placeable` tag, when synchronized.
+    pub(super) painting_variants: Option<crate::game::paintings::PaintingVariants>,
+}
+
+#[derive(Default)]
+pub(super) struct LevelData {
+    /// The level's facts from the dimension type this connection's server sent (`None` when it
+    /// sent none the game takes): owned by the connection, so entering a level touches no other
+    /// level's facts, the integrated server's included.
+    pub(in crate::game) facts: Option<Arc<horizon_world::dimension_type::DimensionFacts>>,
+    pub(in crate::game) definitions: Option<Arc<horizon_client::lan::data::world::Definitions>>,
+    pub(in crate::game) tests: Option<crate::game::test_instances::Tests>,
+    pub(in crate::game) transformers: Option<horizon_client::block_transform::Transformers>,
+    sulfur: Option<Arc<horizon_client::mobs::sulfur_cube::Archetypes>>,
+    /// The sky, fog and cloud attributes (and timelines) of the level from the server's synced
+    /// dimension type (`None` when the server sent no type data or when the type is refused).
+    pub(in crate::game) environment: Option<level_format::LevelEnvironment>,
+    /// Connection-owned facts, cached by level and the full named type identity.
+    facts_cache: HashMap<
+        String,
+        (
+            String,
+            serde_json::Value,
+            Arc<horizon_world::dimension_type::DimensionFacts>,
+        ),
+    >,
+    /// The levels this connection added to the process's table of levels: the only ones it drops.
+    added_levels: std::collections::HashSet<String>,
+}
+
+#[derive(Default)]
+pub(super) struct LastSent {
+    pub(super) position: horizon_client::player_sync::PositionSender,
+    /// Where the server still has the local player after a client mod moved it
+    /// (`set_local_player_position`), until the next position report goes out: the base a
+    /// relative teleport of the server's applies to, since the server's own position is
+    /// the one it moves. Dropped when the server places the player another way (a teleport,
+    /// a seat, a bed, a new level).
+    pub(in crate::game) local_base: Option<Vec3>,
+    input: u8,
+    sprinting: bool,
+    /// The slot the server last heard (`MultiPlayerGameMode.carriedIndex`): a cell, so `send` can
+    /// send a new one first (`ensureHasSentCarriedItem`).
+    carried: std::cell::Cell<Option<usize>>,
+    shared_flags: u8,
+    living_flags: u8,
+    pose: Option<crate::pose::Pose>,
+}
+
+#[derive(Default)]
+pub(super) struct ExtraInventory {
+    /// Mod inventory slots shown on the survival inventory screen (`horizon:menu_extra` rev 2).
+    pub(in crate::game) slots: Vec<super::native_inventory_slots::ClientInventoryExtraSlot>,
+    /// Server generation attached to the current inventory slot bindings.
+    pub(in crate::game) generation: i64,
+    pub(in crate::game) press: Option<(String, i64)>,
+    /// Bumped whenever `slots` geometry (count, id, position) changes.
+    pub(in crate::game) geometry_rev: u64,
+}
+
+#[derive(Default)]
+struct TickScratch {
+    /// The entities the level held when its `LocalPlayer` was added
+    /// (`ClientLevel.addEntity` on login or respawn): `ClientLevel.tickEntities`
+    /// ticks in the order entities were added, so these tick before the
+    /// player and every later one after it.
+    before_player: std::collections::HashSet<u32>,
+    /// Per-tick remote entity scratch retained between frames.
+    fluids: Vec<Option<horizon_client::mobs::living::Fluids>>,
+    rain: Vec<bool>,
+    standings: Vec<Option<String>>,
+    water_fx: Vec<horizon_client::mobs::MobEvent>,
+}
+
+#[derive(Default)]
+pub(super) struct Interpolation {
+    pub(super) entities: HashMap<i32, Lerp>,
+    /// The minecarts the server moves with `ClientboundMoveMinecartPacket`
+    /// (`NewMinecartBehavior`), which have no interpolation handler.
+    pub(super) carts: HashMap<i32, CartLerp>,
+    /// Living entities' `SteppedInterpolationHandler`s.
+    pub(super) stepped: HashMap<i32, SteppedInterpolation>,
+    /// Last interpolated pose before the controlling client's own travel.
+    vehicle_step: Option<(i32, PosRot)>,
+    /// `LivingEntity.lerpHeadTo`: the head yaw and the ticks left to reach it.
+    pub(super) heads: HashMap<i32, (f32, u32)>,
+}
+
+#[derive(Default)]
+pub(super) struct MountView {
+    /// The happy ghast the player just got off, until the server's teleport
+    /// puts the player on top of it (`place_ghast_under`).
+    pub(super) ghast_dismount: Option<u32>,
+    /// Whether the player is the first passenger of its vehicle, the one
+    /// `getControllingPassenger` names.
+    pub(super) first_passenger: bool,
+    /// The player's place in its vehicle's `getPassengers`.
+    pub(super) passenger_index: usize,
+}
+
+#[derive(Default)]
+pub(super) struct ChatStream {
+    /// `ChatListener.delayedMessageQueue`: player chat held back by Chat
+    /// Delay, with the signature a deletion names it by and what the
+    /// narrator says once it shows.
+    queue: VecDeque<QueuedChat>,
+    /// `ClientPacketListener.messageSignatureCache`: the signatures packed
+    /// ones index, as the server's copy for this connection holds them.
+    pub(super) signatures: horizon_protocol::secure_chat::SignatureCache,
+    /// `ChatListener.previousMessageTime`: when a message last showed, if one has.
+    previous: Option<Instant>,
+    /// `ClientPacketListener.nextChatIndex`: the global index the next chat packet must carry.
+    next_index: i32,
+    /// `serverEnforcesSecureChat`, from the login packet.
+    enforces_secure: bool,
+    /// The `RemoteChatSession.Data` each player's list entry last carried (INITIALIZE_CHAT).
+    sessions: HashMap<u128, Option<(u128, i64, Vec<u8>, Vec<u8>)>>,
+    /// `PlayerInfo.messageValidator` of the players whose chat has been read.
+    validators: HashMap<u128, secure_chat::MessageValidator>,
+}
+
+#[derive(Default)]
+pub(super) struct LevelRoster {
+    /// Player entities in the level: entity id to profile UUID.
+    pub(super) players: HashMap<i32, u128>,
+    /// The profile name each player entity was created with (`RemotePlayer.getGameProfile`): it outlives the
+    /// player-list entry, which servers remove to hide their NPCs from the list.
+    names: HashMap<i32, String>,
+    /// The `textures` each player entity found in the player list first
+    /// (`AbstractClientPlayer.getPlayerInfo` keeps that `PlayerInfo`): its skin
+    /// outlives the entry, which NPC plugins remove a moment after spawning.
+    textures: HashMap<i32, StoredTextures>,
+    /// `ClientPacketListener.seenPlayers`: the player-info entries of the
+    /// players whose entity this connection has added. It outlives an entity's
+    /// removal and a dimension change, as vanilla's does.
+    seen: std::collections::HashSet<u128>,
+}
+
+#[derive(Default)]
+pub(super) struct OwnEntityState {
+    silent: bool,
+    /// The player's own shared flag 5 (`Entity.isInvisible`) as the server last set it.
+    pub(super) invisible: bool,
+    /// The player's own shared flag 6 (`Entity.isCurrentlyGlowing` on a client) as the
+    /// server last set it: its Glowing tag or effect.
+    pub(super) glowing: bool,
+    /// The player's own shared flag 0 (`Entity.isOnFire`) as the server last
+    /// set it: its fire (blaze fireballs, fire aspect, lightning) never
+    /// reaches the window's own `fire_ticks` otherwise.
+    pub(in crate::game) on_fire: bool,
+    /// `LivingEntity.DATA_ARROW_COUNT_ID` and `DATA_STINGER_COUNT_ID` of the
+    /// own player, as the server synced them.
+    pub(super) arrows: i32,
+    pub(super) stingers: i32,
+    /// `Player.DATA_SHOULDER_PARROT_LEFT` and `_RIGHT` of the own player.
+    pub(super) shoulders: [Option<i32>; 2],
+    /// `Entity.DATA_POSE` of the own player as the server last sent it (a pose a plugin
+    /// shows only this viewer included), with the local pose it arrived over: the third-person
+    /// body draws it until the local pose changes.
+    pub(super) pose: Option<(crate::pose::Pose, crate::pose::Pose)>,
+}
+
+#[derive(Default)]
+struct MiningState {
+    /// `MultiPlayerGameMode.destroyBlockPos`, `.destroyProgress` and the face last sent: the block
+    /// the break targets, which outlives the break itself.
+    target: Option<([i32; 3], u8, f32)>,
+    /// `MultiPlayerGameMode.destroyingItem`: the main-hand stack the break began with.
+    item: Option<ItemStack>,
+    /// `MultiPlayerGameMode.isDestroying`: a break is running. `target` keeps the target after
+    /// one ends (`destroyBlockPos` is written only when a break starts), so a dig resumed on the
+    /// same block and item sends no new START and the server keeps its clock (arismoko/horizon#4124).
+    active: bool,
+    delay: u32,
+    stop: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ServerTime {
+    /// Connection-owned `ClientClockManager` state, retained across dimensions.
+    pub(super) clocks: HashMap<i32, play::ClockState>,
+    default_clock: Option<i32>,
+    overworld_clock: Option<i32>,
+    game_time: i64,
+}
+
+impl ExtraInventory {
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.geometry_rev = self.geometry_rev.wrapping_add(1);
+    }
+
+    fn replace(
+        &mut self,
+        slots: Vec<super::native_inventory_slots::ClientInventoryExtraSlot>,
+        generation: i64,
+    ) {
+        let geometry_changed = self.slots.len() != slots.len()
+            || self
+                .slots
+                .iter()
+                .zip(&slots)
+                .any(|(a, b)| a.id != b.id || a.x != b.x || a.y != b.y);
+        self.slots = slots;
+        self.generation = generation;
+        if geometry_changed {
+            self.geometry_rev = self.geometry_rev.wrapping_add(1);
+        }
+    }
+}
+
+impl ChatStream {
+    /// A new play listener starts at index zero. Delayed chat and its display timing are
+    /// owned by the UI and are not part of this transition.
+    fn reset_session(&mut self) {
+        self.next_index = 0;
+        self.signatures = Default::default();
+        self.validators.clear();
+        self.sessions.clear();
+    }
+}
+
 pub(super) struct Remote {
     pub(super) professions: Arc<horizon_client::mobs::villager::ResolvedProfessions>,
     pub session: Session,
@@ -647,21 +884,7 @@ pub(super) struct Remote {
     pub(super) builtin: Arc<Builtin>,
     lang: Arc<Language>,
     pub(in crate::game) registries: Arc<Dynamic>,
-    /// The block, item and fluid tags of `registries` by name, as native mods read them
-    /// (`install_remote_tags`).
-    pub(super) tags: Option<horizon_client::items::Items>,
-    pub(super) has_item_tags: bool,
-    /// Synced data maps sent by the server on join or `/reload` (`install_remote_data_maps`).
-    pub(in crate::game) data_maps: Option<crate::game::native_data_maps::DataMaps>,
-    initial_data_maps: Option<Vec<u8>>,
-    data_map_transfer: horizon_client::data_maps_net::Assembly,
-    /// The game's enchantments and the server's that it lacks (a data
-    /// pack's), from their synced data; `None` when the server has none.
-    pub(super) enchantments: Option<Arc<horizon_client::enchant::Enchantments>>,
-    /// The host's banner patterns and ordered loom tags, when synchronized.
-    pub(super) banners: Option<Arc<horizon_client::banner::Banners>>,
-    /// The host's painting variants and `#minecraft:placeable` tag, when synchronized.
-    pub(super) painting_variants: Option<crate::game::paintings::PaintingVariants>,
+    pub(super) pack_data: ServerPackData,
     pub(super) joined: bool,
     /// The connection follows a `/transfer` (`ConnectScreen.startConnecting` with a
     /// `TransferState`): a failed join is titled `connect.failed.transfer`.
@@ -678,7 +901,7 @@ pub(super) struct Remote {
     pub(in crate::game) entity_id: i32,
     /// `Entity.tickCount` of the client's own `LocalPlayer`, wrapping like vanilla's `int`.
     pub(in crate::game) own_tick_count: i32,
-    local_entity_silent: bool,
+    pub(super) own_state: OwnEntityState,
     /// `Minecraft.cameraEntity` when the server put the view on another
     /// entity (ClientboundSetCameraPacket); None while it is the player.
     pub(super) camera: Option<i32>,
@@ -689,28 +912,7 @@ pub(super) struct Remote {
     pub(in crate::game) level: String,
     /// `level`'s key, as mods' handles name the level.
     pub(super) level_key: mod_api::DimensionKey,
-    /// The level's facts from the dimension type this connection's server sent (`None` when it
-    /// sent none the game takes): owned by the connection, so entering a level touches no other
-    /// level's facts, the integrated server's included.
-    pub(in crate::game) level_facts: Option<Arc<horizon_world::dimension_type::DimensionFacts>>,
-    pub(in crate::game) definitions: Option<Arc<horizon_client::lan::data::world::Definitions>>,
-    pub(in crate::game) tests: Option<crate::game::test_instances::Tests>,
-    pub(in crate::game) transformers: Option<horizon_client::block_transform::Transformers>,
-    sulfur: Option<Arc<horizon_client::mobs::sulfur_cube::Archetypes>>,
-    /// The sky, fog and cloud attributes (and timelines) of the level from the server's synced
-    /// dimension type (`None` when the server sent no type data or when the type is refused).
-    pub(in crate::game) level_environment: Option<level_format::LevelEnvironment>,
-    /// Connection-owned facts, cached by level and the full named type identity.
-    facts_cache: HashMap<
-        String,
-        (
-            String,
-            serde_json::Value,
-            Arc<horizon_world::dimension_type::DimensionFacts>,
-        ),
-    >,
-    /// The levels this connection added to the process's table of levels: the only ones it drops.
-    added_levels: std::collections::HashSet<String>,
+    pub(super) level_data: LevelData,
     /// `ClientPlayerNetworkEvent.LoggingOut` was fired for this connection: every way out
     /// of a world reports it once.
     logged_out: bool,
@@ -735,21 +937,7 @@ pub(super) struct Remote {
     /// connection, fresh with the listener.
     pub(super) chunk_batch: ChunkBatchSizeCalculator,
     prediction: BlockPrediction,
-    pub(super) position_sender: horizon_client::player_sync::PositionSender,
-    /// Where the server still has the local player after a client mod moved it
-    /// (`set_local_player_position`), until the next position report goes out: the base a
-    /// relative teleport of the server's applies to, since the server's own position is
-    /// the one it moves. Dropped when the server places the player another way (a teleport,
-    /// a seat, a bed, a new level).
-    pub(in crate::game) local_position_base: Option<Vec3>,
-    last_input: u8,
-    was_sprinting: bool,
-    /// The slot the server last heard (`MultiPlayerGameMode.carriedIndex`): a cell, so `send` can
-    /// send a new one first (`ensureHasSentCarriedItem`).
-    carried: std::cell::Cell<Option<usize>>,
-    was_shared_flags: u8,
-    was_living_flags: u8,
-    last_recorded_pose: Option<crate::pose::Pose>,
+    pub(super) sent: LastSent,
     /// The last ClientboundPlayerAbilitiesPacket. Vanilla's LocalPlayer
     /// holds its abilities from the login on; here the player is made at
     /// the first teleport, which takes them then.
@@ -764,11 +952,7 @@ pub(super) struct Remote {
     /// The ClientInformation last sent (`Options.broadcastOptions` sends it
     /// again when a view distance, Chat, skin or Main Hand option changes).
     sent_info: horizon_protocol::packets::configuration::ClientInformation,
-    /// The entities the level held when its `LocalPlayer` was added
-    /// (`ClientLevel.addEntity` on login or respawn): `ClientLevel.tickEntities`
-    /// ticks in the order entities were added, so these tick before the
-    /// player and every later one after it.
-    ticked_before_player: std::collections::HashSet<u32>,
+    tick_scratch: TickScratch,
     /// Open container: (window id, menu name).
     pub(super) menu: ClientMenu,
     /// The crafting result slot of the open menu as the server last set it
@@ -779,42 +963,14 @@ pub(super) struct Remote {
     /// A mod menu's extra data, kept for the `OpenScreen` of its window that
     /// follows (`horizon:menu_extra`).
     pub(in crate::game) menu_extra: Option<horizon_protocol::menu_extra::Message>,
-    /// Mod inventory slots shown on the survival inventory screen (`horizon:menu_extra` rev 2).
-    pub(in crate::game) inventory_extra_slots:
-        Vec<super::native_inventory_slots::ClientInventoryExtraSlot>,
-    /// Server generation attached to the current inventory slot bindings.
-    pub(in crate::game) inventory_extra_generation: i64,
-    pub(in crate::game) inventory_extra_press: Option<(String, i64)>,
-    /// Bumped whenever `inventory_extra_slots` geometry (count, id, position) changes.
-    pub(in crate::game) inventory_extra_geometry_rev: u64,
+    pub(super) extra_inventory: ExtraInventory,
     pub(super) entities: HashMap<i32, Tracked>,
     /// The ids behind [`TrackedKind::Discarded`], until the server removes or re-adds them.
     pub(super) discarded: std::collections::HashSet<i32>,
-    /// Per-tick remote entity scratch retained between frames.
-    tick_fluids: Vec<Option<horizon_client::mobs::living::Fluids>>,
-    tick_rain: Vec<bool>,
-    tick_standings: Vec<Option<String>>,
-    tick_water_fx: Vec<horizon_client::mobs::MobEvent>,
     /// Complete network riding graph, including invisible plugin seat entities.
     pub(super) passenger_vehicles: HashMap<u32, PassengerSeat>,
-    pub(super) lerps: HashMap<i32, Lerp>,
-    /// The minecarts the server moves with `ClientboundMoveMinecartPacket`
-    /// (`NewMinecartBehavior`), which have no interpolation handler.
-    pub(super) cart_lerps: HashMap<i32, CartLerp>,
-    /// Living entities' `SteppedInterpolationHandler`s.
-    pub(super) stepped: HashMap<i32, SteppedInterpolation>,
-    /// Last interpolated pose before the controlling client's own travel.
-    vehicle_step: Option<(i32, PosRot)>,
-    /// `LivingEntity.lerpHeadTo`: the head yaw and the ticks left to reach it.
-    pub(super) head_lerps: HashMap<i32, (f32, u32)>,
-    /// The happy ghast the player just got off, until the server's teleport
-    /// puts the player on top of it (`place_ghast_under`).
-    pub(super) ghast_dismount: Option<u32>,
-    /// Whether the player is the first passenger of its vehicle, the one
-    /// `getControllingPassenger` names.
-    pub(super) first_passenger: bool,
-    /// The player's place in its vehicle's `getPassengers`.
-    pub(super) passenger_index: usize,
+    pub(super) interpolation: Interpolation,
+    pub(super) mount_view: MountView,
     /// Item entities waiting for their item data: where they are, their motion,
     /// and any entity flags (`DATA_NO_GRAVITY`) that arrived before the stack.
     pub(super) pending_items: HashMap<i32, entity_updates::PendingItem>,
@@ -835,24 +991,8 @@ pub(super) struct Remote {
     pub chat: Vec<(String, Instant)>,
     /// Lines received since joining, for the control socket's events.
     pub chat_received: u64,
-    /// `ChatListener.delayedMessageQueue`: player chat held back by Chat
-    /// Delay, with the signature a deletion names it by and what the
-    /// narrator says once it shows.
-    chat_queue: VecDeque<QueuedChat>,
-    /// `ClientPacketListener.messageSignatureCache`: the signatures packed
-    /// ones index, as the server's copy for this connection holds them.
-    pub(super) signatures: horizon_protocol::secure_chat::SignatureCache,
-    /// `ChatListener.previousMessageTime`: when a message last showed, if one has.
-    chat_previous: Option<Instant>,
-    /// `ClientPacketListener.nextChatIndex`: the global index the next chat packet must carry.
-    next_chat_index: i32,
-    /// `serverEnforcesSecureChat`, from the login packet.
-    enforces_secure_chat: bool,
+    pub(super) chat_stream: ChatStream,
     services_keys: Arc<std::sync::Mutex<ServicesKeys>>,
-    /// The `RemoteChatSession.Data` each player's list entry last carried (INITIALIZE_CHAT).
-    chat_sessions: HashMap<u128, Option<(u128, i64, Vec<u8>, Vec<u8>)>>,
-    /// `PlayerInfo.messageValidator` of the players whose chat has been read.
-    chat_validators: HashMap<u128, secure_chat::MessageValidator>,
     /// `ConnectScreen.lastNarration`: when "Joining the world" was last said.
     joining_narrated: Option<Instant>,
     /// The tree the chat colours, completes and parses with: the server's
@@ -880,57 +1020,17 @@ pub(super) struct Remote {
     /// `ClientboundLoginPacket.levels`: the server's level keys, which
     /// `ClientPacketListener.levels()` hands to command suggestions.
     pub(super) levels: Vec<String>,
-    /// Player entities in the level: entity id to profile UUID.
-    pub(super) level_players: HashMap<i32, u128>,
-    /// The profile name each player entity was created with (`RemotePlayer.getGameProfile`): it outlives the
-    /// player-list entry, which servers remove to hide their NPCs from the list.
-    level_player_names: HashMap<i32, String>,
-    /// The `textures` each player entity found in the player list first
-    /// (`AbstractClientPlayer.getPlayerInfo` keeps that `PlayerInfo`): its skin
-    /// outlives the entry, which NPC plugins remove a moment after spawning.
-    level_player_textures: HashMap<i32, StoredTextures>,
-    /// `ClientPacketListener.seenPlayers`: the player-info entries of the
-    /// players whose entity this connection has added. It outlives an entity's
-    /// removal and a dimension change, as vanilla's does.
-    seen_players: std::collections::HashSet<u128>,
+    pub(super) roster: LevelRoster,
     /// Entities with shared flag 6 (`Entity.isCurrentlyGlowing` on a client); mobs keep
     /// theirs in `Mob::glowing`.
     pub(super) glowing: std::collections::HashSet<i32>,
-    /// The player's own shared flag 5 (`Entity.isInvisible`) as the server last set it.
-    pub(super) own_invisible: bool,
-    /// The player's own shared flag 6 (`Entity.isCurrentlyGlowing` on a client) as the
-    /// server last set it: its Glowing tag or effect.
-    pub(super) own_glowing: bool,
-    /// The player's own shared flag 0 (`Entity.isOnFire`) as the server last
-    /// set it: its fire (blaze fireballs, fire aspect, lightning) never
-    /// reaches the window's own `fire_ticks` otherwise.
-    pub(in crate::game) own_on_fire: bool,
-    /// `LivingEntity.DATA_ARROW_COUNT_ID` and `DATA_STINGER_COUNT_ID` of the
-    /// own player, as the server synced them.
-    pub(super) own_arrows: i32,
-    pub(super) own_stingers: i32,
-    /// `Player.DATA_SHOULDER_PARROT_LEFT` and `_RIGHT` of the own player.
-    pub(super) own_shoulders: [Option<i32>; 2],
-    /// `Entity.DATA_POSE` of the own player as the server last sent it (a pose a plugin
-    /// shows only this viewer included), with the local pose it arrived over: the third-person
-    /// body draws it until the local pose changes.
-    pub(super) own_pose: Option<(crate::pose::Pose, crate::pose::Pose)>,
     /// The local player's profile UUID (always in the level).
     pub(in crate::game) profile: u128,
     /// The local player's profile name: its score holder and team member.
     pub(in crate::game) profile_name: String,
-    /// `MultiPlayerGameMode.destroyBlockPos`, `.destroyProgress` and the face last sent: the block
-    /// the break targets, which outlives the break itself.
-    destroying: Option<([i32; 3], u8, f32)>,
-    /// `MultiPlayerGameMode.destroyingItem`: the main-hand stack the break began with.
-    destroying_item: Option<ItemStack>,
-    /// `MultiPlayerGameMode.isDestroying`: a break is running. `destroying` keeps the target after
-    /// one ends (`destroyBlockPos` is written only when a break starts), so a dig resumed on the
-    /// same block and item sends no new START and the server keeps its clock (arismoko/horizon#4124).
-    is_destroying: bool,
+    mining: MiningState,
     /// Per-hand swing policy, restored when the current input attempt ends.
     pub(in crate::game) interaction_swing: [bool; 2],
-    destroy_delay: u32,
     pub(super) input: horizon_client::interaction_input::InteractionInput,
     /// Keys whose presses send a packet (swap hands, drop, a mount's
     /// inventory): like the click queue, they wait for the tick's
@@ -943,7 +1043,6 @@ pub(super) struct Remote {
     /// this client (a fire charge in the air): the server's next update of that slot is
     /// a stack vanilla's client never had, so the hand re-equips (`remote_hand_slot_set`).
     unpredicted_use: [bool; 2],
-    stop_mining: bool,
     placing: Option<([i32; 3], u64)>,
     /// `CommonPlayerSpawnInfo.isFlat`: the level is a superflat one.
     pub(super) flat: bool,
@@ -961,11 +1060,7 @@ pub(super) struct Remote {
     /// `LocalPlayer.dropSpamThrottler`, separate from the server connection's allowance.
     creative_drops: u32,
     decode_errors: u32,
-    /// Connection-owned `ClientClockManager` state, retained across dimensions.
-    pub(super) clocks: HashMap<i32, play::ClockState>,
-    default_clock: Option<i32>,
-    overworld_clock: Option<i32>,
-    clock_game_time: i64,
+    pub(super) time: ServerTime,
     /// The level the server's spawn (`Game::spawn`) is in: `RespawnData.dimension`.
     pub(in crate::game) spawn_dimension: Option<String>,
     /// `ClientChunkCache.Storage`'s view centre (ClientboundSetChunkCacheCenterPacket).
@@ -1566,7 +1661,7 @@ impl Game<'_> {
         if !self.replay.playing()
             && let Some(remote) = &self.remote
         {
-            self.remote_send_state(remote.last_input);
+            self.remote_send_state(remote.sent.input);
         }
     }
 
@@ -1599,7 +1694,7 @@ impl Game<'_> {
     /// `MultiPlayerGameMode.destroyDelay`: ticks before the local player's next block
     /// starts breaking (5 after a break, counting down while continuing; 0 outside a world).
     pub(in crate::game) fn mining_destroy_delay(&self) -> u32 {
-        self.remote.as_ref().map_or(0, |r| r.destroy_delay)
+        self.remote.as_ref().map_or(0, |r| r.mining.delay)
     }
     fn veto_mining_prediction(
         &self,
@@ -2505,19 +2600,19 @@ impl Remote {
 
     /// Resolve registry keys only when registries or the dimension change.
     fn resolve_clocks(&mut self) {
-        self.overworld_clock = self
+        self.time.overworld_clock = self
             .registries
             .id("minecraft:world_clock", "minecraft:overworld");
-        self.default_clock = self
+        self.time.default_clock = self
             .dimension
             .default_clock
             .as_deref()
             .and_then(|name| self.registries.id("minecraft:world_clock", name));
-        for id in [self.overworld_clock, self.default_clock]
+        for id in [self.time.overworld_clock, self.time.default_clock]
             .into_iter()
             .flatten()
         {
-            self.clocks.entry(id).or_insert(play::ClockState {
+            self.time.clocks.entry(id).or_insert(play::ClockState {
                 clock: id,
                 total_ticks: 0,
                 partial_tick: 0.0,
@@ -2527,12 +2622,12 @@ impl Remote {
     }
 
     fn clock_time(&self, id: Option<i32>) -> i64 {
-        id.and_then(|id| self.clocks.get(&id))
+        id.and_then(|id| self.time.clocks.get(&id))
             .map_or(0, |c| c.total_ticks)
     }
 
     pub(super) fn overworld_clock_time(&self) -> i64 {
-        self.clock_time(self.overworld_clock)
+        self.clock_time(self.time.overworld_clock)
     }
 
     /// `ClientClockManager.getTotalTicks` of the named clock (0 for one this
@@ -2543,7 +2638,7 @@ impl Remote {
         }
         self.registries
             .id("minecraft:world_clock", clock)
-            .and_then(|id| self.clocks.get(&id))
+            .and_then(|id| self.time.clocks.get(&id))
             .map_or(0, |state| state.total_ticks)
     }
 
@@ -2573,8 +2668,8 @@ impl Remote {
         if id == self.entity_id {
             return Some((self.profile, Some(self.profile_name.as_str())));
         }
-        let uuid = *self.level_players.get(&id)?;
-        Some((uuid, self.level_player_names.get(&id).map(String::as_str)))
+        let uuid = *self.roster.players.get(&id)?;
+        Some((uuid, self.roster.names.get(&id).map(String::as_str)))
     }
     /// `ClientPacketListener.getSeenPlayers`: the player-info entries of the
     /// players this connection has seen, without this client's own profile.
@@ -2582,7 +2677,8 @@ impl Remote {
     /// multiplayer server instead); the seen set stays for its tests.
     #[allow(dead_code)]
     pub(super) fn seen_players_other_than_self(&self) -> usize {
-        self.seen_players
+        self.roster
+            .seen
             .iter()
             .filter(|id| **id != self.profile)
             .count()
@@ -2613,7 +2709,7 @@ impl Remote {
             .appearance
             .skin_textures
             .values_mut()
-            .chain(self.level_player_textures.values_mut())
+            .chain(self.roster.textures.values_mut())
         {
             if stored.verified {
                 continue;
@@ -2630,7 +2726,7 @@ impl Remote {
     /// serverEnforcesSecureChat`. None while the server enforces it and the services' keys are
     /// still on their way.
     pub(super) fn client_enforces_secure_chat(&self) -> Option<bool> {
-        if !self.enforces_secure_chat {
+        if !self.chat_stream.enforces_secure {
             return Some(false);
         }
         can_validate_profile_keys(&self.services_keys.lock().unwrap_or_else(|e| e.into_inner()))
@@ -2642,14 +2738,14 @@ impl Remote {
         now: i64,
     ) -> Option<secure_chat::Validated> {
         let sender = message.sender;
-        if let Some(validator) = self.chat_validators.get_mut(&sender) {
+        if let Some(validator) = self.chat_stream.validators.get_mut(&sender) {
             return validator.update_and_validate(message, now);
         }
         let (mut validator, settled) = self.new_chat_validator(sender);
         let validated = validator.update_and_validate(message, now);
         // While the services' keys are still on their way the validator is a stopgap, not kept.
         if settled {
-            self.chat_validators.insert(sender, validator);
+            self.chat_stream.validators.insert(sender, validator);
         }
         validated
     }
@@ -2667,21 +2763,27 @@ impl Remote {
             Some(can_validate) => (can_validate, true),
             None => (false, false),
         };
-        let fallback =
-            secure_chat::MessageValidator::fallback(can_validate && self.enforces_secure_chat);
+        let fallback = secure_chat::MessageValidator::fallback(
+            can_validate && self.chat_stream.enforces_secure,
+        );
         let missing_certificate_keys = match &*keys {
             ServicesKeys::Missing => true,
             ServicesKeys::Ready(sets) => sets.player_certificate.is_empty(),
             ServicesKeys::Pending => false,
         };
-        if missing_certificate_keys && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
+        if missing_certificate_keys
+            && self
+                .chat_stream
+                .sessions
+                .get(&sender)
+                .is_some_and(Option::is_some)
         {
             log::warn!(
                 "Ignoring chat session from {sender:032x} due to missing Services public key"
             );
         }
         let (ServicesKeys::Ready(sets), Some(Some((id, expires_at, key, signature)))) =
-            (&*keys, self.chat_sessions.get(&sender))
+            (&*keys, self.chat_stream.sessions.get(&sender))
         else {
             return (fallback, settled);
         };
@@ -2710,7 +2812,8 @@ impl Remote {
     /// A player entity's profile name: the one it was created with, else its
     /// player-list entry's (an entity the list named after it spawned).
     fn level_player_name(&self, id: i32, uuid: &u128) -> Option<&str> {
-        self.level_player_names
+        self.roster
+            .names
             .get(&id)
             .or_else(|| self.players.get(uuid))
             .map(String::as_str)
@@ -2725,7 +2828,7 @@ impl Remote {
     }
     /// Another player's profile UUID, by their entity id (None for the local player).
     pub(super) fn player_uuid(&self, id: u32) -> Option<u128> {
-        let uuid = *self.level_players.get(&(id as i32))?;
+        let uuid = *self.roster.players.get(&(id as i32))?;
         (uuid != self.profile).then_some(uuid)
     }
     /// `AbstractClientPlayer.isSpectator` for the player of `uuid`: its
@@ -2743,7 +2846,8 @@ impl Remote {
     }
     /// The entity id of a player in the level, by profile UUID.
     pub(super) fn player_entity(&self, uuid: u128) -> Option<u32> {
-        self.level_players
+        self.roster
+            .players
             .iter()
             .find(|(_, u)| **u == uuid)
             .map(|(id, _)| *id as u32)
@@ -2759,7 +2863,8 @@ impl Remote {
     /// A tracked entity's UUID, by entity id: a player's profile UUID, or
     /// the UUID its spawn carried.
     pub(super) fn tracked_uuid(&self, id: u32) -> Option<u128> {
-        self.level_players
+        self.roster
+            .players
             .get(&(id as i32))
             .copied()
             .or_else(|| self.entities.get(&(id as i32)).map(|t| t.uuid))

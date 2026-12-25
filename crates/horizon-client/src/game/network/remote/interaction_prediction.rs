@@ -139,7 +139,7 @@ impl Game<'_> {
             let player = self
                 .remote
                 .as_ref()
-                .is_some_and(|r| r.level_players.contains_key(&id));
+                .is_some_and(|r| r.roster.players.contains_key(&id));
             if !player && self.remote_mob_takes(i, hand) {
                 self.remote_feed_particles(i, hand);
                 // As for the objects above, only SUCCESS swings the hand: a
@@ -553,7 +553,9 @@ impl Game<'_> {
                 return true;
             } else if let Some(stack) = held.as_ref().filter(|_| item_used).filter(|s| {
                 crate::game::minecarts::CartKind::from_id(&s.item).is_some()
-                    && self.rail(None, hit.pos[0], hit.pos[1], hit.pos[2]).is_some()
+                    && self
+                        .rail(None, hit.pos[0], hit.pos[1], hit.pos[2])
+                        .is_some()
             }) {
                 // MinecartItem.useOn on a client level's rail: SUCCESS (swing), or FAIL for
                 // an item that makes no cart. Either ends the click.

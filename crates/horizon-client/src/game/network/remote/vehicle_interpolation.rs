@@ -39,18 +39,22 @@ impl Remote {
     /// `ClientLevel.addEntity` replaces the entity, not just its position.
     /// No step or travel delta belongs to a later occupant of this ID.
     pub(in crate::game) fn forget_interpolation(&mut self, id: i32) {
-        self.stepped.remove(&id);
-        self.lerps.remove(&id);
-        if self.vehicle_step.is_some_and(|(vehicle, _)| vehicle == id) {
-            self.vehicle_step = None;
+        self.interpolation.stepped.remove(&id);
+        self.interpolation.entities.remove(&id);
+        if self
+            .interpolation
+            .vehicle_step
+            .is_some_and(|(vehicle, _)| vehicle == id)
+        {
+            self.interpolation.vehicle_step = None;
         }
     }
 
     /// `Entity.getClientPositionAndRotation`: use the active handler's target.
     fn vehicle_heading(&self, id: i32, at: PosRot) -> PosRot {
-        if let Some(h) = self.stepped.get(&id) {
+        if let Some(h) = self.interpolation.stepped.get(&id) {
             h.heading(at)
-        } else if let Some(l) = self.lerps.get(&id).filter(|l| l.steps > 0) {
+        } else if let Some(l) = self.interpolation.entities.get(&id).filter(|l| l.steps > 0) {
             let (yaw, pitch) = l.rotation.unwrap_or((at.yaw, at.pitch));
             PosRot {
                 position: l.target,
@@ -90,11 +94,11 @@ impl Game<'_> {
             return false;
         }
         if let Some(r) = self.remote.as_mut() {
-            if let Some(h) = r.stepped.get_mut(&id) {
+            if let Some(h) = r.interpolation.stepped.get_mut(&id) {
                 h.cancel();
             }
-            r.lerps.remove(&id);
-            r.vehicle_step = None;
+            r.interpolation.entities.remove(&id);
+            r.interpolation.vehicle_step = None;
         }
         true
     }
@@ -141,8 +145,8 @@ impl Game<'_> {
                 b.velocity = motion;
                 b.on_ground = p.on_ground;
                 if interpolate {
-                    if from != to || !r.lerps.contains_key(&p.id) {
-                        r.lerps.insert(
+                    if from != to || !r.interpolation.entities.contains_key(&p.id) {
+                        r.interpolation.entities.insert(
                             p.id,
                             Lerp {
                                 target: to.position,
@@ -150,7 +154,7 @@ impl Game<'_> {
                                 steps: 3,
                             },
                         );
-                        r.vehicle_step = Some((p.id, at));
+                        r.interpolation.vehicle_step = Some((p.id, at));
                     }
                 } else {
                     let old = absolute(pose(b.previous, b.previous_yaw, b.pitch), p);
@@ -164,7 +168,7 @@ impl Game<'_> {
             m.velocity = motion;
             m.on_ground = p.on_ground;
             if interpolate {
-                let h = r.stepped.entry(p.id).or_insert_with(|| {
+                let h = r.interpolation.stepped.entry(p.id).or_insert_with(|| {
                     SteppedInterpolation::new(
                         horizon_client::lan::tracking::settings(&m.kind.id).1 as i32,
                     )
@@ -174,7 +178,7 @@ impl Game<'_> {
                     Some(Path::Linear(to.position)),
                     Some((to.yaw, to.pitch)),
                 ) {
-                    Start::Interpolating => r.vehicle_step = Some((p.id, at)),
+                    Start::Interpolating => r.interpolation.vehicle_step = Some((p.id, at)),
                     Start::Unchanged => {}
                     Start::Snap(at) => place_interpolated(m, at),
                 }
@@ -193,7 +197,11 @@ impl Game<'_> {
     /// carry the path by the motion since the last interpolation, not by the
     /// interpolation itself. Steering still turns a blocked destination.
     pub(in crate::game) fn adjust_vehicle_target(&mut self) {
-        let Some((id, last)) = self.remote.as_mut().and_then(|r| r.vehicle_step.take()) else {
+        let Some((id, last)) = self
+            .remote
+            .as_mut()
+            .and_then(|r| r.interpolation.vehicle_step.take())
+        else {
             return;
         };
         let (at, bounds, boat) = if let Some(b) = self.boats.iter().find(|b| b.id == id as u32) {
@@ -227,9 +235,9 @@ impl Game<'_> {
             }
         }
         let r = self.remote.as_mut().unwrap();
-        if let Some(h) = r.stepped.get_mut(&id) {
+        if let Some(h) = r.interpolation.stepped.get_mut(&id) {
             h.shift(delta);
-        } else if let Some(l) = r.lerps.get_mut(&id) {
+        } else if let Some(l) = r.interpolation.entities.get_mut(&id) {
             for (p, d) in l.target.iter_mut().zip(delta.position) {
                 *p += d;
             }
@@ -247,12 +255,12 @@ impl Game<'_> {
         let r = self.remote.as_mut()?;
         let m = &mut self.mobs[i];
         let id = m.id as i32;
-        let h = r.stepped.get_mut(&id)?;
+        let h = r.interpolation.stepped.get_mut(&id)?;
         let at = h.interpolate(relative_tick_speed)?;
         let old = pose(m.position, m.yaw, m.head_pitch);
         place_interpolated(m, at);
         if h.active() {
-            r.vehicle_step = Some((id, pose(m.position, m.yaw, m.head_pitch)));
+            r.interpolation.vehicle_step = Some((id, pose(m.position, m.yaw, m.head_pitch)));
         }
         Some(old)
     }
@@ -263,7 +271,7 @@ impl Game<'_> {
             return;
         };
         let id = b.id as i32;
-        let Some(l) = r.lerps.get_mut(&id) else {
+        let Some(l) = r.interpolation.entities.get_mut(&id) else {
             return;
         };
         let alpha = 1.0 / f64::from(l.steps);
@@ -275,9 +283,9 @@ impl Game<'_> {
         }
         l.steps -= 1;
         if l.steps == 0 {
-            r.lerps.remove(&id);
+            r.interpolation.entities.remove(&id);
         } else {
-            r.vehicle_step = Some((id, pose(b.position, b.yaw, b.pitch)));
+            r.interpolation.vehicle_step = Some((id, pose(b.position, b.yaw, b.pitch)));
         }
     }
 }

@@ -582,7 +582,7 @@ impl Game<'_> {
         self.falling_vertices.get_mut().clear();
         self.pack = pack;
         if let Some(remote) = &mut self.remote
-            && let Some(env) = &mut remote.level_environment
+            && let Some(env) = &mut remote.level_data.environment
         {
             env.reload_packs(&remote.level, self.pack.environment_of(&remote.level));
         }

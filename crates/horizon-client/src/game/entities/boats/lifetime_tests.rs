@@ -82,7 +82,7 @@ fn bound_boat_case(client: bool, tick: impl Fn(&mut Game<'_>, i32)) {
             let (client, server) = horizon_protocol::connection::Pipe::pair();
             game.connect_local(client, "BoatLifetimeTest").unwrap();
             game.remote.as_mut().unwrap().joined = true;
-            game.remote.as_mut().unwrap().first_passenger = true;
+            game.remote.as_mut().unwrap().mount_view.first_passenger = true;
             Some(server)
         } else {
             None

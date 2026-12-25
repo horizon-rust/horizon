@@ -228,7 +228,7 @@ impl Game<'_> {
         name: &str,
     ) -> Option<PlayerRef> {
         if !self.level_in_place(level)
-            || !self.lan_guest_swaps.is_empty()
+            || !self.guest_turns.swaps.is_empty()
             || !horizon_client::lan::conn::valid_name(name)
         {
             return None;
@@ -296,7 +296,7 @@ impl Game<'_> {
     /// Remove a fake without treating it as a disconnect or saving it.
     pub(super) fn player_remove_fake(&mut self, player: PlayerRef) -> bool {
         if self.native_lifecycle.epoch() != Some(player.fields().entity.epoch())
-            || !self.lan_guest_swaps.is_empty()
+            || !self.guest_turns.swaps.is_empty()
         {
             return false;
         }
@@ -440,7 +440,7 @@ impl Game<'_> {
                 });
             }
         };
-        if !self.lan_guest_swaps.is_empty()
+        if !self.guest_turns.swaps.is_empty()
             || !self.transactions.is_empty()
             || self.fake_action.acting()
         {
@@ -685,11 +685,11 @@ impl Game<'_> {
                         guest.placed
                             && guest.participates_online()
                             && guest.uuid == uuid
-                            && !self.lan_guest_swaps.contains(&guest.conn)
+                            && !self.guest_turns.swaps.contains(&guest.conn)
                     })
                     .or_else(|| {
                         host.hub.virtual_operator().filter(|guest| {
-                            guest.uuid == uuid && !self.lan_guest_swaps.contains(&guest.conn)
+                            guest.uuid == uuid && !self.guest_turns.swaps.contains(&guest.conn)
                         })
                     })
             })
@@ -787,7 +787,7 @@ impl Game<'_> {
             .get(guests.identity_index(player.fields().uuid, player.fields().entity.id())?)?;
         if !guest.placed
             || !(guest.is_fake() || guest.is_virtual_operator())
-            || self.lan_guest_swaps.contains(&guest.conn)
+            || self.guest_turns.swaps.contains(&guest.conn)
         {
             return None;
         }
@@ -1749,7 +1749,9 @@ impl Game<'_> {
         // Every hub of the server takes it (with regions on, the other regions at their next tick).
         // A level replaces any hide by a permission node (`player_hide_node`).
         host.hub.set_hidden(uuid, level);
-        self.node_hidden.clone_from(&host.hub.node_hidden);
+        self.permissions
+            .node_hidden
+            .clone_from(&host.hub.node_hidden);
         if had_node {
             self.refresh_node_sight();
         }

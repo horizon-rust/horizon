@@ -159,13 +159,13 @@ impl Game<'_> {
             if let Some(table) = &sulfur {
                 table.publish_client();
             }
-            r.sulfur = sulfur;
-            r.transformers = transformers;
-            r.definitions = Some(files);
-            r.tests = tests;
-            r.enchantments = enchantments;
-            r.banners = banners;
-            r.painting_variants = painting_variants;
+            r.level_data.sulfur = sulfur;
+            r.level_data.transformers = transformers;
+            r.level_data.definitions = Some(files);
+            r.level_data.tests = tests;
+            r.pack_data.enchantments = enchantments;
+            r.pack_data.banners = banners;
+            r.pack_data.painting_variants = painting_variants;
             let bits = ceil_log2(biomes.len());
             let column = r.chunk_format.layout();
             let noise_biomes = !r.session.server_version().is_pinned_layout();
@@ -226,10 +226,10 @@ impl Game<'_> {
         let format = r.level_format(spawn, base);
         let (dimension, shape) = (format.dimension, format.shape);
         r.chunk_format = format.chunk_format;
-        r.level_facts = format.facts;
+        r.level_data.facts = format.facts;
         let packed = self.pack.environment_of(&spawn.dimension);
         let timelines = format.timelines;
-        r.level_environment = format
+        r.level_data.environment = format
             .environment
             .zip(format.type_data)
             .map(|(base, data)| {
@@ -245,7 +245,7 @@ impl Game<'_> {
         self.sky_darken_memo.set(None);
         r.dimension = dimension;
         r.resolve_clocks();
-        self.world.day_time = r.clock_time(r.default_clock);
+        self.world.day_time = r.clock_time(r.time.default_clock);
         r.level = spawn.dimension.clone();
         r.level_key = mod_api::__private::dimension_key(&spawn.dimension);
         // 26.4's spawn info has no seed (its chunks hold their biomes zoomed); an older server's
@@ -267,8 +267,8 @@ impl Game<'_> {
         // A replacement LocalPlayer has fresh drop, ambient mood and sendPosition state.
         r.creative_drops = 0;
         self.ambience.moodiness = 0.0;
-        r.position_sender = Default::default();
-        r.local_position_base = None;
+        r.sent.position = Default::default();
+        r.sent.local_base = None;
         r.prediction.predictions.clear();
         self.set_mode_id(spawn.game_type);
         // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
@@ -316,18 +316,18 @@ impl Game<'_> {
                 r.general_entities.clear();
                 r.entity_mirror.clear();
                 r.passenger_vehicles.clear();
-                r.lerps.clear();
-                r.cart_lerps.clear();
-                r.stepped.clear();
-                r.vehicle_step = None;
-                r.head_lerps.clear();
+                r.interpolation.entities.clear();
+                r.interpolation.carts.clear();
+                r.interpolation.stepped.clear();
+                r.interpolation.vehicle_step = None;
+                r.interpolation.heads.clear();
                 r.pending_items.clear();
                 r.discarded.clear();
                 // The entity ids are the old world's; the new dimension's
                 // player entities re-map to their profiles on AddEntity.
-                r.level_players.clear();
-                r.level_player_names.clear();
-                r.level_player_textures.clear();
+                r.roster.players.clear();
+                r.roster.names.clear();
+                r.roster.textures.clear();
                 // A new ClientLevel: a new chunk storage, centred on 0, 0.
                 r.chunk_center = (0, 0);
             }

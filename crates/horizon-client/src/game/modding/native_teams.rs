@@ -452,7 +452,7 @@ impl Game<'_> {
                     || self
                         .remote
                         .as_ref()
-                        .is_some_and(|remote| remote.logged_in && remote.own_invisible)
+                        .is_some_and(|remote| remote.logged_in && remote.own_state.invisible)
             }
             Target::Guest(conn) => self
                 .command_guest(conn)?

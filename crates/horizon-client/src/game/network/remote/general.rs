@@ -209,8 +209,8 @@ impl Game<'_> {
                 if !r.general_entities.spawn(spawn, occupied) {
                     return;
                 }
-                r.lerps.remove(&id);
-                r.stepped.remove(&id);
+                r.interpolation.entities.remove(&id);
+                r.interpolation.stepped.remove(&id);
                 r.glowing.remove(&id);
                 r.entities.insert(
                     id,
