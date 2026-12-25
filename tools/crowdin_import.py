@@ -139,6 +139,7 @@ LOCALES: dict[str, tuple[str, ...]] = {
     "yi_de": ("yi-DE", "yi"),
     "yo_ng": ("yo-NG", "yo"),
     "zh_cn": ("zh-CN",),
+    "zh_tw": ("zh-TW",),
 }
 
 # Vanilla names these, Crowdin has no such language: the file stays hand-kept and the sync leaves it

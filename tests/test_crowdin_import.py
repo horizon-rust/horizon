@@ -55,13 +55,16 @@ class TableTests(unittest.TestCase):
     def test_english_variants_are_not_portuguese_and_traditional_chinese_is_not_simplified(self):
         for locales in (crowdin_import.LOCALES, crowdin_import.LAUNCHER_LOCALES):
             table = crowdin_import.index(locales)
-            for locale in ("en_PT", "en_GB", "en", "zh_TW", "zh_HK", "zh_Hant"):
+            excluded = ("en_PT", "en_GB", "en", "zh_HK", "zh_Hant")
+            if locales is crowdin_import.LAUNCHER_LOCALES:
+                excluded = (*excluded, "zh_TW")
+            for locale in excluded:
                 with self.subTest(locale=locale, catalog=locales is crowdin_import.LOCALES):
                     self.assertIsNone(crowdin_import.language(locale, table))
 
     def test_crowdin_writes_a_locale_with_underscores(self):
         table = crowdin_import.index()
-        for locale, code in [("sv_SE", "sv_se"), ("pt_BR", "pt_br"), ("zh_CN", "zh_cn"), ("pt_PT", "pt_pt")]:
+        for locale, code in [("sv_SE", "sv_se"), ("pt_BR", "pt_br"), ("zh_CN", "zh_cn"), ("zh_TW", "zh_tw"), ("pt_PT", "pt_pt")]:
             with self.subTest(locale=locale):
                 self.assertEqual(crowdin_import.language(locale, table), code)
 
