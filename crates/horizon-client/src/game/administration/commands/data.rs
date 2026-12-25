@@ -1341,6 +1341,17 @@ impl Game<'_> {
         self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
         true
     }
+    fn normalize_command_block_components(&self, pos: [i32; 3], tag: &mut Tag) {
+        let key = (pos[0], pos[1], pos[2]);
+        if tag.get("components").is_some()
+            && !matches!(
+                self.world.block_entities.get(&key),
+                Some(BlockEntity::Mod(_))
+            )
+        {
+            save::normalize_block_entity_components(tag, &self.ui.registries);
+        }
+    }
     fn normalize_command_block_data(&self, pos: [i32; 3], tag: &mut Tag) {
         let key = (pos[0], pos[1], pos[2]);
         let entity = self.world.block_entities.get(&key);
@@ -1355,9 +1366,7 @@ impl Game<'_> {
             fields.remove(&"CustomName".into());
             fields.remove(&"lock".into());
         }
-        if tag.get("components").is_some() {
-            save::normalize_block_entity_components(tag, &self.ui.registries);
-        }
+        self.normalize_command_block_components(pos, tag);
     }
     pub(in crate::game) fn data_block_name(&self, p: [i32; 3]) -> String {
         let state = self.world.block(p[0], p[1], p[2]);
