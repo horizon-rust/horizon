@@ -106,6 +106,11 @@ impl IdIndex {
             let start = end.saturating_sub(SHIFT_WALK);
             if let Some(at) = items[start..end].iter().rposition(|item| id_of(item) == id) {
                 self.slots.insert(id, (start + at) as u32);
+                // After a mass removal the map holds mostly gone entries, and a
+                // shifted hit may be the only lookup left that can prune them.
+                if self.slots.len() > items.len().saturating_mul(2).saturating_add(32) {
+                    self.rebuild(items, id_of);
+                }
                 return Some(start + at);
             }
         }
@@ -270,6 +275,19 @@ mod tests {
         assert_eq!(index.find(&ids, |&m| m, 43), Some(5));
         assert_eq!(index.slots.get(&999), Some(&0));
         assert_eq!(index.slots.get(&43), Some(&5));
+    }
+
+    /// A lookup that finds its entry shifted still keeps the map bounded
+    /// after most of the list is gone.
+    #[test]
+    fn a_shifted_hit_after_a_mass_removal_prunes_the_map() {
+        let mut index = IdIndex::default();
+        let mut ids: Vec<u32> = (0..1000).collect();
+        assert_eq!(index.find(&ids, |&m| m, 0), Some(0));
+        assert_eq!(index.slots.len(), 1000);
+        ids.drain(..999);
+        assert_eq!(index.find(&ids, |&m| m, 999), Some(0));
+        assert_eq!(index.slots.len(), 1);
     }
 
     /// Repeatedly spawning and removing entries in a small list must not grow
