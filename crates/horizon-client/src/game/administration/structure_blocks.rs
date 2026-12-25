@@ -76,7 +76,7 @@ fn write_template_file(
         .join(format!("{path}.nbt"));
     let written = template
         .stored()
-        .and_then(|bytes| save::replace_file_fenced(&file, &bytes, abandoned));
+        .and_then(|bytes| save::replace_file_fenced(&file, &bytes, abandoned, world_root));
     match written {
         Ok(save::Replaced::Durable) => true,
         Ok(save::Replaced::Unsynced(e)) => {
@@ -908,19 +908,23 @@ mod tests {
         assert!(!portable_path(""));
     }
 
+    fn template(width: i32) -> TemplateFile {
+        let size = Tag::List(vec![Tag::Int(width), Tag::Int(1), Tag::Int(1)]);
+        TemplateFile::save(&NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("size", size)]),
+        })
+        .unwrap()
+    }
+
+    fn width(file: &Path) -> i32 {
+        template_size(&TemplateFile::read(file).unwrap().tag().unwrap())[0]
+    }
+
     /// The file saved before is replaced by a finished new one, never truncated and written over:
     /// its other name still reads the old structure whole. A save that fails leaves it alone.
     #[test]
     fn saving_a_structure_again_never_writes_into_the_saved_file() {
-        let template = |width: i32| {
-            let size = Tag::List(vec![Tag::Int(width), Tag::Int(1), Tag::Int(1)]);
-            TemplateFile::save(&NamedTag {
-                name: "".into(),
-                tag: Tag::compound([("size", size)]),
-            })
-            .unwrap()
-        };
-        let width = |file: &Path| template_size(&TemplateFile::read(file).unwrap().tag().unwrap());
         let world = tempfile::tempdir().unwrap();
         let folder = world.path().join("generated/demo/structures/house");
         let (file, before) = (folder.join("small.nbt"), folder.join("before.nbt"));
@@ -930,40 +934,64 @@ mod tests {
         assert!(save(&template(1)));
         std::fs::hard_link(&file, &before).unwrap();
         assert!(save(&template(2)));
-        assert_eq!(width(&file), [2, 1, 1]);
-        assert_eq!(width(&before), [1, 1, 1]);
+        assert_eq!(width(&file), 2);
+        assert_eq!(width(&before), 1);
 
         // A folder where the new file is prepared: the save fails.
         std::fs::create_dir(folder.join("small.nbt_new")).unwrap();
         assert!(!save(&template(3)));
-        assert_eq!(width(&file), [2, 1, 1]);
+        assert_eq!(width(&file), 2);
     }
 
     /// In a folder that can be written but not listed, the new file takes the old one's place and
-    /// then can't be synced: it is saved, and said to be.
+    /// then can't be synced: it is saved, and said to be. (Root lists it all the same.)
     #[cfg(unix)]
     #[test]
     fn a_structure_in_place_but_not_synced_counts_as_saved() {
         use std::os::unix::fs::PermissionsExt;
+        let live = AtomicBool::new(false);
+        for abandoned in [None, Some(&live)] {
+            let world = tempfile::tempdir().unwrap();
+            let folder = world.path().join("generated/demo/structures");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mode = |mode| {
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            mode(0o300);
+            let saved = write_template_file(world.path(), "demo:small", &template(1), abandoned);
+            mode(0o700);
+            assert!(saved);
+            assert_eq!(width(&folder.join("small.nbt")), 1);
+        }
+    }
+
+    /// The new file keeps who may read the one it replaces, and one that may not be written stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_structure_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
         let world = tempfile::tempdir().unwrap();
-        let folder = world.path().join("generated/demo/structures");
-        std::fs::create_dir_all(&folder).unwrap();
-        let mode = |mode| {
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        let file = world.path().join("generated/demo/structures/small.nbt");
+        let live = AtomicBool::new(false);
+        let save = |width, abandoned| {
+            write_template_file(world.path(), "demo:small", &template(width), abandoned)
         };
-        mode(0o300);
-        // Root lists it all the same.
-        let listed = std::fs::File::open(&folder).is_ok();
-        let size = Tag::List(vec![Tag::Int(1); 3]);
-        let template = TemplateFile::save(&NamedTag {
-            name: "".into(),
-            tag: Tag::compound([("size", size)]),
-        })
-        .unwrap();
-        let saved = listed || write_template_file(world.path(), "demo:small", &template, None);
-        mode(0o700);
-        assert!(saved);
-        assert!(listed || folder.join("small.nbt").exists());
+        let set = |mode| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        assert!(save(1, None));
+        for (width_now, mode, abandoned) in [(2, 0o600, None), (3, 0o666, Some(&live))] {
+            set(mode);
+            assert!(save(width_now, abandoned));
+            assert_eq!(width(&file), width_now);
+            let now = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(now & 0o777, mode);
+        }
+        set(0o444);
+        // Root may write it all the same.
+        let writable = std::fs::OpenOptions::new().write(true).open(&file).is_ok();
+        assert_eq!(save(4, None), writable);
+        assert_eq!(width(&file), if writable { 4 } else { 3 });
     }
 
     #[test]

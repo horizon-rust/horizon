@@ -6284,8 +6284,13 @@ fn own_staging(path: &Path) -> std::io::Result<PathBuf> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
     let first = (CLEANED.lock().unwrap_or_else(|e| e.into_inner())).insert(dir.to_path_buf());
-    if first {
-        for entry in fs::read_dir(dir)?.flatten() {
+    // Nothing the write needs: a folder that can't be listed is looked at again by the next one.
+    let listed = first.then(|| fs::read_dir(dir));
+    if let Some(Err(_)) = listed {
+        (CLEANED.lock().unwrap_or_else(|e| e.into_inner())).remove(dir);
+    }
+    if let Some(Ok(entries)) = listed {
+        for entry in entries.flatten() {
             let name = entry.file_name();
             let left = name.to_str().and_then(|n| n.rsplit_once("_new-"));
             if left.is_some_and(|(file, number)| {
@@ -6581,10 +6586,10 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
 /// What came of a write that replaces a file whole and did not fail before that.
 #[derive(Debug)]
 pub enum Replaced {
-    /// The new file is in place and synced to the disk.
+    /// The new file is in place and synced to the disk, with the folders asked for.
     Durable,
-    /// The new file is in place, but its folder could not be synced: a power cut may still bring
-    /// the old one back.
+    /// The new file is in place, but a folder could not be synced: a power cut may still bring
+    /// the old one back, or none.
     Unsynced(std::io::Error),
     /// The game that wrote it was let go: the old file is as it was.
     Abandoned,
@@ -6603,10 +6608,31 @@ impl Replaced {
 
 /// [`write_durable`], keeping the operating system's error (its kind and code).
 pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    replace_file(path, bytes)?.durable().map(|_| ())
+    stage_and_replace(path, bytes, None, folder_of(path), None)?
+        .durable()
+        .map(|_| ())
 }
 
-fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<Replaced> {
+fn folder_of(path: &Path) -> &Path {
+    path.parent().unwrap_or(Path::new(""))
+}
+
+/// `bytes` staged beside `path` and renamed over it, with every folder from its own up to `root`
+/// synced after, and the permissions `old` from the start.
+fn stage_and_replace(
+    path: &Path,
+    bytes: &[u8],
+    abandoned: Option<&std::sync::atomic::AtomicBool>,
+    root: &Path,
+    old: Option<fs::Permissions>,
+) -> std::io::Result<Replaced> {
+    if let Some(abandoned) = abandoned {
+        let ours = || !abandoned.load(std::sync::atomic::Ordering::Acquire);
+        if !ours() {
+            return Ok(Replaced::Abandoned);
+        }
+        return write_durable_at(path, &own_staging(path)?, bytes, ours, root, old);
+    }
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -6614,7 +6640,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<Replaced> {
     fs::create_dir_all(dir)?;
     let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
     let temporary = path.with_file_name(format!("{file}_new"));
-    write_durable_at(path, &temporary, bytes, || true)
+    write_durable_at(path, &temporary, bytes, || true, root, old)
 }
 
 /// [`write_durable_io`] for a region's game, whose mark `abandoned` is, with the checks and the
@@ -6624,24 +6650,28 @@ pub fn write_durable_fenced(
     bytes: &[u8],
     abandoned: Option<&std::sync::atomic::AtomicBool>,
 ) -> std::io::Result<bool> {
-    replace_file_fenced(path, bytes, abandoned)?.durable()
+    stage_and_replace(path, bytes, abandoned, folder_of(path), None)?.durable()
 }
 
-/// [`write_durable_fenced`] for a caller that tells a new file it could not sync from an old one
-/// left in place. An error: the old file is as it was.
+/// [`write_durable_fenced`] for a file below `root` that may be the first in its folders, and for a
+/// caller that tells a new file it could not sync from an old one left in place. An error: the old
+/// file is as it was.
+///
+/// Every folder up to `root` is synced, also those that were there: an earlier write may have made
+/// them and failed. A file that may not be written is not replaced either, and the new one has the
+/// old one's permissions (on Unix its mode; not its owner, nor an access list).
 pub fn replace_file_fenced(
     path: &Path,
     bytes: &[u8],
     abandoned: Option<&std::sync::atomic::AtomicBool>,
+    root: &Path,
 ) -> std::io::Result<Replaced> {
-    let Some(abandoned) = abandoned else {
-        return replace_file(path, bytes);
+    let old = match fs::OpenOptions::new().write(true).open(path) {
+        Ok(old) => Some(old.metadata()?.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
     };
-    let ours = || !abandoned.load(std::sync::atomic::Ordering::Acquire);
-    if !ours() {
-        return Ok(Replaced::Abandoned);
-    }
-    write_durable_at(path, &own_staging(path)?, bytes, ours)
+    stage_and_replace(path, bytes, abandoned, root, old)
 }
 
 fn write_durable_at(
@@ -6649,10 +6679,24 @@ fn write_durable_at(
     temporary: &Path,
     bytes: &[u8],
     allow_commit: impl Fn() -> bool,
+    root: &Path,
+    old: Option<fs::Permissions>,
 ) -> std::io::Result<Replaced> {
     use std::io::Write;
-    let mut file = horizon_core::no_follow::create(temporary)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    #[allow(unused_mut)]
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    if let Some(old) = &old {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(old.mode() & 0o777);
+    }
+    let mut file =
+        horizon_core::no_follow::create_with(options, temporary, folder_of(temporary))?;
+    // The mode above, without what the umask took from it.
+    let written = old
+        .map_or(Ok(()), |old| file.set_permissions(old))
+        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.sync_all());
     drop(file);
     let placed = written.and_then(|()| {
         let turn = turn_at(path);
@@ -6666,7 +6710,8 @@ fn write_durable_at(
         let _ = fs::remove_file(temporary);
         return placed.map(|_| Replaced::Abandoned);
     }
-    Ok(match sync_folder(path) {
+    let mut below_root = path.ancestors().take_while(|at| *at != root);
+    Ok(match below_root.try_for_each(sync_folder) {
         Ok(()) => Replaced::Durable,
         Err(e) => Replaced::Unsynced(e),
     })
