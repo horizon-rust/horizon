@@ -105,22 +105,25 @@ impl Game<'_> {
         };
         let tables = &self.pack.context.tables;
         let mut lights = [0; 6];
-        let mut faces = 0;
-        for face in models.iter().flat_map(|(_, model)| &model.faces).filter(|face| {
-            self.pack
-                .layer_names
-                .get(&face.layer)
-                .is_some_and(|name| self.gui.atlas.sprites.contains_key(name))
-        }) {
-            if face.quad.tint_index >= 0 || faces == lights.len() {
+        // The faces the mesh has, in its order.
+        let drawn = models
+            .iter()
+            .flat_map(|(_, model)| &model.faces)
+            .filter(|face| {
+                self.pack
+                    .layer_names
+                    .get(&face.layer)
+                    .is_some_and(|name| self.gui.atlas.sprites.contains_key(name))
+            });
+        for (index, face) in drawn.enumerate() {
+            if face.quad.tint_index >= 0 || index == lights.len() {
                 return false;
             }
             let coords = tables.flat_light(state, [pos.x, pos.y, pos.z], &face.quad, |p| {
                 self.world.light(p[0], p[1], p[2])
             });
             // Light coords (block << 4 | sky << 20) as the vertex packs them.
-            lights[faces] = ((coords >> 16 & 0xF0) | ((coords & 0xF0) << 8)) as u16;
-            faces += 1;
+            lights[index] = ((coords >> 16 & 0xF0) | ((coords & 0xF0) << 8)) as u16;
         }
         let mut blocks = self.block_instances.borrow_mut();
         let mesh = self.falling_mesh(state, pos, |entry, vertices| {

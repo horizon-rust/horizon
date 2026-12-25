@@ -284,9 +284,9 @@ fn static_entity_shader() -> String {
     entity_shader() + include_str!("static_entity.wgsl")
 }
 
+mod block_instances;
 #[cfg(test)]
 mod crumbling_tests;
-mod block_instances;
 mod entity_batch;
 mod entity_outline;
 #[cfg(any(test, feature = "test-support"))]

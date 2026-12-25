@@ -230,7 +230,13 @@ pub fn draw_ordered<'a>(
             continue;
         };
         if entities.blocks.is_some_and(|blocks| {
-            blocks.draw(pass, draw, entities.group, entities.indices, entities.clipped)
+            blocks.draw(
+                pass,
+                draw,
+                entities.group,
+                entities.indices,
+                entities.clipped,
+            )
         }) {
             continue;
         }
