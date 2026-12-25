@@ -537,17 +537,7 @@ impl crate::Instance for Instance {
             // answer: some drivers (e.g. the Parallels WDDM driver) then return a 2.1 context,
             // which is below the 3.3 we need. Take the newest core version the driver grants,
             // and only fall back to the version-less request if it grants none of them.
-            const VERSIONS: [(c_int, c_int); 8] = [
-                (4, 6),
-                (4, 5),
-                (4, 4),
-                (4, 3),
-                (4, 2),
-                (4, 1),
-                (4, 0),
-                (3, 3),
-            ];
-            let versioned = VERSIONS.iter().find_map(|&(major, minor)| {
+            let versioned = super::GL_VERSIONS.iter().find_map(|&(major, minor)| {
                 let attributes = [
                     CONTEXT_MAJOR_VERSION_ARB as c_int,
                     major,
