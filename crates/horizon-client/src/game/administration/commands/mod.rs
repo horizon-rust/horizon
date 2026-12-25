@@ -36,6 +36,8 @@ mod raid;
 pub(in crate::game) mod region_scatter;
 mod say;
 mod selector_bounds;
+#[cfg(test)]
+mod setblock_side_data_tests;
 mod summon;
 mod targets;
 #[cfg(test)]
@@ -637,6 +639,27 @@ impl Game<'_> {
                 Text::translate("entity.minecraft.falling_block_type", &[block])
             }
             Target::Mob(id) => self.mob_command_name(id),
+            // `Entity.getName`: the name the stand has now. A name tag changes
+            // it after the stand's compound was loaded. Until then the loaded
+            // component answers: the live text has its `§` codes resolved, and
+            // `Component.getString` keeps them.
+            Target::Stand(id) => {
+                let live = self
+                    .armor_stands
+                    .iter()
+                    .find(|a| a.id == id)
+                    .and_then(|a| a.custom_name.as_ref());
+                let loaded = self.persist_raw(id).and_then(|r| r.get("CustomName"));
+                match (live, loaded) {
+                    (Some(name), Some(c)) if horizon_client::entity_nbt::name_text(c) == *name => {
+                        horizon_client::scoreboard::comp_text(
+                            &horizon_client::scoreboard::tag_to_json(c),
+                        )
+                    }
+                    (Some(name), _) => name.clone(),
+                    (None, _) => Text::translate("entity.minecraft.armor_stand", &[]),
+                }
+            }
             Target::Dragon(id) => self.dragon_command_name(id),
             Target::General(id) => {
                 if let Some(name) = self
@@ -2993,7 +3016,14 @@ impl Game<'_> {
                 );
                 super::block_change_cause::stash_cleared(key, data);
             }
-            self.world.block_entities.remove(&key);
+            // The level's own removal finds no mod block entity after this, so what is kept
+            // beside it (its name, lock, components and pending loot) has to go here too. For
+            // the game's own the level decides: copper chests keep it as they age.
+            let removed = self.world.block_entities.remove(&key);
+            if let Some(horizon_client::containers::BlockEntity::Mod(_)) = removed {
+                self.world.set_block_name(key, None);
+                self.world.forget_block_entity_source(key);
+            }
             self.world.clear_block_stack_id(key);
         }
         let written = self.place_state_written(pos, state, strict, command);
@@ -4862,6 +4892,10 @@ mod selector_bounds_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "armor_stand_name_tests.rs"]
+mod armor_stand_name_tests;
 
 #[cfg(test)]
 #[path = "local_coordinate_command_tests.rs"]
