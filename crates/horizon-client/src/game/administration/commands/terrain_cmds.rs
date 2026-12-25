@@ -635,13 +635,16 @@ impl Game<'_> {
                             left.count = 0;
                             break;
                         }
-                        Some(mut cur)
-                            if cur.item == left.item
-                                && cur.damage == left.damage
-                                && cur.extra == left.extra =>
-                        {
-                            let max = self.items().get(&cur.item).map_or(64, |i| i.max_stack);
-                            let take = left.count.min(max.saturating_sub(cur.count));
+                        Some(mut cur) if cur.same_item_same_components(&left) => {
+                            // LootCommand.canMergeItems includes a full stack.
+                            // distributeToContainer counts the match even when
+                            // there is no room, then tries the remaining slots.
+                            let max = self.stack_max_size(&cur);
+                            if cur.count > max {
+                                continue;
+                            }
+                            placed = true;
+                            let take = left.count.min(max - cur.count);
                             if take > 0 {
                                 let event = if self.provenance_on() {
                                     self.prepare_command_mint(&mut cur, p, Some(take))
@@ -653,7 +656,6 @@ impl Game<'_> {
                                 if self.slot_set(s, Some(cur)) {
                                     self.report_command_mint(event);
                                 }
-                                placed = true;
                             }
                             if left.count == 0 {
                                 break;
@@ -663,6 +665,9 @@ impl Game<'_> {
                     }
                 }
                 if placed {
+                    // LootCommand.blockDistribute calls setChanged after each
+                    // inserted drop, even when setItem itself did not.
+                    self.container_changed_at((p[0], p[1], p[2]));
                     used.push(d.clone());
                 }
             }

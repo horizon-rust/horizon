@@ -6,7 +6,7 @@ use horizon_client::{
         CommandError,
         args::{ItemInput, slot_range_ids},
     },
-    containers::BlockEntity,
+    containers::{BlockEntity, HOPPER_SLOTS},
     furnace::FurnaceCooking,
     items::ItemStack,
     scoreboard_cmd::{Holder, Tracker},
@@ -598,6 +598,7 @@ impl Game<'_> {
         };
         (size > 0).then_some(size)
     }
+    /// `Container.setItem`: each container decides whether to call `setChanged`.
     fn block_slot_set(&mut self, p: [i32; 3], i: usize, mut stack: Option<ItemStack>) -> bool {
         let key = (p[0], p[1], p[2]);
         let Some(size) = self.block_container_size(p).filter(|&size| i < size) else {
@@ -615,9 +616,26 @@ impl Game<'_> {
         // `ChiseledBookShelfBlockEntity.setItem`: the slot written is the one
         // `updateState` takes, even when its occupancy does not change.
         let mut shelf_slot = None;
+        let mut notify = true;
         match self.world.block_entities.get_mut(&key) {
             Some(BlockEntity::Furnace(f)) if i == 0 => {
-                f.set_input(&self.loop_context, recipes, items, stack)
+                notify = f.set_input(&self.loop_context, recipes, items, stack);
+            }
+            // HopperBlockEntity.setItem stores the stack without setChanged.
+            Some(BlockEntity::Chest(slots)) if slots.len() == HOPPER_SLOTS => {
+                if let Some(stack) = &mut stack {
+                    crate::furnace::limit_size(items, stack);
+                }
+                slots[i] = stack;
+                notify = false;
+            }
+            // BlockItemAccessor.getContainer addresses a single chest block
+            // entity, even when opening it would create a double chest.
+            Some(BlockEntity::Chest(slots)) if slots.len() == 27 => {
+                slots[i] = stack;
+                self.notify_contents_changed(key);
+                self.container_changed_at(key);
+                return true;
             }
             Some(BlockEntity::Furnace(f)) => {
                 // `AbstractFurnaceBlockEntity.setItem` limits every slot it
@@ -626,8 +644,7 @@ impl Game<'_> {
                     crate::furnace::limit_size(items, stack);
                 }
                 f.items[i] = stack;
-                self.world.mark_dirty((p[0] >> 4, p[2] >> 4));
-                return true;
+                notify = false;
             }
             Some(BlockEntity::ChiseledBookshelf(_)) if !book => return true,
             Some(BlockEntity::ChiseledBookshelf(b)) => {
@@ -669,7 +686,11 @@ impl Game<'_> {
         if let Some(slot) = shelf_slot {
             self.chiseled_bookshelf_update_state(p, slot);
         }
-        self.container_changed(key);
+        if notify {
+            self.container_changed(key);
+        } else {
+            self.container_written_without_signal(key);
+        }
         true
     }
     /// `LivingEntity.createEquipmentSlotAccess`'s predicate for the slots of a
@@ -767,13 +788,8 @@ impl Game<'_> {
             return self.slot_set_by_command(slot, stack);
         }
         let mut stack = self.ender_limited(slot, stack);
-        // `AbstractFurnaceBlockEntity.setItem` stores
-        // `stack.limitSize(getMaxStackSize(stack))` (99 over the stack's own
-        // maximum), in the input slot `set_input` restarts cooking on and in
-        // every other slot alike. Cap a furnace-bound stack before the mint
-        // is prepared, so the audit and velocity accounting report the count
-        // actually stored, not the over-limit source count. Other containers
-        // keep their own limits in `block_slot_set`.
+        // HopperBlockEntity.setItem and AbstractFurnaceBlockEntity.setItem
+        // cap every slot. Prepare the mint for the amount actually stored.
         let block = match slot {
             Slot::Block(pos, _) => Some(*pos),
             Slot::Guest(_, inner) => match &**inner {
@@ -783,10 +799,9 @@ impl Game<'_> {
             _ => None,
         };
         if let Some(pos) = block
-            && matches!(
-                self.world.block_entities.get(&(pos[0], pos[1], pos[2])),
-                Some(BlockEntity::Furnace(_))
-            )
+            && let Some(entity) = self.world.block_entities.get(&(pos[0], pos[1], pos[2]))
+            && (matches!(entity, BlockEntity::Furnace(_))
+                || matches!(entity, BlockEntity::Chest(slots) if slots.len() == HOPPER_SLOTS))
             && let Some(stack) = &mut stack
         {
             crate::furnace::limit_size(world_items!(self), stack);
@@ -2199,6 +2214,28 @@ mod ender_mint_tests {
         fn minted(&self, m: &Minted) {
             self.0.lock().unwrap().push((m.item.to_string(), m.count));
         }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_hopper_command_mint_records_the_capped_count() {
+        with_guests(|game| {
+            let mints = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::new(Mints(mints.clone()));
+            game.lan.as_mut().unwrap().hub.set_provenance(Some(sink));
+            game.world.block_entities.insert(
+                (4, 200, 4),
+                BlockEntity::Chest(vec![None; HOPPER_SLOTS]),
+            );
+            let slot = Slot::Block([4, 200, 4], 0);
+            assert!(game.slot_set_minted_by_command(
+                &slot,
+                Some(ItemStack::new("minecraft:dirt", 99)),
+                None,
+            ));
+            assert_eq!(*mints.lock().unwrap(), vec![("minecraft:dirt".into(), 64)]);
+            assert_eq!(game.slot_get(&slot).unwrap().count, 64);
+        });
     }
 
     /// The mint a command write records is the count the container accepted:

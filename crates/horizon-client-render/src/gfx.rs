@@ -20,6 +20,7 @@ use display_watch::{macos_hdr, os_reported};
 use glam::Vec4;
 use glam::{DVec3, Mat4, Vec3};
 use pack_atlas::TerrainInput;
+use shadow_lists::ShadowRanges;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -896,6 +897,7 @@ mod rt;
 mod screenshot;
 pub use screenshot::{PendingScreenshot, ScreenshotSave};
 mod screenshot_readback;
+mod shadow_lists;
 #[doc(hidden)]
 pub mod stars;
 mod static_block_entities;
@@ -918,6 +920,7 @@ mod water_mirror;
 mod wgsl_prefix;
 mod world_features;
 mod world_handover;
+mod world_oit;
 mod world_post;
 pub mod world_primitives;
 mod world_views;
@@ -9920,105 +9923,19 @@ impl Renderer {
         self.translucency_cursor += budget;
         let translucent_draws = self.draws.len() as u32 - solid_draws;
         let section_draws = self.draws.len();
-        // The shadow camera's sections after the camera's: quads that can face the light (all of
-        // them for `every_face`), then translucent ones (in their last sorted order; depth
-        // decides there).
-        let shadow_first = self.draws.len() as u32;
-        let mut shadow_opaque_draws = 0usize;
-        let mut shadow_translucent = std::mem::take(&mut self.shadow_translucent_scratch);
-        shadow_translucent.clear();
-        self.shadow_runs.clear();
-        if let Some(view) = &shadow_view {
-            let base = shadow_base;
-            // How far below the nearest section to the light (squared, as bits, as `PageRuns`
-            // takes distances): each band's draws go by page, a call per page and band.
-            let height = |v: &resident::Visible| glam::Vec3::from(v.origin).dot(view.light);
-            let top = shadow_visible.first().map_or(0.0, height);
-            let near_parts: &[(u8, Quads)] = if pack_shadow_split {
-                &[(0, Quads::Opaque), (1, Quads::Cutout)]
-            } else {
-                &[(0, Quads::All)]
-            };
-            let lod_parts: &[(u8, Quads)] = if pack_shadow_split {
-                &[(0, Quads::All), (1, Quads::All)]
-            } else {
-                &[(0, Quads::All)]
-            };
-            for (k, v) in shadow_visible.iter().enumerate() {
-                let s = self.sections.get(v.slot);
-                let instance = (base + k) as u32;
-                let depth = f64::from(top - height(v)).max(0.0);
-                let distance = (depth * depth).to_bits();
-                for &(group, part) in near_parts {
-                    let before = self.draws.len();
-                    shadow_runs(&s.sides, view, v.origin, part, |first, quads| {
-                        let start = s.solid_base() + first * 4;
-                        self.draws.push([quads * 6, 1, 0, start, instance]);
-                        self.draw_pages.push((s.page, None));
-                    });
-                    let len = self.draws.len() - before;
-                    if group == 0 {
-                        shadow_opaque_draws += len;
-                    }
-                    self.shadow_runs
-                        .push_in(group, distance, s.page, before, len, [0; 3]);
-                }
-                if s.translucent > 0 {
-                    let (page, start) = (s.translucent_at.0, s.translucent_base());
-                    let (index_page, index_start) = match s.sorted_indices {
-                        Some((p, off)) => (p, off as u32),
-                        None if s.translucent <= self.index_quads => {
-                            (UNSORTED_TRANSLUCENT_INDEX, 0)
-                        }
-                        None => continue,
-                    };
-                    shadow_translucent.push((
-                        distance,
-                        [s.translucent * 6, 1, index_start, start, instance],
-                        (page, Some(index_page)),
-                    ));
-                }
-            }
-            for (j, v) in shadow_lods.iter().enumerate() {
-                let s = self.lods.listed(v).drawn();
-                let instance = (shadow_lod_base + j) as u32;
-                let height = glam::Vec3::from(v.origin).dot(view.light);
-                let depth = f64::from(top - height).max(0.0);
-                let distance = (depth * depth).to_bits();
-                for &(group, part) in lod_parts {
-                    let before = self.draws.len();
-                    shadow_runs(&s.sides, view, v.origin, part, |first, quads| {
-                        let start = s.solid_base() + first * 4;
-                        self.draws.push([quads * 6, 1, 0, start, instance]);
-                        self.draw_pages.push((s.page, None));
-                    });
-                    let len = self.draws.len() - before;
-                    if group == 0 {
-                        shadow_opaque_draws += len;
-                    }
-                    self.shadow_runs
-                        .push_in(group, distance, s.page, before, len, [0; 3]);
-                }
-            }
-        }
-        let shadow_solid = self.draws.len() as u32 - shadow_first;
-        let shadow_opaque_end = shadow_first + shadow_opaque_draws as u32;
-        self.shadow_runs
-            .regroup(&mut self.draws, &mut self.draw_pages, shadow_first as usize);
-        self.shadow_runs.clear();
-        for (distance, draw, pages) in shadow_translucent.drain(..) {
-            self.shadow_runs
-                .push(distance, pages.0, self.draws.len(), 1, [0; 3]);
-            self.draws.push(draw);
-            self.draw_pages.push(pages);
-        }
-        self.shadow_translucent_scratch = shadow_translucent;
-        self.shadow_runs.regroup(
-            &mut self.draws,
-            &mut self.draw_pages,
-            (shadow_first + shadow_solid) as usize,
+        let ShadowRanges {
+            shadow_first,
+            shadow_opaque_end,
+            shadow_solid,
+            shadow_translucent,
+        } = self.list_shadow_draws(
+            shadow_view.as_ref(),
+            &shadow_visible,
+            &shadow_lods,
+            shadow_base,
+            shadow_lod_base,
+            pack_shadow_split,
         );
-        let shadow_translucent = self.draws.len() as u32 - shadow_first - shadow_solid;
         // Each world view's draws after them (`view_sections`).
         let (lists, draws) = (&mut self.world_views.sections, &mut self.draws);
         lists.push_draws(
@@ -12838,166 +12755,29 @@ impl Renderer {
                     if has_oit_terrain || has_oit_features || has_oit_weather || oit_clouds_visible
                     {
                         drop(pass);
+                        // The draw closures borrow all of `self`.
+                        let mut own_timing = self.own_timing.take();
                         // LevelRenderer.executeOitWaterMask and CloudRenderer.renderOit.
                         let mask = |pass: &mut wgpu::RenderPass<'_>| {
-                            pass.set_pipeline(&self.water_mask_pipeline);
-                            pass.set_bind_group(0, &self.entity_group, &[]);
-                            pass.set_index_buffer(
-                                self.indices.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
-                            pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-                            pass.draw_indexed(
-                                0..water_mask_quads * 6,
-                                ((entity_quads
-                                    + text_quads
-                                    + crumbling_quads
-                                    + translucent_crumbling_quads)
-                                    * 4) as i32,
-                                0..1,
-                            );
+                            self.draw_oit_water_mask(pass, &counts);
                         };
                         let clouds =
                             |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline| {
-                                pass.set_pipeline(pipeline);
-                                pass.set_bind_group(0, &self.entity_group, &[]);
-                                pass.set_bind_group(1, &self.cloud_group, &[]);
-                                pass.set_index_buffer(
-                                    self.indices.slice(..),
-                                    wgpu::IndexFormat::Uint32,
-                                );
-                                // The sector-ordered quads follow the drawing order's. Each
-                                // range is bound at its start: no base instance on OpenGL.
-                                for range in cloud_ranges {
-                                    let at = u64::from(cloud_quads + range.start) * 4;
-                                    pass.set_vertex_buffer(0, self.cloud_instances.slice(at..));
-                                    pass.draw_indexed(0..6, 0, 0..range.end - range.start);
-                                }
+                                self.draw_oit_clouds(pass, pipeline, cloud_quads, cloud_ranges);
                             };
-                        // Both draw closures borrow all of `self`.
-                        let mut own_timing = self.own_timing.take();
                         // "Features, World Border, Weather": what follows the opaque
                         // world in the classic pass, one stage at a time.
                         let features = |pass: &mut wgpu::RenderPass<'_>, stage: oit::Stage| {
-                            let f = oit.features();
-                            let s = stage as usize;
-                            pass.set_index_buffer(
-                                self.indices.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
-                            pass.set_bind_group(0, &self.entity_group, &[]);
-                            pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-                            // Quads of a material, `first` quads into the buffer.
-                            let quads = |pass: &mut wgpu::RenderPass<'_>,
-                                         pipeline: &wgpu::RenderPipeline,
-                                         count: u32,
-                                         first: u32| {
-                                if count > 0 {
-                                    pass.set_pipeline(pipeline);
-                                    pass.draw_indexed(0..count * 6, (first * 4) as i32, 0..1);
-                                }
-                            };
-                            if text_quads > 0 {
-                                self.draw_world_text(
-                                    pass,
-                                    core_text::Mode::Oit(stage, true),
-                                    &f.text[s],
-                                    entity_quads,
-                                    text_quads,
-                                    posed,
-                                );
-                            }
-                            if oit_world_text {
-                                let first = base_quads + oit_entity_quads + fluid_quads;
-                                if world_text_quads > 0 {
-                                    self.draw_world_text(
-                                        pass,
-                                        core_text::Mode::Oit(stage, false),
-                                        &f.normal_text[s],
-                                        first,
-                                        world_text_quads,
-                                        posed,
-                                    );
-                                }
-                                if world_text_offset_quads > 0 {
-                                    self.draw_world_text(
-                                        pass,
-                                        core_text::Mode::Oit(stage, true),
-                                        &f.text[s],
-                                        first + world_text_quads,
-                                        world_text_offset_quads,
-                                        posed,
-                                    );
-                                }
-                            }
-                            pass.set_bind_group(0, &self.entity_group, &[]);
-                            if !hdr_gain {
-                                quads(
-                                    pass,
-                                    &f.crumbling[s],
-                                    translucent_crumbling_quads,
-                                    entity_quads + text_quads + crumbling_quads,
-                                );
-                            }
-                            if stage != oit::Stage::Transmittance {
-                                quads(
-                                    pass,
-                                    &f.swirl[s],
-                                    swirl_quads,
-                                    entity_quads
-                                        + text_quads
-                                        + crumbling_quads
-                                        + translucent_crumbling_quads
-                                        + water_mask_quads,
-                                );
-                            }
-                            quads(
+                            self.draw_oit_features(
                                 pass,
-                                &f.shadow[s],
-                                shadow_quads,
-                                base_quads
-                                    - translucent_item_quads
-                                    - translucent_particle_quads
-                                    - shadow_quads,
+                                stage,
+                                oit,
+                                frame,
+                                &counts,
+                                additive_quads,
+                                oit_world_text,
+                                hdr_gain,
                             );
-                            quads(
-                                pass,
-                                &f.entity[s],
-                                translucent_particle_quads,
-                                base_quads - translucent_item_quads - translucent_particle_quads,
-                            );
-                            quads(
-                                pass,
-                                &f.entity[s],
-                                translucent_item_quads,
-                                base_quads - translucent_item_quads,
-                            );
-                            // Translucent, emissive, eyes and breeze wind models:
-                            // the same fragment, their light and shading are in
-                            // the vertices.
-                            quads(pass, &f.entity[s], oit_entity_quads, base_quads);
-                            if stage != oit::Stage::Transmittance {
-                                if !frame.lightning.bolts.is_empty() {
-                                    pass.set_pipeline(&f.lightning[s]);
-                                    self.lightning.draw(pass, &frame.lightning);
-                                    pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-                                }
-                                quads(pass, &f.additive[s], additive_quads, world_quads);
-                            }
-                            if stage != oit::Stage::Transmittance
-                                && let Some(b) = frame
-                                    .border
-                                    .as_ref()
-                                    .filter(|b| !frame.title && !b.sides.is_empty())
-                            {
-                                pass.set_pipeline(&f.border[s]);
-                                pass.set_bind_group(0, &self.border_group, &[]);
-                                pass.set_vertex_buffer(0, self.border_vertices.slice(..));
-                                for &side in &b.sides {
-                                    let first = side as u32 * 6;
-                                    pass.draw_indexed(first..first + 6, 0, 0..1);
-                                }
-                            }
                         };
                         let weather = |pass: &mut wgpu::RenderPass<'_>, stage: oit::Stage| {
                             pass.set_index_buffer(

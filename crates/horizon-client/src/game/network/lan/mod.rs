@@ -1629,6 +1629,7 @@ impl Game<'_> {
             &biome_names,
             &registry,
         );
+        encoder.blocks = Some(self.pack.assets.registry);
         encoder.tables = Some(
             self.save
                 .tables
