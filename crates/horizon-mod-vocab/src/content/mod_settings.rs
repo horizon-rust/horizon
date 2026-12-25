@@ -49,7 +49,7 @@ pub enum SettingKind {
         default: u32,
     },
     /// One line of text, typed into a field.
-    #[wire(since = 5)]
+    #[wire(since = 6)]
     TextLine {
         /// The text before the player changes it.
         default: String,
@@ -57,7 +57,7 @@ pub enum SettingKind {
         max_len: usize,
     },
     /// Up to [`SETTING_LIST_MAX`] lines of text, drawn as rows the player adds and removes.
-    #[wire(since = 5)]
+    #[wire(since = 6)]
     TextList {
         /// The entries before the player changes them.
         default: Vec<String>,
@@ -81,7 +81,7 @@ pub enum SettingValue {
     Color(u32),
     /// A text or a list of texts. It holds nothing: read it with
     /// `ConfigClientHost::setting_text` or `setting_text_list`.
-    #[wire(since = 5)]
+    #[wire(since = 6)]
     TextLine,
 }
 
