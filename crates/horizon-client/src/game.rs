@@ -1524,6 +1524,8 @@ struct Game<'a> {
     debug_renderers_version: Option<u64>,
     /// Reused storage for the frame-local native debug hitbox projection.
     debug_hitboxes: Vec<mod_api::DebugEntityHitbox>,
+    /// The last frame's gizmo lists, empty, kept for their room.
+    gizmo_scratch: horizon_client::gizmos::Gizmos,
     /// Next undrawn mod layer in HUD `gui_layers::order`; `None` while hidden or outside its pass.
     hud_layer_next: Option<usize>,
     /// What drew in this HUD pass, for the elements that show with a parent.
@@ -9728,7 +9730,7 @@ impl Game<'_> {
             self.client_particle_geometry(camera, alpha, fov_degrees, &mut entities);
         }
         let mut world_geometry = self.world_geometry.take().expect("view storage");
-        let g = self.fill_world_geometry(
+        let mut g = self.fill_world_geometry(
             title,
             camera.to_array(),
             view,
@@ -9740,13 +9742,25 @@ impl Game<'_> {
         // hitboxes (F3+G, F3+B) and mod rims in their usual order.
         let have_rims = lines.len() != fishing_end;
         let gizmo_count = g.lines.len();
-        lines.extend(g.lines);
+        // Without other lines the gizmos' list is the frame's: nothing to copy.
+        if lines.is_empty() {
+            std::mem::swap(&mut lines, &mut g.lines);
+        } else {
+            lines.append(&mut g.lines);
+        }
         if have_rims {
             lines[fishing_end..].rotate_right(gizmo_count);
         }
         let debug_lines_on_top = horizon_client::gizmos::camera_relative(&g.on_top, at, view);
         pr.lap("pr_debug");
         let debug_lines = horizon_client::gizmos::camera_relative(&lines, at, view);
+        // The larger of the two lists takes the next frame's gizmos.
+        lines.clear();
+        if lines.capacity() > g.lines.capacity() {
+            g.lines = lines;
+        }
+        g.on_top.clear();
+        self.gizmo_scratch = g;
         let colored_lights = if self.title.is_none() {
             visuals.finish(self, camera)
         } else {
@@ -12204,6 +12218,7 @@ impl<'a> Game<'a> {
             debug_renderers: Vec::new(),
             debug_renderers_version: None,
             debug_hitboxes: Vec::new(),
+            gizmo_scratch: Default::default(),
             hud_layer_next: None,
             hud_pass: Default::default(),
             hud_layers_drawn: Default::default(),
