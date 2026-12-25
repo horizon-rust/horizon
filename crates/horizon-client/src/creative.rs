@@ -174,6 +174,12 @@ impl SearchEntry {
             ..Self::default()
         }
     }
+
+    fn inherit_tags(&mut self, stack: &ItemStack, exported: &[(ItemStack, SearchEntry, bool)]) {
+        if let Some((_, entry, _)) = exported.iter().find(|(s, _, _)| s.item == stack.item) {
+            self.tags.clone_from(&entry.tags);
+        }
+    }
 }
 
 fn edit_search(
@@ -198,12 +204,7 @@ fn edit_search(
         index.truncate(kept);
     } else if let Some((at, stack)) = edit.insertion(items, category) {
         let mut entry = SearchEntry::for_stack(stack);
-        if let Some((_, existing, _)) = exported_search
-            .iter()
-            .find(|(s, _, _)| s.item == stack.item)
-        {
-            entry.tags = existing.tags.clone();
-        }
+        entry.inherit_tags(stack, exported_search);
         items.insert(at, stack.clone());
         index.insert(at, entry);
     }
@@ -833,7 +834,7 @@ impl Creative {
                     page: 0,
                     name: None,
                 },
-                category: false,
+                category: !matches!(kind, "SEARCH" | "INVENTORY"),
             });
         }
         let search = search_items
@@ -1261,6 +1262,7 @@ impl Creative {
                 }
             }
         }
+        let mut listed = HashSet::new();
         // CreativeModeTabs.bootstrap (SEARCH): vanilla already exported its searchable
         // stacks, including search-only variants. Visit the extra categories in tab order.
         let names: HashMap<_, _> = self
@@ -1268,32 +1270,28 @@ impl Creative {
             .iter()
             .map(|(s, name)| (s.item.as_ref(), name))
             .collect();
-        let stacks = tabs
+        let vanilla_additions = tabs
             .iter()
             .zip(&self.exported)
-            .filter(|(_, e)| e.category)
-            .flat_map(|(tab, _)| {
-                if tab.page > 0 {
-                    tab.items.as_slice()
-                } else {
-                    added
-                        .iter()
-                        .find(|(id, _)| *id == tab.id)
-                        .map_or(&[][..], |(_, items)| items.as_slice())
-                }
-            })
+            .filter(|(tab, e)| e.category && tab.page == 0)
+            .flat_map(|(tab, _)| added.iter().filter(move |(id, _)| *id == tab.id))
+            .flat_map(|(_, items)| items)
             .filter(usable);
-        let mut listed = HashSet::new();
-        append_unique_stacks(&mut search_items, stacks, |stack| {
+        let index_stack = |stack: &ItemStack| {
             let mut entry = SearchEntry::for_stack(stack);
             if let Some(name) = names.get(stack.item.as_ref()) {
-                listed.insert(stack.item.clone());
                 // Variants use the stack's actual tooltip, including custom names.
                 if stack.data().is_none() {
                     entry.lines.push((*name).clone());
                 }
+            } else {
+                entry.inherit_tags(stack, &self.exported_search);
             }
-            search_index.push(entry);
+            entry
+        };
+        append_unique_stacks(&mut search_items, vanilla_additions, |stack| {
+            listed.insert(stack.item.clone());
+            search_index.push(index_stack(stack));
         });
         let mut search_edits = &[][..];
         if !edits.is_empty() {
@@ -1316,11 +1314,15 @@ impl Creative {
                     | CatalogEdit::After(_, stack)
                     | CatalogEdit::Remove(stack)) = edit;
                     listed.insert(stack.item.clone());
-                    // The same variant can appear in several category tabs. Removing a
-                    // display entry removes it from Search only after the last such entry.
+                    // Only vanilla needs edits mirrored into its separate Search export.
+                    // Content tabs contribute their finished stacks below.
+                    if tabs[i].page > 0 {
+                        continue;
+                    }
                     if let CatalogEdit::Remove(target) = edit
                         && tabs.iter().any(|tab| {
-                            !tab.search
+                            tab.page == 0
+                                && !tab.search
                                 && !tab.hotbar
                                 && !tab.inventory
                                 && tab.items.iter().any(|s| same_components(s, target))
@@ -1338,6 +1340,17 @@ impl Creative {
                 }
             }
         }
+        // A removed duplicate now takes its position from the first remaining tab.
+        let stacks = tabs
+            .iter()
+            .zip(&self.exported)
+            .filter(|(tab, e)| e.category && tab.page > 0)
+            .flat_map(|(tab, _)| &tab.items)
+            .filter(usable);
+        append_unique_stacks(&mut search_items, stacks, |stack| {
+            listed.insert(stack.item.clone());
+            search_index.push(index_stack(stack));
+        });
         // Unlike vanilla, preserve Search access for published mods that declare no tab.
         for (stack, name) in &self.mod_items {
             if !listed.contains(&stack.item) {
@@ -2563,6 +2576,62 @@ mod tests {
         assert!(tooltip_lists_tabs(true, false));
         assert!(tooltip_lists_tabs(false, true));
         assert!(tooltip_lists_tabs(false, false));
+    }
+
+    #[test]
+    fn legacy_category_additions_reach_search() {
+        let mut c = Creative::from_legacy(&serde_json::json!([
+            {"id":"minecraft:building_blocks","items":["minecraft:stone"]},
+            {"id":"minecraft:search","type":"SEARCH"}
+        ]))
+        .unwrap();
+        let names = Names::default();
+        c.build(
+            false,
+            vec![(
+                "minecraft:building_blocks".into(),
+                vec![stack("oak_log", 1)],
+            )],
+            &names,
+        );
+        assert_eq!(c.search_results("oak", &names), [1]);
+    }
+
+    #[test]
+    fn a_mod_tab_variant_inherits_the_items_search_tags() {
+        let c = Creative::from_json(&serde_json::json!({"tabs":[
+            {"type":"SEARCH","items":[r#"{id:"minecraft:oak_log",count:1}"#],"tags":[["minecraft:logs"]]},
+            {"type":"CATEGORY","page":1,"items":[
+                r#"{id:"minecraft:oak_log",count:1,components:{"minecraft:custom_name":{text:"Carved"}}}"#
+            ]}
+        ]})).unwrap();
+        assert_eq!(c.search_results("#logs", &Names::default()), [0, 1]);
+    }
+
+    #[test]
+    fn search_uses_the_first_remaining_copy_in_edited_mod_tabs() {
+        let stone = r#"{id:"minecraft:stone",count:1}"#;
+        let mut c = Creative::from_json(&serde_json::json!({"tabs":[
+            {"type":"SEARCH","items":[]},
+            {"id":"test:a","type":"CATEGORY","page":1,"items":[stone]},
+            {"id":"test:b","type":"CATEGORY","page":1,"items":[r#"{id:"minecraft:dirt",count:1}"#,stone]}
+        ]})).unwrap();
+        c.build_catalog(
+            false,
+            None,
+            Some(vec![(
+                "test:a".into(),
+                vec![
+                    CatalogEdit::Remove(stack("stone", 1)),
+                    CatalogEdit::Append(stack("oak_log", 1)),
+                ],
+            )]),
+            &Names::default(),
+        );
+        assert_eq!(
+            c.search_items(),
+            [stack("oak_log", 1), stack("dirt", 1), stack("stone", 1)]
+        );
     }
 
     #[test]

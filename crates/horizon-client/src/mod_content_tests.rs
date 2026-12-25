@@ -1131,6 +1131,9 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
             "{count:1,id:\"minecraft:knowledge_book\"}",
         ])
     );
+    // Permissions gate the operator tab, not these stacks in an ordinary category.
+    let creative = crate::creative::Creative::from_json(&doc).unwrap();
+    assert_eq!(&creative.search_items()[1..], creative.tabs[1].items);
 }
 
 #[test]
