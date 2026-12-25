@@ -200,8 +200,7 @@ impl Game<'_> {
     pub(super) fn tick_beacon_at(&mut self, key: (i32, i32, i32)) {
         // Only every 80th tick changes the levels, and with them runs the effects,
         // the sounds and the advancement.
-        if self.world.game_time % 80 != 0 {
-            self.tick_beacon_in_place(key, false);
+        if self.world.game_time % 80 != 0 && self.tick_beacon_in_place(key, false) {
             return;
         }
         let Some((lease, BlockEntity::Beacon(mut b))) = self.world.block_entities.take(&key) else {
@@ -226,22 +225,36 @@ impl Game<'_> {
             .map(|(k, _)| *k)
             .collect();
         for key in keys {
-            self.tick_beacon_in_place(key, true);
+            if self.tick_beacon_in_place(key, true) {
+                continue;
+            }
+            let Some((lease, BlockEntity::Beacon(mut b))) = self.world.block_entities.take(&key)
+            else {
+                continue;
+            };
+            self.tick_beacon(key, &mut b, true);
+            self.world.block_entities.put(lease, BlockEntity::Beacon(b));
         }
     }
     /// Ticks a beacon that stays in the map, its state out of it for the while.
     /// Taking the block entity out and putting it back costs several times the
     /// tick itself with thousands of beacons. For ticks that run nothing which
-    /// could replace the block entity.
-    fn tick_beacon_in_place(&mut self, key: (i32, i32, i32), client: bool) {
+    /// could replace the block entity. False, with nothing done, when a mod
+    /// listens to the colour hook: it must read no block entity here while the
+    /// beacon ticks.
+    fn tick_beacon_in_place(&mut self, key: (i32, i32, i32), client: bool) -> bool {
+        if mod_api::__private::has_scoped_hook(mod_api::HookId::BeaconColorMultiplier) {
+            return false;
+        }
         let Some(BlockEntity::Beacon(slot)) = self.world.block_entities.get_mut(&key) else {
-            return;
+            return true;
         };
         let mut b = std::mem::take(&mut **slot);
         self.tick_beacon(key, &mut b, client);
         if let Some(BlockEntity::Beacon(slot)) = self.world.block_entities.get_mut(&key) {
             **slot = b;
         }
+        true
     }
     fn tick_beacon(&mut self, (x, y, z): (i32, i32, i32), b: &mut Beacon, client: bool) {
         let mut check = if b.last_check_y < y {
