@@ -695,6 +695,10 @@ jobs:
             cargo build --locked -p horizon-mod-api-gen --example hook_snapshot
           fi
           cargo build --locked -p horizon-mod-api --example wire_layouts
+          # The PR surface report also builds this binary. Warm it on disks that PRs can reuse.
+          if [ "$STORE" = true ]; then
+            cargo build --locked --quiet -p horizon-stage --bin horizon-stage
+          fi
       # The builds above must pass; keeping, uploading and fetching their results need not: a failure only costs pull
       # requests the time of building the base, and must not hold up the merge queue.
       - name: Keep this commit's compiled layouts, and stage both results
@@ -736,7 +740,7 @@ jobs:
       # tools/ci/surface.toml's gate on, a breaking change that no new note in crates/horizon-mod-vocab/changes/ names
       # fails, and so does a change that makes the game refuse wasm mods built before it: a changed wire layout of a
       # type that crosses, or an argument added to a hook (the check above compares the generated text, which
-      # shows neither). horizon-stage is built from the package and profile the check built hook_snapshot from. The
+      # shows neither). The head builds horizon-stage with the same profile as the warm step above. The
       # compiled layouts of HEAD^1 come from the store main's pushes and the merge queue fill, or are built by checking
       # it out here, with its own wire_layouts example, and then this commit again. A base without the example is compared by source alone,
       # with a warning.
