@@ -841,10 +841,12 @@ impl Game<'_> {
         self.report_now(server)
     }
 
-    /// The report with its columns walked in one go.
+    /// The report with its columns walked in one go. A dedicated server's are in `server` already.
     fn report_now(&self, server: Option<ServerSide>) -> MemoryReport {
         let mut walk = None;
-        self.walk_columns(&mut walk, server.as_ref(), None);
+        if self.options.dedicated.is_none() {
+            self.walk_columns(&mut walk, server.as_ref(), None);
+        }
         self.memory_report_with(server, walk.unwrap_or_default())
     }
 

@@ -985,3 +985,4 @@ horizon_client::game::levels::Game<'_>::clear_failed_entity_reads  #28454
 horizon_client_render::font::split_at  #28648
 # A hit's direct entity is named in the hit's own `PendingAttacker` entry (`direct_name`).
 horizon_client::game::combat::CombatTracker::pending_direct  #28736
+horizon_client::game::memory::shared  #28806
