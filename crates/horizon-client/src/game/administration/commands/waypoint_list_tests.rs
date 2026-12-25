@@ -23,6 +23,8 @@ fn waypoint_list_is_of_one_level_and_of_every_player_in_it() {
         game.set_allow_commands(true);
         guest_server(game, false, true);
         let _first = guest(game, 12);
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        hub.update_guest(12, |g| g.permission = 2);
         game.lan_update_waypoints();
         assert_eq!(
             told(game, "waypoint list"),
