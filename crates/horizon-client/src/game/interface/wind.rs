@@ -887,7 +887,7 @@ impl Game<'_> {
         );
         let power = (1.0 - dist) * f64::from(exposure) * f64::from(multiplier) * (1.0 - resistance);
         let l = (eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]).sqrt();
-        let mut push = if l < 1.0e-5 {
+        let mut push = if flying || l < 1.0e-5 {
             [0.0; 3]
         } else {
             eye.map(|d| d / l * power)

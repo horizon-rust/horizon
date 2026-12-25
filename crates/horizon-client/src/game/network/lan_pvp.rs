@@ -504,9 +504,12 @@ impl Game<'_> {
             at,
         };
         // A guest shooter's record remains available during the victim's
-        // turn. The host's is swapped out, so record their arrow here.
+        // turn. The host's is swapped out, so record their arrow or wind charge here.
         if p.guest.is_none()
-            && matches!(p.kind, ProjectileKind::Arrow { .. })
+            && matches!(
+                p.kind,
+                ProjectileKind::Arrow { .. } | ProjectileKind::WindCharge
+            )
             && let Hit::Entity {
                 who: Who::Mob(id), ..
             } = hit
@@ -514,17 +517,17 @@ impl Game<'_> {
             self.remember_projectile_target(p, Some(id));
         }
         let shooter = self.player_attacker(p.guest);
-        let effect_attacker = shooter
-            .as_ref()
-            .map_or(self.own_entity_id() as u32, |s| s.0);
+        let effect_attacker = self
+            .player_entity_id_by_connection(p.guest)
+            .map(|id| id as u32);
         let result = match victim {
             Victim::Guest(conn) => self.guest_hit_by(conn, |g| {
                 g.combat.refuse_player_hit = refused;
                 g.combat.projectile_attacker = shooter;
-                let saved_effect_attacker = g
-                    .combat
-                    .enchantment_projectile_attacker
-                    .replace(effect_attacker);
+                let saved_effect_attacker = std::mem::replace(
+                    &mut g.combat.enchantment_projectile_attacker,
+                    effect_attacker,
+                );
                 g.combat.arrow_hurt_player = false;
                 let r = g.projectile_hit(p, on_player);
                 g.combat.refuse_player_hit = false;

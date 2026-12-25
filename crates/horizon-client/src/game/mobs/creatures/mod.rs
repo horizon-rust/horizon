@@ -6141,7 +6141,8 @@ impl Game<'_> {
                     } = hit
                     {
                         let attack = self.projectile_attack(&p);
-                        self.with_attack(attack, |g| g.pearl_player_contact(&p));
+                        let refused = !self.projectile_hit_on_host_allowed(conn);
+                        self.with_attack(attack, |g| g.pearl_player_contact(&p, refused));
                         Hit::Entity {
                             who: Who::Mob(self.own_entity_id() as u32),
                             at,
@@ -6248,12 +6249,21 @@ impl Game<'_> {
     }
     /// `ThrownEnderpearl.onHitEntity` asks the struck player to take
     /// zero damage. The teleport belongs to the thrower independently.
-    fn pearl_player_contact(&mut self, p: &Projectile) {
+    fn pearl_player_contact(&mut self, p: &Projectile, refused: bool) {
+        // A host or guest contact can run outside projectile_hit_landed.
+        self.combat.projectile_owner = match p.owner {
+            Some(Who::Mob(id)) => Some(id),
+            _ => None,
+        };
+        self.combat.projectile_direct =
+            Some(self.target_name(super::commands::Target::Projectile(p.id)));
+        let saved = std::mem::replace(&mut self.combat.refuse_player_hit, refused);
         self.mob_hits_player(
             0.0,
             [p.previous.x, p.previous.y, p.previous.z],
             "minecraft:thrown",
         );
+        self.combat.refuse_player_hit = saved;
     }
 
     /// A pearl that lands here whose thrower, the player `uuid`, another region holds: it lands here, and takes
@@ -7580,7 +7590,7 @@ impl Game<'_> {
                     who: Who::Player, ..
                 } = hit
                 {
-                    self.pearl_player_contact(p);
+                    self.pearl_player_contact(p, false);
                 } else if let Hit::Entity {
                     who: Who::Mob(id), ..
                 } = hit
@@ -7590,10 +7600,17 @@ impl Game<'_> {
                         .and_then(|host| host.hub.guests.find_entity(id as i32, |_| true))
                         .map(|g| g.conn)
                 {
-                    let attack = self.current_attack();
-                    self.guest_hit_by(conn, |g| {
-                        g.with_attack(attack, |g| g.pearl_player_contact(p))
-                    });
+                    if self.lan_acting == Some(conn) {
+                        self.pearl_player_contact(p, false);
+                    } else {
+                        let attack = self.current_attack();
+                        let team = self.player_team().cloned();
+                        self.guest_hit_by(conn, |g| {
+                            let refused = p.owner == Some(Who::Player)
+                                && !g.player_may_harm(g.player_team(), team.as_ref());
+                            g.with_attack(attack, |g| g.pearl_player_contact(p, refused))
+                        });
+                    }
                 } else if let Hit::Entity {
                     who: Who::Mob(id), ..
                 } = hit
