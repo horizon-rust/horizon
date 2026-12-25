@@ -29,7 +29,7 @@ impl Game<'_> {
     /// override is now active. Re-applying while one is already active is a no-op: the hook
     /// is asked once per frame.
     pub(in crate::game) fn apply_local_player_skin_override(&mut self) -> bool {
-        if self.local_player_skin_override.is_some() {
+        if self.skins.local_override.is_some() {
             return true;
         }
         if !mod_api::__private::listened(mod_api::HookId::ResolvePlayerSkin)
@@ -58,7 +58,7 @@ impl Game<'_> {
             };
             (mob.skin.replace(name.clone()), mob.slim, mob.skin_3d.take())
         };
-        self.local_player_skin_override = Some(ActiveLocalPlayerSkin {
+        self.skins.local_override = Some(ActiveLocalPlayerSkin {
             saved_skin,
             saved_slim,
             saved_skin_3d,
@@ -77,7 +77,7 @@ impl Game<'_> {
     /// not the snapshot from before the HUD ran. A second call in the same frame (the skin
     /// resolution can run more than once) sees the override already in place and is a no-op.
     pub(in crate::game) fn reapply_local_player_skin_override(&mut self) {
-        let Some(active) = self.local_player_skin_override.as_ref() else {
+        let Some(active) = self.skins.local_override.as_ref() else {
             return;
         };
         let (texture, slim) = (active.texture.clone(), active.slim);
@@ -98,7 +98,7 @@ impl Game<'_> {
             mob.slim = slim;
             (profile_skin, profile_slim, profile_skin_3d)
         };
-        if let Some(active) = self.local_player_skin_override.as_mut() {
+        if let Some(active) = self.skins.local_override.as_mut() {
             active.saved_skin = profile.0;
             active.saved_slim = profile.1;
             active.saved_skin_3d = profile.2;
@@ -108,7 +108,7 @@ impl Game<'_> {
     /// Restore the local player's profile skin state (as last refreshed by the HUD's skin
     /// resolution) once frame geometry has been extracted.
     pub(in crate::game) fn restore_local_player_skin(&mut self) {
-        let Some(active) = self.local_player_skin_override.take() else {
+        let Some(active) = self.skins.local_override.take() else {
             return;
         };
         if let Some(mob) = self.player_model.as_mut() {

@@ -89,7 +89,8 @@ impl DebugHost for Host<'_, '_> {
 impl Game<'_> {
     /// `DebugScreenOverlay.showLightmapTexture`.
     fn lightmap_shown(&self) -> bool {
-        self.debug_entries
+        self.diagnostics
+            .entries
             .enabled("lightmap_texture", self.debug, self.reduced_debug_info())
     }
 
@@ -97,7 +98,7 @@ impl Game<'_> {
     fn set_debug_overlay(&mut self, visible: bool) {
         if self.debug != visible {
             self.debug = visible;
-            self.debug_entries.invalidate();
+            self.diagnostics.entries.invalidate();
         }
     }
 
@@ -190,7 +191,7 @@ impl Game<'_> {
             || self.physical.keys.contains(&KeyCode::ShiftRight);
         let now = self.debug_millis();
         let binds = self.settings.keys.clone();
-        let mut keys = std::mem::take(&mut self.debug_keys);
+        let mut keys = std::mem::take(&mut self.diagnostics.keys);
         let modifier_was_down = keys.modifier_down;
         let to_game = keys.key_press(
             &mut Host { game: self },
@@ -201,7 +202,7 @@ impl Game<'_> {
             crash_down,
             now,
         );
-        self.debug_keys = keys;
+        self.diagnostics.keys = keys;
         if switcher_open {
             if name == binds.get("key.debug.modifier") {
                 self.close_gamemode_switcher(true);
@@ -215,10 +216,10 @@ impl Game<'_> {
         // A number key (top row or keypad) opens a section of the profiler's pie chart while
         // it shows and the debug modifier is up; the key still reaches the game (the hotbar).
         if !modifier_was_down
-            && self.debug_charts.profiler.collects(self.debug)
+            && self.diagnostics.charts.profiler.collects(self.debug)
             && let Some(digit) = numeric_key_value(key)
         {
-            self.debug_charts.profiler.key_press(digit);
+            self.diagnostics.charts.profiler.key_press(digit);
         }
         // The debug modifier does nothing else.
         if name == binds.get("key.debug.modifier") || name == binds.get("key.debug.overlay") {
@@ -237,7 +238,7 @@ impl Game<'_> {
     /// `KeyboardHandler.tick`: the debug crash countdown.
     pub(super) fn tick_debug_keys(&mut self) -> Result<()> {
         let now = self.debug_millis();
-        match self.debug_keys.tick(now) {
+        match self.diagnostics.keys.tick(now) {
             None => {}
             Some(CrashNotice::Message) => {
                 let args = [
@@ -270,18 +271,21 @@ impl Game<'_> {
         // integrated server there is no wire to send it on (the values the
         // renderers read are computed locally), so only the purge runs.
         let requested = horizon_client::debug_subscriber::DebugSubscriber::requested_subscriptions(
-            self.debug_charts.fps,
+            self.diagnostics.charts.fps,
         );
-        if let Some(request) = self.debug_subscriber.tick(self.world.game_time, &requested)
+        if let Some(request) = self
+            .diagnostics
+            .subscriber
+            .tick(self.world.game_time, &requested)
             && self.remote.is_some()
         {
             self.send(Serverbound::DebugSubscriptionRequest(request));
         }
-        let shown = self.debug && self.debug_charts.network;
+        let shown = self.debug && self.diagnostics.charts.network;
         let Some(r) = &self.remote else {
             // The integrated server answers within the tick.
             if shown {
-                self.debug_charts.ping.log(0);
+                self.diagnostics.charts.ping.log(0);
             }
             return;
         };
@@ -294,8 +298,8 @@ impl Game<'_> {
             ]
         });
         if let Some([bytes, sent, received]) = received {
-            self.debug_charts.log_bandwidth(bytes);
-            self.debug_charts.log_packets([sent, received]);
+            self.diagnostics.charts.log_bandwidth(bytes);
+            self.diagnostics.charts.log_packets([sent, received]);
         }
         if shown {
             use horizon_protocol::packets::status::Ping;
@@ -327,7 +331,7 @@ impl Game<'_> {
         };
         // `DebugScreenOverlay`: the single-player variants for a local server.
         let remote = !self.has_singleplayer_server();
-        let c = &self.debug_charts;
+        let c = &self.diagnostics.charts;
         [
             format!(
                 "Debug charts: {}; {};",
@@ -367,7 +371,7 @@ impl Game<'_> {
     /// it 20 times a second and copies those vertices in between.
     pub(super) fn draw_debug_overlay_under(&self, batch: &mut HudBatch, size: [u32; 2]) {
         if !self.debug_overlay_visible() {
-            self.debug_columns.borrow_mut().clear();
+            self.diagnostics.columns.borrow_mut().clear();
             // Nothing reads the server's lines now: it stops computing them each tick.
             if let Some(server) = &self.integrated {
                 server.request_debug(None, false);
@@ -376,7 +380,7 @@ impl Game<'_> {
         }
         let now = Instant::now();
         let layout = (size, batch.scale.to_bits(), self.gui.atlas.font.epoch());
-        if let Some(vertices) = self.debug_paint.borrow().fresh(now, layout) {
+        if let Some(vertices) = self.diagnostics.paint.borrow().fresh(now, layout) {
             batch.vertices.extend_from_slice(vertices);
             return;
         }
@@ -397,14 +401,14 @@ impl Game<'_> {
         }
         let atlas = &self.gui.atlas;
         let entries = (
-            self.debug_entries.enabled_version(),
+            self.diagnostics.entries.enabled_version(),
             self.debug,
             self.reduced_debug_info(),
         );
         let mut draws = vec![hud_layout::GuiDraw::Push(vec![hud_layout::PoseOp::Scale(
             scale, scale,
         )])];
-        draws.extend(self.debug_columns.borrow_mut().extract(
+        draws.extend(self.diagnostics.columns.borrow_mut().extract(
             d,
             entries,
             &|t| atlas.font.width_text(t) as i32,
@@ -413,7 +417,7 @@ impl Game<'_> {
         ));
         draws.push(hud_layout::GuiDraw::Pop);
         if self.debug {
-            let charts = self.debug_charts.draw(
+            let charts = self.diagnostics.charts.draw(
                 &atlas.font,
                 width,
                 height,
@@ -428,7 +432,8 @@ impl Game<'_> {
             draws.push(hud_layout::GuiDraw::Pop);
         }
         hud_layout::paint(batch, atlas, &draws);
-        self.debug_paint
+        self.diagnostics
+            .paint
             .borrow_mut()
             .store(now, layout, &batch.vertices[first_vertex..]);
     }
@@ -443,7 +448,7 @@ impl Game<'_> {
     /// The monitor's refresh rate in millihertz, asked of the OS at most once a second (on
     /// Windows, winit calls `EnumDisplaySettingsExW` each time).
     fn debug_refresh_rate(&self) -> Option<u32> {
-        if let Some((at, rate)) = self.debug_refresh.get()
+        if let Some((at, rate)) = self.diagnostics.refresh.get()
             && at.elapsed() < Duration::from_secs(1)
         {
             return rate;
@@ -453,7 +458,7 @@ impl Game<'_> {
             .as_ref()
             .and_then(|w| w.current_monitor())
             .and_then(|m| m.refresh_rate_millihertz());
-        self.debug_refresh.set(Some((Instant::now(), rate)));
+        self.diagnostics.refresh.set(Some((Instant::now(), rate)));
         rate
     }
     /// `DebugEntryFps`.
@@ -596,7 +601,11 @@ impl Game<'_> {
         if self.player.is_none() {
             return;
         }
-        let [tx, rx] = self.debug_charts.packet_rates.map(|n| n.round() as i64);
+        let [tx, rx] = self
+            .diagnostics
+            .charts
+            .packet_rates
+            .map(|n| n.round() as i64);
         let target_ms =
             || horizon_core::java_number::format_fixed(f64::from(1000.0 / self.clock.rate()), 1);
         let (target, status) = if self.clock.sprinting() {
@@ -612,7 +621,7 @@ impl Game<'_> {
             let tick_ms = self
                 .integrated
                 .as_ref()
-                .map_or(self.debug_charts.smoothed_tick_ms, |server| {
+                .map_or(self.diagnostics.charts.smoothed_tick_ms, |server| {
                     server.smoothed_tick_ms()
                 });
             let tick_ms = horizon_core::java_number::format_fixed(f64::from(tick_ms), 1);
@@ -682,7 +691,8 @@ impl Game<'_> {
     }
     /// `DebugScreenEntryList.isCurrentlyEnabled` for an entry's path.
     pub(super) fn debug_entry(&self, path: &str) -> bool {
-        self.debug_entries
+        self.diagnostics
+            .entries
             .enabled(path, self.debug, self.reduced_debug_info())
     }
     /// The `3d_crosshair` entry.
@@ -712,7 +722,8 @@ impl Game<'_> {
             }
             DebugAction::ShowHitboxes if player => {
                 let on = self
-                    .debug_entries
+                    .diagnostics
+                    .entries
                     .toggle_status("entity_hitboxes", self.debug);
                 self.debug_translated(if on {
                     "debug.show_hitboxes.on"
@@ -728,7 +739,8 @@ impl Game<'_> {
             }
             DebugAction::ShowChunkBorders if player => {
                 let on = self
-                    .debug_entries
+                    .diagnostics
+                    .entries
                     .toggle_status("chunk_borders", self.debug);
                 self.debug_translated(if on {
                     "debug.chunk_boundaries.on"
@@ -824,19 +836,19 @@ impl Game<'_> {
             }
             DebugAction::FpsCharts => {
                 let mut visible = self.debug;
-                self.debug_charts.toggle_fps(&mut visible);
+                self.diagnostics.charts.toggle_fps(&mut visible);
                 self.set_debug_overlay(visible);
                 true
             }
             DebugAction::NetworkCharts => {
                 let mut visible = self.debug;
-                self.debug_charts.toggle_network(&mut visible);
+                self.diagnostics.charts.toggle_network(&mut visible);
                 self.set_debug_overlay(visible);
                 true
             }
             DebugAction::ProfilingChart => {
                 let mut visible = self.debug;
-                self.debug_charts.profiler.toggle(&mut visible);
+                self.diagnostics.charts.profiler.toggle(&mut visible);
                 self.set_debug_overlay(visible);
                 true
             }
@@ -848,7 +860,9 @@ impl Game<'_> {
                 } else {
                     Status::Never
                 };
-                self.debug_entries.set_status("lightmap_texture", status);
+                self.diagnostics
+                    .entries
+                    .set_status("lightmap_texture", status);
                 if enable {
                     self.set_debug_overlay(true);
                 }
@@ -1811,7 +1825,7 @@ mod tests {
         assert!(game.debug_key(KeyCode::Digit1, KeyAction::Press));
         game.debug_key(KeyCode::Digit1, KeyAction::Release);
         game.debug_key(KeyCode::F3, KeyAction::Release);
-        assert!(game.debug && game.debug_charts.profiler.shown);
+        assert!(game.debug && game.diagnostics.charts.profiler.shown);
         assert!(game.debug_chart_lines()[0].contains("Profiler visible"));
         let spans = [
             Span {
@@ -1830,22 +1844,23 @@ mod tests {
         // The first frame turns the render thread's spans on; the second is collected.
         for _ in 0..2 {
             let overlay = game.debug;
-            game.debug_charts
+            game.diagnostics
+                .charts
                 .profiler
                 .frame(overlay, Duration::from_millis(20), &spans);
         }
         // [1] tick, [2] unspecified, [3] renderer (a tie goes by name, backwards).
         assert!(!game.debug_key(KeyCode::Digit1, KeyAction::Press));
         game.debug_key(KeyCode::Digit1, KeyAction::Release);
-        assert_eq!(game.debug_charts.profiler.path(), ["tick"]);
+        assert_eq!(game.diagnostics.charts.profiler.path(), ["tick"]);
         game.debug_key(KeyCode::Numpad0, KeyAction::Press);
         game.debug_key(KeyCode::Numpad0, KeyAction::Release);
-        assert!(game.debug_charts.profiler.path().is_empty());
+        assert!(game.diagnostics.charts.profiler.path().is_empty());
         game.debug_key(KeyCode::F3, KeyAction::Press);
         game.debug_key(KeyCode::Digit2, KeyAction::Press);
         game.debug_key(KeyCode::Digit2, KeyAction::Release);
         game.debug_key(KeyCode::F3, KeyAction::Release);
-        assert!(game.debug_charts.profiler.path().is_empty());
+        assert!(game.diagnostics.charts.profiler.path().is_empty());
         horizon_client::spans::record_for_chart(false);
     }
 

@@ -243,7 +243,7 @@ fn classic_pack_thread_failure_clears_meshing_and_allows_retry() {
         game.settings.horizon.shader_pack = "thread".into();
         horizon_client::gfx::fail_next_classic_pack_thread();
         game.shader_pack_inputs(glam::DVec3::ZERO, 0.0, &Default::default());
-        assert!(game.pack_ids.is_none());
+        assert!(game.entity_frame.pack_ids.is_none());
         assert!(!game.streaming.shader_pack);
         assert!(!game.streaming.shader_pack_lighting);
         assert!(!game.streaming.separate_ao);
@@ -254,7 +254,10 @@ fn classic_pack_thread_failure_clears_meshing_and_allows_retry() {
         game.shader_pack_inputs(glam::DVec3::ZERO, 0.0, &Default::default());
         game.settings.horizon.shader_pack = "thread".into();
         game.shader_pack_inputs(glam::DVec3::ZERO, 0.0, &Default::default());
-        assert!(game.pack_ids.is_some(), "the same pack may be picked again");
+        assert!(
+            game.entity_frame.pack_ids.is_some(),
+            "the same pack may be picked again"
+        );
         assert!(game.streaming.shader_pack);
     });
 }

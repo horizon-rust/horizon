@@ -328,8 +328,8 @@ impl Game<'_> {
     /// After the final save, before the lock release. Client epochs retire
     /// without dispatching server lifecycle hooks.
     pub(super) fn native_lifecycle_world_closed(&mut self) {
-        self.instance_groups.borrow_mut().clear();
-        self.prepared_world_texts.borrow_mut().clear();
+        self.render_cache.instance_groups.borrow_mut().clear();
+        self.render_cache.prepared_world_texts.borrow_mut().clear();
         // Each server level closes after the final save (`LevelEvent.Unload`).
         if self.remote.is_none() {
             horizon_client::logging::set_tap(false);

@@ -1731,7 +1731,7 @@ impl Game<'_> {
         &self,
         camera: glam::DVec3,
     ) -> impl FnMut(&super::dragon::Crystal, &mut Vec<Vertex>) + '_ {
-        let model = self.crystal_model.as_ref();
+        let model = self.models.crystal.as_ref();
         let sprite = self
             .gui
             .atlas

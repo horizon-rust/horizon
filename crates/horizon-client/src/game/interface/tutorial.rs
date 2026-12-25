@@ -193,7 +193,7 @@ impl super::Game<'_> {
 impl super::Game<'_> {
     pub(super) fn reset_tutorial(&mut self) {
         self.tutorial = Tutorial::new(Step::from_option(self.settings.file.int("tutorialStep")));
-        self.tutorial_toasts.clear();
+        self.toasts.tutorial.clear();
     }
 
     fn tutorial_tagged(&self, item: bool, tag: &str, id: &str) -> bool {
@@ -264,7 +264,7 @@ impl super::Game<'_> {
             && (!self.has_singleplayer_server() || self.is_published())
         {
             if let Some(toast) = self.tutorial_toast(Hint::SocialInteractions, Some(0.0)) {
-                self.tutorial_toasts.push(toast);
+                self.toasts.tutorial.push(toast);
             }
             self.settings.file.set(
                 "joinedFirstServer",
@@ -361,7 +361,7 @@ pub(super) struct HintToast {
 
 impl super::Game<'_> {
     pub(super) fn hide_social_tutorial(&mut self) {
-        for toast in &mut self.tutorial_toasts {
+        for toast in &mut self.toasts.tutorial {
             if toast.hint == Hint::SocialInteractions {
                 toast.wanted = false;
             }
@@ -369,7 +369,8 @@ impl super::Game<'_> {
     }
 
     pub(super) fn tutorial_toast_slots(&self) -> u32 {
-        self.tutorial_toasts
+        self.toasts
+            .tutorial
             .iter()
             .filter_map(|t| t.slot.map(|s| ((1u32 << t.slots) - 1) << s))
             .fold(0, |a, b| a | b)
@@ -490,7 +491,7 @@ impl super::Game<'_> {
         if wanted.map(|(hint, _)| hint) != self.tutorial.cancelled_hint {
             self.tutorial.cancelled_hint = None;
         }
-        for t in &mut self.tutorial_toasts {
+        for t in &mut self.toasts.tutorial {
             if t.hint == Hint::SocialInteractions {
                 continue;
             }
@@ -502,18 +503,19 @@ impl super::Game<'_> {
         if let Some((hint, progress)) = wanted
             && self.tutorial.cancelled_hint != Some(hint)
             && !self
-                .tutorial_toasts
+                .toasts
+                .tutorial
                 .iter()
                 .any(|t| t.wanted && t.hint == hint)
         {
             if let Some(toast) = self.tutorial_toast(hint, progress) {
-                self.tutorial_toasts.push(toast);
+                self.toasts.tutorial.push(toast);
             } else {
                 self.tutorial.cancelled_hint = Some(hint);
             }
         }
         let mut used = self.toast_slots_used();
-        for t in &mut self.tutorial_toasts {
+        for t in &mut self.toasts.tutorial {
             if t.slot.is_none() && t.wanted && t.slots <= Self::TOAST_SLOTS {
                 let mask = (1u32 << t.slots) - 1;
                 if let Some(slot) =
@@ -526,11 +528,11 @@ impl super::Game<'_> {
         }
         let atlas = &self.gui.atlas;
         let mut i = 0;
-        while i < self.tutorial_toasts.len() {
-            let t = &mut self.tutorial_toasts[i];
+        while i < self.toasts.tutorial.len() {
+            let t = &mut self.toasts.tutorial[i];
             if t.slot.is_none() {
                 if !t.wanted {
-                    self.tutorial_toasts.remove(i);
+                    self.toasts.tutorial.remove(i);
                 } else {
                     i += 1;
                 }
@@ -545,7 +547,7 @@ impl super::Game<'_> {
                     .play(&format!("minecraft:{event}"), None, 1.0, 1.0);
             }
             if finished {
-                self.tutorial_toasts.remove(i);
+                self.toasts.tutorial.remove(i);
                 continue;
             }
             if t.hint == Hint::SocialInteractions {

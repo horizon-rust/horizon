@@ -605,7 +605,7 @@ fn empty_reconfiguration_then_login() {
         assert!(
             !r.appearance.skin_textures.contains_key(&42) && !r.appearance.skins.contains_key(&42)
         );
-        assert!(game.skin_downloads.borrow().image("skins/test").is_some());
+        assert!(game.skins.downloads.borrow().image("skins/test").is_some());
         assert!(
             game.ui
                 .chat

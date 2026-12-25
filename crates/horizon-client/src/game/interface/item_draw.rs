@@ -76,8 +76,8 @@ impl Game<'_> {
     /// Before a frame is drawn: the model draws prepared for the last one are dropped, and so are
     /// the special model renderers' answers it didn't draw.
     pub(super) fn begin_frame_draws(&self) {
-        self.prepared_model_draws.borrow_mut().clear();
-        self.block_instances.borrow_mut().clear();
+        self.render_cache.prepared_model_draws.borrow_mut().clear();
+        self.render_cache.block_instances.borrow_mut().clear();
         super::native_special_renderers::begin_frame(std::ptr::from_ref(self) as usize);
     }
 }
@@ -459,8 +459,8 @@ impl Game<'_> {
         Host {
             banners: self.active_banners(),
             sprites: &self.gui.atlas.sprites,
-            skins: &self.skin_downloads,
-            profiles: &self.skin_profiles,
+            skins: &self.skins.downloads,
+            profiles: &self.skins.profiles,
         }
     }
     /// Borrow the cached [`LevelState`] for this frame without cloning its `String` fields.
@@ -860,8 +860,8 @@ impl Game<'_> {
         if self.gui.atlas.core_models().item {
             return None;
         }
-        let mut models = self.skin_models.borrow_mut();
-        let mut frame = self.skin_frame.borrow_mut();
+        let mut models = self.entity_frame.skin_models.borrow_mut();
+        let mut frame = self.entity_frame.skin_frame.borrow_mut();
         let mark = frame.mark();
         let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
         let sink = horizon_client::mobs::held::sink((hdr_tier, hdr_light), light, lights);
@@ -911,8 +911,8 @@ impl Game<'_> {
         if self.gui.atlas.core_models().item {
             return None;
         }
-        let mut models = self.skin_models.borrow_mut();
-        let mut frame = self.skin_frame.borrow_mut();
+        let mut models = self.entity_frame.skin_models.borrow_mut();
+        let mut frame = self.entity_frame.skin_frame.borrow_mut();
         let mark = frame.mark();
         let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
         let (hdr_tier, hdr_light) = hdr;
@@ -1134,7 +1134,7 @@ impl Game<'_> {
             }
             // EntityRenderer.shouldRender: the item's 0.25 box, grown by 0.5,
             // in the view frustum. Checked before its model is resolved.
-            if entity && let Some(view) = &self.view_frustum {
+            if entity && let Some(view) = &self.visibility.frustum {
                 let (lo, hi) = dropped_item_cull_box(glam::DVec3::from_array(at), camera);
                 if !view.intersects(lo, hi) {
                     return;
@@ -1388,7 +1388,10 @@ impl Game<'_> {
                 self.mark_outline(&out[entity_start..], rgb);
                 if let Some(((first, _, _), _)) = skinned {
                     let color = horizon_client::mobs::render::abgr(rgb);
-                    self.skin_frame.borrow_mut().outline_since(first, color);
+                    self.entity_frame
+                        .skin_frame
+                        .borrow_mut()
+                        .outline_since(first, color);
                 }
             } else if let Some(culling) = culling {
                 self.finish_entity_occlusion(culling, item, out, entity_start);

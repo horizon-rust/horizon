@@ -790,7 +790,7 @@ impl Game<'_> {
     ) -> impl FnMut(&Cushion, &mut Vec<horizon_client_render::render_geometry::Vertex>) + 'a {
         let scale = self.view_scale();
         let sprites = &self.gui.atlas.sprites;
-        let model = self.cushion_model.as_ref();
+        let model = self.models.cushion.as_ref();
         let mut poses = Poses::pooled();
         if let Some(model) = model {
             poses.reset(model);

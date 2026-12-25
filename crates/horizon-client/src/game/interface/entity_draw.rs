@@ -124,7 +124,7 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
         additive: &mut Vec<Vertex>,
     ) {
-        let mut scratch = std::mem::take(&mut self.entity_draw);
+        let mut scratch = std::mem::take(&mut self.entity_frame.draw);
         if !self.item_frames.is_empty() {
             self.framed_maps(camera, &mut scratch.frames);
         }
@@ -233,7 +233,7 @@ impl Game<'_> {
                 out,
             );
         }
-        self.entity_draw = scratch;
+        self.entity_frame.draw = scratch;
     }
 
     fn own_geometry(
@@ -252,8 +252,9 @@ impl Game<'_> {
         self.player_model_geometry(camera, player_alpha, first_person.as_ref(), out);
         self.own_player_flame_geometry(camera, self.fire_yaw(), fire_view, out);
         // A native pack's shadow pass alone gets the first-person model (no per-entity draws).
-        if self.pack_ids.is_none() && shadow_only {
-            self.shadow_only_vertices
+        if self.entity_frame.pack_ids.is_none() && shadow_only {
+            self.entity_frame
+                .shadow_only_vertices
                 .borrow_mut()
                 .extend(out.drain(player_start..));
         }
@@ -275,10 +276,9 @@ impl Game<'_> {
     ) -> impl Fn(&Box<super::FallingBlock>, &mut Vec<Vertex>) + '_ {
         // Packs can move vertices or draw another view; otherwise only depth
         // planes are used, which TAA's X/Y projection jitter cannot change.
-        let falling_view = self
-            .view_frustum
-            .as_ref()
-            .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
+        let falling_view = self.visibility.frustum.as_ref().filter(|_| {
+            self.entity_frame.pack_ids.is_none() && self.native_shaders.picked.is_empty()
+        });
         let tables = &self.pack.context.tables;
         // Nor as instances when a mod hooks the draw or an entity's outline is drawn.
         let instanced = self.instances_blocks()

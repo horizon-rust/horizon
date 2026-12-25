@@ -3703,7 +3703,7 @@ fn client_camera_entity_returns_to_player_after_removal() {
         );
         game.view.detached = false;
         assert!(game.hides_as_camera(31));
-        assert!(game.spectated_post_effect.is_some());
+        assert!(game.post.spectated.is_some());
         let attached = camera(game).unwrap();
         game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids: vec![99] }))
             .unwrap();
@@ -3725,7 +3725,7 @@ fn client_camera_entity_returns_to_player_after_removal() {
             "movement input and position packets are enabled"
         );
         assert!(!game.hides_as_camera(31));
-        assert!(game.spectated_post_effect.is_none());
+        assert!(game.post.spectated.is_none());
         game.handle_packet(C::SetCamera(play::SetCamera { camera_id: 7 }))
             .unwrap();
         assert_eq!(camera(game), Some(local));
@@ -3867,7 +3867,7 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         game.remote_set_camera(31);
         assert!(!game.controls_camera());
         assert!(game.hides_as_camera(31));
-        assert!(game.spectated_post_effect.is_some());
+        assert!(game.post.spectated.is_some());
 
         // No roster entry yet: the packet changes nothing at all.
         game.handle_packet(add_player(31)).unwrap();
@@ -3880,7 +3880,7 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         assert!(!bound[0].state().removed, "its sound is untouched");
         assert!(!game.controls_camera());
         assert!(game.hides_as_camera(31));
-        assert!(game.spectated_post_effect.is_some());
+        assert!(game.post.spectated.is_some());
         assert_eq!(
             game.persist.uuids.get(&31),
             Some(&horizon_client::lan::playerdata::uuid_ints(9)),
@@ -3932,7 +3932,7 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         assert_eq!(remote.camera, None);
         assert!(game.controls_camera());
         assert!(!game.hides_as_camera(31));
-        assert!(game.spectated_post_effect.is_none());
+        assert!(game.post.spectated.is_none());
         assert!(
             bound[0].state().removed,
             "the admitted replacement retires the old sound"
@@ -7872,14 +7872,14 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
             game.ui.hide_gui = hide_gui;
             game.mobs.iter_mut().find(|m| m.id == 66).unwrap().skin = None;
             let saved_slots = std::mem::replace(
-                &mut game.skin_slots,
+                &mut game.skins.slots,
                 horizon_client::skins::SkinSlots::new(1),
             );
-            assert_eq!(game.skin_slots.place("test:drawn".into()), Some((0, None)));
-            game.skin_downloads.borrow_mut().drawn("test:drawn");
+            assert_eq!(game.skins.slots.place("test:drawn".into()), Some((0, None)));
+            game.skins.downloads.borrow_mut().drawn("test:drawn");
             let _ = game.hud_layers([320, 240]);
-            let evicted = game.skin_slots.place("test:other".into());
-            game.skin_slots = saved_slots;
+            let evicted = game.skins.slots.place("test:other".into());
+            game.skins.slots = saved_slots;
             assert!(
                 skin(game).is_some(),
                 "{screen:?}, hide_gui {hide_gui}: the player wears a skin"

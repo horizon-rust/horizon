@@ -105,7 +105,7 @@ impl InstanceGroups for Game<'_> {
             .resolve_instance_slot(fields.slot)
             .ok_or(GroupError::Model(mod_api::ModelError::UnknownModel))?;
         let owner = mod_api::content::crash::current_native_mod();
-        let mut storage = self.instance_groups.borrow_mut();
+        let mut storage = self.render_cache.instance_groups.borrow_mut();
         let reserved: usize = storage
             .groups
             .iter()
@@ -116,7 +116,10 @@ impl InstanceGroups for Game<'_> {
         if capacity > 16_384 || reserved + (capacity as usize).max(1) > MOD_CAPACITY {
             return Err(GroupError::CapacityExceeded);
         }
-        self.prepared_model_draws.borrow_mut().reserve(16_384);
+        self.render_cache
+            .prepared_model_draws
+            .borrow_mut()
+            .reserve(16_384);
         storage.next = storage
             .next
             .checked_add(1)
@@ -165,7 +168,7 @@ impl Game<'_> {
         first: u32,
         copies: &[ModelInstance],
     ) -> Result<(), GroupError> {
-        let mut storage = self.instance_groups.borrow_mut();
+        let mut storage = self.render_cache.instance_groups.borrow_mut();
         let group = storage.get(group, self.standalone_geometry.generation())?;
         let end = (first as usize)
             .checked_add(copies.len())
@@ -182,7 +185,7 @@ impl Game<'_> {
         handle: InstanceGroupRef,
         transform: [f32; 12],
     ) -> Result<(), GroupError> {
-        let mut storage = self.instance_groups.borrow_mut();
+        let mut storage = self.render_cache.instance_groups.borrow_mut();
         let group = storage.get(handle, self.standalone_geometry.generation())?;
         if transform.iter().any(|v| !v.is_finite()) {
             return Err(GroupError::NonFinite);
@@ -196,7 +199,7 @@ impl Game<'_> {
         group: InstanceGroupRef,
         len: u32,
     ) -> Result<(), GroupError> {
-        let mut storage = self.instance_groups.borrow_mut();
+        let mut storage = self.render_cache.instance_groups.borrow_mut();
         let group = storage.get(group, self.standalone_geometry.generation())?;
         if len as usize > group.copies.len() {
             return Err(GroupError::OutOfRange);
@@ -211,7 +214,7 @@ impl Game<'_> {
         &self,
         handle: InstanceGroupRef,
     ) -> Result<(), GroupError> {
-        let mut storage = self.instance_groups.borrow_mut();
+        let mut storage = self.render_cache.instance_groups.borrow_mut();
         storage.get(handle, self.standalone_geometry.generation())?;
         storage.groups[handle.fields().slot as usize] = None;
         Ok(())
@@ -221,7 +224,7 @@ impl Game<'_> {
         draw: &mut horizon_client::world_geometry::WorldGeometry,
         handle: InstanceGroupRef,
     ) -> Result<(), GroupError> {
-        let mut storage = self.instance_groups.borrow_mut();
+        let mut storage = self.render_cache.instance_groups.borrow_mut();
         let group = storage.get(handle, self.standalone_geometry.generation())?;
         if draw.has_group(handle) {
             return Ok(());

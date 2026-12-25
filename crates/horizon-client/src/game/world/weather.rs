@@ -39,13 +39,13 @@ impl Game<'_> {
             rain.to_bits(),
             thunder.to_bits(),
         );
-        if let Some((k, darken)) = self.sky_darken_memo.get()
+        if let Some((k, darken)) = self.visibility.sky_darken_memo.get()
             && k == key
         {
             return darken;
         }
         let darken = self.sky_darken_in(&self.world, self.dim);
-        self.sky_darken_memo.set(Some((key, darken)));
+        self.visibility.sky_darken_memo.set(Some((key, darken)));
         darken
     }
 

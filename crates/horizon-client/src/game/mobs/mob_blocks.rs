@@ -224,7 +224,7 @@ impl Game<'_> {
         if shown.hides(worn, mod_api::EquipmentRenderPart::Base) {
             return;
         }
-        let Some((pole, flag)) = &self.entity_models.banner else {
+        let Some((pole, flag)) = &self.models.entities.banner else {
             return;
         };
         // Only a renderer with a `CustomHeadLayer` draws the banner.

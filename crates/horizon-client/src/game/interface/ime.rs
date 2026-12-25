@@ -29,7 +29,8 @@ impl Game<'_> {
         match self.screen {
             Screen::Chat | Screen::CommandBlock | Screen::Social => true,
             Screen::DebugOptions => self
-                .debug_options
+                .diagnostics
+                .options
                 .as_ref()
                 .is_some_and(|s| s.search_focused()),
             // The language list's search, the settings search and the pack

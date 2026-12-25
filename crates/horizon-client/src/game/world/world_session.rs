@@ -318,13 +318,13 @@ impl Game<'_> {
         // title screen is nonsense.
         self.repro_world_closed();
         self.clear_waypoints();
-        self.post_effects.clear();
-        self.spectated_post_effect = None;
-        self.spectated_effect_active = false;
-        self.spectated_camera_last.set(None);
+        self.post.effects.clear();
+        self.post.spectated = None;
+        self.post.spectated_active = false;
+        self.post.last_camera.set(None);
         // Mod screens' living scenes go with the world their entities were copied from.
-        self.live_scenes.get_mut().clear();
-        self.scene_world_cache.get_mut().clear();
+        self.render_cache.live_scenes.get_mut().clear();
+        self.render_cache.world.get_mut().clear();
         if self.external_server() {
             return self.leave_server(None);
         }

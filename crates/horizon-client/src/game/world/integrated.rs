@@ -1224,9 +1224,9 @@ impl Game<'_> {
                         started.elapsed().as_secs_f32() * 1000.0,
                         on_cpu.map(|(end, start)| (end - start).as_secs_f32() * 1000.0),
                     );
-                    self.debug_charts.log_tick(started, started.elapsed());
+                    self.diagnostics.charts.log_tick(started, started.elapsed());
                     flags.smoothed_tick_ms.store(
-                        self.debug_charts.smoothed_tick_ms.to_bits(),
+                        self.diagnostics.charts.smoothed_tick_ms.to_bits(),
                         Ordering::Relaxed,
                     );
                     self.publish_terrain(flags);

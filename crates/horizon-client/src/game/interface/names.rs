@@ -680,7 +680,7 @@ impl Game<'_> {
             camera,
             alpha,
             !mod_api::__private::mods().is_empty(),
-            self.view_frustum.as_ref(),
+            self.visibility.frustum.as_ref(),
         );
         if tags.is_empty() {
             if !self.name_tag_layouts.lines.is_empty() {
@@ -811,7 +811,7 @@ impl Game<'_> {
     fn name_tag_camera_basis(&self) -> (glam::DVec3, glam::DVec3, glam::Vec3) {
         // The camera's facing (Camera.rotation()), turned round in third-person
         // front view, so the text reads the right way from where it is seen.
-        let (view_yaw, view_pitch) = match self.posed_rotation {
+        let (view_yaw, view_pitch) = match self.pose.rotation {
             // The frame's camera, already turned round in front view.
             Some(rotation) => rotation,
             None if self.camera_type == mod_api::CameraType::ThirdPersonFront => {
@@ -834,11 +834,11 @@ impl Game<'_> {
         let up = right.cross(forward).normalize_or_zero();
         // A mod's roll (`native_camera_roll`) turns the camera's right and up about its forward,
         // as `Camera.setRotation`'s roll turns `Camera.rotation()`.
-        let (right, up) = if self.posed_roll == 0.0 {
+        let (right, up) = if self.pose.roll == 0.0 {
             (right, up)
         } else {
             // In f32, as the view's `view_roll` and the billboards' `rolled_camera` turn.
-            let (sin, cos) = self.posed_roll.to_radians().sin_cos();
+            let (sin, cos) = self.pose.roll.to_radians().sin_cos();
             let (sin, cos) = (f64::from(sin), f64::from(cos));
             (right * cos - up * sin, right * sin + up * cos)
         };

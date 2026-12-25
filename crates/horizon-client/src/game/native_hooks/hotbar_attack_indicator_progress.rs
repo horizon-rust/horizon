@@ -66,7 +66,7 @@ mod tests {
             game.title = None;
             game.screen = Screen::Playing;
             game.inventory.fill(None);
-            game.hand_strength.ticker = 2;
+            game.hand_render.strength.ticker = 2;
             game.settings.attack_indicator = 2;
 
             let batch = frame(game);
@@ -75,7 +75,7 @@ mod tests {
                 Some([18.0, 7.0])
             );
 
-            game.hand_strength.ticker = 5;
+            game.hand_render.strength.ticker = 5;
             let batch = frame(game);
             assert_eq!(sprite_size(&batch, &game.gui.atlas, HOTBAR_PROGRESS), None);
 
@@ -94,10 +94,10 @@ mod tests {
                     sprite_size(&batch, &game.gui.atlas, HOTBAR_PROGRESS),
                     Some([18.0, 18.0])
                 );
-                assert_eq!(game.hand_strength.ticker, 5);
+                assert_eq!(game.hand_render.strength.ticker, 5);
                 assert_eq!(*seen.lock().unwrap(), [1.0]);
 
-                game.hand_strength.ticker = 2;
+                game.hand_render.strength.ticker = 2;
                 game.settings.attack_indicator = 1;
                 let batch = frame(game);
                 assert_eq!(sprite_size(&batch, &game.gui.atlas, HOTBAR_PROGRESS), None);

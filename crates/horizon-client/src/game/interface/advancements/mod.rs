@@ -3391,13 +3391,13 @@ impl Game<'_> {
             .iter()
             .filter_map(|t| t.slot)
             .chain(packs)
-            .chain(self.narrator_toast.as_ref().and_then(|t| t.slot))
+            .chain(self.toasts.narrator.as_ref().and_then(|t| t.slot))
             .chain(self.insecure_chat.toast.as_ref().and_then(|t| t.slot))
             .fold(
-                self.tutorial_toast_slots() | self.mod_toasts.slots(),
+                self.tutorial_toast_slots() | self.toasts.mods.slots(),
                 |used, slot| used | 1 << slot,
             );
-        self.toast_holds.blocked_slots(occupied, Self::TOAST_SLOTS)
+        self.toasts.holds.blocked_slots(occupied, Self::TOAST_SLOTS)
     }
     pub(super) fn add_advancement_toast(&mut self, mut toast: Toast) {
         let kind = if toast.is_recipe() {

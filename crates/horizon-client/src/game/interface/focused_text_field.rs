@@ -82,7 +82,8 @@ impl Game<'_> {
                 Some(visit_box(&mut self.social.search, edited))
             }
             Screen::DebugOptions => self
-                .debug_options
+                .diagnostics
+                .options
                 .as_mut()
                 .filter(|screen| screen.search.focused)
                 .map(|screen| visit_box(&mut screen.search, edited)),

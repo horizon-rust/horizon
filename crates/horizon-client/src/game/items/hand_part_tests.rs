@@ -89,7 +89,7 @@ fn settle(game: &mut Game<'_>, main: ItemStack) {
     for _ in 0..20 {
         game.tick_hand();
     }
-    assert_eq!(game.heights.main, 1.0);
+    assert_eq!(game.hand_render.heights.main, 1.0);
     REEQUIP_ASKED.lock().unwrap().clear();
     SLOT_ASKED.lock().unwrap().clear();
 }
@@ -100,8 +100,11 @@ fn dip(game: &mut Game<'_>) -> Vec<(f32, u32)> {
     (0..6)
         .map(|_| {
             game.tick_hand();
-            let shown = game.visible_hands[0].1.as_ref().map_or(0, |s| s.count);
-            (game.heights.main, shown)
+            let shown = game.hand_render.visible[0]
+                .1
+                .as_ref()
+                .map_or(0, |s| s.count);
+            (game.hand_render.heights.main, shown)
         })
         .collect()
 }
@@ -368,7 +371,7 @@ fn hand_sway_stays_put_while_the_server_holds_the_camera() {
                 game.pitch = 0.0;
                 game.yaw = 90.0;
                 game.tick_hand();
-                assert_eq!(game.sway.y_bob, 45.0);
+                assert_eq!(game.hand_render.sway.y_bob, 45.0);
                 // The server attaches the camera to a display entity: the
                 // player no longer controls the camera, and the ease stops.
                 game.text_displays.insert(
@@ -377,17 +380,17 @@ fn hand_sway_stays_put_while_the_server_holds_the_camera() {
                 );
                 game.remote_set_camera(21);
                 assert!(!game.controls_camera());
-                let held = game.sway;
+                let held = game.hand_render.sway;
                 game.pitch = 30.0;
                 game.yaw = -90.0;
                 game.tick_hand();
-                assert_eq!(game.sway, held);
+                assert_eq!(game.hand_render.sway, held);
                 // Back on the player, the ease resumes.
                 let own = game.remote.as_ref().unwrap().entity_id;
                 game.remote_set_camera(own);
                 assert!(game.controls_camera());
                 game.tick_hand();
-                assert_ne!(game.sway, held);
+                assert_ne!(game.hand_render.sway, held);
             });
         },
     );

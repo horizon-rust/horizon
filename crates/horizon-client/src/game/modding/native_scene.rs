@@ -376,10 +376,13 @@ fn scene_block_entity_context<'a>(
         banner,
         skull,
         glyph,
-        glyphs: (game.gui.atlas.font.epoch(), horizon_client::lang::generation()),
+        glyphs: (
+            game.gui.atlas.font.epoch(),
+            horizon_client::lang::generation(),
+        ),
         font: Some(&game.gui.atlas.font),
         dynamic_visible: None,
-            simple_from: 0,
+        simple_from: 0,
     }
 }
 
@@ -788,7 +791,7 @@ impl Game<'_> {
                 .is_some_and(|entity| entity.id.namespace() == "minecraft")
         });
         let prepared = if vanilla {
-            Some(self.scene_world_cache.borrow_mut().get_or_build(
+            Some(self.render_cache.world.borrow_mut().get_or_build(
                 self.res.facts().air,
                 self.res.facts(),
                 blocks,
@@ -849,7 +852,7 @@ impl Game<'_> {
             if let Some(texture) = &skin.texture
                 && let Some(sprite) = horizon_client::skins::patch_skin(
                     texture,
-                    &mut self.skin_downloads.borrow_mut(),
+                    &mut self.skins.downloads.borrow_mut(),
                     |location| self.gui.atlas.sprites.contains_key(location),
                 )
             {
@@ -858,7 +861,7 @@ impl Game<'_> {
             let download = skin.download.clone().or_else(|| {
                 let key = skin.dynamic.as_ref()?;
                 let horizon_client::skins::Resolve::Done(Some(profile)) =
-                    self.skin_profiles.borrow_mut().state_for_game(key)
+                    self.skins.profiles.borrow_mut().state_for_game(key)
                 else {
                     return None;
                 };
@@ -876,7 +879,7 @@ impl Game<'_> {
                 Some((url, location))
             });
             if let Some((url, location)) = download {
-                let mut downloads = self.skin_downloads.borrow_mut();
+                let mut downloads = self.skins.downloads.borrow_mut();
                 if self.gui.atlas.sprites.contains_key(&location) {
                     let _ = downloads.state(horizon_client::skins::Kind::Skin, &url);
                     downloads.drawn(&location);
@@ -1008,7 +1011,9 @@ impl Game<'_> {
                         &mut draw,
                     );
                     // Its text's new glyphs upload with this screen's batch.
-                    batch.patches.append(&mut self.text_patches.borrow_mut());
+                    batch
+                        .patches
+                        .append(&mut self.render_cache.text_patches.borrow_mut());
                     let time = draw.animation();
                     let (drawn, spins) = draw.into_turning();
                     let mut placed: Vec<Vertex> = Vec::with_capacity(drawn.len());

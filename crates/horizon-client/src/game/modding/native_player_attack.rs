@@ -79,7 +79,7 @@ impl Game<'_> {
             PlayerRead::Acting { .. } => {
                 self.attack_ticks = ticks;
                 if self.lan_acting.is_none() {
-                    self.hand_strength.ticker = ticks;
+                    self.hand_render.strength.ticker = ticks;
                 }
                 true
             }

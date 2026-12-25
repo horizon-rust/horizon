@@ -147,20 +147,20 @@ impl Game<'_> {
     /// level) it is that frame's, kept for it in `sequence_frame_roll`, and asked after the pose:
     /// a mod hears `camera_pose` before `camera_roll`, as on every frame.
     fn sequence_scene(&mut self) -> Result<String> {
-        let frame = self.sequence_frame_asks.take();
+        let frame = self.pose.sequence_asks.take();
         let view = self.camera_view(1.0).ok_or("no camera")?;
         let (position, yaw, pitch) = self.native_camera_pose_now(1.0, view);
         let roll = if let Some(roll) = self.control_camera.and_then(|camera| camera.roll) {
             roll
         } else {
             match frame {
-                None => self.posed_roll,
+                None => self.pose.roll,
                 Some(true) => self.native_camera_roll_now(self.clock.camera_fraction() as f32),
                 Some(false) => 0.0,
             }
         };
         if frame.is_some() {
-            self.sequence_frame_roll = Some(roll);
+            self.pose.sequence_roll = Some(roll);
         }
         let renderer = self.renderer.as_ref().ok_or("no renderer")?;
         Ok(format!(
@@ -287,14 +287,14 @@ impl Game<'_> {
         );
         let refusal = self.sequence_refusal();
         // Read once: the check and the frame both use this roll.
-        self.sequence_frame_asks = Some(refusal.is_none() && !self.shows_panorama());
+        self.pose.sequence_asks = Some(refusal.is_none() && !self.shows_panorama());
         let now = self.sequence_scene();
         // A mod's replacement of `sequence_scene` doesn't take it.
-        self.sequence_frame_asks = None;
+        self.pose.sequence_asks = None;
         match (refusal, now) {
             (None, Ok(now)) if now == scene => {}
             (refusal, _) => {
-                self.sequence_frame_roll = None;
+                self.pose.sequence_roll = None;
                 let reason = refusal.unwrap_or(
                     "the camera, world, settings, shader pack or window size changed while it ran",
                 );
@@ -312,7 +312,7 @@ impl Game<'_> {
             renderer.screenshot_result = None;
         }
         let drawn = self.render_frame();
-        self.sequence_frame_roll = None;
+        self.pose.sequence_roll = None;
         let renderer = self.renderer.as_mut().ok_or("no renderer")?;
         // Still queued when the frame wasn't drawn, or when the PNG is to be taken
         // again smaller (out of memory): not this sequence's frame.

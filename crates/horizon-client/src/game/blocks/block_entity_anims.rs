@@ -957,10 +957,11 @@ impl Game<'_> {
         let skin = skull.skin.as_ref()?;
         // PlayerSkin.Patch: a `texture` override replaces the profile's skin.
         if let Some(texture) = &skin.texture
-            && let Some(sprite) =
-                skins::patch_skin(texture, &mut self.skin_downloads.borrow_mut(), |location| {
-                    self.gui.atlas.sprites.contains_key(location)
-                })
+            && let Some(sprite) = skins::patch_skin(
+                texture,
+                &mut self.skins.downloads.borrow_mut(),
+                |location| self.gui.atlas.sprites.contains_key(location),
+            )
         {
             return Some(sprite);
         }
@@ -970,7 +971,7 @@ impl Game<'_> {
         let download = skin.download.clone().or_else(|| {
             let key = skin.dynamic.as_ref()?;
             let skins::Resolve::Done(Some(profile)) =
-                self.skin_profiles.borrow_mut().state_for_game(key)
+                self.skins.profiles.borrow_mut().state_for_game(key)
             else {
                 return None;
             };
@@ -980,7 +981,7 @@ impl Game<'_> {
             Some((url, location))
         });
         if let Some((url, location)) = download {
-            let mut downloads = self.skin_downloads.borrow_mut();
+            let mut downloads = self.skins.downloads.borrow_mut();
             if self.gui.atlas.sprites.contains_key(&location) {
                 let _ = downloads.state(skins::Kind::Skin, &url);
                 downloads.drawn(&location);

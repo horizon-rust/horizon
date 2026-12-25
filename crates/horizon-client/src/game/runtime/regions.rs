@@ -1657,7 +1657,7 @@ impl Game<'_> {
             .append(&mut part.ominous_spawners.into_iter().collect());
         w.tnts.extend(part.tnts);
         w.hoppers = part.hoppers;
-        w.jukebox_sounds = part.jukebox_sounds;
+        w.sound_loops.jukeboxes = part.jukebox_sounds;
         w.lid_openers = part.lid_openers;
         w.knot_ids = part.knot_ids;
         w.lectern_pulses = part.lectern_pulses;
@@ -1916,7 +1916,9 @@ impl Game<'_> {
         self.ominous_spawners.append(&mut w.ominous_spawners);
         self.tnts.append(&mut w.tnts);
         self.hoppers.extend(w.hoppers.drain());
-        self.jukebox_sounds.extend(w.jukebox_sounds.drain());
+        self.sound_loops
+            .jukeboxes
+            .extend(w.sound_loops.jukeboxes.drain());
         self.lid_openers.extend(w.lid_openers.drain());
         self.knot_ids.extend(w.knot_ids.drain());
         self.lectern_pulses.append(&mut w.lectern_pulses);
@@ -4776,7 +4778,9 @@ impl Game<'_> {
                 split_resident(&mut self.ominous_spawners, regions, |o| a3(&o.position));
             tnts = split_list(&mut self.tnts, regions, |t| v3(&t.position));
             hoppers = fx_split(&mut self.hoppers, regions, |p| block_chunk(*p));
-            jukebox_sounds = split_map(&mut self.jukebox_sounds, regions, |p| block_chunk(*p));
+            jukebox_sounds = split_map(&mut self.sound_loops.jukeboxes, regions, |p| {
+                block_chunk(*p)
+            });
             lid_openers = split_map(&mut self.lid_openers, regions, |p| block_chunk(*p));
             knot_ids = split_map(&mut self.knot_ids, regions, array_chunk);
             scanned = self

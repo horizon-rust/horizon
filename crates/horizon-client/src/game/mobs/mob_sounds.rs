@@ -39,7 +39,7 @@ impl Game<'_> {
             })
             .map(|r| r.1);
         if let Some(sound) = started
-            && self.riding_sound != Some(sound.id)
+            && self.sound_loops.riding != Some(sound.id)
             && !sound.silent
         {
             let nautilus = matches!(
@@ -53,7 +53,7 @@ impl Game<'_> {
             };
             self.audio.play_instance(instance, false);
         }
-        self.riding_sound = started.map(|g| g.id);
+        self.sound_loops.riding = started.map(|g| g.id);
         ridden.map(|r| r.1)
     }
     /// Start the buzz of each bee that has none (or whose anger changed, which
@@ -97,14 +97,16 @@ impl Game<'_> {
             }
             mobs.push(sound);
         }
-        self.guardian_sounds
+        self.sound_loops
+            .guardians
             .retain(|id| mobs.iter().any(|m| m.id == *id));
-        self.bee_sounds
+        self.sound_loops
+            .bees
             .retain(|id, _| mobs.iter().any(|m| m.id == *id));
         for &idx in &bee_indices {
             let sound = &mobs[idx];
-            if self.bee_sounds.get(&sound.id) != Some(&sound.angry) {
-                self.bee_sounds.insert(sound.id, sound.angry);
+            if self.sound_loops.bees.get(&sound.id) != Some(&sound.angry) {
+                self.sound_loops.bees.insert(sound.id, sound.angry);
                 let instance = SoundInstance::bee(sound, sound.angry, random_source::create());
                 self.audio.play_instance(instance, false);
             }
@@ -121,7 +123,7 @@ impl Game<'_> {
         }) else {
             return;
         };
-        if !self.guardian_sounds.insert(id) {
+        if !self.sound_loops.guardians.insert(id) {
             return;
         }
         let sound = MobSound {

@@ -106,10 +106,10 @@ impl Game<'_> {
         if self.is_logical_server() {
             return false;
         }
-        self.toast_holds.set_for_current_mod(held)
+        self.toasts.holds.set_for_current_mod(held)
     }
 
     pub(in crate::game) fn toasts_held(&self) -> bool {
-        self.toast_holds.is_held()
+        self.toasts.holds.is_held()
     }
 }

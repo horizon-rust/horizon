@@ -170,8 +170,8 @@ impl Game<'_> {
         for profile in profiles {
             let skin = skins::head_skin(
                 profile,
-                &mut self.skin_profiles.borrow_mut(),
-                &mut self.skin_downloads.borrow_mut(),
+                &mut self.skins.profiles.borrow_mut(),
+                &mut self.skins.downloads.borrow_mut(),
                 |location| self.gui.atlas.sprites.contains_key(location),
             );
             let id = skins::parse_profile(profile).id;
@@ -233,7 +233,7 @@ impl Game<'_> {
             return None;
         }
         let key = (skin.to_owned(), slim);
-        if let Some(model) = self.skin_3d.borrow_mut().get(&key) {
+        if let Some(model) = self.skins.three_d.borrow_mut().get(&key) {
             return Some(model);
         }
         let model_key = if slim { "player_slim#main" } else { "main" };
@@ -241,14 +241,14 @@ impl Game<'_> {
             .layer(model_key)
             .cloned()
             .unwrap_or_else(|| kind.model.clone());
-        let image = self.skin_downloads.borrow().image(skin)?.to_vec();
+        let image = self.skins.downloads.borrow().image(skin)?.to_vec();
         let model = std::sync::Arc::new(skin_layers::extrude(
             &base,
             &image,
             skin_layers::SIZE,
             skin_layers::DEPTH,
         )?);
-        self.skin_3d.borrow_mut().insert(key, model.clone());
+        self.skins.three_d.borrow_mut().insert(key, model.clone());
         Some(model)
     }
 
@@ -304,7 +304,7 @@ impl Game<'_> {
             // may be unsigned (`requireSecure`); the signature state itself
             // was verified against the profile-property keys, not presence.
             let skin = {
-                let mut downloads = self.skin_downloads.borrow_mut();
+                let mut downloads = self.skins.downloads.borrow_mut();
                 horizon_client::skins::lookup(&textures, uuid != local, |kind, url| {
                     downloads.state(kind, url)
                 })
@@ -333,7 +333,8 @@ impl Game<'_> {
             && let Some((rgba, is_slim)) = horizon_client::skins::offline_skin()
         {
             use horizon_client::skins::OFFLINE_SKIN_LOCATION as OFFLINE;
-            if !self.skin_slots.contains(OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE) {
+            if !self.skins.slots.contains(OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE)
+            {
                 self.store_skin(OFFLINE.into(), rgba.clone());
             }
             if *is_slim {
@@ -349,7 +350,8 @@ impl Game<'_> {
             && let Some(rgba) = horizon_client::skins::offline_cape()
         {
             const OFFLINE: &str = "capes/offline";
-            if !self.skin_slots.contains(OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE) {
+            if !self.skins.slots.contains(OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE)
+            {
                 self.store_skin(OFFLINE.into(), rgba.to_vec());
             }
             capes.insert(local, OFFLINE.into());
@@ -458,7 +460,7 @@ impl Game<'_> {
             if let Some(texture) = profile.body.as_deref()
                 && let Some(sprite) = horizon_client::skins::patch_skin(
                     texture,
-                    &mut self.skin_downloads.borrow_mut(),
+                    &mut self.skins.downloads.borrow_mut(),
                     |location| self.gui.atlas.sprites.contains_key(location),
                 )
             {
@@ -483,7 +485,7 @@ impl Game<'_> {
                     _ => None,
                 };
                 key.and_then(
-                    |key| match self.skin_profiles.borrow_mut().state_for_game(&key) {
+                    |key| match self.skins.profiles.borrow_mut().state_for_game(&key) {
                         horizon_client::skins::Resolve::Done(Some(resolved_profile)) => {
                             resolved_profile
                                 .textures(&property_keys)
@@ -497,7 +499,7 @@ impl Game<'_> {
                 .unwrap_or_default()
             };
             let skin = {
-                let mut downloads = self.skin_downloads.borrow_mut();
+                let mut downloads = self.skins.downloads.borrow_mut();
                 // Insecure lookup (above); a resolved set naming no skin
                 // leaves the mannequin at its default body.
                 horizon_client::skins::lookup(&textures, false, |kind, url| {
@@ -520,10 +522,11 @@ impl Game<'_> {
     /// unless every slot holds a skin drawn in the last frame.
     pub(super) fn store_skin_body(&mut self, location: String, rgba: Vec<u8>) {
         // 3D skin layers reads the pixels back when it builds the slabs.
-        self.skin_downloads
+        self.skins
+            .downloads
             .borrow_mut()
             .remember_image(&location, &rgba);
-        let Some((slot, evicted)) = self.skin_slots.place(location.clone()) else {
+        let Some((slot, evicted)) = self.skins.slots.place(location.clone()) else {
             return;
         };
         if let Some(old) = evicted {
@@ -559,8 +562,8 @@ impl Game<'_> {
         // A slot without its sprite (the atlas was rebuilt, or the upload
         // never happened) counts as missing, so the skin is stored again.
         skin_resident(
-            &self.skin_downloads,
-            &self.skin_slots,
+            &self.skins.downloads,
+            &self.skins.slots,
             &self.gui.atlas,
             location,
         )
@@ -617,8 +620,8 @@ impl Game<'_> {
         }
         horizon_client::skins::face_skin(
             uuid,
-            &mut self.skin_profiles.borrow_mut(),
-            &mut self.skin_downloads.borrow_mut(),
+            &mut self.skins.profiles.borrow_mut(),
+            &mut self.skins.downloads.borrow_mut(),
             |location| self.gui.atlas.sprites.contains_key(location),
         )
     }

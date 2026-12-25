@@ -6160,14 +6160,14 @@ impl Game<'_> {
         let renderer = self.renderer.as_ref().filter(|r| r.skins_entities());
         match renderer.and_then(|r| r.skinned_models()) {
             Some(stored) => {
-                let mut models = self.skin_models.borrow_mut();
+                let mut models = self.entity_frame.skin_models.borrow_mut();
                 // Reuse helps CPU-bound crowds, but regressed TAA frame tails in
                 // windowed measurements. Keep the original arithmetic with TAA on.
                 models.set_rotation_cache_enabled(!self.settings.horizon.taa);
-                models.begin(&mut self.skin_frame.borrow_mut(), stored);
+                models.begin(&mut self.entity_frame.skin_frame.borrow_mut(), stored);
                 models.tagged = renderer.is_some_and(|r| r.skins_tagged());
             }
-            None => self.skin_frame.borrow_mut().clear_draws(),
+            None => self.entity_frame.skin_frame.borrow_mut().clear_draws(),
         }
     }
 
@@ -6193,8 +6193,8 @@ impl Game<'_> {
                 && self.cull_entity_camera_bounds(lo, hi)
                 && let Some((mark, _)) = skinned
             {
-                if self.occlusion.shadow_casters.0 {
-                    let mut frame = self.skin_frame.borrow_mut();
+                if self.visibility.occlusion.shadow_casters.0 {
+                    let mut frame = self.entity_frame.skin_frame.borrow_mut();
                     let end = frame.vertices as usize;
                     horizon_client::gfx::pack_draw::EntitySpan::hide(
                         &mut frame.spans,
@@ -6202,7 +6202,7 @@ impl Game<'_> {
                         end,
                     );
                 } else {
-                    self.skin_frame.borrow_mut().truncate(mark);
+                    self.entity_frame.skin_frame.borrow_mut().truncate(mark);
                 }
             }
             return;
@@ -6217,14 +6217,14 @@ impl Game<'_> {
         let hidden = self.cull_entity_vertices(out, entity_start);
         if out.len() < len {
             if let Some((mark, _)) = skinned {
-                self.skin_frame.borrow_mut().truncate(mark);
+                self.entity_frame.skin_frame.borrow_mut().truncate(mark);
             }
         } else if corners.is_some() {
             if let Some((mark, _)) = skinned {
                 // Previous GPU-only entities can leave zero-length CPU spans at
                 // this same offset. Use this query's result, not their metadata.
                 if hidden {
-                    let mut skin = self.skin_frame.borrow_mut();
+                    let mut skin = self.entity_frame.skin_frame.borrow_mut();
                     let end = skin.vertices as usize;
                     EntitySpan::hide(&mut skin.spans, mark.2 as usize, end);
                 }
@@ -6232,7 +6232,7 @@ impl Game<'_> {
             out.truncate(len - 2);
             // The temporary bounds are not real geometry. Keep the culling end marker
             // at the true CPU end before the next entity appends a span there.
-            for span in self.entity_spans.borrow_mut().iter_mut().rev() {
+            for span in self.entity_frame.spans.borrow_mut().iter_mut().rev() {
                 if span.start as usize <= out.len() {
                     break;
                 }
@@ -6250,12 +6250,13 @@ impl Game<'_> {
         // keep the existing exact mesh-culling path.
         let precheck = self.entity_culling_mode() == EntityCullingMode::Asynchronous
             && self
+                .visibility
                 .occlusion
                 .asynchronous()
                 .is_some_and(|culler| culler.camera_is_stationary())
             && self.settings.horizon.entity_culling_precheck != 0
             && self.mobs.len() >= self.settings.horizon.entity_culling_precheck as usize
-            && !self.occlusion.shadow_casters.0
+            && !self.visibility.occlusion.shadow_casters.0
             && mod_api::__private::mods().is_empty();
         self.mob_geometry_inner(camera, alpha, precheck)
     }
@@ -6274,12 +6275,12 @@ impl Game<'_> {
         self.rendered_mobs.set(0);
         self.distant_mobs
             .borrow_mut()
-            .begin(self.skin_models.borrow().generation());
+            .begin(self.entity_frame.skin_models.borrow().generation());
         let (skinning, hooks) = (self.skinning(), self.mob_render_listened());
         let mob_data = self.res.mob_data();
         // Mobs the cave-culling graph proves out of sight are left out before their model is
         // built, as those out of the view frustum are: they get no render hooks either.
-        let section_precheck = !self.occlusion.shadow_casters.0
+        let section_precheck = !self.visibility.occlusion.shadow_casters.0
             && self.entity_culling_mode() != EntityCullingMode::Off;
         let mob_packs = horizon_client::mobs::render::packs(mob_data);
         // What custom entity model animations read of the frame (only when CEM packs are loaded).
@@ -6446,8 +6447,8 @@ impl Game<'_> {
                 .and_then(|s| self.dynamic_textures.lookup(s).map(|(h, _)| h));
             horizon_client::mobs::render::with_dynamic_skin(dynamic_skin, || {
                 if posable && dynamic_skin.is_none() {
-                    let mut models = self.skin_models.borrow_mut();
-                    let mut frame = self.skin_frame.borrow_mut();
+                    let mut models = self.entity_frame.skin_models.borrow_mut();
+                    let mut frame = self.entity_frame.skin_frame.borrow_mut();
                     let mark = frame.mark();
                     let mut distant_mobs = self.distant_mobs.borrow_mut();
                     let base = reuses.then(|| {
@@ -6607,7 +6608,7 @@ impl Game<'_> {
                 && horizon_hooks::engine::any()
                 && (is_player || &*mob.kind.id == "minecraft:mannequin")
             {
-                let mark = self.skin_frame.borrow().mark();
+                let mark = self.entity_frame.skin_frame.borrow().mark();
                 let base = horizon_client::mobs::render::base_transform(mob, alpha as f32, camera);
                 let gpu = skinning;
                 if let Some((lo, hi)) =
@@ -6655,7 +6656,10 @@ impl Game<'_> {
                 self.mark_outline(&out[entity_start..], rgb);
                 if let Some(((first, _, _), _)) = skinned {
                     let color = horizon_client::mobs::render::abgr(rgb);
-                    self.skin_frame.borrow_mut().outline_since(first, color);
+                    self.entity_frame
+                        .skin_frame
+                        .borrow_mut()
+                        .outline_since(first, color);
                 }
                 // The outline of an invisible mob the loop draws whole (a mod's
                 // renderer), without its picture.
@@ -6799,7 +6803,7 @@ impl Game<'_> {
             }
             let (light, packed) = self.projectile_light(a, at, alpha);
             if a.is_arrow() {
-                let Some(model) = self.arrow_model.as_ref() else {
+                let Some(model) = self.models.arrow.as_ref() else {
                     return;
                 };
                 // SpectralArrowRenderer, and TippableArrowRenderer's `getColor() > 0`.
@@ -6857,7 +6861,7 @@ impl Game<'_> {
             }
             // ThrownTridentRenderer.
             if matches!(a.kind, ProjectileKind::Trident { .. }) {
-                let Some(model) = self.trident_model.as_ref() else {
+                let Some(model) = self.models.trident.as_ref() else {
                     return;
                 };
                 let Some(r) = atlas.sprites.get("entity/trident/trident").copied() else {
@@ -6893,7 +6897,7 @@ impl Game<'_> {
             // ShulkerBulletRenderer: the tumbling bullet model, then a larger
             // translucent copy of it (colour 0x26FFFFFF); always 15 block light.
             if matches!(a.kind, ProjectileKind::ShulkerBullet { .. }) {
-                let model = &self.entity_models.shulker_bullet;
+                let model = &self.models.entities.shulker_bullet;
                 if let (Some(model), Some(r)) =
                     (model, atlas.sprites.get("entity/shulker/spark").copied())
                 {
@@ -6947,7 +6951,7 @@ impl Game<'_> {
             }
             // WitherSkullRenderer: the skull model facing its flight.
             if let Some(dangerous) = super::wither::skull_kind(a) {
-                let model = &self.entity_models.wither_skull;
+                let model = &self.models.entities.wither_skull;
                 let tex = if dangerous {
                     "entity/wither/wither_invulnerable"
                 } else {

@@ -175,18 +175,18 @@ impl Game<'_> {
         if self.is_logical_server() {
             return Err(AddToastError::Unavailable);
         }
-        self.mod_toasts.request(toast)
+        self.toasts.mods.request(toast)
     }
 
     /// Admit the toasts mods added since the last frame: a replacement updates
     /// its toast in place, a new one goes through `toast_add`. Those of a mod
     /// turned off meanwhile go, unless on screen.
     fn admit_mod_toasts(&mut self) {
-        self.mod_toasts.queue.retain(OwnToast::kept);
-        let mut pending = self.mod_toasts.pending.take();
+        self.toasts.mods.queue.retain(OwnToast::kept);
+        let mut pending = self.toasts.mods.pending.take();
         pending.retain(OwnToast::kept);
         for new in pending {
-            let Some(mut new) = self.mod_toasts.update(new) else {
+            let Some(mut new) = self.toasts.mods.update(new) else {
                 continue;
             };
             let toast = &mut new.toast;
@@ -195,7 +195,7 @@ impl Game<'_> {
                 &mut toast.title,
                 &mut toast.message,
             ) {
-                self.mod_toasts.queue.push_back(new);
+                self.toasts.mods.queue.push_back(new);
             }
         }
     }
@@ -206,11 +206,12 @@ impl Game<'_> {
         self.admit_mod_toasts();
         let title = self.title.as_ref().is_some_and(|t| t.has_toast());
         let used = self.toast_slots_used() | u32::from(title);
-        self.mod_toasts.take_slots(used, &self.gui.atlas);
+        self.toasts.mods.take_slots(used, &self.gui.atlas);
         let multiplier = f64::from(self.settings.notification_display_time);
         let hidden = self.ui.hide_gui;
         let sound = self
-            .mod_toasts
+            .toasts
+            .mods
             .show(multiplier, &self.gui.atlas, batch, hidden);
         if let Some(show) = sound {
             let event = if show { "ui.toast.in" } else { "ui.toast.out" };

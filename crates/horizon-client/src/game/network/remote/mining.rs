@@ -294,7 +294,7 @@ impl Game<'_> {
             && let Some(after) = self.with_hand(hand, |g| g.held().map(|s| s.count))
             && (Some(after) != before || self.creative)
         {
-            self.heights.item_used(hand);
+            self.hand_render.heights.item_used(hand);
         }
         done
     }

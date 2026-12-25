@@ -305,8 +305,8 @@ impl Game<'_> {
         (origin, layer, light): (glam::Vec3, u32, u32),
     ) -> crate::game::creatures::Skinned {
         use horizon_client::gfx::entity_skin::{SkinJob, SkinPart, SkinVertex};
-        let mut models = self.skin_models.borrow_mut();
-        let mut frame = self.skin_frame.borrow_mut();
+        let mut models = self.entity_frame.skin_models.borrow_mut();
+        let mut frame = self.entity_frame.skin_frame.borrow_mut();
         let epoch = models.generation();
         if stored.is_none_or(|s| s.epoch != epoch) {
             let kept = || quads.iter().filter(|q| !(backing_opaque && q.back_face));
@@ -1128,18 +1128,18 @@ impl Game<'_> {
             sprites_ptr: std::ptr::from_ref(sprites) as usize,
             sprites_len: sprites.len(),
             models: [
-                (self.frame_model.as_ptr() as usize, self.frame_model.len()),
+                (self.models.frame.as_ptr() as usize, self.models.frame.len()),
                 (
-                    self.glow_frame_model.as_ptr() as usize,
-                    self.glow_frame_model.len(),
+                    self.models.glow_frame.as_ptr() as usize,
+                    self.models.glow_frame.len(),
                 ),
                 (
-                    self.map_frame_model.as_ptr() as usize,
-                    self.map_frame_model.len(),
+                    self.models.map_frame.as_ptr() as usize,
+                    self.models.map_frame.len(),
                 ),
                 (
-                    self.glow_map_frame_model.as_ptr() as usize,
-                    self.glow_map_frame_model.len(),
+                    self.models.glow_map_frame.as_ptr() as usize,
+                    self.models.glow_map_frame.len(),
                 ),
             ],
         };
@@ -1169,7 +1169,7 @@ impl Game<'_> {
         // A pack that draws entities reads the CPU's vertices, as ray tracing does.
         let core = self.gui.atlas.core_models();
         let gpu_models = skinning
-            && self.pack_ids.is_none()
+            && self.entity_frame.pack_ids.is_none()
             && self.native_shaders.picked.is_empty()
             && self.native_shaders.ray_reach.is_none()
             && !core.item
@@ -1272,10 +1272,10 @@ impl Game<'_> {
             }
             if !f.invisible {
                 let (variant, model) = match (f.glow, map.is_some()) {
-                    (false, false) => (0, &self.frame_model),
-                    (true, false) => (1, &self.glow_frame_model),
-                    (false, true) => (2, &self.map_frame_model),
-                    (true, true) => (3, &self.glow_map_frame_model),
+                    (false, false) => (0, &self.models.frame),
+                    (true, false) => (1, &self.models.glow_frame),
+                    (false, true) => (2, &self.models.map_frame),
+                    (true, true) => (3, &self.models.glow_map_frame),
                 };
                 // HDR output: a glow frame shines softly (entity.wgsl hdr_entity_mark); the item
                 // in it is only lit, as vanilla draws it.
@@ -1357,7 +1357,7 @@ impl Game<'_> {
             };
             // Past Simple Distant Decorations a frame shows nothing but a map.
             let frame_far = prepared.is_none()
-                && self.distant_entities.borrow_mut().is_far(
+                && self.entity_frame.distant_entities.borrow_mut().is_far(
                     f.id,
                     origin.length_squared(),
                     self.settings.horizon.simple_distant_decorations,

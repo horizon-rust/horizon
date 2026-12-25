@@ -107,7 +107,7 @@ impl Game<'_> {
             return Vec::new();
         }
         std::iter::once("minecraft:end_of_frame".to_owned())
-            .chain(self.post_effects.iter().cloned())
+            .chain(self.post.effects.iter().cloned())
             .chain(self.active_spectated_post_effect().map(str::to_owned))
             .collect()
     }

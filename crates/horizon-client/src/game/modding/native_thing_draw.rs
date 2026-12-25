@@ -469,7 +469,7 @@ mod tests {
             boats(game, &["oak"], 4.0);
             game.prepare_entity_culling(CAMERA);
             let ahead = Frustum::boxed(Vec3::splat(-64.0), Vec3::new(64.0, 64.0, 0.0));
-            game.view_frustum = Some(ahead.into());
+            game.visibility.frustum = Some(ahead.into());
             game.native_shaders.ray_reach =
                 Some(Frustum::boxed(Vec3::splat(-144.0), Vec3::splat(144.0)));
             let mut out = Vec::new();
@@ -501,9 +501,9 @@ mod tests {
             let mut flames = Vec::new();
             game.dropped_item_flames(CAMERA, 1.0, None, &mut flames);
             assert!(!flames.is_empty());
-            game.glowing_vertices.get_mut().clear();
+            game.entity_frame.glowing_vertices.get_mut().clear();
             let mut out = whole_frame(game);
-            let glowing = game.glowing_vertices.get_mut().len();
+            let glowing = game.entity_frame.glowing_vertices.get_mut().len();
             let casters = game.entity_shadow_casters(1.0).len();
             let item = out.split_off(flames.len()).len();
             // The flames come first in the frame, whoever listens.

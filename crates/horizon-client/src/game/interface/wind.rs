@@ -1167,7 +1167,7 @@ impl Game<'_> {
         partial: f32,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
-        let Some(model) = self.entity_models.wind_charge.as_ref() else {
+        let Some(model) = self.models.entities.wind_charge.as_ref() else {
             return;
         };
         let Some(r) = self

@@ -1326,7 +1326,7 @@ impl Game<'_> {
         self.left = false;
         self.right = false;
         self.modifiers = winit::keyboard::ModifiersState::empty();
-        self.debug_keys.modifier_down = false;
+        self.diagnostics.keys.modifier_down = false;
         self.pad.clear_injected();
     }
 

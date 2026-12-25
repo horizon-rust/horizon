@@ -432,7 +432,7 @@ mod tests {
             ));
             let entity = |game: &crate::game::Game<'_>, name| {
                 game.mark_entity(0, name);
-                game.entity_spans.borrow().last().unwrap().id
+                game.entity_frame.spans.borrow().last().unwrap().id
             };
             let frame = std::time::Duration::from_secs_f64(1.0 / 60.0);
             game.render_and_flip(frame).unwrap();

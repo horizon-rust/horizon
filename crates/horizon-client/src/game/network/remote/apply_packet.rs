@@ -117,23 +117,26 @@ impl Game<'_> {
             // PingDebugMonitor.onPongReceived.
             C::PongResponse(p) => {
                 let delay = self.debug_millis() - p.time;
-                self.debug_charts.ping.log(delay);
+                self.diagnostics.charts.ping.log(delay);
             }
             // handleDebugSample: DebugScreenOverlay.logRemoteSample.
-            C::DebugSample(p) => self.debug_charts.log_remote_sample(&p.sample, p.kind),
+            C::DebugSample(p) => self.diagnostics.charts.log_remote_sample(&p.sample, p.kind),
             // handleDebugEvent: ClientDebugSubscriber.pushEvent.
             C::DebugEvent(p) => {
-                self.debug_subscriber
+                self.diagnostics
+                    .subscriber
                     .push_event(self.world.game_time, &p.event);
             }
             // handleDebugBlockValue: ClientDebugSubscriber.updateBlock.
             C::DebugBlockValue(p) => {
-                self.debug_subscriber
+                self.diagnostics
+                    .subscriber
                     .update_block(self.world.game_time, p.pos, &p.update);
             }
             // handleDebugChunkValue: ClientDebugSubscriber.updateChunk.
             C::DebugChunkValue(p) => {
-                self.debug_subscriber
+                self.diagnostics
+                    .subscriber
                     .update_chunk(self.world.game_time, p.pos, &p.update);
             }
             // handleDebugEntityValue: the update lands only for an entity
@@ -145,7 +148,7 @@ impl Game<'_> {
                             || r.roster.players.contains_key(&p.entity_id)
                     });
                 if present {
-                    self.debug_subscriber.update_entity(
+                    self.diagnostics.subscriber.update_entity(
                         self.world.game_time,
                         p.entity_id,
                         &p.update,
@@ -159,7 +162,7 @@ impl Game<'_> {
             C::PlayerRotation(p) => self.remote_rotation(&p),
             C::PlayerLookAt(p) => self.remote_look_at(&p),
             // ClientCommonPacketListenerImpl.handlePostEffects.
-            C::PostEffects(p) => self.post_effects = p.effects,
+            C::PostEffects(p) => self.post.effects = p.effects,
             C::SetCamera(p) => self.remote_set_camera(p.camera_id),
             C::LevelChunkWithLight(p) => self.remote_chunk(&p, None),
             C::LightUpdate(p) => self.remote_light_update(&p),
@@ -168,7 +171,7 @@ impl Game<'_> {
             C::ForgetLevelChunk(p) => {
                 self.forget_remote_columns(&mut [(p.pos[0], p.pos[1])].into_iter().collect(), true);
                 // handleForgetLevelChunk: ClientDebugSubscriber.dropChunk.
-                self.debug_subscriber.drop_chunk(p.pos);
+                self.diagnostics.subscriber.drop_chunk(p.pos);
             }
             // ClientPacketListener.handleChunkBatchStart.
             C::ChunkBatchStart(_) => {

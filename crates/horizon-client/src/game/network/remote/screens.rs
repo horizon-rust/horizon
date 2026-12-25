@@ -357,7 +357,7 @@ impl Game<'_> {
         let Some(r) = self.remote.as_mut() else {
             return;
         };
-        self.sky_darken_memo.set(None);
+        self.visibility.sky_darken_memo.set(None);
         let delta = self.world.game_time - r.time.game_time;
         r.time.game_time = self.world.game_time;
         for clock in r.time.clocks.values_mut() {

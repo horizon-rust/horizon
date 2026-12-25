@@ -462,11 +462,12 @@ impl Game<'_> {
     /// bed's, a front view's, a mod's), not the player's own yaw and pitch.
     pub(super) fn particle_rotation(&self) -> glam::Quat {
         let (yaw, pitch) = self
-            .posed_rotation
+            .pose
+            .rotation
             .unwrap_or((self.view.y_rot, self.view.x_rot));
         super::rolled_camera(
             super::camera_rotation(CameraType::FirstPerson, yaw, pitch),
-            self.posed_roll,
+            self.pose.roll,
         )
     }
     /// The player as `Camera.alignWithEntity` sees it.
@@ -865,8 +866,8 @@ impl Game<'_> {
     pub(super) fn player_model_shown(&self) -> bool {
         (self.own_body_in_view()
             || shadow_pass_takes_own_model(
-                self.occlusion.shadow_casters.1,
-                self.pack_ids.is_some(),
+                self.visibility.occlusion.shadow_casters.1,
+                self.entity_frame.pack_ids.is_some(),
                 self.spectator(),
             ))
             && self
@@ -1509,7 +1510,7 @@ impl Game<'_> {
         else {
             return;
         };
-        let assets = &self.armor_stand_assets;
+        let assets = &self.models.armor_stand;
         let Some((texture, _)) = assets
             .equipment
             .get(&asset)
@@ -1698,7 +1699,7 @@ impl Game<'_> {
         let layers = equippable
             .filter(|e| e.slot == "chest")
             .and_then(|e| e.asset_id)
-            .and_then(|asset| self.armor_stand_assets.equipment.get(&asset));
+            .and_then(|asset| self.models.armor_stand.equipment.get(&asset));
         if layers.is_some_and(|k| k.contains_key("wings")) {
             return;
         }
@@ -1903,7 +1904,7 @@ impl Game<'_> {
                     m.extra.stuck.arrows
                 },
                 false,
-                self.arrow_model.as_ref(),
+                self.models.arrow.as_ref(),
                 "entity/projectiles/arrow",
             ),
             (
@@ -1913,7 +1914,7 @@ impl Game<'_> {
                     m.extra.stuck.stingers
                 },
                 true,
-                self.bee_stinger_model.as_ref(),
+                self.models.bee_stinger.as_ref(),
                 "entity/bee/bee_stinger",
             ),
         ];

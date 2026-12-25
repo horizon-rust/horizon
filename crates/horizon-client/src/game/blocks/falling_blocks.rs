@@ -99,7 +99,7 @@ impl Game<'_> {
         out: &[Vertex],
     ) -> bool {
         let tables = &self.pack.context.tables;
-        let mut blocks = self.block_instances.borrow_mut();
+        let mut blocks = self.render_cache.block_instances.borrow_mut();
         let mut lights = [0; 6];
         let mesh = self.falling_mesh(state, pos, |entry, model| {
             for (light, quad) in lights.iter_mut().zip(model.faces.as_ref()?) {
@@ -117,7 +117,7 @@ impl Game<'_> {
             return false;
         };
         blocks.push(
-            &mut self.prepared_model_draws.borrow_mut(),
+            &mut self.render_cache.prepared_model_draws.borrow_mut(),
             out.len() as u32,
             mesh,
             origin.to_array(),
@@ -129,7 +129,7 @@ impl Game<'_> {
     /// Whether this frame's blocks can be drawn as instances: nothing wants their vertices,
     /// neither a pack nor the renderer's own passes over them.
     pub(super) fn instances_blocks(&self) -> bool {
-        self.pack_ids.is_none()
+        self.entity_frame.pack_ids.is_none()
             && self.native_shaders.picked.is_empty()
             && self.renderer.as_ref().is_some_and(|r| r.instances_blocks())
     }
@@ -146,7 +146,7 @@ impl Game<'_> {
         light: u32,
         out: &[Vertex],
     ) -> bool {
-        let mut blocks = self.block_instances.borrow_mut();
+        let mut blocks = self.render_cache.block_instances.borrow_mut();
         let mesh = self.falling_mesh(state, start_pos, |entry, model| {
             let key = (u64::from(state.0) << 32) | entry? as u64;
             blocks.mesh(key, || {
@@ -164,7 +164,7 @@ impl Game<'_> {
             return false;
         };
         blocks.push(
-            &mut self.prepared_model_draws.borrow_mut(),
+            &mut self.render_cache.prepared_model_draws.borrow_mut(),
             out.len() as u32,
             mesh,
             origin.to_array(),

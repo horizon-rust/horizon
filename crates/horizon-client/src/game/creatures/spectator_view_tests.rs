@@ -198,7 +198,7 @@ fn an_invisible_sulfur_cube_keeps_its_contained_block() {
     //    contained block stays visible and receives the glowing outline.
     game.set_mode(GameMode::Survival);
     game.mobs[0].glowing = true;
-    game.glowing_vertices.borrow_mut().clear();
+    game.entity_frame.glowing_vertices.borrow_mut().clear();
     let mut out = Vec::new();
     game.joined_geometry(camera, 0.0, None, &mut out, &mut Vec::new());
     assert!(
@@ -211,7 +211,7 @@ fn an_invisible_sulfur_cube_keeps_its_contained_block() {
         "only the contained block remains visible for a glowing invisible cube"
     );
     assert!(
-        !game.glowing_vertices.borrow().is_empty(),
+        !game.entity_frame.glowing_vertices.borrow().is_empty(),
         "the contained block receives the glowing outline"
     );
 }

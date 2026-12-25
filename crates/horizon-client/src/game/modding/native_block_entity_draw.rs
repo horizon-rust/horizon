@@ -1177,11 +1177,11 @@ impl Game<'_> {
         // No part draws any mod block entity and nothing is kept: nothing to collect, and
         // the view distances need not be asked for.
         if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntitySubmit)
-            && self.kept_block_entities.borrow().is_empty()
+            && self.render_cache.kept_block_entities.borrow().is_empty()
         {
             return Vec::new();
         }
-        let kept = self.kept_block_entities.borrow();
+        let kept = self.render_cache.kept_block_entities.borrow();
         self.world
             .block_entities
             .mods_near(camera.x, camera.z, self.view_distances().furthest)
@@ -1232,7 +1232,7 @@ impl Game<'_> {
         // No part draws any mod block entity and nothing is kept: the whole pass (its
         // distance, cache, bounds and frustum work) has nothing to draw.
         if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntitySubmit)
-            && self.kept_block_entities.borrow().is_empty()
+            && self.render_cache.kept_block_entities.borrow().is_empty()
         {
             return;
         }
@@ -1249,7 +1249,7 @@ impl Game<'_> {
             kept: false,
             spins: Vec::new(),
             prepared: prepared_route(
-                self.pack_ids.is_some(),
+                self.entity_frame.pack_ids.is_some(),
                 !self.native_shaders.picked.is_empty(),
                 self.renderer
                     .as_ref()
@@ -1265,7 +1265,7 @@ impl Game<'_> {
             hand: false,
         };
         let now = self.world.game_time;
-        let mut kept = self.kept_block_entities.borrow_mut();
+        let mut kept = self.render_cache.kept_block_entities.borrow_mut();
         kept.sweep(now);
         let distances = self.view_distances();
         for &(pos, state) in blocks {
@@ -1300,7 +1300,7 @@ impl Game<'_> {
                 glyphs: self.gui.atlas.font.epoch(),
             };
             if let Some(entry) = kept.get(pos, key, entity.revision(), now) {
-                if in_frustum(self.view_frustum.as_ref(), origin, entry.bounds) {
+                if in_frustum(self.visibility.frustum.as_ref(), origin, entry.bounds) {
                     let start = draw.vertices.len();
                     self.mark_block_entity(start, state);
                     if entry.spins.is_empty() {
@@ -1322,7 +1322,7 @@ impl Game<'_> {
             }
             let mut bounds = DEFAULT_BOUNDS;
             self.api_block_entity_render_bounding_box(pos, block, id, entity, &mut bounds);
-            if !in_frustum(self.view_frustum.as_ref(), origin, bounds) {
+            if !in_frustum(self.visibility.frustum.as_ref(), origin, bounds) {
                 continue;
             }
             let start = draw.vertices.len();
@@ -1393,7 +1393,7 @@ impl Game<'_> {
             draw.bake_recorded(&self.standalone_geometry.slots);
             return;
         }
-        let already = self.prepared_model_draws.borrow().len() as u64;
+        let already = self.render_cache.prepared_model_draws.borrow().len() as u64;
         let incoming = draw.records.len();
         let Some(room) = self.prepared_copy_room(already, incoming) else {
             draw.bake_recorded(&self.standalone_geometry.slots);
@@ -1404,7 +1404,11 @@ impl Game<'_> {
             return;
         }
         let overflow = (room < draw.records.len()).then(|| draw.records.split_off(room));
-        draw.push_instances(origin, camera, &mut self.prepared_model_draws.borrow_mut());
+        draw.push_instances(
+            origin,
+            camera,
+            &mut self.render_cache.prepared_model_draws.borrow_mut(),
+        );
         if let Some(overflow) = overflow {
             draw.records = overflow;
             draw.bake_recorded(&self.standalone_geometry.slots);
@@ -1603,7 +1607,10 @@ impl Game<'_> {
             ),
         };
         // Glyphs new to the atlas upload with this frame (`Game::text_patches`).
-        self.text_patches.borrow_mut().append(&mut batch.patches);
+        self.render_cache
+            .text_patches
+            .borrow_mut()
+            .append(&mut batch.patches);
         let light = if glowing { 240 | 240 << 8 } else { draw.light };
         let pose = draw.pose();
         for (i, quad) in batch.vertices.as_chunks::<6>().0.iter().enumerate() {
@@ -2702,7 +2709,7 @@ mod tests {
                         assert!(draw.defer_model(0, 1, *tint));
                     }
                 }
-                game.prepared_model_draws.borrow_mut().clear();
+                game.render_cache.prepared_model_draws.borrow_mut().clear();
                 game.finish_prepared_draw(&mut draw, DVec3::ZERO, DVec3::ZERO);
                 assert!(draw.records.is_empty());
                 draw
@@ -2718,7 +2725,8 @@ mod tests {
                 assert_eq!((d.vertices[i].color, d.vertices[i].light), (color, light));
             };
             let cuts = |game: &Game| {
-                game.prepared_model_draws
+                game.render_cache
+                    .prepared_model_draws
                     .borrow()
                     .iter()
                     .map(|c| c.cpu_vertices)
@@ -2732,7 +2740,7 @@ mod tests {
             paint(&draw, 12, 0xFF09_0807, 0x3330);
             staged(game, &[4]);
             assert_eq!(
-                game.prepared_model_draws.borrow()[0]
+                game.render_cache.prepared_model_draws.borrow()[0]
                     .instance
                     .matrix()
                     .w_axis
@@ -3182,10 +3190,10 @@ mod tests {
                 };
                 ctx.model(model, tint).unwrap();
             }
-            game.prepared_model_draws.borrow_mut().clear();
+            game.render_cache.prepared_model_draws.borrow_mut().clear();
             game.finish_prepared_draw(&mut deferred, origin, camera);
-            let deferred_instance = game.prepared_model_draws.borrow()[0].instance;
-            game.prepared_model_draws.borrow_mut().clear();
+            let deferred_instance = game.render_cache.prepared_model_draws.borrow()[0].instance;
+            game.render_cache.prepared_model_draws.borrow_mut().clear();
             let mut batch = crate::world_geometry::WorldGeometry::default();
             batch.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
             let copy = ModelInstance::new(
@@ -3204,7 +3212,7 @@ mod tests {
             }
             let mut entities = Vec::new();
             game.commit_model_instances(&mut batch, camera, &mut entities);
-            let batch_instance = game.prepared_model_draws.borrow()[0].instance;
+            let batch_instance = game.render_cache.prepared_model_draws.borrow()[0].instance;
             let alpha = 0x40 as f32 / 255.0;
             assert!((deferred_instance.tint[3] - alpha).abs() < 1e-6);
             assert!((batch_instance.tint[3] - alpha).abs() < 1e-6);
@@ -3277,7 +3285,8 @@ mod tests {
             let camera = DVec3::new(8_000_000.3, 70.4, -4_000_003.0);
             let tint = 0xFF80_C040;
             let light = LightCoords::new(3, 15).unwrap();
-            let take_spans = |game: &Game<'_>| std::mem::take(&mut *game.entity_spans.borrow_mut());
+            let take_spans =
+                |game: &Game<'_>| std::mem::take(&mut *game.entity_frame.spans.borrow_mut());
             let batch = |game: &mut Game<'_>| {
                 let mut draw = crate::world_geometry::WorldGeometry::default();
                 draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
@@ -3300,7 +3309,7 @@ mod tests {
                 "no pack, no run"
             );
 
-            game.pack_ids = Some(Default::default());
+            game.entity_frame.pack_ids = Some(Default::default());
             // What `mod_block_entity_geometry` does around a mod's `model()` call.
             let mut per_copy = draw();
             per_copy.poses = vec![local];
@@ -3356,7 +3365,7 @@ mod tests {
                     |s| s.id == 0 && s.stage == horizon_shaders::render_stage("BLOCK_ENTITIES")
                 ));
             }
-            game.pack_ids = None;
+            game.entity_frame.pack_ids = None;
             let bytes = |v: &[Vertex]| bytemuck::cast_slice::<Vertex, u8>(v).to_vec();
             assert_eq!(bytes(&copies), bytes(&per_copy.vertices), "route vertices");
             assert_eq!(bytes(&copies), bytes(&plain), "the pack changed the bake");
@@ -3585,7 +3594,8 @@ mod tests {
     #[ignore = "daily"]
     fn atlas_reset_discards_queued_text_uploads() {
         super::super::native_entity_refs::tests::with_game(|game| {
-            game.text_patches
+            game.render_cache
+                .text_patches
                 .borrow_mut()
                 .push(horizon_client::font::Patch {
                     x: 0,
@@ -3595,7 +3605,7 @@ mod tests {
                     rgba: vec![255; 4],
                 });
             game.forget_atlas_slots();
-            assert!(game.text_patches.borrow().is_empty());
+            assert!(game.render_cache.text_patches.borrow().is_empty());
         });
     }
 

@@ -67,7 +67,7 @@ impl Game<'_> {
         let mut paths: Vec<&str> = ENTRIES
             .iter()
             .map(|e| e.path)
-            .filter(|path| self.debug_entries.enabled(path, self.debug, reduced))
+            .filter(|path| self.diagnostics.entries.enabled(path, self.debug, reduced))
             .collect();
         paths.sort_unstable();
         let server = self.server_debug(
@@ -149,7 +149,7 @@ impl Game<'_> {
                 "looking_at_fluid_state" | "looking_at_fluid_tags" => {
                     self.debug_looking_at_fluid(d, path == "looking_at_fluid_state");
                 }
-                "memory" => self.memory_meter.borrow_mut().report(d),
+                "memory" => self.diagnostics.memory_meter.borrow_mut().report(d),
                 "particle_render_stats" => d.fact(
                     Group::PerformanceImpactors,
                     "Particles",
@@ -256,7 +256,7 @@ impl Game<'_> {
                             p.position.z.floor() as i32,
                         ];
                         let dim = self.dim.id();
-                        let mut cache = self.debug_density.borrow_mut();
+                        let mut cache = self.diagnostics.density.borrow_mut();
                         // `update`: the generator's debug functions, then the
                         // biome source's climate bands (multi-noise only).
                         let facts = cache.facts(
@@ -298,7 +298,7 @@ impl Game<'_> {
         // A native mod's entries come after vanilla's, in registration order.
         for (group, lines) in debug_entries::mod_lines(
             debug_entries::registered(),
-            |id| self.debug_entries.enabled(id, self.debug, reduced),
+            |id| self.diagnostics.entries.enabled(id, self.debug, reduced),
             |id, lines| self.native_debug_entry_lines(id, lines),
         ) {
             d.lines(debug_entries::screen_group(group), lines);

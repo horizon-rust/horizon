@@ -4446,7 +4446,7 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
         additive: &mut Vec<Vertex>,
     ) {
-        let Some(model) = self.dragon_model.as_ref() else {
+        let Some(model) = self.models.dragon.as_ref() else {
             return;
         };
         let a = alpha as f32;

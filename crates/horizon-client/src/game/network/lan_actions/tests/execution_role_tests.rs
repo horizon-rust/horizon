@@ -315,14 +315,14 @@ fn dedicated_tick_samples_reach_subscribers_only_on_a_dedicated_server() {
         assert_eq!(sent[0].1, play::remote_debug_sample_type::TICK_TIME);
         assert_eq!(sent[0].0[1], 5_000_000, "the tick method dimension");
         assert!(sent[0].0[0] >= sent[0].0[1], "full tick covers the method");
-        assert_eq!(game.debug_charts.tick_times.len(), 1);
+        assert_eq!(game.diagnostics.charts.tick_times.len(), 1);
 
         // Integrated: the logger is local there, so nothing is sent or
         // logged on this path even for a subscriber.
         guest_at(game, 12, ExecutionRole::IntegratedServer, false, 4);
         game.emit_dedicated_tick_sample(Instant::now(), Duration::from_millis(5));
         assert!(samples(&rx).is_empty(), "integrated sends no sample");
-        assert_eq!(game.debug_charts.tick_times.len(), 1);
+        assert_eq!(game.diagnostics.charts.tick_times.len(), 1);
 
         // Dedicated but unsubscribed: logging is disabled, nothing sent.
         guest_at(game, 12, ExecutionRole::DedicatedServer, false, 4);
@@ -334,7 +334,7 @@ fn dedicated_tick_samples_reach_subscribers_only_on_a_dedicated_server() {
         let unsubscribed = Instant::now();
         game.emit_dedicated_tick_sample(unsubscribed, Duration::from_millis(5));
         assert!(samples(&rx).is_empty(), "no subscriber, no sample");
-        assert_eq!(game.debug_charts.tick_times.len(), 1);
+        assert_eq!(game.diagnostics.charts.tick_times.len(), 1);
 
         // `logFullTickTime` still advanced its clock for that tick, so the
         // next subscribed sample's full dimension spans 50 ms from it, not

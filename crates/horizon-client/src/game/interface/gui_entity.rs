@@ -254,7 +254,7 @@ impl Game<'_> {
             GuiPlayerProfile::Local => self.local_profile_sprite()?,
             _ => {
                 let key = preview_profile_key(profile).ok_or(GuiPlayerProfileError::BadProfile)?;
-                match self.skin_profiles.borrow_mut().state(&key) {
+                match self.skins.profiles.borrow_mut().state(&key) {
                     skins::Resolve::Pending => return Err(GuiPlayerProfileError::Pending),
                     skins::Resolve::Done(None) => return Err(GuiPlayerProfileError::BadProfile),
                     skins::Resolve::Done(Some(profile)) => self.resolved_profile_sprite(profile)?,
@@ -271,12 +271,12 @@ impl Game<'_> {
         }
         if let Some(auth) = self.auth() {
             let id = auth.uuid;
-            let textures = self.player_preview_account.borrow_mut().textures(auth)?;
+            let textures = self.skins.preview_account.borrow_mut().textures(auth)?;
             return self.profile_texture_sprite(id, &textures);
         }
         if let Some((rgba, slim)) = skins::offline_skin() {
             let name = skins::OFFLINE_SKIN_LOCATION;
-            let mut downloader = self.skin_downloads.borrow_mut();
+            let mut downloader = self.skins.downloads.borrow_mut();
             if let Some(&rect) = self.gui.atlas.sprites.get(name) {
                 downloader.drawn(name);
                 return Ok((name.into(), rect, *slim));
@@ -326,7 +326,7 @@ impl Game<'_> {
             .filter(|hash| !hash.is_empty())
             .ok_or(GuiPlayerProfileError::BadTexture)?;
         let name = skins::skin_location(&hash);
-        let mut downloader = self.skin_downloads.borrow_mut();
+        let mut downloader = self.skins.downloads.borrow_mut();
         if let Some(&rect) = self.gui.atlas.sprites.get(&name) {
             downloader.drawn(&name);
             return Ok((name, rect, textures.slim));
@@ -803,7 +803,7 @@ mod tests {
             let (send, receive) = std::sync::mpsc::channel();
             game.options.split_guest = true;
             game.split_view.auth = Some(auth.clone());
-            *game.player_preview_account.borrow_mut() = PlayerPreviewAccount {
+            *game.skins.preview_account.borrow_mut() = PlayerPreviewAccount {
                 session: Arc::downgrade(&auth),
                 lookup: OwnProfile::Fetching(receive),
                 retry_at: None,
@@ -838,7 +838,7 @@ mod tests {
             let location = skins::skin_location(&hash);
             let image = [0, 255, 0, 255].repeat(64 * 64);
             {
-                let mut downloader = game.skin_downloads.borrow_mut();
+                let mut downloader = game.skins.downloads.borrow_mut();
                 downloader.remember_image(&location, &image);
                 assert!(downloader.again(&location));
             }

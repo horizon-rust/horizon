@@ -7,7 +7,7 @@ impl Game<'_> {
     /// the layer's own drawing, between its `native_gui_layer_pre` and `native_gui_layer_post`,
     /// as `gui_layer` and `draw_mod_gui_layers` measured it. None when it drew nothing there.
     pub(in crate::game) fn hud_layer_bounds(&self, layer: &str) -> Option<[f32; 4]> {
-        self.hud_layers_drawn.get(layer)
+        self.hud_render.layers_drawn.get(layer)
     }
 }
 
@@ -51,7 +51,7 @@ mod tests {
             crate::game::native_entity_refs::tests::with_client_game(|game| {
                 let hotbar = [122.0, 218.0, 182.0, 22.0];
                 for _ in 0..2 {
-                    game.hud_layers_drawn.next_frame();
+                    game.hud_render.layers_drawn.next_frame();
                     let mut batch = HudBatch::new([854, 480], game.settings.gui_scale_inputs());
                     game.gui_layer("minecraft:hotbar", &mut batch, |g, batch| {
                         let [x, y, w, h] = hotbar;
@@ -67,7 +67,7 @@ mod tests {
                     [None, Some(hotbar)],
                     "the first frame reads none drawn before it"
                 );
-                game.hud_layers_drawn.next_frame();
+                game.hud_render.layers_drawn.next_frame();
                 assert_eq!(game.hud_layer_bounds("minecraft:hotbar"), Some(hotbar));
                 assert_eq!(game.hud_layer_bounds("minecraft:effects"), None, "hidden");
                 assert_eq!(

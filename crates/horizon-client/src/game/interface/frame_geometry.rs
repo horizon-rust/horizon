@@ -279,9 +279,9 @@ impl Game<'_> {
                 0.0
             }
         });
-        let heights = self.heights.interpolated(a);
+        let heights = self.hand_render.heights.interpolated(a);
         // The hand sway: both hands turn by a tenth of the bobs' lag.
-        let to_world = self.sway.to_world(a, &self.view);
+        let to_world = self.hand_render.sway.to_world(a, &self.view);
         let eye = self.eye_position().unwrap_or_default();
         let light = self.world.light(
             eye[0].floor() as i32,
@@ -640,10 +640,9 @@ impl Game<'_> {
         // The 32x32 direction table supports at most a 15-block radius.
         let radius = self.settings.weather_radius.clamp(0, 15);
         let eye = camera.to_array();
-        let view = self
-            .view_frustum
-            .as_ref()
-            .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
+        let view = self.visibility.frustum.as_ref().filter(|_| {
+            self.entity_frame.pack_ids.is_none() && self.native_shaders.picked.is_empty()
+        });
         let mut rain = Vec::new();
         let mut snow_vertices = Vec::new();
         // Saturation keeps extreme camera coordinates from overflowing the loop.
@@ -950,7 +949,7 @@ mod legacy_block_tests {
         game.inventory[0] = Some(sword.clone());
         game.inventory[1] = Some(sword.clone());
         game.selected = 0;
-        game.visible_hands[0] = (0, Some(sword));
+        game.hand_render.visible[0] = (0, Some(sword));
     }
 
     fn own_main_arm_pose(game: &mut Game<'_>) -> ArmPose {

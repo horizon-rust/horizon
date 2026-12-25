@@ -186,7 +186,7 @@ impl Game<'_> {
         next: Option<Vec<String>>,
     ) -> Option<Vec<String>> {
         let old = self.test_world.timelines.remove(&dim).map(|(ids, _)| ids);
-        self.sky_darken_memo.set(None);
+        self.visibility.sky_darken_memo.set(None);
         if let Some(ids) = next
             && let Some(tables) = &self.world_tables
         {
@@ -1129,7 +1129,7 @@ impl Game<'_> {
             );
         }
         self.test_world.timelines.clear();
-        self.sky_darken_memo.set(None);
+        self.visibility.sky_darken_memo.set(None);
         self.world_tables = tables;
         self.publish_world_stations();
         self.health_resources = health;

@@ -20,7 +20,7 @@ impl Game<'_> {
         self.test_world.highlights.clear();
         // A new level (and, on a fresh connection, a new subscriber):
         // the values go, and the requested set is re-sent on tick.
-        self.debug_subscriber.clear();
+        self.diagnostics.subscriber.clear();
         self.forget_synced_recipes();
         self.level.hardcore = p.hardcore;
         self.ui.death_time = 0;
@@ -83,7 +83,7 @@ impl Game<'_> {
             r.own_state.silent = false;
             // handleLogin: the new LocalPlayer is the camera.
             r.camera = None;
-            self.spectated_camera_last.set(None);
+            self.post.last_camera.set(None);
             r.logged_in = true;
             r.view_distance = p.chunk_radius;
             r.simulation_distance = p.simulation_distance;
@@ -101,7 +101,7 @@ impl Game<'_> {
         self.bind_local_player_residency();
         self.refresh_debug_renderers();
         // LocalPlayer.setReducedDebugInfo always rebuilds, also on a second login.
-        self.debug_entries.invalidate();
+        self.diagnostics.entries.invalidate();
         self.streaming.radius = self.streaming_render_distance(Some(p.chunk_radius));
 
         // handleLogin: startWaitingForNewLevel(.., Reason.OTHER).
@@ -127,7 +127,7 @@ impl Game<'_> {
     pub(super) fn apply_respawn_packet(&mut self, p: play::Respawn) {
         self.ui.death_time = 0;
         // The new LocalPlayer copies reduced debug info through its setter.
-        self.debug_entries.invalidate();
+        self.diagnostics.entries.invalidate();
         let old_player = self.remote.as_ref().map(|r| (r.entity_id, r.profile));
         if let Some((_, uuid)) = old_player {
             self.forget_entity_initialization(Holder::Player(uuid));
@@ -231,7 +231,7 @@ impl Game<'_> {
             r.own_synced = Default::default();
             // handleRespawn: the new LocalPlayer is the camera and starts at tickCount 0.
             r.camera = None;
-            self.spectated_camera_last.set(None);
+            self.post.last_camera.set(None);
             r.own_tick_count = 0;
             r.hurt_feedback_tick = None;
         }

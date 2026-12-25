@@ -532,7 +532,7 @@ impl Game<'_> {
             Screen::GameModeSwitcher => self.gamemode_switcher = None,
             Screen::CommandBlock => self.command_block_screen = None,
             Screen::BlockEditor => self.block_editor = None,
-            Screen::DebugOptions => self.debug_options = None,
+            Screen::DebugOptions => self.diagnostics.options = None,
             Screen::Mod => {
                 self.native_screen.screen = None;
                 self.native_screen.replaced = None;

@@ -105,7 +105,7 @@ impl Game<'_> {
         self.resident_entities.local_player.retire();
         self.player_state.attachments.retire();
         self.player = None;
-        self.native_camera_frame = None;
+        self.pose.native = None;
     }
 
     pub(super) fn bind_local_player_residency(&mut self) {

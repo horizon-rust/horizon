@@ -1004,7 +1004,7 @@ impl Game<'_> {
     /// Whether a `/fetchprofile` lookup is still in flight (the command
     /// harness waits for them, as vanilla's oracle resolves at once).
     pub(in crate::game) fn profile_fetches_pending(&mut self) -> bool {
-        let mut resolver = self.skin_profiles.borrow_mut();
+        let mut resolver = self.skins.profiles.borrow_mut();
         self.cmds
             .profile_fetches
             .iter()
@@ -1014,7 +1014,7 @@ impl Game<'_> {
         // Check each lookup once per tick. Unfinished lookups go back into the same allocation.
         for _ in 0..self.cmds.profile_fetches.len() {
             let fetch = self.cmds.profile_fetches.pop_front().unwrap();
-            let state = self.skin_profiles.borrow_mut().state_for_game(&fetch.key);
+            let state = self.skins.profiles.borrow_mut().state_for_game(&fetch.key);
             match state {
                 Resolve::Pending => self.cmds.profile_fetches.push_back(fetch),
                 Resolve::Done(result) => {

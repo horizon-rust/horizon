@@ -330,7 +330,7 @@ fn editor_overlays_dispatch_and_preserve_stock_interaction() {
             let _ = toast.slide.update(0, |_| true);
             toast.slide.origin =
                 Some(std::time::Instant::now() - std::time::Duration::from_millis(600));
-            game.narrator_toast = Some(toast);
+            game.toasts.narrator = Some(toast);
             let stock = frame(game, &trace, "book_view", STAGES);
             let x = ((stock.width - 192.0) / 2.0).floor() + 122.0;
             trace.lock().unwrap().replace = true;
@@ -343,7 +343,7 @@ fn editor_overlays_dispatch_and_preserve_stock_interaction() {
                 replaced.vertices.len() < stock.vertices.len(),
                 "the stock book is absent"
             );
-            game.narrator_toast = None;
+            game.toasts.narrator = None;
 
             move_to(game, x, 164.0);
             button(game, ElementState::Pressed);

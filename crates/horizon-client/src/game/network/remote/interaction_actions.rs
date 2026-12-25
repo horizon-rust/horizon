@@ -66,7 +66,7 @@ impl Game<'_> {
             self.send(S::SpectatorAction(play::SpectatorAction { target }));
             return true;
         }
-        if self.cannot_attack_with_item(self.hand_strength.ticker, 0) {
+        if self.cannot_attack_with_item(self.hand_render.strength.ticker, 0) {
             return false;
         }
         let spear = self
@@ -107,7 +107,7 @@ impl Game<'_> {
                 direction: 0,
                 sequence: 0,
             }));
-            self.hand_strength.reset_attack();
+            self.hand_render.strength.reset_attack();
             self.swing_hand(Hand::Main, kinetic.attack_animation());
             self.play_at_feet(kinetic.attack_sound);
             return true;

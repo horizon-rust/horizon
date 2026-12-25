@@ -185,7 +185,7 @@ impl Game<'_> {
             bar,
             cooldown: self.cooldowns.percent(&cooldown, partial),
         };
-        self.item_decoration_scratch.borrow_mut().paint(
+        self.hud_render.item_decoration_scratch.borrow_mut().paint(
             batch,
             &self.gui.atlas,
             [x, y],

@@ -10,7 +10,7 @@ impl Game<'_> {
         self.tab_list.reset();
         self.boss_overlay.reset();
         self.adv.toasts.clear();
-        self.debug_charts.reset();
+        self.diagnostics.charts.reset();
         self.titles.clear();
         self.titles.reset_times();
     }

@@ -2156,9 +2156,13 @@ impl Game<'_> {
             .atlas
             .dynamic_sprites
             .retain(|name, _| self.dynamic_textures.lookup(name).is_some());
-        self.instance_groups.borrow_mut().retire_disabled(&disabled);
-        self.toast_holds.retire_disabled(&disabled);
-        self.prepared_world_texts
+        self.render_cache
+            .instance_groups
+            .borrow_mut()
+            .retire_disabled(&disabled);
+        self.toasts.holds.retire_disabled(&disabled);
+        self.render_cache
+            .prepared_world_texts
             .borrow_mut()
             .retire_disabled(&disabled);
         self.close_udp_sockets_of_disabled(&disabled);

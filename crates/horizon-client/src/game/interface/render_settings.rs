@@ -313,13 +313,13 @@ impl Game<'_> {
     /// A new renderer's atlas holds only the pack's sprites: what was drawn into it at run time
     /// (skins, maps, the themed UI's glyphs and corners) has to be drawn again.
     pub(super) fn forget_atlas_slots(&mut self) {
-        self.skin_slots.forget();
+        self.skins.slots.forget();
         self.maps.slots.forget();
         self.trim_slots.forget();
         self.map_patches.clear();
-        self.text_patches.get_mut().clear();
-        self.prepared_world_texts.borrow_mut().clear();
-        self.kept_block_entities.get_mut().clear();
+        self.render_cache.text_patches.get_mut().clear();
+        self.render_cache.prepared_world_texts.borrow_mut().clear();
+        self.render_cache.kept_block_entities.get_mut().clear();
         horizon_client::title_edition::reset_live_uploads();
         horizon_client::ui_theme::reset_atlas();
     }

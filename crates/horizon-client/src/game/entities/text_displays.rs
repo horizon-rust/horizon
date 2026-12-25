@@ -272,7 +272,8 @@ impl Game<'_> {
     /// rather than the local player's own look.
     fn display_camera_angles(&self) -> [f32; 2] {
         let (yaw, pitch) = self
-            .posed_rotation
+            .pose
+            .rotation
             .unwrap_or((self.view.y_rot, self.view.x_rot));
         [yaw, pitch]
     }
@@ -543,7 +544,8 @@ impl Game<'_> {
             {
                 let (lo, hi) = cached.transformed_bounds(matrix);
                 if self
-                    .view_frustum
+                    .visibility
+                    .frustum
                     .as_ref()
                     .is_some_and(|v| !v.intersects(lo, hi))
                 {
@@ -934,7 +936,7 @@ mod tests {
 
             let (camera, yaw, pitch) = game.camera_view(1.0).unwrap();
             assert_eq!((yaw, pitch), (90.0, -15.0));
-            game.posed_rotation = Some((yaw, pitch));
+            game.pose.rotation = Some((yaw, pitch));
 
             let centroid = |game: &mut Game<'_>| -> glam::Vec3 {
                 let mut normal = Vec::new();
@@ -972,7 +974,7 @@ mod tests {
             );
 
             // A mod camera_pose override also orients display billboards.
-            game.posed_rotation = Some((180.0, 0.0));
+            game.pose.rotation = Some((180.0, 0.0));
             let posed = centroid(game);
             assert!(
                 (posed.z + 4.0).abs() < 0.25 && posed.x.abs() < 0.5,

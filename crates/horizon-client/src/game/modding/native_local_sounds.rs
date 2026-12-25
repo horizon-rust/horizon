@@ -319,7 +319,7 @@ impl Game<'_> {
         if !self.native_window() {
             return;
         }
-        self.mod_sounds_paused = paused;
+        self.sound_loops.mods_paused = paused;
     }
     /// For a client mod: whether global audio is currently paused via `set_sounds_paused`.
     /// `false` on a server.
@@ -327,7 +327,7 @@ impl Game<'_> {
         if !self.native_window() {
             return false;
         }
-        self.mod_sounds_paused
+        self.sound_loops.mods_paused
     }
     fn change_sound_source(&self, source: SoundSource, change: SourceChange) -> bool {
         if !self.native_window() {
@@ -729,7 +729,7 @@ mod tests {
             assert_eq!(game.sound_source_scale(SoundSource::Music), 1.0);
             game.set_sounds_paused(true);
             assert!(!game.sounds_paused());
-            assert!(!game.mod_sounds_paused);
+            assert!(!game.sound_loops.mods_paused);
         });
     }
 }

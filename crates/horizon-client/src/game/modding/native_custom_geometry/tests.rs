@@ -154,7 +154,7 @@ fn persistent_groups_match_batch() {
             Err(GroupError::InvalidLight)
         );
         assert_eq!(group.set_len(game, 9), Err(GroupError::OutOfRange));
-        game.view_frustum = Some(horizon_client::gfx::test_frustum([
+        game.visibility.frustum = Some(horizon_client::gfx::test_frustum([
             glam::Vec4::new(-1.0, 0.0, 0.0, 4.0),
             glam::Vec4::W,
             glam::Vec4::W,
@@ -188,7 +188,7 @@ fn persistent_groups_match_batch() {
             Err(InstanceError::CapacityExceeded)
         );
         let render = |game: &Game<'_>| {
-            let staged = game.prepared_model_draws.borrow();
+            let staged = game.render_cache.prepared_model_draws.borrow();
             assert_eq!(staged.len(), 1, "the far copy must be culled");
             let (vertices, ranges) = game.standalone_geometry.prepared_upload();
             horizon_client::gfx::entity_pixel_test::render_instance(
@@ -215,24 +215,27 @@ fn persistent_groups_match_batch() {
             .unwrap();
         let expected = render(game);
         assert!(expected.as_chunks::<4>().0.iter().any(|p| p[..3] != [0; 3]));
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
         context(game, &mut draw).draw_instance_group(group).unwrap();
         context(game, &mut draw).draw_instance_group(group).unwrap();
         assert_eq!(expected, render(game));
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         context(game, &mut draw).draw_instance_group(group).unwrap();
         assert_eq!(expected, render(game));
-        let bytes = || game.instance_groups.borrow().converted_bytes();
+        let bytes = || game.render_cache.instance_groups.borrow().converted_bytes();
         let stride = std::mem::size_of::<horizon_client::gfx::PreparedModelInstance>();
         let before = bytes();
         // An unchanged frame stages all visible records, but converts none.
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         context(game, &mut draw).draw_instance_group(group).unwrap();
         assert_eq!(bytes(), before);
-        assert_eq!(game.prepared_model_draws.borrow().len() * stride, stride);
+        assert_eq!(
+            game.render_cache.prepared_model_draws.borrow().len() * stride,
+            stride
+        );
         assert_eq!(expected, render(game));
         let mut changed = near;
         changed.tint = 0xFFFF_2040;
@@ -240,17 +243,20 @@ fn persistent_groups_match_batch() {
         group.write(game, 1, &[changed]).unwrap();
         assert_eq!(bytes() - before, stride);
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         context(game, &mut draw)
             .draw_model_instances(model, &[far, changed])
             .unwrap();
         let rewritten = render(game);
         assert_ne!(expected, rewritten);
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         context(game, &mut draw).draw_instance_group(group).unwrap();
         assert_eq!(rewritten, render(game));
-        assert_eq!(game.prepared_model_draws.borrow().len() * stride, stride);
+        assert_eq!(
+            game.render_cache.prepared_model_draws.borrow().len() * stride,
+            stride
+        );
         let pose = [
             0.5, 0.0, 0.0, 0.125, 0.0, 0.5, 0.0, 0.25, 0.0, 0.0, 0.5, 0.0,
         ];
@@ -262,7 +268,7 @@ fn persistent_groups_match_batch() {
             1.0, 0.0, 0.0, 0.225, 0.0, 0.5, 0.0, 0.25, 0.0, 0.0, 0.5, 0.0,
         ];
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         context(game, &mut draw)
             .draw_model_instances(model, &[precomposed])
             .unwrap();
@@ -275,10 +281,13 @@ fn persistent_groups_match_batch() {
         );
         assert_eq!(bytes(), count);
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         context(game, &mut draw).draw_instance_group(group).unwrap();
         assert_eq!(transformed, render(game));
-        assert_eq!(game.prepared_model_draws.borrow().len() * stride, stride);
+        assert_eq!(
+            game.render_cache.prepared_model_draws.borrow().len() * stride,
+            stride
+        );
         let mut outside = pose;
         outside[3] = 40.0;
         group.set_len(game, 0).unwrap();
@@ -292,10 +301,10 @@ fn persistent_groups_match_batch() {
             "newly exposed records use the current pose"
         );
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         context(game, &mut draw).draw_instance_group(group).unwrap();
         assert!(
-            game.prepared_model_draws.borrow().is_empty(),
+            game.render_cache.prepared_model_draws.borrow().is_empty(),
             "cull group-transformed bounds"
         );
         group
@@ -313,10 +322,10 @@ fn persistent_groups_match_batch() {
             .unwrap();
         group.set_len(game, 1).unwrap();
         draw.reset([30_000_000.0; 3], Mat4::IDENTITY, [0.0; 2]);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         context(game, &mut draw).draw_instance_group(group).unwrap();
         {
-            let staged = game.prepared_model_draws.borrow();
+            let staged = game.render_cache.prepared_model_draws.borrow();
             assert_eq!(staged.len(), 1);
             // Subtract world coordinates in f64: each fractional block survives.
             assert_eq!(staged[0].instance.model[3], [0.25, 0.5, 0.75, 1.0]);
@@ -431,7 +440,7 @@ fn persistent_groups_cpu_routes_and_lifetime() {
                 .unwrap();
             let mut expected = Vec::new();
             game.commit_model_instances(&mut batch, camera, &mut expected);
-            assert!(game.prepared_model_draws.borrow().is_empty());
+            assert!(game.render_cache.prepared_model_draws.borrow().is_empty());
             let expected_pixels = pixels(game, &expected);
             assert!(
                 expected_pixels
@@ -606,7 +615,7 @@ fn draw_model_instances_matches_cpu_pixels() {
             .unwrap();
         let mut entities = Vec::new();
         game.commit_model_instances(&mut draw, camera, &mut entities);
-        let staged = game.prepared_model_draws.borrow();
+        let staged = game.render_cache.prepared_model_draws.borrow();
         assert_eq!(staged.len(), 2, "the lit copies were not instanced");
         assert_eq!(staged[0].instance.light, 0x30F0);
         assert_eq!(staged[1].instance.light, 0xF030);
@@ -691,12 +700,12 @@ fn a_partial_tint_alpha_matches_on_tinted_faces_only() {
             .unwrap();
         let mut spare = Vec::new();
         game.commit_model_instances(&mut draw, camera, &mut spare);
-        let staged = game.prepared_model_draws.borrow();
+        let staged = game.render_cache.prepared_model_draws.borrow();
         let instance = staged[0].instance;
         let slot = staged[0].slot;
         let uploaded = staged[0].generation;
         drop(staged);
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         horizon_client::gfx::set_test_prepared_generation(None);
         let mut cpu_draw = WorldGeometry::default();
         cpu_draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
@@ -746,7 +755,7 @@ fn draw_model_instances_bakes_overflow_after_the_instanced_prefix() {
             .unwrap();
         let mut entities = Vec::new();
         game.commit_model_instances(&mut draw, camera, &mut entities);
-        let staged = game.prepared_model_draws.borrow();
+        let staged = game.render_cache.prepared_model_draws.borrow();
         assert_eq!(staged.len(), 1, "only the first copy fits the room");
         assert_eq!(staged[0].cpu_vertices, 0, "baked copies follow the prefix");
         let placed = staged[0].instance.model[3][0];
@@ -792,7 +801,7 @@ fn draw_model_instances_refuses_offscreen_and_over_budget() {
         let _restore = Restore;
         let model = grass(game);
         horizon_client::gfx::cap_prepared_instance_slots(16_384);
-        game.view_frustum = Some(horizon_client::gfx::test_frustum([
+        game.visibility.frustum = Some(horizon_client::gfx::test_frustum([
             glam::Vec4::new(-1.0, 0.0, 0.0, 4.0),
             glam::Vec4::W,
             glam::Vec4::W,
@@ -815,13 +824,13 @@ fn draw_model_instances_refuses_offscreen_and_over_budget() {
         let mut committed = Vec::new();
         game.commit_model_instances(&mut draw, DVec3::ZERO, &mut committed);
         assert_eq!(
-            game.prepared_model_draws.borrow().len(),
+            game.render_cache.prepared_model_draws.borrow().len(),
             1,
             "an accepted copy must be staged"
         );
         assert_eq!(draw.usage().instances_used, 0, "commit takes the copies");
         assert!(committed.is_empty(), "the staged copy is not also baked");
-        game.prepared_model_draws.borrow_mut().clear();
+        game.render_cache.prepared_model_draws.borrow_mut().clear();
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
         {
             let mut ctx = context(game, &mut draw);
@@ -839,16 +848,19 @@ fn draw_model_instances_refuses_offscreen_and_over_budget() {
             );
             ctx.draw_model_instances(model, &vec![near; 16_382])
                 .unwrap();
-            let staged = game.prepared_model_draws.borrow().len();
+            let staged = game.render_cache.prepared_model_draws.borrow().len();
             assert_eq!(
                 ctx.draw_model_instances(model, &[near, near]),
                 Err(InstanceError::CapacityExceeded)
             );
             assert_eq!(ctx.usage().instances_used, 16_383);
-            assert_eq!(game.prepared_model_draws.borrow().len(), staged);
+            assert_eq!(
+                game.render_cache.prepared_model_draws.borrow().len(),
+                staged
+            );
             ctx.draw_model_instances(model, &[near]).unwrap();
             assert_eq!(ctx.usage().instances_used, 16_384);
-            game.prepared_model_draws.borrow_mut().clear();
+            game.render_cache.prepared_model_draws.borrow_mut().clear();
             ctx.surface.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
             assert_eq!(
                 ctx.draw_model_instances(model, &vec![far; 16_385]),
@@ -971,13 +983,16 @@ fn fill_world_geometry_commits_an_accepted_batch() {
         );
         FILL_ARMED.store(false, Ordering::Relaxed);
         assert_eq!(
-            game.prepared_model_draws.borrow().len(),
+            game.render_cache.prepared_model_draws.borrow().len(),
             1,
             "fill_world_geometry must commit the accepted copy"
         );
         assert_eq!(draw.usage().instances_used, 0);
         assert_eq!(entities.len(), 4);
-        assert_eq!(game.prepared_model_draws.borrow()[0].cpu_vertices, 4);
+        assert_eq!(
+            game.render_cache.prepared_model_draws.borrow()[0].cpu_vertices,
+            4
+        );
     });
 }
 

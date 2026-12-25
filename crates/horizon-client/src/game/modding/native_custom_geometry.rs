@@ -46,15 +46,16 @@ impl Game<'_> {
     pub(in crate::game) fn refresh_debug_renderers(&mut self) {
         let renderers = mods::debug_renderers(self.options.execution_role);
         let reduced = self.reduced_debug_info();
-        self.debug_renderers = self
-            .debug_entries
+        self.diagnostics.renderers = self
+            .diagnostics
+            .entries
             .active_renderers(renderers, self.debug, reduced);
     }
     /// `DebugRenderer.emitGizmos`'s first half: a selection the list has not seen refreshes it.
     fn follow_debug_selection(&mut self) {
-        let version = self.debug_entries.enabled_version();
-        if self.debug_renderers_version != Some(version) {
-            self.debug_renderers_version = Some(version);
+        let version = self.diagnostics.entries.enabled_version();
+        if self.diagnostics.renderers_version != Some(version) {
+            self.diagnostics.renderers_version = Some(version);
             self.refresh_debug_renderers();
         }
     }
@@ -95,10 +96,10 @@ impl Game<'_> {
         self.native_submit_custom_geometry(&view, draw);
         self.follow_debug_selection();
         let control = mod_api::DebugRendererControl::new(builtin);
-        let hitboxes = ((builtin || !self.debug_renderers.is_empty())
+        let hitboxes = ((builtin || !self.diagnostics.renderers.is_empty())
             && mod_api::__private::enabled_listened(mod_api::HookId::DebugRendererView))
         .then(|| {
-            let mut hitboxes = std::mem::take(&mut self.debug_hitboxes);
+            let mut hitboxes = std::mem::take(&mut self.diagnostics.hitboxes);
             self.native_debug_hitboxes(alpha as f32, &mut hitboxes);
             hitboxes
         });
@@ -112,7 +113,7 @@ impl Game<'_> {
             );
         }
         let custom = mod_api::DebugRendererControl::new(false);
-        for id in &self.debug_renderers {
+        for id in &self.diagnostics.renderers {
             self.native_debug_renderer_draw(id, &view, draw);
             if let Some(hitboxes) = &hitboxes {
                 self.native_debug_renderer_view(id, &view, draw, hitboxes, &custom);
@@ -127,7 +128,7 @@ impl Game<'_> {
         );
         if let Some(mut hitboxes) = hitboxes {
             hitboxes.clear();
-            self.debug_hitboxes = hitboxes;
+            self.diagnostics.hitboxes = hitboxes;
         }
         gizmos
     }
@@ -220,7 +221,7 @@ impl Game<'_> {
         );
         // Glyphs new to the atlas upload with this frame (`Game::text_patches`), drawn or not: the
         // glyph cache already counts them as uploaded.
-        self.text_patches.borrow_mut().extend(patches);
+        self.render_cache.text_patches.borrow_mut().extend(patches);
         draw.atlas_quads(text.depth, &quads)
     }
     /// Submit quads drawn by a mod pipeline atomically: the handle is checked against the
@@ -332,7 +333,8 @@ impl Game<'_> {
             return Err(InstanceError::CapacityExceeded);
         }
         horizon_client::world_geometry::validate_instances(instances)?;
-        self.prepared_model_draws
+        self.render_cache
+            .prepared_model_draws
             .borrow_mut()
             .reserve(instances.len().min(16_384));
         self.draw_validated_model_instances(draw, model, instances)
@@ -369,12 +371,12 @@ impl Game<'_> {
         let gpu = !slot.translucent
             && !slot.block_state
             && super::native_block_entity_draw::prepared_route(
-                self.pack_ids.is_some(),
+                self.entity_frame.pack_ids.is_some(),
                 !self.native_shaders.picked.is_empty(),
                 uploaded,
                 fields.generation,
             );
-        let mut staged = self.prepared_model_draws.borrow_mut();
+        let mut staged = self.render_cache.prepared_model_draws.borrow_mut();
         let start = staged.len();
         let mut gpu_left = if gpu {
             self.prepared_copy_room(start as u64, instances.len())
@@ -393,7 +395,7 @@ impl Game<'_> {
                 bounds: slot.bounds,
             },
             instances,
-            self.view_frustum.as_ref(),
+            self.visibility.frustum.as_ref(),
             |index, copy| {
                 if slot.block_state || slot.translucent || (copy.color >> 24) < 0xff {
                     return self

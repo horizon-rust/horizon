@@ -75,8 +75,8 @@ impl Game<'_> {
         let menu = self.spectator_menu_if_needed();
         let live = Self::spectator_live_parts(
             self.remote.as_ref(),
-            &self.skin_downloads,
-            &self.skin_slots,
+            &self.skins.downloads,
+            &self.skins.slots,
             &self.gui.atlas,
         );
         let outcome = self
@@ -90,8 +90,8 @@ impl Game<'_> {
         let menu = self.spectator_menu_if_needed();
         let live = Self::spectator_live_parts(
             self.remote.as_ref(),
-            &self.skin_downloads,
-            &self.skin_slots,
+            &self.skins.downloads,
+            &self.skins.slots,
             &self.gui.atlas,
         );
         let outcome = self.spectator_gui.on_action_key(now, menu, &live);
@@ -106,8 +106,8 @@ impl Game<'_> {
         let now = self.spectator_now();
         let live = Self::spectator_live_parts(
             self.remote.as_ref(),
-            &self.skin_downloads,
-            &self.skin_slots,
+            &self.skins.downloads,
+            &self.skins.slots,
             &self.gui.atlas,
         );
         self.spectator_gui.on_mouse_scrolled(wheel, now, &live);
@@ -122,8 +122,8 @@ impl Game<'_> {
         let font = &self.gui.atlas.font;
         let live = Self::spectator_live_parts(
             self.remote.as_ref(),
-            &self.skin_downloads,
-            &self.skin_slots,
+            &self.skins.downloads,
+            &self.skins.slots,
             &self.gui.atlas,
         );
         let draws = self
@@ -137,8 +137,8 @@ impl Game<'_> {
         let (w, h) = (batch.width as i32, batch.height as i32);
         let live = Self::spectator_live_parts(
             self.remote.as_ref(),
-            &self.skin_downloads,
-            &self.skin_slots,
+            &self.skins.downloads,
+            &self.skins.slots,
             &self.gui.atlas,
         );
         let draws = self.spectator_gui.action(

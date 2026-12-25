@@ -627,7 +627,7 @@ impl Game<'_> {
         // GameRenderer.resetData and narrator.clear (Minecraft.disconnect).
         self.item_activation.reset();
         // Kept mod block entity geometry belongs to the world leaving.
-        self.kept_block_entities.get_mut().clear();
+        self.render_cache.kept_block_entities.get_mut().clear();
         self.mod_view_distances.take();
         self.clear_narrator();
         // updateLevelInEngines(null): every sound stops and the music manager
@@ -655,7 +655,7 @@ impl Game<'_> {
         }
         self.close_udp_sockets();
         if let Some(mut r) = self.remote.take() {
-            self.sky_darken_memo.set(None);
+            self.visibility.sky_darken_memo.set(None);
             r.session.disconnect();
         }
         self.set_server_items(None);

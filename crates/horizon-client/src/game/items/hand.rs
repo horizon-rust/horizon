@@ -350,10 +350,10 @@ impl Game<'_> {
     /// (`shows_held_stack`) until the hand shows the held stack again.
     pub(super) fn hand_stack_replaced(&mut self, slot: usize) {
         if slot == self.selected {
-            self.hands_replaced[0] = true;
+            self.hand_render.replaced[0] = true;
         }
         if slot == super::shield::OFFHAND_SLOT {
-            self.hands_replaced[1] = true;
+            self.hand_render.replaced[1] = true;
         }
     }
     /// Opening a screen stops breaking before the next game tick (which may pause).
@@ -450,7 +450,7 @@ impl Game<'_> {
     /// `Player.resetAttackStrengthTicker`.
     pub(super) fn reset_attack_strength(&mut self) {
         self.attack_ticks = 0;
-        self.hand_strength.reset();
+        self.hand_render.strength.reset();
     }
     /// `Minecraft.tick`'s `pick`, then `handleKeybinds`' number keys: the
     /// tick's clicks act on what the item held before the keys picked (a
@@ -1019,7 +1019,7 @@ impl Game<'_> {
             _ => false,
         };
         if (swung && spent) || (!using && self.using.is_some() && after.is_some()) {
-            self.heights.item_used(hand);
+            self.hand_render.heights.item_used(hand);
         }
         Ok(())
     }
@@ -1031,7 +1031,7 @@ impl Game<'_> {
         // (`isControlledCamera`) the hands ease toward it; the branch for a
         // server-attached camera skips the ease.
         if self.player.is_some() && self.controls_camera() {
-            self.sway.tick_wrapped(self.pitch, self.yaw);
+            self.hand_render.sway.tick_wrapped(self.pitch, self.yaw);
         }
         self.swing.tick();
         self.sync_swing_mirror();
@@ -1051,8 +1051,8 @@ impl Game<'_> {
             item: s.item.to_string(),
             rest: format!("{} {} {:?}", s.count, s.damage, s.extra),
         });
-        let changed = self.hand_strength.main_hand_changed(&held);
-        if self.hand_strength.tick(held) {
+        let changed = self.hand_render.strength.main_hand_changed(&held);
+        if self.hand_render.strength.tick(held) {
             self.attack_ticks = 0;
         }
         if changed {
@@ -1063,8 +1063,8 @@ impl Game<'_> {
         let next = [(self.selected, main), (OFFHAND, self.offhand.clone())];
         let mut changed = [false; 2];
         for h in 0..2 {
-            let replaced = self.hands_replaced[h];
-            let mut same = shows_held_stack(&self.visible_hands[h], &next[h], replaced);
+            let replaced = self.hand_render.replaced[h];
+            let mut same = shows_held_stack(&self.hand_render.visible[h], &next[h], replaced);
             // `shouldInstantlyReplaceVisibleItem`'s other half: a held stack
             // whose model plays no swap animation is shown at once.
             if !same
@@ -1080,22 +1080,22 @@ impl Game<'_> {
             }
             self.reequip_part(h, &next[h], &mut same);
             if same {
-                self.visible_hands[h] = next[h].clone();
-                self.hands_replaced[h] = false;
+                self.hand_render.visible[h] = next[h].clone();
+                self.hand_render.replaced[h] = false;
             }
             changed[h] = !same;
         }
         let speed = self.main_hand_attack_speed();
-        let replace = self.heights.tick_with(
+        let replace = self.hand_render.heights.tick_with(
             self.hands_busy(),
-            self.hand_strength.swap_scale(1.0, speed),
+            self.hand_render.strength.swap_scale(1.0, speed),
             changed,
             self.pvp_legacy_look(),
         );
         for h in 0..2 {
             if replace[h] {
-                self.visible_hands[h] = next[h].clone();
-                self.hands_replaced[h] = false;
+                self.hand_render.visible[h] = next[h].clone();
+                self.hand_render.replaced[h] = false;
             }
         }
     }
@@ -1108,7 +1108,7 @@ impl Game<'_> {
         let Some(stack) = &held.1 else {
             return;
         };
-        let visible = &self.visible_hands[h];
+        let visible = &self.hand_render.visible[h];
         if visible.0 == held.0 && visible.1.as_ref() == Some(stack) {
             return;
         }
@@ -1144,16 +1144,16 @@ impl Game<'_> {
     /// or the replay player's visible stacks.
     pub(super) fn reset_studio_hand_state(&mut self) {
         let main = self.inventory.get(self.selected).cloned().flatten();
-        self.visible_hands = [(self.selected, main), (OFFHAND, self.offhand.clone())];
-        self.hands_replaced = [false; 2];
-        self.heights = horizon_client::first_person::HandHeights {
+        self.hand_render.visible = [(self.selected, main), (OFFHAND, self.offhand.clone())];
+        self.hand_render.replaced = [false; 2];
+        self.hand_render.heights = horizon_client::first_person::HandHeights {
             main: 1.0,
             old_main: 1.0,
             off: 1.0,
             old_off: 1.0,
         };
         self.swing = Default::default();
-        self.sway = Default::default();
+        self.hand_render.sway = Default::default();
     }
 
     /// `LocalPlayer.raycastHitResult` with a server camera. The active stack
@@ -1471,8 +1471,8 @@ impl Game<'_> {
     /// The visible main- and off-hand items.
     pub(super) fn visible_hand_items(&self) -> [Option<ItemStack>; 2] {
         [
-            self.visible_hands[0].1.clone(),
-            self.visible_hands[1].1.clone(),
+            self.hand_render.visible[0].1.clone(),
+            self.hand_render.visible[1].1.clone(),
         ]
     }
 }
@@ -1557,7 +1557,7 @@ impl HandWorld for GameHands<'_, '_> {
         self.game.creative
     }
     fn cannot_attack(&mut self) -> bool {
-        let ticker = self.game.hand_strength.ticker;
+        let ticker = self.game.hand_render.strength.ticker;
         self.game.cannot_attack_with_item(ticker, 0)
     }
     fn piercing_weapon(&mut self) -> bool {
@@ -1580,7 +1580,7 @@ impl HandWorld for GameHands<'_, '_> {
         if let Some(sound) = self.game.jab() {
             self.game.play_at_feet(sound);
         }
-        self.game.hand_strength.reset_attack();
+        self.game.hand_render.strength.reset_attack();
     }
     fn attack_entity(&mut self) -> bool {
         self.game.attack()
@@ -1646,7 +1646,7 @@ impl HandWorld for GameHands<'_, '_> {
         UseResult::Pass
     }
     fn item_used(&mut self, hand: Hand) {
-        self.game.heights.item_used(hand);
+        self.game.hand_render.heights.item_used(hand);
     }
     fn release_using(&mut self) {}
 }
