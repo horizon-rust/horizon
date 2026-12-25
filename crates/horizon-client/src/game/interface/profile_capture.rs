@@ -720,16 +720,19 @@ impl Game<'_> {
             let mut stop = (reason, bench);
             if let Some(pending) = self.profile.memory_pending.take() {
                 if pending.label != "stop" {
-                    let server = pending.answer;
-                    let server = server.and_then(|a| a.recv_timeout(MEMORY_ANSWER_WAIT).ok());
-                    self.write_memory_snapshot(pending.t, &pending.label, server);
+                    let server = pending.server.unwrap_or_else(|| {
+                        let answer = pending.answer;
+                        answer.and_then(|a| a.recv_timeout(MEMORY_ANSWER_WAIT).ok())
+                    });
+                    // Whatever was walked is dropped: the closing frame walks the rest at once.
+                    self.write_memory_snapshot(pending.t, &pending.label, server, None);
                 }
                 stop = pending.stop.unwrap_or(stop);
             }
             let (reason, bench) = stop;
             let server = self.ask_server_side();
             let server = server.and_then(|a| a.recv_timeout(MEMORY_ANSWER_WAIT).ok());
-            self.write_memory_snapshot(t, "stop", server);
+            self.write_memory_snapshot(t, "stop", server, None);
             return self.end_capture(reason, bench);
         }
         match &mut self.profile.memory_pending {

@@ -1606,7 +1606,7 @@ impl Chunk {
     pub fn census(
         &self,
         census: &mut ColumnCensus,
-        seen: &mut crate::fast_hash::FxHashSet<*const Section>,
+        seen: &mut crate::fast_hash::FxHashSet<usize>,
     ) {
         census.columns += 1;
         census.sections += self.sections.len();
@@ -1618,7 +1618,7 @@ impl Chunk {
             .count()
             * std::mem::size_of::<[i16; 256]>();
         for section in &self.sections {
-            if !seen.insert(Arc::as_ptr(section)) {
+            if !seen.insert(Arc::as_ptr(section) as usize) {
                 continue;
             }
             census.unique_sections += 1;
