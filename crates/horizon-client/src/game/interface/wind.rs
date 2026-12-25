@@ -682,7 +682,7 @@ impl Game<'_> {
         // each swapped in as the player. In a guest's turn (a mace's wind
         // burst) the player is that guest.
         let own = self.wind_push_player(center, radius, multiplier, src, blocks);
-        let mut pushed: Vec<_> = self.lan_acting.zip(own).into_iter().collect();
+        let mut pushed: Vec<_> = self.actor.connection.zip(own).into_iter().collect();
         {
             let guests = self.wind_reach_guests(center, radius);
             for conn in guests {
@@ -936,7 +936,7 @@ impl Game<'_> {
         // In a guest's turn (their charge landing, their mace's burst) the
         // host holds the other players (`as_guest`): the burst waits for the
         // turn to end so that it reaches every player, the guest too.
-        if self.lan_acting.is_some() && self.lan.is_none() {
+        if self.actor.connection.is_some() && self.lan.is_none() {
             self.creatures.wind_bursts.push(Burst {
                 center,
                 radius,
@@ -1092,7 +1092,7 @@ impl Game<'_> {
             let extinguished = self.with_level(|b, level, ticks| {
                 b.extinguish_candle(level, ticks, BlockPos::new(pos[0], pos[1], pos[2]))
             });
-            if extinguished && self.lan_acting.is_none() {
+            if extinguished && self.actor.connection.is_none() {
                 self.candle_smoke(pos, state);
             }
             self.process_level_events()?;

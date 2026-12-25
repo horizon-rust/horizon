@@ -46,7 +46,8 @@ impl Game<'_> {
         let delta = Vec3::new(x, y, z);
         match target {
             Target::Player => self
-                .lan_acting
+                .actor
+                .connection
                 .is_some_and(|conn| self.move_acting_player(conn, delta)),
             Target::Guest(conn) => {
                 if self
@@ -371,7 +372,7 @@ impl Game<'_> {
         mover: horizon_world::entity_move::MoverType,
     ) -> Option<[f64; 3]> {
         let conn = match target {
-            Target::Player => self.lan_acting?,
+            Target::Player => self.actor.connection?,
             Target::Guest(conn) => conn,
             _ => return None,
         };
@@ -391,7 +392,7 @@ impl Game<'_> {
             entity_move::MoverType,
             ground_support::{GroundState, find_supporting_block},
         };
-        let acting = self.lan_acting == Some(conn);
+        let acting = self.actor.connection == Some(conn);
         let guests = &self.lan.as_ref()?.hub.guests;
         let idx = guests.connection_index(conn)?;
         let guest = &guests[idx];
@@ -753,7 +754,7 @@ impl Game<'_> {
             },
             Some(t @ (Target::Player | Target::Guest(_))) => {
                 let conn = match t {
-                    Target::Player => self.lan_acting,
+                    Target::Player => self.actor.connection,
                     Target::Guest(conn) => Some(conn),
                     _ => None,
                 };
@@ -808,7 +809,7 @@ impl Game<'_> {
             }
             Some(t @ (Target::Player | Target::Guest(_))) => {
                 let conn = match t {
-                    Target::Player => self.lan_acting,
+                    Target::Player => self.actor.connection,
                     Target::Guest(conn) => Some(conn),
                     _ => None,
                 };
@@ -907,7 +908,7 @@ impl Game<'_> {
                 // The acting guest's record is what other players' flags and the guest's own
                 // tick read, so it moves with the swapped-in body.
                 if set
-                    && let Some(conn) = self.lan_acting
+                    && let Some(conn) = self.actor.connection
                     && let Some(host) = self.lan.as_mut()
                 {
                     let _ = host
@@ -942,7 +943,7 @@ impl Game<'_> {
         change: impl FnOnce(Vec3) -> Vec3,
     ) -> bool {
         let conn = match target {
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             Target::Guest(conn) => Some(conn),
             _ => None,
         };

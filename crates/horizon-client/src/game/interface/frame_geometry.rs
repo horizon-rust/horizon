@@ -1050,7 +1050,7 @@ mod legacy_block_tests {
             // A raised off-hand shield still transitions into Legacy sword blocking even if an
             // earlier interaction in the same hold set suppression.
             game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-            game.using = Some((crate::game::shield::OFFHAND_SLOT, 1));
+            game.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 1));
             assert!(
                 game.legacy_sword_blocking(
                     game.inventory[game.selected].as_ref(),
@@ -1058,7 +1058,7 @@ mod legacy_block_tests {
                 ),
                 "an active off-hand shield must override earlier hold suppression"
             );
-            game.using = None;
+            game.item_use.active = None;
             game.offhand = None;
 
             // Scrolling to slot 1 and back to slot 0 before the next hand tick clears suppression.

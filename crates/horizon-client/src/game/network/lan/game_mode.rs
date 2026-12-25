@@ -107,7 +107,7 @@ impl Game<'_> {
     /// `/gamemode` changes theirs (`ServerPlayer.setGameMode`), so that the
     /// end of the turn keeps it. How many it switched.
     fn enforce_guest_modes(&mut self, mode: i32) -> i32 {
-        let acting = self.lan_acting.map(|conn| (conn, self.mode_id()));
+        let acting = self.actor.connection.map(|conn| (conn, self.mode_id()));
         let Some(host) = self.lan.as_mut() else {
             return 0;
         };

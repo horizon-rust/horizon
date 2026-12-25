@@ -8,14 +8,15 @@ impl Game<'_> {
     /// `sendOverlayMessage` (the action bar), else `sendSystemMessage` (chat).
     /// A guest gets a packet, so its own client translates it.
     pub(super) fn tell_sleeper(&mut self, key: &str, fallback: &str, overlay: bool) {
-        if self.lan_acting.is_some() {
-            self.guest_packets
-                .push(horizon_protocol::packets::play::Clientbound::SystemChat(
+        if self.actor.connection.is_some() {
+            self.guest_outbox.packets.push(
+                horizon_protocol::packets::play::Clientbound::SystemChat(
                     horizon_protocol::packets::play::SystemChat {
                         content: horizon_protocol::text::translatable(key, &[]),
                         overlay,
                     },
-                ));
+                ),
+            );
         } else if overlay {
             self.message = Some((self.translate_with_fallback(key, fallback), Instant::now()));
         } else {

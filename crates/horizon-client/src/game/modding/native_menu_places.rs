@@ -163,7 +163,7 @@ impl Game<'_> {
             .ok_or(MenuSlotBackRefusal::NoPlayerOrWindow)?;
         // During the player's own turn their hands are swapped into the level in place, and
         // their record holds what the turn swapped out.
-        let acting = self.lan_acting_uuid == Some(uuid) && !self.lan_acting_fake;
+        let acting = self.actor.uuid == Some(uuid) && !self.actor.fake;
         // The stacks the held places are bound to, as they are now.
         let mut held = [None, None];
         for place in &places {

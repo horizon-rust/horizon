@@ -469,7 +469,7 @@ impl Game<'_> {
     pub(in crate::game) fn causing_abilities(&self, causing: Option<Target>) -> (bool, bool) {
         match causing {
             Some(Target::Player) => (self.creative, self.may_build()),
-            Some(Target::Guest(conn)) if self.lan_acting == Some(conn) => {
+            Some(Target::Guest(conn)) if self.actor.connection == Some(conn) => {
                 (self.creative, self.may_build())
             }
             Some(Target::Guest(conn)) => self
@@ -722,8 +722,8 @@ impl Game<'_> {
     /// send on (vanilla's integrated client handler for both packets is a
     /// no-op), and a fake player never reads its queue.
     fn send_combat_transition(&mut self, packet: horizon_protocol::packets::play::Clientbound) {
-        if self.lan_acting.is_some() {
-            self.guest_packets.push(packet);
+        if self.actor.connection.is_some() {
+            self.guest_outbox.packets.push(packet);
         }
     }
 
@@ -939,7 +939,7 @@ impl Game<'_> {
             if let Some(tenths) = damage_taken_award(amount) {
                 self.award_custom_stat("damage_taken", tenths);
             }
-            if let Some(victim_conn) = self.lan_acting
+            if let Some(victim_conn) = self.actor.connection
                 && self.lan.as_ref().is_some_and(|h| h.hub.recorder_active())
             {
                 let victim_pos = self
@@ -955,10 +955,10 @@ impl Game<'_> {
                             | u128::from(u[3] as u32)
                     })
                 });
-                let victim_part = self.lan_acting_uuid.map(|uuid| {
+                let victim_part = self.actor.uuid.map(|uuid| {
                     horizon_client::lan::prediction::window::Participant {
                         uuid,
-                        name: self.lan_acting_name.clone().unwrap_or_default(),
+                        name: self.actor.name.clone().unwrap_or_default(),
                         entity_id: self
                             .lan
                             .as_ref()
@@ -1063,7 +1063,7 @@ impl Game<'_> {
     /// `guest_die`, unchanged. Nobody acting (a fixture's in-place player)
     /// is not a production turn and drains nothing here.
     pub(in crate::game) fn acting_is_integrated_owner(&self) -> bool {
-        match self.lan_acting {
+        match self.actor.connection {
             None => false,
             Some(conn) => self.conn_is_integrated_owner(conn),
         }
@@ -1202,7 +1202,7 @@ impl Game<'_> {
     /// `conn` between turns, or none for the host while a guest acts (their
     /// hotbar slot is kept by the swap).
     pub(super) fn player_main_hand_custom_name(&self, player: Option<u32>) -> Option<Text> {
-        if player == self.lan_acting {
+        if player == self.actor.connection {
             return self.main_hand_custom_name();
         }
         let g = self.lan.as_ref()?.hub.guest(player?)?;
@@ -1383,7 +1383,7 @@ impl Game<'_> {
         let player = match killer {
             Some(Some(conn)) => Some((u32::MAX - 1 - conn, self.target_name(Target::Guest(conn)))),
             Some(None) => Some((u32::MAX, self.target_name(Target::Player))),
-            None if self.player.is_some() || self.lan_acting.is_some() => {
+            None if self.player.is_some() || self.actor.connection.is_some() => {
                 Some((u32::MAX, self.target_name(Target::Player)))
             }
             None => None,

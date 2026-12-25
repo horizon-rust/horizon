@@ -188,7 +188,7 @@ fn entity_and_player_attachments_stay_on_commit_and_go_back_on_abort() {
         // Written while the guest's state is swapped in for their turn, aborted after it
         // is swapped back out: the guest's own map is put back.
         game.open_storage_transaction();
-        game.lan_acting_uuid = Some(guest);
+        game.actor.uuid = Some(guest);
         std::mem::swap(
             &mut game.player_state.attachments,
             game.lan
@@ -211,7 +211,7 @@ fn entity_and_player_attachments_stay_on_commit_and_go_back_on_abort() {
                 .attachments_mut(conn)
                 .unwrap(),
         );
-        game.lan_acting_uuid = None;
+        game.actor.uuid = None;
         game.close_storage_transaction(false);
         let host: &mut dyn ServerHost = game;
         assert_eq!(energy(host, player), Some(40));

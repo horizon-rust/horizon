@@ -98,7 +98,7 @@ impl Game<'_> {
                     m.nav_stop();
                 }
                 if tamed {
-                    self.set_event_ai_target(self.mobs[index].id, None, self.lan_acting);
+                    self.set_event_ai_target(self.mobs[index].id, None, self.actor.connection);
                 }
                 let sound = nautilus::eat_sound(&self.mobs[index]);
                 // TamableAnimal.spawnTamingParticles (entity event 7 or 6).
@@ -192,9 +192,9 @@ impl Game<'_> {
                 m.extra.love_player = true;
                 // Animal.setInLove: the feeder, saved as LoveCause.
                 m.extra.love_cause = Some(cause);
-                self.mob_credit.love_cause.insert(id, self.lan_acting);
+                self.mob_credit.love_cause.insert(id, self.actor.connection);
                 let kind = self.mobs[index].kind.id.clone();
-                self.native_entity_enter_love_mode(id, &kind, self.lan_acting_uuid);
+                self.native_entity_enter_love_mode(id, &kind, self.actor.uuid);
             }
             self.use_nautilus_food(item);
             if let Some(index) = self.feeding_animal_index(index, id) {

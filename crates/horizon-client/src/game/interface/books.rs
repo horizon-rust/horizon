@@ -303,10 +303,11 @@ impl Game<'_> {
         } else {
             stack
         };
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             if written {
                 let hand = i32::from(self.hand == Hand::Off);
-                self.guest_packets
+                self.guest_outbox
+                    .packets
                     .push(C::OpenBook(play::OpenBook { hand }));
             }
         } else if let Some(screen) = self.book_screen(stack) {
@@ -584,7 +585,8 @@ impl Game<'_> {
     /// the written book its writer signed.
     fn write_book(&mut self, slot: usize, pages: Vec<String>, title: Option<String>) {
         let author = self
-            .lan_acting_name
+            .actor
+            .name
             .clone()
             .unwrap_or_else(|| super::chat::PLAYER_NAME.to_owned());
         let Some(stack) = self
@@ -638,9 +640,7 @@ impl Game<'_> {
             let writable = g
                 .stack_in(p.slot as usize)
                 .is_some_and(|stack| &*stack.item == "minecraft:writable_book");
-            if writable
-                && let (Some(player), Some(name)) = (g.lan_acting_uuid, g.lan_acting_name.clone())
-            {
+            if writable && let (Some(player), Some(name)) = (g.actor.uuid, g.actor.name.clone()) {
                 g.native_player_edit_book(
                     player,
                     &name,
@@ -1240,7 +1240,7 @@ impl Game<'_> {
         }
         let mut one = self.one_from_hand(book);
         // `LecternBlockEntity.setBook` from `placeBook`: the placer is the context.
-        let placer = match self.lan_acting {
+        let placer = match self.actor.connection {
             Some(conn) => Some(Target::Guest(conn)),
             None => self.player.is_some().then_some(Target::Player),
         };
@@ -1264,7 +1264,7 @@ impl Game<'_> {
         self.audio
             .play("minecraft:item.book.put", Some(at), 1.0, 1.0);
         self.container_changed(key);
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_insert_lectern_book(player, &name, pos, &book.item);
         }
         true
@@ -1342,8 +1342,8 @@ impl Game<'_> {
                 matches!(self.world.block_entities.get(&key),
                 Some(BlockEntity::Lectern(l)) if l.book.is_none())
             }),
-            self.lan_acting_uuid,
-            self.lan_acting_name.clone(),
+            self.actor.uuid,
+            self.actor.name.clone(),
         ) {
             self.native_player_take_lectern_book(player, &name, [key.0, key.1, key.2], &book.item);
         }
@@ -1479,8 +1479,7 @@ impl Game<'_> {
             self.lectern_pulses.push((key, 2));
             self.level_event_at(1043, [key.0, key.1, key.2], 0);
             self.container_changed(key);
-            if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
-            {
+            if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
                 self.native_player_lectern_page_change(
                     player,
                     &name,

@@ -5653,7 +5653,7 @@ mod held_break_slot_tests {
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.0, 70.0, 0.0)).unwrap());
         game.set_mode_id(0);
         // Stage an acting guest: break events are queued instead of rendering local crumbs.
-        game.lan_acting = Some(1);
+        game.actor.connection = Some(1);
         game.hand = Hand::Off;
         let main = ItemStack::new("minecraft:stick", 3);
         game.inventory[game.selected] = Some(main.clone());
@@ -5665,11 +5665,11 @@ mod held_break_slot_tests {
         game.offhand = Some(ItemStack::new("minecraft:flint_and_steel", 1));
         game.damage_held_in_slot(1, EquipmentSlot::OffHand);
         assert_eq!(game.offhand.as_ref().unwrap().damage, 1);
-        assert!(game.guest_equipment_breaks.is_empty());
+        assert!(game.guest_outbox.equipment_breaks.is_empty());
         // `hurtAndBreak(1, player, hand.asEquipmentSlot())`: the default
         // break slot is the acting hand's, explicit or not.
         for (explicit, event) in [(true, 48), (false, 48)] {
-            game.guest_equipment_breaks.clear();
+            game.guest_outbox.equipment_breaks.clear();
             let mut tool = ItemStack::new("minecraft:flint_and_steel", 1);
             tool.damage = max - 1;
             game.offhand = Some(tool);
@@ -5680,17 +5680,17 @@ mod held_break_slot_tests {
             }
             assert!(game.offhand.is_none());
             assert_eq!(game.inventory[game.selected], Some(main.clone()));
-            assert_eq!(game.guest_equipment_breaks, [event]);
+            assert_eq!(game.guest_outbox.equipment_breaks, [event]);
         }
         // The main hand acting still reports the main-hand slot.
-        game.guest_equipment_breaks.clear();
+        game.guest_outbox.equipment_breaks.clear();
         game.hand = Hand::Main;
         let mut tool = ItemStack::new("minecraft:flint_and_steel", 1);
         tool.damage = max - 1;
         game.inventory[game.selected] = Some(tool);
         game.damage_held(1);
         assert!(game.inventory[game.selected].is_none());
-        assert_eq!(game.guest_equipment_breaks, [47]);
+        assert_eq!(game.guest_outbox.equipment_breaks, [47]);
         game.inventory[game.selected] = Some(main);
         game.hand = Hand::Off;
         game.set_mode_id(1);

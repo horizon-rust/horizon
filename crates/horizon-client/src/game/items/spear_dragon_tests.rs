@@ -67,7 +67,7 @@ fn a_jab_stabs_every_part_of_the_dragon_it_meets() {
 #[ignore = "daily"]
 fn a_charge_stabs_the_dragon_once_through_its_body() {
     facing_the_dragon(|game, spear| {
-        game.using = Some((game.selected, 0));
+        game.item_use.active = Some((game.selected, 0));
         // 0.3 blocks a tick along the view: 6 blocks a second, past the damage's
         // 4.6 and the knockback's 5.1. The iron spear's delay is 12 ticks.
         game.previous_position = Vec3::new(0.5, 64.0, 0.2);
@@ -122,7 +122,7 @@ fn spear_jab_and_charge_break_a_vulnerable_crystal_without_wear() {
                 game.crystals.push(crystal);
             }
             if charge {
-                game.using = Some((game.selected, 0));
+                game.item_use.active = Some((game.selected, 0));
                 game.previous_position = Vec3::new(0.5, 64.0, 0.2);
                 game.spear_tick(&spear, 12);
             } else {

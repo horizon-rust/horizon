@@ -1510,13 +1510,7 @@ struct Game<'a> {
     mob_credit: world_state::MobCredit,
     /// Client-ticked block-entity animation state (`game/blocks/block_entity_anims.rs`).
     be_anims: horizon_client::block_entity_anim::BlockEntityAnims,
-    /// Item being used (eaten): hotbar slot and ticks used.
-    using: Option<(usize, u32)>,
-    /// `getUseDuration` at the use's start, as a mod left it (`game/items/item_use.rs`).
-    use_duration: i32,
-    /// What that use began with (`useItem`) and whether a mod set its ticks left
-    /// (`game/items/item_use.rs`).
-    use_start: using_item::UseStart,
+    item_use: turn_state::ItemUse,
     /// The crossbow charge's start and middle loading sounds played (`game/items/crossbow.rs`):
     /// each charge plays each once, however far a mod's tick moved the charge at a time.
     crossbow_sounds: [bool; 2],
@@ -2037,7 +2031,7 @@ struct Game<'a> {
     /// `ContainerOpenersCounter`: how many players (the host and the guests)
     /// have each chest open.
     lid_openers: HashMap<(i32, i32, i32), i32>,
-    lan_acting: Option<u32>,
+    actor: turn_state::ActingGuest,
     /// A mod asked for the command trees again (`native_refresh_commands`):
     /// the next server tick asks every mod for its commands and resends them.
     native_commands: native_server::NativeCommandState,
@@ -2069,32 +2063,15 @@ struct Game<'a> {
     /// Where a player's break puts the block's own drops instead of popping
     /// them (`PlayerRef::destroy_block` with `into_inventory`).
     break_collect: Option<Vec<ItemStack>>,
-    /// The name of the guest `lan_acting` acts for (`Player.getName`).
-    lan_acting_name: Option<String>,
-    /// Their UUID (`Player.getUUID`).
-    lan_acting_uuid: Option<u128>,
     /// Where the mods refused to prime TNT: the sound and game event the level
     /// queued right after the prime are dropped (`prime_tnt_event`).
     tnt_refused: Option<BlockPos>,
-    /// Their permission level: an op's above 0 (`PlayerList.isOp`).
-    lan_acting_permission: Option<u8>,
-    /// The spawn protection radius that holds the acting guest back
-    /// (`DedicatedServer.isUnderSpawnProtection` before the position test):
-    /// None for an operator, without operators, or off a dedicated server.
-    lan_acting_spawn_protection: Option<i32>,
-    /// Their entity id, which the hub (often taken out of `lan` while they
-    /// act) would otherwise have to be asked for.
-    lan_acting_entity: Option<u32>,
     /// The host player's (UUID, entity id) while `lan_guest_views` swaps the
     /// host body out for a guest's view: the host is then in neither the
     /// guest list nor the body in place, so a hurt record naming the host
     /// by entity id resolves through this (`hurt_mob_who`). Set only
     /// around one guest view, restored after.
     guest_view_host: Option<([i32; 4], u32)>,
-    /// Whether the player currently swapped into the game is connectionless.
-    lan_acting_fake: bool,
-    /// Whether the player currently swapped into the game is the hidden virtual operator.
-    lan_acting_virtual_operator: bool,
     /// The acting guest has a delayed destroy standing: `ServerPlayerGameMode.tick` runs that
     /// branch instead of the dig's, so its dig sends no level event 2019 or 2020 this tick.
     lan_dig_events_held: bool,
@@ -2102,25 +2079,7 @@ struct Game<'a> {
     fake_action: std::sync::Arc<native_server::FakeAction>,
     /// Command feedback to forward to a guest.
     chat_capture: Option<Vec<horizon_client::text::Text>>,
-    /// Packets for the guest acting now, sent once its action returns.
-    guest_packets: Vec<horizon_protocol::packets::play::Clientbound>,
-    /// The acting guest's cooldowns, as (item, ticks): their packet needs the
-    /// hub's item registry, which the guest's turn does not hold.
-    guest_cooldowns: Vec<(Arc<str>, i32)>,
-    /// The acting guest's own entity events (`ServerPlayer.connection.send`),
-    /// sent with their entity id, which the guest's turn does not hold.
-    guest_entity_events: Vec<i8>,
-    /// The acting guest's equipment breaks (`onEquippedItemBroken`'s entity
-    /// events), broadcast with their entity id once their turn ends.
-    guest_equipment_breaks: Vec<i8>,
-    /// `Level.playSound(player, …)` of the acting guest (event, position,
-    /// volume, pitch and the `SoundSource` the vanilla caller names): sent to
-    /// everyone near but that guest, whose own client plays it.
-    guest_level_sounds: Vec<(String, [f64; 3], f32, f32, mod_api::SoundSource)>,
-    /// `Player.playSound` of the acting guest (event, position, volume,
-    /// pitch): `level.playSound(player, ...)` leaves the guest out, whose
-    /// own client plays it.
-    guest_player_sounds: Vec<(String, [f64; 3], f32, f32)>,
+    guest_outbox: turn_state::GuestOutbox,
     /// Sounds bound to an entity this tick, for the players (`game/interface/level_sounds.rs`).
     bound_sounds: Vec<level_sounds::BoundSound>,
     /// `broadcastToAdmins` lines a guest's command queued, sent once it
@@ -2558,7 +2517,8 @@ impl Game<'_> {
         let glider = self.glider_worn();
         let sleeping = self.sleeping.is_some();
         let item_in_use = self
-            .using
+            .item_use
+            .active
             .and_then(|(slot, _)| {
                 if slot == shield::OFFHAND_SLOT {
                     self.offhand.as_ref()
@@ -2856,7 +2816,7 @@ impl Game<'_> {
     }
     /// The UUID of the player acting: the guest whose turn it is, else the host.
     pub(super) fn acting_player_uuid(&mut self) -> [i32; 4] {
-        match self.lan_acting_uuid {
+        match self.actor.uuid {
             Some(guest) => horizon_client::lan::playerdata::uuid_ints(guest),
             None => self.level.ensure_player_uuid(),
         }
@@ -3041,7 +3001,7 @@ impl Game<'_> {
         } else {
             Default::default()
         };
-        let building_player_boxes = (players && self.lan_acting.is_some()).then(|| {
+        let building_player_boxes = (players && self.actor.connection.is_some()).then(|| {
             self.guest_turns
                 .building_boxes
                 .boxes(self.dim, self.lan.as_ref())
@@ -3270,8 +3230,8 @@ impl Game<'_> {
             client_side: self.remote.is_some(),
             client_block_changes: Vec::new(),
             native_authoritative,
-            native_player: self.lan_acting_uuid,
-            native_player_entity: self.lan_acting_entity.map(|id| id as i32),
+            native_player: self.actor.uuid,
+            native_player_entity: self.actor.entity.map(|id| id as i32),
             debug: self.world_debug,
             native_sounds: &mut self.creatures.lan_sounds,
             loop_context: &self.loop_context,
@@ -4264,7 +4224,7 @@ impl Game<'_> {
                 LevelEvent::BlockEvent {
                     kind: "candle_smoke",
                     ..
-                } if self.lan_acting.is_some() => {}
+                } if self.actor.connection.is_some() => {}
                 LevelEvent::BlockEvent {
                     pos,
                     state,
@@ -4355,7 +4315,7 @@ impl Game<'_> {
                 | "minecraft:test_block"
                 | "minecraft:test_instance_block"
         ) {
-            if self.remote.is_none() && self.lan_acting.is_none() {
+            if self.remote.is_none() && self.actor.connection.is_none() {
                 self.open_block_editor_if_editable(key);
             }
             return;
@@ -4438,7 +4398,7 @@ impl Game<'_> {
             return;
         }
         // Guest hand-offs count only after the menu is installed.
-        if self.container == Some(key) && self.lan_acting.is_none() && !self.spectator() {
+        if self.container == Some(key) && self.actor.connection.is_none() && !self.spectator() {
             self.mod_container_opener_changed(key, true, Some(horizon_client::mobs::Who::Player));
             if self.container != Some(key) {
                 return;
@@ -4756,7 +4716,7 @@ impl Game<'_> {
         };
         let group = horizon_client::cooldowns::group(stack, default.as_ref());
         let mut cancel = false;
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_item_cooldown(
                 player,
                 &name,
@@ -4767,16 +4727,16 @@ impl Game<'_> {
         }
         if !cancel {
             self.add_cooldown(group, component.ticks());
-        } else if self.lan_acting.is_some() {
+        } else if self.actor.connection.is_some() {
             // The guest's client started the cooldown itself; 0 ends it there.
-            self.guest_cooldowns.push((group, 0));
+            self.guest_outbox.cooldowns.push((group, 0));
         }
     }
     /// `ItemCooldowns.addCooldown` (a guest also gets the packet).
     pub(super) fn add_cooldown(&mut self, group: Arc<str>, ticks: i32) {
         self.cooldowns.add(Arc::clone(&group), ticks);
-        if self.lan_acting.is_some() {
-            self.guest_cooldowns.push((group, ticks));
+        if self.actor.connection.is_some() {
+            self.guest_outbox.cooldowns.push((group, ticks));
         }
     }
     fn tick_mining(&mut self) -> Result<()> {
@@ -4792,7 +4752,7 @@ impl Game<'_> {
             return Ok(());
         };
         // Local-only guards: guests check restrictions on START/destroyBlock, not on tick.
-        if self.lan_acting.is_none()
+        if self.actor.connection.is_none()
             && (self.block_action_restricted(hit.pos)
                 || !self
                     .res
@@ -4802,7 +4762,7 @@ impl Game<'_> {
             self.mining = None;
             return Ok(());
         }
-        if self.creative && self.lan_acting.is_none() {
+        if self.creative && self.actor.connection.is_none() {
             if self.destroy_delay == 0 {
                 self.break_block(hit.pos)?;
                 self.destroy_delay = 5;
@@ -4859,7 +4819,7 @@ impl Game<'_> {
         // (`guest_stop_digging`), never breaking it on its own count. Breaking it here would
         // take the block from under the player's crack before the player's client predicts the
         // break, so it gets neither particles nor sound.
-        if m.progress >= 1.0 && (self.lan_acting.is_none() || m.ticks == 1) {
+        if m.progress >= 1.0 && (self.actor.connection.is_none() || m.ticks == 1) {
             let pos = m.pos;
             self.mining = None;
             self.break_block(pos)?;
@@ -5371,7 +5331,7 @@ impl Game<'_> {
                 if last {
                     self.container_edge_sound(key, false);
                 }
-                if self.lan_acting.is_none() && !self.spectator() {
+                if self.actor.connection.is_none() && !self.spectator() {
                     self.mod_container_opener_changed(
                         key,
                         false,
@@ -6418,7 +6378,7 @@ impl Game<'_> {
             ..Default::default()
         };
         self.carried = None;
-        self.using = None;
+        self.item_use.active = None;
         self.set_screen(Screen::Playing);
         self.hide_title();
         self.clear_lod_for_world_entry();
@@ -7239,7 +7199,7 @@ impl Game<'_> {
             // its DryLevel, as the shovel's are drawn in
             // `use_campfire_douse`); where water evaporates the pour hisses
             // away instead and puts nothing out.
-            if self.lan_acting.is_none()
+            if self.actor.connection.is_none()
                 && content.is_water()
                 && !self.dimension_type().water_evaporates
             {
@@ -7287,9 +7247,7 @@ impl Game<'_> {
                 // HoneycombItem.useOn: ITEM_USED_ON_BLOCK before the swap.
                 self.trigger_block("minecraft:item_used_on_block", hit.pos, stack);
                 self.level_set(hit.pos, state)?;
-                let source = self
-                    .lan_acting_uuid
-                    .map(horizon_world::level::LevelEventPlayer);
+                let source = self.actor.uuid.map(horizon_world::level::LevelEventPlayer);
                 self.level_event_from(source, 3003, hit.pos, 0);
                 self.wax_on_sound(at(hit.pos));
                 // HoneycombItem.useOn's game event, and ItemStack.useOn's used statistic.
@@ -7432,7 +7390,7 @@ impl Game<'_> {
         let player = self
             .player
             .as_ref()
-            .filter(|p| !p.health.dead_or_dying() && !spectator && !self.lan_acting_fake);
+            .filter(|p| !p.health.dead_or_dying() && !spectator && !self.actor.fake);
         // ExperienceOrb.followNearbyPlayer: each orb goes for the nearest
         // living player within 8 blocks, the host's own or a guest.
         let uuid = self
@@ -7703,7 +7661,7 @@ impl Game<'_> {
                 }
                 // The fallback becomes the world spawn: a guest's is none of its
                 // own, so it follows `setworldspawn`.
-                self.spawn = if self.lan_acting.is_some() {
+                self.spawn = if self.actor.connection.is_some() {
                     None
                 } else {
                     self.level
@@ -7741,7 +7699,7 @@ impl Game<'_> {
         // NeoForge's CanPlayerSleepEvent: a mod may clear or replace the
         // problem vanilla found, or add one.
         let mut problem = problem.map(str::to_owned);
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_can_player_sleep(player, &name, head, &mut problem);
         }
         if let Some(problem) = problem {
@@ -7787,7 +7745,7 @@ impl Game<'_> {
                 true,
             );
         }
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             let mut cancel = false;
             self.native_player_bed_enter(player, &name, head, &mut cancel);
             if cancel {
@@ -7821,7 +7779,7 @@ impl Game<'_> {
         self.stop_mining();
         self.left = false;
         self.right = false;
-        self.using = None;
+        self.item_use.active = None;
         self.sleeping = Some(head);
         self.sleep_timer = 0;
         // LivingEntity.startSleeping and ServerPlayer.startSleeping: setPosToBed
@@ -7836,7 +7794,7 @@ impl Game<'_> {
             p.teleported_delta = [false; 3];
         }
         self.pitch = 0.0;
-        if self.lan_acting.is_none() {
+        if self.actor.connection.is_none() {
             self.previous_position = at;
             self.snap_player_model_rotation();
         }
@@ -7859,7 +7817,10 @@ impl Game<'_> {
         self.sleep_timer = if wake_immediately { 0 } else { 100 };
         // The active guest's live body wakes here; the hub owns its wake
         // animation and sleeping metadata, not the suspended outer actor.
-        if let Some(i) = self.lan_acting.and_then(|conn| self.guest_index(conn))
+        if let Some(i) = self
+            .actor
+            .connection
+            .and_then(|conn| self.guest_index(conn))
             && let Some(host) = self.lan.as_mut()
         {
             // The live turn may have changed its bed since entry.
@@ -7884,7 +7845,7 @@ impl Game<'_> {
         if let Some((at, yaw)) = stand {
             self.yaw = yaw;
             self.pitch = 0.0;
-            if self.lan_acting.is_none() {
+            if self.actor.connection.is_none() {
                 self.previous_position = at;
                 self.snap_player_model_rotation();
             }
@@ -12160,9 +12121,7 @@ impl<'a> Game<'a> {
                 anims.classify(registry);
                 anims
             },
-            using: None,
-            use_duration: 0,
-            use_start: Default::default(),
+            item_use: Default::default(),
             crossbow_sounds: [false; 2],
             view: Default::default(),
             limiter: horizon_client::window::FramerateLimiter::new(0),
@@ -12463,7 +12422,7 @@ impl<'a> Game<'a> {
             kinetic: Default::default(),
             known_movement: Vec3::ZERO,
             lid_openers: HashMap::new(),
-            lan_acting: None,
+            actor: Default::default(),
             acting_abilities: None,
             native_commands: Default::default(),
             guest_turns: Default::default(),
@@ -12476,22 +12435,10 @@ impl<'a> Game<'a> {
             player_state: Default::default(),
             lan_break_pos: None,
             break_collect: None,
-            guest_packets: Vec::new(),
-            guest_cooldowns: Vec::new(),
-            guest_entity_events: Vec::new(),
-            guest_equipment_breaks: Vec::new(),
-            guest_level_sounds: Vec::new(),
-            guest_player_sounds: Vec::new(),
+            guest_outbox: Default::default(),
             bound_sounds: Vec::new(),
-            lan_acting_name: None,
-            lan_acting_uuid: None,
             tnt_refused: None,
-            lan_acting_permission: None,
-            lan_acting_spawn_protection: None,
-            lan_acting_entity: None,
             guest_view_host: None,
-            lan_acting_fake: false,
-            lan_acting_virtual_operator: false,
             lan_dig_events_held: false,
             fake_action: Default::default(),
             chat_capture: None,

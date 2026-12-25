@@ -122,7 +122,7 @@ impl Game<'_> {
                 .and_then(|host| host.hub.guests.find_entity(id as i32, |_| true))
                 .map(|g| g.conn)
         {
-            if self.lan_acting == Some(conn) {
+            if self.actor.connection == Some(conn) {
                 self.pearl_player_contact(p, false);
             } else {
                 let attack = self.current_attack();

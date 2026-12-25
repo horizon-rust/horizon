@@ -819,7 +819,7 @@ impl Game<'_> {
     /// whose body a nested player turn has displaced still gets it.
     fn send_dialog_packet(&mut self, player: PlayerRef, packet: C) -> bool {
         let real = if self.native_acting_player() == Some(player) {
-            !self.lan_acting_fake
+            !self.actor.fake
         } else {
             self.online_player_record(player)
                 .is_some_and(|guest| !guest.is_fake())

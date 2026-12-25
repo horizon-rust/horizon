@@ -52,7 +52,7 @@ impl Game<'_> {
     /// `PlayerList.getPlayers` but the player in place: the guests who
     /// joined the world.
     pub(in crate::game) fn command_players(&self) -> impl Iterator<Item = &Guest> {
-        let acting = self.lan_acting;
+        let acting = self.actor.connection;
         self.lan
             .iter()
             .flat_map(|h| h.hub.online_players())
@@ -160,7 +160,7 @@ impl Game<'_> {
     /// by it, without its `~` or with it (quoted), so `/msg` and `/tell`
     /// reach a player by the name chat shows. No nickname, no change.
     pub(super) fn player_named(&self, name: &str) -> Option<Target> {
-        if !self.lan_acting_fake
+        if !self.actor.fake
             && self.player.is_some()
             && name.eq_ignore_ascii_case(self.acting_player_name())
         {
@@ -168,7 +168,7 @@ impl Game<'_> {
         }
         // `command_players().find(name)`: the players of that name come from the guests' name index, so a
         // lookup no longer compares every player's name.
-        let acting = self.lan_acting;
+        let acting = self.actor.connection;
         self.lan
             .iter()
             .flat_map(|h| h.hub.online_players_named(name))
@@ -194,7 +194,7 @@ impl Game<'_> {
     /// `EntitySelector.findEntities` with a UUID: the player with it, else
     /// the entity.
     pub(in crate::game) fn target_by_uuid(&self, uuid: u128) -> Option<Target> {
-        let own = self.lan_acting_uuid.or_else(|| {
+        let own = self.actor.uuid.or_else(|| {
             self.level.player_uuid.map(|[a, b, c, d]| {
                 (u128::from(a as u32) << 96)
                     | (u128::from(b as u32) << 64)
@@ -203,7 +203,7 @@ impl Game<'_> {
             })
         });
         if self.player.is_some() && own == Some(uuid) {
-            return (!self.lan_acting_fake).then_some(Target::Player);
+            return (!self.actor.fake).then_some(Target::Player);
         }
         if let Some(g) = self.command_players().find(|g| g.uuid == uuid) {
             return Some(Target::Guest(g.conn));
@@ -222,7 +222,7 @@ impl Game<'_> {
             || s.delta.iter().any(Option::is_some);
         let alive = matches!(s.kind, 'e' | 'n') && s.token.is_none();
         let here = self.dim.id();
-        let in_place = self.lan_acting.filter(|_| self.player.is_some());
+        let in_place = self.actor.connection.filter(|_| self.player.is_some());
         self.lan
             .iter()
             .flat_map(|h| h.hub.online_players())
@@ -247,7 +247,7 @@ impl Game<'_> {
     /// the player list until it respawns, but in no level.
     pub(in crate::game) fn player_body_removed(&self, t: Target) -> bool {
         let conn = match t {
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             Target::Guest(conn) => Some(conn),
             _ => None,
         };
@@ -321,7 +321,7 @@ impl Game<'_> {
     ) -> Option<T> {
         let conn = match t {
             Target::Player => return Some(f(self)),
-            Target::Guest(conn) if self.lan_acting == Some(conn) => return Some(f(self)),
+            Target::Guest(conn) if self.actor.connection == Some(conn) => return Some(f(self)),
             Target::Guest(conn) => conn,
             _ => return None,
         };

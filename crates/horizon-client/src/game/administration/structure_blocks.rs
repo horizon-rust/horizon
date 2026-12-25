@@ -240,7 +240,8 @@ impl Game<'_> {
     /// `StructureBlock.setPlacedBy`: the placing player is the author.
     pub(super) fn structure_block_placed(&mut self, pos: Pos) {
         let author = self
-            .lan_acting_name
+            .actor
+            .name
             .clone()
             .unwrap_or_else(|| self.options.player_name());
         if let Some(b) = self.structure_block_mut(pos) {

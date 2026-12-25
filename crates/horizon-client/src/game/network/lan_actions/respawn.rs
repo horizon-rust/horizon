@@ -809,7 +809,7 @@ impl Game<'_> {
         let now = self.world.game_time;
         let combat = self.guest_combat.get(&conn);
         let who = combat.and_then(|c| c.kill_credit(now)).and_then(|id| {
-            if self.lan_acting.is_none()
+            if self.actor.connection.is_none()
                 && self
                     .player
                     .as_ref()
@@ -848,7 +848,7 @@ impl Game<'_> {
         // The damage's causing entity: the player in place, another guest, or
         // a mob (`DamageSource.getEntity`).
         let source = attacker.and_then(|id| {
-            if self.lan_acting.is_none()
+            if self.actor.connection.is_none()
                 && self
                     .player
                     .as_ref()
@@ -961,7 +961,7 @@ impl Game<'_> {
             .guest_combat
             .get(&conn)?
             .kill_credit(self.world.game_time)?;
-        let in_place = self.lan_acting.is_none()
+        let in_place = self.actor.connection.is_none()
             && self
                 .player
                 .as_ref()
@@ -1010,7 +1010,7 @@ impl Game<'_> {
         id: u32,
         trigger: &str,
     ) -> Option<horizon_client::advancements::EntityView> {
-        if self.lan_acting.is_none()
+        if self.actor.connection.is_none()
             && self
                 .player
                 .as_ref()

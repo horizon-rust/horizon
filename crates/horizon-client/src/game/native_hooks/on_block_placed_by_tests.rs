@@ -241,8 +241,8 @@ fn block_items_notify_after_setup_and_before_consumption() {
         }
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(12.5, 64.0, 12.5)).unwrap());
         bind_local_player(game, 20, 123);
-        game.lan_acting_name = Some("Placer".into());
-        game.lan_acting_permission = Some(0);
+        game.actor.name = Some("Placer".into());
+        game.actor.permission = Some(0);
         game.creative = false;
         game.yaw = 0.0;
 

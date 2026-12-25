@@ -46,7 +46,7 @@ impl Game<'_> {
     /// `Entity.getPassengers`: capacity and ordering use the same live links.
     /// Counting must not build or sort a passenger list.
     fn visit_seats(&self, vehicle: u32, mut visit: impl FnMut((i64, u32, bool))) {
-        let acting = self.lan_acting.filter(|_| self.player.is_some());
+        let acting = self.actor.connection.filter(|_| self.player.is_some());
         let mut acting_listed = false;
         if let Some(host) = &self.lan {
             for g in host
@@ -68,7 +68,7 @@ impl Game<'_> {
         }
         // A player acting outside the placed list sits at the front.
         if !acting_listed && self.riding == Some(vehicle) {
-            visit((i64::MIN, self.lan_acting_entity.unwrap_or(0), true));
+            visit((i64::MIN, self.actor.entity.unwrap_or(0), true));
         }
         self.visit_vehicle_mobs(vehicle, |m| {
             if !m.removed {
@@ -143,7 +143,7 @@ impl Game<'_> {
     }
     /// `addPassenger` for the acting guest, now in `vehicle`.
     pub(in crate::game) fn seat_acting_player(&mut self, vehicle: u32) {
-        let (Some(conn), Some(me)) = (self.lan_acting, self.lan_acting_entity) else {
+        let (Some(conn), Some(me)) = (self.actor.connection, self.actor.entity) else {
             return;
         };
         let order = self.boarding_order(vehicle, me, true);
@@ -158,7 +158,7 @@ impl Game<'_> {
     /// [`Self::flush_started_riding`] once every player is back in place.
     pub(super) fn note_started_riding(&mut self, vehicle: u32) {
         self.started_riding.push(vehicle);
-        if self.lan.is_some() && self.lan_acting.is_none() {
+        if self.lan.is_some() && self.actor.connection.is_none() {
             self.flush_started_riding();
         }
     }

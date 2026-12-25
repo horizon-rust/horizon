@@ -626,7 +626,7 @@ impl Game<'_> {
             // The bed (its head) the player sleeps in.
             "sleeping": self.sleeping,
             // The item in use: its slot and for how many ticks.
-            "using": self.using.map(|(slot, ticks)| json!({ "slot": slot, "ticks": ticks })),
+            "using": self.item_use.active.map(|(slot, ticks)| json!({ "slot": slot, "ticks": ticks })),
             // The block being dug: how far along, after how many ticks.
             "mining": self.mining.as_ref().map(|m| json!({ "pos": m.pos, "progress": m.progress, "ticks": m.ticks })),
             // The arm swings started (LivingEntity.swing).

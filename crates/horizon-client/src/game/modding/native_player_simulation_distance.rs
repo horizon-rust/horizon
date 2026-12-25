@@ -45,7 +45,7 @@ mod tests {
                 assert!(!game.player_set_simulation_distance(player, 1));
                 assert!(!game.player_set_simulation_distance(player, 40));
                 assert!(matches!(
-                    game.guest_packets.as_slice(),
+                    game.guest_outbox.packets.as_slice(),
                     [C::SetSimulationDistance(d)] if d.distance == 6
                 ));
             })

@@ -13,7 +13,7 @@ impl Game<'_> {
         // How long the item in use has been used: a player's and a guest's use counts up from 0,
         // a mob's counter from 1.
         let ticks = match self.native_living_read_target(living)? {
-            Target::Player => self.using.map(|(_, ticks)| ticks),
+            Target::Player => self.item_use.active.map(|(_, ticks)| ticks),
             Target::Guest(conn) => self.lan.as_ref()?.play.get(&conn)?.using().map(|(_, t)| t),
             Target::Mob(id) => {
                 let mob = self.mobs.iter().find(|m| m.id == id)?;

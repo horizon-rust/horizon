@@ -64,7 +64,7 @@ impl Game<'_> {
             return None;
         }
         let conn = match self.player_handle_read(player)? {
-            PlayerRead::Acting { .. } => self.lan_acting?,
+            PlayerRead::Acting { .. } => self.actor.connection?,
             PlayerRead::Guest(g) => g.conn,
         };
         let guest = self.lan.as_ref()?.hub.guest(conn)?;
@@ -88,7 +88,7 @@ impl Game<'_> {
             return None;
         }
         let conn = match self.player_handle_read(player)? {
-            PlayerRead::Acting { .. } => self.lan_acting?,
+            PlayerRead::Acting { .. } => self.actor.connection?,
             PlayerRead::Guest(g) => g.conn,
         };
         let guest = self.lan.as_ref()?.hub.guest(conn)?;

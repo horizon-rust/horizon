@@ -95,7 +95,7 @@ impl Game<'_> {
         }
         // A fake acting player has no connection, so it is not reachable even
         // for an empty list, which would otherwise succeed without sending.
-        let reachable = (self.native_acting_player() == Some(player) && !self.lan_acting_fake)
+        let reachable = (self.native_acting_player() == Some(player) && !self.actor.fake)
             || self.online_player_record(player).is_some();
         if !reachable {
             return Err(SendPacketsError::NotConnected);

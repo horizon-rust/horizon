@@ -76,7 +76,8 @@ impl Game<'_> {
         }
         // ServerPlayerGameMode.handleBlockBreakAction's `mayInteract`.
         !self
-            .lan_acting_spawn_protection
+            .actor
+            .spawn_protection
             .is_some_and(|radius| self.spawn_protects(radius, self.dim.id(), pos))
     }
 
@@ -220,9 +221,7 @@ impl Game<'_> {
         creative: bool,
         correct_tool: bool,
     ) -> bool {
-        let source = self
-            .lan_acting_uuid
-            .map(horizon_world::level::LevelEventPlayer);
+        let source = self.actor.uuid.map(horizon_world::level::LevelEventPlayer);
         let state = self.world.block(pos[0], pos[1], pos[2]);
         let block_entity = self.removed_block_entity_data(pos, state);
         let removed = self.with_level(|b, level, ticks| {
@@ -259,11 +258,11 @@ mod tests {
             .block_ticks
             .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0));
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5)).unwrap());
-        game.lan_acting_uuid = Some(123);
+        game.actor.uuid = Some(123);
         // The host acts, whose entity the hooks name as 0 while no guest acts.
-        game.lan_acting_entity = Some(0);
-        game.lan_acting_name = Some("Breaker".into());
-        game.lan_acting_permission = Some(0);
+        game.actor.entity = Some(0);
+        game.actor.name = Some("Breaker".into());
+        game.actor.permission = Some(0);
         game.set_mode(GameMode::Survival);
         game.inventory[game.selected] = Some(held);
         game.native_acting_player().unwrap()

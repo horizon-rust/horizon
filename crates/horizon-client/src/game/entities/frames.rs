@@ -428,7 +428,7 @@ impl Game<'_> {
     /// of type `kind` at `pos` (`native_hanging_place`): true when one
     /// cancelled it. A game's own player is not asked.
     pub(super) fn hanging_place_cancelled(&mut self, kind: &str, pos: [i32; 3]) -> bool {
-        let (Some(uuid), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) else {
+        let (Some(uuid), Some(name)) = (self.actor.uuid, self.actor.name.clone()) else {
             return false;
         };
         let mut cancel = false;
@@ -446,7 +446,7 @@ impl Game<'_> {
         by_player: bool,
     ) -> bool {
         let player = if by_player {
-            let Some(uuid) = self.lan_acting_uuid else {
+            let Some(uuid) = self.actor.uuid else {
                 return false;
             };
             Some(uuid)
@@ -659,7 +659,7 @@ impl Game<'_> {
         if action == "put" && !self.creative {
             self.consume_held_for_transfer();
         }
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             let frame = self.item_frames.iter().find(|f| f.id == entity_id);
             let item = frame
                 .and_then(|f| f.item.as_ref())
@@ -838,8 +838,7 @@ impl Game<'_> {
                 .play(&sound(&f, "remove_item"), Some(at), 1.0, 1.0);
         }
         self.world.mark_dirty((f.pos[0] >> 4, f.pos[2] >> 4));
-        if by_player
-            && let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
+        if by_player && let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone())
         {
             self.native_player_item_frame_change(
                 player,

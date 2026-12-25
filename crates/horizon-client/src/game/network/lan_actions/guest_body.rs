@@ -625,7 +625,7 @@ impl Game<'_> {
                 let stats = std::mem::take(&mut game.stats.events);
                 if !stats.is_empty()
                     && !game.score.board.objectives.is_empty()
-                    && let Some(name) = game.lan_acting_name.clone()
+                    && let Some(name) = game.actor.name.clone()
                 {
                     game.stat_criteria_changed(&name, stats);
                 }
@@ -1133,12 +1133,12 @@ impl QuietTurn {
             && gate(21, game.potions.effects.list.is_empty())
             && gate(22, game.container.is_none())
             && gate(23, game.craft_table.is_none())
-            && gate(24, game.guest_packets.is_empty())
-            && gate(25, game.guest_entity_events.is_empty())
-            && gate(26, game.guest_cooldowns.is_empty())
-            && gate(27, game.guest_player_sounds.is_empty())
-            && gate(28, game.guest_level_sounds.is_empty())
-            && gate(29, game.guest_equipment_breaks.is_empty())
+            && gate(24, game.guest_outbox.packets.is_empty())
+            && gate(25, game.guest_outbox.entity_events.is_empty())
+            && gate(26, game.guest_outbox.cooldowns.is_empty())
+            && gate(27, game.guest_outbox.player_sounds.is_empty())
+            && gate(28, game.guest_outbox.level_sounds.is_empty())
+            && gate(29, game.guest_outbox.equipment_breaks.is_empty())
             && gate(30, !horizon_client::block_contact::has_pending())
     }
 }

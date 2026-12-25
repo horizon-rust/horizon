@@ -7,9 +7,10 @@ impl Game<'_> {
     /// other guests on Blocks without leaving it in the broadcast capture.
     pub(super) fn play_block_use_sound(&mut self, sound: &str, at: [f64; 3], pitch: f32) {
         let blocks = mod_api::SoundSource::Blocks;
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             self.audio.play_unshared(sound, Some(at), 1.0, pitch);
-            self.guest_level_sounds
+            self.guest_outbox
+                .level_sounds
                 .push((sound.to_owned(), at, 1.0, pitch, blocks));
         } else {
             self.audio
@@ -302,9 +303,7 @@ impl Game<'_> {
                 {
                     self.award_custom_stat("pot_flower", 1);
                     self.consume_held();
-                    if let (Some(player), Some(name)) =
-                        (self.lan_acting_uuid, self.lan_acting_name.clone())
-                    {
+                    if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
                         self.native_player_flower_pot_manipulate(
                             player, &name, hit.pos, &used.item,
                         );
@@ -457,7 +456,7 @@ impl Game<'_> {
             // `Minecraft.startUseItem`: the stick's client-side `useOn` is
             // SUCCESS, so the actor's hand swings; a remote guest swings in
             // its own client, not on the server.
-            if self.lan_acting.is_none() {
+            if self.actor.connection.is_none() {
                 self.swing_arm();
             }
             if success {
@@ -771,7 +770,7 @@ impl Game<'_> {
         self.check_wither_spawn(target)?;
         self.check_golem_spawn(target)?;
         use horizon_core::provenance::{Actor, Location};
-        if let Some(player) = self.lan_acting_uuid
+        if let Some(player) = self.actor.uuid
             && !self.creative
             && self
                 .lan

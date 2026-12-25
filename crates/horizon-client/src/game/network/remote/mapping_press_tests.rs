@@ -113,7 +113,7 @@ fn holding_use_draws_a_bow_once_and_letting_go_releases_it() {
             game.remote.as_ref().unwrap().prediction.sequence - sequence,
             1
         );
-        assert!(game.using.is_some());
+        assert!(game.item_use.active.is_some());
         assert_eq!(*triggered.lock().unwrap(), [Hand::Main]);
         for _ in 0..5 {
             game.use_delay = 0;
@@ -128,7 +128,7 @@ fn holding_use_draws_a_bow_once_and_letting_go_releases_it() {
         assert!(!game.right);
         game.remote_handle_input();
         assert_eq!(sent(packets), ["minecraft:player_action"]);
-        assert!(game.using.is_none());
+        assert!(game.item_use.active.is_none());
         assert_eq!(*triggered.lock().unwrap(), [Hand::Main]);
     });
 }

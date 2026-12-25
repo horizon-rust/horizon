@@ -1936,7 +1936,7 @@ impl Game<'_> {
                 // The record's map is the live one outside the owner's own turn, and a save runs
                 // outside one: the turn's slot is empty here.
                 debug_assert!(
-                    self.lan_acting_uuid != Some(guest.uuid),
+                    self.actor.uuid != Some(guest.uuid),
                     "the owner was saved during their own turn"
                 );
                 playerdata::save_owner(guest, &mut self.level, &self.world_root)
@@ -2282,7 +2282,7 @@ impl Game<'_> {
             };
             // The record holds the owner's live map; `player_state` has one only within a turn.
             debug_assert!(
-                game.lan_acting_uuid != Some(uuid),
+                game.actor.uuid != Some(uuid),
                 "the owner was saved during their own turn"
             );
             // The warden spawn tracker is saved with the player (#16696).
@@ -4337,7 +4337,7 @@ impl Game<'_> {
         };
         // The mods hear a server player's break (a creative player's gear takes no wear).
         if !self.creative
-            && let (Some(uuid), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
+            && let (Some(uuid), Some(name)) = (self.actor.uuid, self.actor.name.clone())
         {
             self.native_player_destroy_item(uuid, &name, &stack.item, equipment_slot_name(slot));
         }
@@ -4348,9 +4348,9 @@ impl Game<'_> {
         else {
             return;
         };
-        let told = self.lan_acting.is_some();
+        let told = self.actor.connection.is_some();
         if told {
-            self.guest_equipment_breaks.push(event);
+            self.guest_outbox.equipment_breaks.push(event);
         }
         if told && !self.options.execution_role.is_client() {
             return;

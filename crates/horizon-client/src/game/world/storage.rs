@@ -336,7 +336,7 @@ impl Game<'_> {
                 self.ender_items = items;
             }
         }
-        if self.lan_acting.is_none() && !self.spectator() {
+        if self.actor.connection.is_none() && !self.spectator() {
             self.mod_container_opener_changed(key, false, None);
         }
         self.container = None;
@@ -574,7 +574,7 @@ impl Game<'_> {
         let mut within =
             horizon_client::lan::guest::within_block_range(eye, self.reach() + buffer, pos);
         if self.remote.is_none()
-            && let Some(player) = self.lan_acting_uuid.or_else(|| {
+            && let Some(player) = self.actor.uuid.or_else(|| {
                 self.level
                     .player_uuid
                     .map(horizon_client::lan::playerdata::ints_uuid)

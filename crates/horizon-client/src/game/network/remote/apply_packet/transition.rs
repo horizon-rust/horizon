@@ -144,7 +144,7 @@ impl Game<'_> {
             r.attachments
                 .retain(|holder, _| matches!(holder, Holder::Player(_)));
         }
-        self.using = None;
+        self.item_use.active = None;
         self.end_mod_use();
         // handleRespawn's new LocalPlayer has an empty `ItemCooldowns`: the hotbar
         // draws no cooldown left from before, on a death or a change of level.

@@ -1547,7 +1547,7 @@ impl Game<'_> {
 
     /// What `key.use` and `key.attack` are doing, for the triggers bound to them.
     fn trigger_feels(&self) -> (TriggerFeel, TriggerFeel) {
-        let using = match self.using {
+        let using = match self.item_use.active {
             Some((slot, ticks)) => match self.stack_in(slot) {
                 Some(s)
                     if self

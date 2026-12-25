@@ -135,15 +135,15 @@ fn origin_finds_the_mob_that_lit_shot_or_summoned_it() {
 #[ignore = "daily"]
 fn a_rocket_finds_the_guest_who_launched_it_after_a_rejoin() {
     game(|game| {
-        let acting = (game.lan_acting, game.lan_acting_uuid);
-        (game.lan_acting, game.lan_acting_uuid) = (Some(12), Some(12));
+        let acting = (game.actor.connection, game.actor.uuid);
+        (game.actor.connection, game.actor.uuid) = (Some(12), Some(12));
         game.launch_angled_rocket(
             Vec3::new(4.5, 200.0, 4.5),
             &ItemStack::new("minecraft:firework_rocket", 1),
             Some(Who::Player),
             |_| Vec3::ZERO,
         );
-        (game.lan_acting, game.lan_acting_uuid) = acting;
+        (game.actor.connection, game.actor.uuid) = acting;
         let rocket = "@e[type=firework_rocket]";
         assert_eq!(reached(game, rocket, "origin"), ["guest12"]);
         let hub = &mut game.lan.as_mut().unwrap().hub;

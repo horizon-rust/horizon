@@ -10,7 +10,7 @@ impl Game<'_> {
     }
     /// The acting server player was teleported from `from` to where they stand now.
     pub(in crate::game) fn acting_teleport_cause(&mut self, from: [f64; 3], cause: &str) {
-        let Some(uuid) = self.lan_acting_uuid else {
+        let Some(uuid) = self.actor.uuid else {
             return;
         };
         let Some(to) = self

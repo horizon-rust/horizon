@@ -87,7 +87,7 @@ fn a_click_on_a_server_interaction_consumes_like_vanilla() {
         return;
     };
     crate::game::native_entity_refs::tests::with_game(|game| {
-        game.lan_acting_uuid = Some(PLAYER);
+        game.actor.uuid = Some(PLAYER);
         // A stack the click must not reach: the box ends the click before the item.
         game.inventory[0] = Some(ItemStack::new("minecraft:stone", 5));
         let mut cases = Vec::new();

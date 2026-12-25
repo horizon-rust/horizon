@@ -497,7 +497,7 @@ impl Game<'_> {
     /// The players who can be told about a bar: the one in place, then guests.
     fn known_boss_players(&self) -> Vec<([i32; 4], Text)> {
         let mut out = Vec::new();
-        if self.player.is_some() && !self.lan_acting_fake {
+        if self.player.is_some() && !self.actor.fake {
             out.push((self.acting_uuid(), self.target_name(Target::Player)));
         }
         if let Some(host) = &self.lan {
@@ -607,7 +607,7 @@ impl Game<'_> {
         self.update_dragon_bar_name();
         let now = boss_overlay::now_millis();
         let viewers = self.boss_viewers();
-        if self.lan_acting.is_none() {
+        if self.actor.connection.is_none() {
             let live_local: HashSet<u128> =
                 viewers.iter().filter(|v| v.local).map(|v| v.uuid).collect();
             self.bosses.sent.retain(|id, _| live_local.contains(id));
@@ -666,8 +666,9 @@ impl Game<'_> {
             Vec::with_capacity(1 + self.lan.as_ref().map_or(0, |host| host.hub.guests.len()));
         // While `as_guest` has swapped a guest in, the host's own position
         // is not in place. Their overlay updates once the tick puts it back.
-        let local =
-            self.serving.is_none() && self.options.dedicated.is_none() && self.lan_acting.is_none();
+        let local = self.serving.is_none()
+            && self.options.dedicated.is_none()
+            && self.actor.connection.is_none();
         if local && let Some(p) = &self.player {
             let ints = self.level.player_uuid.unwrap_or_else(|| self.acting_uuid());
             out.push(Viewer {

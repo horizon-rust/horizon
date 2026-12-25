@@ -47,7 +47,7 @@ impl Game<'_> {
     /// dust on the clicking client (`LeverBlock.useWithoutItem`).
     pub(super) fn lever_puff(&mut self, pos: [i32; 3]) {
         // The server's side of a guest's pull draws nothing.
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             return;
         }
         let state = self.world.block(pos[0], pos[1], pos[2]);

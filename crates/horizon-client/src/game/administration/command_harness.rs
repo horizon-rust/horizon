@@ -184,7 +184,9 @@ impl Game<'_> {
                 true,
             );
             Ok((
-                g.lan_acting.ok_or("command harness: no acting owner")?,
+                g.actor
+                    .connection
+                    .ok_or("command harness: no acting owner")?,
                 plan,
             ))
         })?;

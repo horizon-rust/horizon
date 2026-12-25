@@ -625,7 +625,7 @@ impl Game<'_> {
         }
         // The mods hear a server player's cast or reel-in first.
         if self.player.is_some()
-            && let (Some(uuid), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
+            && let (Some(uuid), Some(name)) = (self.actor.uuid, self.actor.name.clone())
         {
             let state = match self.hook.as_ref() {
                 None => 0,
@@ -697,7 +697,7 @@ impl Game<'_> {
     /// (`Entity.isPassengerOfSameVehicle`): the acting guest when a guest's
     /// hook is flying, else this player.
     fn hook_owner(&self) -> (u32, Option<u32>) {
-        let id = match self.lan_acting {
+        let id = match self.actor.connection {
             None => self.own_entity_id() as u32,
             Some(conn) => self
                 .lan
@@ -709,7 +709,7 @@ impl Game<'_> {
     }
     /// The vehicle the hook's owner rides directly.
     fn own_vehicle(&self) -> Option<u32> {
-        match self.lan_acting {
+        match self.actor.connection {
             None => self.riding,
             Some(conn) => self.lan.as_ref().and_then(|h| {
                 h.hub
@@ -791,7 +791,7 @@ impl Game<'_> {
     /// Whether `reach` touches the angler or a pickable entity `in_tree`
     /// (`ItemEntity` is not pickable).
     fn hook_tree_near(&self, reach: Aabb, in_tree: &impl Fn((u32, Option<u32>)) -> bool) -> bool {
-        let acting = self.lan_acting;
+        let acting = self.actor.connection;
         self.player_view()
             .is_some_and(|p| p.bounds.intersects(reach))
             || self.mobs.iter().any(|m| {
@@ -909,7 +909,7 @@ impl Game<'_> {
                 .partition(|stack| stack.count > 0);
             // ItemFishedEvent may change the catch, rod damage, or cancel rewards.
             let mut rod_damage = if hook.on_ground { 2 } else { 1 };
-            if let Some(player) = self.lan_acting_uuid
+            if let Some(player) = self.actor.uuid
                 && mod_api::__private::listened(mod_api::HookId::ItemFished)
             {
                 let fished = mod_api::ItemFished::from(mod_api::__private::built::ItemFished {
@@ -940,7 +940,7 @@ impl Game<'_> {
             };
             self.trigger_fishing_rod_hooked(rod, &bobber, None, &caught);
             if self.provenance_on() {
-                let actor = self.provenance_player_actor(self.lan_acting_uuid);
+                let actor = self.provenance_player_actor(self.actor.uuid);
                 let at = bobber.position.map(|v| v.floor() as i32);
                 self.provenance_minted(
                     &mut caught,
@@ -1099,9 +1099,7 @@ impl Game<'_> {
             } else {
                 // The mods hear a server player's fish bite, and may call it
                 // off: the wait starts over.
-                if let (Some(uuid), Some(name)) =
-                    (self.lan_acting_uuid, self.lan_acting_name.clone())
-                {
+                if let (Some(uuid), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
                     let mut cancel = false;
                     self.native_player_fish(uuid, &name, 1, &mut cancel);
                     if cancel {
@@ -1223,7 +1221,7 @@ impl Game<'_> {
         h.tick_count += 1;
         // The players it can catch, as they stand now (the host's own hook;
         // guests' hooks use the ones taken as their turns start).
-        if self.lan_acting.is_none() && matches!(h.state, State::Flying | State::Hooked(_)) {
+        if self.actor.connection.is_none() && matches!(h.state, State::Flying | State::Hooked(_)) {
             self.refresh_hook_targets();
         }
         h.previous = h.position;
@@ -1276,7 +1274,7 @@ impl Game<'_> {
                 let border = self.hook_border_stop(h.position, block_end);
                 let entity_end = border.map_or(block_end, |b| b.at);
                 let block_hit = block_hit.filter(|_| border.is_none());
-                let owner = self.lan_acting;
+                let owner = self.actor.connection;
                 let hook_owner = self.hook_owner();
                 // `Projectile.canHitEntity`: nothing sharing the owner's
                 // root vehicle is hit — not the vehicle itself, nor a fellow
@@ -1400,7 +1398,7 @@ impl Game<'_> {
                     let projectile = ProjectileHitter {
                         id: h.id,
                         owner: Some(horizon_client::mobs::Who::Player),
-                        guest: self.lan_acting,
+                        guest: self.actor.connection,
                         arrow: false,
                         kind: "minecraft:fishing_bobber",
                         position: h.position,
@@ -1889,7 +1887,7 @@ impl Game<'_> {
                 .iter()
                 .filter(|g| {
                     host.hub.here(g)
-                        && self.lan_acting != Some(g.conn)
+                        && self.actor.connection != Some(g.conn)
                         && !self.guest_turns.swaps.contains(&g.conn)
                 })
                 .filter_map(|g| Some((host.play.get(&g.conn)?.hook.as_ref()?, g.conn)))
@@ -1954,7 +1952,7 @@ impl Game<'_> {
         let Source::Hook { caster } = location.source else {
             return None;
         };
-        if caster == self.lan_acting {
+        if caster == self.actor.connection {
             self.hook.as_mut().filter(|h| h.id == id)
         } else {
             caster
@@ -1980,7 +1978,7 @@ impl Game<'_> {
         let Source::Hook { caster } = location.source else {
             return;
         };
-        if caster == self.lan_acting {
+        if caster == self.actor.connection {
             self.hook.discard();
         } else if let Some(play) = caster.and_then(|conn| self.lan.as_mut()?.play.get_mut(&conn)) {
             play.hook.discard();

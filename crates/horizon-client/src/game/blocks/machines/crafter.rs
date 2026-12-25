@@ -287,7 +287,7 @@ impl Game<'_> {
         if !near.is_empty() {
             let id = horizon_client::crafting::qualified(recipe);
             let me = horizon_client::lan::playerdata::ints_uuid(self.acting_uuid());
-            if self.player.is_some() && !self.lan_acting_fake && near.contains(&me) {
+            if self.player.is_some() && !self.actor.fake && near.contains(&me) {
                 self.trigger_crafter_recipe_crafted(&id);
             }
             let guests = self.lan.iter().flat_map(|h| h.hub.guests.iter());

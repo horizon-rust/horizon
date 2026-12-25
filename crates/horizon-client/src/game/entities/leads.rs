@@ -800,9 +800,7 @@ impl Game<'_> {
         };
         self.notify_knot_leashee_removed(holder, id);
         self.native_entity_unleash(id, &kind);
-        if used
-            && let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
-        {
+        if used && let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_unleash_entity(player, &name, id);
         }
         if sound {

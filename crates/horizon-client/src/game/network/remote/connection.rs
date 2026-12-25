@@ -512,7 +512,7 @@ impl Game<'_> {
         self.mining = None;
         self.container = None;
         self.carried = None;
-        self.using = None;
+        self.item_use.active = None;
         self.end_mod_use();
         self.clicks.miss_time = 0;
         // A new LocalPlayer has no effects: the server sends what it has

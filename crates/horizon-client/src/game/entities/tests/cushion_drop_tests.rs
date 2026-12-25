@@ -259,7 +259,7 @@ fn a_creative_blast_leaves_no_cushion_item() {
         });
         game.combat.blast_owner_player = owner_player;
         game.combat.blast_guest = guest;
-        game.lan_acting = guest;
+        game.actor.connection = guest;
         game.server_explode(
             [4.5, 200.5, 4.5],
             2.0,
@@ -267,7 +267,7 @@ fn a_creative_blast_leaves_no_cushion_item() {
             false,
         )
         .unwrap();
-        game.lan_acting = None;
+        game.actor.connection = None;
         assert!(game.cushions.is_empty(), "the blast breaks the cushion");
         assert_eq!(
             game.dropped.len(),

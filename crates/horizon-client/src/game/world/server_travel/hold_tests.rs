@@ -368,8 +368,8 @@ fn a_cross_level_tp_stops_the_item_in_use() {
     // A use in progress (`LivingEntity.useItem`): the guest is eating.
     assert_eq!(
         game.as_guest(CONN, |g| {
-            g.using = Some((0, 0));
-            g.using.is_some()
+            g.item_use.active = Some((0, 0));
+            g.item_use.active.is_some()
         }),
         Some(true)
     );
@@ -386,7 +386,8 @@ fn a_cross_level_tp_stops_the_item_in_use() {
     });
     game.run_level_teleports();
     assert!(
-        game.as_guest(CONN, |g| g.using.is_none()).unwrap_or(false),
+        game.as_guest(CONN, |g| g.item_use.active.is_none())
+            .unwrap_or(false),
         "the use ends with the dimension change"
     );
 }
@@ -856,18 +857,19 @@ fn a_held_player_lets_go_shoots_and_drops_as_a_standing_one_does() {
     assert!(landing(game.lan.as_ref().unwrap()));
 
     // The shield, let go.
-    game.as_guest(CONN, |g| g.using = Some((40, 3))).unwrap();
+    game.as_guest(CONN, |g| g.item_use.active = Some((40, 3)))
+        .unwrap();
     send(&mut game, action(6));
-    assert_eq!(game.as_guest(CONN, |g| g.using), Some(None));
+    assert_eq!(game.as_guest(CONN, |g| g.item_use.active), Some(None));
 
     // A drawn bow shoots, a dropped stack falls: neither is lost where no chunk is yet.
     game.as_guest(CONN, |g| {
-        g.use_duration = 72_000;
-        g.using = Some((0, 40));
+        g.item_use.duration = 72_000;
+        g.item_use.active = Some((0, 40));
     })
     .unwrap();
     send(&mut game, action(6));
-    assert_eq!(game.as_guest(CONN, |g| g.using), Some(None));
+    assert_eq!(game.as_guest(CONN, |g| g.item_use.active), Some(None));
     send(
         &mut game,
         S::SetCarriedItem(play::SetCarriedItem { slot: 1 }),

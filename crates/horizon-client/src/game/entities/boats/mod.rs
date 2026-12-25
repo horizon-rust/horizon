@@ -1464,7 +1464,7 @@ impl Game<'_> {
                 .guests
                 .iter()
                 .filter(|g| {
-                    Some(g.conn) != self.lan_acting
+                    Some(g.conn) != self.actor.connection
                         && host.hub.here(g)
                         && g.loaded
                         && g.body_present()
@@ -1478,7 +1478,7 @@ impl Game<'_> {
         // ancestors) are not in the hub list above: they live in
         // `lan_building_boxes`, which already omits the actor and players in
         // other dimensions.
-        if self.lan_acting.is_some()
+        if self.actor.connection.is_some()
             && self
                 .guest_turns
                 .building_boxes
@@ -2470,14 +2470,14 @@ mod tests {
             game.player =
                 Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             crate::game::native_entity_refs::tests::bind_local_player(game, 50, 0x5eed);
-            game.lan_acting = Some(3);
-            game.lan_acting_name = Some("Driver".into());
+            game.actor.connection = Some(3);
+            game.actor.name = Some("Driver".into());
             crate::game::native_entity_refs::tests::bind_acting_guest(game);
             // The common server tick: nobody is acting.
-            game.lan_acting = None;
-            game.lan_acting_entity = None;
-            game.lan_acting_uuid = None;
-            game.lan_acting_name = None;
+            game.actor.connection = None;
+            game.actor.entity = None;
+            game.actor.uuid = None;
+            game.actor.name = None;
             game.boats
                 .push(Boat::new(7, "oak".into(), Vec3::new(1.5, 200.0, 1.5), 0.0));
             game.lan.as_mut().unwrap().hub.guests.update(0, |g| {

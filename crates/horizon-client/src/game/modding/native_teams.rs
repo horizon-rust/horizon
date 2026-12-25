@@ -323,7 +323,7 @@ impl Game<'_> {
         }
         if species == Species::Allay {
             let player = match other.target {
-                Target::Player => self.player_uuid_of(self.lan_acting),
+                Target::Player => self.player_uuid_of(self.actor.connection),
                 Target::Guest(conn) => self.player_uuid_of(Some(conn)),
                 _ => None,
             };

@@ -257,7 +257,7 @@ impl Game<'_> {
         let to = self.experience.level;
         if from != to
             && mod_api::__private::listened(mod_api::HookId::PlayerLevelChange)
-            && let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
+            && let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone())
         {
             self.native_player_level_change(player, &name, from, to);
         }
@@ -269,13 +269,13 @@ impl Game<'_> {
         if !mod_api::__private::listened(mod_api::HookId::PlayerXpChange) {
             return Some(amount);
         }
-        let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
-        else {
+        let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) else {
             return Some(amount);
         };
         let (mut amount, mut cancel) = (amount, false);
         let player_entity_id = self
-            .lan_acting_entity
+            .actor
+            .entity
             .map_or_else(|| self.own_entity_id(), |id| id as i32);
         self.native_player_xp_change(player, player_entity_id, &name, &mut amount, &mut cancel);
         (!cancel).then_some(amount)
@@ -450,7 +450,8 @@ impl Game<'_> {
     /// command runs; `send_admin_feedback` sends it.
     pub(super) fn broadcast_to_admins(&mut self, message: Text) {
         let who = self.admin_who();
-        let (to_operators, to_console) = self.admin_broadcast_rules(self.lan_acting.is_some());
+        let (to_operators, to_console) =
+            self.admin_broadcast_rules(self.actor.connection.is_some());
         self.broadcast_to_admins_read(who, to_operators, to_console, message);
     }
     /// The two game rules `broadcastToAdmins` reads, and whether a player's
@@ -482,7 +483,7 @@ impl Game<'_> {
     ) {
         let informs = match self.console_broadcast {
             Some(broadcast) => broadcast,
-            None => self.lan_acting.is_some() || self.lan.is_some(),
+            None => self.actor.connection.is_some() || self.lan.is_some(),
         };
         if !informs {
             return;
@@ -499,7 +500,8 @@ impl Game<'_> {
     /// source that ran it is current: `CommandSourceStack.sendSuccess` and
     /// `broadcastToAdmins` decide from these the moment the command runs.
     pub(super) fn deferred_save_all(&self) -> DeferredSaveAll {
-        let (to_operators, to_console) = self.admin_broadcast_rules(self.lan_acting.is_some());
+        let (to_operators, to_console) =
+            self.admin_broadcast_rules(self.actor.connection.is_some());
         DeferredSaveAll {
             who: self.admin_who(),
             silent: self.command_source.as_ref().is_some_and(|s| s.silent),
@@ -512,7 +514,7 @@ impl Game<'_> {
     /// `/tell`, showing the player on hover, inserting the name.
     pub(super) fn player_display_name(&self) -> Text {
         let name = self.acting_player_name();
-        if let Some(uuid) = self.lan_acting_uuid {
+        if let Some(uuid) = self.actor.uuid {
             return self.player_text(name, uuid);
         }
         let mut displayname = self.target_name(Target::Player);
@@ -572,14 +574,14 @@ impl Game<'_> {
     /// The name of the player the game acts for: a guest's own while their
     /// command or action runs (`Player.getName`).
     pub(super) fn acting_player_name(&self) -> &str {
-        self.lan_acting_name.as_deref().unwrap_or(PLAYER_NAME)
+        self.actor.name.as_deref().unwrap_or(PLAYER_NAME)
     }
     /// Entity.getDisplayName.
     pub(super) fn target_name(&self, t: Target) -> Text {
         match t {
             Target::Player => {
                 let name = self.acting_player_name();
-                if let Some(uuid) = self.lan_acting_uuid {
+                if let Some(uuid) = self.actor.uuid {
                     return self.player_text(name, uuid);
                 }
                 match self.score.board.players_team(name) {
@@ -733,7 +735,7 @@ impl Game<'_> {
             ('s', Some(source)) => source_candidates.extend(source.entity),
             ('s', None) => source_candidates.extend(self.source_entity()),
             // A guest in place is among the players, in join order.
-            _ if self.player.is_some() && self.lan_acting.is_none() => {
+            _ if self.player.is_some() && self.actor.connection.is_none() => {
                 source_candidates.push(Target::Player);
             }
             _ => {}
@@ -1078,7 +1080,7 @@ impl Game<'_> {
                 if location.owner.dimension == self.dim.key() =>
             {
                 value == t
-                    || matches!(t, Target::Guest(conn) if self.lan_acting == Some(conn) && value == Target::Player)
+                    || matches!(t, Target::Guest(conn) if self.actor.connection == Some(conn) && value == Target::Player)
             }
             _ => false,
         }
@@ -1115,7 +1117,7 @@ impl Game<'_> {
             return self.in_target_level(t, f);
         }
         let conn = match t {
-            Target::Player => self.lan_acting?,
+            Target::Player => self.actor.connection?,
             Target::Guest(conn) => conn,
             _ => return None,
         };
@@ -1338,7 +1340,7 @@ impl Game<'_> {
             return false;
         }
         // A server player's change is heard by the mods first, who may keep or redirect it.
-        if let Some(uuid) = self.lan_acting_uuid {
+        if let Some(uuid) = self.actor.uuid {
             let name = self.acting_player_name().to_owned();
             let mut cancel = false;
             self.native_player_game_mode_changed(uuid, &name, self.mode, &mut mode, &mut cancel);
@@ -1348,7 +1350,7 @@ impl Game<'_> {
         }
         let from = self.mode;
         self.set_mode(mode);
-        if let Some(uuid) = self.lan_acting_uuid {
+        if let Some(uuid) = self.actor.uuid {
             let name = self.acting_player_name().to_owned();
             self.native_player_game_mode_cause(mod_api::__private::PlayerGameModeCauseCall {
                 player: uuid,
@@ -1513,7 +1515,7 @@ impl Game<'_> {
             // The player's UUID, which an item they could not hold is set to.
             let conn = match t {
                 Target::Guest(conn) => Some(conn),
-                _ => self.lan_acting,
+                _ => self.actor.connection,
             };
             let uuid = match conn {
                 Some(conn) => self
@@ -1756,14 +1758,14 @@ impl Game<'_> {
                 // `SpreadPlayersCommand` pass true. A guest acting through
                 // this swapped body keeps the host's camera: their own ends
                 // on the teleport counter in their tick (lan_camera.rs).
-                if reset_camera && self.lan_acting.is_none() {
+                if reset_camera && self.actor.connection.is_none() {
                     self.set_camera(None);
                 }
                 // ServerPlayer.teleport: removeVehicle before placing the player.
                 self.stop_riding();
                 // A server's player teleported within their level is placed at once;
                 // its pending arrival (whose chunks lose their tickets) is abandoned.
-                if let Some(conn) = self.lan_acting {
+                if let Some(conn) = self.actor.connection {
                     self.hold_for_chunks(conn, v);
                 }
                 if let Some(p) = self.player.as_mut() {
@@ -1789,9 +1791,9 @@ impl Game<'_> {
                 // A server player's teleport is told to the mods once their
                 // move is in the hub (`leave_guest`).
                 if let (Some(conn), Some(uuid), Some(name), Some(from)) = (
-                    self.lan_acting,
-                    self.lan_acting_uuid,
-                    self.lan_acting_name.clone(),
+                    self.actor.connection,
+                    self.actor.uuid,
+                    self.actor.name.clone(),
                     from,
                 ) {
                     self.transfers
@@ -2096,7 +2098,7 @@ impl Game<'_> {
             }
         }
         let conn = match t {
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             Target::Guest(conn) => Some(conn),
             _ => None,
         };
@@ -2106,7 +2108,9 @@ impl Game<'_> {
         };
         // A fake player stays in its level. True: the teleport is taken, so no
         // same-level teleport stands in for it.
-        if Some(conn) == self.lan_acting && self.fake_blocks(mod_api::FakeEffect::ChangeDimension) {
+        if Some(conn) == self.actor.connection
+            && self.fake_blocks(mod_api::FakeEffect::ChangeDimension)
+        {
             return Ok(true);
         }
         // A canceled travel keeps the player where they are.
@@ -2136,7 +2140,8 @@ impl Game<'_> {
         match t {
             Target::Guest(conn) => host.hub.guest(conn).map(|g| g.uuid),
             Target::Player => self
-                .lan_acting
+                .actor
+                .connection
                 .and_then(|c| host.hub.guest(c))
                 .map(|g| g.uuid),
             _ => None,
@@ -2153,7 +2158,8 @@ impl Game<'_> {
                 .guest(conn)
                 .is_some_and(|g| g.is_virtual_operator()),
             Target::Player => self
-                .lan_acting
+                .actor
+                .connection
                 .and_then(|c| host.hub.guest(c))
                 .is_some_and(|g| g.is_virtual_operator()),
             _ => false,
@@ -2172,7 +2178,7 @@ impl Game<'_> {
     pub(in crate::game) fn network_entity_id(&self, t: Target) -> Option<i32> {
         let host = self.lan.as_ref();
         match t {
-            Target::Player => self.player_entity_id_by_connection(self.lan_acting),
+            Target::Player => self.player_entity_id_by_connection(self.actor.connection),
             Target::Guest(conn) => host?.hub.guest(conn).map(|g| g.entity_id),
             other => targets::non_player_entity_id(other),
         }
@@ -2195,7 +2201,9 @@ impl Game<'_> {
             }),
         });
         match t {
-            Target::Player if self.lan_acting.is_some() => self.guest_packets.push(packet),
+            Target::Player if self.actor.connection.is_some() => {
+                self.guest_outbox.packets.push(packet)
+            }
             Target::Guest(conn) => {
                 if let Some(host) = self.lan.as_ref() {
                     host.hub.send_to(conn, &packet);
@@ -2564,7 +2572,7 @@ impl Game<'_> {
                 // death keeps it for the tick's retry). Inside a guest's
                 // own turn the death stays next-tick: `guest_die` would
                 // re-enter that guest's turn.
-                let dying = match self.lan_acting {
+                let dying = match self.actor.connection {
                     Some(_) => None,
                     None => {
                         let own = self
@@ -2764,7 +2772,7 @@ impl Game<'_> {
                     pos[1].floor() as i32,
                     pos[2].floor() as i32,
                 ];
-                if !self.lightning_strike_allowed(self.lan_acting_uuid, block, "command") {
+                if !self.lightning_strike_allowed(self.actor.uuid, block, "command") {
                     return Err(err("commands.summon.failed", &[]));
                 }
                 self.spawn_bolt(pos, false);
@@ -2838,7 +2846,7 @@ impl Game<'_> {
                         pos[1].floor() as i32,
                         pos[2].floor() as i32,
                     ];
-                    if !self.lightning_strike_allowed(self.lan_acting_uuid, block, "command") {
+                    if !self.lightning_strike_allowed(self.actor.uuid, block, "command") {
                         return Err(err("commands.summon.failed", &[]));
                     }
                     self.spawn_bolt(pos, false);
@@ -4178,73 +4186,71 @@ impl Game<'_> {
     /// players they lack permission to see.
     pub(in crate::game) fn cmd_list(&mut self, ctx: &Context) -> R<i32> {
         self.sync_shared_player_visibility();
-        let source_is_player = self
-            .command_source
-            .as_ref()
-            .map_or(self.lan_acting.is_some() || self.player.is_some(), |s| {
-                s.origin_player
-            });
-        let players: Vec<(u128, String)> = if source_is_player && let Some(acting) = self.lan_acting
-        {
-            self.lan
+        let source_is_player = self.command_source.as_ref().map_or(
+            self.actor.connection.is_some() || self.player.is_some(),
+            |s| s.origin_player,
+        );
+        let players: Vec<(u128, String)> =
+            if source_is_player && let Some(acting) = self.actor.connection {
+                self.lan
+                    .as_ref()
+                    .and_then(|h| {
+                        h.hub
+                            .guest(acting)
+                            .map(|viewer| h.hub.visible_online_players(Some(viewer)))
+                    })
+                    .unwrap_or_default()
+            } else if let Some((remote_conn, permission)) = self
+                .regions
+                .remote_source
                 .as_ref()
-                .and_then(|h| {
-                    h.hub
-                        .guest(acting)
-                        .map(|viewer| h.hub.visible_online_players(Some(viewer)))
-                })
-                .unwrap_or_default()
-        } else if let Some((remote_conn, permission)) = self
-            .regions
-            .remote_source
-            .as_ref()
-            .and_then(|s| s.conn.map(|conn| (conn, s.permission)))
-        {
-            let candidates = self
-                .lan
-                .as_ref()
-                .map(|h| h.hub.visible_online_players(None))
-                .unwrap_or_default();
-            let viewer_uuid = self.lan.as_ref().and_then(|h| {
-                h.hub.guest(remote_conn).map(|g| g.uuid).or_else(|| {
-                    h.hub
-                        .far_players()
-                        .into_iter()
-                        .find(|f| f.conn == remote_conn)
-                        .map(|f| f.uuid)
-                })
-            });
-            let mut visible = Vec::with_capacity(candidates.len());
-            for (uuid, name) in candidates {
-                let can_see = if viewer_uuid == Some(uuid)
-                    || self
-                        .lan
-                        .as_ref()
-                        .is_some_and(|h| h.hub.sees(permission, uuid))
-                {
-                    true
-                } else if let Some(viewer) = viewer_uuid
-                    && let Some(node) = self
-                        .lan
-                        .as_ref()
-                        .and_then(|h| h.hub.node_hidden.get(&uuid).cloned())
-                {
-                    self.kept_node_answer(&node, viewer)
-                        && !self.lan.as_ref().is_some_and(|h| h.hub.is_refreshing(uuid))
-                } else {
-                    false
-                };
-                if can_see {
-                    visible.push((uuid, name));
+                .and_then(|s| s.conn.map(|conn| (conn, s.permission)))
+            {
+                let candidates = self
+                    .lan
+                    .as_ref()
+                    .map(|h| h.hub.visible_online_players(None))
+                    .unwrap_or_default();
+                let viewer_uuid = self.lan.as_ref().and_then(|h| {
+                    h.hub.guest(remote_conn).map(|g| g.uuid).or_else(|| {
+                        h.hub
+                            .far_players()
+                            .into_iter()
+                            .find(|f| f.conn == remote_conn)
+                            .map(|f| f.uuid)
+                    })
+                });
+                let mut visible = Vec::with_capacity(candidates.len());
+                for (uuid, name) in candidates {
+                    let can_see = if viewer_uuid == Some(uuid)
+                        || self
+                            .lan
+                            .as_ref()
+                            .is_some_and(|h| h.hub.sees(permission, uuid))
+                    {
+                        true
+                    } else if let Some(viewer) = viewer_uuid
+                        && let Some(node) = self
+                            .lan
+                            .as_ref()
+                            .and_then(|h| h.hub.node_hidden.get(&uuid).cloned())
+                    {
+                        self.kept_node_answer(&node, viewer)
+                            && !self.lan.as_ref().is_some_and(|h| h.hub.is_refreshing(uuid))
+                    } else {
+                        false
+                    };
+                    if can_see {
+                        visible.push((uuid, name));
+                    }
                 }
-            }
-            visible
-        } else {
-            self.lan
-                .as_ref()
-                .map(|h| h.hub.visible_online_players(None))
-                .unwrap_or_default()
-        };
+                visible
+            } else {
+                self.lan
+                    .as_ref()
+                    .map(|h| h.hub.visible_online_players(None))
+                    .unwrap_or_default()
+            };
         let max = self
             .lan
             .as_ref()
@@ -4296,7 +4302,7 @@ impl Game<'_> {
     }
 
     fn acting_chat_sender(&mut self) -> u128 {
-        if let Some(uuid) = self.lan_acting_uuid {
+        if let Some(uuid) = self.actor.uuid {
             uuid
         } else if self.player.is_some() {
             horizon_client::lan::playerdata::ints_uuid(self.level.ensure_player_uuid())
@@ -4345,7 +4351,7 @@ impl Game<'_> {
     fn target_guest(&self, target: Target) -> Option<usize> {
         match target {
             Target::Guest(conn) => self.guest_index(conn),
-            Target::Player => self.guest_index(self.lan_acting?),
+            Target::Player => self.guest_index(self.actor.connection?),
             _ => None,
         }
     }

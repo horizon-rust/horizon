@@ -178,7 +178,7 @@ impl Game<'_> {
         let victim = candidate.conn;
         let at = self.lan.as_ref()?.hub.guest(victim)?.position;
         if !self.secondary_attack_allowed(
-            self.lan_acting,
+            self.actor.connection,
             candidate.entity_id,
             "minecraft:player",
             at,
@@ -229,7 +229,7 @@ impl Game<'_> {
             0.0
         };
         // LivingEntity.getSecondsToDisableBlocking: none while an item is in use.
-        let disable_blocking = if self.using.is_some() {
+        let disable_blocking = if self.item_use.active.is_some() {
             0.0
         } else {
             self.held()
@@ -269,7 +269,7 @@ impl Game<'_> {
         felt: bool,
         stabs: Vec<PlayerStab>,
     ) {
-        let Some(attacker) = self.lan_acting.filter(|_| !stabs.is_empty()) else {
+        let Some(attacker) = self.actor.connection.filter(|_| !stabs.is_empty()) else {
             return;
         };
         self.kinetic.player_stabs.push(StabBatch {
@@ -389,7 +389,7 @@ impl Game<'_> {
             affected = true;
             // attackVisualEffects: no attack sound, the enchantments' magic crit.
             if l.magic {
-                self.critical_hit(self.lan_acting, l.id, l.feet, l.width, l.height, true);
+                self.critical_hit(self.actor.connection, l.id, l.feet, l.width, l.height, true);
             }
             self.set_player_hurt_target(Some(l.id as u32));
             // itemAttackInteraction on the stack `stabAttack` captured for

@@ -1502,7 +1502,7 @@ macro_rules! acting_player_body_of {
         $game.player.as_ref().map(|p| {
             horizon_client::health::LivingBody::Player(horizon_client::health::PlayerBody {
                 entity_id: p.entity_id,
-                uuid: $game.lan_acting_uuid,
+                uuid: $game.actor.uuid,
                 health: p.health.health(),
                 absorption: p.health.absorption(),
                 attributes: Some(&p.attributes),

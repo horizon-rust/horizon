@@ -86,7 +86,7 @@ impl Game<'_> {
             // item is in use. Minecraft.tick runs them after the attack
             // clicks, so a place and a break in one tick replace the block.
             MouseButton::Right => {
-                if self.using.is_none() {
+                if self.item_use.active.is_none() {
                     self.use_clicks.press();
                 }
             }

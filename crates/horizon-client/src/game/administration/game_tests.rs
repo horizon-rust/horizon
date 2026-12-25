@@ -607,12 +607,13 @@ impl Game<'_> {
         let recipient = if self.console_broadcast.is_some() {
             None
         } else {
-            self.lan_acting
+            self.actor
+                .connection
                 .map(Target::Guest)
                 .or_else(|| self.player.as_ref().map(|_| Target::Player))
         };
         if source.entity == Some(Target::Player)
-            && let Some(conn) = self.lan_acting
+            && let Some(conn) = self.actor.connection
         {
             source.entity = Some(Target::Guest(conn));
         }

@@ -1550,9 +1550,9 @@ fn list_command_includes_worker_region_players_and_respects_cross_region_vanish(
 
             // A non-console acting guest whose connection is absent must fail closed (0),
             // never falling back to the privileged console view.
-            let prev_acting = a.lan_acting.replace(999);
+            let prev_acting = a.actor.connection.replace(999);
             let missing_count = a.cmd_list(&list_ctx).unwrap();
-            a.lan_acting = prev_acting;
+            a.actor.connection = prev_acting;
             assert_eq!(
                 missing_count, 0,
                 "missing acting guest must fail closed instead of leaking hidden players"

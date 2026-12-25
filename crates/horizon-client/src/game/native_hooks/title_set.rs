@@ -3,28 +3,28 @@ use super::*;
 impl Game<'_> {
     /// A local `Hud.setTitle`, not a server title packet.
     pub(in crate::game) fn set_title(&mut self, title: horizon_client::text::Text) {
-        if self.native_window() && self.lan_acting.is_none() {
+        if self.native_window() && self.actor.connection.is_none() {
             self.titles.set_title(title);
         }
     }
 
     /// A local `Hud.setSubtitle`.
     pub(in crate::game) fn set_subtitle(&mut self, subtitle: horizon_client::text::Text) {
-        if self.native_window() && self.lan_acting.is_none() {
+        if self.native_window() && self.actor.connection.is_none() {
             self.titles.set_subtitle(subtitle);
         }
     }
 
     /// A local `Hud.setTimes`.
     pub(in crate::game) fn set_title_times(&mut self, fade_in: i32, stay: i32, fade_out: i32) {
-        if self.native_window() && self.lan_acting.is_none() {
+        if self.native_window() && self.actor.connection.is_none() {
             self.titles.set_times(fade_in, stay, fade_out);
         }
     }
 
     /// A local `Hud.clearTitles`.
     pub(in crate::game) fn clear_titles(&mut self) {
-        if self.native_window() && self.lan_acting.is_none() {
+        if self.native_window() && self.actor.connection.is_none() {
             self.titles.clear();
         }
     }
@@ -110,10 +110,10 @@ mod tests {
                     );
                 }
                 game.options.execution_role = ExecutionRole::Client;
-                game.lan_acting = Some(17);
+                game.actor.connection = Some(17);
                 game.fire_client_tick_pre();
                 assert_eq!(game.titles.title, None);
-                game.lan_acting = None;
+                game.actor.connection = None;
                 game.fire_client_tick_pre();
                 assert_eq!(plain(&game.titles.title).as_deref(), Some("warning"));
             });

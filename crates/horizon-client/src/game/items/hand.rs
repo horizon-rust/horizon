@@ -513,7 +513,8 @@ impl Game<'_> {
     /// use, else the main hand's) `attack_range` component.
     fn active_attack_range(&self) -> Option<serde_json::Value> {
         let active = self
-            .using
+            .item_use
+            .active
             .and_then(|(slot, _)| self.inventory.get(slot).and_then(Option::as_ref))
             .or_else(|| self.held())?;
         self.attack_range_component(active)
@@ -665,7 +666,7 @@ impl Game<'_> {
             }
             let mut used = Ok(());
             for _ in 0..use_clicks {
-                if self.using.is_some() {
+                if self.item_use.active.is_some() {
                     break;
                 }
                 used = self.use_with_hand();
@@ -806,7 +807,8 @@ impl Game<'_> {
         &self,
         state: horizon_world::registry::BlockStateId,
     ) -> Option<horizon_world::registry::BlockStateId> {
-        self.lan_acting
+        self.actor
+            .connection
             .and_then(|conn| self.lan.as_ref()?.hub.guest(conn)?.sender.older_client)
             .and_then(|version| shown_instead(version, state))
     }
@@ -1002,7 +1004,7 @@ impl Game<'_> {
         }
         let before = [self.stack_in(self.selected).cloned(), self.offhand.clone()];
         let swings = self.swings_started;
-        let using = self.using.is_some();
+        let using = self.item_use.active.is_some();
         let Some(hand) = self.use_item()? else {
             return Ok(());
         };
@@ -1018,7 +1020,7 @@ impl Game<'_> {
             (Some(a), Some(b)) => a.count != b.count || a.item != b.item || self.creative,
             _ => false,
         };
-        if (swung && spent) || (!using && self.using.is_some() && after.is_some()) {
+        if (swung && spent) || (!using && self.item_use.active.is_some() && after.is_some()) {
             self.hand_render.heights.item_used(hand);
         }
         Ok(())
@@ -1459,7 +1461,8 @@ impl Game<'_> {
                 .map(|s: &ItemStack| (&*s.item, s.data().is_some_and(|d| !d.charged.is_empty())))
         };
         let using = self.used_hand().zip(
-            self.using
+            self.item_use
+                .active
                 .and_then(|(slot, _)| self.stack_in(slot))
                 .map(|s| &*s.item),
         );
@@ -1535,7 +1538,7 @@ impl HandWorld for GameHands<'_, '_> {
         self.game.hands_busy()
     }
     fn using_item(&self) -> bool {
-        self.game.using.is_some()
+        self.game.item_use.active.is_some()
     }
     fn item_enabled(&mut self, _: Hand) -> bool {
         true

@@ -1721,7 +1721,9 @@ impl Game<'_> {
     }
     /// The player acting now: the guest whose turn it is, else the host.
     pub(super) fn acting_player(&self) -> FightWho {
-        self.lan_acting.map_or(FightWho::Host, FightWho::Guest)
+        self.actor
+            .connection
+            .map_or(FightWho::Host, FightWho::Guest)
     }
     /// The causing player shared by the crystal/deflected-fireball blast.
     pub(super) fn crystal_blast_player(&self) -> Option<super::commands::Target> {
@@ -2721,7 +2723,7 @@ impl Game<'_> {
         let direct = self.fight.last_blow_direct.take();
         let guest = match who {
             // Another guest than the one acting: their state, as for a mob's kill.
-            FightWho::Guest(conn) if self.lan_acting != Some(conn) => Some(conn),
+            FightWho::Guest(conn) if self.actor.connection != Some(conn) => Some(conn),
             _ => None,
         };
         let credited = guest.is_some_and(|conn| {
@@ -5125,7 +5127,7 @@ impl Game<'_> {
         });
         if self.lan.as_ref().is_some_and(|h| h.hub.recorder_active()) {
             let cpos = [at.x, at.y, at.z];
-            let placer_conn = self.lan_acting;
+            let placer_conn = self.actor.connection;
             let (host_uuid, host_entity) = self.recorded_host();
             if let Some(host) = self.lan.as_mut() {
                 let (placer_uuid, placer_entity, placer_part) = placer_conn

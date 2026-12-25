@@ -514,7 +514,7 @@ impl Game<'_> {
     /// False when the use FAILs here: a bow or an uncharged crossbow with
     /// nothing to shoot.
     pub(super) fn remote_start_held_use_body(&mut self, held: &ItemStack) -> bool {
-        if self.using.is_some() {
+        if self.item_use.active.is_some() {
             return true;
         }
         let bundle = self.items().get(&held.item).is_some_and(|i| i.bundle);
@@ -684,7 +684,7 @@ impl Game<'_> {
     /// its crumbs until the server's USE_ITEM_COMPLETE. The server sends the
     /// stack, its hunger and the sounds.
     pub(super) fn remote_tick_using_body(&mut self) {
-        let Some((slot, ticks)) = self.using else {
+        let Some((slot, ticks)) = self.item_use.active else {
             // A mod's use the game reset (the server stopping the use...).
             self.end_mod_use();
             return;
@@ -696,7 +696,7 @@ impl Game<'_> {
         // `start_using_item` or the server's start packet left), not from
         // whatever the slot holds on the first tick: a slot update in
         // between must stop the original stack's use, checked below too.
-        let started = self.use_start.item.clone();
+        let started = self.item_use.start.item.clone();
         if let Some(r) = self.remote.as_mut() {
             if ticks == 0 {
                 r.use_item = started.or_else(|| stack.clone());
@@ -704,8 +704,8 @@ impl Game<'_> {
             if r.use_item.as_ref().map(|s| &s.item) != stack.as_ref().map(|s| &s.item) {
                 let prev = r.use_item.take();
                 let hand = self.used_hand().unwrap_or(self.hand);
-                let time_left = super::super::item_use::ticks_left(self.use_duration, ticks);
-                self.using = None;
+                let time_left = super::super::item_use::ticks_left(self.item_use.duration, ticks);
+                self.item_use.active = None;
                 self.end_mod_use();
                 if let Some(prev) = prev
                     && stack.is_some()
@@ -729,8 +729,8 @@ impl Game<'_> {
                 .and_then(|r| r.use_item.take())
                 .or(stack);
             let hand = self.used_hand().unwrap_or(self.hand);
-            let time_left = super::super::item_use::ticks_left(self.use_duration, ticks);
-            self.using = None;
+            let time_left = super::super::item_use::ticks_left(self.item_use.duration, ticks);
+            self.item_use.active = None;
             if let Some(prev) = prev {
                 self.stopped_using(&prev, None, hand, time_left);
             }
@@ -764,14 +764,14 @@ impl Game<'_> {
             // brush's part instead of clearing `using` silently.
             let ended = hit.is_none() || elapsed >= 200;
             let hand = self.used_hand().unwrap_or(self.hand);
-            let time_left = super::super::item_use::ticks_left(self.use_duration, ticks);
+            let time_left = super::super::item_use::ticks_left(self.item_use.duration, ticks);
             let prev = ended.then(|| {
                 self.remote
                     .as_mut()
                     .and_then(|r| r.use_item.take())
                     .or_else(|| stack.clone())
             });
-            self.using = hit.and(Some((slot, elapsed))).filter(|_| elapsed < 200);
+            self.item_use.active = hit.and(Some((slot, elapsed))).filter(|_| elapsed < 200);
             if let Some(prev) = prev.flatten() {
                 self.stopped_using(&prev, None, hand, time_left);
             }
@@ -782,7 +782,7 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|s| self.items().get(&s.item).is_some_and(|i| i.bundle))
         {
-            self.using = in_hand.then_some((slot, ticks + 1));
+            self.item_use.active = in_hand.then_some((slot, ticks + 1));
             return;
         }
         // A drawn bow, a charging crossbow, a raised shield...: held until
@@ -791,7 +791,7 @@ impl Game<'_> {
             if in_hand && (self.mod_use(s) || self.blocks_attacks(s).is_some()) {
                 self.item_on_use_tick(s, ticks);
             }
-            self.using = in_hand.then_some((slot, ticks + 1));
+            self.item_use.active = in_hand.then_some((slot, ticks + 1));
             return;
         }
         // A goat horn is held up for its instrument's use duration.
@@ -810,38 +810,39 @@ impl Game<'_> {
                     .as_mut()
                     .and_then(|r| r.use_item.take())
                     .or_else(|| stack.clone());
-                self.using = None;
+                self.item_use.active = None;
                 if let Some(prev) = prev {
                     self.stopped_using(&prev, None, hand, 0);
                 }
             } else {
-                self.using = (in_hand && ticks + 1 < duration).then_some((slot, ticks + 1));
+                self.item_use.active =
+                    (in_hand && ticks + 1 < duration).then_some((slot, ticks + 1));
             }
             return;
         }
         let consumable = stack.as_ref().and_then(|s| self.consumable(s));
         let (Some(stack), Some(consumable)) = (stack, consumable) else {
-            self.using = None;
+            self.item_use.active = None;
             return;
         };
         // Button release belongs to the next handleKeybinds phase, which
         // sends RELEASE_USE_ITEM. Do not silently clear a use begun by a
         // quick press/release between ticks.
         if !in_hand {
-            self.using = None;
+            self.item_use.active = None;
             return;
         }
         // Consumable.startConsuming eats one with no use time at once, without
         // a use (nor a USE_ITEM_COMPLETE).
         if consumable.ticks() <= 0 {
-            self.using = None;
+            self.item_use.active = None;
             return;
         }
         // Consumable.shouldEmitParticlesAndSounds, as in tick_used_item. The
         // countdown goes on past zero (LivingEntity.updateUsingItem completes
         // only on the server) until the server's USE_ITEM_COMPLETE.
         // getUseItemRemainingTicks: the duration this use started with.
-        let remaining = self.use_duration - ticks as i32;
+        let remaining = self.item_use.duration - ticks as i32;
         if consumable.should_emit(remaining) {
             // `emit_consume` plays the eat sound and spawns the bites (when the
             // item has consume particles), as `tick_used_item` does on the
@@ -849,7 +850,7 @@ impl Game<'_> {
             self.emit_consume(&consumable, &stack, 5);
         }
         self.item_on_use_tick(&stack, ticks);
-        self.using = Some((slot, ticks + 1));
+        self.item_use.active = Some((slot, ticks + 1));
     }
     /// `Player.handleEntityEvent(9)`: `completeUsingItem` on the client. A consumable's last crumbs, and FoodProperties.onConsume,
     /// which runs on the client too (Consumable.onConsume calls its
@@ -857,7 +858,7 @@ impl Game<'_> {
     /// so a held right click finds `Player.canEat` false instead of starting
     /// another bite before the server's ClientboundSetHealth arrives.
     pub(super) fn remote_complete_using_body(&mut self) {
-        let Some((slot, _)) = self.using.take() else {
+        let Some((slot, _)) = self.item_use.active.take() else {
             return;
         };
         if let Some(r) = self.remote.as_mut() {

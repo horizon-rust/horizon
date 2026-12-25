@@ -102,7 +102,7 @@ impl Game<'_> {
             !fire && self.with_level(|b, level, ticks| b.extinguish_candle(level, ticks, at));
         // `AbstractCandleBlock.extinguish`: the wick smoke (drawn here, on
         // the client's own turn, as the candle click path draws it).
-        if candle && self.lan_acting.is_none() {
+        if candle && self.actor.connection.is_none() {
             self.candle_smoke(pos, state);
         }
         if !fire

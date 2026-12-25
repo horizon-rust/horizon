@@ -157,7 +157,7 @@ impl Game<'_> {
                     center,
                     radius,
                     circle,
-                    owner: self.lan_acting,
+                    owner: self.actor.connection,
                 }
             }
             "pregen.pause" => Action::Pause,

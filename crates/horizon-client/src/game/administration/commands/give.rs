@@ -11,7 +11,7 @@ impl Game<'_> {
         give: impl FnOnce(&mut Self) -> R,
     ) -> R {
         use horizon_core::provenance::Cause;
-        if let Some(conn) = conn.filter(|conn| self.lan_acting == Some(*conn))
+        if let Some(conn) = conn.filter(|conn| self.actor.connection == Some(*conn))
             && self
                 .lan
                 .as_ref()

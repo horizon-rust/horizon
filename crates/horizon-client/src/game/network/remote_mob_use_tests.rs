@@ -28,7 +28,7 @@ fn remote_mob_takes_only_adult_piglin_currency_with_free_offhand() {
             g.inventory[g.selected] = Some(ItemStack::new("minecraft:golden_apple", 1));
             assert!(!g.remote_mob_takes(0, Hand::Main));
             g.use_item().unwrap();
-            assert!(g.using.is_some());
+            assert!(g.item_use.active.is_some());
             g.inventory[g.selected] = Some(ItemStack::new("minecraft:gold_ingot", 1));
             g.mobs[0].extra.set_slot_stack(
                 horizon_items::equipment::OFFHAND,

@@ -720,7 +720,7 @@ impl Game<'_> {
     /// A server with no player of its own and nobody it acts for: there is
     /// no player for advancements and statistics.
     pub(super) fn no_player_here(&self) -> bool {
-        self.options.dedicated.is_some() && self.lan_acting.is_none()
+        self.options.dedicated.is_some() && self.actor.connection.is_none()
     }
     /// The ids `/advancement` arguments parse against are the tree's:
     /// 26.4's `ResourceArgument` resolves while parsing, before
@@ -999,7 +999,7 @@ impl Game<'_> {
         let Some(g) = host
             .hub
             .guest(conn)
-            .filter(|_| self.lan_acting != Some(conn))
+            .filter(|_| self.actor.connection != Some(conn))
         else {
             return adv::PlayerFacts::default();
         };
@@ -1197,7 +1197,7 @@ impl Game<'_> {
     /// the acting guest's client-input flags while a guest acts (the keys
     /// left behind then hold only the guest's sneak, `turns.rs`).
     fn player_input(&self) -> adv::InputView {
-        if let Some(conn) = self.lan_acting
+        if let Some(conn) = self.actor.connection
             && let Some(host) = self.lan.as_ref()
             && let Some(g) = host.hub.guests.iter().find(|g| g.conn == conn)
         {
@@ -1239,7 +1239,7 @@ impl Game<'_> {
         if !player {
             return None;
         }
-        if first == self.lan_acting_entity.unwrap_or(0) {
+        if first == self.actor.entity.unwrap_or(0) {
             return Some(self.known_player_movement());
         }
         let guests = &self.lan.as_ref()?.hub.guests;
@@ -1524,7 +1524,7 @@ impl Game<'_> {
     /// `SimpleCriterionTrigger.trigger`: test each open criterion of the
     /// trigger and award what it completes.
     pub(super) fn trigger(&mut self, name: &str, test: impl Fn(&Value, &dyn adv::World) -> bool) {
-        if self.lan_acting_fake || self.remote.is_some() || self.no_player_here() {
+        if self.actor.fake || self.remote.is_some() || self.no_player_here() {
             return;
         }
         self.load_advancements();
@@ -1542,7 +1542,7 @@ impl Game<'_> {
         list: &[(usize, usize)],
         test: impl Fn(&Value, &dyn adv::World) -> bool,
     ) {
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return;
         }
         let mut hits = Vec::new();
@@ -1578,7 +1578,7 @@ impl Game<'_> {
         if !self.adv.progress.grant(&a.id, criterion, date) {
             return false;
         }
-        let player = self.lan_acting_uuid.unwrap_or(0);
+        let player = self.actor.uuid.unwrap_or(0);
         let completed = !was_done && self.adv.progress.done(a);
         let eligible = self.with_pending_completion(player, a, completed, |game| {
             game.advancement_progress(a, criterion, ProgressType::Grant);
@@ -1641,7 +1641,7 @@ impl Game<'_> {
     }
     /// How many times a mod replaced the progress of the player the game acts as now.
     pub(in crate::game) fn replacements(&self) -> u32 {
-        self.replacements_of(self.lan_acting_uuid.unwrap_or(0))
+        self.replacements_of(self.actor.uuid.unwrap_or(0))
     }
     /// How many times a mod replaced the progress of one player.
     fn replacements_of(&self, player: u128) -> u32 {
@@ -1649,7 +1649,7 @@ impl Game<'_> {
     }
     /// A mod replaced the acting player's whole progress.
     pub(in crate::game) fn note_replacement(&mut self) {
-        let player = self.lan_acting_uuid.unwrap_or(0);
+        let player = self.actor.uuid.unwrap_or(0);
         let count = self.adv.replaced.entry(player).or_insert(0);
         *count = count.wrapping_add(1);
     }
@@ -1663,11 +1663,9 @@ impl Game<'_> {
         if !mod_api::__private::listened(mod_api::HookId::PlayerAdvancementProgress) {
             return;
         }
-        if let (Some(uuid), Some(entity_id), Some(name)) = (
-            self.lan_acting_uuid,
-            self.lan_acting_entity,
-            self.lan_acting_name.clone(),
-        ) {
+        if let (Some(uuid), Some(entity_id), Some(name)) =
+            (self.actor.uuid, self.actor.entity, self.actor.name.clone())
+        {
             let progress = progress_snapshot(advancement, &self.adv.progress);
             self.native_player_advancement_progress(
                 mod_api::__private::PlayerAdvancementProgressCall {
@@ -1755,7 +1753,7 @@ impl Game<'_> {
                 if !eligible {
                     continue;
                 }
-                if self.lan_acting == Some(task.conn) {
+                if self.actor.connection == Some(task.conn) {
                     let done = self
                         .with_advancement_hub(|hub, owners| {
                             hub.advancement_task_progress(&task, owners, |progress| {
@@ -1785,7 +1783,7 @@ impl Game<'_> {
     }
     /// `PlayerAdvancements.progressChanged`, kept for a network player's client.
     fn progress_changed(&mut self, index: usize) {
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             self.adv.changed.insert(index);
         }
     }
@@ -1797,7 +1795,7 @@ impl Game<'_> {
         let mut allowed = Vec::with_capacity(unlocked.len());
         let mut refused = Vec::new();
         let mut taken_back = 0;
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             for recipe in unlocked {
                 let mut cancel = false;
                 self.native_player_recipe_discovered(player, &name, recipe, &mut cancel);
@@ -1813,8 +1811,8 @@ impl Game<'_> {
                     .recipe_book
                     .remove_recipes(&world_stations!(self).recipe_index, &refused);
                 taken_back = removed.len();
-                if self.lan_acting.is_some() && !removed.is_empty() {
-                    self.guest_packets.push(C::RecipeBookRemove(
+                if self.actor.connection.is_some() && !removed.is_empty() {
+                    self.guest_outbox.packets.push(C::RecipeBookRemove(
                         horizon_protocol::packets::recipes::RecipeBookRemove { ids: removed },
                     ));
                 }
@@ -1822,7 +1820,7 @@ impl Game<'_> {
         } else {
             allowed.extend_from_slice(unlocked);
         }
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             // A network player's client gets them in ClientboundRecipeBookAddPacket.
             self.adv.unlocked.extend_from_slice(&allowed);
         } else {
@@ -1848,7 +1846,7 @@ impl Game<'_> {
     }
     /// `ServerPlayer.awardRecipes`: fake players learn no recipes.
     pub(super) fn award_recipes(&mut self, recipes: &[String]) -> usize {
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return 0;
         }
         let index = &world_stations!(self).recipe_index;
@@ -1905,7 +1903,7 @@ impl Game<'_> {
     /// `PlayerAdvancements.award` once done: `AdvancementRewards.grant`,
     /// then toast and announcement.
     fn award(&mut self, index: usize) {
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return;
         }
         let tree = self.adv.tree.clone();
@@ -1915,16 +1913,16 @@ impl Game<'_> {
     /// `PlayerAdvancements.award` once done: `AdvancementRewards.grant`,
     /// then toast and announcement. Callers pass the definition they granted to.
     fn award_definition(&mut self, a: &adv::Advancement) {
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return;
         }
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_advancement_done(player, &name, &a.id);
         }
         let rewards = self.grant_rewards(a);
         if let Some(d) = &a.display {
             // A network player's client shows its own toast.
-            if d.show_toast && !self.adv.quiet && self.lan_acting.is_none() {
+            if d.show_toast && !self.adv.quiet && self.actor.connection.is_none() {
                 self.add_advancement_toast(Toast {
                     icon: d.icon.clone(),
                     frame: d.frame,
@@ -1938,7 +1936,7 @@ impl Game<'_> {
                 });
             }
             if d.announce
-                && !self.lan_acting_virtual_operator
+                && !self.actor.virtual_operator
                 && self
                     .ui
                     .rules
@@ -1952,13 +1950,13 @@ impl Game<'_> {
                 let name = adv_name(a);
                 // PlayerList.broadcastSystemMessage: everyone hears of a
                 // network player's advancement.
-                match self.lan_acting_name.as_ref() {
+                match self.actor.name.as_ref() {
                     // Player.getDisplayName.
                     Some(_) => {
                         let player = self.target_name(super::commands::Target::Player);
                         self.adv
                             .announced
-                            .push((self.lan_acting_uuid, Text::translate(key, &[player, name])));
+                            .push((self.actor.uuid, Text::translate(key, &[player, name])));
                     }
                     None => {
                         let text = Text::translate(key, &[self.player_display_text(), name]);
@@ -2079,7 +2077,7 @@ impl Game<'_> {
         use std::hash::{Hash, Hasher};
         let memo = &mut self.adv.component_hashes;
         let first = self.adv.last_inventory.is_none();
-        let menu = match self.lan_acting {
+        let menu = match self.actor.connection {
             Some(conn) => self
                 .lan
                 .as_ref()
@@ -2247,7 +2245,7 @@ impl Game<'_> {
         });
     }
     fn has_open_trigger(&mut self, name: &str) -> bool {
-        if self.lan_acting_fake || self.remote.is_some() || self.no_player_here() {
+        if self.actor.fake || self.remote.is_some() || self.no_player_here() {
             return false;
         }
         self.load_advancements();
@@ -2317,7 +2315,7 @@ impl Game<'_> {
         self.check_inventory_trigger();
         // ServerPlayer.tick: PlayerTrigger.TICK every tick, pre-filtered against
         // necessary top-level criteria flags/equipment/blocks before building `EntityView`.
-        if !self.lan_acting_fake && !self.no_player_here() {
+        if !self.actor.fake && !self.no_player_here() {
             self.load_advancements();
             let tree = self.adv.tree.clone();
             if let Some(list) = tree.by_trigger.get("minecraft:tick") {
@@ -3544,7 +3542,7 @@ impl Game<'_> {
     /// `AdvancementCommands.Action.GRANT` on one advancement (or one of
     /// its criteria): false when nothing changed.
     pub(super) fn grant_advancement(&mut self, index: usize, criterion: Option<&str>) -> bool {
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return false;
         }
         let tree = self.adv.tree.clone();
@@ -3567,7 +3565,7 @@ impl Game<'_> {
     }
     /// `AdvancementCommands.Action.REVOKE`.
     pub(super) fn revoke_advancement(&mut self, index: usize, criterion: Option<&str>) -> bool {
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return false;
         }
         let tree = self.adv.tree.clone();

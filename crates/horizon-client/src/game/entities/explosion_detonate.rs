@@ -189,8 +189,8 @@ mod tests {
         mod_platform::testing::with_mods(mods.into(), || {
             with_game(|game| {
                 game.level.player_uuid = Some([1, 2, 3, -1]);
-                game.lan_acting = Some(7);
-                game.lan_acting_uuid = Some(123);
+                game.actor.connection = Some(7);
+                game.actor.uuid = Some(123);
                 game.arrow_event(
                     Vec3::ZERO,
                     ArrowEvent::Block {
@@ -201,8 +201,8 @@ mod tests {
                         owner_uuid: None,
                     },
                 );
-                game.lan_acting = None;
-                game.lan_acting_uuid = None;
+                game.actor.connection = None;
+                game.actor.uuid = None;
                 game.options.dedicated = Some(Vec::new());
                 let source = game.entity(game.tnts[0].id).unwrap();
                 let level = game.level("minecraft:overworld").unwrap();

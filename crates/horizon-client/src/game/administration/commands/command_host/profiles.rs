@@ -37,7 +37,7 @@ impl ProfilesHost for ListsTarget<'_, '_> {
         Game::admit_entity_save().is_ok()
     }
     fn guest_turn_active(&self) -> bool {
-        self.game.lan_acting.is_some()
+        self.game.actor.connection.is_some()
     }
     fn save_after_guest_turn(&mut self) {
         // The save and its feedback run once the turn ends

@@ -376,7 +376,7 @@ mod tests {
 
             let mut placed = Vec::new();
             for acting in [Some(7), None] {
-                game.lan_acting_entity = acting;
+                game.actor.entity = acting;
                 placed.extend(game.with_level(|behaviours, level, _| {
                     // None when the level's own sound type is kept.
                     let place = |state| {

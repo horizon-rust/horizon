@@ -184,12 +184,12 @@ fn a_bow_without_ammunition_fails_instead_of_starting() {
         "FAIL does not consume the action: the other hand gets its turn"
     );
     assert!(game.use_failed, "no ammunition: FAIL, not a consuming use");
-    assert!(game.using.is_none(), "the bow is not drawn");
+    assert!(game.item_use.active.is_none(), "the bow is not drawn");
     game.use_failed = false;
     game.inventory[9] = Some(ItemStack::new("minecraft:arrow", 1));
     assert!(game.use_hand(None).unwrap());
     assert!(!game.use_failed, "with an arrow the draw starts");
-    assert!(game.using.is_some());
+    assert!(game.item_use.active.is_some());
 }
 
 /// `EnchantmentHelper.processAmmoUse` through `useAmmo`: Infinity's

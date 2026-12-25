@@ -219,12 +219,12 @@ impl Game<'_> {
     fn native_bot_body(&self, player: mod_api::PlayerRef) -> Option<PlayerMotion> {
         (self.native_lifecycle.epoch()? == player.entity().epoch()).then_some(())?;
         if self.native_acting_player() == Some(player) {
-            self.lan_acting?;
+            self.actor.connection?;
             let p = self.player.as_ref()?;
             return (p.health.health() > 0.0 && !p.spectator && self.riding.is_none())
                 .then(|| p.clone());
         }
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             return None;
         }
         let guests = &self.lan.as_ref()?.hub.guests;

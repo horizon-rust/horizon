@@ -244,9 +244,9 @@ impl Game<'_> {
             None => None,
             Some(player) => match self.player_handle_read(player) {
                 None => return false,
-                Some(PlayerRead::Acting { .. }) => {
-                    (!self.lan_acting_fake).then_some(self.lan_acting).flatten()
-                }
+                Some(PlayerRead::Acting { .. }) => (!self.actor.fake)
+                    .then_some(self.actor.connection)
+                    .flatten(),
                 Some(PlayerRead::Guest(guest)) => (!guest.is_fake()).then_some(guest.conn),
             },
         };

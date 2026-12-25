@@ -121,7 +121,7 @@ fn a_guest_pearl_landing_on_a_teammate_takes_only_its_thrower() {
                 g.level.player_extra =
                     Some(Tag::compound([("ShoulderEntityLeft", parrot.clone())]));
                 let mut shot = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Player));
-                shot.guest = g.lan_acting;
+                shot.guest = g.actor.connection;
                 shot.id = 103;
                 assert!(g.native_acting_player().is_some());
                 let health = g.player.as_ref().unwrap().health.health();
@@ -137,8 +137,8 @@ fn a_guest_pearl_landing_on_a_teammate_takes_only_its_thrower() {
                 );
             };
             crate::game::native_entity_refs::tests::bind_local_player(game, 99, 99);
-            game.lan_acting_name = Some(game.acting_player_name().to_owned());
-            game.lan_acting_permission = Some(4);
+            game.actor.name = Some(game.acting_player_name().to_owned());
+            game.actor.permission = Some(4);
             returning(game, Who::Player);
             game.as_guest(12, |g| returning(g, Who::Mob(12))).unwrap();
         })

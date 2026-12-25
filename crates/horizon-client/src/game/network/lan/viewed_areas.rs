@@ -21,7 +21,8 @@ impl LanHost {
 impl Game<'_> {
     /// During a guest turn the guest also occupies the local player slot.
     pub(in crate::game) fn acting_view_only(&self) -> bool {
-        self.lan_acting_uuid
+        self.actor
+            .uuid
             .is_some_and(|uuid| self.staff_vanished(uuid))
     }
 

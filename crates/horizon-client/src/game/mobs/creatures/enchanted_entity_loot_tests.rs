@@ -187,8 +187,8 @@ fn the_hosts_kill_hands_the_host_as_the_attacker() {
             game.player.as_mut().unwrap().entity_id = 9000;
             // The host's own turn: the uuid is acting, no guest connection.
             crate::game::native_entity_refs::tests::bind_local_player(game, 9000, 99);
-            game.lan_acting_uuid = Some(99);
-            game.lan_acting_entity = Some(9000);
+            game.actor.uuid = Some(99);
+            game.actor.entity = Some(9000);
             let by_player = Damage {
                 kind: DamageKind::PlayerAttack,
                 attacker: Some(Who::Player),

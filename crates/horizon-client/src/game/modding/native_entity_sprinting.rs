@@ -43,7 +43,7 @@ impl Game<'_> {
                 if player.set_sprinting(sprinting).is_err() {
                     return false;
                 }
-                if let Some(conn) = self.lan_acting
+                if let Some(conn) = self.actor.connection
                     && let Some(lan) = self.lan.as_mut()
                     && let Some(index) = lan.hub.guests.connection_index(conn)
                 {

@@ -236,7 +236,7 @@ impl Game<'_> {
         {
             return Ok(false);
         }
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             for bounds in self
                 .guest_turns
                 .building_boxes

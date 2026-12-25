@@ -59,7 +59,7 @@ impl Game<'_> {
         };
         // A fake player first: its connection id is made up and would pass the check below.
         let conn = match self.player_handle_read(player) {
-            Some(PlayerRead::Acting { .. }) if !self.lan_acting_fake => self.lan_acting,
+            Some(PlayerRead::Acting { .. }) if !self.actor.fake => self.actor.connection,
             Some(PlayerRead::Guest(g)) if !g.is_fake() => Some(g.conn),
             _ => None,
         };
@@ -156,7 +156,7 @@ impl Game<'_> {
             return None;
         }
         let is_fake = match self.player_handle_read(player)? {
-            PlayerRead::Acting { .. } => self.lan_acting_fake,
+            PlayerRead::Acting { .. } => self.actor.fake,
             PlayerRead::Guest(g) => g.is_fake(),
         };
         if is_fake {

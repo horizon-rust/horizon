@@ -331,7 +331,7 @@ impl Game<'_> {
         self.swing_arm();
         // LivingEntity.getSecondsToDisableBlocking: the held weapon's value,
         // none while another item is in use.
-        let disable_blocking = if self.using.is_some() {
+        let disable_blocking = if self.item_use.active.is_some() {
             0.0
         } else {
             self.held()
@@ -348,7 +348,7 @@ impl Game<'_> {
             self.stack_melee_damage_type(weapon.as_ref(), motion, true)
         };
         Some(Strike {
-            attacker: self.lan_acting,
+            attacker: self.actor.connection,
             creative: self.creative,
             amount,
             scale,
@@ -776,7 +776,7 @@ impl Game<'_> {
             .as_ref()
             .and_then(|host| host.hub.guest(victim))
             .map(|g| g.name.clone());
-        let in_place = self.lan_acting.is_none()
+        let in_place = self.actor.connection.is_none()
             && self
                 .player
                 .as_ref()
@@ -837,7 +837,7 @@ impl Game<'_> {
             self.enchanted_damage("minecraft:player", base, None) * scale
         };
         Sweep {
-            attacker: self.lan_acting,
+            attacker: self.actor.connection,
             creative: self.creative,
             from,
             damage,
@@ -881,7 +881,7 @@ impl Game<'_> {
     pub(super) fn sweep_other_players(&mut self, sweep: Sweep) {
         if let Some(collect) = self.combat.sweeps.as_mut() {
             collect.push(sweep);
-        } else if self.lan_acting.is_some() {
+        } else if self.actor.connection.is_some() {
             self.creatures.sweeps.push(sweep);
         } else {
             self.sweep_players(&sweep);

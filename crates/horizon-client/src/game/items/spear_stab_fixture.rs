@@ -69,7 +69,7 @@ impl Game<'_> {
         self.world.game_time = 100;
         self.yaw = 0.0;
         self.pitch = 0.0;
-        self.using = match op["used"].as_str().unwrap_or("none") {
+        self.item_use.active = match op["used"].as_str().unwrap_or("none") {
             "main" => Some((self.selected, 0)),
             "off" => Some((super::shield::OFFHAND_SLOT, 0)),
             _ => None,

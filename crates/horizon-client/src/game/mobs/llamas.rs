@@ -86,9 +86,9 @@ impl Game<'_> {
         // Animal.setInLove: entity event 18.
         let sound_index = if loved {
             let id = self.mobs[index].id;
-            self.mob_credit.love_cause.insert(id, self.lan_acting);
+            self.mob_credit.love_cause.insert(id, self.actor.connection);
             let kind = self.mobs[index].kind.id.clone();
-            self.native_entity_enter_love_mode(id, &kind, self.lan_acting_uuid);
+            self.native_entity_enter_love_mode(id, &kind, self.actor.uuid);
             let current = self.feeding_animal_index(index, id);
             if current.is_some() {
                 self.mob_event_particles(id, 18);

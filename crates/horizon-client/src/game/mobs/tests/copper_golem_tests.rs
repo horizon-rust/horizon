@@ -87,7 +87,7 @@ fn carving_with_off_hand_shears_breaks_the_off_hand() {
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap());
     // A guest's break is queued with its entity event; the local player's is
     // only a sound where it stands.
-    game.lan_acting = Some(1);
+    game.actor.connection = Some(1);
     let pos = [8, 64, 8];
     let pumpkin = game
         .pack
@@ -106,7 +106,7 @@ fn carving_with_off_hand_shears_breaks_the_off_hand() {
     assert!(game.use_pumpkin(pos, [0, 1, 0], Some(&shears)).unwrap());
     // Entity event 48 is OFFHAND's break (47 is the main hand's): the shears
     // that carved wear out, and the main hand keeps its stack.
-    assert_eq!(game.guest_equipment_breaks.last().copied(), Some(48));
+    assert_eq!(game.guest_outbox.equipment_breaks.last().copied(), Some(48));
     assert!(game.offhand.is_none(), "the shears broke");
     assert_eq!(game.inventory[game.selected], Some(stick));
 }

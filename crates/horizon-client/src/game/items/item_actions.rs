@@ -198,7 +198,7 @@ impl Game<'_> {
     /// (`native_bucket_empty`): true when one cancelled it. A game's own
     /// player is not asked.
     pub(super) fn bucket_empty_cancelled(&mut self, stack: &ItemStack, pos: [i32; 3]) -> bool {
-        let (Some(uuid), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) else {
+        let (Some(uuid), Some(name)) = (self.actor.uuid, self.actor.name.clone()) else {
             return false;
         };
         let mod_fluid = horizon_world::fluid::mod_fluid_of_bucket(&stack.item);
@@ -285,7 +285,7 @@ mod interaction_click_tests {
         }
         crate::game::native_entity_refs::tests::with_game(|game| {
             let uuid = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
-            game.lan_acting_uuid = Some(uuid);
+            game.actor.uuid = Some(uuid);
             game.world.game_time = 4321;
             game.inventory[0] = Some(ItemStack::new("minecraft:stone", 5));
             game.others.push(interaction(900, false));

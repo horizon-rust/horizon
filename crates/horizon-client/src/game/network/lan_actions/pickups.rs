@@ -131,7 +131,7 @@ impl Game<'_> {
         if !Self::pickup_decision(&mut d.pickup_delay, d.target, uuid, answer) {
             return (0, None);
         }
-        let observation = if self.lan_acting != Some(conn) {
+        let observation = if self.actor.connection != Some(conn) {
             self.provenance_player_before(conn, Some(item_id))
         } else {
             None
@@ -375,7 +375,7 @@ impl Game<'_> {
     /// `give_experience_points`, then decrements or removes the orb. Works
     /// both outside and inside `conn`'s own turn (`as_guest_here`).
     pub(in crate::game) fn guest_take_orb(&mut self, conn: u32, orb_id: u32) -> bool {
-        let acting = self.lan_acting == Some(conn);
+        let acting = self.actor.connection == Some(conn);
         let delayed = if acting {
             self.xp_delay > 0
         } else {
@@ -395,7 +395,7 @@ impl Game<'_> {
                 body.entity_id,
                 [body.position.x, body.position.y, body.position.z],
                 self.native_acting_id(),
-                self.lan_acting_name.clone().unwrap_or_default(),
+                self.actor.name.clone().unwrap_or_default(),
             )
         } else {
             let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) else {

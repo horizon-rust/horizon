@@ -334,7 +334,7 @@ fn giving_to_a_player_in_another_level_drops_overflow_in_their_level() {
                 b.give_stack(game, named.clone())
             })
             .unwrap();
-            assert_eq!(game.lan_acting, Some(12));
+            assert_eq!(game.actor.connection, Some(12));
             assert_eq!(game.dim, super::Dim::Overworld);
             assert_eq!(game.ender_open.map(|(key, _)| key), Some(chest));
             let Some(horizon_client::containers::BlockEntity::Chest(items)) =

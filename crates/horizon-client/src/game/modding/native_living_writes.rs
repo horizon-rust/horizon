@@ -93,13 +93,15 @@ impl Game<'_> {
                     started = game.swings_started != before;
                     let current = game.swing.current;
                     if let (true, true, Some(c), Some(id)) =
-                        (started, send_to_self, current, game.lan_acting_entity)
+                        (started, send_to_self, current, game.actor.entity)
                     {
-                        game.guest_packets.push(super::lan_actions::swing_packet(
-                            id as i32,
-                            c.hand,
-                            c.animation,
-                        ));
+                        game.guest_outbox
+                            .packets
+                            .push(super::lan_actions::swing_packet(
+                                id as i32,
+                                c.hand,
+                                c.animation,
+                            ));
                     }
                 });
                 started
@@ -159,7 +161,10 @@ impl Game<'_> {
     /// and the dragon.
     pub(super) fn living_item_use_remaining(&self, living: LivingRef) -> Option<i32> {
         match self.native_living_target(living)? {
-            Target::Player => Some(super::item_use::remaining_of(self.using, self.use_duration)),
+            Target::Player => Some(super::item_use::remaining_of(
+                self.item_use.active,
+                self.item_use.duration,
+            )),
             Target::Guest(conn) => Some(self.lan.as_ref()?.play.get(&conn)?.use_remaining()),
             Target::Mob(id) => self.mob_item_use_remaining(id),
             _ => None,
@@ -180,9 +185,11 @@ impl Game<'_> {
     pub(super) fn living_set_item_use_remaining(&mut self, living: LivingRef, ticks: i32) -> bool {
         match self.native_living_target(living) {
             Some(Target::Mob(id)) => self.mob_set_item_use_remaining(id, ticks),
-            Some(Target::Player) => {
-                super::item_use::set_remaining(self.using, &mut self.use_duration, ticks)
-            }
+            Some(Target::Player) => super::item_use::set_remaining(
+                self.item_use.active,
+                &mut self.item_use.duration,
+                ticks,
+            ),
             Some(Target::Guest(conn)) => self
                 .lan
                 .as_mut()
@@ -1029,21 +1036,21 @@ mod tests {
             game.as_guest(12, |game| {
                 let player = game.living(game.entity(12).unwrap()).unwrap();
                 assert_eq!(game.living_arrow_count(player), Some(4));
-                game.using = Some((0, 3));
-                game.use_duration = 32;
+                game.item_use.active = Some((0, 3));
+                game.item_use.duration = 32;
                 assert_eq!(game.living_item_use_remaining(player), Some(29));
                 assert!(game.living_set_item_use_remaining(player, 1));
-                assert_eq!(game.use_duration, 4);
+                assert_eq!(game.item_use.duration, 4);
                 assert_eq!(game.living_item_use_remaining(player), Some(1));
-                game.using = None;
+                game.item_use.active = None;
                 // Its swing is queued for it when asked: not in the first half.
                 game.swing.ticks = 0;
-                game.guest_packets.clear();
+                game.guest_outbox.packets.clear();
                 assert!(game.living_swing(player, Hand::Main, true));
-                assert_eq!(game.guest_packets.len(), 1);
+                assert_eq!(game.guest_outbox.packets.len(), 1);
                 game.swing.ticks = 1;
                 assert!(!game.living_swing(player, Hand::Main, true));
-                assert_eq!(game.guest_packets.len(), 1);
+                assert_eq!(game.guest_outbox.packets.len(), 1);
             })
             .unwrap();
         });

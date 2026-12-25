@@ -288,11 +288,12 @@ impl Game<'_> {
     /// Only the connected owner's acting context supplies a verified identity.
     /// Guests and unresolved sources retain the existing damage API behavior.
     pub(super) fn owner_damage_uuid(&self) -> Option<[i32; 4]> {
-        if self.lan_acting.is_some() && self.lan_acting_uuid.is_none() {
+        if self.actor.connection.is_some() && self.actor.uuid.is_none() {
             return None;
         }
         let actual = self
-            .lan_acting_uuid
+            .actor
+            .uuid
             .map(horizon_client::lan::playerdata::uuid_ints)
             .or(self.level.player_uuid)?;
         let owner = self
@@ -306,8 +307,9 @@ impl Game<'_> {
     /// an acting LAN guest's UUID when `lan_acting` is set, otherwise the
     /// owner's verified UUID.
     pub(super) fn acting_damage_uuid(&self) -> Option<[i32; 4]> {
-        if self.lan_acting.is_some() {
-            self.lan_acting_uuid
+        if self.actor.connection.is_some() {
+            self.actor
+                .uuid
                 .map(horizon_client::lan::playerdata::uuid_ints)
         } else {
             self.owner_damage_uuid()
@@ -448,7 +450,7 @@ impl Game<'_> {
         if dealt == DealtStats::default() {
             return;
         }
-        if guest == self.lan_acting {
+        if guest == self.actor.connection {
             self.award_dealt_stats(dealt);
         } else if let Some(conn) = guest {
             self.as_guest(conn, |g| g.award_dealt_stats(dealt));
@@ -612,7 +614,7 @@ impl Game<'_> {
             target: spared,
             team,
         };
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             self.creatures.smash_pushes.push(push);
         } else {
             self.smash_push_players(&push);
@@ -847,11 +849,11 @@ impl Game<'_> {
         let push = SmashPush {
             center,
             heavy,
-            attacker: self.lan_acting,
+            attacker: self.actor.connection,
             target,
             team,
         };
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             self.creatures.smash_pushes.push(push);
         } else {
             self.smash_push_players(&push);
@@ -922,7 +924,7 @@ impl Game<'_> {
     /// the same team) or a creative player flying.
     fn smash_push_player(&mut self, push: &SmashPush) {
         if let (Some(host), Some(attacker), Some(target)) =
-            (&self.lan, push.attacker, self.lan_acting)
+            (&self.lan, push.attacker, self.actor.connection)
             && let (Some(from), Some(to)) = (host.hub.guest(attacker), host.hub.guest(target))
             && !host.hub.guests_can_melee(from, to)
         {
@@ -1034,7 +1036,7 @@ impl Game<'_> {
                 };
                 let at = self.armor_stands[i].position;
                 if !self.secondary_attack_allowed(
-                    self.lan_acting,
+                    self.actor.connection,
                     id as i32,
                     "minecraft:armor_stand",
                     [at.x, at.y, at.z],
@@ -1092,8 +1094,12 @@ impl Game<'_> {
             let kind = self.mobs[i].kind.id.clone();
             let kind = format!("minecraft:{}", kind.trim_start_matches("minecraft:"));
             let at = self.mobs[i].position;
-            if !self.secondary_attack_allowed(self.lan_acting, id as i32, &kind, [at.x, at.y, at.z])
-            {
+            if !self.secondary_attack_allowed(
+                self.actor.connection,
+                id as i32,
+                &kind,
+                [at.x, at.y, at.z],
+            ) {
                 continue;
             }
             let amount = self.enchanted_damage(&kind, base, Some(id)) * scale;

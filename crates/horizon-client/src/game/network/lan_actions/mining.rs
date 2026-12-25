@@ -227,7 +227,7 @@ impl Game<'_> {
         play.game_ticks = 0;
         play.destroy_pos = None;
         play.destroy_delay = 0;
-        play.using = None;
+        play.item_use.active = None;
         play.last_progress = -1;
         // `destroyBlockProgress(id, pos, -1)` drops the breaker's one crack wherever it is.
         if let Some(pos) = cracked.map(|(pos, _)| pos).or(delayed.map(|(pos, _)| pos)) {

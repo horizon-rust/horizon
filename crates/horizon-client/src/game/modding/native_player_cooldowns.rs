@@ -89,8 +89,8 @@ impl Game<'_> {
         let group: Arc<str> = group.into();
         self.native_as_player_handle(player, |game| {
             game.cooldowns.remove(&group);
-            if game.lan_acting.is_some() {
-                game.guest_cooldowns.push((group, 0));
+            if game.actor.connection.is_some() {
+                game.guest_outbox.cooldowns.push((group, 0));
             }
         })
     }

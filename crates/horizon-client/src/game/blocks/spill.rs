@@ -1489,7 +1489,7 @@ impl Game<'_> {
     }
 
     fn block_drop_actor(&self) -> horizon_core::provenance::Actor {
-        self.provenance_player_actor(self.lan_break_pos.and(self.lan_acting_uuid))
+        self.provenance_player_actor(self.lan_break_pos.and(self.actor.uuid))
     }
 
     pub(super) fn spawn_prepared_drop(&mut self, drop: BlockItemDrop) {

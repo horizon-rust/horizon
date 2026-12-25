@@ -147,7 +147,7 @@ fn console_guest_vehicle_relation_uses_the_registered_rider() {
             });
             let from_player = game
                 .for_player(Target::Guest(2), |g| {
-                    assert_eq!(g.lan_acting, Some(2));
+                    assert_eq!(g.actor.connection, Some(2));
                     assert_eq!(g.player.as_ref().unwrap().entity_id, 31);
                     assert_eq!(g.riding, Some(pig_id));
                     g.with_source(g.player_source(), |g| {

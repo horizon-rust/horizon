@@ -508,7 +508,7 @@ impl Game<'_> {
     /// and, inside `perform_action`, records it for the action's answer. The one check every
     /// effect a fake can't take part in makes where it starts.
     pub(super) fn fake_blocks(&self, effect: FakeEffect) -> bool {
-        if !self.lan_acting_fake {
+        if !self.actor.fake {
             return false;
         }
         self.fake_action.block(effect);
@@ -543,7 +543,7 @@ impl Game<'_> {
     /// Whether a live player handle names a connectionless actor.
     pub(super) fn player_is_fake(&self, player: PlayerRef) -> Option<bool> {
         match self.player_handle_read(player)? {
-            PlayerRead::Acting { .. } => Some(self.lan_acting_fake),
+            PlayerRead::Acting { .. } => Some(self.actor.fake),
             PlayerRead::Guest(guest) => Some(guest.is_fake()),
         }
     }
@@ -661,10 +661,10 @@ impl Game<'_> {
     /// The identity in place on the server, including a fake during its turn.
     /// An incomplete actor must not fall through to the integrated host.
     pub(super) fn server_body_identity(&self) -> Option<(u128, u32)> {
-        if let Some(uuid) = self.lan_acting_uuid {
-            return Some((uuid, self.lan_acting_entity?));
+        if let Some(uuid) = self.actor.uuid {
+            return Some((uuid, self.actor.entity?));
         }
-        if self.lan_acting_fake || self.serving.is_none() {
+        if self.actor.fake || self.serving.is_none() {
             return None;
         }
         Some((
@@ -676,7 +676,7 @@ impl Game<'_> {
     fn player_lookup(&self, uuid: u128) -> Option<(PlayerRead<'_>, u32)> {
         // The real actor takes precedence over its swapped-out record. Otherwise
         // prefer an online guest to the integrated host; never find a fake by UUID.
-        if (self.lan_acting_uuid != Some(uuid) || self.lan_acting_fake)
+        if (self.actor.uuid != Some(uuid) || self.actor.fake)
             && let Some(guest) = self.lan.as_ref().and_then(|host| {
                 host.hub
                     .guests
@@ -697,7 +697,7 @@ impl Game<'_> {
             return Some((PlayerRead::Guest(guest), guest.entity_id as u32));
         }
         let (actor, id) = self.server_body_identity()?;
-        if self.lan_acting_fake || actor != uuid {
+        if self.actor.fake || actor != uuid {
             return None;
         }
         Some((
@@ -766,9 +766,9 @@ impl Game<'_> {
 
     pub(super) fn player_handle_read(&self, player: PlayerRef) -> Option<PlayerRead<'_>> {
         (self.native_lifecycle.epoch()? == player.fields().entity.epoch()).then_some(())?;
-        if self.lan_acting_fake
-            && self.lan_acting_uuid == Some(player.fields().uuid)
-            && self.lan_acting_entity == Some(player.fields().entity.id())
+        if self.actor.fake
+            && self.actor.uuid == Some(player.fields().uuid)
+            && self.actor.entity == Some(player.fields().entity.id())
         {
             return Some(PlayerRead::Acting {
                 mode: self.mode_id(),
@@ -889,7 +889,7 @@ impl Game<'_> {
         // has none.
         let conn = match self.player_handle_read(player) {
             Some(PlayerRead::Guest(guest)) => Some(guest.conn),
-            Some(PlayerRead::Acting { .. }) => self.lan_acting_uuid.and_then(|uuid| {
+            Some(PlayerRead::Acting { .. }) => self.actor.uuid.and_then(|uuid| {
                 self.lan
                     .as_ref()?
                     .hub
@@ -904,7 +904,8 @@ impl Game<'_> {
         if !self.native_as_player_handle(player, |game| {
             if changed
                 && game
-                    .using
+                    .item_use
+                    .active
                     .is_some_and(|(held, _)| held != crate::game::shield::OFFHAND_SLOT)
             {
                 game.stop_active_item_use();
@@ -1054,7 +1055,7 @@ impl Game<'_> {
     /// unavailable player; displaced online players retain their identity.
     pub(super) fn player_name(&self, player: PlayerRef) -> Option<String> {
         if self.native_acting_player() == Some(player) {
-            return self.lan_acting_name.clone();
+            return self.actor.name.clone();
         }
         match self
             .online_player_record(player)
@@ -1076,7 +1077,7 @@ impl Game<'_> {
             return (self.local_player()? == player).then(|| self.native_level_key());
         }
         if self.native_acting_player() == Some(player) {
-            let dim = match self.lan_acting {
+            let dim = match self.actor.connection {
                 Some(conn) => {
                     let g = self.command_guest(conn)?;
                     Dim::from_name(g.dimension).key()
@@ -1247,8 +1248,8 @@ impl Game<'_> {
         self.native_send_all(uuid, vec![packet])
     }
     pub(super) fn native_send_all(&mut self, uuid: u128, packets: Vec<C>) -> bool {
-        if self.lan_acting_uuid == Some(uuid) && !self.lan_acting_fake {
-            self.guest_packets.extend(packets);
+        if self.actor.uuid == Some(uuid) && !self.actor.fake {
+            self.guest_outbox.packets.extend(packets);
             return true;
         }
         let Some(host) = &self.lan else {
@@ -1635,9 +1636,7 @@ impl Game<'_> {
         Some(match self.player_handle_read(player)? {
             // The player in place: the host's own, or a guest in their turn.
             PlayerRead::Acting { .. } => {
-                !self.lan_acting_fake
-                    && !self.spectator()
-                    && (self.sleeping.is_some() || !ignored(self))
+                !self.actor.fake && !self.spectator() && (self.sleeping.is_some() || !ignored(self))
             }
             PlayerRead::Guest(guest) => self.guest_counts_for_sleep(guest),
         })
@@ -1853,11 +1852,11 @@ impl Game<'_> {
     /// hook.
     pub(super) fn native_acting_player(&self) -> Option<PlayerRef> {
         self.player.as_ref()?;
-        self.lan_acting_name.as_ref()?;
-        self.lan_acting_permission?;
+        self.actor.name.as_ref()?;
+        self.actor.permission?;
         Some(mod_api::__private::game::player_ref(
             mod_api::EntityRef::new(self.native_lifecycle.epoch()?, self.native_acting_entity()),
-            self.lan_acting_uuid?,
+            self.actor.uuid?,
         ))
     }
     /// Runs `line` (no slash) as the server's console does: permission
@@ -2099,7 +2098,7 @@ impl Game<'_> {
         // A server's player is in place for their own turn only. Outside it (a payload handler,
         // a server tick) they are their guest record, the single-player owner as well, whose
         // UUID is `native_acting_id`'s fallback all the same (`player_lookup`'s order).
-        if self.lan_acting_uuid != Some(uuid)
+        if self.actor.uuid != Some(uuid)
             && let Some((conn, dead)) = self.lan.as_ref().and_then(|host| {
                 let guest = host.hub.holder_guest_any_level(uuid, self.dim.id())?;
                 Some((guest.conn, guest.dead))
@@ -2188,7 +2187,7 @@ impl Game<'_> {
             if !placed {
                 // A joining player has no world yet: nothing can be told them.
                 self.native_player_commands_sent(uuid, &name, &mut kept);
-            } else if self.lan_acting == Some(conn) {
+            } else if self.actor.connection == Some(conn) {
                 self.native_player_commands_sent(uuid, &name, &mut kept);
             } else {
                 self.as_guest(conn, |g| {

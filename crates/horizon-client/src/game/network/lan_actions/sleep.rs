@@ -187,8 +187,8 @@ impl Game<'_> {
             }
         };
         if self.player.is_some()
-            && !self.lan_acting_fake
-            && !self.lan_acting_virtual_operator
+            && !self.actor.fake
+            && !self.actor.virtual_operator
             && !self.spectator()
             && !self.current_staff_vanished()
         {
@@ -263,8 +263,7 @@ impl Game<'_> {
     /// "Sleeping through this night" once enough are in bed, on the action bar.
     pub(in crate::game) fn announce_sleep_status(&mut self) {
         // `!this.players.isEmpty()`: a level without players keeps its counts.
-        let host_here =
-            self.player.is_some() && !self.lan_acting_fake && !self.lan_acting_virtual_operator;
+        let host_here = self.player.is_some() && !self.actor.fake && !self.actor.virtual_operator;
         let guests_here = self
             .lan
             .as_ref()

@@ -563,7 +563,7 @@ impl Game<'_> {
                     let added = if let Some(issuer) = issuer {
                         let conn = match t {
                             Target::Guest(conn) => Some(conn),
-                            Target::Player => self.lan_acting,
+                            Target::Player => self.actor.connection,
                             _ => None,
                         };
                         self.observe_give(conn, |game| {

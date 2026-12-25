@@ -29,7 +29,7 @@ impl Game<'_> {
         write: impl FnOnce(&mut Self) -> bool,
     ) -> bool {
         match target {
-            Target::Player => !self.lan_acting_fake && write(self),
+            Target::Player => !self.actor.fake && write(self),
             Target::Guest(conn) => {
                 let Some(gi) = self.guest_index(conn) else {
                     return false;
@@ -39,7 +39,7 @@ impl Game<'_> {
                 if self.lan.as_ref().unwrap().hub.guests[gi].dimension != self.dim.id() {
                     return false;
                 }
-                self.as_guest_at(gi, conn, |game| !game.lan_acting_fake && write(game))
+                self.as_guest_at(gi, conn, |game| !game.actor.fake && write(game))
                     .unwrap_or(false)
             }
             _ => false,
@@ -1076,8 +1076,8 @@ pub(in crate::game) mod tests {
                             let _ = packets(&outer_rx);
                             let _ = packets(&foreign_rx);
                             refuse(game);
-                            assert_eq!(game.lan_acting, Some(12));
-                            assert!(!game.lan_acting_fake);
+                            assert_eq!(game.actor.connection, Some(12));
+                            assert!(!game.actor.fake);
                         })
                         .unwrap();
                     } else {
@@ -1256,7 +1256,7 @@ pub(in crate::game) mod tests {
                 let outer_pos = game.player.as_ref().unwrap().position;
                 assert!(game.living_set_sleeping_pos(outer, [7, 64, 7]));
                 game.as_guest(14, |game| {
-                    assert!(game.lan_acting_fake);
+                    assert!(game.actor.fake);
                     assert_eq!(game.living_gliding_ticks(outer), None);
                     assert!(!game.living_stop_gliding(outer));
                     assert!(!game.living_clear_sleeping_pos(outer));
@@ -1265,18 +1265,18 @@ pub(in crate::game) mod tests {
                     assert!(!game.living_clear_sleeping_pos(fake));
                     assert!(!game.living_stop_sleeping(fake));
                     game.as_guest(13, |game| {
-                        assert!(!game.lan_acting_fake);
+                        assert!(!game.actor.fake);
                         assert!(game.living_stop_gliding(inner));
                         assert!(game.living_start_sleeping(inner, [5, 64, 5]));
                     })
                     .unwrap();
-                    assert!(game.lan_acting_fake);
+                    assert!(game.actor.fake);
                     assert_eq!(game.living_is_gliding(fake), Some(true));
                     assert_eq!(game.living_gliding_ticks(fake), Some(14));
                     assert!(game.living_stop_gliding(fake));
                 })
                 .unwrap();
-                assert!(!game.lan_acting_fake);
+                assert!(!game.actor.fake);
                 assert_eq!(game.living_is_gliding(outer), Some(true));
                 assert_eq!(game.living_gliding_ticks(outer), Some(12));
                 assert_eq!(game.living_sleeping_pos(outer), Some([7, 64, 7]));

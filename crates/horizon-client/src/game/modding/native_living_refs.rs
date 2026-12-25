@@ -542,7 +542,7 @@ impl Game<'_> {
     /// players, stale handles, or on a client.
     pub(super) fn living_player(&self, living: LivingRef) -> Option<PlayerRef> {
         let uuid = match self.native_living_target(living)? {
-            Target::Player => self.lan_acting_uuid.or_else(|| {
+            Target::Player => self.actor.uuid.or_else(|| {
                 self.level
                     .player_uuid
                     .map(horizon_client::lan::playerdata::ints_uuid)
@@ -630,7 +630,7 @@ impl Game<'_> {
                     g.journal_player_health();
                     g.player.as_mut()?.set_health(health, false).ok()?;
                     if revived
-                        && let Some(conn) = g.lan_acting
+                        && let Some(conn) = g.actor.connection
                         && let Some(host) = g.lan.as_mut()
                         && let Some(gi) =
                             host.hub.guests.iter().position(|guest| guest.conn == conn)
@@ -1535,12 +1535,12 @@ mod tests {
             armor[2] = Some(leggings);
             for guest in [false, true] {
                 game.armor = armor.clone();
-                game.lan_acting = guest.then_some(1);
+                game.actor.connection = guest.then_some(1);
                 game.audio.capture = Some(Vec::new());
                 game.audio.record_heard = true;
                 game.audio.engine.notifications.clear();
                 game.audio.heard.clear();
-                game.guest_equipment_breaks.clear();
+                game.guest_outbox.equipment_breaks.clear();
                 let random = game.world.random.clone();
                 // Player.hurtArmor supplies FEET, LEGS, CHEST, HEAD;
                 // LivingEntity.doHurtEquipment finishes hurtAndBreak (including
@@ -1565,7 +1565,7 @@ mod tests {
                     }
                 }
                 let expected_armor = game.armor.clone();
-                let expected_events = game.guest_equipment_breaks.clone();
+                let expected_events = game.guest_outbox.equipment_breaks.clone();
                 let expected_sounds = game.audio.heard.clone();
                 let expected_sound_order: Vec<_> = game
                     .audio
@@ -1587,14 +1587,14 @@ mod tests {
                     );
                 }
                 game.armor = armor.clone();
-                game.guest_equipment_breaks.clear();
+                game.guest_outbox.equipment_breaks.clear();
                 game.audio.capture = Some(Vec::new());
                 game.audio.heard.clear();
                 game.audio.engine.notifications.clear();
                 game.world.random = random;
                 game.hurt_armor(&source, 4.0);
                 assert_eq!(game.armor, expected_armor);
-                assert_eq!(game.guest_equipment_breaks, expected_events);
+                assert_eq!(game.guest_outbox.equipment_breaks, expected_events);
                 assert_eq!(game.audio.heard, expected_sounds);
                 assert_eq!(
                     game.audio
@@ -1830,8 +1830,8 @@ mod tests {
             assert_eq!(dragon_handle.alive(game), Some(false));
             // The entities gone: every read answers None.
             game.player = None;
-            game.lan_acting_uuid = None;
-            game.lan_acting_entity = None;
+            game.actor.uuid = None;
+            game.actor.entity = None;
             game.mobs[0].removed = true;
             game.armor_stands.clear();
             game.dragon.discard();
@@ -1960,8 +1960,8 @@ mod tests {
             assert_eq!(pig_living.last_attacker(game).map(|a| a.id()), Some(20));
             // The same record inside a guest's turn: the host's displaced
             // body is out of reach, so the attacker reads None.
-            game.lan_acting = Some(7);
-            game.lan_acting_uuid = Some(456);
+            game.actor.connection = Some(7);
+            game.actor.uuid = Some(456);
             assert_eq!(pig_living.last_attacker(game), None);
         });
         super::assert_kill_credit_and_last_attacker_follow_mob_attacker_across_dimensions();

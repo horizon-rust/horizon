@@ -102,7 +102,7 @@ impl Game<'_> {
 
     /// A local `Hud.setOverlayMessage`, not a server action or packet.
     pub(in crate::game) fn show_action_bar(&mut self, line: horizon_client::text::Text) {
-        if self.native_window() && self.lan_acting.is_none() {
+        if self.native_window() && self.actor.connection.is_none() {
             self.titles.set_overlay(line, false);
         }
     }
@@ -301,7 +301,7 @@ impl Game<'_> {
                 .any(|snapshot| snapshot.uuid() == uuid);
             if self.entity_initialization.active != Some(holder)
                 && !cloning
-                && self.lan_acting_uuid != Some(uuid)
+                && self.actor.uuid != Some(uuid)
                 && self
                     .lan
                     .as_ref()
@@ -311,9 +311,9 @@ impl Game<'_> {
                 return Err(AttachmentError::MissingHolder);
             }
             self.initialize_entity_on_access(holder);
-            if self.lan_acting_uuid == Some(uuid) {
+            if self.actor.uuid == Some(uuid) {
                 if access == AttachmentAccess::Store
-                    && let Some(conn) = self.lan_acting
+                    && let Some(conn) = self.actor.connection
                 {
                     self.bind_player_attachments(conn, true);
                 }

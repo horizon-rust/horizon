@@ -397,7 +397,7 @@ impl Game<'_> {
                 .map(|g| (g.conn, horizon_client::lan::playerdata::uuid_ints(g.uuid)))
         });
         // MobEffect.onEffectAdded plays at the player's feet.
-        let feet = match omen_holder(uuid, in_place, self.lan_acting, guests) {
+        let feet = match omen_holder(uuid, in_place, self.actor.connection, guests) {
             Some(OmenHolder::InPlace) => {
                 let added = transform_bad_omen(&mut self.potions.effects);
                 self.player

@@ -212,7 +212,7 @@ impl Game<'_> {
     fn capture_inner(&mut self, capture: bool, vanilla_grab: bool) {
         // A guest's action (`as_guest`) opens and closes screens on the
         // guest's own client: the window's pointer stays the host's (#687).
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             return;
         }
         // MouseHandler.grabMouse never captures an inactive window, and vanilla
@@ -249,7 +249,7 @@ impl Game<'_> {
                 guards,
                 self.pointer.captured,
                 self.keyboard_mouse,
-                self.lan_acting.is_some(),
+                self.actor.connection.is_some(),
             )
         {
             self.clicks.miss_time = 10000;
@@ -451,7 +451,7 @@ impl Game<'_> {
     pub(super) fn set_mouse_grabbed(&mut self, grabbed: bool) -> bool {
         // A guest's action runs on the host's window: its pointer is the
         // host's, as in `capture`.
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             return grabbed && self.pointer.captured;
         }
         if !grabbed {

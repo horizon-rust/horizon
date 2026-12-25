@@ -74,7 +74,7 @@ fn run_with(
                 horizon_client::save::LevelShape::OVERWORLD,
             ));
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
-            game.lan_acting_uuid = Some(7);
+            game.actor.uuid = Some(7);
             game.next_entity = 1000;
             game.level.seed = 12345;
             *game.world.random = LegacyRandom::new(12345);
@@ -225,7 +225,7 @@ fn an_offhand_fishing_rod_break_is_reported_in_the_offhand_slot() {
     mod_platform::testing::with_mods(Default::default(), || {
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
-            game.lan_acting = Some(7);
+            game.actor.connection = Some(7);
             game.next_entity = 1000;
             game.hand = Hand::Off;
             let mut rod = ItemStack::new("minecraft:fishing_rod", 1);
@@ -263,7 +263,7 @@ fn an_offhand_fishing_rod_break_is_reported_in_the_offhand_slot() {
             };
             game.hook.put_back(hook);
             game.use_fishing_rod(&rod);
-            assert_eq!(game.guest_equipment_breaks, [48]);
+            assert_eq!(game.guest_outbox.equipment_breaks, [48]);
             assert!(game.offhand.is_none(), "the off-hand rod broke");
         });
     });

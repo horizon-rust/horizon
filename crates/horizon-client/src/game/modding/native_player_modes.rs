@@ -14,7 +14,9 @@ impl Game<'_> {
     fn permission_for_read(&self, read: &PlayerRead<'_>) -> u8 {
         match read {
             PlayerRead::Guest(g) => g.permission,
-            PlayerRead::Acting { .. } if self.lan_acting.is_some() => self.ui.registries.permission,
+            PlayerRead::Acting { .. } if self.actor.connection.is_some() => {
+                self.ui.registries.permission
+            }
             PlayerRead::Acting { .. } if self.allow_commands() => 4,
             PlayerRead::Acting { .. } => 0,
         }

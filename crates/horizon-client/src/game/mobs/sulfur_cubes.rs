@@ -246,7 +246,7 @@ impl Game<'_> {
         self.mobs[index].removed = true;
         // ItemUtils.createFilledResult.
         self.filled_result(filled);
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_bucket_entity(player, &name, id as i32, "minecraft:sulfur_cube");
         }
     }

@@ -109,7 +109,7 @@ impl Game<'_> {
             _ => None,
         };
         let (who, guest) = match target {
-            Target::Player => (Some(Who::Player), self.lan_acting),
+            Target::Player => (Some(Who::Player), self.actor.connection),
             Target::Guest(conn) => (Some(Who::Player), Some(conn)),
             Target::Mob(id) => (Some(Who::Mob(id)), None),
             Target::Hook(_) => return None,

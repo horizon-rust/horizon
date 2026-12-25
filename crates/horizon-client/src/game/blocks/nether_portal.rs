@@ -1295,7 +1295,7 @@ impl Game<'_> {
     pub(super) fn dimension_changing_delay(&self, id: u32) -> i32 {
         if self.boats.iter().any(|b| b.id == id)
             || self.carts.iter().any(|c| c.id == id)
-            || self.lan_acting_entity == Some(id)
+            || self.actor.entity == Some(id)
             || self
                 .lan
                 .iter()

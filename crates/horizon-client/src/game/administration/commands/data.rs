@@ -151,7 +151,8 @@ impl Game<'_> {
     /// The acting player's own UUID: a guest's turn (the window's player on
     /// the server thread) keeps the world owner's in `level`.
     fn saved_player_uuid(&self) -> Option<[i32; 4]> {
-        self.lan_acting_uuid
+        self.actor
+            .uuid
             .map(horizon_client::lan::playerdata::uuid_ints)
             .or(self.level.player_uuid)
     }

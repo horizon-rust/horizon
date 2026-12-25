@@ -67,7 +67,7 @@ fn asks_only_where(conditions: &Value) -> bool {
 impl Game<'_> {
     /// `ServerPlayer.doTick`'s `CriteriaTriggers.LOCATION.trigger`.
     pub(super) fn tick_location(&mut self) {
-        if self.lan_acting_fake || self.remote.is_some() || self.no_player_here() {
+        if self.actor.fake || self.remote.is_some() || self.no_player_here() {
             return;
         }
         self.load_advancements();

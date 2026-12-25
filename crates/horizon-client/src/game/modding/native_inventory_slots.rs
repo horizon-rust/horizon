@@ -113,7 +113,7 @@ impl Game<'_> {
     /// Send the current inventory mod-slot snapshot to `conn` if it negotiated revision 2 and
     /// either `force` is set (when non-empty) or the resolved snapshot differs from the last sent.
     pub(in crate::game) fn sync_guest_inventory_extra_slots(&mut self, conn: u32, force: bool) {
-        if self.lan_acting_uuid.is_some() {
+        if self.actor.uuid.is_some() {
             return;
         }
         let Some((uuid, rev, here)) = self.lan.as_ref().and_then(|lan| {
@@ -237,7 +237,7 @@ impl Game<'_> {
 
     /// Sync inventory mod slots for all guests in this level that negotiated revision 2.
     pub(in crate::game) fn flush_inventory_extra_slots(&mut self) {
-        if self.lan_acting_uuid.is_some() {
+        if self.actor.uuid.is_some() {
             return;
         }
         let has_defs = !mod_api::__private::parts_installation::inventory_slots().is_empty();

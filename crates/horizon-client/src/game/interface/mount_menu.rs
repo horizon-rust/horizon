@@ -187,7 +187,7 @@ impl Game<'_> {
         true
     }
     fn show_mount_menu(&mut self) {
-        if self.remote.is_none() && self.lan_acting.is_none() {
+        if self.remote.is_none() && self.actor.connection.is_none() {
             self.carried = None;
         }
         self.station = None;

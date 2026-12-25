@@ -108,7 +108,7 @@ impl Game<'_> {
         if !self.spectator() {
             boxes.extend(self.player.as_ref().map(|p| p.bounds()));
         }
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             boxes.extend(
                 self.guest_turns
                     .building_boxes
@@ -255,7 +255,7 @@ impl Game<'_> {
         let uuid = match who {
             None => return self.level.player_uuid,
             // While that guest acts its own UUID is swapped in.
-            Some(conn) if self.lan_acting == Some(conn) => self.lan_acting_uuid?,
+            Some(conn) if self.actor.connection == Some(conn) => self.actor.uuid?,
             Some(conn) => self.lan.as_ref()?.hub.guest(conn)?.uuid,
         };
         Some(horizon_client::lan::playerdata::uuid_ints(uuid))
@@ -502,7 +502,7 @@ impl VillagerLevel for Game<'_> {
         Game::player_uuid_of(self, who)
     }
     fn lan_acting(&self) -> Option<u32> {
-        self.lan_acting
+        self.actor.connection
     }
     fn wake_villager(&mut self, id: u32) {
         Game::wake_villager(self, id);

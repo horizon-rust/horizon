@@ -117,7 +117,7 @@ impl Game<'_> {
     fn target_profile(&self, t: Target) -> Option<NameAndId> {
         match t {
             Target::Player => Some(NameAndId {
-                id: self.lan_acting_uuid?,
+                id: self.actor.uuid?,
                 name: self.acting_player_name().to_owned(),
             }),
             Target::Guest(conn) => self.command_guest(conn).map(|g| NameAndId {
@@ -406,7 +406,7 @@ impl Game<'_> {
         };
         let targets = if ctx.get("players").is_some() {
             self.entities(ctx, "players", true)?
-        } else if self.lan_acting.is_none() {
+        } else if self.actor.connection.is_none() {
             // CommandSourceStack.getPlayerOrException: a console or a command
             // block has no player to send.
             return Err(err("permissions.requires.player", &[]));
@@ -417,7 +417,7 @@ impl Game<'_> {
             .iter()
             .filter_map(|target| {
                 let conn = match *target {
-                    Target::Player => self.lan_acting?,
+                    Target::Player => self.actor.connection?,
                     Target::Guest(conn) => conn,
                     _ => return None,
                 };

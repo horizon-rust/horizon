@@ -347,7 +347,7 @@ fn a_minecart_used_on_a_rail_ends_a_connected_players_click() {
             }
             game.inventory[game.selected] = Some(stack);
             game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-            game.using = None;
+            game.item_use.active = None;
             aim(game, 0, "minecraft:rail");
             flush(game, &mut peer);
             let swung = game.swings_started;
@@ -361,7 +361,7 @@ fn a_minecart_used_on_a_rail_ends_a_connected_players_click() {
                 })
                 .collect();
             assert_eq!(hands == [0], ends, "{label}: {hands:?}");
-            assert_eq!(game.using.is_none(), ends, "{label}");
+            assert_eq!(game.item_use.active.is_none(), ends, "{label}");
             assert_eq!(game.swings_started != swung, swings, "{label}");
         }
     });

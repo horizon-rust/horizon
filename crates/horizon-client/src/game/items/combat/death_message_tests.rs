@@ -243,36 +243,36 @@ fn combat_enter_and_leave_queue_their_packets_for_the_acting_guest() {
             amount,
         })]
     };
-    game.lan_acting = Some(7);
+    game.actor.connection = Some(7);
     game.world.game_time = 10;
     game.note_attacker("minecraft:mob_attack", 41);
     game.record_combat(&hit(attack, 1.0));
     assert!(
-        matches!(&game.guest_packets[..], [C::PlayerCombatEnter(_)]),
+        matches!(&game.guest_outbox.packets[..], [C::PlayerCombatEnter(_)]),
         "{:?}",
-        game.guest_packets.len()
+        game.guest_outbox.packets.len()
     );
     // A second hit in the same fight sends no second enter.
     game.world.game_time = 20;
     game.note_attacker("minecraft:mob_attack", 41);
     game.record_combat(&hit(attack, 1.0));
-    assert_eq!(game.guest_packets.len(), 1);
+    assert_eq!(game.guest_outbox.packets.len(), 1);
     // 301 ticks after the last hit, the next recorded damage rechecks the
     // tracker first (`recordDamage`'s `recheckStatus`): the fight that
     // started at tick 10 ends at 321, a duration of 311.
     game.world.game_time = 321;
     game.record_combat(&hit(fall, 1.0));
     assert!(matches!(
-        &game.guest_packets[1],
+        &game.guest_outbox.packets[1],
         C::PlayerCombatEnd(p) if p.duration == 311
     ));
     // The host's own player has no guest queue to fill.
-    game.guest_packets.clear();
-    game.lan_acting = None;
+    game.guest_outbox.packets.clear();
+    game.actor.connection = None;
     game.world.game_time = 400;
     game.note_attacker("minecraft:mob_attack", 41);
     game.record_combat(&hit(attack, 1.0));
-    assert!(game.guest_packets.is_empty());
+    assert!(game.guest_outbox.packets.is_empty());
 }
 
 /// `FallLocation.getCurrentFallLocation`: with no climbable underfoot the fall is a

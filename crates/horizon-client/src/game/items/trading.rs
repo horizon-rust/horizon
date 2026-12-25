@@ -485,7 +485,7 @@ impl Game<'_> {
         {
             return;
         }
-        let Some(uuid) = self.player_uuid_of(self.lan_acting) else {
+        let Some(uuid) = self.player_uuid_of(self.actor.connection) else {
             return;
         };
         let reputation = self.villager_reputation_of(id, uuid);
@@ -709,7 +709,7 @@ impl Game<'_> {
                 self.trigger_trade(&villager, &offer.result);
             }
             // TradeWithVillagerEvent: on the server, in the player's turn.
-            if let (Some(id), Some(kind), Some(_)) = (mob, kind, self.lan_acting) {
+            if let (Some(id), Some(kind), Some(_)) = (mob, kind, self.actor.connection) {
                 self.native_trade_with_villager(id, &kind, offer);
             }
         }

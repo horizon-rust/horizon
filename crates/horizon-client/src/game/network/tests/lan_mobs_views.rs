@@ -533,7 +533,7 @@ fn a_panicking_light_view_restores_the_host_and_guest() {
     VIEWS.with_borrow(|views| assert_eq!(views.as_slice(), &[(2, true)]));
     assert_eq!(host_equipment_and_effects(&game), before);
     assert_eq!(game.player.as_ref().unwrap().position, host_position);
-    assert_eq!(game.lan_acting, None);
+    assert_eq!(game.actor.connection, None);
     assert!(game.guest_combat.contains_key(&2));
     let guest = game.lan.as_ref().unwrap().hub.guest(2).unwrap();
     assert!(guest.motion.is_some());

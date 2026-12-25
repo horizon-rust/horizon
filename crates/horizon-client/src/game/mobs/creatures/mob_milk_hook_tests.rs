@@ -33,12 +33,12 @@ fn milking_with_a_bucket_is_heard_with_the_species() {
     mod_platform::testing::with_mods(mods, || {
         with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
-            game.lan_acting = Some(12);
-            game.lan_acting_uuid = Some(7);
+            game.actor.connection = Some(12);
+            game.actor.uuid = Some(7);
             crate::game::native_entity_refs::tests::bind_local_player(game, 2, 7);
-            game.lan_acting_name = Some("Milker".into());
-            game.lan_acting_permission = Some(4);
-            game.lan_acting_entity = Some(2);
+            game.actor.name = Some("Milker".into());
+            game.actor.permission = Some(4);
+            game.actor.entity = Some(2);
             crate::game::native_entity_refs::tests::bind_acting_guest(game);
             game.selected = 0;
             game.set_mode_id(0);

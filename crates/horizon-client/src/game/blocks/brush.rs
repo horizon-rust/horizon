@@ -87,7 +87,7 @@ impl Game<'_> {
         // The use ends after USE_DURATION; stopUsingItem causes the vibration
         // (vanilla's tickUsingItem), the held button starts it again.
         if elapsed < USE_DURATION {
-            self.using = Some((slot, elapsed));
+            self.item_use.active = Some((slot, elapsed));
         } else {
             self.stop_using_item(stack);
         }
@@ -104,7 +104,7 @@ impl Game<'_> {
             "minecraft:suspicious_gravel" => ("minecraft:item.brush.brushing.gravel", true),
             _ => ("minecraft:item.brush.brushing.generic", false),
         };
-        if self.lan_acting.is_none() {
+        if self.actor.connection.is_none() {
             self.brush_dust(hit, slot == super::shield::OFFHAND_SLOT);
         }
         let at = hit.pos.map(|v| f64::from(v) + 0.5);

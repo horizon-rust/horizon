@@ -631,7 +631,7 @@ impl Game<'_> {
             // `level.explode(mob, ...)`: the bearer is the explode event's source.
             let event = if player {
                 crate::game::sculk::BlastEventSource {
-                    guest: self.lan_acting,
+                    guest: self.actor.connection,
                     ..crate::game::sculk::BlastEventSource::of(
                         horizon_client_core::who::EventSource::Player,
                     )
@@ -1007,7 +1007,7 @@ impl Game<'_> {
                 shot.shoot_from_rotation(
                     self.pitch, self.yaw, -20.0, power, 1.0, velocity, on_ground,
                 );
-                shot.guest = self.lan_acting;
+                shot.guest = self.actor.connection;
                 self.add_projectile(shot);
                 // ThrowablePotionItem.use / ExperienceBottleItem.use: awardStat(ITEM_USED).
                 self.award_stat("used", &stack.item, 1);
@@ -1182,7 +1182,7 @@ impl Game<'_> {
             return false;
         }
         // the duration the use started with (32, as a mod's Start or Tick left it).
-        let duration = self.use_duration;
+        let duration = self.item_use.duration;
         let ticks = ticks + 1;
         let remaining = duration.saturating_sub_unsigned(ticks).max(0);
         let eye = self.eye_position().unwrap_or_default();
@@ -1197,11 +1197,11 @@ impl Game<'_> {
             return true;
         }
         if i64::from(ticks) < i64::from(duration) {
-            self.using = Some((slot, ticks));
+            self.item_use.active = Some((slot, ticks));
             return true;
         }
         self.finish_drinking(slot, stack);
-        self.use_start = Default::default();
+        self.item_use.start = Default::default();
         self.use_item_finished(stack);
         self.stopped_using(stack, None, self.hand, 0);
         true
@@ -1212,7 +1212,7 @@ impl Game<'_> {
         if !is_drink(stack) {
             return false;
         }
-        self.using = None;
+        self.item_use.active = None;
         self.send_use_item_complete();
         self.drink(slot, stack);
         true
@@ -2067,7 +2067,7 @@ impl Game<'_> {
             // Nobody rides a player.
             let Who::Mob(vehicle) = member else { continue };
             for (_, id, player) in self.seated_passengers(vehicle) {
-                let rider = if player && id == self.lan_acting_entity.unwrap_or(0) {
+                let rider = if player && id == self.actor.entity.unwrap_or(0) {
                     Who::Player
                 } else {
                     Who::Mob(id)
@@ -2985,7 +2985,7 @@ impl Game<'_> {
                         Some(conn),
                     ),
                     // The host's potion in a guest victim's turn: name the host.
-                    None if self.lan_acting.is_some() => {
+                    None if self.actor.connection.is_some() => {
                         let host = self.options.player_name();
                         let text = match self.score.board.players_team(&host) {
                             Some(team) => team.formatted_name(Text::literal(&host)),

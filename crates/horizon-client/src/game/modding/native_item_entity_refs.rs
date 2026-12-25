@@ -173,7 +173,7 @@ impl Game<'_> {
                 let feet = [body.position.x, body.position.y, body.position.z];
                 let uuid = uuid_ints(player.uuid());
                 let spectator = mode == 3;
-                if let Some(conn) = self.lan_acting {
+                if let Some(conn) = self.actor.connection {
                     Ok(PickupActor::Guest {
                         conn,
                         spectator,

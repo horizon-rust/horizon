@@ -2436,10 +2436,10 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
         self.0.release_tick_targets();
     }
     fn using_item(&self) -> bool {
-        self.0.using.is_some()
+        self.0.item_use.active.is_some()
     }
     fn release_using(&mut self) {
-        if let Some((slot, ticks)) = self.0.using
+        if let Some((slot, ticks)) = self.0.item_use.active
             && self.0.mod_use_tick(slot, ticks, true)
         {
             return;

@@ -142,7 +142,7 @@ impl Game<'_> {
         replace: MenuReplace,
         open: impl FnOnce(&mut LanHost) -> Option<i32>,
     ) -> Option<i32> {
-        let acting = self.lan_acting == Some(conn);
+        let acting = self.actor.connection == Some(conn);
         if !acting && self.guest_turns.swaps.contains(&conn) {
             return None;
         }
@@ -160,7 +160,7 @@ impl Game<'_> {
         open: impl FnOnce(&mut LanHost) -> Option<i32>,
     ) -> Option<i32> {
         let host = self.lan.as_mut()?;
-        if self.lan_acting == Some(conn) {
+        if self.actor.connection == Some(conn) {
             let index = host.hub.guests.connection_index(conn)?;
             let mut swap = |guest: &mut horizon_client::lan::guest::Guest| {
                 std::mem::swap(&mut self.inventory, &mut guest.inventory);
@@ -463,7 +463,7 @@ impl Game<'_> {
     /// the guest has no body to swap in.
     fn player_hook(&mut self, conn: u32, f: impl FnOnce(&mut Self)) {
         let mut f = Some(f);
-        if self.lan_acting != Some(conn) {
+        if self.actor.connection != Some(conn) {
             self.as_guest(conn, |g| {
                 if let Some(f) = f.take() {
                     f(g);

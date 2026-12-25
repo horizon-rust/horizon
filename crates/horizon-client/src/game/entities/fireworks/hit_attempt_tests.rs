@@ -37,8 +37,8 @@ impl Hooks for Probe {
 fn fresh_player(game: &mut Game<'_>, mode: GameMode) {
     game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
     bind_local_player(game, 7, 7);
-    game.lan_acting_name = Some("attempts".into());
-    game.lan_acting_permission = Some(4);
+    game.actor.name = Some("attempts".into());
+    game.actor.permission = Some(4);
     game.set_game_mode(GameMode::Survival);
     game.set_game_mode(mode);
     game.remove_player_effects(None);
@@ -413,7 +413,7 @@ fn a_blocked_rocket_credits_its_shooter_without_health_loss() {
         guest_crossbow_blast(game, true, 5.0, &[], false);
         game.yaw = 0.0;
         game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-        game.using = Some((crate::game::shield::OFFHAND_SLOT, 20));
+        game.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 20));
         game.combat.projectile_attacker = game.player_attacker(Some(12));
         game.rocket_hurt_player(Vec3::new(10.0, 64.0, 6.0), 7.0, &game.attack_of(12));
         let events = std::mem::take(&mut game.player.as_mut().unwrap().events);

@@ -179,7 +179,7 @@ impl Game<'_> {
 
     /// `LivingEntity.getUsedItemHand`: the hand of the item in use.
     pub(super) fn used_hand(&self) -> Option<Hand> {
-        item_use::hand_of(self.using)
+        item_use::hand_of(self.item_use.active)
     }
 
     /// Run `f` with `hand` acting (`held`, `consume_held`, `swing_arm`).

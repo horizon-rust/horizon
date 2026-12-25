@@ -315,7 +315,7 @@ impl Game<'_> {
             // During a guest's turn `Target::Player` is that guest, whose
             // record stores no previous rotation; `rope_rot_old` is the outer
             // player's, so it must not answer for the guest.
-            Target::Player if self.lan_acting.is_none() => self
+            Target::Player if self.actor.connection.is_none() => self
                 .player
                 .as_ref()
                 .map(|_| [self.rope_rot_old.0, self.rope_rot_old.1]),
@@ -1219,7 +1219,7 @@ impl Game<'_> {
                         match (owner, p.guest) {
                             // A guest's shot: `Who::Player` is them.
                             (horizon_client::mobs::Who::Player, Some(conn))
-                                if self.lan_acting == Some(conn) =>
+                                if self.actor.connection == Some(conn) =>
                             {
                                 Some(Target::Player)
                             }
@@ -1309,7 +1309,7 @@ impl Game<'_> {
                                     .and_then(|credit| self.resolve_player_credit(*credit))
                                 {
                                     Some(Some(conn))
-                                        if attacker && self.lan_acting != Some(conn) =>
+                                        if attacker && self.actor.connection != Some(conn) =>
                                     {
                                         Target::Guest(conn)
                                     }
@@ -1392,7 +1392,7 @@ impl Game<'_> {
                 .iter()
                 .filter(move |g| {
                     g.placed
-                        && Some(g.conn) != self.lan_acting
+                        && Some(g.conn) != self.actor.connection
                         && host.hub.here(g)
                         && g.vehicle == Some(id)
                 })
@@ -1409,7 +1409,7 @@ impl Game<'_> {
     /// so a killed entity and a later summon of the same UUID can both be
     /// in it; the one the level still holds is the entity.
     pub(in crate::game) fn target_with_uuid(&self, uuid: [i32; 4]) -> Option<Target> {
-        if is_player_in_place(uuid, self.lan_acting_uuid, self.level.player_uuid) {
+        if is_player_in_place(uuid, self.actor.uuid, self.level.player_uuid) {
             if self.native_command_filter {
                 return self
                     .player(horizon_client::lan::playerdata::ints_uuid(uuid))

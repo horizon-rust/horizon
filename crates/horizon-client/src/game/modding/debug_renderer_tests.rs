@@ -544,7 +544,7 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
         game.selected = 0;
         game.inventory[0] = Some(ItemStack::new("minecraft:iron_sword", 1));
         game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-        game.using = Some((super::shield::OFFHAND_SLOT, 5));
+        game.item_use.active = Some((super::shield::OFFHAND_SLOT, 5));
 
         let mut chunk = Chunk::empty(6, 6);
         let stone = game

@@ -333,7 +333,7 @@ impl Game<'_> {
     /// owner. False, and nothing changes, when the projectile refuses.
     pub(super) fn turn_projectile(&mut self, i: usize) -> bool {
         let look = horizon_world::view_direction::view_vector(self.pitch, self.yaw);
-        let (guest, owner_uuid) = (self.lan_acting, Some(self.acting_player_uuid()));
+        let (guest, owner_uuid) = (self.actor.connection, Some(self.acting_player_uuid()));
         self.creatures.projectiles.update(i, |p| {
             // AIM_DEFLECT sets velocity only. The next projectile tick turns
             // from the old angles, not from an already snapped rotation.

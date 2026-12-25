@@ -782,7 +782,7 @@ impl Game<'_> {
         state.is_some_and(|s| self.state_is(&self.sculk.tables.dampens, s))
     }
     fn current_sculk_player_uuid(&self) -> Option<u128> {
-        self.lan_acting_uuid.or_else(|| {
+        self.actor.uuid.or_else(|| {
             self.level
                 .player_uuid
                 .map(horizon_client::lan::playerdata::ints_uuid)
@@ -1023,7 +1023,7 @@ impl Game<'_> {
                     .and_then(|uuid| self.guest_entity_by_uuid(uuid)),
                 _ => None,
             };
-            let cause = event_cause(ctx.source, self.lan_acting_entity, named_player);
+            let cause = event_cause(ctx.source, self.actor.entity, named_player);
             let mut cancel = false;
             self.native_vanilla_game_event(
                 self.dim.id(),
@@ -1154,7 +1154,8 @@ impl Game<'_> {
         match who {
             Some(who @ Who::Mob(_)) => self.save_who_uuid(who),
             Some(Who::Player) => self
-                .lan_acting_uuid
+                .actor
+                .uuid
                 .map(horizon_client::lan::playerdata::uuid_ints),
             None => None,
         }
@@ -1891,7 +1892,7 @@ impl Game<'_> {
             .map_or(&[][..], |host| host.hub.guests.as_slice());
         match who {
             Who::Player => Some(match uuid.map(horizon_client::lan::playerdata::ints_uuid) {
-                Some(uuid) if self.lan_acting_uuid != Some(uuid) => guests
+                Some(uuid) if self.actor.uuid != Some(uuid) => guests
                     .iter()
                     .find(|g| g.uuid == uuid)
                     .map_or(ShriekPlayer::Gone, |g| ShriekPlayer::Guest(g.conn)),
@@ -2190,7 +2191,7 @@ impl Game<'_> {
         let mut players = Vec::new();
         let mut kept = Vec::new();
         if let Some(p) = self.player.as_ref()
-            && (!self.lan_acting_fake || trigger == ShriekPlayer::InPlace)
+            && (!self.actor.fake || trigger == ShriekPlayer::InPlace)
         {
             players.push(sculk::WarnedPlayer {
                 position: [p.position.x, p.position.y, p.position.z],
@@ -2247,7 +2248,9 @@ impl Game<'_> {
         });
         let trigger = match self.sculk.shrieker {
             // The acting guest's tracker is the one in place, not in their record.
-            ShriekPlayer::Guest(conn) if self.lan_acting == Some(conn) => ShriekPlayer::InPlace,
+            ShriekPlayer::Guest(conn) if self.actor.connection == Some(conn) => {
+                ShriekPlayer::InPlace
+            }
             // A server has no player of its own.
             ShriekPlayer::InPlace if self.player.is_none() => ShriekPlayer::Gone,
             other => other,
@@ -2882,7 +2885,7 @@ impl Game<'_> {
     /// their turn too; once they have left it names no player.
     pub(in crate::game) fn explode_event(&mut self, at: [f64; 3], mut blast: BlastEventSource) {
         if let Some(conn) = blast.guest.take()
-            && self.lan_acting != Some(conn)
+            && self.actor.connection != Some(conn)
             && (blast.source == Some(EventSource::Player) || blast.owner == Some(Who::Player))
         {
             if self
@@ -2956,7 +2959,9 @@ impl Game<'_> {
         at: [f64; 3],
         state: Option<BlockStateId>,
     ) {
-        if let Some(conn) = guest.filter(|conn| owner.is_some() && self.lan_acting != Some(*conn)) {
+        if let Some(conn) =
+            guest.filter(|conn| owner.is_some() && self.actor.connection != Some(*conn))
+        {
             let posted = self
                 .as_guest(conn, |g| {
                     g.projectile_own_event(event, owner, None, at, state);
@@ -3117,7 +3122,7 @@ impl Game<'_> {
     /// `level.addParticle`, so only the local player's own click or step
     /// draws it, not a guest's turn.
     pub(super) fn redstone_ore_particles(&mut self, pos: [i32; 3]) {
-        if self.lan_acting.is_some()
+        if self.actor.connection.is_some()
             || !matches!(
                 &*self.block_name(pos),
                 "minecraft:redstone_ore" | "minecraft:deepslate_redstone_ore"
@@ -3751,7 +3756,7 @@ impl Game<'_> {
     ) {
         use super::commands::Target;
         if let Some(Target::Guest(conn)) = source {
-            if self.lan_acting == Some(conn) {
+            if self.actor.connection == Some(conn) {
                 let ctx = self.player_context(None);
                 self.post_game_event(event, at, ctx);
                 return;

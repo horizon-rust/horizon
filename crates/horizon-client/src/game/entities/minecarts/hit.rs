@@ -76,7 +76,7 @@ impl Game<'_> {
     pub(super) fn cart_ignition(&self, by: Target) -> Option<CartIgnition> {
         use horizon_client::mobs::Who;
         match by {
-            Target::Player => self.cart_ignition_who(Who::Player, self.lan_acting),
+            Target::Player => self.cart_ignition_who(Who::Player, self.actor.connection),
             Target::Guest(conn) => self.cart_ignition_who(Who::Player, Some(conn)),
             Target::Mob(id) => self.cart_ignition_who(Who::Mob(id), None),
             // An ownerless arrow is its own causing entity. `Who` has no
@@ -107,7 +107,8 @@ impl Game<'_> {
                 let (entity, name) = match guest {
                     Some(conn) => self.player_attacker(Some(conn))?,
                     None => (
-                        self.lan_acting_entity
+                        self.actor
+                            .entity
                             .or_else(|| self.player.as_ref().map(|p| p.entity_id as u32))?,
                         self.player_display_name(),
                     ),
