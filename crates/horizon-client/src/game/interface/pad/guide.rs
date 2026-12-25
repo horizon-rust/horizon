@@ -388,7 +388,11 @@ impl Game<'_> {
             let takes = if spectator {
                 self.spectator_crosshair().then_some(Verb::Open)
             } else if let Some(object) = &object {
-                self.pad_guide_object(object.id, object.distance)
+                Hand::BOTH
+                    .into_iter()
+                    .any(|hand| !self.with_hand(hand, |g| g.held_on_cooldown()))
+                    .then(|| self.pad_guide_object(object.id, object.distance))
+                    .flatten()
             } else {
                 mob.and_then(|(i, _, _)| self.pad_guide_mob(i))
             };
@@ -550,13 +554,14 @@ impl Game<'_> {
     }
 
     /// What mob `i` takes from either hand (`remote_mob_would_take`, which stands for the click).
+    /// A hand whose item is on cooldown passes.
     fn pad_guide_mob(&mut self, i: usize) -> Option<Verb> {
         if self.is_level_player(self.mobs.get(i)?.id as i32) {
             return None;
         }
-        let hand = Hand::BOTH
-            .into_iter()
-            .find(|hand| self.remote_mob_would_take(i, *hand))?;
+        let hand = Hand::BOTH.into_iter().find(|hand| {
+            !self.with_hand(*hand, |g| g.held_on_cooldown()) && self.remote_mob_would_take(i, *hand)
+        })?;
         let m = self.mobs.get(i)?;
         let stack = match hand {
             Hand::Main => self.stack_in(self.selected),
@@ -722,9 +727,9 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod target_tests {
-    use super::Target;
+    use super::{Target, Verb};
     use crate::game::native_entity_refs::tests::with_client_game;
-    use horizon_client::motion::PlayerMotion;
+    use horizon_client::{items::ItemStack, mobs::Mob, motion::PlayerMotion};
     use horizon_core::{geometry::Vec3, position::BlockPos};
 
     #[test]
@@ -742,6 +747,56 @@ mod target_tests {
                     takes: None
                 }
             ));
+        });
+    }
+
+    /// A hand whose item is on cooldown passes, so a cow isn't fed, and a boat is ridden only
+    /// with the other hand.
+    #[test]
+    #[ignore = "daily"]
+    fn an_item_on_cooldown_prompts_no_entity_use() {
+        with_client_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            game.yaw = 0.0;
+            game.pitch = 40.0;
+            let at = Vec3::new(0.5, 64.0, 2.0);
+            let wheat = || Some(ItemStack::new("minecraft:wheat", 2));
+            for boat in [false, true] {
+                game.mobs.clear();
+                if boat {
+                    let oak = std::sync::Arc::from("oak");
+                    game.boats
+                        .push(crate::game::boats::Boat::new(43, oak, at, 0.0));
+                } else {
+                    let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+                    let mut cow = Mob::new(42, kind, at, 0.0);
+                    cow.health = cow.attrs.max_health;
+                    game.mobs.push(cow);
+                }
+                for (cooling, both_hands) in [(false, false), (true, false), (true, true)] {
+                    game.tick_mob = None;
+                    game.forced_hit = None;
+                    game.tick_hit.set(None);
+                    game.inventory[game.selected] = wheat();
+                    game.offhand = if both_hands { wheat() } else { None };
+                    game.cooldowns = Default::default();
+                    if cooling {
+                        game.cooldowns.add("minecraft:wheat".into(), 100);
+                    }
+                    let Target::Entity { takes, .. } = game.pad_guide_target(false).0 else {
+                        panic!("no entity: boat={boat}");
+                    };
+                    let right = match (boat, cooling, both_hands) {
+                        (false, false, _) => matches!(takes, Some(Verb::Feed)),
+                        (true, _, false) => matches!(takes, Some(Verb::Ride)),
+                        _ => takes.is_none(),
+                    };
+                    assert!(
+                        right,
+                        "boat={boat} cooling={cooling} both_hands={both_hands}"
+                    );
+                }
+            }
         });
     }
 }
