@@ -379,6 +379,17 @@ fn interval_threshold_equality_and_hashing_preserve_distinct_cache_inputs() {
     assert!(!graph.java_equals(ids[0], ids[2]).unwrap());
     assert!(graph.java_equals(ids[3], ids[4]).unwrap());
     assert_ne!(ids[3], ids[4]);
+    // Adding the other hash variant must not displace the first one.
+    for (threshold, expected) in [(0.0, ids[3]), (-0.0, ids[4])] {
+        let repeated = graph
+            .insert(GraphNode::IntervalSelect {
+                input: one,
+                thresholds: Arc::from([threshold]),
+                branches: vec![zero, one],
+            })
+            .unwrap();
+        assert_eq!(repeated, expected);
+    }
     let doubled_positive = graph
         .insert(GraphNode::Binary {
             kind: GraphBinary::Add,

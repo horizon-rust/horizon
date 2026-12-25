@@ -69,6 +69,7 @@ impl ItemAreas {
         let all = ItemScan {
             near: None,
             passed: 0,
+            removed: 0,
             len: items.len(),
         };
         if !self.may_meet(items, next_entity, area) {
@@ -139,6 +140,8 @@ pub struct ItemScan {
     near: Option<Vec<usize>>,
     /// The first of `near` not yet passed.
     passed: usize,
+    /// Every remaining candidate has shifted left by this many places.
+    removed: usize,
     /// The list's length as the walk knows it.
     len: usize,
 }
@@ -156,19 +159,28 @@ impl ItemScan {
         let Some(near) = &self.near else {
             return j;
         };
-        while near.get(self.passed).is_some_and(|&i| i < j) {
+        while let Some(&original) = near.get(self.passed) {
+            let index = original - self.removed;
+            if index >= j {
+                return index;
+            }
             self.passed += 1;
         }
-        near.get(self.passed).copied().unwrap_or(len).max(j)
+        len.max(j)
     }
     /// The walk removed item `j`: the items after it moved down one.
     pub fn removed(&mut self, j: usize) {
-        self.len -= 1;
-        if let Some(near) = &mut self.near {
-            for i in near.iter_mut().filter(|i| **i > j) {
-                *i -= 1;
-            }
+        let Some(near) = &self.near else {
+            return;
+        };
+        if near.get(self.passed) != Some(&(j + self.removed)) {
+            // Only removing the current candidate shifts the entire unvisited suffix.
+            self.near = None;
+            return;
         }
+        self.passed += 1;
+        self.removed += 1;
+        self.len -= 1;
     }
 }
 
@@ -335,6 +347,24 @@ mod tests {
         let area = Aabb::new(Vec3::new(0.0, 63.0, 0.0), Vec3::new(3.0, 65.0, 2.0));
         assert_eq!(walk(&mut items, area, Some(1.5)), vec![1.0, 1.5, 2.0, 2.5]);
         assert_eq!(items.len(), 5);
+    }
+
+    #[test]
+    fn consecutive_pickups_skip_distant_items_and_keep_the_next_candidate() {
+        let mut items: Vec<_> = [2.0, 2.0, 30.0, 2.0, 31.0, 3.0]
+            .into_iter()
+            .map(|x| item_at(x, 3.0, 3.0))
+            .collect();
+        let area = Aabb::new(Vec3::new(1.0, 2.0, 2.0), Vec3::new(4.0, 4.0, 4.0));
+        let mut scan = ItemAreas::default().scan(&items, 1, area);
+        for j in [0, 0, 1] {
+            assert_eq!(scan.next_from(0, items.len()), j);
+            assert_eq!(items.remove(j).position.x, 2.0);
+            scan.removed(j);
+        }
+        assert_eq!(scan.next_from(1, items.len()), 2);
+        assert_eq!(items[2].position.x, 3.0);
+        assert_eq!(scan.next_from(3, items.len()), items.len());
     }
 
     #[test]

@@ -258,7 +258,7 @@ fn blocks(
                 out.extend(states.filter_map(|s| Some(registry.state(*s)?.name.clone())));
             }
             None => {
-                out.insert(crate::worldgen::tags::identifier(name)?.to_string());
+                out.insert(crate::worldgen::tags::identifier(name)?);
             }
         }
     }

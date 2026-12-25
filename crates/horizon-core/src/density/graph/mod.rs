@@ -447,14 +447,19 @@ struct SkipInfo {
     shape: DivisorShape,
 }
 
+#[derive(Clone, Debug)]
+struct EqualityClass {
+    first: FunctionId,
+    variants: [Option<FunctionId>; 2],
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DensityGraph {
     // One bound per proven node in insertion order. Stop at the first
     // unknown (including an external binding) and never resume.
     skippable: Vec<SkipInfo>,
     entries: Vec<Entry>,
-    interned: HashMap<(Vec<u64>, bool), FunctionId>,
-    equal: HashMap<Vec<u64>, FunctionId>,
+    interned: HashMap<Vec<u64>, EqualityClass>,
     noises: Vec<seeded::NoiseEntry>,
     noise_names: HashMap<String, NoiseId>,
     holders: Vec<FunctionId>,
@@ -680,14 +685,23 @@ impl DensityGraph {
             }
             *child = entry.equality_id;
         }
-        let key = canonical.key();
-        if let Some(id) = self.interned.get(&(key.clone(), hash_variant)) {
-            return Ok(*id);
+        let variant = usize::from(hash_variant);
+        let class = self.interned.entry(canonical.key());
+        if let std::collections::hash_map::Entry::Occupied(entry) = &class
+            && let Some(id) = entry.get().variants[variant]
+        {
+            return Ok(id);
         }
         if depth > 256 {
             return Err(CompileError::NestingTooDeep);
         }
         let id = FunctionId(self.entries.len());
+        let class = class.or_insert(EqualityClass {
+            first: id,
+            variants: [None; 2],
+        });
+        class.variants[variant] = Some(id);
+        let equality_id = class.first;
         if self.can_skip_cache_fills()
             && let Some(bounds) = self.skip_range(&node)
         {
@@ -696,14 +710,12 @@ impl DensityGraph {
                 shape: self.divisor_shape(&node),
             });
         }
-        let equality_id = *self.equal.entry(key.clone()).or_insert(id);
         self.entries.push(Entry {
             definition: Definition::Node(node),
             depth,
             equality_id,
             hash_variant,
         });
-        self.interned.insert((key, hash_variant), id);
         Ok(id)
     }
     /// Bind a precompiled input with its declared range and axis dependency

@@ -1488,7 +1488,7 @@ where
             return Ok(ProtoChunk {
                 terrain: chunk,
                 biomes: center,
-                baked_biomes: baked_biomes.clone(),
+                baked_biomes,
                 data: data.clone(),
                 decorated: false,
                 block_entities: Vec::new(),

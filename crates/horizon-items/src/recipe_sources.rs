@@ -231,7 +231,7 @@ pub fn collect_sources(
         }
     }
     if let Err(error) = reader.conditions.check_resource_errors("recipe") {
-        errors.push(error.to_string());
+        errors.push(error);
     }
     Ok(parsed)
 }
