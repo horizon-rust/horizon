@@ -554,6 +554,7 @@ impl Game<'_> {
             e.has_raid = self.raid_at_mob(m);
         }
         e.custom_data = Some(self.mob_custom_data(m));
+        e.scores = self.known_scores(crate::game::commands::Target::Mob(m.id));
         e
     }
     /// `Entity.get(CUSTOM_DATA)`: the `data` compound of the saved entity

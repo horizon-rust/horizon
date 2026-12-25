@@ -25,7 +25,7 @@ pub use loot_tags::LootTags;
 use serde_json::Value;
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::Path,
     sync::{Arc, Mutex, Weak},
@@ -524,6 +524,9 @@ pub struct LootEntity {
     /// A player's `ResolvableProfile` in its saved form (`name`, `id`,
     /// `properties`), for `FillPlayerHeadFunction`. Only a player carries one.
     pub profile: Option<Tag>,
+    /// The entity's score in each objective that has one
+    /// (`Scoreboard.getPlayerScoreInfo`), for `EntityHasScoreCondition`.
+    pub scores: BTreeMap<String, i32>,
 }
 impl LootEntity {
     pub fn new(kind: &str) -> Self {
@@ -2947,6 +2950,23 @@ impl<R: RandomSource> Context<'_, '_, R> {
                             });
                             direct == want
                         })
+                }
+                // EntityHasScoreCondition: the entity has a score in range in
+                // each objective; one it has no score in fails.
+                "minecraft:entity_scores" => {
+                    let target = self.target(c["entity"].as_str().unwrap_or(""));
+                    let held = target.and_then(|entity| {
+                        let wanted = c["scores"].as_object().into_iter().flatten();
+                        wanted
+                            .map(|(objective, range)| Some((*entity.scores.get(objective)?, range)))
+                            .collect::<Option<Vec<_>>>()
+                    });
+                    held.is_some_and(|held| {
+                        held.into_iter().all(|(score, range)| {
+                            (range.is_number() || range.is_object())
+                                && value_in_range(range, &score.into(), |v| self.int(v))
+                        })
+                    })
                 }
                 // IntValueCheck and FloatValueCheck: the value drawn first,
                 // then the bounds it is tested against.
@@ -8147,6 +8167,10 @@ mod fill_tests;
 #[cfg(test)]
 #[path = "loot/modifiers_tests.rs"]
 mod modifiers_tests;
+
+#[cfg(test)]
+#[path = "loot/entity_scores_tests.rs"]
+mod entity_scores_tests;
 
 #[cfg(test)]
 mod slots_predicate_tests {

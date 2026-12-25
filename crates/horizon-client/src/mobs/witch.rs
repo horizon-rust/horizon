@@ -653,6 +653,7 @@ mod tests {
             world_seed: 0,
             raid_at: false,
             custom_data: None,
+            scores: Default::default(),
         };
         m.extra.drop_chances = Some(Box::new([1.0; 8]));
         let (out, _) = drops::die(

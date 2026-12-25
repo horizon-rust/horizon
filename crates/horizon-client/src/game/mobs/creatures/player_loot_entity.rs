@@ -17,6 +17,7 @@ impl Game<'_> {
         let own = |g: &Self, profile: Option<(String, Option<[i32; 4]>)>| {
             let mut e = horizon_world::loot::LootEntity::new("minecraft:player");
             if let Some((name, uuid)) = profile {
+                e.scores = g.holder_scores(&name);
                 let mut fields =
                     vec![("name", horizon_core::nbt::Tag::String(name.as_str().into()))];
                 if let Some(uuid) = uuid {
@@ -80,10 +81,13 @@ impl Game<'_> {
                 });
             return own(self, profile);
         }
-        own(
+        let mut entity = own(
             self,
             Some((self.options.player_name(), self.player_uuid_of(None))),
-        )
+        );
+        // Scores go by the player in place, who is a guest during their turn.
+        entity.scores = self.known_scores(super::super::commands::Target::Player);
+        entity
     }
 
     /// The loot facts of a rider's vehicle (`Entity.getVehicle`): a mob, boat,

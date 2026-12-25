@@ -305,6 +305,7 @@ impl Game<'_> {
             world_seed: self.level.seed,
             raid_at: self.raid_at_mob(m),
             custom_data: Some(self.mob_custom_data(m)),
+            scores: self.known_scores(crate::game::commands::Target::Mob(m.id)),
         };
         let raider = horizon_client::mobs::raider::is_raider(m.species());
         let to_stack = |stack: &horizon_world::loot::LootStack| {
