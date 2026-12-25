@@ -6,7 +6,7 @@
 //! daily run doesn't set the variable.
 #![forbid(unsafe_code)]
 
-use proc_macro::{Delimiter, TokenStream, TokenTree};
+use proc_macro::{Delimiter, Group, TokenStream, TokenTree};
 
 /// The standard `#[test]`, or a stand-in for a daily one when the build leaves those out.
 ///
@@ -38,9 +38,9 @@ use proc_macro::{Delimiter, TokenStream, TokenTree};
 /// ```compile_fail,test_harness
 /// #[horizon_test_macros::test]
 /// #[ignore = "daily"]
-/// #[should_panic(expected = "x", expected = 42)]
-/// fn panics_with_a_broken_attribute() {
-///     panic!("x")
+/// #[cfg_attr(all(), should_panic)]
+/// fn panics_with_a_result() -> Result<(), String> {
+///     panic!()
 /// }
 /// ```
 ///
@@ -76,20 +76,15 @@ fn parsed(source: &str) -> TokenStream {
     source.parse().expect("valid tokens")
 }
 
-fn group(delimiter: Delimiter, tokens: TokenStream) -> TokenTree {
-    TokenTree::Group(proc_macro::Group::new(delimiter, tokens))
-}
-
-/// For an `item` with `#[ignore = "daily"]`: an ignored test of its name that holds it as an unused function, and fails.
-/// A second unused function calls it as the test harness would, so its return type is still a test's.
+/// For an `item` with `#[ignore = "daily"]`: an ignored test with its signature that holds it as an unused function, and
+/// fails. The standard `#[test]` checks that signature.
 ///
-/// Only for a plain `fn name()`, with any return type, that isn't `#[should_panic]`. The rest is `None`, so that the
-/// standard `#[test]` accepts or refuses it: a daily test built for nothing is better than one judged differently here.
+/// Only for a plain `fn name()`, with any return type and no attributes but those named below. The rest is `None`, so
+/// that the standard `#[test]` accepts or refuses it: a daily test built for nothing is better than one judged
+/// differently here.
 fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
     let mut daily = false;
-    // A `#[cfg]` decides about the stand-in too, and lint levels hold for all in it.
-    let mut outside = Vec::new();
-    let mut function = Vec::new();
+    let mut out = parsed("#[::core::prelude::v1::test] #[ignore = \"daily\"]");
     let mut tokens = item.into_iter().peekable();
     while tokens
         .peek()
@@ -106,54 +101,41 @@ fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
         };
         match words.first().map(String::as_str) {
             Some("ignore") if !daily && words[1..] == ["=", "\"daily\""] => daily = true,
-            Some("ignore" | "should_panic") => return None,
-            Some("cfg" | "allow" | "expect") => outside.extend(attribute),
-            _ => function.extend(attribute),
+            // On the stand-in these hold for the test inside too.
+            Some("cfg" | "allow" | "expect" | "doc") => out.extend(attribute),
+            _ => return None,
         }
     }
     if !daily {
         return None;
     }
-    let signature: Vec<TokenTree> = tokens.collect();
+    let function: Vec<TokenTree> = tokens.collect();
+    let [signature @ .., TokenTree::Group(body)] = function.as_slice() else {
+        return None;
+    };
     let [
         TokenTree::Ident(keyword),
-        name @ TokenTree::Ident(_),
+        TokenTree::Ident(_),
         TokenTree::Group(arguments),
         ..,
-    ] = signature.as_slice()
+    ] = signature
     else {
         return None;
     };
     if keyword.to_string() != "fn"
         || arguments.delimiter() != Delimiter::Parenthesis
         || !arguments.stream().is_empty()
+        || body.delimiter() != Delimiter::Brace
     {
         return None;
     }
-    let name = name.clone();
-    function.extend(signature);
+    out.extend(signature.iter().cloned());
 
-    let mut body = parsed("#[allow(dead_code)]");
-    body.extend(function);
-    // Never the test's own name, which it is made from.
-    let caller = format!("{}_called", name.to_string().trim_start_matches("r#"));
-    body.extend(parsed(&format!(
-        "#[allow(dead_code, non_snake_case)] fn {caller}() -> impl ::std::process::Termination"
-    )));
-    let call = [
-        name.clone(),
-        group(Delimiter::Parenthesis, TokenStream::new()),
-    ];
-    body.extend([group(Delimiter::Brace, call.into_iter().collect())]);
-    body.extend(parsed(
+    let mut held = parsed("#[allow(dead_code)]");
+    held.extend(function);
+    held.extend(parsed(
         "::core::panic!(\"this build left the daily tests out: set HORIZON_SKIP_DAILY_TESTS=0 to build and run them\")",
     ));
-    let mut out: TokenStream = outside.into_iter().collect();
-    out.extend(parsed(
-        "#[::core::prelude::v1::test] #[ignore = \"daily\"] fn",
-    ));
-    out.extend([name]);
-    out.extend(parsed("()"));
-    out.extend([group(Delimiter::Brace, body)]);
+    out.extend([TokenTree::Group(Group::new(Delimiter::Brace, held))]);
     Some(out)
 }
