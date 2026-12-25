@@ -11,14 +11,12 @@ use std::sync::atomic::{Ordering::*, compiler_fence};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::unwind::{self, MAX_FRAMES, StackBounds};
-
-mod eh;
+use crate::eh;
+use crate::unwind::{self, MAX_FRAMES, Regs, StackBounds};
 mod linux;
 #[cfg(any(test, feature = "sampling-test-support"))]
 pub mod test_support;
 
-pub(crate) use eh::{Loaded, StackUnwinder, loaded_modules};
 use linux as os;
 
 pub const DEFAULT_HZ: u32 = 250;
@@ -114,16 +112,6 @@ pub fn context() -> Context {
         block: c.block.load(Relaxed),
         dim: c.dim.load(Relaxed),
     })
-}
-
-/// The interrupted registers; `lr` is the link register on aarch64 and 0 elsewhere.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Regs {
-    pub(crate) pc: usize,
-    pub(crate) fp: usize,
-    pub(crate) sp: usize,
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub(crate) lr: usize,
 }
 
 const TAG_PAD: u8 = 0;
@@ -425,8 +413,7 @@ fn on_sample(regs: Regs, wall: bool) {
             // SAFETY: the slot's payload holds MAX_FRAMES words, 8-aligned.
             let frames =
                 unsafe { std::slice::from_raw_parts_mut(slot.payload().cast(), MAX_FRAMES) };
-            // SAFETY: bounds are this thread's stack and the registers are its interrupted ones.
-            let depth = unsafe { unwind::walk(regs.pc, regs.fp, regs.sp, bounds, frames) };
+            let depth = unwind::walk_native(regs, bounds, frames);
             slot.write(TAG_FRAMES, depth * 8, tag, regs);
         } else {
             // SAFETY: [sp, sp + copied) lies inside this thread's mapped stack and the slot's payload holds that many bytes.

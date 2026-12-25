@@ -3455,6 +3455,7 @@ dependencies = [
  "idna_adapter",
  "ipconfig",
  "log",
+ "mio",
  "nix 0.31.4",
  "serde_json",
  "sha1 0.10.7",
@@ -9008,6 +9009,7 @@ dependencies = [
  "horizon-mod-api-gen",
  "horizon-mod-package",
  "horizon-theme",
+ "serde_json",
 ]
 
 [[package]]
