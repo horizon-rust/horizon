@@ -4,17 +4,22 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
-rustup target add --toolchain stable wasm32-unknown-unknown
-rustup component add --toolchain stable rust-src
+# Both wasm builds use this pin. Install it once before either can start rustup.
+rustup toolchain install "$(cat tools/ci/rust-version)" --profile minimal --target wasm32-unknown-unknown --component rust-src --component rustfmt
 cargo +stable build --locked -p cargo-horizon-mod
 tool=${CARGO_TARGET_DIR:-$root/target}/debug/cargo-horizon-mod
 std=$(mktemp -d)/horizon-wasm-std.wasm
-# The test compiles while the wasm mod does, which has a target folder of its own.
+# The test, std and fixture each have their own target folder. Reap all three
+# before running the test, including when one of the builds failed.
 cargo +stable test --locked -p horizon-mod-wasm --test extension_pair --no-run &
 compile=$!
-(cd crates/horizon-mod-wasm/tests/extension-pair && RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod build --wasm)
-RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod wasm-std "$std"
-wait "$compile"
+RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod wasm-std "$std" &
+stdlib=$!
+status=0
+(cd crates/horizon-mod-wasm/tests/extension-pair && RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod build --wasm) || status=$?
+wait "$stdlib" || status=$?
+wait "$compile" || status=$?
+if [ "$status" -ne 0 ]; then exit "$status"; fi
 HORIZON_WASM_EXTENSION_PAIR=$root/crates/horizon-mod-wasm/tests/extension-pair/target/horizon-mod/extension_wasm.hmod \
   HORIZON_WASM_STD=$std \
   cargo +stable test --locked -p horizon-mod-wasm --test extension_pair -- --nocapture 2>&1 | tee "$std.log"
