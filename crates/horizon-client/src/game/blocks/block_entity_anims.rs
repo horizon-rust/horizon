@@ -952,15 +952,8 @@ impl Game<'_> {
         self.be_anims.chests.entry(pos).or_default().tick();
     }
     /// `ChestLidController.getOpenness(partial)` at `pos`.
-    pub(super) fn chest_lid(&self, pos: [i32; 3], partial: f32) -> f32 {
+    pub(in crate::game) fn chest_lid(&self, pos: [i32; 3], partial: f32) -> f32 {
         self.be_anims.lid(pos, partial)
-    }
-    /// [`Self::chest_lid`] of the chest drawn at `pos`: a client mod's ghost chest is closed.
-    pub(in crate::game) fn drawn_chest_lid(&self, pos: [i32; 3], partial: f32) -> f32 {
-        if self.world.ghost_at(pos).is_some() {
-            return 0.0;
-        }
-        self.chest_lid(pos, partial)
     }
     /// The block entity whose data the model drawn at `pos` shows: none for a client mod's ghost
     /// block, which is drawn blank over the server's.

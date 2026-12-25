@@ -1403,6 +1403,8 @@ pub struct Streaming {
     mesh_columns_scratch: Vec<((i32, i32), SectionMask)>,
     /// The mesh jobs an update makes, queued together (`submit_mesh_candidates`).
     mesh_jobs_scratch: Vec<Queued>,
+    /// The last ghost region split over the section budget. At most one is kept between batches.
+    split_mesh_region: Option<((i32, i32), Arc<DrawnRegion>)>,
     sequence: u64,
     pub center: (i32, i32),
     /// The level's chunk alias (`horizon_core::chunk_alias`), taken from its chunk map at each
@@ -2299,6 +2301,7 @@ impl Streaming {
             mesh_candidates_scratch: Vec::new(),
             mesh_columns_scratch: Vec::new(),
             mesh_jobs_scratch: Vec::new(),
+            split_mesh_region: None,
             sequence: 0,
             center: (0, 0),
             alias: LevelAlias::default(),
@@ -3991,6 +3994,7 @@ impl Streaming {
                 &mut uploads,
                 &mut self.sequence,
                 &mut self.order,
+                &mut self.split_mesh_region,
                 &mut batch,
             );
             self.meshed_total += resolved as u64;
@@ -4012,6 +4016,8 @@ impl Streaming {
                 self.jobs.notify();
             }
         }
+        self.split_mesh_region
+            .take_if(|((x, z), _)| world.dirty_sections.column(*x, *z).is_empty());
         self.cover_current = false;
         self.light_scratch = light;
         self.gone_scratch = gone;
@@ -6019,6 +6025,7 @@ fn submit_mesh_candidates(
     uploads: &mut Vec<((i32, i32, i32), SectionMesh)>,
     sequence: &mut u64,
     order: &mut u64,
+    split_region: &mut Option<((i32, i32), Arc<DrawnRegion>)>,
     jobs: &mut Vec<Queued>,
 ) -> (usize, usize) {
     if room == 0 || candidates.is_empty() {
@@ -6040,7 +6047,11 @@ fn submit_mesh_candidates(
         if remaining == 0 {
             break;
         }
-        let Some(region) = Streaming::region(world, x, z) else {
+        let region = split_region
+            .take_if(|(column, _)| *column == (x, z))
+            .map(|(_, region)| region)
+            .filter(|region| region.still_current(world, x, z));
+        let Some(region) = region.or_else(|| Streaming::region(world, x, z)) else {
             continue;
         };
         let model_data = model_data_snapshot(world, x, z);
@@ -6123,6 +6134,9 @@ fn submit_mesh_candidates(
         }
         if !leftover.is_empty() {
             world.dirty_sections.insert_column_mask((x, z), leftover);
+            if region.has_ghosts() {
+                *split_region = Some(((x, z), region));
+            }
         }
         if gated {
             break;
@@ -7626,6 +7640,7 @@ mod tests {
             &mut uploads,
             &mut 0,
             &mut 0,
+            &mut None,
             &mut jobs,
         );
         let meshed: Vec<_> = jobs
@@ -7637,6 +7652,77 @@ mod tests {
             .collect();
         assert_eq!(meshed, [(0, ghosts, 0)]);
         assert_eq!(uploads.len(), 23);
+    }
+
+    #[test]
+    fn split_mesh_batches_reuse_a_drawn_region_until_its_inputs_change() {
+        use horizon_world::registry::BlockStateId;
+
+        let mut world = World::new(BlockStateId(0), 0);
+        for z in -1..=1 {
+            for x in -1..=1 {
+                world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
+            }
+        }
+        assert!(world.set_ghost([8, 72, 8], BlockStateId(1), |_| 0));
+        world
+            .dirty_sections
+            .insert_column_mask((0, 0), SectionMask::below(24));
+        let mut split_region = None;
+        let mut submit = |world: &mut World| {
+            let sections = world.dirty_sections.column(0, 0);
+            let mut jobs = Vec::new();
+            let (submitted, _) = submit_mesh_candidates(
+                world,
+                &mut vec![(0, 0, 0, sections)],
+                1,
+                7,
+                0,
+                &air_mesh_settings(),
+                &mut Default::default(),
+                &mut Default::default(),
+                &mut Default::default(),
+                false,
+                &mut Default::default(),
+                &mut Vec::new(),
+                &mut 0,
+                &mut 0,
+                &mut split_region,
+                &mut jobs,
+            );
+            assert_eq!(submitted, 1);
+            let Job::Mesh(.., region, _, _, _) = jobs.pop().unwrap().job else {
+                unreachable!();
+            };
+            region
+        };
+        let first = submit(&mut world);
+        assert_eq!(first.drawn()[1][1].as_ref().unwrap().block(8, 72, 8).0, 1);
+        assert!(std::ptr::eq(first.drawn(), submit(&mut world).drawn()));
+
+        assert!(world.set_ghost([8, 72, 8], BlockStateId(2), |_| 0));
+        let ghost_changed = submit(&mut world);
+        assert_eq!(
+            ghost_changed.drawn()[1][1]
+                .as_ref()
+                .unwrap()
+                .block(8, 72, 8)
+                .0,
+            2
+        );
+        assert!(Arc::ptr_eq(&ghost_changed, &submit(&mut world)));
+
+        let neighbour = Arc::make_mut(world.chunks.get_mut(&(-1, 0)).unwrap());
+        neighbour.set(8, 72, 8, 3);
+        let chunk_changed = submit(&mut world);
+        assert_eq!(
+            chunk_changed.drawn()[1][0]
+                .as_ref()
+                .unwrap()
+                .block(8, 72, 8)
+                .0,
+            3
+        );
     }
 
     #[test]
@@ -7769,6 +7855,7 @@ mod tests {
             &mut resolved_uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
         assert_eq!(submitted, 3);
@@ -7811,6 +7898,7 @@ mod tests {
             &mut resolved_uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
         assert_eq!(submitted, 22);
@@ -7845,6 +7933,7 @@ mod tests {
             &mut resolved_uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
         assert_eq!(submitted, 3);
@@ -7948,6 +8037,7 @@ mod tests {
             &mut uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
 
@@ -8004,6 +8094,7 @@ mod tests {
             &mut uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
 
@@ -8062,6 +8153,7 @@ mod tests {
             &mut uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
 
@@ -8124,6 +8216,7 @@ mod tests {
             &mut uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
 

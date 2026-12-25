@@ -210,6 +210,12 @@ struct RegionGhosts {
     drawn: OnceLock<Region>,
 }
 
+struct OpenedLight {
+    dampening: u8,
+    /// Block and sky light, respectively.
+    levels: [u8; 2],
+}
+
 impl DrawnRegion {
     /// `stored`: the world's columns around column (`x`, `z`).
     pub(crate) fn new(world: &World, x: i32, z: i32, stored: Region) -> Self {
@@ -247,6 +253,37 @@ impl DrawnRegion {
             columns.map(|column| column.count).sum::<usize>() <= DRAWN_INLINE
         })
     }
+    pub(crate) fn has_ghosts(&self) -> bool {
+        self.ghosts.is_some()
+    }
+    /// Whether this snapshot can serve another submission for the same centre column.
+    pub(crate) fn still_current(&self, world: &World, x: i32, z: i32) -> bool {
+        let Some(ghosts) = &self.ghosts else {
+            return false;
+        };
+        if ghosts.sky_light != world.shape.sky_light {
+            return false;
+        }
+        for dz in 0..3 {
+            for dx in 0..3 {
+                let key = (x + dx as i32 - 1, z + dz as i32 - 1);
+                let same_chunk = self.stored[dz][dx]
+                    .as_ref()
+                    .zip(world.chunks.get(&key))
+                    .is_some_and(|(old, current)| Arc::ptr_eq(old, current));
+                let key = world.chunks.canonical(key);
+                let same_ghosts = match (&ghosts.columns[dz][dx], world.ghosts.columns.get(&key)) {
+                    (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same_chunk || !same_ghosts {
+                    return false;
+                }
+            }
+        }
+        true
+    }
     /// The world's centre column, without ghosts.
     pub(crate) fn stored_center(&self) -> Option<&Chunk> {
         self.stored[1][1].as_deref()
@@ -275,48 +312,11 @@ impl RegionGhosts {
     /// per block as light does (full sky light falls straight down through clear cells without
     /// loss), and writes it into `region`. Light only adds: a cell keeps what it had.
     fn light_opened(&self, region: &mut Region) {
-        let mut opened = SectionMask::EMPTY;
-        for column in self.columns.iter().flatten().flatten() {
-            opened |= column.opened;
-        }
-        let (Some(low), Some(high)) = (opened.iter().next(), opened.iter().last()) else {
-            return;
-        };
-        let bottom = (low as i32 - SECTION_ZERO) * 16;
-        let cells = (high - low + 1) * 16 * WIDTH * WIDTH;
-        // What is no opened cell dampens all light.
-        let mut dampening = vec![u8::MAX; cells];
-        let (mut sky, mut block) = (vec![0u8; cells], vec![0u8; cells]);
-        self.each_opened(|[x, y, z], loss| {
-            let at = grid_index([x, y - bottom, z]);
-            dampening[at] = loss;
-            let light = light_at(region, [x, y, z]).unwrap_or(0);
-            (sky[at], block[at]) = (light >> 4, light & 15);
-        });
-        self.each_opened(|[x, y, z], loss| {
-            let at = grid_index([x, y - bottom, z]);
-            for [dx, dy, dz] in SIDES {
-                let next = [x + dx, y + dy, z + dz];
-                let inside = (0..WIDTH as i32).contains(&next[0])
-                    && (0..WIDTH as i32).contains(&next[2])
-                    && (dampening.get(grid_index([next[0], next[1] - bottom, next[2]])))
-                        .is_some_and(|&loss| loss != u8::MAX);
-                if inside {
-                    continue;
-                }
-                if let Some(light) = light_at(region, next) {
-                    // Without a sky what lies above the build limit is still stored as lit by it.
-                    if self.sky_light {
-                        sky[at] = sky[at].max(carried(light >> 4, loss, dy == 1));
-                    }
-                    block[at] = block[at].max(carried(light & 15, loss, false));
-                }
-            }
-        });
+        let mut opened = self.opened_light(region);
         if self.sky_light {
-            spread(&dampening, &mut sky, true);
+            spread(&mut opened, true);
         }
-        spread(&dampening, &mut block, false);
+        spread(&mut opened, false);
         for (dz, row) in self.columns.iter().enumerate() {
             for (dx, column) in row.iter().enumerate() {
                 let (Some(column), Some(chunk)) = (column, &mut region[dz][dx]) else {
@@ -332,10 +332,9 @@ impl RegionGhosts {
                     let mut light = chunk.sections[section].light.to_array();
                     let mut raised = false;
                     for (cell, _) in ghosts.opened_cells() {
-                        let [x, up, z] = [cell & 15, cell >> 8, cell >> 4 & 15];
-                        let at = [dx * 16 + x, up, dz * 16 + z].map(|v| v as i32);
-                        let at = grid_index([at[0], at[1] + y - bottom, at[2]]);
-                        let lit = sky[at] << 4 | block[at];
+                        let at = region_position(dx as i32, dz as i32, y, cell);
+                        let [block, sky] = opened[&at].levels;
+                        let lit = sky << 4 | block;
                         raised |= light[cell] != lit;
                         light[cell] = lit;
                     }
@@ -348,20 +347,48 @@ impl RegionGhosts {
         }
     }
 
+    /// Seeds the light only at openings, including light entering from their stored neighbours.
+    fn opened_light(&self, region: &Region) -> FxHashMap<[i32; 3], OpenedLight> {
+        let mut opened = FxHashMap::default();
+        self.each_opened(|at, dampening| {
+            let light = light_at(region, at).unwrap_or(0);
+            opened.insert(
+                at,
+                OpenedLight {
+                    dampening,
+                    levels: [light & 15, light >> 4],
+                },
+            );
+        });
+        self.each_opened(|at @ [x, y, z], dampening| {
+            let [mut block, mut sky] = opened[&at].levels;
+            for [dx, dy, dz] in SIDES {
+                let next = [x + dx, y + dy, z + dz];
+                if !opened.contains_key(&next)
+                    && let Some(light) = light_at(region, next)
+                {
+                    // Chunks store full sky light above their top, even in a skyless level.
+                    if self.sky_light {
+                        sky = sky.max(carried(light >> 4, dampening, dy == 1));
+                    }
+                    block = block.max(carried(light & 15, dampening, false));
+                }
+            }
+            opened.get_mut(&at).unwrap().levels = [block, sky];
+        });
+        opened
+    }
+
     /// Every opened cell, x and z from the region's corner, with its dampening.
     fn each_opened(&self, mut visit: impl FnMut([i32; 3], u8)) {
         for (dz, row) in (0..).zip(&self.columns) {
             for (dx, column) in (0..).zip(row) {
-                for (index, section) in column.iter().flat_map(|column| &column.sections) {
-                    let y = (i32::from(*index) - SECTION_ZERO) * 16;
+                let Some(column) = column else { continue };
+                for index in column.opened.iter() {
+                    let y = (index as i32 - SECTION_ZERO) * 16;
+                    let section = column.section(index).unwrap();
                     for (cell, dampening) in section.opened_cells() {
-                        let cell = cell as i32;
-                        let at = [
-                            dx * 16 + (cell & 15),
-                            y + (cell >> 8),
-                            dz * 16 + (cell >> 4 & 15),
-                        ];
-                        visit(at, dampening);
+                        visit(region_position(dx, dz, y, cell), dampening);
                     }
                 }
             }
@@ -369,17 +396,13 @@ impl RegionGhosts {
     }
 }
 
-/// A region's width in blocks.
-const WIDTH: usize = 48;
-
-/// The index of a cell in the arrays [`RegionGhosts::light_opened`] works in, by layer, row and
-/// column (past them all below the lowest layer).
-fn grid_index([x, y, z]: [i32; 3]) -> usize {
-    (y as usize)
-        .wrapping_mul(WIDTH)
-        .wrapping_add(z as usize)
-        .wrapping_mul(WIDTH)
-        .wrapping_add(x as usize)
+fn region_position(dx: i32, dz: i32, y: i32, cell: usize) -> [i32; 3] {
+    let cell = cell as i32;
+    [
+        dx * 16 + (cell & 15),
+        y + (cell >> 8),
+        dz * 16 + (cell >> 4 & 15),
+    ]
 }
 
 /// The states of a column's ghosts, written into a mesh job's copy of it.
@@ -425,38 +448,30 @@ fn carried(level: u8, dampening: u8, falls: bool) -> u8 {
 
 /// Carries one kind of light on from cell to cell, the brightest first, so that each cell is
 /// passed on from once.
-fn spread(dampening: &[u8], light: &mut [u8], falls: bool) {
-    let mut waiting: [Vec<u32>; 16] = Default::default();
-    for (at, &level) in light.iter().enumerate() {
+fn spread(opened: &mut FxHashMap<[i32; 3], OpenedLight>, sky_light: bool) {
+    let channel = usize::from(sky_light);
+    let mut waiting: [Vec<[i32; 3]>; 16] = Default::default();
+    for (&at, cell) in opened.iter() {
+        let level = cell.levels[channel];
         if level > 1 {
-            waiting[usize::from(level)].push(at as u32);
+            waiting[usize::from(level)].push(at);
         }
     }
     for level in (2..16u8).rev() {
-        while let Some(at) = waiting[usize::from(level)].pop() {
-            let at = at as usize;
-            if light[at] != level {
+        while let Some(at @ [x, y, z]) = waiting[usize::from(level)].pop() {
+            if opened[&at].levels[channel] != level {
                 continue;
             }
-            let (x, z) = (at % WIDTH, at / WIDTH % WIDTH);
-            let layer = WIDTH * WIDTH;
-            let next = [
-                (x > 0).then(|| at - 1),
-                (x + 1 < WIDTH).then_some(at + 1),
-                (z > 0).then(|| at - WIDTH),
-                (z + 1 < WIDTH).then_some(at + WIDTH),
-                Some(at + layer).filter(|&up| up < light.len()),
-                at.checked_sub(layer),
-            ];
-            for (side, next) in next.into_iter().enumerate() {
-                let Some(next) = next else {
+            for [dx, dy, dz] in SIDES {
+                let next = [x + dx, y + dy, z + dz];
+                let Some(cell) = opened.get_mut(&next) else {
                     continue;
                 };
-                let lit = carried(level, dampening[next], falls && side == 5);
-                if lit > light[next] {
-                    light[next] = lit;
+                let lit = carried(level, cell.dampening, sky_light && dy == -1);
+                if lit > cell.levels[channel] {
+                    cell.levels[channel] = lit;
                     if lit > 1 {
-                        waiting[usize::from(lit)].push(next as u32);
+                        waiting[usize::from(lit)].push(next);
                     }
                 }
             }
@@ -530,9 +545,11 @@ impl World {
         ghosts.put(pos, ghost);
         ghosts.revision += 1;
         if [old, ghost].iter().flatten().any(|g| g.opened.is_some()) {
-            // With the cell below, which the sky may have fallen into from here.
-            for y in [y, y - 1] {
-                ghosts.relight((x >> 4, z >> 4), section_of(y).min(255));
+            let column = (x >> 4, z >> 4);
+            ghosts.relight(column, section_of(y));
+            if self.shape.sky_light && y & 15 == 0 {
+                // The sky may have fallen into the section below through this cell.
+                ghosts.relight(column, section_of(y - 1));
             }
         }
         self.mark_drawn_dirty(x, y, z);
@@ -551,7 +568,9 @@ impl World {
         ghosts.revision += 1;
         for section in ended.opened.iter() {
             ghosts.relight(column, section);
-            ghosts.relight(column, section.saturating_sub(1));
+            if self.shape.sky_light {
+                ghosts.relight(column, section.saturating_sub(1));
+            }
         }
         for &section in ended.sections.keys() {
             self.mark_around(column, usize::from(section), |_| true);
@@ -609,6 +628,11 @@ impl World {
                 if (ghosts.and_then(|ghosts| ghosts.section(section)))
                     .is_some_and(|ghosts| ghosts.touches([-dx, -dy, -dz]))
                 {
+                    if !self.shape.sky_light {
+                        // The 15-block reach is measured from the changed stored light.
+                        reached.push((self.chunks.canonical((x, z)), (sy + lowest) as usize));
+                        break;
+                    }
                     reached.push((column, section));
                 }
             }
@@ -622,8 +646,8 @@ impl World {
     }
 
     /// Queues the sections that show the light in opened ghosts, where changes since the last call
-    /// can have reached it: straight down as far as the ghosts go on, and from there a light
-    /// level's reach (less than a section) around. By whole sections, so that the cost is in the
+    /// can have reached it: straight down for skylight, and a light level's reach (less than a
+    /// section) around. By whole sections, so that the cost is in the
     /// sections and not in the ghosts, and once a frame, however many of them a mod changed.
     pub fn remesh_opened_ghosts(&mut self) {
         if self.ghosts.relit.is_empty() {
@@ -633,7 +657,9 @@ impl World {
         let ghosts = Arc::clone(&self.ghosts);
         let mut shown: FxHashMap<(i32, i32), SectionMask> = FxHashMap::default();
         for ((x, z), mut lit) in relit {
-            if let Some(column) = ghosts.columns.get(&(x, z)) {
+            if self.shape.sky_light
+                && let Some(column) = ghosts.columns.get(&(x, z))
+            {
                 for section in (1..SectionMask::CAPACITY).rev() {
                     if lit.contains(section) && column.falls_from(section) {
                         lit.insert(section - 1);
@@ -823,6 +849,52 @@ mod tests {
             assert!(world.set_ghost([8, closed, 8], AIR, dampening));
             world.remesh_opened_ghosts();
         }
+    }
+
+    #[test]
+    fn block_light_at_a_deep_shaft_only_remeshes_its_mouth_and_mesh_neighbours() {
+        let mut world = world();
+        world.shape.sky_light = false;
+        for y in 0..64 {
+            assert!(world.set_ghost([8, y, 8], AIR, dampening));
+        }
+        world.remesh_opened_ghosts();
+        world.dirty_sections.clear();
+
+        let above = (64 - world.bottom_y()) >> 4;
+        world.light_changed_near_ghosts([(0, above, 0)]);
+        world.remesh_opened_ghosts();
+        assert_eq!(
+            dirty(&world),
+            [(0, above - 2, 0), (0, above - 1, 0), (0, above, 0)]
+        );
+    }
+
+    #[test]
+    fn sparse_openings_at_the_build_limits_only_allocate_light_for_the_two_cells() {
+        use crate::chunk::{ColumnLayout, LevelShape};
+
+        let mut world = world();
+        let [low, high] = [ColumnLayout::LOWEST_Y, ColumnLayout::HIGHEST_Y];
+        world.shape = LevelShape::new(low, high - low + 1, high - low + 1, true, false).unwrap();
+        let mut chunk = Chunk::with_layout(0, 0, world.layout());
+        for y in [low, high] {
+            let section = chunk.section_index(y).unwrap();
+            chunk.replace_blocks(section, &[STONE.0; 4096]);
+            Arc::make_mut(&mut chunk.sections[section]).light = Light::Uniform(0);
+        }
+        world.chunks.insert((0, 0), Arc::new(chunk));
+        for y in [low, high] {
+            assert!(world.set_ghost([8, y, 8], AIR, dampening));
+        }
+
+        let region = Streaming::region(&world, 0, 0).unwrap();
+        assert!(region.drawn_inline());
+        let opened = region.ghosts.as_ref().unwrap().opened_light(&region.stored);
+        assert_eq!(opened.len(), 2);
+        let drawn = region.drawn()[1][1].as_ref().unwrap();
+        assert_eq!(drawn.light(8, low, 8), 0);
+        assert_eq!(drawn.light(8, high, 8), 0xF0);
     }
 
     /// Above its build limit a level without skylight is dark, where its columns end there and
