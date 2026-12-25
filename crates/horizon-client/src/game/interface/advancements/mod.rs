@@ -1293,6 +1293,7 @@ impl Game<'_> {
             }),
             kind: self.target_type(target),
             position: [c.position.x, c.position.y, c.position.z],
+            on_fire: self.cart_loaded_on_fire(c.id),
             on_ground: c.on_ground,
             in_water: c.in_water,
             tick_count: Some(c.tick_count),
@@ -4204,6 +4205,12 @@ mod tests {
             };
             let wet = |wet: bool| serde_json::json!({"minecraft:flags": {"is_in_water": wet}});
             let every_five = serde_json::json!({"minecraft:periodic_tick": 5});
+            let burning = serde_json::json!({"minecraft:flags": {"is_on_fire": true}});
+            assert!(!cart_is(game, burning.clone()));
+            let fire = horizon_core::nbt::Tag::Short(40);
+            let saved = horizon_core::nbt::Tag::compound([("Fire", fire)]);
+            game.persist.raw.insert(32440, saved);
+            assert!(cart_is(game, burning));
             for (in_water, ticks) in [(false, 10), (true, 11)] {
                 game.carts.update(0, |c| {
                     c.in_water = in_water;
