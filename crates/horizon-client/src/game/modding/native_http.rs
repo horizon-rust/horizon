@@ -453,6 +453,8 @@ fn get(url: &str, addresses: Vec<SocketAddr>, max_body: u64, deadline: Instant) 
     if body.len() as u64 > max_body {
         return HttpOutcome::Failed(HttpFailure::TooLarge);
     }
+    // The answer can wait some ticks for its turn: without the room `read_to_end` grew past it.
+    body.shrink_to_fit();
     HttpOutcome::Response { status, body }
 }
 
@@ -763,6 +765,8 @@ mod tests {
         const MIB: usize = 1 << 20;
         // The limit asked for, the body's length and whether it is answered.
         let cases = [
+            (0, 1024, true),
+            (0, 1025, false),
             (1024, MIB, true),
             (1024, MIB + 1, false),
             (4096, 4 * MIB, true),
