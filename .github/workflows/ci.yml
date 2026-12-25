@@ -70,6 +70,8 @@ jobs:
   # to do. It runs even in a cancelled run (`always()`), so it fails there instead of being skipped, which GitHub
   # would count as passed. A failed part re-runs alone ("Re-run failed jobs"), not the others.
   # The pooled Linux build parts print a load line (tools/ci/load_probe.sh) for choosing runner sizes.
+  # The parts that only compile and test HEAD clone that commit alone: `blob:none` with the whole history fetched every
+  # file's contents in a second round, 13 s of each job (2026-12-24). The parts that read history keep the full clone.
   #
   # The Linux parts use Blacksmith's runners (blacksmith.sh sponsors our minutes), each on a size that fits it,
   # for every pull request (a fork's once a maintainer approves it), the merge queue and main's pushes. They are
@@ -95,6 +97,7 @@ jobs:
       extension_pair: ${{ steps.answers.outputs.extension_pair }}
       windows_wasm_cache: ${{ steps.answers.outputs.windows_wasm_cache }}
       android: ${{ steps.answers.outputs.android }}
+      wgpu_hal: ${{ steps.answers.outputs.wgpu_hal }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,9 +139,11 @@ jobs:
           EXTENSION_PAIR: ${{ steps.rust.outputs.extension_pair }}
           WINDOWS_WASM_CACHE: ${{ steps.rust.outputs.windows_wasm_cache }}
           ANDROID: ${{ steps.rust.outputs.android }}
+          WGPU_HAL: ${{ steps.rust.outputs.wgpu_hal }}
         run: |
           for answer in "rust=$RUST" "launcher=$LAUNCHER" "mod_api=$MOD_API" \
-            "extension_pair=$EXTENSION_PAIR" "windows_wasm_cache=$WINDOWS_WASM_CACHE" "android=$ANDROID"; do
+            "extension_pair=$EXTENSION_PAIR" "windows_wasm_cache=$WINDOWS_WASM_CACHE" "android=$ANDROID" \
+            "wgpu_hal=$WGPU_HAL"; do
             name=${answer%%=*} value=${answer#*=}
             case "$value" in
               true | false) ;;
@@ -291,6 +296,7 @@ jobs:
   # errors and warnings count: Clippy's lints stay with the pull requests and main, because every new stable Rust brings
   # new ones for old code (1.101 did on 2026-12-24) and would stop every merge. Should a new rustc warning do that, the
   # repository variable QUEUE_LINT=off leaves this part out of the queue until main is fixed (docs/ci-runners.md).
+  # 8 vCPU: on 16 it kept 16% of the cores busy (median of 4,341 runs, 31% at p95; about 9 GB of memory, 2026-12-24).
   verify-lint:
     name: verify (format and lint)
     needs: verify-scope
@@ -298,13 +304,10 @@ jobs:
     # Pass verify-scope's decision through so native-clippy can wait on this job's answer without re-running it.
     outputs:
       rust: ${{ needs.verify-scope.outputs.rust }}
-    runs-on: ${{ vars.SELF_HOSTED_CI == 'all' && fromJSON('["self-hosted", "linux", "horizon-checks"]') || 'blacksmith-16vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.SELF_HOSTED_CI == 'all' && fromJSON('["self-hosted", "linux", "horizon-checks"]') || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          filter: blob:none
       - name: Install Rust toolchain and the ALSA and udev headers the client links against
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
@@ -375,6 +378,9 @@ jobs:
           cargo +stable clippy --all-targets --locked --no-default-features
           -p horizon-client -p horizon-threads -p horizon-perf-format
           -p horizon-perf-share -p horizon-server -- -D warnings
+      - name: Test SDK module lookup on a case-insensitive filesystem
+        if: runner.os == 'macOS'
+        run: 'cargo +stable test --locked -p horizon-mod-api-gen --lib index::'
   # The server build (released as horizon-engine): the game without sound or controllers. Its libraries and binaries,
   # not the tests and examples verify-lint checks. Every pull request that changes Rust runs it, whatever crate the
   # change is in (tools/ci/rust_changes.py's server_build answer goes unread on purpose): the merge queue doesn't, so a
@@ -391,9 +397,6 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          filter: blob:none
       - name: Install Rust toolchain
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
@@ -420,18 +423,16 @@ jobs:
   # after their merge shows it. A push's range is the commits it added to main; a range verify-scope cannot read (a push
   # with no earlier commit, or one a force push removed) runs everything. The merge queue runs it for an entry whose own
   # range changes it, without the formatting and Clippy, which a new stable Rust could fail for code nobody touched.
-  # 8 vCPU: load 2.7-6.7 at its end, 13-21% of 16 cores busy (14 pull requests, 2026-11-20), well inside 32 GB.
+  # 4 vCPU: on 8 it kept 29% of the cores busy (median of 2,187 runs, 40% at p95), with 7 GB of memory at p95 of the
+  # 16 GB it has here (2026-12-24).
   verify-launcher:
     name: verify (launcher)
     needs: verify-scope
     if: needs.verify-scope.outputs.launcher != 'false'
-    runs-on: ${{ vars.SELF_HOSTED_CI == 'all' && fromJSON('["self-hosted", "linux", "horizon-checks"]') || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.SELF_HOSTED_CI == 'all' && fromJSON('["self-hosted", "linux", "horizon-checks"]') || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          filter: blob:none
       - name: Did the merge queue already verify this commit?
         id: queued
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -487,15 +488,14 @@ jobs:
         run: timeout -k 5 10 tools/ci/load_probe.sh || echo "The load probe did not run"
   verify-test:
     name: verify (Rust tests)
+    outputs:
+      wgpu_hal: ${{ steps.wgpu_hal.outcome }}
     needs: verify-scope
     if: needs.verify-scope.outputs.rust != 'false'
     runs-on: ${{ vars.SELF_HOSTED_CI == 'all' && fromJSON('["self-hosted", "linux", "horizon-checks"]') || 'blacksmith-16vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          filter: blob:none
       - name: Did the merge queue already verify this commit?
         id: queued
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -595,6 +595,11 @@ jobs:
             fi
           done
           exit $status
+      # This patched dependency is excluded from the workspace, so --workspace misses its own tests.
+      - name: Test vendored wgpu-hal
+        id: wgpu_hal
+        if: "!cancelled() && github.event_name == 'pull_request' && needs.verify-scope.outputs.wgpu_hal != 'false'"
+        run: cargo test --locked --manifest-path third_party/wgpu-hal/Cargo.toml --features vulkan,gles --lib
       - name: Upload the cargo build timings
         # Also after a failed test: the build, and so its timings, finished before the tests ran.
         if: "!cancelled() && github.ref == 'refs/heads/main'"
@@ -754,8 +759,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - name: Install Rust toolchain, the ALSA and udev headers the client links against, and the mold linker
         env:
@@ -898,6 +901,8 @@ jobs:
           SERVER: ${{ needs.verify-server.result }}
           LAUNCHER: ${{ needs.verify-launcher.result }}
           TEST: ${{ needs.verify-test.result }}
+          WGPU_HAL: ${{ needs.verify-test.outputs.wgpu_hal }}
+          WGPU_HAL_ANSWER: ${{ needs.verify-scope.outputs.wgpu_hal }}
           MODAPI: ${{ needs.verify-mod-api.result }}
           EXTENSION_PAIR: ${{ needs.verify-extension-pair.result }}
           WINDOWS_WASM_CACHE: ${{ needs.verify-windows-wasm-cache.result }}
@@ -927,6 +932,8 @@ jobs:
           [ "$SERVER" = success ] || { [ "$SERVER" = skipped ] && left_out "$RUST_ANSWER"; } || exit 1
           [ "$LAUNCHER" = success ] || { [ "$LAUNCHER" = skipped ] && [ "$LAUNCHER_ANSWER" = false ]; } || exit 1
           [ "$TEST" = success ] || { [ "$TEST" = skipped ] && [ "$RUST_ANSWER" = false ]; } || exit 1
+          # A skipped verify-test has no step outputs. Only a selected pull request needs this one.
+          [ "$EVENT" != pull_request ] || [ "$WGPU_HAL_ANSWER" = false ] || [ "$WGPU_HAL" = success ] || exit 1
           [ "$MODAPI" = success ] || { [ "$MODAPI" = skipped ] && [ "$MODAPI_ANSWER" = false ]; } || exit 1
           [ "$EXTENSION_PAIR" = success ] || { [ "$EXTENSION_PAIR" = skipped ] && left_out "$EXTENSION_PAIR_ANSWER"; } || exit 1
           [ "$WINDOWS_WASM_CACHE" = success ] ||
@@ -1145,6 +1152,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - id: scope
         env:
