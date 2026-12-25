@@ -8208,6 +8208,9 @@ impl Renderer {
         if std::mem::take(&mut self.frame_lost) {
             self.upload_again();
         }
+        if let Some(rt) = &mut self.ray_scene {
+            rt.begin_frame();
+        }
         // A GUI-only interval interrupts world history even if the surface refuses its frame.
         if frame.gui_only && !self.gui_only {
             self.world_post.reset_temporal_sequence();

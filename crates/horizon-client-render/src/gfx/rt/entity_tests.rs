@@ -801,7 +801,8 @@ const LOST_PROBE: &str = "
 ";
 
 /// The scene's builds go with a frame given up (its encoder dropped): nothing traces it then,
-/// and the next frame builds all of it again, terrain and retained block entities.
+/// and the next frame builds all of it again, terrain and retained block entities. One given up
+/// before it recorded any of the scene leaves it as it was.
 #[test]
 fn a_frame_given_up_builds_the_scene_again() {
     let _gpu = crate::gfx::test_gpu::lock();
@@ -820,15 +821,18 @@ fn a_frame_given_up_builds_the_scene_again() {
     let mut arena = Arena::new(&device, STRIDE, 1024, true);
     assert_eq!(arena.alloc(&device, &mut encoder, 8), Some((0, 0)));
     queue.submit([encoder.finish()]);
-    let terrain = [quad(0.0, 4.0, 0, 0), quad(5.0, 3.0, 0, 0)].concat();
-    let terrain: Vec<TerrainVertex> = (terrain.iter())
-        .map(|v| TerrainVertex {
-            pos: v.pos,
-            color: u32::MAX,
-            ..bytemuck::Zeroable::zeroed()
-        })
-        .collect();
-    queue.write_buffer(arena.buffer(0), 0, bytemuck::cast_slice(&terrain));
+    let write_terrain = |solid_depth: f32| {
+        let terrain = [quad(0.0, solid_depth, 0, 0), quad(5.0, 3.0, 0, 0)].concat();
+        let terrain: Vec<TerrainVertex> = (terrain.iter())
+            .map(|v| TerrainVertex {
+                pos: v.pos,
+                color: u32::MAX,
+                ..bytemuck::Zeroable::zeroed()
+            })
+            .collect();
+        queue.write_buffer(arena.buffer(0), 0, bytemuck::cast_slice(&terrain));
+    };
+    write_terrain(4.0);
     // A retained block entity's quad at x 10, depth 2, and an empty stream.
     let retained = [StaticSectionSnapshot {
         section: [0, 4, 0],
@@ -870,16 +874,35 @@ fn a_frame_given_up_builds_the_scene_again() {
     rt.forget(&device);
     assert!(rt.traced(camera).is_none(), "an unbuilt TLAS is offered");
 
-    let encoder = prepare(&mut rt);
-    let traced = rt.traced(camera).expect("built this frame");
     let layers = empty(&device, 8);
-    let got = run_probe(
-        (&device, &queue),
-        encoder,
-        &traced,
-        (traced.store, &layers, &sprites),
-        LOST_PROBE,
-        1,
-    );
-    assert_eq!(got, [[4.0, 3.0, 2.0, 1.0]]);
+    let probe = |rt: &RayScene, encoder| {
+        let traced = rt.traced(camera).expect("a built scene");
+        run_probe(
+            (&device, &queue),
+            encoder,
+            &traced,
+            (traced.store, &layers, &sprites),
+            LOST_PROBE,
+            1,
+        )
+    };
+    rt.begin_frame();
+    let encoder = prepare(&mut rt);
+    assert_eq!(probe(&rt, encoder), [[4.0, 3.0, 2.0, 1.0]]);
+
+    // Given up before `prepare`: the scene on the GPU still holds.
+    rt.begin_frame();
+    rt.forget(&device);
+    let encoder = device.create_command_encoder(&Default::default());
+    assert_eq!(probe(&rt, encoder), [[4.0, 3.0, 2.0, 1.0]]);
+
+    // Given up with a section's new mesh recorded.
+    rt.begin_frame();
+    write_terrain(6.0);
+    rt.mark(key);
+    drop(prepare(&mut rt));
+    rt.forget(&device);
+    rt.begin_frame();
+    let encoder = prepare(&mut rt);
+    assert_eq!(probe(&rt, encoder), [[6.0, 3.0, 2.0, 1.0]]);
 }
