@@ -46,13 +46,12 @@ const NARROW: f32 = 379.0;
 const EXCITEDZE: &str = "excitedze";
 const PIRATE_SPEAK: &str = "en_pt";
 
-/// Whether a search box change switches to Pirate Speak: vanilla lowercases
-/// the text before the match (so any case counts), switches once, and only
-/// when the language exists and is not selected already.
-fn excitedze_switches(search: &str, pirate_available: bool, selected_language: &str) -> bool {
-    search.to_lowercase() == EXCITEDZE
-        && pirate_available
-        && selected_language != PIRATE_SPEAK
+/// Whether a search box change asks for Pirate Speak: the trigger matches
+/// ASCII case-insensitively (`excitedze` is ASCII), and the switch happens
+/// once, only while another language is selected. The caller looks up
+/// whether `en_pt` exists only after this returns true.
+fn excitedze_switches(search: &str, selected_language: &str) -> bool {
+    search.eq_ignore_ascii_case(EXCITEDZE) && selected_language != PIRATE_SPEAK
 }
 
 /// `RecipeBookComponent.isOffsetNextToMainGUI`: false in a window narrower than
@@ -373,18 +372,20 @@ impl Game<'_> {
     /// `RecipeBookComponent.checkSearchStringUpdate` -> `pirateSpeechForThePeople`:
     /// the responder runs for each search box change, not on Enter. Selecting
     /// Pirate Speak goes the way of Options -> Language: keep the choice, load
-    /// its translations and save `options.txt`. A missing `en_pt` does nothing.
+    /// its translations and save `options.txt`. The `en_pt` lookup waits until
+    /// the search matches and another language is selected; a missing `en_pt`
+    /// does nothing.
     pub(super) fn recipe_search_responder(&mut self) {
         let Some(search) = self.recipe_ui.search.as_ref() else {
             return;
         };
-        if search.value.to_lowercase() != EXCITEDZE {
+        if !excitedze_switches(&search.value, &self.settings.language) {
             return;
         }
         let pirate_available = horizon_client::lang::available(&[&self.pack.source])
             .iter()
             .any(|language| language.code == PIRATE_SPEAK);
-        if !excitedze_switches(&search.value, pirate_available, &self.settings.language) {
+        if !pirate_available {
             return;
         }
         self.settings.language = PIRATE_SPEAK.to_owned();
@@ -2688,32 +2689,25 @@ mod tests {
         assert!(!super::escape_closes_book(super::NARROW - 1.0, false));
     }
 
-    /// `RecipeBookComponent.pirateSpeechForThePeople`: the search is lowercased
-    /// before the match, so `excitedze` in any case picks Pirate Speak, and
-    /// only that exact text.
+    /// `RecipeBookComponent.pirateSpeechForThePeople`: `excitedze` in any case
+    /// picks Pirate Speak, and only that exact text; ASCII case folding is
+    /// enough for the trigger.
     #[test]
     fn excitedze_matches_in_any_case_and_only_verbatim() {
         for search in ["excitedze", "EXCITEDZE", "ExcitedZe"] {
-            assert!(
-                super::excitedze_switches(search, true, "en_us"),
-                "{search}"
-            );
+            assert!(super::excitedze_switches(search, "en_us"), "{search}");
         }
         for search in ["excitedz", "excitedzee", " excitedze", "excitedze "] {
-            assert!(
-                !super::excitedze_switches(search, true, "en_us"),
-                "{search}"
-            );
+            assert!(!super::excitedze_switches(search, "en_us"), "{search}");
         }
     }
 
-    /// No switch when `en_pt` is missing from the local resources, or when
-    /// Pirate Speak is already the selected language.
+    /// No switch when Pirate Speak is already the selected language; the
+    /// caller stops here before looking up whether `en_pt` exists.
     #[test]
-    fn excitedze_needs_an_available_other_language() {
-        assert!(super::excitedze_switches("excitedze", true, "fr_fr"));
-        assert!(!super::excitedze_switches("excitedze", false, "fr_fr"));
-        assert!(!super::excitedze_switches("excitedze", true, "en_pt"));
+    fn excitedze_skips_when_pirate_speak_is_selected() {
+        assert!(super::excitedze_switches("excitedze", "fr_fr"));
+        assert!(!super::excitedze_switches("excitedze", "en_pt"));
     }
 
     /// `CraftingScreen` has the book; a server's menu without a grid has none.
