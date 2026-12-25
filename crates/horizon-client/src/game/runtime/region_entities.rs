@@ -1473,16 +1473,16 @@ impl Game<'_> {
             if let Some(v) = self.persist.forced_meta.remove(&id) {
                 m.forced_meta.push((id, v));
             }
-            if self.died.remove(&id) {
+            if self.mob_credit.died.remove(&id) {
                 m.died.push(id);
             }
-            if let Some(v) = self.love_cause.remove(&id) {
+            if let Some(v) = self.mob_credit.love_cause.remove(&id) {
                 m.love_cause.push((id, v));
             }
-            if let Some(v) = self.last_hurt_by_player.remove(&id) {
+            if let Some(v) = self.mob_credit.last_hurt_by_player.remove(&id) {
                 m.last_hurt_by_player.push((id, v));
             }
-            if let Some(v) = self.lead_killers.remove(&id) {
+            if let Some(v) = self.mob_credit.lead_killers.remove(&id) {
                 m.lead_killers.push((id, v));
             }
             if let Some(s) = self.portals.entities.remove(&id) {
@@ -1644,10 +1644,12 @@ impl Game<'_> {
         self.persist.no_physics.extend(no_physics);
         self.persist.forced_meta.extend(forced_meta);
         self.persist.restored.extend(restored);
-        self.died.extend(died);
-        self.love_cause.extend(love_cause);
-        self.last_hurt_by_player.extend(last_hurt_by_player);
-        self.lead_killers.extend(lead_killers);
+        self.mob_credit.died.extend(died);
+        self.mob_credit.love_cause.extend(love_cause);
+        self.mob_credit
+            .last_hurt_by_player
+            .extend(last_hurt_by_player);
+        self.mob_credit.lead_killers.extend(lead_killers);
         self.portals.entities.extend(portal);
         self.end.gateways.extend(gateway);
         self.end.arrivals.extend(gateway_arrivals);

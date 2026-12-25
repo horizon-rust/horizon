@@ -962,9 +962,9 @@ impl Game<'_> {
                 if g.cannot_attack_with_item(g.attack_ticks, 5) {
                     None
                 } else {
-                    let outer = std::mem::replace(&mut g.stab_players, players);
+                    let outer = std::mem::replace(&mut g.kinetic.stab_players, players);
                     let sound = g.jab();
-                    g.stab_players = outer;
+                    g.kinetic.stab_players = outer;
                     sound
                 }
             })

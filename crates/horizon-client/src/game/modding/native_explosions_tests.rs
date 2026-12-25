@@ -241,7 +241,7 @@ fn kill(via: Via, source: impl Fn(&mut Game<'_>) -> u32) -> (Vec<(u32, String, i
                     settings: ExplosionSettings::default(),
                 };
                 explode(game, via, blast, Ok(()));
-                credited = game.last_hurt_by_player.contains_key(&41);
+                credited = game.mob_credit.last_hurt_by_player.contains_key(&41);
                 game.tick_creature_entities().unwrap();
             })
         },

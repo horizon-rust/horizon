@@ -1296,7 +1296,7 @@ mod tests {
                     team: None,
                 });
                 assert_eq!(calls.load(Ordering::Relaxed), 2);
-                game.stab_players = game.stab_players_for(12);
+                game.kinetic.stab_players = game.stab_players_for(12);
                 game.as_guest(12, |g| {
                     assert!(
                         g.queue_player_stab(

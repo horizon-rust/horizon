@@ -2641,7 +2641,7 @@ impl Game<'_> {
                     .level
                     .world_gen(&self.world_root)
                     .is_some_and(|g| g.bonus_chest);
-                if !self.spawn_hook_cancelled && bonus_chest {
+                if !self.spawn_search.hook_cancelled && bonus_chest {
                     for dx in -1..=1 {
                         for dz in -1..=1 {
                             let key = ((x >> 4) + dx, (z >> 4) + dz);
@@ -3639,7 +3639,7 @@ impl Game<'_> {
             if !crashed && let Some(sink) = provenance {
                 // A player whose latest file didn't land (in an autosave, at logout or now) has
                 // an older file than the ledger knows: the next start checks the world again.
-                if self.player_autosaves.unsaved_players() {
+                if self.autosave.players.unsaved_players() {
                     log(
                         "WARN",
                         "Horizon antidupe: a player's file is not saved, so the ledger is not marked clean; the next start checks the world as after a crash",

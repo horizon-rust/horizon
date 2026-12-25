@@ -92,7 +92,7 @@ impl Game<'_> {
         let saving = self
             .integrated
             .as_ref()
-            .map_or(self.autosaving, |server| server.is_saving());
+            .map_or(self.autosave.active, |server| server.is_saving());
         self.saving_indicator.tick(saving);
         if !self.pause {
             let held = self.held_name();

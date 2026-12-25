@@ -711,7 +711,7 @@ impl Game<'_> {
         self.set_screen(Screen::Playing);
         self.container = None;
         self.clear_lod();
-        self.lod_first_load = false;
+        self.far.first_load = false;
         self.pending_uploads.clear();
         if !transferring {
             self.pending_uploads.shrink_to_fit();

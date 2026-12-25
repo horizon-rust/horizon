@@ -65,9 +65,13 @@ impl Game<'_> {
         };
         if self.start_using_item() {
             let actor = self.lan_acting;
-            self.stabbed.retain(|(who, _), _| *who != actor);
-            self.stabbed_projectiles.retain(|(who, _)| *who != actor);
-            self.stabbed_crystals.retain(|(who, _)| *who != actor);
+            self.kinetic.stabbed.retain(|(who, _), _| *who != actor);
+            self.kinetic
+                .stabbed_projectiles
+                .retain(|(who, _)| *who != actor);
+            self.kinetic
+                .stabbed_crystals
+                .retain(|(who, _)| *who != actor);
             if let Some(p) = &self.player {
                 let at = [p.position.x, p.position.y, p.position.z];
                 self.audio.play(kinetic.sound, Some(at), 1.0, 1.0);
@@ -188,9 +192,11 @@ impl Game<'_> {
             .unwrap_or((0.0, self.entity_interaction_range() as f32, 0.0));
         let clip = |from, to| self.clip_collider(from, to);
         let mobs = self.mobs.len();
-        let players = self.stab_players.len();
+        let players = self.kinetic.stab_players.len();
         let mut boxes = self.hittable_mob_boxes();
-        boxes.extend((self.stab_players.iter().enumerate()).map(|(k, p)| (mobs + k, p.bounds)));
+        boxes.extend(
+            (self.kinetic.stab_players.iter().enumerate()).map(|(k, p)| (mobs + k, p.bounds)),
+        );
         let redirectables = self.redirectable_types();
         boxes.extend(
             (self.creatures.projectiles.iter().enumerate())
@@ -281,7 +287,7 @@ impl Game<'_> {
             let (entity, target_motion) = match target {
                 Target::Mob(i) => (self.mobs[i].id, self.mob_speed(i)),
                 Target::Player(k) => {
-                    let p = &self.stab_players[k];
+                    let p = &self.kinetic.stab_players[k];
                     (p.entity_id as u32, p.movement.scale(20.0))
                 }
                 Target::Projectile(i) => {
@@ -305,6 +311,7 @@ impl Game<'_> {
             };
             let key = (actor, entity);
             let recent = self
+                .kinetic
                 .stabbed
                 .get(&key)
                 .is_some_and(|&t| now - t < i64::from(kinetic.contact_cooldown_ticks));
@@ -326,7 +333,7 @@ impl Game<'_> {
                 match target {
                     Target::Mob(i) => {
                         if self.stab_mob(i, amount, damages, pushes, dismounts, used_hand) {
-                            self.stabbed.insert(key, now);
+                            self.kinetic.stabbed.insert(key, now);
                             affected = true;
                         }
                     }
@@ -334,25 +341,25 @@ impl Game<'_> {
                         if let Some(stab) =
                             self.queue_player_stab(k, amount, damages, pushes, dismounts, used_hand)
                         {
-                            self.stabbed.insert(key, now);
+                            self.kinetic.stabbed.insert(key, now);
                             on_players.push(stab);
                         }
                     }
                     Target::Projectile(i) => {
-                        self.stabbed.insert(key, now);
-                        self.stabbed_projectiles.insert(key);
+                        self.kinetic.stabbed.insert(key, now);
+                        self.kinetic.stabbed_projectiles.insert(key);
                         affected |= self.stab_projectile(i, pushes);
                     }
                     Target::Crystal(id) => {
                         if self.stab_crystal(id, amount, damages, pushes, used_hand) {
-                            self.stabbed.insert(key, now);
-                            self.stabbed_crystals.insert(key);
+                            self.kinetic.stabbed.insert(key, now);
+                            self.kinetic.stabbed_crystals.insert(key);
                             affected = true;
                         }
                     }
                     Target::DragonPart(_) => {
                         if self.stab_dragon(entity, amount, damages, pushes, used_hand) {
-                            self.stabbed.insert(key, now);
+                            self.kinetic.stabbed.insert(key, now);
                             affected = true;
                         }
                     }
@@ -391,12 +398,13 @@ impl Game<'_> {
     /// cooldown remembers those too, but the spear_mobs trigger does not
     /// count them).
     pub(super) fn living_stabbed_count(&self, actor: Option<u32>) -> usize {
-        self.stabbed
+        self.kinetic
+            .stabbed
             .keys()
             .filter(|key| {
                 key.0 == actor
-                    && !self.stabbed_projectiles.contains(key)
-                    && !self.stabbed_crystals.contains(key)
+                    && !self.kinetic.stabbed_projectiles.contains(key)
+                    && !self.kinetic.stabbed_crystals.contains(key)
             })
             .count()
     }
@@ -776,11 +784,12 @@ impl Game<'_> {
     pub(super) fn kinetic_hit_feedback(&mut self, entity: i32, kinetic: &Kinetic, at: [f64; 3]) {
         let now = self.world.game_time;
         if self
-            .kinetic_feedback
+            .kinetic
+            .feedback
             .get(&entity)
             .is_none_or(|&t| now - t > HIT_FEEDBACK_TICKS)
         {
-            self.kinetic_feedback.insert(entity, now);
+            self.kinetic.feedback.insert(entity, now);
             self.audio
                 .play_unshared(kinetic.hit_sound, Some(at), 1.0, 1.0);
         }
@@ -788,7 +797,8 @@ impl Game<'_> {
 
     /// `getTicksSinceLastKineticHitFeedback` of this window's player.
     pub(super) fn kinetic_hit_ticks(&self, partial: f32) -> f32 {
-        self.kinetic_feedback
+        self.kinetic
+            .feedback
             .get(&OWN)
             .map_or(0.0, |&t| (self.world.game_time - t) as f32 + partial)
     }

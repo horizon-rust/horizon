@@ -62,23 +62,23 @@ mod server_tick_rate_changed_tests {
     #[ignore = "daily"]
     fn a_mod_hears_every_route_of_on_tick_rate_changed_once() {
         with_scheduler(None, |game, heard| {
-            assert_eq!(game.ticks_until_autosave, 6000);
+            assert_eq!(game.autosave.ticks_until, 6000);
             assert!(game.native_run_command("tick rate 10"));
             assert_eq!(heard(), [10.0]);
-            assert_eq!(game.ticks_until_autosave, 3000);
+            assert_eq!(game.autosave.ticks_until, 3000);
             assert!(game.native_run_command("tick rate 40"));
             assert_eq!(heard(), [40.0]);
-            assert_eq!(game.ticks_until_autosave, 3000);
+            assert_eq!(game.autosave.ticks_until, 3000);
             assert!(game.native_run_command("tick rate 40"));
             assert_eq!(heard(), [40.0]);
 
             assert!(!game.native_run_command("tick sprint stop"));
             assert!(game.native_run_command("tick sprint 5"));
             assert!(heard().is_empty());
-            game.ticks_until_autosave = 100_000;
+            game.autosave.ticks_until = 100_000;
             assert!(game.native_run_command("tick sprint stop"));
             assert_eq!(heard(), [40.0]);
-            assert_eq!(game.ticks_until_autosave, 12_000);
+            assert_eq!(game.autosave.ticks_until, 12_000);
 
             assert!(game.native_run_command("tick sprint 5"));
             assert!(game.native_run_command("tick freeze"));
@@ -89,16 +89,16 @@ mod server_tick_rate_changed_tests {
             assert!(game.native_run_command("tick rate 20"));
             assert_eq!(heard(), [20.0]);
             assert!(game.native_run_command("tick sprint 1"));
-            game.ticks_until_autosave = 100_000;
+            game.autosave.ticks_until = 100_000;
             game.clock.world_runs();
             assert!(heard().is_empty());
             game.tick_server(false).unwrap();
             assert_eq!(heard(), [20.0]);
             // Completion shortens the wait before this tick decrements it.
-            assert_eq!(game.ticks_until_autosave, 5999);
+            assert_eq!(game.autosave.ticks_until, 5999);
             game.tick_server(false).unwrap();
             assert!(heard().is_empty());
-            assert_eq!(game.ticks_until_autosave, 5998);
+            assert_eq!(game.autosave.ticks_until, 5998);
         });
     }
 
@@ -111,7 +111,7 @@ mod server_tick_rate_changed_tests {
             assert!(game.native_run_command("tick rate 10"));
             assert_eq!(heard(), [10.0, 40.0]);
             assert_eq!(game.clock.rate(), 40.0);
-            assert_eq!(game.ticks_until_autosave, 6000);
+            assert_eq!(game.autosave.ticks_until, 6000);
         });
     }
 }

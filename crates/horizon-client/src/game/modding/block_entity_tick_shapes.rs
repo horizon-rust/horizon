@@ -33,13 +33,13 @@ impl Game<'_> {
         taken: &ModBlockEntity,
         placeholder_identity: u64,
     ) -> Option<Box<Scope>> {
-        let parent = self.block_entity_tick_shapes.take();
+        let parent = self.block_entity_tick.shapes.take();
         if self
             .res
             .collision()
             .has_block_entity_shapes(horizon_world::registry::BlockStateId(state))
         {
-            self.block_entity_tick_shapes = Some(Box::new(Scope {
+            self.block_entity_tick.shapes = Some(Box::new(Scope {
                 pos,
                 generation: self.world.block_entities.generation(&pos),
                 placeholder_identity,
@@ -57,7 +57,7 @@ impl Game<'_> {
         &self,
         entity: mod_api::BlockEntityRef,
     ) -> Option<(i32, i32, i32)> {
-        let scope = self.block_entity_tick_shapes.as_deref()?;
+        let scope = self.block_entity_tick.shapes.as_deref()?;
         let fields = entity.fields();
         let [x, y, z] = fields.position;
         let pos = (x, y, z);
@@ -75,19 +75,19 @@ impl Game<'_> {
 
     /// The shapes the ticking entity has as of now: what it published in this tick, else its own.
     pub(super) fn tick_shapes_current(&self) -> Option<&PublishedShapes> {
-        let scope = self.block_entity_tick_shapes.as_deref()?;
+        let scope = self.block_entity_tick.shapes.as_deref()?;
         scope.staged.as_ref().unwrap_or(&scope.before).as_deref()
     }
 
     /// Stages `shapes` for the ticking entity.
     pub(super) fn tick_shapes_stage(&mut self, shapes: Shapes) {
-        if let Some(scope) = self.block_entity_tick_shapes.as_deref_mut() {
+        if let Some(scope) = self.block_entity_tick.shapes.as_deref_mut() {
             scope.staged = Some(shapes);
         }
     }
 
     pub(in crate::game) fn tick_shapes_open_transaction(&mut self) {
-        if let Some(scope) = self.block_entity_tick_shapes.as_deref_mut() {
+        if let Some(scope) = self.block_entity_tick.shapes.as_deref_mut() {
             scope.savepoints.push(scope.staged.clone());
         }
     }
@@ -95,7 +95,7 @@ impl Game<'_> {
     /// A transaction closing: an abort puts back what was staged when it opened. One opened
     /// before the tick changes nothing here (the tick's end rejects an unbalanced tick).
     pub(in crate::game) fn tick_shapes_close_transaction(&mut self, commit: bool) {
-        if let Some(scope) = self.block_entity_tick_shapes.as_deref_mut()
+        if let Some(scope) = self.block_entity_tick.shapes.as_deref_mut()
             && let Some(saved) = scope.savepoints.pop()
             && !commit
         {
@@ -111,7 +111,7 @@ impl Game<'_> {
         parent: Option<Box<Scope>>,
         unbalanced: bool,
     ) {
-        let scope = std::mem::replace(&mut self.block_entity_tick_shapes, parent);
+        let scope = std::mem::replace(&mut self.block_entity_tick.shapes, parent);
         let Some(scope) = scope else {
             return;
         };

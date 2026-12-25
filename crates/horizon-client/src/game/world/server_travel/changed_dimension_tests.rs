@@ -122,6 +122,7 @@ fn finish_trip(game: &mut Game<'_>, dim: Dim) {
     let home = game.dim;
     game.enter_level(dim).unwrap();
     let at = game
+        .transfers
         .server_trips
         .iter()
         .find(|trip| trip.conn == CONN)

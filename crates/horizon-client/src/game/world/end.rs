@@ -255,7 +255,7 @@ pub(super) fn end_arrival_transition(
         return Ok(match game.search_spawn(world, finder) {
             Ok(at) => Some(arrival(at)),
             Err(chunk) => {
-                game.spawn_wait.push((game.dim, chunk));
+                game.spawn_search.wait.push((game.dim, chunk));
                 None
             }
         });
@@ -1074,7 +1074,7 @@ impl Game<'_> {
 
     /// EndPortalBlock.getPortalDestination for the pending enter_dimension.
     pub(super) fn end_destination(&self, target: Dim) -> Option<Vec3> {
-        if !self.end_portal_travel {
+        if !self.transfers.end_portal_travel {
             return None;
         }
         if target == Dim::End {

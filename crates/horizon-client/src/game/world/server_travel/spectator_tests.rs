@@ -107,7 +107,7 @@ fn guest_of<'g>(game: &'g Game<'_>, conn: u32) -> &'g Guest {
 #[ignore = "daily"]
 fn a_spectator_follows_the_player_it_watches_through_a_teleport_into_another_level() {
     with_watched_player(|game| {
-        game.level_teleports.push(super::LevelTeleport {
+        game.transfers.teleports.push(super::LevelTeleport {
             conn: PLAYER,
             dim: Dim::Nether,
             from: None,
@@ -137,6 +137,7 @@ fn a_spectator_lands_where_the_player_it_watches_lands_through_a_portal() {
         let home = game.dim;
         game.enter_level(Dim::End).unwrap();
         let at = game
+            .transfers
             .server_trips
             .iter()
             .find(|trip| trip.conn == PLAYER)

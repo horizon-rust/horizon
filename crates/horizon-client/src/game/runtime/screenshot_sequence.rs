@@ -105,7 +105,7 @@ impl Game<'_> {
             || capture_terrain_loading(
                 self.streaming.busy(),
                 self.replay.playing() || lockstep,
-                &self.view_arrival,
+                &self.arrival.view,
                 |column| self.world.chunks.contains_key(&column),
             )
             || !self.pending_uploads.is_empty()
@@ -127,7 +127,7 @@ impl Game<'_> {
             Some("screenshot-sequence needs the world frozen (/tick freeze), not stepping")
         } else if self.flight.is_some() || self.scene_loading(CaptureMode::Sequence) {
             Some("screenshot-sequence needs a loaded world in play, with nothing left to load")
-        } else if self.lod.is_some() || self.far_terrain_choice().0 > 0 {
+        } else if self.far.tiles.is_some() || self.far_terrain_choice().0 > 0 {
             // Far tiles load and fade in on the wall clock.
             Some("screenshot-sequence needs far terrain off (LOD Distance 0)")
         } else if self.settings.chunk_fade != 0.0 || g.shadow_cache {

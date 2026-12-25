@@ -118,7 +118,7 @@ impl Game<'_> {
             body.death_canceled = body.health <= 0.0;
             if !body.death_canceled {
                 body.death_time = 0;
-                self.died.remove(&mob.id);
+                self.mob_credit.died.remove(&mob.id);
             }
         }
         cancel

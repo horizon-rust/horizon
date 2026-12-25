@@ -57,7 +57,8 @@ impl Game<'_> {
                 mod_api::__private::parts_installation::block_container_keeps_contents(&block.name)
             });
         let parent = (
-            self.block_entity_tick_key
+            self.block_entity_tick
+                .key
                 .replace(crate::game::block_entity_tick_items::Key {
                     pos,
                     placeholder_identity,
@@ -66,11 +67,11 @@ impl Game<'_> {
                     unbalanced: false,
                     keeps_contents,
                 }),
-            self.block_entity_tick_items.take(),
+            self.block_entity_tick.items.take(),
         );
         let parent_shapes = self.tick_shapes_begin(pos, state, &taken, placeholder_identity);
         let changed = self.api_block_entity_tick([pos.0, pos.1, pos.2], &mut taken, slots);
-        let unbalanced = self.block_entity_tick_key.is_some_and(|key| key.unbalanced);
+        let unbalanced = self.block_entity_tick.key.is_some_and(|key| key.unbalanced);
         self.finish_tick_item_writeback(pos, taken, &items, parent, changed);
         self.tick_shapes_end(parent_shapes, unbalanced);
     }
@@ -78,7 +79,7 @@ impl Game<'_> {
     /// Restore only this tick's original placeholder, with no tick-only effects.
     pub(in crate::game) fn restore_unchanged_tick(&mut self, pos: Pos, taken: EngineBlockEntity) {
         if let Some(BlockEntity::Mod(entity)) = self.world.block_entities.get_mut(&pos)
-            && self.block_entity_tick_key.is_some_and(|key| {
+            && self.block_entity_tick.key.is_some_and(|key| {
                 key.pos == pos
                     && entity.id().is_empty()
                     && entity.revision().identity() == key.placeholder_identity
@@ -100,7 +101,8 @@ impl Game<'_> {
         taken: EngineBlockEntity,
     ) {
         if self
-            .block_entity_tick_key
+            .block_entity_tick
+            .key
             .is_some_and(|key| key.pos == pos && key.keeps_contents)
         {
             return;

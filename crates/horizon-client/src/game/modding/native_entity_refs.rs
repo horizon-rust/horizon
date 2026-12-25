@@ -202,7 +202,7 @@ impl Game<'_> {
 
     /// What a handle names now, or None for a stale or foreign one.
     pub(super) fn native_entity_target(&self, entity: EntityRef) -> Option<Target> {
-        if self.block_entity_tick_items.is_some() {
+        if self.block_entity_tick.items.is_some() {
             return self.scoped_native_entity_target(entity);
         }
         self.unscoped_native_entity_target(entity)
@@ -373,7 +373,7 @@ impl Game<'_> {
     /// All lookup members of the active server level, without spatial filtering.
     /// Parts are not lookup members. Refuses remote, stale and parked levels.
     pub(super) fn level_all_entities(&self, level: LevelRef) -> Option<Vec<EntityRef>> {
-        if self.block_entity_tick_items.is_some() {
+        if self.block_entity_tick.items.is_some() {
             return self.scoped_level_all_entities(level);
         }
         self.unscoped_level_all_entities(level)

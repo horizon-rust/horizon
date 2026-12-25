@@ -140,6 +140,7 @@ fn a_crouching_player_is_planned_with_its_crouching_box_not_the_standing_one() {
                 "{pose:?}: the portal never took the player"
             );
             let plan = game
+                .transfers
                 .server_trips
                 .iter()
                 .find(|trip| trip.conn == CONN)

@@ -441,7 +441,7 @@ fn player_target_round_trips_through_the_mob_binding() {
                 .last_hurt_by_player,
             42
         );
-        assert!(!game.last_hurt_by_player.contains_key(&13));
+        assert!(!game.mob_credit.last_hurt_by_player.contains_key(&13));
         assert!(piglin.set_target(game, None));
         assert_eq!(
             game.mobs

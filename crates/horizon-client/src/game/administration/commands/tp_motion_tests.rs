@@ -111,7 +111,11 @@ fn a_waking_teleport_tells_the_mods_where_it_put_the_player() {
             false,
             false,
         );
-        let note = game.teleport_notes.last().expect("a note for the mods");
+        let note = game
+            .transfers
+            .teleport_notes
+            .last()
+            .expect("a note for the mods");
         assert_eq!(
             note.to,
             [STOOD.x, STOOD.y, STOOD.z + 2.0],

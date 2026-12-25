@@ -26,10 +26,10 @@ fn spectator_stops_use_at_player_feet() {
 fn a_kinetic_patch_starts_a_new_recent_kinetic_enemies() {
     use horizon_core::nbt::Tag;
     with_game("minecraft:stick", |game| {
-        game.stabbed.insert((None, 7), 10);
+        game.kinetic.stabbed.insert((None, 7), 10);
         assert!(game.start_using_item());
         assert!(
-            game.stabbed.contains_key(&(None, 7)),
+            game.kinetic.stabbed.contains_key(&(None, 7)),
             "no kinetic weapon, no new map"
         );
     })
@@ -43,15 +43,15 @@ fn a_kinetic_patch_starts_a_new_recent_kinetic_enemies() {
                 "minecraft:kinetic_weapon",
                 Some(Tag::Compound(horizon_core::nbt::Compound::new())),
             );
-        game.stabbed.insert((None, 7), 10);
-        game.stabbed.insert((Some(1), 7), 10);
+        game.kinetic.stabbed.insert((None, 7), 10);
+        game.kinetic.stabbed.insert((Some(1), 7), 10);
         assert!(game.start_using_item());
         assert!(
-            !game.stabbed.contains_key(&(None, 7)),
+            !game.kinetic.stabbed.contains_key(&(None, 7)),
             "the actor's map starts new"
         );
         assert!(
-            game.stabbed.contains_key(&(Some(1), 7)),
+            game.kinetic.stabbed.contains_key(&(Some(1), 7)),
             "another player's map is untouched"
         );
     })

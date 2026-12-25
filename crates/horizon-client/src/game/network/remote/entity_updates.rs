@@ -97,25 +97,33 @@ impl Game<'_> {
         // searches below, as before.
         match self.tracked_entity_kind(id) {
             TrackedKind::Item => {
-                if let Some(i) = self.dropped_index.find(&self.dropped, |d| d.id, id as u32) {
+                if let Some(i) = self
+                    .spatial
+                    .dropped
+                    .find(&self.dropped, |d| d.id, id as u32)
+                {
                     self.dropped.update(i, |d| d.velocity = v);
                     return;
                 }
             }
             TrackedKind::FallingBlock => {
-                if let Some(i) = self.falling_index.find(&self.falling, |f| f.id, id as u32) {
+                if let Some(i) = self
+                    .spatial
+                    .falling
+                    .find(&self.falling, |f| f.id, id as u32)
+                {
                     self.falling.update(i, |f| f.velocity = v);
                     return;
                 }
             }
             TrackedKind::Tnt => {
-                if let Some(i) = self.tnt_index.find(&self.tnts, |t| t.id, id as u32) {
+                if let Some(i) = self.spatial.tnt.find(&self.tnts, |t| t.id, id as u32) {
                     self.tnts.update(i, |t| t.velocity = v);
                     return;
                 }
             }
             TrackedKind::ExperienceOrb => {
-                if let Some(i) = self.orb_index.find(&self.orbs, |o| o.id, id as u32) {
+                if let Some(i) = self.spatial.orbs.find(&self.orbs, |o| o.id, id as u32) {
                     self.orbs.update(i, |o| o.velocity = v);
                     return;
                 }

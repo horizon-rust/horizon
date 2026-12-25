@@ -134,7 +134,7 @@ fn a_hold_ended_by_a_trip_elsewhere_hears_the_client_again() {
     game.tick_server_travel();
     assert!(landing(game.lan.as_ref().unwrap()));
     // What a death, a respawn or a `tp` to another level does to the trip waiting for the player.
-    game.server_trips.retain(|t| !t.is(CONN));
+    game.transfers.server_trips.retain(|t| !t.is(CONN));
     game.tick_server_travel();
     assert!(!landing(game.lan.as_ref().unwrap()));
 }
@@ -238,7 +238,12 @@ fn a_hold_follows_the_destination_a_mod_chose() {
         .guests
         .update(0, |g| g.position = [-FAR, 150.0, 0.5]);
     game.tick_server_travel();
-    let trips: Vec<_> = game.server_trips.iter().filter(|t| t.is(CONN)).collect();
+    let trips: Vec<_> = game
+        .transfers
+        .server_trips
+        .iter()
+        .filter(|t| t.is(CONN))
+        .collect();
     assert_eq!(trips.len(), 1);
     assert_eq!(trips[0].target, Vec3::new(-FAR, 150.0, 0.5));
     // A mod canceled it: the player stays on lit land, so there is nothing to wait for.
@@ -280,7 +285,7 @@ fn a_command_arrival_holds_movement_until_lit_then_ticks_damage_again() {
         }
     }
     // Exercise the queued command arrival without opening a second saved level.
-    game.level_teleports.push(LevelTeleport {
+    game.transfers.teleports.push(LevelTeleport {
         conn: CONN,
         dim: game.dim,
         from: None,
@@ -370,7 +375,7 @@ fn a_cross_level_tp_stops_the_item_in_use() {
     );
     // A command that sends them into another level: `ServerPlayer.teleport`'s
     // cross-dimension branch, after `triggerDimensionChangeTriggers`.
-    game.level_teleports.push(LevelTeleport {
+    game.transfers.teleports.push(LevelTeleport {
         conn: CONN,
         dim: crate::game::Dim::Nether,
         from: None,
@@ -398,7 +403,7 @@ fn a_cross_level_tp_wakes_the_sleeper_it_moves() {
         g.sleeping = true;
         g.sleep_timer = 100;
     });
-    game.level_teleports.push(LevelTeleport {
+    game.transfers.teleports.push(LevelTeleport {
         conn: CONN,
         dim: crate::game::Dim::Nether,
         from: None,
@@ -531,7 +536,7 @@ fn a_world_spawn_search_keeps_movement_held_between_candidate_chunks() {
     game.world_spawn_trip(CONN, None);
     // A deterministic search starts at (-64, -64), outside the lit 5x5. This is the
     // same search state a previous arrival pass keeps when a candidate is missing.
-    game.server_trips[0].finder = Some(PlayerSpawnFinder::new([0, 100, 0], 64, |_| 0));
+    game.transfers.server_trips[0].finder = Some(PlayerSpawnFinder::new([0, 100, 0], 64, |_| 0));
     for _ in 0..2 {
         game.tick_server_travel();
         assert!(game.on_server_trip(CONN));
@@ -595,7 +600,7 @@ fn a_cross_level_tp_finds_the_sleeper_again_after_a_listener_removes_a_fake() {
             g.sleeping = true;
             g.sleep_timer = 100;
         });
-        game.level_teleports.push(LevelTeleport {
+        game.transfers.teleports.push(LevelTeleport {
             conn: CONN,
             dim: crate::game::Dim::Nether,
             from: None,
@@ -779,7 +784,7 @@ fn a_gateway_jump_holds_the_player_until_its_exit_is_found() {
     );
     // Control: the same step, unheld, is accepted — so the rejection above
     // is the hold, not speed validation or an unread inbox.
-    game.server_trips.retain(|t| !t.is(CONN));
+    game.transfers.server_trips.retain(|t| !t.is(CONN));
     game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
         guest.landing = false;
         guest.tp_held = false;
@@ -806,7 +811,7 @@ fn orphaned_landing_without_a_trip_is_released_on_the_next_travel_tick() {
         g.landing = true;
         g.tp_held = false;
     });
-    assert!(game.server_trips.is_empty());
+    assert!(game.transfers.server_trips.is_empty());
     game.tick_server_travel();
     assert!(
         !landing(game.lan.as_ref().unwrap()),

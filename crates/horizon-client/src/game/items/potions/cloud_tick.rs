@@ -397,7 +397,7 @@ impl Game<'_> {
                             .find(|m| m.id == id && !m.alive() && !m.removed)
                             .cloned();
                         if let Some(m) = killed
-                            && self.died.insert(id)
+                            && self.mob_credit.died.insert(id)
                         {
                             dead.push(m);
                         }

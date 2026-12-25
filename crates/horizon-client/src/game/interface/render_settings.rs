@@ -222,21 +222,14 @@ impl Game<'_> {
         // meshes: ask every thread's heap to give the memory back now, and
         // again once the smaller view has settled (`update_world`, #19332).
         if render_distance_changed && self.settings.render_distance < old_radius {
-            self.release_when_settled = true;
-            // Armed afresh: only the unloads this shrink causes count (`update_world`).
-            self.release_last_unload = None;
+            self.arrival.release.arm();
             horizon_threads::release_everywhere();
         }
         // A LOD distance that went down frees the peak far view's tiles the
         // same way: arm the settled release (`update_world` records the tile
         // removals as its unloads, #19332).
         let far = self.far_terrain_choice().0;
-        if track_far_distance_shrink(
-            &mut self.applied_far_distance,
-            far,
-            &mut self.release_when_settled,
-            &mut self.release_last_unload,
-        ) {
+        if self.arrival.set_far_distance(far) {
             horizon_threads::release_everywhere();
         }
         self.audio.master = self.settings.master_volume;
@@ -287,7 +280,7 @@ impl Game<'_> {
 
     /// Only enabled LOD worlds extend the renderer's range, never simulation.
     pub(super) fn terrain_distance(&self) -> i32 {
-        if self.lod.is_some() {
+        if self.far.tiles.is_some() {
             self.streaming.radius.max(self.lod_distance() as i32)
         } else {
             self.streaming.radius
@@ -414,29 +407,10 @@ fn effective_render_distance(option: i32, server: i32) -> i32 {
     }
 }
 
-/// Tracks `applied_far_distance` across `apply_settings` calls and arms the
-/// settled memory release when far distance decreases (#19332). Returns
-/// `true` when the decrease armed a fresh release.
-fn track_far_distance_shrink(
-    applied_far_distance: &mut u32,
-    far: u32,
-    release_when_settled: &mut bool,
-    release_last_unload: &mut Option<std::time::Instant>,
-) -> bool {
-    let shrank = far < *applied_far_distance;
-    if shrank {
-        *release_when_settled = true;
-        // Armed afresh, as a render distance shrink is: a timestamp left from an
-        // unfinished cycle would let the release run before the tile removals.
-        *release_last_unload = None;
-    }
-    *applied_far_distance = far;
-    shrank
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{FrameAttempt, track_far_distance_shrink};
+    use super::FrameAttempt;
+    use crate::game::world_state::ViewStatus;
     use std::time::Instant;
 
     /// The server's view distance caps the option, and only a reported one
@@ -480,52 +454,27 @@ mod tests {
     #[test]
     fn far_distance_decrease_arms_settled_release_and_clears_stale_timestamp() {
         let stale = Instant::now();
-        let mut applied_far = 0;
-        let mut release_when_settled = false;
-        let mut release_last_unload = Some(stale);
+        let later = stale + std::time::Duration::from_secs(60);
+        let mut view = ViewStatus::default();
+        assert!(!view.set_far_distance(128));
+        assert_eq!(view.applied_far_distance, 128);
+        assert!(!view.release.settled(later));
 
-        // Growing from 0 -> 128 does not arm or touch an existing timestamp.
-        assert!(!track_far_distance_shrink(
-            &mut applied_far,
-            128,
-            &mut release_when_settled,
-            &mut release_last_unload,
-        ));
-        assert_eq!(applied_far, 128);
-        assert!(!release_when_settled);
-        assert_eq!(release_last_unload, Some(stale));
+        // Neither the same nor a larger distance disturbs a release already in flight.
+        view.release.arm();
+        view.release.record_unload(true, || stale);
+        assert!(!view.set_far_distance(128));
+        assert!(view.release.settled(later));
+        assert!(!view.set_far_distance(144));
+        assert!(view.release.settled(later));
 
-        // Same distance is a no-op.
-        assert!(!track_far_distance_shrink(
-            &mut applied_far,
-            128,
-            &mut release_when_settled,
-            &mut release_last_unload,
-        ));
-        assert!(!release_when_settled);
-        assert_eq!(release_last_unload, Some(stale));
-
-        // Shrinking 128 -> 32 arms afresh and clears the stale timestamp.
-        assert!(track_far_distance_shrink(
-            &mut applied_far,
-            32,
-            &mut release_when_settled,
-            &mut release_last_unload,
-        ));
-        assert_eq!(applied_far, 32);
-        assert!(release_when_settled);
-        assert_eq!(release_last_unload, None);
-
-        // Turning far terrain off (32 -> 0) also arms afresh and clears a timestamp.
-        release_last_unload = Some(stale);
-        assert!(track_far_distance_shrink(
-            &mut applied_far,
-            0,
-            &mut release_when_settled,
-            &mut release_last_unload,
-        ));
-        assert_eq!(applied_far, 0);
-        assert!(release_when_settled);
-        assert_eq!(release_last_unload, None);
+        // Both a shrink and disabling far terrain require a new unload.
+        for distance in [32, 0] {
+            assert!(view.set_far_distance(distance));
+            assert_eq!(view.applied_far_distance, distance);
+            assert!(!view.release.settled(later));
+            view.release.record_unload(true, || stale);
+            assert!(view.release.settled(later));
+        }
     }
 }

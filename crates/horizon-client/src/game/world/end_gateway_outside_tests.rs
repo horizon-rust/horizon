@@ -230,7 +230,7 @@ fn a_fast_fall_through_a_gateway_outside_the_end_is_caught() {
         "the gateway started the player's portal cooldown"
     );
     assert!(
-        game.server_trips.is_empty(),
+        game.transfers.server_trips.is_empty(),
         "a gateway without an exit outside the End has no destination"
     );
     // Standing still below it, the next ticks sweep no move: the fall is not

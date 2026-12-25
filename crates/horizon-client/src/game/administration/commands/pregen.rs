@@ -264,7 +264,7 @@ impl Game<'_> {
         // the next tick's update. Otherwise the first pass consumes them
         // and the second can evict chunks a joining player still needs.
         let areas = self.streaming.extra.len();
-        let mut waiting = std::mem::take(&mut self.spawn_wait);
+        let mut waiting = std::mem::take(&mut self.spawn_search.wait);
         self.streaming.extra.extend(
             waiting
                 .iter()
@@ -285,8 +285,8 @@ impl Game<'_> {
             self.update_world();
         }
         self.streaming.extra.truncate(areas);
-        waiting.append(&mut self.spawn_wait);
-        self.spawn_wait = waiting;
+        waiting.append(&mut self.spawn_search.wait);
+        self.spawn_search.wait = waiting;
     }
 
     /// The console and the player who started the task get the progress.

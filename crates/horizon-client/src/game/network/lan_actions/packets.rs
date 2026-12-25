@@ -1283,7 +1283,7 @@ impl Game<'_> {
                 self.mobs.retain(|m| {
                     let keep = m.kind.allowed_in_peaceful();
                     if !keep {
-                        self.last_hurt_by_player.remove(&m.id);
+                        self.mob_credit.last_hurt_by_player.remove(&m.id);
                     }
                     keep
                 });
@@ -1659,7 +1659,8 @@ impl Game<'_> {
             ) {
                 return;
             }
-            self.level_teleports
+            self.transfers
+                .teleports
                 .push(crate::game::server_travel::LevelTeleport {
                     conn: own,
                     dim,

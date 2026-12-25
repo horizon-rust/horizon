@@ -118,7 +118,8 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
         conn: 2, command: "execute as 00000000-0000-0000-0000-000000000063 store result score result context store success score success context run test run minecraft:always_pass".into(),
         permission: 2, integrated: false, quiet: false }));
     let context = game
-        .game_tests
+        .test_world
+        .tests
         .runner
         .as_ref()
         .unwrap()
@@ -153,7 +154,8 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
         })
     );
     assert_eq!(
-        game.game_tests
+        game.test_world
+            .tests
             .runner
             .as_ref()
             .unwrap()
@@ -209,7 +211,8 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
         .guests
         .retain(|g| g.conn != 2);
     game.test_source_output(context.clone(), marker, true);
-    game.game_tests
+    game.test_world
+        .tests
         .outbox
         .push(Out::Coordinates(context, vec![Dim::Overworld]));
     game.flush_game_test_output();
@@ -246,7 +249,8 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
     );
     game.track_and_start_verify(batch_infos(vec![info], 100), Grid::new((8, 8), 10));
     assert!(
-        game.game_tests
+        game.test_world
+            .tests
             .runner
             .as_ref()
             .unwrap()
@@ -263,7 +267,8 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
     );
     game.track_and_start_runner(vec![info], false, None, false);
     assert!(
-        game.game_tests
+        game.test_world
+            .tests
             .runner
             .as_ref()
             .unwrap()

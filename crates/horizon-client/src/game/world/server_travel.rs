@@ -286,7 +286,8 @@ impl Trip {
 
 impl Game<'_> {
     pub(super) fn gateway_source_chunks(&self) -> Vec<(i32, i32)> {
-        self.server_trips
+        self.transfers
+            .server_trips
             .iter()
             .filter(|t| t.dim == self.dim)
             .filter_map(|t| t.gateway.and_then(GatewayJob::source_chunk))
@@ -295,7 +296,7 @@ impl Game<'_> {
 
     /// The gateway jobs of the trips still waiting to arrive.
     pub(super) fn gateway_trip_jobs(&self) -> impl Iterator<Item = GatewayJob> + '_ {
-        self.server_trips.iter().filter_map(|t| t.gateway)
+        self.transfers.server_trips.iter().filter_map(|t| t.gateway)
     }
 
     /// A server player's `tp` inside their level, where the chunks round `target` have not loaded: vanilla loads
@@ -311,7 +312,7 @@ impl Game<'_> {
             return;
         }
         // The arrival the player was waiting for elsewhere is abandoned.
-        self.server_trips.retain(|t| !t.is(conn));
+        self.transfers.server_trips.retain(|t| !t.is(conn));
         let (cx, cz) = (
             (target.x.floor() as i32) >> 4,
             (target.z.floor() as i32) >> 4,
@@ -327,7 +328,7 @@ impl Game<'_> {
         {
             return;
         }
-        self.server_trips.push(Trip {
+        self.transfers.server_trips.push(Trip {
             conn,
             dim: self.dim,
             source: self.dim,
@@ -358,6 +359,7 @@ impl Game<'_> {
         };
         let level = self.dim.id();
         let moved: Vec<(u32, Vec3)> = self
+            .transfers
             .server_trips
             .iter()
             // A gateway jump keeps its own destination: following where the player
@@ -390,6 +392,7 @@ impl Game<'_> {
             }
             let conn = g.conn;
             if self
+                .transfers
                 .server_trips
                 .iter()
                 .any(|t| t.is(conn) && t.holds_movement())
@@ -403,6 +406,7 @@ impl Game<'_> {
                 continue;
             }
             let landing = self
+                .transfers
                 .server_trips
                 .iter()
                 .any(|t| t.is(conn) && (t.end || t.plan.is_some()));
@@ -417,12 +421,13 @@ impl Game<'_> {
     /// Whether `conn` is between two levels: the server leaves its body
     /// alone until it arrives.
     pub(super) fn on_server_trip(&self, conn: u32) -> bool {
-        self.server_trips.iter().any(|t| t.conn == conn)
+        self.transfers.server_trips.iter().any(|t| t.conn == conn)
     }
 
     /// Whether `conn` has an active trip that requires the server thread's level table.
     pub(super) fn server_trip_needs_server(&self, conn: u32) -> bool {
-        self.server_trips
+        self.transfers
+            .server_trips
             .iter()
             .any(|t| t.is(conn) && t.needs_server())
     }
@@ -433,24 +438,25 @@ impl Game<'_> {
     /// portal, respawn, gateway or command-hold trip finishes where the player now lives
     /// instead of being dropped by the sender's `arrive_server_trips`.
     pub(super) fn lend_server_trips(&mut self, dest: &mut Game<'_>, conns: &[u32]) {
-        if self.server_trips.is_empty() || conns.is_empty() {
+        if self.transfers.server_trips.is_empty() || conns.is_empty() {
             return;
         }
-        let mut kept = Vec::with_capacity(self.server_trips.len());
-        for trip in self.server_trips.drain(..) {
+        let mut kept = Vec::with_capacity(self.transfers.server_trips.len());
+        for trip in self.transfers.server_trips.drain(..) {
             if conns.contains(&trip.conn) {
-                dest.server_trips.push(trip);
+                dest.transfers.server_trips.push(trip);
             } else {
                 kept.push(trip);
             }
         }
-        self.server_trips = kept;
+        self.transfers.server_trips = kept;
     }
 
     /// The 5x5 arrival areas of in-flight trips into the level in place, for region topology
     /// to keep claimed until those trips land.
     pub(super) fn server_trip_anchors(&self) -> Vec<((i32, i32), i32)> {
-        self.server_trips
+        self.transfers
+            .server_trips
             .iter()
             .filter(|t| t.dim == self.dim)
             .map(|t| {
@@ -468,14 +474,16 @@ impl Game<'_> {
     /// Whether a trip into `dim` still expects a vehicle parked in its source level on the
     /// server thread (`arrive_vehicle`): an initial split waits for it to land first.
     pub(super) fn has_parked_vehicle_trip(&self, dim: Dim) -> bool {
-        self.server_trips
+        self.transfers
+            .server_trips
             .iter()
             .any(|t| t.dim == dim && t.vehicle.is_some())
     }
     /// Whether a vehicle waits in `dim` for its rider to arrive elsewhere:
     /// that level stays open until it has moved.
     pub(super) fn vehicle_waits_in(&self, dim: Dim) -> bool {
-        self.server_trips
+        self.transfers
+            .server_trips
             .iter()
             .any(|t| t.vehicle.is_some() && t.source == dim)
     }
@@ -708,7 +716,7 @@ impl Game<'_> {
             return;
         }
         if let Some(config) = respawn
-            && let Some(trip) = self.server_trips.iter_mut().find(|t| t.is(conn))
+            && let Some(trip) = self.transfers.server_trips.iter_mut().find(|t| t.is(conn))
         {
             trip.respawn = Some(config);
         }
@@ -1346,7 +1354,7 @@ impl Game<'_> {
                 self.dimension_type_of(target),
             )
         };
-        self.end_portal_travel = end;
+        self.transfers.end_portal_travel = end;
         // Leaving the End: the player's own respawn point, unless they ride a vehicle.
         let own = if end && !self.rides_out_of_the_end(conn, vehicle) {
             self.as_guest(conn, |g| g.end_destination(target)).flatten()
@@ -1356,7 +1364,7 @@ impl Game<'_> {
         let scaled = own
             .or_else(|| self.end_destination(target))
             .unwrap_or(Vec3::new(from.x * scale, from.y, from.z * scale));
-        self.end_portal_travel = false;
+        self.transfers.end_portal_travel = false;
         if let Err(e) = self.enter_level(target) {
             log::error!("could not open {}: {e}", target.id());
             return;
@@ -1409,8 +1417,8 @@ impl Game<'_> {
                 }
             }
         });
-        self.server_trips.retain(|t| !t.is(conn));
-        self.server_trips.push(Trip {
+        self.transfers.server_trips.retain(|t| !t.is(conn));
+        self.transfers.server_trips.push(Trip {
             conn,
             dim: target,
             source,
@@ -1472,7 +1480,7 @@ impl Game<'_> {
     /// level to load around it.
     pub(super) fn respawn_trip(&mut self, conn: u32, config: RespawnConfig) {
         let [x, y, z] = config.pos;
-        self.server_trips.push(Trip {
+        self.transfers.server_trips.push(Trip {
             conn,
             dim: config.dim,
             source: self.dim,
@@ -1548,8 +1556,8 @@ impl Game<'_> {
         let Some([x, y, z]) = self.border_adjusted_world_spawn() else {
             return;
         };
-        self.server_trips.retain(|t| !t.is(conn));
-        self.server_trips.push(Trip {
+        self.transfers.server_trips.retain(|t| !t.is(conn));
+        self.transfers.server_trips.push(Trip {
             conn,
             dim: self.world_spawn_dimension(),
             source: self.dim,
@@ -1599,7 +1607,7 @@ impl Game<'_> {
                 g.after_arrival = Some(horizon_client::lan::guest::AfterArrival::WorldSpawnTrip);
             });
         }
-        self.level_teleports.push(LevelTeleport {
+        self.transfers.teleports.push(LevelTeleport {
             conn,
             dim: self.world_spawn_dimension(),
             from: None,
@@ -1719,7 +1727,7 @@ impl Game<'_> {
                 g.tp_held = true;
             });
         }
-        self.server_trips.push(Trip {
+        self.transfers.server_trips.push(Trip {
             conn,
             dim: self.dim,
             source: self.dim,
@@ -1778,8 +1786,8 @@ impl Game<'_> {
                 self.streaming.extra.push((c, 1));
             }
             // The arrival's own hold for the chunks gives way to this trip.
-            self.server_trips.retain(|t| !t.is(note.conn));
-            self.server_trips.push(Trip {
+            self.transfers.server_trips.retain(|t| !t.is(note.conn));
+            self.transfers.server_trips.push(Trip {
                 conn: note.conn,
                 dim,
                 source: dim,
@@ -1815,14 +1823,14 @@ impl Game<'_> {
         self.adopt_gateway_trips();
         self.follow_command_arrivals();
         let mut k = 0;
-        while k < self.server_trips.len() {
-            let trip = &self.server_trips[k];
+        while k < self.transfers.server_trips.len() {
+            let trip = &self.transfers.server_trips[k];
             let Some(host) = self.lan.as_ref() else {
                 return;
             };
             let Some(i) = host.hub.guests.iter().position(|g| g.conn == trip.conn) else {
                 // They left on the way.
-                self.server_trips.remove(k);
+                self.transfers.server_trips.remove(k);
                 continue;
             };
             // The world spawn is the border-adjusted one of the level in place
@@ -1857,7 +1865,7 @@ impl Game<'_> {
                 k += 1;
                 continue;
             }
-            let mut trip = self.server_trips.remove(k);
+            let mut trip = self.transfers.server_trips.remove(k);
             if trip.placed {
                 self.tell_mods_changed_dimension(trip.conn, trip.left, trip.dim);
                 continue;
@@ -1912,7 +1920,11 @@ impl Game<'_> {
                         // The move to the world spawn ends the player's move
                         // from the level they left.
                         if let Some(left) = trip.left
-                            && let Some(t) = self.server_trips.iter_mut().find(|t| t.is(trip.conn))
+                            && let Some(t) = self
+                                .transfers
+                                .server_trips
+                                .iter_mut()
+                                .find(|t| t.is(trip.conn))
                         {
                             t.left = Some(left);
                         }
@@ -1963,8 +1975,8 @@ impl Game<'_> {
                     }
                     Ok(at) => (at, spawn_angle[0]),
                     Err(chunk) => {
-                        self.spawn_wait.push((trip.dim, chunk));
-                        self.server_trips.insert(k, trip);
+                        self.spawn_search.wait.push((trip.dim, chunk));
+                        self.transfers.server_trips.insert(k, trip);
                         k += 1;
                         continue;
                     }
@@ -1974,7 +1986,7 @@ impl Game<'_> {
                     Ok(Some(at)) => (at, yaw),
                     // The exit search waits for a candidate chunk to load.
                     Ok(None) => {
-                        self.server_trips.insert(k, trip);
+                        self.transfers.server_trips.insert(k, trip);
                         k += 1;
                         continue;
                     }
@@ -1986,7 +1998,7 @@ impl Game<'_> {
                             trip.gateway_warned = true;
                             log::warn!("End gateway exit: {e}");
                         }
-                        self.server_trips.insert(k, trip);
+                        self.transfers.server_trips.insert(k, trip);
                         k += 1;
                         continue;
                     }
@@ -2023,7 +2035,7 @@ impl Game<'_> {
                         (arrival.at, arrival.yaw.unwrap_or(yaw))
                     }
                     Ok(None) => {
-                        self.server_trips.insert(k, trip);
+                        self.transfers.server_trips.insert(k, trip);
                         k += 1;
                         continue;
                     }
@@ -2042,7 +2054,7 @@ impl Game<'_> {
                     Some((_, Exit::Waiting)) => {
                         // The exit portal's chunk is still loading: its ticket
                         // is placed; land once it is there.
-                        self.server_trips.insert(k, trip);
+                        self.transfers.server_trips.insert(k, trip);
                         k += 1;
                         continue;
                     }
@@ -2220,7 +2232,7 @@ impl Game<'_> {
     /// Tells the mods of the teleports a command made inside a level, with
     /// each player's state swapped in: where the move has reached the hub.
     pub(super) fn flush_teleport_notes(&mut self) {
-        for note in std::mem::take(&mut self.teleport_notes) {
+        for note in std::mem::take(&mut self.transfers.teleport_notes) {
             let TeleportNote {
                 conn,
                 uuid,
@@ -2248,7 +2260,7 @@ impl Game<'_> {
         if self.lan.is_none() {
             return;
         }
-        for t in std::mem::take(&mut self.level_teleports) {
+        for t in std::mem::take(&mut self.transfers.teleports) {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
@@ -2432,8 +2444,8 @@ impl Game<'_> {
                     g.hurt_player_by(damage_type, amount);
                 }
             });
-            self.server_trips.retain(|trip| !trip.is(t.conn));
-            self.server_trips.push(Trip {
+            self.transfers.server_trips.retain(|trip| !trip.is(t.conn));
+            self.transfers.server_trips.push(Trip {
                 conn: t.conn,
                 dim: t.dim,
                 source,
@@ -2876,8 +2888,8 @@ mod tests {
                 "route through the player carrier path"
             );
             game.carry_riders_through_portals();
-            assert_eq!(game.server_trips.len(), 1);
-            let trip = &game.server_trips[0];
+            assert_eq!(game.transfers.server_trips.len(), 1);
+            let trip = &game.transfers.server_trips[0];
             assert_eq!(trip.source, source);
             assert_eq!(trip.dim, Dim::Nether);
             assert_eq!(
@@ -2951,8 +2963,8 @@ mod tests {
             assert!(game.mob_object(root).is_some());
             game.carry_riders_through_portals();
             outcome = Some((
-                !game.server_trips.is_empty(),
-                game.server_trips.first().map(|trip| trip.dim),
+                !game.transfers.server_trips.is_empty(),
+                game.transfers.server_trips.first().map(|trip| trip.dim),
             ));
         });
         outcome.unwrap()

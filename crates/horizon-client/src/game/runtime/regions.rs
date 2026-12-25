@@ -606,10 +606,10 @@ impl Spares {
         game.persist.stored_items = Default::default();
         game.persist.passenger_slots.clear();
         game.entity_attachments.clear();
-        game.died.clear();
-        game.love_cause.clear();
-        game.last_hurt_by_player.clear();
-        game.lead_killers.clear();
+        game.mob_credit.died.clear();
+        game.mob_credit.love_cause.clear();
+        game.mob_credit.last_hurt_by_player.clear();
+        game.mob_credit.lead_killers.clear();
         game.guest_combat.clear();
         game.portals.entities.clear();
         game.stand_states.clear();
@@ -637,9 +637,9 @@ impl Spares {
         game.regions.crossing = super::region_entities::Crossing::default();
         game.regions.saves = super::region_saves::SaveRounds::default();
         game.regions.abandoned = None;
-        game.player_autosaves.abandoned = None;
+        game.autosave.players.abandoned = None;
         game.regions.entities_before_save = None;
-        game.server_trips.clear();
+        game.transfers.server_trips.clear();
         game.persist.unknown.clear();
         game.persist.anon.clear();
         game.persist.unsaved.clear();
@@ -1045,7 +1045,7 @@ impl Slot {
         let wake_sent = game.lan.as_ref().map_or(0, |h| h.hub.wake_epoch);
         cell.saved.store(save_saved, Ordering::Release);
         game.regions.abandoned = Some(Arc::clone(&cell.abandoned));
-        game.player_autosaves.abandoned = Some(Arc::clone(&cell.abandoned));
+        game.autosave.players.abandoned = Some(Arc::clone(&cell.abandoned));
         if let Some(host) = game.lan.as_mut() {
             host.hub.abandoned = Some(Arc::clone(&cell.abandoned));
         }
@@ -1280,7 +1280,7 @@ pub(super) fn region_is_spent(w: &Game<'_>) -> bool {
         && w.world.loaded_entities.is_empty()
         && w.persist.unknown.is_empty()
         && !w.has_portal_arrivals()
-        && w.server_trips.is_empty()
+        && w.transfers.server_trips.is_empty()
         && !w.regions.crossing.has_parcels()
         && !has_queued_parcels
         && !has_queued_transfers
@@ -1726,18 +1726,18 @@ impl Game<'_> {
                     w.persist.live.insert(j, (id, kind, true));
                 }
             }
-            if self.died.remove(&id) {
-                w.died.insert(id);
+            if self.mob_credit.died.remove(&id) {
+                w.mob_credit.died.insert(id);
             }
-            if let Some(v) = self.love_cause.remove(&id) {
-                w.love_cause.insert(id, v);
+            if let Some(v) = self.mob_credit.love_cause.remove(&id) {
+                w.mob_credit.love_cause.insert(id, v);
             }
-            if let Some(v) = self.last_hurt_by_player.remove(&id) {
-                w.last_hurt_by_player.insert(id, v);
+            if let Some(v) = self.mob_credit.last_hurt_by_player.remove(&id) {
+                w.mob_credit.last_hurt_by_player.insert(id, v);
             }
             // Who led it to its death: the server's lead tick would drop it for a mob it does not hold.
-            if let Some(v) = self.lead_killers.remove(&id) {
-                w.lead_killers.insert(id, v);
+            if let Some(v) = self.mob_credit.lead_killers.remove(&id) {
+                w.mob_credit.lead_killers.insert(id, v);
             }
             // In a portal or cooling down from one: it goes on where it ticks now.
             if let Some(v) = self.portals.entities.remove(&id) {
@@ -1968,11 +1968,16 @@ impl Game<'_> {
             self.resident_entities.general.mount_writes =
                 self.resident_entities.general.mount_writes.wrapping_add(1);
         }
-        self.died.extend(w.died.drain());
-        self.love_cause.extend(w.love_cause.drain());
-        self.last_hurt_by_player
-            .extend(w.last_hurt_by_player.drain());
-        self.lead_killers.extend(w.lead_killers.drain());
+        self.mob_credit.died.extend(w.mob_credit.died.drain());
+        self.mob_credit
+            .love_cause
+            .extend(w.mob_credit.love_cause.drain());
+        self.mob_credit
+            .last_hurt_by_player
+            .extend(w.mob_credit.last_hurt_by_player.drain());
+        self.mob_credit
+            .lead_killers
+            .extend(w.mob_credit.lead_killers.drain());
         self.portals.entities.extend(w.portals.entities.drain());
         for bed in w.player_beds.drain(..) {
             if !self.player_beds.contains(&bed) {
@@ -2034,8 +2039,10 @@ impl Game<'_> {
         self.level_outbox
             .global_events
             .append(&mut w.level_outbox.global_events);
-        self.level_teleports.append(&mut w.level_teleports);
-        self.server_trips.append(&mut w.server_trips);
+        self.transfers.teleports.append(&mut w.transfers.teleports);
+        self.transfers
+            .server_trips
+            .append(&mut w.transfers.server_trips);
         std::mem::take(&mut w.rand_sequences)
     }
 }
@@ -2127,7 +2134,7 @@ impl Game<'_> {
         // (`run_level_teleports`, later in this tick): lent to a region now, they would not be found and the
         // teleport would be lost. The same for a portal trip whose vehicle waits in a parked level on this
         // thread (`arrive_vehicle`). The level is split again once they have run.
-        if !self.level_teleports.is_empty() || self.has_parked_vehicle_trip(dim) {
+        if !self.transfers.teleports.is_empty() || self.has_parked_vehicle_trip(dim) {
             return Ok(());
         }
         let Some(host) = self.lan.as_ref() else {
@@ -2531,7 +2538,7 @@ impl Game<'_> {
         if self.dim == super::Dim::Overworld {
             // A search the server's game started: it reads the finder's columns wherever they are, so each game
             // takes it as far as its own ground goes.
-            for p in &mut self.pending_spawns {
+            for p in &mut self.spawn_search.pending {
                 if p.5.is_some() || p.1.is_none() {
                     continue;
                 }
@@ -2557,7 +2564,8 @@ impl Game<'_> {
         if self.dim != super::Dim::Overworld {
             return FxHashSet::default();
         }
-        self.pending_spawns
+        self.spawn_search
+            .pending
             .iter()
             .filter_map(|p| p.5)
             .flat_map(|feet| {
@@ -2812,7 +2820,9 @@ impl Game<'_> {
             for (_, parcel) in w.take_arrivals_by(|_, _| Some(())) {
                 self.give_arrivals(parcel);
             }
-            self.server_trips.append(&mut w.server_trips);
+            self.transfers
+                .server_trips
+                .append(&mut w.transfers.server_trips);
             self.regions.crossing.absorb(&mut w.regions.crossing);
             self.arrivals_region_home(w.regions.saves.saved);
             self.regions.saves.absorb(&mut w.regions.saves, false);
@@ -3782,7 +3792,8 @@ impl Game<'_> {
         let mut anchors = self.level_anchors();
         anchors.extend(self.portal_ticket_areas());
         anchors.extend(
-            self.spawn_wait
+            self.spawn_search
+                .wait
                 .iter()
                 .filter(|&&(dim, _)| dim == self.dim)
                 .map(|&(_, chunk)| (chunk, 1)),
@@ -7603,9 +7614,9 @@ pub(super) mod tests {
                     .raw
                     .insert(501, horizon_core::nbt::Tag::Compound(Default::default()));
                 spare.persist.passenger_slots.insert(501, Vec::new());
-                spare.died.insert(501);
-                spare.love_cause.insert(501, None);
-                spare.lead_killers.insert(501, (42, spare.dim));
+                spare.mob_credit.died.insert(501);
+                spare.mob_credit.love_cause.insert(501, None);
+                spare.mob_credit.lead_killers.insert(501, (42, spare.dim));
                 spare.portals.entities.insert(501, Default::default());
                 let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
                 spare.mobs.push(Mob::new(501, cow.clone(), Vec3::ZERO, 0.0));
@@ -7629,10 +7640,10 @@ pub(super) mod tests {
                 assert!(reused.persist.uuids.is_empty());
                 assert!(reused.persist.raw.is_empty());
                 assert!(reused.persist.passenger_slots.is_empty());
-                assert!(reused.died.is_empty());
-                assert!(reused.love_cause.is_empty());
-                assert!(reused.last_hurt_by_player.is_empty());
-                assert!(reused.lead_killers.is_empty());
+                assert!(reused.mob_credit.died.is_empty());
+                assert!(reused.mob_credit.love_cause.is_empty());
+                assert!(reused.mob_credit.last_hurt_by_player.is_empty());
+                assert!(reused.mob_credit.lead_killers.is_empty());
                 assert!(reused.portals.entities.is_empty());
                 assert!(reused.stand_states.is_empty());
                 assert!(
@@ -7797,7 +7808,7 @@ pub(super) mod tests {
                 home.route_strays(&mut set);
 
                 assert!(home.lan.as_ref().unwrap().hub.guest(12).is_none());
-                assert!(home.server_trips.is_empty());
+                assert!(home.transfers.server_trips.is_empty());
                 let ow = set.games[0].game.as_deref().unwrap();
                 assert!(ow.lan.as_ref().unwrap().hub.guest(12).is_some());
                 assert!(

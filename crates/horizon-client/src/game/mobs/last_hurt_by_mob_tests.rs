@@ -221,7 +221,7 @@ fn the_saved_hurt_by_mob_follows_the_live_record_only() {
     // The exact credit standing in the game layer (a guest's own UUID) wins
     // over the single-player reference in both records.
     let victim_id = game.mobs[victim].id;
-    game.last_hurt_by_player.insert(
+    game.mob_credit.last_hurt_by_player.insert(
         victim_id,
         crate::game::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid([
             0, 0, 0, 12345,
@@ -240,7 +240,7 @@ fn the_saved_hurt_by_mob_follows_the_live_record_only() {
         Some(Tag::IntArray(vec![0, 0, 0, 12345])),
         "exact credit wins, mob record"
     );
-    game.last_hurt_by_player.remove(&victim_id);
+    game.mob_credit.last_hurt_by_player.remove(&victim_id);
     game.mobs[victim].ai.last_hurt_by_player_ref = None;
     game.mobs[victim].ai.last_hurt_by_player = 0;
     // A dead attacker: nothing.
@@ -419,7 +419,7 @@ fn a_loaded_player_hurt_and_impulse_context_save_back() {
     step(&mut game, 1);
     let pig = index(&mut game, "00006094-0000-0000-0000-000000000007");
     assert!(
-        game.last_hurt_by_player.contains_key(&pig_id),
+        game.mob_credit.last_hurt_by_player.contains_key(&pig_id),
         "loaded credit restored"
     );
     assert_eq!(
@@ -434,7 +434,7 @@ fn a_loaded_player_hurt_and_impulse_context_save_back() {
     let pig = index(&mut game, "00006094-0000-0000-0000-000000000007");
     assert_eq!(player_fields(&mut game, pig), (None, None), "memory spent");
     assert!(
-        !game.last_hurt_by_player.contains_key(&pig_id),
+        !game.mob_credit.last_hurt_by_player.contains_key(&pig_id),
         "credit spent"
     );
     assert_eq!(
@@ -461,7 +461,7 @@ fn a_player_hit_without_exact_credit_saves_the_levels_player() {
     let victim = index(&mut game, VICTIM);
     let victim_id = game.mobs[victim].id;
     assert!(
-        !game.last_hurt_by_player.contains_key(&victim_id),
+        !game.mob_credit.last_hurt_by_player.contains_key(&victim_id),
         "no credit"
     );
     game.mobs[victim].ai.last_hurt_by = Some(Who::Player);
@@ -505,12 +505,12 @@ fn a_dead_loaded_mob_regains_its_player_credit() {
     assert!(!game.mobs[pig].alive(), "loaded dead");
     let pig_id = game.mobs[pig].id;
     assert!(
-        !game.last_hurt_by_player.contains_key(&pig_id),
+        !game.mob_credit.last_hurt_by_player.contains_key(&pig_id),
         "no credit before the restore"
     );
     game.resolve_last_hurt_by_refs();
     assert_eq!(
-        game.last_hurt_by_player.get(&pig_id),
+        game.mob_credit.last_hurt_by_player.get(&pig_id),
         Some(&crate::game::combat::PlayerCredit(
             horizon_client::lan::playerdata::ints_uuid(player),
         )),

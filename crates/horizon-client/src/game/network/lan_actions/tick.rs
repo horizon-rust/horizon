@@ -75,7 +75,7 @@ impl Game<'_> {
                         .native_lifecycle
                         .canceled_player_ticks
                         .contains(&g.conn)
-                    && !self.server_trips.iter().any(|t| t.is(g.conn))
+                    && !self.transfers.server_trips.iter().any(|t| t.is(g.conn))
                 {
                     host.play.entry(g.conn).or_default().level_up_sound.tick();
                     // ServerPlayer.tick: each player's own warden spawn tracker.
@@ -298,7 +298,7 @@ impl Game<'_> {
                     Vec::new()
                 };
                 self.as_guest(conn, |g| {
-                    let outer = std::mem::replace(&mut g.stab_players, players);
+                    let outer = std::mem::replace(&mut g.kinetic.stab_players, players);
 
                     if let Some((pos, face)) = digging {
                         g.forced_hit = Some(Hit {
@@ -320,7 +320,7 @@ impl Game<'_> {
                     g.forced_hit = None;
                     g.right = g.using.is_some();
                     g.tick_using();
-                    g.stab_players = outer;
+                    g.kinetic.stab_players = outer;
                     if g.use_delay > 0 {
                         g.use_delay -= 1;
                     }

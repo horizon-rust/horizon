@@ -2677,7 +2677,8 @@ impl Game<'_> {
                                     && owner == Some(Who::Player)
                                     && let Some(uuid) = credit_uuid
                                 {
-                                    self.last_hurt_by_player
+                                    self.mob_credit
+                                        .last_hurt_by_player
                                         .insert(mob, PlayerCredit(ints_uuid(uuid)));
                                 }
                                 // What the mob's Resistance and absorption took goes to the
@@ -3269,7 +3270,7 @@ impl Game<'_> {
                         && owner.player
                         && let Some(uuid) = self.player_uuid_of(owner.guest)
                     {
-                        self.last_hurt_by_player.insert(
+                        self.mob_credit.last_hurt_by_player.insert(
                             id,
                             super::combat::PlayerCredit(
                                 horizon_client::lan::playerdata::ints_uuid(uuid),

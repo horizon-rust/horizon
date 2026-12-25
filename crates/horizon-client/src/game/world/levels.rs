@@ -1838,7 +1838,7 @@ impl Game<'_> {
                 .prof
                 .add(super::region_profile::Step::Stream, entering);
             if dim == Dim::Overworld
-                && self.world_spawn_pending
+                && self.spawn_search.world_pending
                 && let Err(e) = self.find_pending_world_spawn()
             {
                 result = Err(e);
@@ -2051,35 +2051,36 @@ impl Game<'_> {
         }
         // MinecraftServer.tickServer's countdown, then autoSave: three
         // hundred seconds of ticks at the rate the server runs at now.
-        self.ticks_until_autosave -= 1;
-        self.autosaving = self.ticks_until_autosave <= 0;
+        self.autosave.ticks_until -= 1;
+        self.autosave.active = self.autosave.ticks_until <= 0;
         if let Some(serving) = &self.serving {
-            serving.set_saving(self.autosaving);
+            serving.set_saving(self.autosave.active);
         }
-        if self.autosaving {
+        if self.autosave.active {
             // `MinecraftServer.tickServer` runs `autoSave` without letting what it throws end the server: a save
             // that fails is logged and tried again shortly, so a world never goes unsaved for good. A latched
             // storage failure skips the save entirely (the failure is already reported where it latched); the
             // next autosave still runs at the usual interval.
             match span("autosave", || self.save_game_if_storage_healthy(false)) {
                 Ok(_) => {
-                    self.ticks_until_autosave = self.next_autosave_interval();
-                    self.autosave_failures = 0;
+                    self.autosave.ticks_until = self.next_autosave_interval();
+                    self.autosave.failures = 0;
                 }
                 Err(e) => {
-                    self.autosave_failures += 1;
+                    self.autosave.failures += 1;
                     // The first failure and then one a minute: a cause that lasts doesn't fill the log.
-                    if self.autosave_failures == 1
+                    if self.autosave.failures == 1
                         || self
-                            .autosave_failures
+                            .autosave
+                            .failures
                             .is_multiple_of(60 * 20 / AUTOSAVE_RETRY_TICKS)
                     {
                         log::error!(
                             "the autosave failed ({} in a row), tried again in {AUTOSAVE_RETRY_TICKS} ticks: {e}",
-                            self.autosave_failures
+                            self.autosave.failures
                         );
                     }
-                    self.ticks_until_autosave = AUTOSAVE_RETRY_TICKS as i64;
+                    self.autosave.ticks_until = AUTOSAVE_RETRY_TICKS as i64;
                 }
             }
             if let Some(serving) = &self.serving {
@@ -2169,7 +2170,7 @@ impl Game<'_> {
             || self.player_bed_levels().any(|b| b == dim)
             || forced
             // A game test runs in its own level, players or not.
-            || self.game_tests.has_tests_in(dim)
+            || self.test_world.tests.has_tests_in(dim)
             || self.pregen_level() == Some(dim)
             // A pending portal arrival keeps its destination level running so it can land.
             || !self.arrival_chunks(dim).is_empty()
@@ -2179,9 +2180,9 @@ impl Game<'_> {
             // So does a viewed `Ticking` area (arismoko/horizon#3716), for its chunks only.
             || self.viewed_level(dim) == Some(true)
             // A reset's spawn search runs in the Overworld's turn, whoever else is playing.
-            || (self.world_spawn_pending && dim == Dim::Overworld)
+            || (self.spawn_search.world_pending && dim == Dim::Overworld)
             // A new player's waiting spawn search runs there too, until it places them.
-            || (!self.pending_spawns.is_empty() && dim == Dim::Overworld)
+            || (!self.spawn_search.pending.is_empty() && dim == Dim::Overworld)
     }
 
     /// `ServerLevel.tick`'s `getWorldBorder().tick()` for the parked levels this server tick
@@ -2757,13 +2758,16 @@ mod tests {
             let dead_id = 7002;
             game.mobs
                 .push(Mob::new(parked_live_id, cow, Vec3::ZERO, 0.0));
-            game.died.insert(parked_live_id);
-            game.love_cause.insert(parked_live_id, None);
-            game.last_hurt_by_player
+            game.mob_credit.died.insert(parked_live_id);
+            game.mob_credit.love_cause.insert(parked_live_id, None);
+            game.mob_credit
+                .last_hurt_by_player
                 .insert(parked_live_id, PlayerCredit(1));
-            game.died.insert(dead_id);
-            game.love_cause.insert(dead_id, None);
-            game.last_hurt_by_player.insert(dead_id, PlayerCredit(2));
+            game.mob_credit.died.insert(dead_id);
+            game.mob_credit.love_cause.insert(dead_id, None);
+            game.mob_credit
+                .last_hurt_by_player
+                .insert(dead_id, PlayerCredit(2));
 
             // Park the Nether and run entity-memory pruning in the Overworld.
             game.enter_level(Dim::Overworld).unwrap();
@@ -2771,27 +2775,29 @@ mod tests {
             game.prune_entity_memory();
 
             assert!(
-                game.died.contains(&parked_live_id),
+                game.mob_credit.died.contains(&parked_live_id),
                 "died must keep live entities in parked dimensions"
             );
             assert!(
-                game.love_cause.contains_key(&parked_live_id),
+                game.mob_credit.love_cause.contains_key(&parked_live_id),
                 "love_cause must keep live entities in parked dimensions"
             );
             assert!(
-                game.last_hurt_by_player.contains_key(&parked_live_id),
+                game.mob_credit
+                    .last_hurt_by_player
+                    .contains_key(&parked_live_id),
                 "last_hurt_by_player must keep live entities in parked dimensions"
             );
             assert!(
-                !game.died.contains(&dead_id),
+                !game.mob_credit.died.contains(&dead_id),
                 "died must prune dead/absent entity IDs"
             );
             assert!(
-                !game.love_cause.contains_key(&dead_id),
+                !game.mob_credit.love_cause.contains_key(&dead_id),
                 "love_cause must prune dead/absent entity IDs"
             );
             assert!(
-                !game.last_hurt_by_player.contains_key(&dead_id),
+                !game.mob_credit.last_hurt_by_player.contains_key(&dead_id),
                 "last_hurt_by_player must prune dead/absent entity IDs"
             );
         });

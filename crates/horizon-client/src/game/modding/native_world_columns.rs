@@ -134,7 +134,7 @@ impl Game<'_> {
                 columns.len()
             ));
         }
-        let Some(lod) = self.lod.as_ref() else {
+        let Some(lod) = self.far.tiles.as_ref() else {
             return Ok(vec![None; columns.len()]);
         };
         // The far tiles' biome ids are the world's table, as their worker context's (`worker_context`).
@@ -170,7 +170,7 @@ impl Game<'_> {
                 tiles.len()
             ));
         }
-        let Some(lod) = self.lod.as_ref() else {
+        let Some(lod) = self.far.tiles.as_ref() else {
             return Ok(vec![None; tiles.len()]);
         };
         let biomes = world_biomes!(self);

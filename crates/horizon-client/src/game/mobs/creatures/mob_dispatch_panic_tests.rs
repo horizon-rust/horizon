@@ -160,7 +160,7 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                             // A previously notified corpse is a valid retained
                             // death marker, unlike an orphan ID in this set.
                             mob.health = 0.0;
-                            game.died.insert(id);
+                            game.mob_credit.died.insert(id);
                         }
                         game.mobs.push(mob);
                     }
@@ -206,7 +206,7 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                             "borrowed collision writes were lost"
                         );
                         assert!(
-                            !game.died.contains(&71),
+                            !game.mob_credit.died.contains(&71),
                             "undelivered death was marked delivered"
                         );
                     } else {
@@ -218,7 +218,7 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                         );
                     }
                     assert_eq!(
-                        game.died.contains(&74),
+                        game.mob_credit.died.contains(&74),
                         case != Case::NormalRemoval,
                         "prior death notification was forgotten or a removed corpse retained"
                     );

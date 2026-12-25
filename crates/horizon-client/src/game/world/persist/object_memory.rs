@@ -668,7 +668,7 @@ impl Game<'_> {
             self.adopt_transferred_entity_state(id, state);
         } else if m.health <= 0.0 {
             // A saved dying body has already passed die; loading only resumes tickDeath.
-            self.died.insert(id);
+            self.mob_credit.died.insert(id);
         }
         self.remember(id, uuid, tag);
         if refused {

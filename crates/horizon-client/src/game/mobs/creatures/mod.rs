@@ -1563,11 +1563,11 @@ impl Game<'_> {
         let killed: Vec<Mob> = self
             .mobs
             .iter()
-            .filter(|m| !m.alive() && !m.removed && !self.died.contains(&m.id))
+            .filter(|m| !m.alive() && !m.removed && !self.mob_credit.died.contains(&m.id))
             .cloned()
             .collect();
         for m in killed {
-            self.died.insert(m.id);
+            self.mob_credit.died.insert(m.id);
             self.mob_died(&m);
         }
         // Their victims have been looted and mourned: no charged creeper is
@@ -1658,7 +1658,7 @@ impl Game<'_> {
         let mut doses = self.take_cloud_doses();
         let mut dead = Vec::new();
         let mut corpses = Vec::new();
-        let mut died = std::mem::take(&mut self.died);
+        let mut died = std::mem::take(&mut self.mob_credit.died);
         let mut ticked = std::mem::take(&mut self.creatures.ticked);
         ticked.clear();
         // With guests on, each mob sees its nearest player (game/network/lan_mobs.rs).
@@ -1682,7 +1682,7 @@ impl Game<'_> {
             _ => Vec::new(),
         };
         let mut guest_events = Vec::new();
-        let mut player_credit = std::mem::take(&mut self.last_hurt_by_player);
+        let mut player_credit = std::mem::take(&mut self.mob_credit.last_hurt_by_player);
         // The block writes since the last tick: mobs re-path around them.
         let mut path_writes = std::mem::take(self.world.path_writes.get_or_insert_default());
         // The mobs whose bodies go this tick: (id, feet, width, height, split).
@@ -1728,7 +1728,7 @@ impl Game<'_> {
             }
         }
         lent.give_back(&mut self.world);
-        self.last_hurt_by_player = player_credit;
+        self.mob_credit.last_hurt_by_player = player_credit;
         if let Some(host) = self.lan.as_mut()
             && (!guests.is_empty() || !bindings.is_empty())
         {
@@ -1755,7 +1755,7 @@ impl Game<'_> {
                 .get_or_insert_default()
                 .extend(path_writes);
         }
-        self.died = died;
+        self.mob_credit.died = died;
         snapshot.clear();
         self.creatures.seen_buf = snapshot;
         self.creatures.ticked = ticked;
@@ -1790,7 +1790,7 @@ impl Game<'_> {
         // 🤖 Agent: the split follows the poof, as `LivingEntity.tickDeath`
         // broadcasts event 60 before it calls `remove`.
         for (id, at, width, height, split) in gone {
-            self.last_hurt_by_player.remove(&id);
+            self.mob_credit.last_hurt_by_player.remove(&id);
             let at = [at.x, at.y, at.z];
             self.lan_entity_event(id as i32, 60, at);
             self.death_poof(at, width, height);
@@ -1818,7 +1818,7 @@ impl Game<'_> {
                 live = self.mobs.iter().map(|m| m.id).collect();
             }
             if !live.contains(&m.id) {
-                self.last_hurt_by_player.remove(&m.id);
+                self.mob_credit.last_hurt_by_player.remove(&m.id);
             }
         }
         let mut fuse_corpses = Vec::new();
@@ -1974,6 +1974,7 @@ impl Game<'_> {
         // The killing blow for the drop hooks.
         let source = (!mod_api::__private::mods().is_empty()).then(|| self.mob_damage_source(m));
         let killer = self
+            .mob_credit
             .last_hurt_by_player
             .get(&m.id)
             .copied()
@@ -2020,7 +2021,7 @@ impl Game<'_> {
         // stays in the world; it expires with the memory timer or body removal.
         // TamableAnimal.die, before the rest of LivingEntity.die.
         self.tell_owner_pet_died(m, killer);
-        self.love_cause.remove(&m.id);
+        self.mob_credit.love_cause.remove(&m.id);
         let by_player = m.ai.last_hurt_by_player > 0;
         let mut dying = m.clone();
         // LivingEntity.die: the death is heard, and a sculk catalyst nearby
@@ -2094,7 +2095,9 @@ impl Game<'_> {
             .filter(|_| m.ai.last_hurt_by_player > 0)
             .and_then(|conn| self.killer_uuid(conn));
         if let Some(player) = player.filter(|_| m.extra.leash.is_some()) {
-            self.lead_killers.insert(m.id, (player, self.dim));
+            self.mob_credit
+                .lead_killers
+                .insert(m.id, (player, self.dim));
         }
         self.drop_death_loot(
             &mut dying,
@@ -2561,11 +2564,11 @@ impl Game<'_> {
         m.ai.last_hurt_by_player = if owner.is_some() { 100 } else { 0 };
         m.ai.last_hurt_by_player_ref = owner;
         match owner {
-            Some(uuid) => self.last_hurt_by_player.insert(
+            Some(uuid) => self.mob_credit.last_hurt_by_player.insert(
                 victim,
                 super::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(uuid)),
             ),
-            None => self.last_hurt_by_player.remove(&victim),
+            None => self.mob_credit.last_hurt_by_player.remove(&victim),
         };
     }
     /// Remember the acting player for a mob's `lastHurtByPlayer`.
@@ -2578,7 +2581,7 @@ impl Game<'_> {
                 m.ai.last_hurt_by_player_ref = Some(uuid);
                 m.ai.last_hurt_by_player = 100;
             }
-            self.last_hurt_by_player.insert(
+            self.mob_credit.last_hurt_by_player.insert(
                 victim,
                 super::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(uuid)),
             );
@@ -3076,9 +3079,10 @@ impl Game<'_> {
                 super::native_hooks::mob_kind(&p)
             };
             let conn = self
+                .mob_credit
                 .love_cause
                 .get(&parent)
-                .or(self.love_cause.get(&partner))
+                .or(self.mob_credit.love_cause.get(&partner))
                 .copied();
             let player = conn.and_then(|c| self.killer_uuid(c));
             let player_entity_id = conn.and_then(|c| self.player_entity_id_by_connection(c));
@@ -3092,7 +3096,7 @@ impl Game<'_> {
                 &mut cancel,
             );
             if cancel {
-                breeding_credit(&mut self.love_cause, parent, partner);
+                breeding_credit(&mut self.mob_credit.love_cause, parent, partner);
                 if let Some(q) = self.mobs.iter_mut().find(|m| m.id == partner) {
                     q.extra.age = 6000;
                     q.extra.in_love = 0;
@@ -3198,11 +3202,13 @@ impl Game<'_> {
             // parents into love.
             if p.species() == Species::Fox {
                 let parent_cause = self
+                    .mob_credit
                     .love_cause
                     .get(&parent)
                     .copied()
                     .and_then(|conn| self.killer_uuid(conn));
                 let partner_cause = self
+                    .mob_credit
                     .love_cause
                     .get(&partner)
                     .copied()
@@ -7843,7 +7849,7 @@ mod tests {
                         .update(0, |guest| guest.placed = value);
                 }
                 game.resolve_player_responsible(101, Damage::mob(100, [0.0; 3]));
-                let credit = *game.last_hurt_by_player.get(&101).unwrap();
+                let credit = *game.mob_credit.last_hurt_by_player.get(&101).unwrap();
                 assert!(game.resolve_player_credit(credit).is_none());
                 {
                     let value = true;
@@ -7869,7 +7875,8 @@ mod tests {
                 let mut second = victim.clone();
                 second.id = 102;
                 second.ai.hurt_by(Who::Player, second.age as i32);
-                game.last_hurt_by_player
+                game.mob_credit
+                    .last_hurt_by_player
                     .insert(102, super::super::combat::PlayerCredit(12));
                 game.as_guest(12, |game| game.mob_died(&second)).unwrap();
                 let host = game.lan.as_ref().unwrap();
@@ -7887,14 +7894,14 @@ mod tests {
                 let mut third = victim.clone();
                 third.id = 103;
                 game.resolve_player_responsible(101, Damage::mob(100, [0.0; 3]));
-                let credit = game.last_hurt_by_player.remove(&101).unwrap();
-                game.last_hurt_by_player.insert(103, credit);
+                let credit = game.mob_credit.last_hurt_by_player.remove(&101).unwrap();
+                game.mob_credit.last_hurt_by_player.insert(103, credit);
                 game.mob_died(&third);
                 let host = game.lan.as_ref().unwrap();
                 assert_eq!(host.play[&12].stats.get("custom", "minecraft:mob_kills"), 3);
                 game.mobs[0].extra.owner = None;
                 game.resolve_player_responsible(101, Damage::mob(100, [0.0; 3]));
-                assert!(!game.last_hurt_by_player.contains_key(&101));
+                assert!(!game.mob_credit.last_hurt_by_player.contains_key(&101));
             });
         }
     }
@@ -7932,7 +7939,7 @@ mod tests {
 
             let living_expiring = game.living(game.entity(100).unwrap()).unwrap();
             game.tick_creature_entities().unwrap();
-            assert!(game.died.contains(&100));
+            assert!(game.mob_credit.died.contains(&100));
             assert_eq!(
                 living_expiring.kill_credit(game).map(|e| e.id()),
                 Some(20),
@@ -7951,7 +7958,7 @@ mod tests {
                 None,
                 "credit clears once hurt-by-player memory expires"
             );
-            assert!(!game.last_hurt_by_player.contains_key(&100));
+            assert!(!game.mob_credit.last_hurt_by_player.contains_key(&100));
 
             // Case 2: dead body leaves the world before its 100-tick memory expires.
             let mut departing = Mob::new(101, pig_type, Vec3::ZERO, 0.0);
@@ -7975,18 +7982,18 @@ mod tests {
                 "dead body is removed after 20 ticks"
             );
             assert!(
-                !game.last_hurt_by_player.contains_key(&101),
+                !game.mob_credit.last_hurt_by_player.contains_key(&101),
                 "departed body drops its player kill credit"
             );
 
             // Case 3: forced removal / dimension travel drops the entry too.
             game.remember_mob_player_credit(102);
             game.forget_entity(102);
-            assert!(!game.last_hurt_by_player.contains_key(&102));
+            assert!(!game.mob_credit.last_hurt_by_player.contains_key(&102));
 
             game.remember_mob_player_credit(103);
             game.detach_entity(103);
-            assert!(!game.last_hurt_by_player.contains_key(&103));
+            assert!(!game.mob_credit.last_hurt_by_player.contains_key(&103));
         });
     }
 

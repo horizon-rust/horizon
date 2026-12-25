@@ -17,7 +17,7 @@ impl Game<'_> {
             self.install_remote_data_maps(&bytes)?;
         }
         self.refresh_render_visibility();
-        self.test_highlights.clear();
+        self.test_world.highlights.clear();
         // A new level (and, on a fresh connection, a new subscriber):
         // the values go, and the requested set is re-sent on tick.
         self.debug_subscriber.clear();
@@ -219,7 +219,7 @@ impl Game<'_> {
         }
         if dimension_changed {
             // LevelExtractor.setLevel: a new level drops the highlights.
-            self.test_highlights.clear();
+            self.test_world.highlights.clear();
             let (music, _) = self.situational_music();
             self.music.stop_playing(music.as_ref(), &mut self.audio);
         }

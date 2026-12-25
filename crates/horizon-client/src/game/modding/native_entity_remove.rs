@@ -39,7 +39,7 @@ impl Game<'_> {
         match self.native_entity_target(entity) {
             // A part leaves the level with its dragon, never alone.
             None | Some(Target::Player | Target::Guest(_) | Target::DragonPart(_)) => false,
-            Some(Target::Item(id)) if self.block_entity_tick_key.is_some() => {
+            Some(Target::Item(id)) if self.block_entity_tick.key.is_some() => {
                 self.stage_tick_item_removal(id, leave).unwrap_or(false)
             }
             Some(t) if self.journal_removal(entity, t, killed) => true,
@@ -900,7 +900,7 @@ mod tests {
                 let taken = std::mem::take(&mut **holder);
                 let placeholder_identity = holder.revision().identity();
                 let original_items = taken.items.clone();
-                game.block_entity_tick_key = Some(Key {
+                game.block_entity_tick.key = Some(Key {
                     pos,
                     placeholder_identity,
                     failure_generation: game.wasm_dispatch_failures.get(),
@@ -919,7 +919,7 @@ mod tests {
                 snapshot.items = vec![Some(
                     ItemStack::new("minecraft:stone", 6).try_into_api().unwrap(),
                 )];
-                game.block_entity_tick_items.as_mut().unwrap().snapshot =
+                game.block_entity_tick.items.as_mut().unwrap().snapshot =
                     Some(Box::new((snapshot, before)));
                 game.finish_tick_item_writeback(pos, taken, &original_items, (None, None), true);
                 assert_eq!(

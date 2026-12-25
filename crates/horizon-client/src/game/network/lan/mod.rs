@@ -1941,7 +1941,8 @@ impl Game<'_> {
                 );
                 playerdata::save_owner(guest, &mut self.level, &self.world_root)
             } else {
-                self.player_autosaves
+                self.autosave
+                    .players
                     .save_after_disk(guest, &self.world_root, census.is_some())
                     .1
             };
@@ -2878,7 +2879,7 @@ impl Game<'_> {
                     self.lan.as_ref()?;
                     // A spawn search the join is waiting on replays the
                     // announcements from `resume_pending_spawns` instead.
-                    if let Some(p) = self.pending_spawns.iter_mut().find(|p| p.0 == conn) {
+                    if let Some(p) = self.spawn_search.pending.iter_mut().find(|p| p.0 == conn) {
                         p.4 = renamed.clone();
                     }
                     self.announce_guest_joined(conn, renamed);
@@ -3374,7 +3375,7 @@ impl Game<'_> {
         }
         // The host's own commands' (and command blocks') players moving
         // to another level, and their broadcastToAdmins lines.
-        if !self.level_teleports.is_empty() {
+        if !self.transfers.teleports.is_empty() {
             self.run_level_teleports();
         }
         if !self.admin_feedback.is_empty() {
@@ -3813,12 +3814,12 @@ impl Game<'_> {
                         // waited for before the placement.
                         let missing = self.spawn_area_missing(feet);
                         if !missing.is_empty() {
-                            self.spawn_wait.extend(
+                            self.spawn_search.wait.extend(
                                 missing
                                     .into_iter()
                                     .map(|chunk| (super::Dim::Overworld, chunk)),
                             );
-                            self.pending_spawns.push((
+                            self.spawn_search.pending.push((
                                 conn,
                                 state,
                                 entities.to_vec(),
@@ -3832,8 +3833,8 @@ impl Game<'_> {
                         feet
                     }
                     Err(chunk) => {
-                        self.spawn_wait.push((super::Dim::Overworld, chunk));
-                        self.pending_spawns.push((
+                        self.spawn_search.wait.push((super::Dim::Overworld, chunk));
+                        self.spawn_search.pending.push((
                             conn,
                             state,
                             entities.to_vec(),
@@ -3864,12 +3865,12 @@ impl Game<'_> {
                 && let missing = self.spawn_area_missing(feet)
                 && !missing.is_empty()
             {
-                self.spawn_wait.extend(
+                self.spawn_search.wait.extend(
                     missing
                         .into_iter()
                         .map(|chunk| (super::Dim::Overworld, chunk)),
                 );
-                self.pending_spawns.push((
+                self.spawn_search.pending.push((
                     conn,
                     None,
                     entities.to_vec(),
@@ -3980,10 +3981,10 @@ impl Game<'_> {
     /// search runs again, and a finished one places its player. A guest who
     /// left while waiting is dropped with the search.
     pub(in crate::game) fn resume_pending_spawns(&mut self) {
-        if self.pending_spawns.is_empty() {
+        if self.spawn_search.pending.is_empty() {
             return;
         }
-        let pending = std::mem::take(&mut self.pending_spawns);
+        let pending = std::mem::take(&mut self.spawn_search.pending);
         for (conn, mut state, entities, spawn, renamed, chosen, returning) in pending {
             let waiting = self
                 .lan
@@ -3994,7 +3995,8 @@ impl Game<'_> {
                 continue;
             }
             if self.dim != super::Dim::Overworld {
-                self.pending_spawns
+                self.spawn_search
+                    .pending
                     .push((conn, state, entities, spawn, renamed, chosen, returning));
                 continue;
             }
@@ -4006,8 +4008,9 @@ impl Game<'_> {
                 None => match self.server_player_spawn(spawn, &mut state) {
                     Ok(feet) => feet,
                     Err(chunk) => {
-                        self.spawn_wait.push((super::Dim::Overworld, chunk));
-                        self.pending_spawns
+                        self.spawn_search.wait.push((super::Dim::Overworld, chunk));
+                        self.spawn_search
+                            .pending
                             .push((conn, state, entities, spawn, renamed, None, false));
                         continue;
                     }
@@ -4015,12 +4018,12 @@ impl Game<'_> {
             };
             let missing = self.spawn_area_missing(feet);
             if !missing.is_empty() {
-                self.spawn_wait.extend(
+                self.spawn_search.wait.extend(
                     missing
                         .into_iter()
                         .map(|chunk| (super::Dim::Overworld, chunk)),
                 );
-                self.pending_spawns.push((
+                self.spawn_search.pending.push((
                     conn,
                     state,
                     entities,
@@ -6037,7 +6040,7 @@ mod tests {
                     &[],
                     [1000.5, 64.0, 1000.5],
                 );
-                assert_eq!(game.pending_spawns.len(), 1, "the spawn search waits");
+                assert_eq!(game.spawn_search.pending.len(), 1, "the spawn search waits");
                 assert!(!game.lan.as_ref().unwrap().hub.guest(13).unwrap().placed);
                 assert!(
                     heard.lock().unwrap().is_empty(),
@@ -6457,7 +6460,7 @@ mod tests {
                 hub.update_guest(12, |g| g.inventory[0] = Some(apple));
                 hub.update_guest(13, |g| g.inventory[0] = Some(bread.clone()));
                 let g = hub.guest(12).unwrap();
-                game.player_autosaves.enqueue(g, &game.world_root);
+                game.autosave.players.enqueue(g, &game.world_root);
                 let source = game
                     .server_player_inventory(13, PlayerInventoryKind::Player)
                     .unwrap();

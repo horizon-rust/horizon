@@ -1303,6 +1303,7 @@ impl Game<'_> {
                                 // LivingEntity.getLastHurtByMob is the player
                                 // who hit it, not whichever client is reading it.
                                 match self
+                                    .mob_credit
                                     .last_hurt_by_player
                                     .get(&id)
                                     .and_then(|credit| self.resolve_player_credit(*credit))

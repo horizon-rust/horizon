@@ -162,7 +162,7 @@ fn check_love_feed(
     assert!(!animal.love_player, "{case}");
     assert_eq!(animal.love_cause, None, "{case}");
     assert_eq!(animal.age, 0, "{case}");
-    assert!(!game.love_cause.contains_key(&id), "{case}");
+    assert!(!game.mob_credit.love_cause.contains_key(&id), "{case}");
     assert!(
         !game.queued_entity_packets().contains(&(id as i32, 18)),
         "{case}"
@@ -186,7 +186,11 @@ fn check_love_feed(
     feed(game, 12, id, food);
     assert_eq!(game.mobs[0].extra.in_love, 600, "{case}");
     assert!(game.mobs[0].extra.love_player, "{case}");
-    assert_eq!(game.love_cause.get(&id), Some(&Some(12)), "{case}");
+    assert_eq!(
+        game.mob_credit.love_cause.get(&id),
+        Some(&Some(12)),
+        "{case}"
+    );
     // Animal.setInLove stores the feeder on the animal itself (saved as
     // LoveCause), on every manual love path too.
     assert_eq!(game.mobs[0].extra.love_cause, Some(uuid_ints(12)), "{case}");

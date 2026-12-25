@@ -1777,7 +1777,7 @@ impl Game<'_> {
                             if source.attacker == Some(Who::Player) {
                                 let guest = damage_owner.2;
                                 if let Some(uuid) = attack.player_uuid {
-                                    self.last_hurt_by_player.insert(
+                                    self.mob_credit.last_hurt_by_player.insert(
                                         victim,
                                         crate::game::combat::PlayerCredit(
                                             horizon_client::lan::playerdata::ints_uuid(uuid),

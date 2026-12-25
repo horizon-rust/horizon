@@ -111,8 +111,8 @@ impl Game<'_> {
                             .chest_openers
                             .remove(&self.world.block_entities.stored(at));
                         self.lid_openers.remove(&at);
-                        self.far_beacons.remove(&at);
-                        self.test_highlights.remove(&at);
+                        self.far.beacons.remove(&at);
+                        self.test_world.highlights.remove(&at);
                     }
                     self.mod_container_viewers.retain(|(_, at), _| *at != from);
                     if self.jukebox_sounds.contains_key(&from)

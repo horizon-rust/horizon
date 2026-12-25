@@ -1269,40 +1269,8 @@ struct Game<'a> {
     /// `world_biomes` as the biome files made it, before `native_biome_colors`.
     world_biomes_base: Option<Arc<Biomes>>,
     streaming: Streaming,
-    lod: Option<horizon_client::lod::Lod>,
-    lod_request: Option<integrated::LodRequest>,
-    lod_source_attempted: bool,
-    lod_cache_invalidated: bool,
-    lod_cache_validated: bool,
-    /// Whether the next far terrain created should arm its world-entry
-    /// first-load hold (`Lod::arm_first_load`).
-    lod_first_load: bool,
-    lod_observe: horizon_client::fast_hash::FxHashSet<(i32, i32)>,
-    /// The server level far terrain keeps the chunks of.
-    lod_level: Option<String>,
-    /// Beacon beam sections kept after their chunk unloads, so far terrain
-    /// LOD still draws their beams (`beacon_geometry` refreshes them).
-    far_beacons: HashMap<(i32, i32, i32), Vec<(u32, i32)>>,
-    /// The detail revision, centre and radius `Lod::update` last had covered for.
-    lod_covered_at: Option<(u64, (i32, i32), i32)>,
-    /// Whether the view's columns have all arrived, and how new it is: large
-    /// translucent pages wait for both before they shrink (`set_terrain_loading`).
-    view_arrival: horizon_client::streaming::ViewArrival,
-    /// Whether the view's outermost columns are still on their way from a
-    /// server, as the last `update_world` saw them (`ViewArrival::arriving`):
-    /// `Streaming` cannot see columns the server has not sent yet.
-    view_arriving: bool,
-    /// A render distance went down: once the view settles (`update_world`),
-    /// ask every thread's heap to give back the memory the peak held (#19332).
-    release_when_settled: bool,
-    /// The last update that unloaded columns while `release_when_settled` is set: the release
-    /// waits for a quiet spell after it (`update_world`, #19332).
-    release_last_unload: Option<Instant>,
-    /// When [`Game::trim_room`] last ran.
-    trimmed_at: Instant,
-    /// The far terrain distance `apply_settings` last applied: a smaller one
-    /// arms the same settled release as a smaller render distance (#19332).
-    applied_far_distance: u32,
+    far: world_state::FarTerrain,
+    arrival: world_state::ViewStatus,
     options: Options,
     /// Command parity uses the oracle's 5x5 ticking area for scheduled ticks too. Vanilla's
     /// normal simulation ticket intentionally leaves scheduled ticks one chunk farther out.
@@ -1593,9 +1561,8 @@ struct Game<'a> {
         Vec<horizon_core::provenance::Held>,
     )>,
     level: Level,
-    /// Must precede session_lock: dropping the writer drains writes while the world is locked.
-    player_autosaves: horizon_client::lan::playerdata::Autosaves,
-    pending_autosave_notification: bool,
+    /// Must precede session_lock: the player writer drains while the world is locked.
+    autosave: world_state::Autosave,
     /// The autosave's `level.dat` write: its tag is built on the tick, the file is compressed
     /// and written on this writer. Must precede session_lock, for the same reason as the
     /// player autosaves.
@@ -1673,35 +1640,7 @@ struct Game<'a> {
     /// A received packet started or ended a piston's move: `poll_remote`
     /// syncs the moving pistons once its packets are handled, not once per packet.
     moving_pistons_stale: bool,
-    /// The world spawn search's origin chunk and fallback height, once known.
-    spawn_origin: Option<((i32, i32), i32)>,
-    /// `native_create_spawn_position` was asked, and a mod chose the spawn.
-    spawn_hook_fired: bool,
-    spawn_hook_cancelled: bool,
-    /// A reset of the vanilla levels cleared the world spawn: the Overworld's tick finds it again, in the new terrain.
-    world_spawn_pending: bool,
-    spawn_spiral: horizon_client::world_spawn::ChunkSpiral,
-    /// A new player's spawn search, while its candidates' chunks load.
-    player_spawn: Option<horizon_client::world_spawn::PlayerSpawnFinder>,
-    /// Joins waiting on a new player's spawn search
-    /// (`ServerPlayer.adjustSpawnLocation`): connection, the finder held
-    /// between tries, the entity snapshot for their placement, the world
-    /// spawn feet the search started from, the renamed-join note, the feet
-    /// once the search has chosen them (while the spawn area loads), and
-    /// whether the feet are a returning player's saved place.
-    pending_spawns: Vec<(
-        u32,
-        Option<horizon_client::world_spawn::PlayerSpawnFinder>,
-        Vec<horizon_client::lan::entity::EntityState>,
-        [f64; 3],
-        Option<String>,
-        Option<[f64; 3]>,
-        bool,
-    )>,
-    /// Chunks a spawn search waits for, by the level that must load them,
-    /// kept loading beside that level's own (taken by its `update_world`;
-    /// another level's update leaves them for their own).
-    spawn_wait: Vec<(Dim, (i32, i32))>,
+    spawn_search: world_state::SpawnSearch,
     mobs: horizon_client::join_seq::JoinList<Mob>,
     /// The state each armor stand's network entry was last built as, for the stands nobody has
     /// touched since (`ArmorStand::sync_dirty`).
@@ -1725,18 +1664,7 @@ struct Game<'a> {
     /// (`collectEquipmentChanges`), so a between-turns read must gate on the
     /// last-tick stack, not the stack a swap since put in hand.
     attack_item_broken: bool,
-    /// Mobs a player hurt (`LivingEntity.lastHurtByPlayer`), by player UUID.
-    last_hurt_by_player: HashMap<u32, combat::PlayerCredit>,
-    /// Leashed mobs a player killed, with the killer's UUID: the lead drops
-    /// on the corpse's next tick (`Leashable.tickLeash`), for the mods. With
-    /// the corpse's dimension: each level's tick prunes only its own.
-    lead_killers: HashMap<u32, (u128, Dim)>,
-    /// Animals a player fed into love (`Animal.loveCause`), with the guest it was by
-    /// connection (None: the host). Breeding credits them, wherever they are.
-    love_cause: HashMap<u32, Option<u32>>,
-    /// Mobs whose death (`LivingEntity.die`) has been handled.
-    /// Looked up per mob each tick: a fast hasher (never iterated).
-    died: horizon_client::fast_hash::FxHashSet<u32>,
+    mob_credit: world_state::MobCredit,
     /// Client-ticked block-entity animation state (`game/blocks/block_entity_anims.rs`).
     be_anims: horizon_client::block_entity_anim::BlockEntityAnims,
     /// Item being used (eaten): hotbar slot and ticks used.
@@ -1796,14 +1724,6 @@ struct Game<'a> {
     tool_highlight: horizon_client::hud_overlays::ToolHighlight,
     /// `Hud.autosaveIndicatorValue`.
     saving_indicator: horizon_client::hud_overlays::SavingIndicator,
-    /// This game's world is autosaving this tick (`MinecraftServer.isSaving`).
-    autosaving: bool,
-    /// `MinecraftServer.ticksUntilAutosave`: the ticks left before the next
-    /// autosave, counted down a tick at a time.
-    ticks_until_autosave: i64,
-    /// Autosaves that failed in a row since the last one that wrote the world: each is tried again
-    /// `AUTOSAVE_RETRY_TICKS` later (game/world/levels.rs), and only some are logged.
-    autosave_failures: u32,
     applied_modifiers: Vec<(String, String)>,
     /// `apply_equipment` has run for the player in place: its equipment
     /// modifiers (an empty set included, e.g. only a broken stack worn) are
@@ -1897,14 +1817,7 @@ struct Game<'a> {
     /// The world is the Debug preset (`Level.isDebug`, for every dimension): its blocks
     /// cannot be changed and nothing ticks.
     world_debug: bool,
-    /// A server's players on their way to another level, each waiting for
-    /// the destination to load around them.
-    server_trips: Vec<server_travel::Trip>,
-    /// Players a command sends to another level, once it has run.
-    level_teleports: Vec<server_travel::LevelTeleport>,
-    /// Teleports a command made inside a level, for `native_player_teleported`
-    /// once the player's move has reached their client (`leave_guest`).
-    teleport_notes: Vec<server_travel::TeleportNote>,
+    transfers: world_state::LevelTransfers,
     /// A server's levels other than the one in place (game/world/levels.rs).
     levels: levels::Levels,
     /// Which pass of a server tick runs (`tick_server`): the first one reads
@@ -1915,8 +1828,6 @@ struct Game<'a> {
     /// The respawn point when it is not the world spawn or a bed: a respawn
     /// anchor (`game/blocks/respawn_anchor.rs`).
     respawn_config: Option<respawn_anchor::RespawnConfig>,
-    /// The next enter_dimension call comes from an End portal.
-    end_portal_travel: bool,
     /// The open WinScreen (game/interface/win.rs).
     win: Option<win::Win>,
     end: end::EndState,
@@ -1935,16 +1846,7 @@ struct Game<'a> {
     queued_explosions: VecDeque<QueuedExplosion>,
     /// Falling models by state and selected-model slot list; cleared on pack/atlas replacement.
     falling_vertices: RefCell<FallingVertexCache>,
-    /// Scratch for one falling model's slot list, reused across the blocks of a frame.
-    falling_slots: RefCell<Vec<u32>>,
-    /// `falling` by network id, for the packets that name one (`mob_index::IdIndex`).
-    falling_index: mob_index::IdIndex,
-    /// `tnts` by network id, likewise.
-    tnt_index: mob_index::IdIndex,
-    /// `dropped` by network id, likewise.
-    dropped_index: mob_index::IdIndex,
-    /// `orbs` by network id, likewise.
-    orb_index: mob_index::IdIndex,
+    spatial: world_state::SpatialIndexes,
     falling: horizon_client::join_seq::JoinList<Box<FallingBlock>, false>,
     /// Blocks the server shows for a moment (`ClientboundAddTransientBlockPacket`).
     transient_blocks: transient_blocks::TransientBlocks,
@@ -2321,15 +2223,7 @@ struct Game<'a> {
     /// by id, a miss included (game/administration/structure_blocks.rs).
     structure_templates: HashMap<String, Option<structure_blocks::TemplateEntry>>,
     structure_spawns: horizon_client::mobs::spawn_selection::StructureSpawns,
-    /// The resolved batches and test functions of the open world.
-    test_defs: test_instances::Tests,
-    /// An empty registry after world open is authoritative, not a prepared-data lookup.
-    test_defs_snapshot: bool,
-    test_timelines: HashMap<Dim, (Vec<String>, Environment)>,
-    /// `GameTestBlockHighlightRenderer.markers`: block, text, removal time.
-    test_highlights: HashMap<(i32, i32, i32), (String, std::time::Instant)>,
-    /// `GameTestTicker.SINGLETON`: the game tests running on this server.
-    game_tests: game_tests::GameTests,
+    test_world: world_state::GameTestState,
     /// KeyboardHandler's debug key state (game/interface/debug_keys.rs), the physical
     /// keys held, and the debug renderers F3+B and F3+G switch on.
     debug_keys: horizon_client::debug_keys::DebugKeys,
@@ -2443,26 +2337,10 @@ struct Game<'a> {
     use_failed: bool,
     block_use_original: Vec<(Hand, Option<ItemStack>)>,
     level_outbox: turn_state::LevelOutbox,
-    /// `LivingEntity.recentKineticEnemies`: when each player (a guest, or the
-    /// window's own) last stabbed each entity this use.
-    stabbed: HashMap<(Option<u32>, u32), i64>,
-    /// The `stabbed` keys this use stabbed on a projectile: the spear_mobs
-    /// trigger counts only living entities among the stabbed.
-    stabbed_projectiles: HashSet<(Option<u32>, u32)>,
-    /// End crystals are also excluded from the living-entity count.
-    stabbed_crystals: HashSet<(Option<u32>, u32)>,
-    /// The other players the acting player's spear can reach this turn,
-    /// taken from the hub before it (`spear_players`).
-    stab_players: Vec<spear_players::StabPlayer>,
-    /// Spear stabs on players worked out in a guest's turn, landed once the
-    /// hub is back (`land_player_stabs`).
-    player_stabs: Vec<spear_players::StabBatch>,
+    kinetic: world_state::KineticHits,
     /// The movement a guest's client reported this tick
     /// (`ServerPlayer.getKnownMovement`), for their turn.
     known_movement: Vec3,
-    /// `LivingEntity.lastKineticHitFeedbackTime` of the entities that felt a
-    /// spear's hit (`spear::OWN` is this window's player), in game time.
-    kinetic_feedback: HashMap<i32, i64>,
     /// `ContainerOpenersCounter`: how many players (the host and the guests)
     /// have each chest open.
     lid_openers: HashMap<(i32, i32, i32), i32>,
@@ -2613,10 +2491,7 @@ struct Game<'a> {
     /// frame: set while a mod listens, so the frame after the last listener left clears them once.
     /// Each window's own, since splitscreen windows share the thread.
     players_posed: bool,
-    block_entity_tick_key: Option<block_entity_tick_items::Key>,
-    block_entity_tick_items: Option<Box<block_entity_tick_items::Scope>>,
-    /// Shapes a block entity published from inside its own tick (`block_entity_tick_shapes`).
-    block_entity_tick_shapes: Option<Box<block_entity_tick_shapes::Scope>>,
+    block_entity_tick: world_state::BlockEntityTick,
     wasm_dispatch_failures: horizon_mod_runtime::dispatch_failures::DispatchFailures,
 }
 use horizon_gameplay::{dim::Dim, permission_service};
@@ -3566,7 +3441,8 @@ impl Game<'_> {
         let environment = match &self.remote {
             Some(remote) => remote.level_data.environment.as_ref().map(|own| &own.base),
             None => self
-                .test_timelines
+                .test_world
+                .timelines
                 .get(&self.dim)
                 .map(|(_, env)| env)
                 .or_else(|| {
@@ -6817,11 +6693,11 @@ impl Game<'_> {
             .respawn_elsewhere
             .as_ref()
             .map(respawn_anchor::RespawnConfig::from_saved);
-        self.spawn_origin = None;
-        self.spawn_hook_fired = false;
-        self.spawn_hook_cancelled = false;
-        self.spawn_spiral = Default::default();
-        self.player_spawn = None;
+        self.spawn_search.origin = None;
+        self.spawn_search.hook_fired = false;
+        self.spawn_search.hook_cancelled = false;
+        self.spawn_search.spiral = Default::default();
+        self.spawn_search.player = None;
         self.creatures.reset_trader();
         self.creatures.cat = Default::default();
         self.creatures.custom_spawners.clear();
@@ -6881,9 +6757,8 @@ impl Game<'_> {
     /// state's locator, which is the last live reference to the bundle after the streaming and the
     /// server thread let go. They are dropped here, before the heaps collect (#19332).
     pub(super) fn give_back_memory_after_world_close(&mut self) {
-        self.release_when_settled = false;
-        self.release_last_unload = None;
-        self.applied_far_distance = 0;
+        self.arrival.release = Default::default();
+        self.arrival.applied_far_distance = 0;
         // Dropped before forgetting the cache, or the bundle outlives the world.
         self.end.set_locator(None);
         if !self.options.split_guest {
@@ -6918,8 +6793,8 @@ impl Game<'_> {
         self.world_writes.clear_error();
         // Every write is finished: a failed guest file or a deferred "saved" of this world must
         // not carry into the next one.
-        self.player_autosaves = Default::default();
-        self.pending_autosave_notification = false;
+        self.autosave.players = Default::default();
+        self.autosave.notify = false;
         self.session_lock = None;
         self.clear_world_parts();
         self.world_adopted = false;
@@ -6947,7 +6822,7 @@ impl Game<'_> {
         self.clear_entities();
         self.set_screen(Screen::Playing);
         self.clear_lod();
-        self.lod_first_load = false;
+        self.far.first_load = false;
         self.pending_uploads.clear();
         if let Some(r) = self.renderer.as_mut() {
             r.release_world_memory(self.world.layout());
@@ -6975,7 +6850,7 @@ impl Game<'_> {
         self.clear_pending_mob_actions();
         self.stand_draws.get_mut().clear();
         self.mobs.clear();
-        self.last_hurt_by_player.clear();
+        self.mob_credit.last_hurt_by_player.clear();
         self.dropped.clear();
         self.orbs.clear();
         self.orb_grid.invalidate();
@@ -12420,22 +12295,8 @@ impl<'a> Game<'a> {
             panorama_rotation: Default::default(),
             world,
             streaming,
-            lod: None,
-            lod_request: None,
-            lod_source_attempted: false,
-            lod_cache_invalidated: false,
-            lod_cache_validated: false,
-            lod_first_load: false,
-            far_beacons: HashMap::new(),
-            lod_observe: Default::default(),
-            lod_level: None,
-            lod_covered_at: None,
-            view_arrival: Default::default(),
-            view_arriving: false,
-            release_when_settled: false,
-            release_last_unload: None,
-            trimmed_at: Instant::now(),
-            applied_far_distance: 0,
+            far: Default::default(),
+            arrival: Default::default(),
             options,
             command_harness_scheduled_tick_range: false,
             player: None,
@@ -12586,8 +12447,7 @@ impl<'a> Game<'a> {
             save,
             pending_provenance_saves: Vec::new(),
             level,
-            player_autosaves: Default::default(),
-            pending_autosave_notification: false,
+            autosave: Default::default(),
             world_writes: Default::default(),
             session_lock: None,
             world_adopted: false,
@@ -12634,14 +12494,7 @@ impl<'a> Game<'a> {
             creation_job: None,
             loading_progress_at: None,
             moving_pistons_stale: false,
-            spawn_origin: None,
-            spawn_hook_fired: false,
-            spawn_hook_cancelled: false,
-            world_spawn_pending: false,
-            spawn_spiral: Default::default(),
-            player_spawn: None,
-            pending_spawns: Vec::new(),
-            spawn_wait: Vec::new(),
+            spawn_search: Default::default(),
             mobs: Default::default(),
             stand_states: Default::default(),
             mob_index: Default::default(),
@@ -12652,10 +12505,7 @@ impl<'a> Game<'a> {
             attack_ticks: 100,
             attack_item: None,
             attack_item_broken: false,
-            last_hurt_by_player: HashMap::new(),
-            lead_killers: HashMap::new(),
-            love_cause: HashMap::new(),
-            died: Default::default(),
+            mob_credit: Default::default(),
             be_anims: {
                 let mut anims = horizon_client::block_entity_anim::BlockEntityAnims::default();
                 anims.classify(registry);
@@ -12686,10 +12536,6 @@ impl<'a> Game<'a> {
             titles: Default::default(),
             tool_highlight: Default::default(),
             saving_indicator: Default::default(),
-            autosaving: false,
-            // `computeNextAutosaveInterval` at the clock's 20 ticks a second.
-            ticks_until_autosave: 6000,
-            autosave_failures: 0,
             applied_modifiers: Vec::new(),
             equipment_modifiers_applied: false,
             experience: Experience::default(),
@@ -12739,14 +12585,11 @@ impl<'a> Game<'a> {
             owner_migration: None,
             world_flat: false,
             world_debug: false,
-            server_trips: Vec::new(),
-            level_teleports: Vec::new(),
-            teleport_notes: Vec::new(),
+            transfers: Default::default(),
             levels: Default::default(),
             level_pass: Default::default(),
             portals: Default::default(),
             respawn_config: None,
-            end_portal_travel: false,
             win: None,
             end: Default::default(),
             block_ticks: Ticks::new(0),
@@ -12759,11 +12602,7 @@ impl<'a> Game<'a> {
             level_events: Vec::new(),
             queued_explosions: VecDeque::new(),
             falling_vertices: Default::default(),
-            falling_slots: Default::default(),
-            falling_index: Default::default(),
-            tnt_index: Default::default(),
-            dropped_index: Default::default(),
-            orb_index: Default::default(),
+            spatial: Default::default(),
             falling: Default::default(),
             transient_blocks: Default::default(),
             paintings: Default::default(),
@@ -12865,9 +12704,7 @@ impl<'a> Game<'a> {
             tnts: Default::default(),
             hoppers: Default::default(),
             transactions: Default::default(),
-            block_entity_tick_key: None,
-            block_entity_tick_items: None,
-            block_entity_tick_shapes: None,
+            block_entity_tick: Default::default(),
             wasm_dispatch_failures: horizon_mod_runtime::dispatch_failures::DispatchFailures,
             contents_changing: Vec::new(),
             mod_screen: None,
@@ -12960,11 +12797,7 @@ impl<'a> Game<'a> {
             command_block_screen: None,
             block_editor: None,
             structure_templates: HashMap::new(),
-            test_defs: Default::default(),
-            test_defs_snapshot: false,
-            test_timelines: HashMap::new(),
-            test_highlights: HashMap::new(),
-            game_tests: game_tests::GameTests::default(),
+            test_world: Default::default(),
             #[cfg(feature = "friends")]
             friends: None,
             social: Default::default(),
@@ -13025,13 +12858,8 @@ impl<'a> Game<'a> {
             use_failed: false,
             block_use_original: Vec::new(),
             level_outbox: Default::default(),
-            stabbed: HashMap::new(),
-            stabbed_projectiles: HashSet::new(),
-            stabbed_crystals: HashSet::new(),
-            stab_players: Vec::new(),
-            player_stabs: Vec::new(),
+            kinetic: Default::default(),
             known_movement: Vec3::ZERO,
-            kinetic_feedback: HashMap::new(),
             lid_openers: HashMap::new(),
             lan_acting: None,
             acting_abilities: None,

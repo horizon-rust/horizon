@@ -144,7 +144,7 @@ impl Game<'_> {
         if let Some(serving) = self.serving.as_ref() {
             serving.forget_terrain(&ids);
         }
-        if self.lod.is_some() || self.lod_request.is_some() {
+        if self.far.tiles.is_some() || self.far.request.is_some() {
             self.clear_lod();
         }
         let native_world = horizon_client::save::is_native_world(&self.world_root);
@@ -215,14 +215,14 @@ impl Game<'_> {
         // The world spawn is found again, in the new terrain.
         self.level.world_spawn = None;
         self.level.spawn = None;
-        self.world_spawn_pending = true;
+        self.spawn_search.world_pending = true;
         self.level.world_spawn_dimension = None;
         self.spawn = None;
-        self.spawn_origin = None;
-        self.spawn_hook_fired = false;
-        self.spawn_hook_cancelled = false;
-        self.spawn_spiral = Default::default();
-        self.player_spawn = None;
+        self.spawn_search.origin = None;
+        self.spawn_search.hook_fired = false;
+        self.spawn_search.hook_cancelled = false;
+        self.spawn_search.spiral = Default::default();
+        self.spawn_search.player = None;
         // The mods are told only of a reset that was carried out: a failure is returned and logged, and asking
         // again repeats it.
         if !failed.is_empty() {

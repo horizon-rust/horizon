@@ -444,7 +444,8 @@ fn run_output(family: Family, output: Output) {
                         }
                         game.mobs.push(mob);
                     }
-                    game.last_hurt_by_player
+                    game.mob_credit
+                        .last_hurt_by_player
                         .insert(71, super::super::combat::PlayerCredit(99));
                     let rows: Vec<_> = game.mobs.iter().map(|m| (m.id, m.join)).collect();
                     VALUE
@@ -598,7 +599,10 @@ fn run_output(family: Family, output: Output) {
                             .unwrap(),
                         Some(expected_value)
                     );
-                    assert_eq!(game.last_hurt_by_player.get(&71).map(|c| c.0), Some(99));
+                    assert_eq!(
+                        game.mob_credit.last_hurt_by_player.get(&71).map(|c| c.0),
+                        Some(99)
+                    );
                     assert_eq!(game.world.attachment_syncs, syncs);
                     assert_eq!(game.world.path_writes, writes);
                     assert_eq!(game.world.random.clone().next_long(), expected_draw);

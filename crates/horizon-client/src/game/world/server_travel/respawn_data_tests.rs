@@ -124,7 +124,7 @@ fn a_world_spawn_set_in_the_nether_respawns_the_guest_there() {
     });
     game.guest_respawn(CONN);
     assert_eq!(guest(&game).dimension, "minecraft:the_nether");
-    let trip = game.server_trips.iter().find(|t| t.is(CONN));
+    let trip = game.transfers.server_trips.iter().find(|t| t.is(CONN));
     assert_eq!(
         trip.map(|t| t.dim),
         Some(Dim::Nether),

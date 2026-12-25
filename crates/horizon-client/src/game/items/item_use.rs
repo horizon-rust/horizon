@@ -174,7 +174,7 @@ impl Game<'_> {
         let info = self.items().get(&stack.item);
         if stack.carries_component(info, "minecraft:kinetic_weapon") {
             let actor = self.lan_acting;
-            self.stabbed.retain(|(who, _), _| *who != actor);
+            self.kinetic.stabbed.retain(|(who, _), _| *who != actor);
         }
         // `LivingEntity.startUsingItem`: `causeUseVibration(ITEM_INTERACT_START)`
         // when the use effects of the stack ask for interaction vibrations.

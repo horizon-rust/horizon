@@ -301,7 +301,7 @@ impl Game<'_> {
             });
             return Ok(());
         }
-        self.pending_autosave_notification = false;
+        self.autosave.notify = false;
         if self.integrated.is_some() {
             // Minecraft.disconnect: the client logs out before its server halts.
             self.client_logging_out();
@@ -377,7 +377,7 @@ impl Game<'_> {
         if self.pending_save.is_some() {
             return Err("a world save is already in progress".into());
         }
-        self.pending_autosave_notification = false;
+        self.autosave.notify = false;
         if all {
             self.world
                 .modified

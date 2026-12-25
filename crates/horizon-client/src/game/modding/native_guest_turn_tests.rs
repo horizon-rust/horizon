@@ -1982,7 +1982,8 @@ fn an_interrupted_swap_takes_both_records_out_of_play_at_the_outer_turns_end() {
                 let inner = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     game.as_guest(13, |game| {
                         let dimension = game.dim.id().to_owned();
-                        game.teleport_notes
+                        game.transfers
+                            .teleport_notes
                             .push(super::server_travel::TeleportNote {
                                 conn: 13,
                                 uuid: 13,

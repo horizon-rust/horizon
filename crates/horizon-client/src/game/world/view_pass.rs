@@ -635,7 +635,8 @@ pub(in crate::game) mod tests {
     /// Sends the viewer (connection 2) into level `dim` at `at`, as `/tp` into another level
     /// does (`ServerPlayer.teleport(TeleportTransition)`).
     fn travel(game: &mut Game<'_>, dim: Dim, at: [f64; 3]) {
-        game.level_teleports
+        game.transfers
+            .teleports
             .push(crate::game::server_travel::LevelTeleport {
                 conn: 2,
                 dim,

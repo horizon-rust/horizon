@@ -504,7 +504,8 @@ impl Game<'_> {
                 }
             }
             for (conn, at, rotation, mount) in players {
-                game.level_teleports
+                game.transfers
+                    .teleports
                     .push(super::server_travel::LevelTeleport {
                         conn,
                         dim: destination,

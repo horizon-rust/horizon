@@ -543,7 +543,7 @@ fn serve(game: &mut Game<'_>) -> u16 {
     crate::game::regions::tests::REGIONS_FORCED.with(|f| f.set(true));
     game.set_allow_commands(true);
     // The ticks run as fast as the machine does: no autosave in the middle of the test.
-    game.ticks_until_autosave = i64::MAX / 2;
+    game.autosave.ticks_until = i64::MAX / 2;
     let net = horizon_client::lan::NetConfig::loopback(0, "regions".into(), 8);
     let settings = crate::game::lan::LanSettings {
         port: 0,
@@ -885,7 +885,7 @@ fn serve_by_regions<'a>(
     horizon_client::parallel::set_setting(horizon_client::graphics::ParallelTickMode::On);
     crate::game::regions::tests::REGIONS_FORCED.with(|f| f.set(true));
     game.set_allow_commands(true);
-    game.ticks_until_autosave = i64::MAX / 2;
+    game.autosave.ticks_until = i64::MAX / 2;
     let net = horizon_client::lan::NetConfig::loopback(0, "regions".into(), 8);
     let settings = crate::game::lan::LanSettings {
         port: 0,

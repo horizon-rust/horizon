@@ -2248,19 +2248,19 @@ impl Game<'_> {
             "distance": self.settings.horizon.lod_distance,
             "effective_distance": self.lod_distance(),
             "terrain_distance": self.terrain_distance(),
-            "source": if self.lod.is_none() { "none" } else if self.integrated.is_some() { "integrated" } else if self.server_far_terrain().is_some() { "server" } else if self.remote.is_some() { "server-terrain" } else { "local" },
-            "source_attempted": self.lod_source_attempted,
-            "active_tiles": self.lod.as_ref().map_or(0, |lod| lod.stats().0),
-            "cached_tiles": self.lod.as_ref().map_or(0, |lod| lod.stats().1),
+            "source": if self.far.tiles.is_none() { "none" } else if self.integrated.is_some() { "integrated" } else if self.server_far_terrain().is_some() { "server" } else if self.remote.is_some() { "server-terrain" } else { "local" },
+            "source_attempted": self.far.source_attempted,
+            "active_tiles": self.far.tiles.as_ref().map_or(0, |lod| lod.stats().0),
+            "cached_tiles": self.far.tiles.as_ref().map_or(0, |lod| lod.stats().1),
             "far_detail": self.settings.horizon.far_detail.name(),
             "resident_quads": self.renderer.as_ref().map_or(0, |r| r.lod_quads()),
             "levels": self.renderer.as_ref().map_or_else(Vec::new, |r| r.lod_levels()),
-            "pending_observations": self.lod_observe.len(),
-            "refined_samples": self.lod.as_ref().map_or(0, |lod| lod.refined_samples()),
-            "tile_samples_done": self.lod.as_ref().map_or(0, |lod| lod.counters().tile_samples),
-            "detail_chunks_done": self.lod.as_ref().map_or(0, |lod| lod.counters().detail_chunks),
-            "mesh_digest": self.lod.as_ref().and_then(|lod| lod.mesh_digest()),
-            "mesh_jobs_queued": self.lod.as_ref().map_or(0, |lod| lod.counters().mesh_jobs),
+            "pending_observations": self.far.observe.len(),
+            "refined_samples": self.far.tiles.as_ref().map_or(0, |lod| lod.refined_samples()),
+            "tile_samples_done": self.far.tiles.as_ref().map_or(0, |lod| lod.counters().tile_samples),
+            "detail_chunks_done": self.far.tiles.as_ref().map_or(0, |lod| lod.counters().detail_chunks),
+            "mesh_digest": self.far.tiles.as_ref().and_then(|lod| lod.mesh_digest()),
+            "mesh_jobs_queued": self.far.tiles.as_ref().map_or(0, |lod| lod.counters().mesh_jobs),
         });
         // The other players' cracks this client draws (LevelRenderer.destroyingBlocks).
         let destroying: Vec<_> = self
@@ -2348,14 +2348,15 @@ impl Game<'_> {
         // Parallel Tick: the setting, whether the next tick shares its work, and Auto's state.
         let (setting, on, auto) = horizon_client::parallel::status();
         status["parallel_tick"] = json!({ "setting": setting, "on": on, "auto": auto });
-        let (target, sampled) = self.lod.as_ref().map_or((0, 0), |lod| lod.progress());
+        let (target, sampled) = self.far.tiles.as_ref().map_or((0, 0), |lod| lod.progress());
         status["lod"]["target_tiles"] = target.into();
         status["lod"]["sampled_target_tiles"] = sampled.into();
-        let (kept, kept_bytes) = self.lod.as_ref().map_or((0, 0), |lod| lod.kept());
+        let (kept, kept_bytes) = self.far.tiles.as_ref().map_or((0, 0), |lod| lod.kept());
         status["lod"]["kept_tiles"] = kept.into();
         status["lod"]["kept_mb"] = (kept_bytes >> 20).into();
         let (wanted, refined) = self
-            .lod
+            .far
+            .tiles
             .as_ref()
             .map_or((0, 0), |lod| lod.detail_progress());
         status["lod"]["detail_target_columns"] = wanted.into();

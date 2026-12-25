@@ -185,7 +185,8 @@ fn queued_level_teleport_moves_the_player_row_and_later_writes_stay_in_the_desti
         let host: &mut dyn ServerHost = game;
         VALUE.set(host, Holder::Player(12), 21).unwrap();
         let before = snapshot(game, Dim::Overworld);
-        game.level_teleports
+        game.transfers
+            .teleports
             .push(crate::game::server_travel::LevelTeleport {
                 conn: 12,
                 dim: Dim::Nether,

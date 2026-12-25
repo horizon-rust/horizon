@@ -878,7 +878,7 @@ impl Game<'_> {
             };
             (renderer, cpu_bytes)
         });
-        let far = self.lod.as_ref().map(|lod| {
+        let far = self.far.tiles.as_ref().map(|lod| {
             let ((active, cached), (kept, kept_bytes)) = (lod.stats(), lod.kept());
             let tiles = FarTiles {
                 active,

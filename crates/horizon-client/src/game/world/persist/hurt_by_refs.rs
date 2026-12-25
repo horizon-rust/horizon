@@ -34,6 +34,7 @@ impl Game<'_> {
     pub(in crate::game) fn put_last_hurt_by_mob(&self, m: &Mob, tag: &mut Tag) {
         let Tag::Compound(c) = tag else { return };
         let credit_uuid = self
+            .mob_credit
             .last_hurt_by_player
             .get(&m.id)
             .map(|credit| horizon_client::lan::playerdata::uuid_ints(credit.0));
@@ -127,10 +128,10 @@ impl Game<'_> {
             .iter()
             .filter(|m| m.ai.last_hurt_by_player > 0)
             .filter_map(|m| Some((m.id, m.ai.last_hurt_by_player_ref?)))
-            .filter(|(id, _)| !self.last_hurt_by_player.contains_key(id))
+            .filter(|(id, _)| !self.mob_credit.last_hurt_by_player.contains_key(id))
             .collect();
         for (id, uuid) in restored {
-            self.last_hurt_by_player.insert(
+            self.mob_credit.last_hurt_by_player.insert(
                 id,
                 crate::game::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(uuid)),
             );

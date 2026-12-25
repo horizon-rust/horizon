@@ -268,7 +268,10 @@ impl Game<'_> {
     pub(super) fn active_tests(&self) -> Option<&Tests> {
         match &self.remote {
             Some(remote) => remote.level_data.tests.as_ref(),
-            None => self.test_defs_snapshot.then_some(&self.test_defs),
+            None => self
+                .test_world
+                .defs_snapshot
+                .then_some(&self.test_world.defs),
         }
     }
 
@@ -340,8 +343,8 @@ impl Game<'_> {
             .entry("minecraft:test_instance".into())
             .or_default()
             .ids = ids;
-        self.test_defs = tests;
-        self.test_defs_snapshot = true;
+        self.test_world.defs = tests;
+        self.test_world.defs_snapshot = true;
         Ok(())
     }
     fn read_test_def(&self, id: &str) -> Option<TestDef> {
@@ -395,7 +398,8 @@ impl Game<'_> {
     pub(super) fn highlight_test_pos(&mut self, absolute: [i32; 3], relative: [i32; 3]) {
         let text = format!("{}, {}, {}", relative[0], relative[1], relative[2]);
         let until = std::time::Instant::now() + std::time::Duration::from_millis(10_000);
-        self.test_highlights
+        self.test_world
+            .highlights
             .insert((absolute[0], absolute[1], absolute[2]), (text, until));
     }
 
@@ -413,9 +417,12 @@ impl Game<'_> {
         // `GameTestBlockHighlightRenderer.emitGizmos`: expired highlights go,
         // the rest are a green box with the relative position over it.
         let now = std::time::Instant::now();
-        self.test_highlights.retain(|_, (_, until)| now <= *until);
+        self.test_world
+            .highlights
+            .retain(|_, (_, until)| now <= *until);
         let mut markers: Vec<(_, _, u32)> = self
-            .test_highlights
+            .test_world
+            .highlights
             .iter()
             .map(|(&pos, (text, _))| ([pos.0, pos.1, pos.2], text.clone(), HIGHLIGHT_FILL))
             .collect();
@@ -804,7 +811,7 @@ impl Game<'_> {
         self.clear_error_markers(pos);
         // GameTestTicker.SINGLETON.clear(), FailedTestTracker.forgetFailedTests().
         self.clear_game_tests();
-        self.game_tests.failed.clear();
+        self.test_world.tests.failed.clear();
         let Some(block) = self.test_instance_at(pos) else {
             return;
         };
@@ -819,7 +826,7 @@ impl Game<'_> {
             "test_instance_block.starting",
             &[Text::literal(key.clone())],
         ));
-        let id = self.game_tests.next_id();
+        let id = self.test_world.tests.next_id();
         let info = Info::new(id, key, def, Some(pos), self.dim, rotation);
         self.track_and_start_runner(vec![info], false, None, false);
     }

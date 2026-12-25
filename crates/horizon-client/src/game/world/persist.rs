@@ -1976,14 +1976,14 @@ impl Game<'_> {
         self.persist.raw.remove(&id);
         self.persist.no_physics.remove(&id);
         self.persist.unsaved.remove(&id);
-        self.last_hurt_by_player.remove(&id);
+        self.mob_credit.last_hurt_by_player.remove(&id);
     }
     /// Detach a travelling entity without discarding its in-memory attachments.
     pub(super) fn detach_entity(&mut self, id: u32) {
         self.persist.score_destroyed.remove(&id);
         self.preserve_hurt_by_uuid_on_departure(id);
         self.persist.raw.remove(&id);
-        self.last_hurt_by_player.remove(&id);
+        self.mob_credit.last_hurt_by_player.remove(&id);
     }
     /// The compound a crystal or the dragon was loaded with, found again by type
     /// and position.
@@ -2988,19 +2988,24 @@ impl Game<'_> {
             .retain(|id, _| alive.contains(id));
         self.persist.score_destroyed.retain(|id| alive.contains(id));
         if self.levels.parked.is_empty() {
-            self.died.retain(|id| alive.contains(id));
-            self.love_cause.retain(|id, _| alive.contains(id));
-            self.last_hurt_by_player.retain(|id, _| alive.contains(id));
+            self.mob_credit.died.retain(|id| alive.contains(id));
+            self.mob_credit
+                .love_cause
+                .retain(|id, _| alive.contains(id));
+            self.mob_credit
+                .last_hurt_by_player
+                .retain(|id, _| alive.contains(id));
             self.stand_states.retain(|id, _| alive.contains(id));
         } else {
             let parked_alive = self.parked_live_entity_ids();
             let keep = |id: &u32| alive.contains(id) || parked_alive.contains(id);
-            self.died.retain(keep);
-            self.love_cause.retain(|id, _| keep(id));
-            self.last_hurt_by_player.retain(|id, _| keep(id));
+            self.mob_credit.died.retain(keep);
+            self.mob_credit.love_cause.retain(|id, _| keep(id));
+            self.mob_credit.last_hurt_by_player.retain(|id, _| keep(id));
             self.stand_states.retain(|id, _| keep(id));
         }
-        self.lead_killers
+        self.mob_credit
+            .lead_killers
             .retain(|id, (_, dim)| *dim != self.dim || alive.contains(id));
         self.portals.entities.retain(|id, _| alive.contains(id));
     }

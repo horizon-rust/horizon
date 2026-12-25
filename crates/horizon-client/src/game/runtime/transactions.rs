@@ -451,7 +451,7 @@ impl Game<'_> {
     }
     /// Opens a transaction and gives back its write and close tokens.
     fn open_storage_transaction(&mut self) -> (u64, u64) {
-        if let Some(scope) = &mut self.block_entity_tick_items {
+        if let Some(scope) = &mut self.block_entity_tick.items {
             scope.open_transaction();
         }
         self.tick_shapes_open_transaction();
@@ -470,7 +470,7 @@ impl Game<'_> {
         });
         #[cfg(test)]
         self.trace_storage_attempt("open".into());
-        if let Some(key) = &mut self.block_entity_tick_key {
+        if let Some(key) = &mut self.block_entity_tick.key {
             key.unbalanced = true;
         }
         (token, close_token)
@@ -586,11 +586,11 @@ impl Game<'_> {
     fn close_level(&mut self, mut level: Level, commit: bool) {
         let departed = std::mem::take(&mut level.departed);
         level.settle_staged(commit);
-        if let Some(scope) = &mut self.block_entity_tick_items {
+        if let Some(scope) = &mut self.block_entity_tick.items {
             scope.close_transaction(commit);
         }
         self.tick_shapes_close_transaction(commit);
-        if let Some(key) = &mut self.block_entity_tick_key {
+        if let Some(key) = &mut self.block_entity_tick.key {
             key.unbalanced = self.transactions.len() != key.transaction_depth;
         }
         let lifetimes = std::mem::take(&mut level.lifetimes);
@@ -1166,7 +1166,7 @@ impl Game<'_> {
                 needs_sync: mob.needs_sync,
                 death_time: mob.death_time,
                 death_canceled: mob.death_canceled,
-                processed: self.died.contains(&id),
+                processed: self.mob_credit.died.contains(&id),
             });
         }
     }
@@ -1780,9 +1780,9 @@ impl Game<'_> {
                 mob.death_time = kept.death_time;
                 mob.death_canceled = kept.death_canceled;
                 if kept.processed {
-                    self.died.insert(id);
+                    self.mob_credit.died.insert(id);
                 } else {
-                    self.died.remove(&id);
+                    self.mob_credit.died.remove(&id);
                 }
             }
         }
