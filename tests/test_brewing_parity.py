@@ -1,11 +1,11 @@
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.environment import patched_environment
 from tools import test_brewing_parity as brewing
 
 
@@ -24,7 +24,7 @@ class BrewingCases(unittest.TestCase):
         }))
 
         def cases(*flags):
-            with patch.object(brewing.lab, 'RESOURCES', root), patch.dict(os.environ), \
+            with patch.object(brewing.lab, 'RESOURCES', root), patched_environment(), \
                     patch.object(sys, 'argv', ['brewing', '--no-tick', *flags]):
                 path, _ = brewing.make_cases(root)
                 return path.read_text().splitlines()
