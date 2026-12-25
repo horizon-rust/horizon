@@ -32,6 +32,8 @@ horizon-client-render = { path = "../horizon-client-render" }
 horizon-command = { path = "../horizon-command" }
 horizon-items = { path = "../horizon-items" }
 horizon-core = { path = "../horizon-core" }
+# Counting a section's packed ids for the chunk encoder.
+horizon-simd = { path = "../horizon-simd" }
 # The server thread ahead of the workers (MinecraftServer.spin's Thread.setPriority).
 horizon-optifine = { path = "../horizon-optifine" }
 horizon-threads = { path = "../horizon-threads" }
@@ -140,6 +142,8 @@ test-residency-observer = []
 test-account-status = []
 # Explicit anticheat elapsed time for game fixtures only.
 test-anticheat-clock = []
+# Region writes that fail or wait, for the game tests only.
+test-failing-writes = []
 default = ["audio", "controllers"]
 # Dev-only: the ignored tracker-send benchmark uses the executable's allocator.
 tracker-send-bench = []
@@ -188,6 +192,10 @@ path = "../horizon-client/examples/gen_light_bench.rs"
 [[example]]
 name = "distant_mesh_bench"
 path = "../horizon-client/examples/distant_mesh_bench.rs"
+
+[[example]]
+name = "far_terrain_bench"
+path = "../horizon-client/examples/far_terrain_bench.rs"
 
 [[example]]
 name = "streaming_churn_bench"

@@ -42,7 +42,7 @@ mod backup_recovery;
 pub(in crate::game) mod ban_screen;
 mod biome_regions;
 mod missing_mods;
-mod safe_mode;
+pub(in crate::game) mod safe_mode;
 pub(crate) use missing_mods::is_missing_mods_refusal;
 pub(super) mod events;
 mod management;
@@ -449,7 +449,7 @@ impl ForceUpgrade {
 fn force_upgrade_existing_world(
     world_dir: &Path,
     upgrade: ForceUpgrade,
-    _lock: horizon_client::save::SessionLock,
+    _lock: &horizon_client::save::SessionLock,
 ) -> Result<()> {
     // A native world is refused before anything reads or writes it further: its
     // `level.dat` is a guard, not level data to upgrade. The caller holds the
@@ -2406,6 +2406,23 @@ fn give_back_due(empty_since: Option<Instant>, given_back: usize, now: Instant) 
     })
 }
 
+/// Whether a pass of [`GIVE_BACK_AFTER`] is due at `now`. While the server is `busy` (a player on,
+/// or a `/pregen` task, paused or not, whose chunks still ask for the structure starts the last
+/// pass drops) none is, and the wait starts over.
+fn empty_pass_due(
+    empty_since: &mut Option<Instant>,
+    given_back: &mut usize,
+    busy: bool,
+    now: Instant,
+) -> bool {
+    if busy {
+        *empty_since = None;
+        *given_back = 0;
+        return false;
+    }
+    give_back_due(Some(*empty_since.get_or_insert(now)), *given_back, now)
+}
+
 /// `MinecraftServer.tickServer`'s pause-when-empty count. `pause_after` is its
 /// `pauseWhenEmptySeconds() * 20`; while that is above 0, a tick with no player and no
 /// `/tick sprint` running (`ServerTickRateManager.isSprinting`) adds one to `empty_ticks`, and any
@@ -2585,13 +2602,10 @@ impl Game<'_> {
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
         let level_data_step = startup::step("server.level_data");
         // Main.main's `validateAndCreateAccess`, before anything reads or writes the world: a
-        // world holding a symbolic link is refused, so no write goes through one.
+        // world holding a symbolic link is refused, so no write goes through one, and so is a
+        // world another server has open.
         horizon_client::title::world_management::validate_world_folder(&world_dir)?;
-        let upgrade = force_upgrade
-            .map(|upgrade| {
-                horizon_client::save::SessionLock::acquire(&world_dir).map(|lock| (upgrade, lock))
-            })
-            .transpose()?;
+        let lock = horizon_client::save::SessionLock::acquire(&world_dir)?;
         // A native world has no `level.dat_old` recovery to run: its guard and
         // stores are validated read-only first, and only a genuinely new world
         // gets fresh generator settings written. A new world's pack selection
@@ -2624,8 +2638,8 @@ impl Game<'_> {
         };
         let initial_packs = captured_packs.into_inner();
         drop(level_data_step);
-        if let Some((upgrade, lock)) = upgrade.filter(|_| !new_world) {
-            force_upgrade_existing_world(&world_dir, upgrade, lock)?;
+        if let Some(upgrade) = force_upgrade.filter(|_| !new_world) {
+            force_upgrade_existing_world(&world_dir, upgrade, &lock)?;
         }
         // Main.main: the warning, then the safe selection the world loads with (`safe_mode`).
         let safe_mode = safe_mode
@@ -2751,6 +2765,10 @@ impl Game<'_> {
         lists.enforce_whitelist = props.enforce_whitelist;
         lists.op_level = props.op_permission_level;
         lists.player_idle_timeout = props.player_idle_timeout;
+        self.regions.global.idle_minutes.store(
+            props.player_idle_timeout,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let lists = Arc::new(Mutex::new(lists));
         self.server_lists = Some(lists.clone());
         // Load `[entities]` before mod startup hooks and level opens so mods reading or
@@ -2765,7 +2783,7 @@ impl Game<'_> {
         // The mods' common and server configs, read before the server starts.
         self.native_configs_server_start(&world_dir, true);
         if !new_world {
-            biome_regions::choose(&world_dir)?;
+            biome_regions::choose(&world_dir, &lock)?;
         }
         // Read before the levels are made: each one's block ticks take it (`Levels::new_ticks`).
         self.levels
@@ -2816,7 +2834,10 @@ impl Game<'_> {
             Arc::new(crate::game::api_values::game_rule_registry()),
         )?
         .with_feature_seed_salt(feature_seed_salt)
-        .with_structure_seed_salt(structure_seed_salt);
+        .with_structure_seed_salt(structure_seed_salt)
+        // Keep the original guard until safe mode has saved or rolled back, even
+        // if preparation drops the request or the prepared world on error.
+        .with_session_lock(lock.clone());
         request.initial_packs = initial_packs;
         drop(before_world_step);
         let prepared = self.prepare_world_and_rules(request)?;
@@ -2838,6 +2859,7 @@ impl Game<'_> {
         if let Some(safe_mode) = safe_mode {
             safe_mode.keep(self);
         }
+        drop(lock);
         // Two mods take over one vanilla root and no `command-override` line picks one.
         let conflicts = self.native_commands.conflicts();
         if !conflicts.is_empty() {
@@ -3384,12 +3406,7 @@ impl Game<'_> {
             {
                 host.hub.send_low_disk_space_warning();
             }
-            // `PlayerList.tick` reads `MinecraftServer.playerIdleTimeout`
-            // every tick, so `/setidletimeout` changes it while the server runs.
-            let idle_timeout = state.lists.lock().unwrap().player_idle_timeout;
-            if idle_timeout > 0 {
-                self.kick_idle(idle_timeout);
-            }
+            self.kick_idle_players();
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
             let took = tick_start.elapsed();
             self.clock.record(took);
@@ -3525,20 +3542,15 @@ impl Game<'_> {
     /// server sits near what it took at the start rather than at its busiest.
     /// The last pass also drops the structure starts the generators keep: nobody is near them,
     /// and the starts of every chunk players had visited since the start stayed otherwise.
-    /// While players are on, the threads give back what their heaps hold free every
-    /// [`RELEASE_WHILE_BUSY`].
+    /// While players are on or a `/pregen` task is left, the threads give back what their heaps
+    /// hold free every [`RELEASE_WHILE_BUSY`].
     fn give_memory_back_when_empty(&self, state: &mut ServerState, players: usize, now: Instant) {
-        if players > 0 {
-            state.empty_since = None;
-            state.given_back = 0;
-            if now.duration_since(state.released_at) >= RELEASE_WHILE_BUSY {
+        let busy = players > 0 || self.pregen_level().is_some();
+        if !empty_pass_due(&mut state.empty_since, &mut state.given_back, busy, now) {
+            if busy && now.duration_since(state.released_at) >= RELEASE_WHILE_BUSY {
                 state.released_at = now;
                 horizon_threads::release_everywhere();
             }
-            return;
-        }
-        let since = *state.empty_since.get_or_insert(now);
-        if !give_back_due(Some(since), state.given_back, now) {
             return;
         }
         state.given_back += 1;
@@ -3647,6 +3659,17 @@ impl Game<'_> {
             .into_iter()
             .map(|(uuid, _)| uuid)
             .collect()
+    }
+
+    /// The players this game holds, idle longer than the timeout, are kicked: at the end of each tick of the
+    /// server's own game and of every region. `PlayerList.tick` reads `MinecraftServer.playerIdleTimeout` every
+    /// tick, so `/setidletimeout` changes it while the server runs.
+    pub(in crate::game) fn kick_idle_players(&mut self) {
+        // Every region asks every tick: no lock for it.
+        let minutes = (self.regions.global.idle_minutes).load(std::sync::atomic::Ordering::Relaxed);
+        if minutes > 0 {
+            self.kick_idle(minutes);
+        }
     }
 
     /// ServerGamePacketListenerImpl.tick: players idle longer than the
@@ -4219,6 +4242,10 @@ impl Game<'_> {
     /// `DedicatedServer.setPlayerIdleTimeout`: update the live idle sweep and persist its minutes.
     pub(super) fn set_player_idle_timeout(&mut self, lists: &Arc<Mutex<Lists>>, minutes: i32) {
         lists.lock().unwrap().player_idle_timeout = minutes;
+        self.regions
+            .global
+            .idle_minutes
+            .store(minutes, std::sync::atomic::Ordering::Relaxed);
         self.store_property("player-idle-timeout", minutes.to_string());
     }
 
@@ -5528,6 +5555,30 @@ mod tests {
         assert!(!super::give_back_due(None, 0, at(3600)));
     }
 
+    /// A `/pregen` task on an empty server: no pass runs under it, however long it takes, and both
+    /// run once it is over.
+    #[test]
+    fn a_pregeneration_puts_off_giving_memory_back() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let (mut since, mut given_back) = (None, 0);
+        let mut due = |busy, s| {
+            let now = start + Duration::from_secs(s);
+            let due = super::empty_pass_due(&mut since, &mut given_back, busy, now);
+            given_back += usize::from(due);
+            due
+        };
+        assert!(!due(false, 0));
+        assert!(due(false, 5));
+        for s in 6..600 {
+            assert!(!due(true, s), "second {s}");
+        }
+        assert!(!due(false, 600));
+        assert!(due(false, 605));
+        assert!(due(false, 630));
+        assert!(!due(false, 4000));
+    }
+
     /// A `panic!("literal")` carries a `&str`, a formatted one a `String`; anything else is
     /// named as unknown, so the crash line is never empty.
     #[test]
@@ -6255,7 +6306,7 @@ mod force_upgrade_tests {
 
         let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
         let lock = horizon_client::save::SessionLock::acquire(&dir).unwrap();
-        let lines = capture_log(|| force_upgrade_existing_world(&dir, upgrade, lock).unwrap());
+        let lines = capture_log(|| force_upgrade_existing_world(&dir, upgrade, &lock).unwrap());
 
         let saved = RegionFile::open(&file)
             .unwrap()
@@ -6288,7 +6339,7 @@ mod force_upgrade_tests {
             .unwrap();
         let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
         let lock = horizon_client::save::SessionLock::acquire(&dir).unwrap();
-        let error = force_upgrade_existing_world(&dir, upgrade, lock)
+        let error = force_upgrade_existing_world(&dir, upgrade, &lock)
             .expect_err("native world should refuse --forceUpgrade");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(

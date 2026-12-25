@@ -763,6 +763,14 @@ impl Game<'_> {
             self.mobs.iter().find(|m| m.id == id).and_then(tame_owner)
         })
     }
+    /// [`mob_team`](Self::mob_team) of an armor stand, which is never tamed: no search of the
+    /// mobs for its owner, which each named stand would pay every frame.
+    pub(super) fn stand_team(&self, id: u32) -> Option<&sb::Team> {
+        if self.score.board.teams.is_empty() {
+            return None;
+        }
+        self.team_with_owner(id, || None)
+    }
     /// [`mob_team`](Self::mob_team) of a mob at hand, without looking it up.
     pub(super) fn mob_team_of(&self, m: &horizon_client::mobs::Mob) -> Option<&sb::Team> {
         if self.score.board.teams.is_empty() {
@@ -1010,56 +1018,9 @@ impl Game<'_> {
         self.sync_score_registries();
         result
     }
-    /// ComponentUtils.updateForEntity for the pieces scoreboards store:
-    /// `selector` and `score` components become their text.
-    pub(super) fn resolve_component(&mut self, c: Comp) -> Comp {
-        match c {
-            Comp::Object(mut o) => {
-                if let Some(sel) = o.get("selector").and_then(Comp::as_str).map(str::to_owned) {
-                    let text = self.resolve_selector_text(&sel);
-                    o.remove("selector");
-                    o.insert("text".into(), Comp::String(text));
-                } else if let Some(score) = o.get("score").cloned() {
-                    let name = score.get("name").and_then(Comp::as_str).unwrap_or("");
-                    let objective = score.get("objective").and_then(Comp::as_str).unwrap_or("");
-                    let name = if name == "*" { PLAYER_NAME } else { name };
-                    let text = self
-                        .score
-                        .board
-                        .score(name, objective)
-                        .map_or_else(String::new, |s| s.value.to_string());
-                    o.remove("score");
-                    o.insert("text".into(), Comp::String(text));
-                }
-                for key in ["extra", "with"] {
-                    if let Some(Comp::Array(list)) = o.remove(key) {
-                        let list = list
-                            .into_iter()
-                            .map(|c| self.resolve_component(c))
-                            .collect();
-                        o.insert(key.into(), Comp::Array(list));
-                    }
-                }
-                // `ComponentUtils.resolveStyle`: a `show_text` hover's
-                // contents resolve with the component's own context.
-                if let Some(Comp::Object(hover)) = o.get_mut("hover_event")
-                    && hover.get("action").and_then(Comp::as_str) == Some("show_text")
-                {
-                    for key in ["value", "contents"] {
-                        if let Some(value) = hover.remove(key) {
-                            hover.insert(key.to_owned(), self.resolve_component(value));
-                        }
-                    }
-                }
-                Comp::Object(o)
-            }
-            Comp::Array(list) => Comp::Array(
-                list.into_iter()
-                    .map(|c| self.resolve_component(c))
-                    .collect(),
-            ),
-            other => other,
-        }
+    /// `ComponentArgument.getResolvedComponent` for the pieces scoreboards and boss bars store.
+    pub(super) fn resolve_component(&mut self, c: Comp) -> super::commands::R<Comp> {
+        self.resolve_stored_component(c)
     }
     pub(super) fn resolve_selector_text(&mut self, raw: &str) -> String {
         let mut reader = horizon_client::command::Reader::new(raw);
@@ -1120,11 +1081,19 @@ impl Game<'_> {
         let Some(objective) = self.sidebar_objective() else {
             return;
         };
-        let draws = hud_overlays::sidebar(
+        let mut contents = hud_overlays::sidebar_contents(board, objective);
+        if mod_api::__private::listened(mod_api::HookId::DrawnText) {
+            use mod_api::DrawnTextKind as Kind;
+            self.drawn_text(Kind::SidebarTitle, &mut contents.0);
+            for line in &mut contents.1 {
+                self.drawn_text(Kind::SidebarLine, &mut line.name);
+                self.drawn_text(Kind::SidebarScore, &mut line.score);
+            }
+        }
+        let draws = hud_overlays::sidebar_draws(
             batch.width as i32,
             batch.height as i32,
-            board,
-            objective,
+            contents,
             &self.gui.atlas.font,
             self.settings.text_background(0.3),
             self.settings.text_background(0.4),
@@ -1243,7 +1212,7 @@ impl Game<'_> {
         );
         let marked = horizon_hooks::engine::player_mark;
 
-        let inputs = TabInputs {
+        let mut inputs = TabInputs {
             players: &players,
             board,
             objective,
@@ -1257,7 +1226,28 @@ impl Game<'_> {
             ),
             upside_down: &up,
             mark: &marked,
+            replaced: None,
         };
+        let texts = mod_api::__private::listened(mod_api::HookId::DrawnText)
+            .then(|| self.tab_list.texts(&inputs));
+        // The list is whole again here: a mod may read its header and footer while it answers.
+        let replaced = texts.map(|mut texts| {
+            use mod_api::DrawnTextKind as Kind;
+            for (name, number) in &mut texts.rows {
+                self.drawn_text(Kind::TabListName, name);
+                if let Some(number) = number {
+                    self.drawn_text(Kind::TabListScore, number);
+                }
+            }
+            if let Some(header) = &mut texts.header {
+                self.drawn_text(Kind::TabListHeader, header);
+            }
+            if let Some(footer) = &mut texts.footer {
+                self.drawn_text(Kind::TabListFooter, footer);
+            }
+            texts
+        });
+        inputs.replaced = replaced.as_ref();
         let mut slots = Vec::new();
         let draws = self.tab_list.layout_with_latency(
             &inputs,
@@ -1403,13 +1393,16 @@ impl Env for GameEnv<'_, '_> {
             entity == Target::Player,
         ))
     }
-    fn resolve(&mut self, c: Comp) -> Comp {
+    fn resolve(&mut self, c: Comp) -> super::commands::R<Comp> {
         self.g.resolve_component(c)
     }
     fn feedback(&mut self, message: Text) {
         self.g.feedback(message);
     }
 }
+
+#[cfg(test)]
+mod drawn_text_tests;
 
 #[cfg(test)]
 mod tab_list_tests;

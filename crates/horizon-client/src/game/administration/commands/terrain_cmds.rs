@@ -370,7 +370,7 @@ impl Game<'_> {
     pub(super) fn cmd_loot(&mut self, id: &str, ctx: &Context) -> R<i32> {
         let keep_empty = ctx.literals.iter().any(|literal| literal == "replace");
         // The drops.
-        let (drops, table): (Vec<ItemStack>, Option<String>) = match id {
+        let (mut drops, table): (Vec<ItemStack>, Option<String>) = match id {
             "loot.loot" | "loot.fish" => {
                 let Some(Arg::Resource(table)) = ctx.get("loot_table") else {
                     return Ok(0);
@@ -543,6 +543,14 @@ impl Game<'_> {
                 (items.split_stacks(drops), Some(table))
             }
         };
+        if drops.iter().any(horizon_client::items::holds_pending_map) {
+            // ORIGIN: `dropFishingLoot`'s block, else the source; a mined block's are searched.
+            let origin = match id {
+                "loot.fish" => self.block_pos_arg(ctx, "pos")?.map(|v| f64::from(v) + 0.5),
+                _ => self.source_position(),
+            };
+            self.search_drop_maps(&mut drops, Some(origin), keep_empty);
+        }
         let drops: Vec<ItemStack> = drops
             .into_iter()
             .filter(|d| keep_empty || (d.count > 0 && &*d.item != "minecraft:air"))
@@ -626,22 +634,21 @@ impl Game<'_> {
                     }
                     match self.slot_get(s) {
                         None => {
-                            if self.provenance_on() {
-                                self.slot_set_minted_by_command(s, Some(left.clone()), None);
-                            } else {
-                                self.slot_set(s, Some(left.clone()));
-                            }
+                            self.slot_set_minted_by_command(s, Some(left.clone()), None);
                             placed = true;
                             left.count = 0;
                             break;
                         }
-                        Some(mut cur)
-                            if cur.item == left.item
-                                && cur.damage == left.damage
-                                && cur.extra == left.extra =>
-                        {
-                            let max = self.items().get(&cur.item).map_or(64, |i| i.max_stack);
-                            let take = left.count.min(max.saturating_sub(cur.count));
+                        Some(mut cur) if cur.same_item_same_components(&left) => {
+                            // LootCommand.canMergeItems includes a full stack.
+                            // distributeToContainer counts the match even when
+                            // there is no room, then tries the remaining slots.
+                            let max = self.stack_max_size(&cur);
+                            if cur.count > max {
+                                continue;
+                            }
+                            placed = true;
+                            let take = left.count.min(max - cur.count);
                             if take > 0 {
                                 let event = if self.provenance_on() {
                                     self.prepare_command_mint(&mut cur, p, Some(take))
@@ -653,7 +660,6 @@ impl Game<'_> {
                                 if self.slot_set(s, Some(cur)) {
                                     self.report_command_mint(event);
                                 }
-                                placed = true;
                             }
                             if left.count == 0 {
                                 break;
@@ -663,6 +669,11 @@ impl Game<'_> {
                     }
                 }
                 if placed {
+                    // LootCommand.blockDistribute calls setChanged after each
+                    // inserted drop, even when setItem itself did not.
+                    let key = (p[0], p[1], p[2]);
+                    self.container_changed_at(key);
+                    self.post_shelf_activation(key);
                     used.push(d.clone());
                 }
             }
@@ -691,6 +702,8 @@ impl Game<'_> {
                     Some((p, n)) if n.parse::<usize>().is_ok() => {
                         (Some(p.to_owned()), n.parse::<usize>().unwrap_or(0))
                     }
+                    // `contents` is slot id 0, and so is `container.0`.
+                    _ if slot_name == "contents" => (Some("container".to_owned()), 0),
                     _ => (None, 0),
                 };
                 let first = self.slots_named(&o, &slot_name);
@@ -720,18 +733,29 @@ impl Game<'_> {
                         Some(p) => {
                             // LootCommand advances the slot id (`slot + i`),
                             // not the alias name: a counted `hotbar.8` reaches
-                            // id 9 (`inventory.0`). A block or player owner
-                            // resolves that id by its canonical container name.
+                            // id 9 (`inventory.0`). A block, player or
+                            // vehicle owner resolves that id by its canonical
+                            // container name.
                             let name = match (p.as_str(), &o) {
                                 (
                                     "hotbar",
                                     Owner::Block(_)
-                                    | Owner::Entity(Target::Player | Target::Guest(_)),
+                                    | Owner::Entity(
+                                        Target::Player
+                                        | Target::Guest(_)
+                                        | Target::Cart(_)
+                                        | Target::Boat(_),
+                                    ),
                                 ) => format!("container.{}", start + i),
                                 (
                                     "inventory",
                                     Owner::Block(_)
-                                    | Owner::Entity(Target::Player | Target::Guest(_)),
+                                    | Owner::Entity(
+                                        Target::Player
+                                        | Target::Guest(_)
+                                        | Target::Cart(_)
+                                        | Target::Boat(_),
+                                    ),
                                 ) => format!("container.{}", 9 + start + i),
                                 _ => format!("{p}.{}", start + i),
                             };

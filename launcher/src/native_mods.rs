@@ -1076,7 +1076,7 @@ pub fn about(version: &str) -> Option<About> {
     checked_about(version).ok().flatten()
 }
 
-fn checked_about(version: &str) -> Result<Option<About>, String> {
+pub(crate) fn checked_about(version: &str) -> Result<Option<About>, String> {
     if !is_native(version) {
         return Ok(None);
     }
@@ -1206,7 +1206,7 @@ pub fn version_for(
     bundles: &[Bundle],
 ) -> Result<String, String> {
     version_by(
-        RULES, revision, mixins, profile, target, platform, sdk_sha, bundles,
+        RULES, revision, mixins, profile, target, platform, sdk_sha, false, bundles,
     )
 }
 
@@ -1220,6 +1220,7 @@ fn version_by(
     target: Target,
     platform: Option<&str>,
     sdk_sha: Option<&str>,
+    external_source: bool,
     bundles: &[Bundle],
 ) -> Result<String, String> {
     let mut hash = Sha256::new();
@@ -1242,6 +1243,9 @@ fn version_by(
     if target == Target::Server {
         hash.update(target.name().as_bytes());
         hash.update([0]);
+    }
+    if external_source {
+        hash.update(b"external-folder\0");
     }
     // bundles() reads folders in path order, which with their manifests decides trait dispatch
     // order: hashed in that order, a different order is another build. The Cargo and mod manifests
@@ -1317,8 +1321,9 @@ pub enum Step {
     Checking(usize),
     /// A world was backed up before the mods saved in it were switched off: where.
     BackedUp(String),
-    /// The mods compile against the prebuilt game.
-    PrebuiltMods,
+    /// The mods compile against the prebuilt game: cargo's units done and in all, once it says
+    /// them.
+    PrebuiltMods(Option<(usize, usize)>),
     /// One mod's own library starts compiling: which, and how far through the mods.
     Mod {
         id: String,
@@ -1401,7 +1406,13 @@ impl Step {
                 Stage::Compile,
                 total.filter(|t| *t > 0).map(|t| *done as f32 / t as f32),
             ),
-            Self::PrebuiltMods | Self::Timings(_) => (Stage::Compile, None),
+            Self::PrebuiltMods(units) => (
+                Stage::Compile,
+                units
+                    .filter(|(_, total)| *total > 0)
+                    .map(|(done, total)| done as f32 / total as f32),
+            ),
+            Self::Timings(_) => (Stage::Compile, None),
             Self::Mod { done, total, .. } => (
                 Stage::Compile,
                 (*total > 0).then(|| done.saturating_sub(1) as f32 / *total as f32),
@@ -1446,7 +1457,7 @@ impl Step {
                 1 => tr("Checking 1 mod").into(),
                 count => trf("Checking {count} mods", &[("count", &count.to_string())]),
             },
-            Self::PrebuiltMods => tr("Compiling the mods against the prebuilt game").into(),
+            Self::PrebuiltMods(_) => tr("Compiling the mods against the prebuilt game").into(),
             Self::Mod { id, done, total } => trf(
                 "Compiling {mod} ({done} of {total})",
                 &[
@@ -1510,9 +1521,8 @@ impl Step {
             // The last step when the build is already there.
             Self::Plan(Plan::UpToDate, _) => tr("Up to date (no build needed)").into(),
             Self::Source(_) | Self::Crates | Self::Plan(..) => tr("Getting ready to build").into(),
-            Self::Mixins | Self::CachedMixins | Self::PrebuiltMods => {
-                tr("Preparing your mods").into()
-            }
+            Self::Mixins | Self::CachedMixins => tr("Preparing your mods").into(),
+            Self::PrebuiltMods(_) => tr("Building mods").into(),
             Self::Tools { done, total, .. } => trf(
                 "Downloading the mod tools: {done} of {total} MB",
                 &[
@@ -1661,6 +1671,13 @@ fn run_checked_inner(
             }
             line(&text);
             blocked |= rust_toolchain::blocked_by_app_control(&text);
+            // Cargo's bar is no part of an error message.
+            if parse_cargo(&text)
+                .iter()
+                .any(|said| matches!(said, Cargo::Progress(..)))
+            {
+                return;
+            }
             errors.line(&text);
             if tail.len() == 12 {
                 tail.pop_front();
@@ -2365,6 +2382,8 @@ struct BuildOptions<'a> {
     /// exports, set it; an explicit folder build is the command line's own choice of folder,
     /// under the global permission its caller already required.
     check_consent: bool,
+    /// An explicitly selected source folder is independent of the instance's mod list.
+    external_source: bool,
     skip: &'a [LeftOut],
     registry_consent: Option<&'a dyn Fn(&RegistryInventory) -> bool>,
     /// The game folder whose worlds a mod switched off for this build must not be lost from:
@@ -3097,13 +3116,15 @@ fn pipeline(
     // Keep developer provenance distinct from a signed base at the same source commit.
     let developer_key = crate::developer_install::is_developer(origin)
         .then(|| format!("{}:{origin}", platform.cache_key().unwrap_or_default()));
-    let version = version_for(
+    let version = version_by(
+        RULES,
         &revision,
         &mixins,
         profile,
         target,
         developer_key.as_deref().or(platform.cache_key()),
         sdk.as_ref().map(|sdk| sdk.sha256()),
+        options.external_source,
         &requested,
     )?;
     if let Some(reason) = prebuilt::refusal(&projects, &declared) {
@@ -3226,6 +3247,7 @@ fn pipeline(
             "rust": rust_toolchain::VERSION,
             "profile": profile.name(),
             "route": route,
+            "external_source": options.external_source,
             "rules": RULES,
             "left_out": left_out.iter().map(|left| {
                 let mut json = left.to_json();
@@ -3259,7 +3281,7 @@ fn pipeline(
         linker()?;
         let rust = rust_toolchain::install_until(|f| progress(Step::Rust(f)), &check_cancelled)?;
         timed("Checking the Rust toolchain", checking)?;
-        progress(Step::PrebuiltMods);
+        progress(Step::PrebuiltMods(None));
         let compiling = std::time::Instant::now();
         let route = prebuilt::Route::of(&projects);
         append_log(&trf(
@@ -3328,6 +3350,7 @@ fn pipeline(
                         total,
                     })
                 },
+                &|done, total| progress(Step::PrebuiltMods(Some((done, total)))),
             )
         };
         // Some of the mods, given as places in `resolution.order`, on the same route and into
@@ -3658,6 +3681,7 @@ pub fn build_then<R>(
                     Target::Client,
                     BuildOptions {
                         check_consent: installed,
+                        external_source: !installed,
                         skip,
                         registry_consent: Some(&registry_consent),
                         worlds: Some(&instance.home),
@@ -4063,7 +4087,7 @@ pub(crate) mod tests {
     /// Whether this is the copy of the test `name` that runs in a launcher home of its own (the
     /// version folders are the process's). Run from the test harness, it starts that copy and
     /// waits for it to pass.
-    fn in_own_home(name: &str) -> bool {
+    pub(crate) fn in_own_home(name: &str) -> bool {
         if std::env::var_os("HORIZON_OWN_HOME_TEST").is_some() {
             return true;
         }
@@ -6409,6 +6433,7 @@ pub(crate) mod tests {
                 Target::Client,
                 Some(&key),
                 None,
+                false,
                 std::slice::from_ref(&input),
             )
             .unwrap();
@@ -6469,6 +6494,82 @@ pub(crate) mod tests {
         install_hmod(&source, &instance.home, "helper", "");
         assert!(matches!(run(), Err(Failed::Unconsented(ids)) if ids == ["helper"]));
         fs::remove_dir_all(source).unwrap();
+    }
+
+    #[test]
+    fn a_legacy_native_build_without_source_provenance_still_plays() {
+        if !in_own_home(
+            "native_mods::tests::a_legacy_native_build_without_source_provenance_still_plays",
+        ) {
+            return;
+        }
+        let tag = "native-legacy-external";
+        let dir = backend::version_dir(tag);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".installed"), "").unwrap();
+        let record = serde_json::json!({
+            "base": "missing-base",
+            "horizon": A,
+            "target": "client",
+            "mods": [{"id": "external-helper"}],
+        });
+        fs::write(dir.join("native-mods.json"), record.to_string()).unwrap();
+        instances::use_version_for(instances::DEFAULT, tag).unwrap();
+        let instance = instances::selected();
+        assert_eq!(instance.resolve_version(None).unwrap(), tag);
+        assert_eq!(instance.resolve_version(Some(tag)).unwrap(), tag);
+    }
+
+    #[test]
+    fn an_external_native_build_keeps_its_explicit_launch_scope() {
+        if !in_own_home(
+            "native_mods::tests::an_external_native_build_keeps_its_explicit_launch_scope",
+        ) {
+            return;
+        }
+        let version = |external| {
+            version_by(
+                RULES,
+                A,
+                B,
+                Profile::Optimized,
+                Target::Client,
+                None,
+                None,
+                external,
+                &[],
+            )
+            .unwrap()
+        };
+        let tag = version(true);
+        assert_ne!(tag, version(false));
+        let dir = backend::version_dir(&tag);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".installed"), "").unwrap();
+        let write = |external| {
+            let record = serde_json::json!({
+                "base": "missing-base",
+                "horizon": A,
+                "target": "client",
+                "external_source": external,
+                "mods": [{"id": "external-helper"}],
+            });
+            fs::write(dir.join("native-mods.json"), record.to_string()).unwrap();
+        };
+        let mut settings = backend::Settings::load();
+        settings.native_mods_allowed_at = Some(1);
+        settings.save().unwrap();
+        instances::use_version_for(instances::DEFAULT, &tag).unwrap();
+        let instance = instances::selected();
+
+        write(false);
+        assert!(instance.resolve_version(Some(&tag)).is_err());
+        write(true);
+        assert_eq!(instance.resolve_version(Some(&tag)).unwrap(), tag);
+        assert_eq!(instance.resolve_version(None).unwrap(), tag);
+        settings.native_mods_allowed_at = None;
+        settings.save().unwrap();
+        assert!(instance.resolve_version(Some(&tag)).is_err());
     }
 
     #[test]

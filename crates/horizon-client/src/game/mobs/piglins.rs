@@ -331,7 +331,18 @@ impl Game<'_> {
     /// `PiglinAi.mobInteract`: hand a piglin the held `stack` (`canAdmire`: only
     /// piglin currency is accepted from the hand; other loved items are passed over).
     pub(super) fn give_piglin(&mut self, index: usize, stack: &ItemStack) -> bool {
-        horizon_gameplay::piglins::give_piglin(self, index, stack)
+        if !horizon_gameplay::piglins::give_piglin(self, index, stack) {
+            return false;
+        }
+        // The player keeps the rest, or the whole stack in creative.
+        if (self.creative || stack.count > 1) && self.provenance_on() {
+            let slot = horizon_items::equipment::OFFHAND;
+            if let Some(mut given) = self.mobs[index].extra.slot_stack(slot).cloned() {
+                self.provenance_rekey_copy(&mut given);
+                self.mobs[index].extra.set_slot_stack(slot, Some(given));
+            }
+        }
+        true
     }
     /// `PiglinAi.stopHoldingOffHandItem`, when the admiring ran out or a hit
     /// stopped it (`piglin::stop_admiring`, which bars the barter). An adult
@@ -571,7 +582,10 @@ impl PiglinLevel for Game<'_> {
             .loot_sequence(table)
             .unwrap_or_else(|| "minecraft:gameplay/piglin_bartering".to_owned());
         let random = self.rand_sequences.get(&sequence, self.level.seed);
-        items.loot_table(table, false, None, random)
+        let mut drops = items.loot_table(table, false, None, random);
+        // `LootContextParamSets.PIGLIN_BARTER` has no ORIGIN.
+        self.search_drop_maps(&mut drops, None, false);
+        drops
     }
     fn res_items(&self) -> &Items {
         self.res.items()
