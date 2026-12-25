@@ -608,8 +608,9 @@ pub(super) fn take_modified_attribute_rows(
     }
 }
 
-/// Tests and benchmarks loading a prepared root without a mod selection.
-#[cfg(any(test, feature = "commands-bench", feature = "mob-tick-bench"))]
+/// Load a prepared root without a mod selection. Keep this entry point available
+/// to native mods even when the game itself uses the source-aware loader.
+#[allow(dead_code)]
 pub(super) fn load_resources(
     resolved: horizon_assets::resource_source::ResourceRoot,
     additional_data: Vec<Arc<horizon_client::datapack::DataPack>>,

@@ -37,7 +37,19 @@ pub(super) fn without_invalid_recipes<'a>(
 
 pub(super) struct InitialConditions {
     tables: horizon_world::conditions::LoadConditions,
-    pub(super) recipes: horizon_world::conditions::LoadConditions,
+    recipes: horizon_world::conditions::LoadConditions,
+}
+
+impl InitialConditions {
+    pub(super) fn recipe_overlay<'a>(
+        &'a self,
+        base: &horizon_world::loot::PackOverlay<'a>,
+    ) -> horizon_world::loot::PackOverlay<'a> {
+        horizon_world::loot::PackOverlay {
+            conditions: &self.recipes,
+            ..*base
+        }
+    }
 }
 
 pub(super) fn initial_conditions(
@@ -96,10 +108,7 @@ pub(super) fn load_world_rest(
         // hold its files so it is read once.
         let _recipe_files = horizon_client::json_folder::read(&root.join("data/minecraft/recipe"));
         // A false recipe is absent, not invalid. Validate and read it with the same lookup.
-        let recipe_overlay = &horizon_world::loot::PackOverlay {
-            conditions: &conditions.recipes,
-            ..*overlay
-        };
+        let recipe_overlay = &conditions.recipe_overlay(overlay);
         let files = startup::time("rest.mod_recipes", || {
             without_invalid_recipes(root, recipe_overlay, &items, resource_root.data_changes())
         })?;

@@ -430,12 +430,9 @@ fn initial_recipes_use_the_owning_loads_conditions() {
         .into(),
         || {
             let mods = ModsState::default();
-            let conditions = world_rest::initial_conditions(root, &mods).unwrap().recipes;
-            let overlay = PackOverlay {
-                conditions: &conditions,
-                files: &files,
-                hidden: &[],
-            };
+            let conditions = world_rest::initial_conditions(root, &mods).unwrap();
+            let base = PackOverlay::new(&files);
+            let overlay = conditions.recipe_overlay(&base);
             let invalid = invalid_files(root, &overlay, |_| true, |_, _| Ok(())).unwrap();
             assert!(invalid.is_empty(), "{invalid:?}");
             let ids = |overlay: &PackOverlay| {
@@ -447,11 +444,8 @@ fn initial_recipes_use_the_owning_loads_conditions() {
             };
             assert_eq!(ids(&overlay), ["testmod:plain", "testmod:yes"]);
             assert!(mod_api::__private::set_mod_enabled("testmod", false));
-            let next = world_rest::initial_conditions(root, &mods).unwrap().recipes;
-            let disabled = PackOverlay {
-                conditions: &next,
-                ..overlay
-            };
+            let next = world_rest::initial_conditions(root, &mods).unwrap();
+            let disabled = next.recipe_overlay(&base);
             assert_eq!(ids(&disabled), ["testmod:plain"]);
             assert_eq!(ids(&overlay), ["testmod:plain", "testmod:yes"]);
             assert!(mod_api::__private::set_mod_enabled("testmod", true));
