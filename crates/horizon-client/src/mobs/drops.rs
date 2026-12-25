@@ -1067,6 +1067,7 @@ mod death_loot_table_tests {
                 world_seed: 0,
                 raid_at: false,
                 custom_data,
+                scores: Default::default(),
             };
             let kind = crate::mobs::sensor_scan_tests::kind();
             let mut m = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
