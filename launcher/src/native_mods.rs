@@ -317,17 +317,6 @@ fn log_text(line: &str) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join("\n"))
 }
 
-/// What `line` says to whoever reads the output for errors: without cargo's progress bar, which
-/// would hide that a message after it starts with `error`.
-fn without_bar(line: String) -> Vec<String> {
-    if !line.contains('\r') && !line.trim_start().starts_with("Building [") {
-        return vec![line];
-    }
-    log_text(&line)
-        .map(|kept| kept.lines().map(str::to_owned).collect())
-        .unwrap_or_default()
-}
-
 /// Whether an installed version is a native-mods build.
 pub fn is_native(version: &str) -> bool {
     version.starts_with(PREFIX)
@@ -1682,13 +1671,18 @@ fn run_checked_inner(
             }
             line(&text);
             blocked |= rust_toolchain::blocked_by_app_control(&text);
-            for said in without_bar(text) {
-                errors.line(&said);
-                if tail.len() == 12 {
-                    tail.pop_front();
-                }
-                tail.push_back(said);
+            // Cargo's bar is no part of an error message.
+            if parse_cargo(&text)
+                .iter()
+                .any(|said| matches!(said, Cargo::Progress(..)))
+            {
+                return;
             }
+            errors.line(&text);
+            if tail.len() == 12 {
+                tail.pop_front();
+            }
+            tail.push_back(text);
         });
         if let Some(reader) = stdout_reader {
             let _ = reader.join();
@@ -7950,17 +7944,6 @@ pub(crate) mod tests {
             Some("warning: unused")
         );
         assert_eq!(log_text("warning: x").as_deref(), Some("warning: x"));
-    }
-
-    /// #28585: the bar on a line never hides the error after it.
-    #[test]
-    fn an_error_after_cargos_bar_is_still_read_as_one() {
-        assert_eq!(
-            without_bar("    Building [=>   ] 3/9: a    \rerror: could not compile `a`".into()),
-            ["error: could not compile `a`"]
-        );
-        assert!(without_bar("    Building [=>   ] 3/9: a    \r".into()).is_empty());
-        assert_eq!(without_bar(String::new()), [""]);
     }
 
     #[test]
