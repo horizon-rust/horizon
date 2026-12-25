@@ -6737,6 +6737,24 @@ mod outgoing_budget_tests {
         assert!(s.pending.load(Ordering::Relaxed) > backlog);
     }
     #[test]
+    fn dropping_an_unpublished_memory_bundle_restores_payload_capacity() {
+        let s = sender(Framing::Memory);
+        let id = PayloadId("test:raw".into());
+        let prepare = || {
+            let body = Vec::with_capacity(io_pool::MAX_PENDING - 4096);
+            s.prepare_bundle(vec![(body, id.clone())]).unwrap()
+        };
+        let first = prepare();
+        assert!(matches!(
+            s.prepare_payload(vec![0; 8192], &id),
+            Err(PayloadSendError::Backpressure)
+        ));
+        drop(first);
+        // A leaked payload reservation would reject the next bundle even if the total is zero.
+        drop(prepare());
+        assert_eq!(s.queued(), (0, 0));
+    }
+    #[test]
     fn a_queued_memory_bundle_holds_payload_capacity_until_drained() {
         let s = sender(Framing::Memory);
         let id = PayloadId("test:raw".into());
