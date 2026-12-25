@@ -148,6 +148,28 @@ fn an_image_before_a_wrapped_title_keeps_the_gap_after_it() {
                     .unwrap();
                 assert!(title > images + 1, "height {height}: the title wraps");
                 assert_eq!(elements.len(), title + 1, "height {height}");
+                let is_image = elements
+                    .iter()
+                    .map(|element| matches!(element, Element::Image(_)));
+                assert!(
+                    is_image.eq((0..=title).map(|index| index < images)),
+                    "height {height}"
+                );
+
+                // The only gap is between the title's last line and the one after it.
+                let sizes: Vec<_> = elements
+                    .iter()
+                    .map(|element| match element {
+                        Element::Text(..) => [0.0, 10.0],
+                        Element::Image(image) => image.size,
+                    })
+                    .collect();
+                let (_, offsets) = layout(&sizes, title);
+                for index in 1..=title {
+                    let gap = offsets[index] - offsets[index - 1] - sizes[index - 1][1];
+                    let expected = if index == title { 2.0 } else { 0.0 };
+                    assert_eq!(gap, expected, "height {height}, element {index}");
+                }
             });
         });
     }
