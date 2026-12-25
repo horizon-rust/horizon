@@ -793,7 +793,11 @@ impl Game<'_> {
 /// The camera-relative box round what `beacon_beam` draws at `origin`, with a
 /// block of margin: the glow's radius (the turning core stays inside it) and the
 /// sections' height, the last one 2048.
-fn beam_bounds(origin: glam::Vec3, sections: &[(u32, i32)], scale: f32) -> (glam::Vec3, glam::Vec3) {
+fn beam_bounds(
+    origin: glam::Vec3,
+    sections: &[(u32, i32)],
+    scale: f32,
+) -> (glam::Vec3, glam::Vec3) {
     let below: i32 = sections
         .split_last()
         .map_or(0, |(_, rest)| rest.iter().map(|s| s.1).sum());
