@@ -833,6 +833,7 @@ impl Game<'_> {
             game.adopt_parcels_for_terminal_write();
             game.spawn_loaded_entities();
             game.sweep_removals_before_save();
+            game.unique_entity_uuids();
             game.keep_terminal_references();
             for &key in game.world.chunks.keys() {
                 columns.insert(key, index);

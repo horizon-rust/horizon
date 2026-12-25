@@ -489,13 +489,21 @@ fn saved_copies_in(game: &Game<'_>, uuid: [i32; 4], chunks: &[(i32, i32)]) -> us
         game.save.root.clone(),
         horizon_client::save::LevelShape::OVERWORLD,
     );
-    let wanted = horizon_core::nbt::Tag::IntArray(uuid.to_vec());
+    use horizon_core::nbt::Tag;
+    fn count(t: &Tag, wanted: &Tag) -> usize {
+        let riders = match t.get("Passengers") {
+            Some(Tag::List(riders)) => riders.iter().map(|r| count(r, wanted)).sum(),
+            _ => 0,
+        };
+        usize::from(t.get("UUID") == Some(wanted)) + riders
+    }
+    let wanted = Tag::IntArray(uuid.to_vec());
     chunks
         .iter()
         .copied()
         .flat_map(|(x, z)| reopened.load_entities(x, z))
-        .filter(|t| t.get("UUID") == Some(&wanted))
-        .count()
+        .map(|t| count(&t, &wanted))
+        .sum()
 }
 
 /// The saved copies of the entity with `uuid` in the chunks around the test's two regions, read by a save handle
@@ -1923,12 +1931,23 @@ fn terminal_handoff_keeps_unique_riders_and_skips_discarded_boats() {
             assert!(!server.boats.iter().any(|b| b.id == 954));
             server.save_entities_with(true, true).unwrap();
             w.save_entities_with(true, true).unwrap();
+            use horizon_core::nbt::Tag;
             for id in 0..5 {
                 assert_eq!(
-                    saved_copies_in(server, [9, 4, id, 0], &[(i32::from(id == 1), 0)]),
+                    saved_copies_in(server, [9, 4, id, 0], &[(0, 0), (1, 0)]),
                     usize::from(id != 4)
                 );
             }
+            assert_eq!(saved_copies_in(server, [9, 4, 1, 0], &[(1, 0)]), 1);
+            let saved = server.save.load_entities(0, 0);
+            let boat = saved
+                .iter()
+                .find(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 4, 2, 0])))
+                .unwrap();
+            assert!(
+                boat.get("Passengers")
+                    .is_none_or(|p| matches!(p, Tag::List(r) if r.is_empty()))
+            );
         });
     });
 }
@@ -2424,4 +2443,73 @@ fn terminal_handoff_keeps_anger_at_a_guest_who_stays() {
         saved.iter().find_map(|t| t.get("angry_at")),
         Some(&Tag::IntArray(vec![0, 0, 0, 12]))
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_repairs_a_refused_passengers_uuid_before_transfer() {
+    use horizon_core::nbt::{Tag, parse_snbt};
+    let (_, saved) = stop_at_border(|server, _| {
+        for snbt in [
+            r#"{id:"minecraft:cow",Pos:[4818d,64d,4d],UUID:[I;9,5,1,0],Health:8f}"#,
+            r#"{id:"minecraft:oak_boat",Pos:[4819d,64d,4d],UUID:[I;9,5,2,0],Passengers:[{id:"minecraft:cow",Pos:[4819d,64d,4d],UUID:[I;9,5,1,0],Health:3f}]}"#,
+        ] {
+            server.spawn_loaded_entity((301, 0), parse_snbt(snbt).unwrap().0, None);
+        }
+        assert_eq!(server.persist.off_level.len(), 1);
+    });
+    let cow = saved
+        .iter()
+        .find(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 5, 1, 0])))
+        .unwrap();
+    assert_eq!(cow.get("Health"), Some(&Tag::Float(8f32.to_bits())));
+    let boat = saved
+        .iter()
+        .find(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 5, 2, 0])))
+        .unwrap();
+    let Some(Tag::List(riders)) = boat.get("Passengers") else {
+        panic!("missing retained cow")
+    };
+    assert_eq!(riders.len(), 1);
+    assert_eq!(riders[0].get("Health"), Some(&Tag::Float(3f32.to_bits())));
+    assert_ne!(riders[0].get("UUID").unwrap(), cow.get("UUID").unwrap());
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_matches_a_repaired_record_with_its_own_column() {
+    use horizon_core::nbt::{Tag, parse_snbt};
+    let (_, saved) = stop_at_border(|server, worker| {
+        let stored =
+            parse_snbt(r#"{id:"minecraft:cow",Pos:[4818d,64d,4d],UUID:[I;9,5,3,0],Health:8f}"#)
+                .unwrap()
+                .0;
+        server
+            .save
+            .save_entities(vec![((301, 0), vec![stored])])
+            .unwrap();
+        std::sync::Arc::make_mut(worker.world.chunks.get_mut(&(301, 0)).unwrap()).entity_read =
+            horizon_client::chunk::EntityRead::Unreadable;
+        worker.world.chunks.insert(
+            (400, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(400, 0)),
+        );
+        let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+        worker
+            .mobs
+            .push(Mob::new(953, cow.clone(), Vec3::new(6402., 64., 4.), 0.));
+        worker.persist.uuids.insert(953, [9, 5, 3, 0]);
+        server
+            .mobs
+            .push(Mob::new(954, cow, Vec3::new(4819., 64., 4.), 0.));
+        server.persist.uuids.insert(954, [9, 5, 4, 0]);
+    });
+    for n in [4, 3] {
+        assert!(
+            saved
+                .iter()
+                .any(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 5, n, 0]))),
+            "cow {n}"
+        );
+    }
 }

@@ -2779,6 +2779,7 @@ impl Game<'_> {
             limbo_read_failures = stored_tree::merge(
                 &mut chunks,
                 &merge_keys,
+                &held_keys,
                 |(x, z)| self.save.try_load_entities(x, z),
                 |_| false,
             );
