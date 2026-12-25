@@ -6244,7 +6244,12 @@ impl Game<'_> {
         here.owner = None;
         here.guest = None;
         self.projectile_hit(&here, hit)?;
-        self.send_far_pearl(uuid, p.previous, self.pearl_portal_cooldown(p.id) > 0);
+        let cooldown = self.pearl_portal_cooldown(p.id) > 0;
+        if mod_api::__private::listened(mod_api::HookId::EnderPearlTeleport) {
+            self.send_far_pearl_hit(uuid, p.previous, cooldown, self.pearl_impact(p.id, hit));
+        } else {
+            self.send_far_pearl(uuid, p.previous, cooldown);
+        }
         Ok(())
     }
     /// `projectile_hit` for a projectile the guest `conn` shot, run as them;

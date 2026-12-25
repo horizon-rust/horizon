@@ -48,7 +48,7 @@ impl Hooks for PearlProbe {
     }
 }
 
-struct PlayerPearlProbe(Arc<AtomicU8>);
+struct PlayerPearlProbe(Arc<AtomicU8>, Option<u32>);
 #[mod_api::__subscriptions]
 impl Hooks for PlayerPearlProbe {
     fn ender_pearl_teleport(
@@ -61,6 +61,9 @@ impl Hooks for PlayerPearlProbe {
             event.owner
         );
         assert_eq!(event.damage, 5.0);
+        if let Some(pearl) = self.1 {
+            assert_eq!(event.pearl, pearl);
+        }
         // What the pearl hit: the block and its face, no entity.
         assert_eq!(event.hit_entity, None);
         assert_eq!(
@@ -112,7 +115,7 @@ fn player_pearl_keeps_acting_context_cancellation_and_mutable_damage() {
     let mode = Arc::new(AtomicU8::new(0));
     let mods: mod_api::Mods = vec![ModEntry::new(
         "player-pearl-proof",
-        Box::new(PlayerPearlProbe(Arc::clone(&mode))),
+        Box::new(PlayerPearlProbe(Arc::clone(&mode), None)),
     )]
     .into();
     mod_platform::testing::with_mods(mods, || {
@@ -256,5 +259,56 @@ fn mob_pearls_use_the_hook_and_recheck_listener_writes_without_player_side_effec
             }
             assert_eq!(*owners.lock().unwrap(), [40, 41, 42, 43]);
         })
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
+    let mode = Arc::new(AtomicU8::new(0));
+    let mods: mod_api::Mods = vec![ModEntry::new(
+        "far-pearl",
+        Box::new(PlayerPearlProbe(mode.clone(), Some(70))),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.ui.difficulty = 0;
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| {
+                    g.loaded = true;
+                    g.load_timeout = 0;
+                })
+                .unwrap();
+            game.as_guest(12, |g| {
+                g.set_game_mode(horizon_client::command::args::GameMode::Creative);
+                g.set_game_mode(horizon_client::command::args::GameMode::Survival);
+            })
+            .unwrap();
+            let at = Vec3::new(6.0, 75.0, 6.0);
+            let mut pearl = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Player));
+            pearl.id = 70;
+            pearl.previous = at;
+            for (step, want) in [(0, [3.0, 64.0, 5.0]), (1, [12.0, 80.0, -4.0])] {
+                mode.store(step, Ordering::SeqCst);
+                game.land_far_pearl(
+                    &pearl,
+                    Hit::Block {
+                        pos: [6, 75, 6],
+                        at,
+                        face: [0, 1, 0],
+                    },
+                    12,
+                )
+                .unwrap();
+                game.run_region_tasks();
+                let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                assert_eq!(guest.position, want);
+                assert_eq!(guest.motion.as_ref().unwrap().health.health(), 20.0);
+            }
+        });
     });
 }
