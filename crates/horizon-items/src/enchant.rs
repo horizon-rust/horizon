@@ -652,19 +652,16 @@ impl Enchantments {
     pub fn get(&self, id: &str) -> Option<&Enchantment> {
         self.index.get(id).map(|&i| &self.list[i])
     }
-    /// The table a client plays a server with: this one and the server's
-    /// entries it lacks (a data pack's), from the definitions the registry
-    /// sync sent; `None` when there are none. The names then come from the
-    /// entries' own `description`, as `Enchantment.getFullname` reads it.
+    /// Apply the definitions sent by registry sync, including data pack
+    /// overrides of known ids. Entries sent by name alone are omitted by
+    /// the caller and keep their local definitions. With no data, return
+    /// `None` so the client can keep using the local table.
     pub fn with_entries<'a>(
         &self,
         entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
     ) -> crate::Result<Option<Self>> {
         let mut table = None::<Self>;
         for (id, v) in entries {
-            if self.index.contains_key(id) {
-                continue;
-            }
             let nodes = match resolve_damage_effects(
                 &v["effects"],
                 DAMAGE_EFFECT_IDS.get().map_or(&[], Vec::as_slice),
@@ -679,9 +676,15 @@ impl Enchantments {
             let e = parse_entry(id, v, &t.tags, &t.lang)?;
             if let Some(nodes) = nodes {
                 t.custom_damage.insert(e.id.clone(), nodes);
+            } else {
+                t.custom_damage.remove(id);
             }
-            t.index.insert(e.id.clone(), t.list.len());
-            t.list.push(e);
+            if let Some(&index) = t.index.get(id) {
+                t.list[index] = e;
+            } else {
+                t.index.insert(e.id.clone(), t.list.len());
+                t.list.push(e);
+            }
         }
         Ok(table)
     }
@@ -3132,21 +3135,15 @@ pub mod tests {
 
     /// A server's data-pack enchantment the game lacks is named by the
     /// `description` it sent (`Enchantment.getFullname`), with the level
-    /// numeral unless both the level and the maximum are 1; the game's own
-    /// entries keep their tables.
+    /// numeral unless both the level and the maximum are 1.
     #[test]
     fn synced_entries_name_themselves() {
         let e = sample();
         assert_eq!(e.full_name("enchex:drill", 2).0, "enchex:drill II");
         let drill = json!({"description":{"text":"Drill"},"max_level":3,"supported_items":"#minecraft:enchantable/mining"});
         let hex = json!({"description":"Hex","max_level":1});
-        let other = json!({"description":{"text":"Other"},"max_level":5});
         let synced = e
-            .with_entries([
-                ("enchex:drill", &drill),
-                ("enchex:hex", &hex),
-                ("minecraft:sharpness", &other),
-            ])
+            .with_entries([("enchex:drill", &drill), ("enchex:hex", &hex)])
             .unwrap()
             .unwrap();
         assert_eq!(synced.full_name("enchex:drill", 2).0, "Drill II");
@@ -3154,12 +3151,21 @@ pub mod tests {
         assert_eq!(synced.full_name("enchex:hex", 1).0, "Hex");
         assert_eq!(synced.full_name("minecraft:sharpness", 1).0, "sharpness I");
         assert_eq!(synced.list.len(), e.list.len() + 2);
-        // Nothing new: the game's table stays in use.
-        assert!(
-            e.with_entries([("minecraft:sharpness", &other)])
-                .unwrap()
-                .is_none()
-        );
+        assert!(e.with_entries([]).unwrap().is_none());
+    }
+
+    #[test]
+    fn synced_definitions_replace_local_enchantments_only_for_that_server() {
+        let local = sample();
+        let id = "minecraft:sharpness";
+        let other = json!({"description":"Keen", "max_level":10, "anvil_cost":2});
+        let synced = local.with_entries([(id, &other)]).unwrap().unwrap();
+        assert_eq!(synced.get(id).unwrap().max_level, 10);
+        assert_eq!(synced.get(id).unwrap().anvil_cost, 2);
+        assert_eq!(synced.full_name(id, 1).0, "Keen I");
+        assert_eq!(synced.list.len(), local.list.len());
+        assert_eq!(local.get(id).unwrap().max_level, 5);
+        assert_eq!(local.full_name(id, 1).0, "sharpness I");
     }
 
     /// The enchantment's name and its level come from the selected language,
