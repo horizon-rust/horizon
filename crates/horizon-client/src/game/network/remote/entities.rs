@@ -66,8 +66,9 @@ impl Game<'_> {
         if kind == "minecraft:experience_orb" {
             // Its value (ExperienceOrb.DATA_VALUE) follows in SetEntityData.
             self.orbs.retain(|o| o.id != id as u32);
-            self.orbs
-                .push(ExperienceOrb::new(id as u32, at, Vec3::ZERO, 1));
+            let mut orb = ExperienceOrb::new(id as u32, at, Vec3::ZERO, 1);
+            orb.rotation = [yaw, pitch];
+            self.orbs.push(orb);
         }
         if let Some(t) = mob_type {
             // The window's copy of the server's mob: no mod part goals —
