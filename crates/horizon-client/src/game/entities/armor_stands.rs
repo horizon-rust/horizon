@@ -907,7 +907,7 @@ impl Game<'_> {
                 // `Player.interactOn` gives a creative player the count back.
                 self.consume_held_for_transfer();
                 if let (Some(player), Some(player_name), Some(name)) =
-                    (self.lan_acting_uuid, self.lan_acting_name.clone(), name)
+                    (self.actor.uuid, self.actor.name.clone(), name)
                 {
                     self.native_player_name_entity(player, &player_name, id, &name);
                 }
@@ -981,7 +981,7 @@ impl Game<'_> {
             .is_none_or(|h| h.count <= 1 || current.is_none());
         if moves
             && target.is_some()
-            && let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
+            && let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone())
         {
             let stand = self.armor_stands[i].id as i32;
             let slot_name = ["mainhand", "offhand", "feet", "legs", "chest", "head"][slot];
@@ -1052,7 +1052,7 @@ impl Game<'_> {
             .modified
             .insert(((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4));
         if let Some((placed, taken)) = moved
-            && let Some(player) = self.lan_acting_uuid
+            && let Some(player) = self.actor.uuid
         {
             let stand = self.armor_stands[i].id as i32;
             let slot_name = ["mainhand", "offhand", "feet", "legs", "chest", "head"][slot];

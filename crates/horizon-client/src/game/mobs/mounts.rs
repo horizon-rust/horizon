@@ -356,12 +356,12 @@ impl Game<'_> {
                 .guests
                 .iter()
                 .filter(|g| {
-                    Some(g.conn) != self.lan_acting
+                    Some(g.conn) != self.actor.connection
                         && self.guest_current_vehicle(g.conn) == Some(vehicle)
                 })
                 .count()
         });
-        let host_passenger = if self.lan_acting.is_some() {
+        let host_passenger = if self.actor.connection.is_some() {
             usize::from(self.host_current_vehicle() == Some(vehicle))
         } else {
             0
@@ -620,9 +620,9 @@ impl Game<'_> {
         self.post_game_event("minecraft:eat", at, ctx);
         // Animal.setInLove: entity event 18.
         if loved {
-            self.mob_credit.love_cause.insert(id, self.lan_acting);
+            self.mob_credit.love_cause.insert(id, self.actor.connection);
             let kind = self.mobs[index].kind.id.clone();
-            self.native_entity_enter_love_mode(id, &kind, self.lan_acting_uuid);
+            self.native_entity_enter_love_mode(id, &kind, self.actor.uuid);
             if self.feeding_animal_index(index, id).is_some() {
                 self.mob_event_particles(id, 18);
             }
@@ -732,7 +732,7 @@ impl Game<'_> {
             sneak: keys.shift,
             // A server's player (a LAN guest, single player's window) drives
             // a horse from its own client (`handleMoveVehicle`).
-            client: self.lan_acting.is_some(),
+            client: self.actor.connection.is_some(),
         });
         true
     }
@@ -1107,18 +1107,23 @@ impl Game<'_> {
     pub(super) fn fall_riders(&self, vehicle: u32) -> FallRiders {
         let seated = self.riding == Some(vehicle);
         // In a guest's turn that guest stands in the host player's place.
-        let mut guests: Vec<u32> = self.lan_acting.filter(|_| seated).into_iter().collect();
+        let mut guests: Vec<u32> = self
+            .actor
+            .connection
+            .filter(|_| seated)
+            .into_iter()
+            .collect();
         if let Some(h) = self.lan.as_ref() {
             guests.extend(
                 h.hub
                     .guests
                     .iter()
-                    .filter(|g| g.vehicle == Some(vehicle) && Some(g.conn) != self.lan_acting)
+                    .filter(|g| g.vehicle == Some(vehicle) && Some(g.conn) != self.actor.connection)
                     .map(|g| g.conn),
             );
         }
         FallRiders {
-            player: seated && self.lan_acting.is_none(),
+            player: seated && self.actor.connection.is_none(),
             guests,
             mobs: self
                 .mobs
@@ -1134,7 +1139,7 @@ impl Game<'_> {
             self.rider_fall_damage(distance, modifier);
         }
         for &conn in &riders.guests {
-            if self.lan_acting == Some(conn) {
+            if self.actor.connection == Some(conn) {
                 self.rider_fall_damage(distance, modifier);
             } else {
                 self.guest_hit_by(conn, |g| g.rider_fall_damage(distance, modifier));

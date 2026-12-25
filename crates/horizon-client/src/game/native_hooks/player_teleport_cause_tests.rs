@@ -67,7 +67,7 @@ mod tests {
         .into();
         mod_platform::testing::with_mods(mods, || {
             crate::game::native_entity_refs::tests::with_game(|game| {
-                game.lan_acting_uuid = Some(9);
+                game.actor.uuid = Some(9);
                 game.player = Some(
                     horizon_client::motion::PlayerMotion::new(
                         game.motion,

@@ -82,7 +82,7 @@ impl Game<'_> {
                 &Transaction::new(
                     tick,
                     Actor::Command {
-                        by: self.lan_acting_uuid,
+                        by: self.actor.uuid,
                     },
                     Cause::Command,
                 )

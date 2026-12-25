@@ -328,7 +328,7 @@ impl Game<'_> {
                 }
             }
             // The player (or the guest acting now) who owns the skull.
-            Some(Who::Player) if p.guest.is_none() || p.guest == self.lan_acting => {
+            Some(Who::Player) if p.guest.is_none() || p.guest == self.actor.connection => {
                 self.apply_effect_action(horizon_client::effects::EffectAction::Heal(5.0));
             }
             _ => {}

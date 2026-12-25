@@ -1164,7 +1164,7 @@ impl Game<'_> {
             if let Some(mut remote) = self.remote.take() {
                 remote.session.disconnect();
             }
-            self.using = None;
+            self.item_use.active = None;
             self.end_mod_use();
             self.close_udp_sockets();
             if let Err(error) = self.finish_close_world() {

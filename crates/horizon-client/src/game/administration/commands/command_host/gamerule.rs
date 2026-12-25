@@ -10,12 +10,8 @@ impl GameRuleHost for Game<'_> {
         self.ui.rules.get(name)
     }
     fn set_rule_as_acting_player(&mut self, rule: &Rule, value: Value) {
-        let name = self.lan_acting_name.clone();
-        let actor = match (
-            self.lan_acting_uuid,
-            self.lan_acting_entity,
-            name.as_deref(),
-        ) {
+        let name = self.actor.name.clone();
+        let actor = match (self.actor.uuid, self.actor.entity, name.as_deref()) {
             (Some(uuid), Some(entity_id), Some(name)) => Some(mod_api::GameRuleActor {
                 uuid,
                 entity_id: entity_id as i32,

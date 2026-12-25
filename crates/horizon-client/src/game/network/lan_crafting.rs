@@ -181,7 +181,8 @@ impl Game<'_> {
         Env {
             crafting_remainder: Some(self),
             player: self
-                .lan_acting_uuid
+                .actor
+                .uuid
                 .or_else(|| self.remote.as_ref().map(|r| r.profile())),
             player_entity_id: Some(self.own_entity_id()),
             loop_context: &self.loop_context,

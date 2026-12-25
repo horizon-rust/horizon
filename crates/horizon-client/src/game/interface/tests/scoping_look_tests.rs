@@ -20,7 +20,7 @@ fn scoping_game<'a>(
             .is_none(),
         "the spyglass fits in the empty inventory"
     );
-    game.using = Some((game.selected, 0));
+    game.item_use.active = Some((game.selected, 0));
     Some(game)
 }
 
@@ -44,6 +44,6 @@ fn a_spyglass_slows_the_look_only_in_first_person() {
     );
     assert_eq!(behind, front);
     // Without the spyglass, first person turns as fast as third person does.
-    game.using = None;
+    game.item_use.active = None;
     assert_eq!(rate(&mut game, CameraType::FirstPerson), behind);
 }

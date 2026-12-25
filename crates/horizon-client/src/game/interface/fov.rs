@@ -80,7 +80,8 @@ fn fov_movement_speed(attributes: &Live, kept: f32) -> f64 {
 impl Game<'_> {
     /// `Player.isScoping`: using a spyglass (or a stack with `spyglass_scope`).
     pub(super) fn scoping(&self) -> bool {
-        self.using
+        self.item_use
+            .active
             .and_then(|(slot, _)| self.stack_in(slot))
             .is_some_and(|s| {
                 self.stack_can_perform(
@@ -125,7 +126,7 @@ impl Game<'_> {
     /// What `AbstractClientPlayer.getFieldOfViewModifier` reads.
     fn fov_player(&self) -> Option<FovPlayer> {
         let p = self.player.as_ref()?;
-        let using = self.using.and_then(|(slot, ticks)| {
+        let using = self.item_use.active.and_then(|(slot, ticks)| {
             let stack = self.stack_in(slot)?;
             let item = if self.stack_can_perform(
                 stack,
@@ -623,7 +624,7 @@ mod tests {
         use horizon_client::{hud::HudBatch, items::ItemStack};
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:spyglass", 1));
-            game.using = Some((game.selected, 0));
+            game.item_use.active = Some((game.selected, 0));
             assert!(game.scoping(), "holding the use button on a spyglass");
             game.clock.set_rate(10.0);
             let target = game.tick_target_millis();

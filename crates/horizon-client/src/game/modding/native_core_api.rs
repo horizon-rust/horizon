@@ -89,7 +89,7 @@ impl Game<'_> {
         // A fake player has no command source of its own to select from.
         use super::native_server::PlayerRead;
         match self.player_handle_read(player)? {
-            PlayerRead::Acting { .. } if self.lan_acting_fake => return None,
+            PlayerRead::Acting { .. } if self.actor.fake => return None,
             PlayerRead::Guest(guest) if guest.is_fake() => return None,
             _ => {}
         }
@@ -131,7 +131,7 @@ impl Game<'_> {
             // The acting guest, else the world's own player (an integrated server's owner has no
             // acting uuid), as `target_by_uuid` reads it.
             Target::Player => {
-                let uuid = self.lan_acting_uuid.or_else(|| {
+                let uuid = self.actor.uuid.or_else(|| {
                     self.level.player_uuid.map(|[a, b, c, d]| {
                         (u128::from(a as u32) << 96)
                             | (u128::from(b as u32) << 64)

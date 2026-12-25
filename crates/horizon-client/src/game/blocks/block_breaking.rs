@@ -50,7 +50,7 @@ impl Game<'_> {
             .is_some_and(|stack| self.quarantine_holds(stack))
             || self.quarantine_holds_in_block(pos)
         {
-            if let Some(conn) = self.lan_acting
+            if let Some(conn) = self.actor.connection
                 && let Some(host) = self.lan.as_mut()
             {
                 host.hub.send_block_correction(conn, &self.world, pos);
@@ -69,7 +69,7 @@ impl Game<'_> {
         {
             self.record_provenance_block_departure(&existing_dropped, &before);
         }
-        if let Some(conn) = self.lan_acting
+        if let Some(conn) = self.actor.connection
             && let Some(host) = self.lan.as_mut()
         {
             match broken {

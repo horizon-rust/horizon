@@ -28,7 +28,7 @@ impl Game<'_> {
             EntityRef::new(epoch, guest.entity_id as u32),
             uuid,
         ));
-        let acting = self.lan_acting_uuid == Some(uuid);
+        let acting = self.actor.uuid == Some(uuid);
         if !acting && self.guest_turns.swaps.contains(&conn) {
             return;
         }

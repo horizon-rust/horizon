@@ -857,7 +857,7 @@ impl Game<'_> {
         }
         match self.native_entity_target(entity)? {
             Target::Player => {
-                if let Some(conn) = self.lan_acting {
+                if let Some(conn) = self.actor.connection {
                     Some(crate::game::lan::main_hand(
                         self.command_guest(conn)?.info.main_hand,
                     ))

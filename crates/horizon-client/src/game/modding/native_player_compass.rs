@@ -51,7 +51,8 @@ mod tests {
             let sent: Vec<_> = game
                 .as_guest(12, |game| {
                     assert!(game.player_set_compass_target(a, [5, 70, -9]));
-                    game.guest_packets
+                    game.guest_outbox
+                        .packets
                         .iter()
                         .filter_map(|packet| match packet {
                             C::SetDefaultSpawnPosition(p) => Some(p.pos.pos),
@@ -79,7 +80,8 @@ mod tests {
             let sent: Vec<_> = game
                 .as_guest(12, |game| {
                     assert!(game.player_set_compass_target(a, [5, 70, -9]));
-                    game.guest_packets
+                    game.guest_outbox
+                        .packets
                         .iter()
                         .filter_map(|packet| match packet {
                             C::SetDefaultSpawnPosition(p) => {

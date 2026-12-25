@@ -255,8 +255,9 @@ impl Game<'_> {
             &[Text::literal(name), coords],
         ));
         // `player.connection.send(new ClientboundGameTestHighlightPosPacket(..))`.
-        if self.lan_acting.is_some() {
-            self.guest_packets
+        if self.actor.connection.is_some() {
+            self.guest_outbox
+                .packets
                 .push(C::GameTestHighlightPos(play::GameTestHighlightPos {
                     absolute: [target.0, target.1, target.2],
                     relative,

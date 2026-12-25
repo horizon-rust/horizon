@@ -914,10 +914,11 @@ impl Game<'_> {
             }
             None => RemoteSource {
                 name: self
-                    .lan_acting
+                    .actor
+                    .connection
                     .is_some()
                     .then(|| self.source_display_name().plain()),
-                conn: self.lan_acting,
+                conn: self.actor.connection,
                 permission: self.ui.registries.permission,
                 pos: source.pos,
                 rot: source.rot,

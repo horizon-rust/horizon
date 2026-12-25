@@ -216,8 +216,8 @@ impl Game<'_> {
             self.invalidate_mod_book_placement_knowledge();
         }
         // A network player's client drops them from its book.
-        if self.lan_acting.is_some() && !removed.is_empty() {
-            self.guest_packets.push(C::RecipeBookRemove(
+        if self.actor.connection.is_some() && !removed.is_empty() {
+            self.guest_outbox.packets.push(C::RecipeBookRemove(
                 horizon_protocol::packets::recipes::RecipeBookRemove { ids: removed },
             ));
         }
@@ -365,7 +365,7 @@ impl Game<'_> {
         if attack.living_cause == Some(Who::Player) && attack.player_uuid.is_none() {
             let guest = match cause.or(by) {
                 Some(Target::Guest(conn)) => Some(conn),
-                _ => self.lan_acting,
+                _ => self.actor.connection,
             };
             attack.player_uuid = self.player_uuid_of(guest);
         }
@@ -494,7 +494,7 @@ impl Game<'_> {
                 let creative_source = self.creative_source_of(cause.or(by));
                 // resolvePlayerResponsibleForDamage: remember the causing player's UUID.
                 let by_player = match cause.or(by) {
-                    Some(Target::Player) => self.lan_acting,
+                    Some(Target::Player) => self.actor.connection,
                     Some(Target::Guest(conn)) => Some(conn),
                     _ => None,
                 }
@@ -548,7 +548,7 @@ impl Game<'_> {
                 // DamageSource.getEntity is the causing player, even when
                 // another client issued the command or supplied the direct entity.
                 let guest = match cause.or(by) {
-                    Some(Target::Guest(conn)) if self.lan_acting != Some(conn) => Some(conn),
+                    Some(Target::Guest(conn)) if self.actor.connection != Some(conn) => Some(conn),
                     _ => None,
                 };
                 // `DamageSource.getDirectEntity`: the command's `by` entity, which the
@@ -877,7 +877,7 @@ impl Game<'_> {
             if damage.attacker == Some(Who::Player) {
                 self.remember_mob_player_credit(id);
                 if let Some(host) = self.lan.as_mut() {
-                    match self.lan_acting {
+                    match self.actor.connection {
                         Some(conn) => {
                             host.mob_players.insert(id, conn);
                         }
@@ -968,14 +968,14 @@ impl Game<'_> {
         // ServerPackCommand.sendToAllConnections: every player in play. The
         // acting player's copy queues with their other packets, as in
         // `play_sound_to`.
-        let acting = self.lan_acting;
+        let acting = self.actor.connection;
         let Some(host) = &self.lan else {
             return Ok(0);
         };
         let conns: Vec<u32> = host.hub.online_players().map(|g| g.conn).collect();
         for conn in conns {
             if Some(conn) == acting {
-                self.guest_packets.push(packet.clone());
+                self.guest_outbox.packets.push(packet.clone());
             } else {
                 host.hub.send_to(conn, &packet);
             }
@@ -1163,7 +1163,7 @@ impl Game<'_> {
     ) {
         let guest = match t {
             Target::Guest(conn) => Some(conn),
-            _ => self.lan_acting,
+            _ => self.actor.connection,
         };
         match guest.and_then(|conn| Some((conn, self.lan.as_ref()?))) {
             Some((conn, host)) => {
@@ -1171,7 +1171,7 @@ impl Game<'_> {
                     .hub
                     .sound_packet(sound, at, volume, pitch, source as i32, seed);
                 if t == Target::Player {
-                    self.guest_packets.push(packet);
+                    self.guest_outbox.packets.push(packet);
                 } else {
                     host.hub.send_to(conn, &packet);
                 }
@@ -1202,8 +1202,8 @@ impl Game<'_> {
         });
         for &t in targets {
             match t {
-                Target::Player if self.lan_acting.is_some() => {
-                    self.guest_packets.push(packet.clone());
+                Target::Player if self.actor.connection.is_some() => {
+                    self.guest_outbox.packets.push(packet.clone());
                 }
                 Target::Player => self.audio.stop_sounds(sound, source),
                 Target::Guest(conn) => {
@@ -1332,11 +1332,11 @@ impl Game<'_> {
         let viewers = if ctx.get("viewers").is_some() {
             self.entities(ctx, "viewers", true)?
         } else {
-            let acting = self.lan_acting;
+            let acting = self.actor.connection;
             let guests = self.lan.iter().flat_map(|h| h.hub.online_players());
             self.player
                 .as_ref()
-                .filter(|_| !self.lan_acting_fake)
+                .filter(|_| !self.actor.fake)
                 .map(|_| Target::Player)
                 .into_iter()
                 .chain(
@@ -1381,8 +1381,8 @@ impl Game<'_> {
         let mut local = false;
         for &t in &reached {
             match (t, &packet) {
-                (Target::Player, Some(p)) if self.lan_acting.is_some() => {
-                    self.guest_packets.push(p.clone());
+                (Target::Player, Some(p)) if self.actor.connection.is_some() => {
+                    self.guest_outbox.packets.push(p.clone());
                 }
                 (Target::Player, _) => local = true,
                 (Target::Guest(conn), Some(p)) => {
@@ -2754,7 +2754,7 @@ impl Game<'_> {
             {
                 let mut moved = to;
                 let uuid = match t {
-                    Target::Player => self.lan_acting_uuid,
+                    Target::Player => self.actor.uuid,
                     Target::Guest(conn) => self.command_guest(conn).map(|g| g.uuid),
                     _ => None,
                 };
@@ -2959,15 +2959,15 @@ mod allay_owner_damage_tests {
             let actual = [101, 102, 103, 104];
             let other = [10, 20, 30, 40];
             game.level.player_uuid = Some(actual);
-            game.lan_acting_uuid = Some(horizon_client::lan::playerdata::ints_uuid(actual));
+            game.actor.uuid = Some(horizon_client::lan::playerdata::ints_uuid(actual));
             assert_eq!(game.owner_damage_uuid(), Some(actual));
-            game.lan_acting_uuid = Some(horizon_client::lan::playerdata::ints_uuid(other));
+            game.actor.uuid = Some(horizon_client::lan::playerdata::ints_uuid(other));
             assert_eq!(
                 game.owner_damage_uuid(),
                 None,
                 "a guest is not the owner route"
             );
-            game.lan_acting_uuid = None;
+            game.actor.uuid = None;
             game.level.player_uuid = None;
             assert_eq!(
                 game.owner_damage_uuid(),
@@ -2975,7 +2975,7 @@ mod allay_owner_damage_tests {
                 "no invented UUID for an unknown source"
             );
             game.level.player_uuid = Some(actual);
-            game.lan_acting_uuid = Some(horizon_client::lan::playerdata::ints_uuid(actual));
+            game.actor.uuid = Some(horizon_client::lan::playerdata::ints_uuid(actual));
             let kind = game.res.mob_types().get("minecraft:allay").unwrap().clone();
             let before = game.world.game_time;
             for melee in [true, false] {
@@ -3496,7 +3496,7 @@ mod vehicle_damage_command_tests {
                 Some(0.0)
             );
             assert_eq!(game.acting_uuid(), host_uuid);
-            assert_eq!(game.lan_acting, None);
+            assert_eq!(game.actor.connection, None);
             assert_eq!(game.dim, dimension);
             assert_eq!(game.world.game_time, clock);
             assert_eq!(game.player.as_ref().unwrap().health.health(), 20.0);

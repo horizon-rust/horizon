@@ -133,11 +133,11 @@ impl Game<'_> {
 
     pub(super) fn provenance_player_actor(&self, player: Option<u128>) -> Actor {
         player.map_or(Actor::Server, |uuid| {
-            if self.lan_acting_uuid == Some(uuid) {
+            if self.actor.uuid == Some(uuid) {
                 return Actor::Player {
                     uuid,
                     creative: self.creative,
-                    op: self.lan_acting_permission.unwrap_or(0),
+                    op: self.actor.permission.unwrap_or(0),
                 };
             }
             self.lan

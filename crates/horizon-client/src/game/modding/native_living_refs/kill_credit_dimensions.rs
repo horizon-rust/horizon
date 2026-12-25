@@ -19,10 +19,10 @@ impl Game<'_> {
                     let conn =
                         self.resolve_player_credit(*self.mob_credit.last_hurt_by_player.get(&id)?)?;
                     let attacker = match conn {
-                        None if self.lan_acting.is_some() => None,
+                        None if self.actor.connection.is_some() => None,
                         None => Some(self.player.as_ref()?.entity_id as u32),
-                        Some(conn) if self.lan_acting == Some(conn) => {
-                            Some(self.lan_acting_entity?)
+                        Some(conn) if self.actor.connection == Some(conn) => {
+                            Some(self.actor.entity?)
                         }
                         Some(conn) => Some(
                             self.lan

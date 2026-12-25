@@ -220,7 +220,7 @@ impl Game<'_> {
             // `self.dim` / `self.world`, so check the player's own recorded dimension first
             // rather than measuring a cross-dimension guest against this level's blocks.
             let player_dim = match self.player_handle_read(player)? {
-                PlayerRead::Acting { .. } => match self.lan_acting {
+                PlayerRead::Acting { .. } => match self.actor.connection {
                     Some(conn) => super::Dim::from_name(self.command_guest(conn)?.dimension).key(),
                     None => self.dim.key(),
                 },
@@ -504,10 +504,10 @@ mod tests {
 
             game.options.dedicated = Some(Vec::new());
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5)).unwrap());
-            game.lan_acting_uuid = Some(123);
-            game.lan_acting_entity = Some(0);
-            game.lan_acting_name = Some("Miner".into());
-            game.lan_acting_permission = Some(0);
+            game.actor.uuid = Some(123);
+            game.actor.entity = Some(0);
+            game.actor.name = Some("Miner".into());
+            game.actor.permission = Some(0);
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:wooden_pickaxe", 1));
             game.offhand = Some(ItemStack::new("minecraft:stick", 1));
             game.hand = crate::game::Hand::Off;
@@ -694,10 +694,10 @@ mod tests {
             let mut body = PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5)).unwrap();
             body.ground.on_ground = true;
             game.player = Some(body);
-            game.lan_acting_uuid = Some(123);
-            game.lan_acting_entity = Some(0);
-            game.lan_acting_name = Some("Miner".into());
-            game.lan_acting_permission = Some(0);
+            game.actor.uuid = Some(123);
+            game.actor.entity = Some(0);
+            game.actor.name = Some("Miner".into());
+            game.actor.permission = Some(0);
 
             let registry = game.pack.assets.registry;
             let stone_id = registry.default_state("minecraft:stone").unwrap();
@@ -925,10 +925,10 @@ mod tests {
             let mut body = PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5)).unwrap();
             body.ground.on_ground = true;
             game.player = Some(body);
-            game.lan_acting_uuid = Some(123);
-            game.lan_acting_entity = Some(0);
-            game.lan_acting_name = Some("Miner".into());
-            game.lan_acting_permission = Some(0);
+            game.actor.uuid = Some(123);
+            game.actor.entity = Some(0);
+            game.actor.name = Some("Miner".into());
+            game.actor.permission = Some(0);
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_pickaxe", 1));
 
             let stone: BlockState = game

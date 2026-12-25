@@ -64,7 +64,7 @@ impl Game<'_> {
             return false;
         };
         if self.start_using_item() {
-            let actor = self.lan_acting;
+            let actor = self.actor.connection;
             self.kinetic.stabbed.retain(|(who, _), _| *who != actor);
             self.kinetic
                 .stabbed_projectiles
@@ -95,7 +95,7 @@ impl Game<'_> {
     /// instead (`positionRider`).
     pub(super) fn known_player_movement(&self) -> Vec3 {
         if let (Some(conn), Some(vehicle), Some(host)) =
-            (self.lan_acting, self.riding, self.lan.as_ref())
+            (self.actor.connection, self.riding, self.lan.as_ref())
         {
             // `Entity.getKnownSpeed`: without a controlling player, the mob's
             // own move applies to every passenger. Check that before treating
@@ -109,7 +109,7 @@ impl Game<'_> {
                 return movement;
             }
         }
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             return self.known_movement;
         }
         self.player
@@ -241,7 +241,7 @@ impl Game<'_> {
     /// `hand` is the spear's hand (the main hand for a jab, the used hand
     /// for a charge).
     pub(super) fn stab_scales(&self, hand: Hand) -> bool {
-        super::item_use::hand_of(self.using) != Some(hand)
+        super::item_use::hand_of(self.item_use.active) != Some(hand)
     }
 
     /// The base damage and the magic boost of a stab with `hand`, scaled by the
@@ -277,9 +277,9 @@ impl Game<'_> {
         let movement = self.known_player_movement();
         let attacker_speed = look.dot(movement.scale(20.0));
         let now = self.world.game_time;
-        let actor = self.lan_acting;
+        let actor = self.actor.connection;
         // `KineticWeapon.damageEntities` stabs with the used hand's slot.
-        let used_hand = super::item_use::hand_of(self.using).unwrap_or(Hand::Main);
+        let used_hand = super::item_use::hand_of(self.item_use.active).unwrap_or(Hand::Main);
         let mut affected = false;
         let mut on_players = Vec::new();
         let mut dragons = Vec::new();
@@ -384,7 +384,7 @@ impl Game<'_> {
         let Some(feet) = self.player.as_ref().map(|p| p.position) else {
             return;
         };
-        let actor = self.lan_acting;
+        let actor = self.actor.connection;
         if self.audio.capture.is_some() {
             self.level_outbox.kinetic_hits.push(actor);
         }
@@ -523,7 +523,7 @@ impl Game<'_> {
             return false;
         }
         if magic > 0.0 {
-            self.critical_hit(self.lan_acting, id as i32, at, 2.0, 2.0, true);
+            self.critical_hit(self.actor.connection, id as i32, at, 2.0, 2.0, true);
         }
         self.set_player_hurt_target(None);
         if hurt && let Some(stack) = weapon {
@@ -645,7 +645,7 @@ impl Game<'_> {
         );
         // attackVisualEffects: no attack sound, the enchantments' magic crit.
         if magic_boost > 0.0 {
-            self.critical_hit(self.lan_acting, id as i32, feet, width, height, true);
+            self.critical_hit(self.actor.connection, id as i32, feet, width, height, true);
         }
         self.set_player_hurt_target(Some(id));
         // itemAttackInteraction: hurtEnemy (statistic, wear), and the
@@ -809,7 +809,8 @@ impl Game<'_> {
         let own = self.remote.as_ref().is_some_and(|r| r.entity_id == id);
         let (item, at) = if own {
             let item = self
-                .using
+                .item_use
+                .active
                 .and_then(|(slot, _)| self.stack_in(slot))
                 .map(|s| s.item.clone());
             let at = self.player.as_ref().map(|p| p.position);
@@ -915,7 +916,7 @@ mod tests {
         game.pitch = (-dy).atan2((dx * dx + dz * dz).sqrt()).to_degrees() as f32;
         let spear = ItemStack::new("minecraft:iron_spear", 1);
         *game.stack_in_mut(0) = Some(spear.clone());
-        game.using = Some((0, 0));
+        game.item_use.active = Some((0, 0));
         (game, spear)
     }
 

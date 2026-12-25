@@ -178,7 +178,7 @@ impl Game<'_> {
         if self.world.light(x, y, z) >> 4 != 15 {
             return;
         }
-        if !self.lightning_strike_allowed(self.lan_acting_uuid, [x, y, z], "trident") {
+        if !self.lightning_strike_allowed(self.actor.uuid, [x, y, z], "trident") {
             return;
         }
         self.spawn_bolt(at, false);
@@ -311,7 +311,7 @@ impl Game<'_> {
                 // itself. The acting player's record moves with its body, or the
                 // turn's end would send the lift back as a teleport that stops
                 // the spin (#19797).
-                if let Some(conn) = self.lan_acting
+                if let Some(conn) = self.actor.connection
                     && let Some(host) = self.lan.as_mut()
                 {
                     let moved = player.position.subtract(before);
@@ -324,7 +324,7 @@ impl Game<'_> {
             }
             if !server_client {
                 // level.playSound(null, player, sound, PLAYERS, 1, 1).
-                match (self.lan_acting_entity, at) {
+                match (self.actor.entity, at) {
                     (Some(player), Some(at)) => {
                         let sound =
                             LevelSound::new(&sound, at, 1.0, 1.0).in_source(SoundSource::Players);
@@ -332,9 +332,7 @@ impl Game<'_> {
                     }
                     _ => self.audio.play(&sound, at, 1.0, 1.0),
                 }
-                if let (Some(player), Some(name)) =
-                    (self.lan_acting_uuid, self.lan_acting_name.clone())
-                {
+                if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
                     self.native_player_riptide(player, &name);
                 }
             }
@@ -429,7 +427,7 @@ impl Game<'_> {
             was_touching_lava: false,
             age: 0,
             owner: 0,
-            guest: self.lan_acting,
+            guest: self.actor.connection,
             random: horizon_client::projectiles::unique_random(start),
             deflected_by: None,
             first_tick: true,
@@ -520,7 +518,7 @@ impl Game<'_> {
         direct: horizon_client::advancements::EntityView,
         damage: f32,
     ) {
-        let Some(conn) = guest.filter(|c| self.lan_acting != Some(*c)) else {
+        let Some(conn) = guest.filter(|c| self.actor.connection != Some(*c)) else {
             self.player_hit(victim, "minecraft:trident", Some(direct), damage);
             return;
         };
@@ -1456,7 +1454,7 @@ impl Game<'_> {
                                     bursts,
                                 );
                             };
-                            match t.guest.filter(|c| self.lan_acting != Some(*c)) {
+                            match t.guest.filter(|c| self.actor.connection != Some(*c)) {
                                 Some(conn) => {
                                     self.as_guest(conn, post);
                                 }
@@ -2663,7 +2661,7 @@ mod tests {
         );
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_trident(&stack), "unbreakable never breaks");
-        game.using = None;
+        game.item_use.active = None;
         game.release_trident(10);
         assert_eq!(game.tridents.len(), 1, "the unbreakable trident is thrown");
         assert_eq!(game.tridents[0].stack.damage, 249, "and takes no wear");
@@ -2733,7 +2731,7 @@ mod tests {
                     })
                     .unwrap();
                 game.as_guest(conn, |g| {
-                    g.using = Some((crate::game::shield::OFFHAND_SLOT, 20))
+                    g.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 20))
                 })
                 .unwrap();
                 // In front of the guest at (3, 64, 5), who faces +z.
@@ -2898,7 +2896,7 @@ mod tests {
         game.player.as_mut().unwrap().fluids.was_touching_water = true;
         *game.held_mut() = Some(riptide.clone());
         assert!(game.use_trident(&riptide));
-        game.using = None;
+        game.item_use.active = None;
 
         let mut stack = super::ItemStack::new("minecraft:trident", 2);
         stack.damage = 8;
@@ -2907,12 +2905,12 @@ mod tests {
             .set_other("minecraft:max_damage", Some(Tag::Int(10)));
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_trident(&stack));
-        assert!(game.using.is_some());
+        assert!(game.item_use.active.is_some());
         game.held_mut().as_mut().unwrap().damage = 9;
         game.release_trident(10);
         assert!(game.tridents.is_empty());
         assert_eq!(game.held().unwrap().damage, 9);
-        game.using = None;
+        game.item_use.active = None;
 
         stack.damage = 249;
         stack
@@ -2923,7 +2921,7 @@ mod tests {
             .set_other("minecraft:max_stack_size", Some(Tag::Int(64)));
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_trident(&stack));
-        assert!(game.using.is_some());
+        assert!(game.item_use.active.is_some());
         game.release_trident(9);
         assert!(game.tridents.is_empty());
         assert_eq!(game.held().unwrap().damage, 249);
@@ -2939,7 +2937,7 @@ mod tests {
         assert!(!game.tridents[0].left_owner);
 
         game.creative = true;
-        game.using = None;
+        game.item_use.active = None;
         let stack = super::ItemStack::new("minecraft:trident", 1);
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_trident(&stack));

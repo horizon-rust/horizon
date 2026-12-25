@@ -23,7 +23,7 @@ impl Game<'_> {
         // The inventory menu's 2x2 grid is a guest's own (`Guest::craft_grid`):
         // the body's grid is empty while a guest's turn is swapped in.
         let conn = match t {
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             Target::Guest(conn) => Some(conn),
             _ => None,
         };

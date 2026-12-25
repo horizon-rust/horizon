@@ -232,7 +232,7 @@ impl Game<'_> {
     /// world.
     pub(in crate::game) fn local_item_use(&self) -> Option<mod_api::ItemUse> {
         self.native_session()?;
-        let (_, ticks) = self.using?;
+        let (_, ticks) = self.item_use.active?;
         let ticks_used = i32::try_from(ticks).unwrap_or(i32::MAX);
         let hand = match self.used_hand()? {
             horizon_client::first_person::Hand::Main => mod_api::Hand::Main,
@@ -241,7 +241,7 @@ impl Game<'_> {
         Some(mod_api::ItemUse::new(
             hand,
             ticks_used,
-            self.use_duration.saturating_sub(ticks_used),
+            self.item_use.duration.saturating_sub(ticks_used),
         ))
     }
 
@@ -342,7 +342,7 @@ impl Game<'_> {
     /// `LivingEntity.getUseItem`: the captured slot, not the hand currently acting.
     pub(super) fn local_item_in_use(&self) -> Option<&horizon_client::items::ItemStack> {
         self.native_local_player_present()?;
-        let (slot, _) = self.using?;
+        let (slot, _) = self.item_use.active?;
         self.stack_in(slot)
             .filter(|stack| stack.count > 0 && &*stack.item != "minecraft:air")
     }
@@ -1753,23 +1753,23 @@ pub(super) mod tests {
             assert_eq!(game.client_session().client_latency(), Some(87));
 
             // A bow (use duration 72000) drawn in the main hand for 7 ticks.
-            game.using = Some((game.selected, 7));
-            game.use_duration = 72_000;
+            game.item_use.active = Some((game.selected, 7));
+            game.item_use.duration = 72_000;
             assert_eq!(
                 game.local_item_use(),
                 Some(mod_api::ItemUse::new(mod_api::Hand::Main, 7, 71_993))
             );
-            game.using = Some((super::super::shield::OFFHAND_SLOT, 3));
+            game.item_use.active = Some((super::super::shield::OFFHAND_SLOT, 3));
             assert_eq!(
                 game.local_item_use().map(|u| u.hand),
                 Some(mod_api::Hand::Off)
             );
-            game.using = None;
+            game.item_use.active = None;
             assert_eq!(game.local_item_use(), None, "released");
 
             game.remote.as_mut().unwrap().logged_in = false;
             assert_eq!(game.client_session().client_latency(), None);
-            game.using = Some((game.selected, 7));
+            game.item_use.active = Some((game.selected, 7));
             assert_eq!(game.local_item_use(), None, "no world");
         });
     }

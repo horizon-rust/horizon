@@ -152,7 +152,11 @@ impl Game<'_> {
     /// (`LivingEntityUseItemEvent.Start`), on both sides as in vanilla. True
     /// when the use started.
     pub(super) fn start_using_item(&mut self) -> bool {
-        let Some(stack) = self.held().cloned().filter(|_| self.using.is_none()) else {
+        let Some(stack) = self
+            .held()
+            .cloned()
+            .filter(|_| self.item_use.active.is_none())
+        else {
             return false;
         };
         let own = self.use_duration(&stack);
@@ -162,9 +166,9 @@ impl Game<'_> {
         let Some(ticks_set) = start_of(own, duration, canceled) else {
             return false;
         };
-        self.using = Some((self.held_slot(), 0));
-        self.use_duration = duration;
-        self.use_start = super::using_item::UseStart {
+        self.item_use.active = Some((self.held_slot(), 0));
+        self.item_use.duration = duration;
+        self.item_use.start = super::using_item::UseStart {
             ticks_set,
             item: Some(stack.clone()),
         };
@@ -173,7 +177,7 @@ impl Game<'_> {
         // onto (the spear caller is only its usual carrier).
         let info = self.items().get(&stack.item);
         if stack.carries_component(info, "minecraft:kinetic_weapon") {
-            let actor = self.lan_acting;
+            let actor = self.actor.connection;
             self.kinetic.stabbed.retain(|(who, _), _| *who != actor);
         }
         // `LivingEntity.startUsingItem`: `causeUseVibration(ITEM_INTERACT_START)`
@@ -246,12 +250,12 @@ impl Game<'_> {
         if !self.item_on_use_tick(stack, ticks) {
             return;
         }
-        if let Some(ticks) = count_down(ticks, self.use_duration) {
-            self.using = Some((slot, ticks));
+        if let Some(ticks) = count_down(ticks, self.item_use.duration) {
+            self.item_use.active = Some((slot, ticks));
             return;
         }
         let Some(info) = self.items().get(&stack.item).cloned() else {
-            self.using = None;
+            self.item_use.active = None;
             return;
         };
         self.complete_using_item(slot, stack, &info);
@@ -264,14 +268,14 @@ impl Game<'_> {
         let hand = self.hand;
         // a potion is drunk (no last tick of its own: a mod's tick ran it out).
         if self.finish_drinking(slot, stack) {
-            self.use_start = Default::default();
+            self.item_use.start = Default::default();
             self.use_item_finished(stack);
             self.use_vibration(stack, "minecraft:item_interact_finish");
             self.stopped_using(stack, None, hand, 0);
             return;
         }
-        self.using = None;
-        self.use_start = Default::default();
+        self.item_use.active = None;
+        self.item_use.start = Default::default();
         self.send_use_item_complete();
         self.apply_use_cooldown(stack);
         if let Some(consumable) = self.consumable(stack) {
@@ -349,24 +353,24 @@ impl Game<'_> {
     /// moves the end. False when it ran the use out (`tick_ran_out`): the
     /// item's tick and countdown are skipped.
     pub(super) fn use_item_ticked(&mut self, stack: &ItemStack, ticks: u32) -> bool {
-        let before = ticks_left(self.use_duration, ticks);
+        let before = ticks_left(self.item_use.duration, ticks);
         let (mut remaining, mut canceled) = (before, false);
         let hand = self.used_hand().unwrap_or(self.hand);
         self.native_living_entity_use_item_tick(stack, None, hand, &mut remaining, &mut canceled);
-        let (left, set) = tick_left(before, remaining, canceled, self.use_start.ticks_set);
-        self.use_start.ticks_set = set;
-        self.use_duration = duration_leaving(ticks, left);
+        let (left, set) = tick_left(before, remaining, canceled, self.item_use.start.ticks_set);
+        self.item_use.start.ticks_set = set;
+        self.item_use.duration = duration_leaving(ticks, left);
         left > 0 || !set
     }
     /// A mod's `Item.onUseTick` of `stack` used `ticks`, while ticks are left.
     /// False when that mod released the use, which then has nothing left to run.
     pub(super) fn item_on_use_tick(&mut self, stack: &ItemStack, ticks: u32) -> bool {
-        let using = self.using;
-        let remaining = ticks_left(self.use_duration, ticks);
+        let using = self.item_use.active;
+        let remaining = ticks_left(self.item_use.duration, ticks);
         if remaining > 0 {
             self.native_on_use_tick(stack, None, remaining);
         }
-        self.using == using
+        self.item_use.active == using
     }
     /// How long `stack`, used `ticks`, counts as held: `getUseDuration` less
     /// the ticks left (`BowItem.releaseUsing`, `CrossbowItem.onUseTick`,
@@ -375,14 +379,14 @@ impl Game<'_> {
     pub(super) fn ticks_held(&self, stack: &ItemStack, ticks: u32) -> u32 {
         held(
             self.use_duration(stack),
-            ticks_left(self.use_duration, ticks),
+            ticks_left(self.item_use.duration, ticks),
         )
     }
     /// `LivingEntityUseItemEvent.Stop` as `releaseUsingItem` lets go of
     /// `stack` used `ticks`: false when a mod skips its `releaseUsing`.
     pub(super) fn use_item_stopped(&mut self, stack: &ItemStack, ticks: u32) -> bool {
         let mut canceled = false;
-        let remaining = ticks_left(self.use_duration, ticks);
+        let remaining = ticks_left(self.item_use.duration, ticks);
         let hand = self.hand;
         self.native_living_entity_use_item_stop(stack, None, hand, remaining, &mut canceled);
         !canceled
@@ -391,7 +395,7 @@ impl Game<'_> {
     /// was used, `ItemStack.releaseUsing` applies the use cooldown.
     pub(super) fn mod_release_using(&mut self, stack: &ItemStack, ticks: u32) {
         let mut used = false;
-        let remaining = ticks_left(self.use_duration, ticks);
+        let remaining = ticks_left(self.item_use.duration, ticks);
         self.native_release_using(stack, None, remaining, &mut used);
         if used {
             self.apply_use_cooldown(stack);
@@ -410,21 +414,21 @@ impl Game<'_> {
             return false;
         };
         self.with_hand(hand, |game| {
-            let Some((slot, ticks)) = game.using.take() else {
+            let Some((slot, ticks)) = game.item_use.active.take() else {
                 return false;
             };
             let Some(stack) = game.stack_in(slot).cloned() else {
-                game.use_start.item = None;
+                game.item_use.start.item = None;
                 return true;
             };
             if game.quarantine_holds(&stack) {
-                let time_left = ticks_left(game.use_duration, ticks);
+                let time_left = ticks_left(game.item_use.duration, ticks);
                 game.finish_stop_using_item(&stack, hand, time_left);
                 return false;
             }
             // `releaseUsing` only for the same item; `stopUsingItem` always,
             // from the stack the use began with.
-            let (stack, hand_changed) = match game.use_start.item.take() {
+            let (stack, hand_changed) = match game.item_use.start.item.take() {
                 Some(item) if item.item != stack.item => (item, true),
                 _ => (stack, game.use_hand_changed(slot)),
             };
@@ -1155,7 +1159,7 @@ mod tests {
                 );
                 game.inventory[game.selected] =
                     Some(horizon_client::items::ItemStack::new("minecraft:bow", 1));
-                game.using = Some((game.selected, 0));
+                game.item_use.active = Some((game.selected, 0));
                 game.tick_player_model();
                 assert_eq!(
                     game.player_model.as_ref().unwrap().extra.use_animation,
@@ -1163,7 +1167,7 @@ mod tests {
                 );
                 assert_eq!(calls.load(Ordering::Relaxed), 10);
                 game.hand_render.visible[0].1 = game.inventory[game.selected].clone();
-                game.use_duration = 72_000;
+                game.item_use.duration = 72_000;
                 let (overridden, _) = game.hand_geometry(0.0);
                 assert_eq!(calls.load(Ordering::Relaxed), 11);
                 // A scoped spear override on a component-patched ordinary item
@@ -1187,10 +1191,10 @@ mod tests {
             );
             game.inventory[game.selected] =
                 Some(horizon_client::items::ItemStack::new("minecraft:bow", 1));
-            game.using = Some((game.selected, 0));
+            game.item_use.active = Some((game.selected, 0));
             game.tick_player_model();
             game.hand_render.visible[0].1 = game.inventory[game.selected].clone();
-            game.use_duration = 72_000;
+            game.item_use.duration = 72_000;
             let (vanilla, _) = game.hand_geometry(0.0);
             let overridden = overridden_geometry.unwrap();
             assert!(!overridden.is_empty());
@@ -1827,8 +1831,8 @@ pub(super) mod interact_vibration_tests {
 
                 // Guest turn on the server names the acting guest, not the host.
                 seen.lock().unwrap().clear();
-                game.lan_acting_uuid = Some(456);
-                game.lan_acting_entity = Some(31);
+                game.actor.uuid = Some(456);
+                game.actor.entity = Some(31);
                 game.player.as_mut().unwrap().health.food.food = 7;
                 let guest_eater = game.player(456).unwrap();
                 assert_ne!(guest_eater, host_eater);
@@ -1838,9 +1842,9 @@ pub(super) mod interact_vibration_tests {
                 // A fake is not online by UUID, but its handle still reads the
                 // food level of the body swapped in for its turn.
                 seen.lock().unwrap().clear();
-                game.lan_acting_fake = true;
-                game.lan_acting_uuid = Some(789);
-                game.lan_acting_entity = Some(42);
+                game.actor.fake = true;
+                game.actor.uuid = Some(789);
+                game.actor.entity = Some(42);
                 game.player.as_mut().unwrap().health.food.food = 5;
                 let fake_eater = mod_api::__private::game::player_ref(
                     mod_api::EntityRef::new(game.native_lifecycle.epoch().unwrap(), 42),

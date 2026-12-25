@@ -276,7 +276,7 @@ impl Game<'_> {
             h.hub
                 .guests
                 .iter()
-                .filter(|g| Some(g.conn) != self.lan_acting && g.vehicle == Some(id))
+                .filter(|g| Some(g.conn) != self.actor.connection && g.vehicle == Some(id))
                 .count()
         });
         usize::from(self.riding == Some(id)) + guests
@@ -375,7 +375,7 @@ impl Game<'_> {
         }
         if let Some(host) = self.lan.as_ref() {
             for g in host.hub.guests.iter().filter(|g| {
-                Some(g.conn) != self.lan_acting
+                Some(g.conn) != self.actor.connection
                     && host.hub.here(g)
                     && g.loaded
                     && !g.dead
@@ -811,7 +811,7 @@ impl Game<'_> {
     /// `Entity.setRemoved`: process the player at this place in the
     /// snapshot, in their own context, if still aboard.
     pub(super) fn dismount_destroyed_vehicle_players(&mut self, vehicle: u32, rider: u32) {
-        if self.riding == Some(vehicle) && self.lan_acting_entity.unwrap_or(0) == rider {
+        if self.riding == Some(vehicle) && self.actor.entity.unwrap_or(0) == rider {
             self.stop_riding();
         } else if let Some(entity) = self.entity(rider)
             && let Some(target) = self.native_entity_target(entity)

@@ -56,7 +56,7 @@ impl Game<'_> {
             && self.command_source.as_ref().is_some_and(|source| {
                 !source.origin_player && source.block.is_none() && source.cart.is_none()
             });
-        if self.lan_acting.is_none() && !from_console {
+        if self.actor.connection.is_none() && !from_console {
             return Err(unavailable());
         }
         let ac = host.hub.anticheat.as_deref().ok_or_else(unavailable)?;
@@ -78,7 +78,8 @@ impl Game<'_> {
         }
         // The alert switch is per player: the console has no chat to quiet.
         let uuid = self
-            .lan_acting
+            .actor
+            .connection
             .and_then(|conn| host.hub.guest(conn))
             .map(|g| g.uuid)
             .ok_or_else(unavailable)?;

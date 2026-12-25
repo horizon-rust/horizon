@@ -1796,7 +1796,7 @@ impl<'a> Game<'a> {
         &'s self,
         dimension: &'s str,
     ) -> impl Iterator<Item = u128> + 's {
-        let local = (dimension == self.dim.id() && self.player.is_some() && !self.lan_acting_fake)
+        let local = (dimension == self.dim.id() && self.player.is_some() && !self.actor.fake)
             .then(|| horizon_client::lan::playerdata::ints_uuid(self.acting_uuid()));
         local
             .into_iter()
@@ -1819,7 +1819,7 @@ impl<'a> Game<'a> {
             h.hub
                 .guests
                 .iter()
-                .filter(move |g| g.placed_in(dimension) && self.lan_acting != Some(g.conn))
+                .filter(move |g| g.placed_in(dimension) && self.actor.connection != Some(g.conn))
         })
     }
     /// `Level.hasNearbyAlivePlayer` before a level is built for the spawn

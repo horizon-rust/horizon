@@ -213,7 +213,7 @@ fn a_kinetic_charge_deflects_a_fireball() {
     // condition (5.1) for a tick inside its window.
     let pos = game.player.as_ref().unwrap().position;
     game.previous_position = Vec3::new(pos.x, pos.y, pos.z - 0.3);
-    game.using = Some((game.selected, 13));
+    game.item_use.active = Some((game.selected, 13));
     game.spear_tick(&stack, 13);
     let p = &game.creatures.projectiles[0];
     assert_eq!(
@@ -296,7 +296,7 @@ fn pig_damage(hand: Option<Hand>) -> f32 {
     summon_pig(&mut game);
     aim_at_mob(&mut game);
     game.attack_ticks = 0;
-    game.using = hand.map(|h| {
+    game.item_use.active = hand.map(|h| {
         (
             if h == Hand::Off {
                 super::shield::OFFHAND_SLOT
@@ -337,7 +337,7 @@ fn charge_tick(game: &mut Game<'_>) {
     let stack = game.inventory[game.selected].clone().unwrap();
     let pos = game.player.as_ref().unwrap().position;
     game.previous_position = Vec3::new(pos.x, pos.y, pos.z - 0.3);
-    game.using = Some((game.selected, 13));
+    game.item_use.active = Some((game.selected, 13));
     game.spear_tick(&stack, 13);
 }
 

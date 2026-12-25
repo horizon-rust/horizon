@@ -120,7 +120,7 @@ impl Game<'_> {
         conn: u32,
         f: impl FnOnce(&mut Self) -> R,
     ) -> Option<R> {
-        if self.lan_acting == Some(conn) {
+        if self.actor.connection == Some(conn) {
             Some(f(self))
         } else {
             self.as_guest(conn, f)
@@ -154,7 +154,7 @@ impl Game<'_> {
             .flatten();
         let swap = self.enter_guest_at(gi, conn, outer_dimension)?;
         // The mod calls this turn makes are this player's, for an event trace that follows them.
-        let _turn = crate::game::native_profile_session::turn(self.lan_acting_uuid);
+        let _turn = crate::game::native_profile_session::turn(self.actor.uuid);
         Ok(self.in_entered_turn(swap, |game| {
             crate::game::dedicated::crash_fixture("guest", || {
                 game.lan
@@ -249,7 +249,7 @@ impl Game<'_> {
     /// the guest record. The same body must block both here and in a nested turn.
     pub(in crate::game) fn acting_building_bounds(&self) -> Option<Aabb> {
         let player = self.player.as_ref()?;
-        (!self.lan_acting_fake
+        (!self.actor.fake
             && !self.spectator()
             && !self.player_body_removed(crate::game::commands::Target::Player))
         .then(|| player.bounds())
@@ -291,7 +291,7 @@ impl Game<'_> {
         // body is set below while the hub borrow is live.
         let spawn_protection_area = self.spawn_protection_area(spawn_protection);
         let outer = BuildingPlayer {
-            conn: self.lan_acting,
+            conn: self.actor.connection,
             dimension: outer_dimension,
             bounds: self.acting_building_bounds(),
             borrowed: true,
@@ -389,7 +389,7 @@ impl Game<'_> {
         motion.health.food.food = g.food;
         motion.health.food.saturation = g.saturation;
         let mut player = Some(*motion);
-        match self.lan_acting {
+        match self.actor.connection {
             Some(outer) => {
                 if let Some(guest) = host.hub.guest(outer) {
                     guest.residency.extract();
@@ -464,9 +464,7 @@ impl Game<'_> {
         let container = self.container.take();
         let mining = std::mem::replace(&mut self.mining, play.mining.take());
         let destroy_delay = std::mem::replace(&mut self.destroy_delay, play.destroy_delay);
-        let using = std::mem::replace(&mut self.using, play.using.take());
-        let use_duration = std::mem::replace(&mut self.use_duration, play.use_duration);
-        let use_start = std::mem::replace(&mut self.use_start, std::mem::take(&mut play.use_start));
+        let item_use = std::mem::replace(&mut self.item_use, std::mem::take(&mut play.item_use));
         let use_delay = std::mem::replace(&mut self.use_delay, play.use_delay);
         let shield_cooldown = std::mem::replace(&mut self.shield_cooldown, play.shield_cooldown);
         let cooldowns = std::mem::replace(&mut self.cooldowns, std::mem::take(&mut play.cooldowns));
@@ -485,7 +483,7 @@ impl Game<'_> {
         std::mem::swap(&mut self.portals.player, &mut play.portal);
         let (left, right) = (self.left, self.right);
         self.left = play.digging.is_some();
-        self.right = play.using.is_some() || self.using.is_some();
+        self.right = self.item_use.active.is_some();
         // The guest's vehicle (Entity.vehicle) for its turn.
         let riding = std::mem::replace(&mut self.riding, g.vehicle);
         self.guest_turns.outer_ridings.push(riding);
@@ -563,33 +561,28 @@ impl Game<'_> {
         let death_cause = std::mem::replace(&mut self.ui.death_cause, play.death_cause.take());
         let [x, y, z] = g.known_movement;
         let known_movement = std::mem::replace(&mut self.known_movement, Vec3::new(x, y, z));
-        let acting = (
-            self.lan_acting.replace(conn),
-            self.lan_acting_name.replace(acting_name(&g.name)),
-            self.lan_acting_uuid.replace(g.uuid),
-            self.lan_acting_permission.replace(g.permission),
-            self.lan_acting_entity.replace(g.entity_id as u32),
-            std::mem::replace(&mut self.lan_acting_spawn_protection, spawn_protection),
+        let acting = std::mem::replace(
+            &mut self.actor,
+            crate::game::turn_state::ActingGuest {
+                connection: Some(conn),
+                name: Some(acting_name(&g.name)),
+                uuid: Some(g.uuid),
+                permission: Some(g.permission),
+                entity: Some(g.entity_id as u32),
+                spawn_protection,
+                fake: g.is_fake(),
+                virtual_operator: g.is_virtual_operator(),
+            },
         );
         // The guest body's spawn square for this turn, as its border above:
         // a landing it makes this turn is held back inside it.
         if let Some(p) = self.player.as_mut() {
             p.spawn_protection = spawn_protection_area;
         }
-        let acting_fake = std::mem::replace(&mut self.lan_acting_fake, g.is_fake());
-        let acting_virtual_operator = std::mem::replace(
-            &mut self.lan_acting_virtual_operator,
-            g.is_virtual_operator(),
-        );
         g.residency.put_back();
         self.hook.finish_loan();
         self.bind_current_hook_residency();
-        let packets = std::mem::take(&mut self.guest_packets);
-        let entity_events = std::mem::take(&mut self.guest_entity_events);
-        let cooldown_events = std::mem::take(&mut self.guest_cooldowns);
-        let player_sounds = std::mem::take(&mut self.guest_player_sounds);
-        let level_sounds = std::mem::take(&mut self.guest_level_sounds);
-        let equipment_breaks = std::mem::take(&mut self.guest_equipment_breaks);
+        let outbox = std::mem::take(&mut self.guest_outbox);
         let swings = self.swings_started;
         let projectiles = self.creatures.projectiles.len();
         let modifiers = std::mem::replace(
@@ -644,7 +637,7 @@ impl Game<'_> {
         let outer = self.guest_turns.outer_players.len();
         self.guest_turns.outer_players.push(OuterPlayer {
             conn,
-            uuid: acting.2,
+            uuid: acting.uuid,
             player,
             selected,
             attachments,
@@ -678,10 +671,7 @@ impl Game<'_> {
             container,
             mining,
             destroy_delay,
-            using,
-
-            use_duration,
-            use_start,
+            item_use,
             use_delay,
             shield_cooldown,
             cooldowns,
@@ -707,19 +697,12 @@ impl Game<'_> {
             marks,
             death_cause,
             acting,
-            acting_fake,
-            acting_virtual_operator,
             known_movement,
-            packets,
-            entity_events,
-            equipment_breaks,
+            outbox,
             swings,
             projectiles,
             modifiers,
             equipment_applied,
-            cooldown_events,
-            player_sounds,
-            level_sounds,
             combat: host_combat,
             building_boxes,
         })
@@ -841,10 +824,7 @@ impl Game<'_> {
             container,
             mining,
             destroy_delay,
-            using,
-
-            use_duration,
-            use_start,
+            item_use,
             use_delay,
             shield_cooldown,
             cooldowns,
@@ -872,19 +852,12 @@ impl Game<'_> {
             combat,
             building_boxes,
             acting,
-            acting_fake,
-            acting_virtual_operator,
             known_movement,
-            packets,
-            entity_events,
-            equipment_breaks,
+            outbox,
             swings,
             projectiles,
             modifiers,
             equipment_applied,
-            cooldown_events,
-            player_sounds,
-            level_sounds,
         } = swap;
         // A turn left open inside this one (above) left its entry behind this one's.
         self.guest_turns.outer_players.truncate(outer + 1);
@@ -959,7 +932,7 @@ impl Game<'_> {
         // Player.playSound: everyone near but the guest, in the players' source,
         // through `ServerLevel.playSeededSound` like any level sound.
         for (name, at, volume, pitch) in
-            std::mem::replace(&mut self.guest_player_sounds, player_sounds)
+            std::mem::replace(&mut self.guest_outbox.player_sounds, outbox.player_sounds)
         {
             let sound = LevelSound::new(&name, at, volume, pitch).in_source(SoundSource::Players);
             self.send_level_sound(sound, Some(conn));
@@ -967,12 +940,12 @@ impl Game<'_> {
         // `Level.playSound(player, …)` excludes the acting player too, in the
         // source its caller named.
         for (name, at, volume, pitch, source) in
-            std::mem::replace(&mut self.guest_level_sounds, level_sounds)
+            std::mem::replace(&mut self.guest_outbox.level_sounds, outbox.level_sounds)
         {
             let sound = LevelSound::new(&name, at, volume, pitch).in_source(source);
             self.send_level_sound(sound, Some(conn));
         }
-        let outgoing = std::mem::replace(&mut self.guest_packets, packets);
+        let outgoing = std::mem::replace(&mut self.guest_outbox.packets, outbox.packets);
         let Some(host) = self.lan.as_mut() else {
             unreachable!("LanHost dropped inside a guest turn; closes are deferred");
         };
@@ -983,7 +956,8 @@ impl Game<'_> {
         }
         // ServerPlayer.connection.send: the guest's own entity events.
         let entity_id = host.hub.guests[i].entity_id;
-        let outgoing_events = std::mem::replace(&mut self.guest_entity_events, entity_events);
+        let outgoing_events =
+            std::mem::replace(&mut self.guest_outbox.entity_events, outbox.entity_events);
         if host.hub.guests[i].receives_packets() {
             for event in outgoing_events {
                 host.hub.send_to(
@@ -996,11 +970,15 @@ impl Game<'_> {
             }
         }
         // LivingEntity.onEquippedItemBroken: `broadcastEntityEvent`, the guest too.
-        for event in std::mem::replace(&mut self.guest_equipment_breaks, equipment_breaks) {
+        for event in std::mem::replace(
+            &mut self.guest_outbox.equipment_breaks,
+            outbox.equipment_breaks,
+        ) {
             host.hub.entity_event(entity_id, event);
         }
         // ServerItemCooldowns.onCooldownStarted: the guest's own cooldown.
-        let outgoing_cooldowns = std::mem::replace(&mut self.guest_cooldowns, cooldown_events);
+        let outgoing_cooldowns =
+            std::mem::replace(&mut self.guest_outbox.cooldowns, outbox.cooldowns);
         if host.hub.guests[i].receives_packets() {
             for (group, duration) in outgoing_cooldowns {
                 host.hub.send_to(
@@ -1015,19 +993,10 @@ impl Game<'_> {
         host.hub.guests[i].residency.extract();
         self.hook.begin_loan();
         // The guest's name buffer waits for the next turn (the outer name comes back).
-        if let Some(name) = self.lan_acting_name.take() {
+        if let Some(name) = self.actor.name.take() {
             keep_name(name);
         }
-        (
-            self.lan_acting,
-            self.lan_acting_name,
-            self.lan_acting_uuid,
-            self.lan_acting_permission,
-            self.lan_acting_entity,
-            self.lan_acting_spawn_protection,
-        ) = acting;
-        self.lan_acting_fake = acting_fake;
-        self.lan_acting_virtual_operator = acting_virtual_operator;
+        self.actor = acting;
         self.known_movement = known_movement;
         self.guest_turns.building_boxes = building_boxes;
         play.death_cause = std::mem::replace(&mut self.ui.death_cause, death_cause);
@@ -1056,9 +1025,7 @@ impl Game<'_> {
         self.right = right;
         play.mining = std::mem::replace(&mut self.mining, mining);
         play.destroy_delay = std::mem::replace(&mut self.destroy_delay, destroy_delay);
-        play.using = std::mem::replace(&mut self.using, using);
-        play.use_duration = std::mem::replace(&mut self.use_duration, use_duration);
-        play.use_start = std::mem::replace(&mut self.use_start, use_start);
+        play.item_use = std::mem::replace(&mut self.item_use, item_use);
         play.use_delay = std::mem::replace(&mut self.use_delay, use_delay);
         play.shield_cooldown = std::mem::replace(&mut self.shield_cooldown, shield_cooldown);
         play.cooldowns = std::mem::replace(&mut self.cooldowns, cooldowns);
@@ -1319,7 +1286,7 @@ impl Game<'_> {
         debug_assert_eq!(finished, Some(conn));
         host.hub.guests[i].residency.put_back();
         host.play[&conn].hook.finish_loan();
-        match self.lan_acting {
+        match self.actor.connection {
             Some(outer) => {
                 if let Some(guest) = host.hub.guest(outer) {
                     guest.residency.put_back();
@@ -1393,7 +1360,7 @@ impl Game<'_> {
             refresh_building_player(host, conn);
         }
         // An inner turn can move, kill, or change the mode of a hub-owned body.
-        if let (Some(actor), Some(host)) = (self.lan_acting, self.lan.as_ref()) {
+        if let (Some(actor), Some(host)) = (self.actor.connection, self.lan.as_ref()) {
             self.guest_turns.building_boxes =
                 self.guest_turns
                     .building_boxes
@@ -1467,7 +1434,7 @@ impl Game<'_> {
     /// potion, a warden's darkness, an elder guardian's curse) lands on each
     /// of them, not only on the host. A server has no player of its own.
     pub(in crate::game) fn for_each_player(&mut self, mut f: impl FnMut(&mut Self)) {
-        if self.player.is_some() && !self.lan_acting_fake {
+        if self.player.is_some() && !self.actor.fake {
             f(self);
         }
         let Some(host) = self.lan.as_ref() else {
@@ -1496,10 +1463,10 @@ impl Game<'_> {
         area: horizon_core::geometry::Aabb,
         mut f: impl FnMut(&mut Self),
     ) {
-        if self.player.is_some() && !self.lan_acting_fake {
+        if self.player.is_some() && !self.actor.fake {
             f(self);
         }
-        let acting = self.lan_acting;
+        let acting = self.actor.connection;
         let Some(host) = self.lan.as_ref() else {
             return;
         };

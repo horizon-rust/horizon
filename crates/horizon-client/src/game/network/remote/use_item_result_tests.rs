@@ -28,7 +28,7 @@ fn item_part_results_control_real_server_and_client_use() {
                         };
                         game.inventory[game.selected] = Some(ItemStack::new("minecraft:shield", 1));
                         game.offhand = None;
-                        game.using = None;
+                        game.item_use.active = None;
                         game.swing = Default::default();
                         game.use_failed = false;
                         game.guest_use =
@@ -39,7 +39,11 @@ fn item_part_results_control_real_server_and_client_use() {
                             game.use_item_as_player().unwrap().is_some()
                         };
                         assert_eq!(
-                            (actual, game.using.is_some(), game.swing.swinging()),
+                            (
+                                actual,
+                                game.item_use.active.is_some(),
+                                game.swing.swinging()
+                            ),
                             (handled, using, swing),
                             "client={client}, guest={guest}, answer={answer:?}"
                         );
@@ -75,7 +79,7 @@ fn failed_item_part_still_tries_the_off_hand() {
                     assert_eq!(game.use_item_as_player().unwrap(), None);
                 }
                 assert!(!game.swing.swinging());
-                assert!(game.using.is_none());
+                assert!(game.item_use.active.is_none());
                 assert_eq!(
                     observer
                         .0
@@ -106,7 +110,7 @@ fn default_part_answer_preserves_vanilla_shield_use() {
                     game.use_item_as_player().unwrap().is_some()
                 };
                 assert!(handled);
-                assert!(game.using.is_some());
+                assert!(game.item_use.active.is_some());
                 assert!(!game.swing.swinging());
             });
         }

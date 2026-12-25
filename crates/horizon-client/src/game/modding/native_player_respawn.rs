@@ -10,7 +10,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             return Err(RespawnRefusal::Client);
         }
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             return Err(RespawnRefusal::InPlayerHook);
         }
         let (conn, has_health) = match self.player_handle_read(player) {

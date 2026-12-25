@@ -156,10 +156,10 @@ mod tests {
         with_game(|game| {
             let dir = tempfile::tempdir().unwrap();
             game.world_root = dir.path().into();
-            game.lan_acting = Some(5);
-            game.lan_acting_entity = Some(30);
-            game.lan_acting_uuid = Some(GUEST);
-            game.lan_acting_name = Some("Guest".into());
+            game.actor.connection = Some(5);
+            game.actor.entity = Some(30);
+            game.actor.uuid = Some(GUEST);
+            game.actor.name = Some("Guest".into());
             game.level.player_uuid = Some(playerdata::uuid_ints(OWNER));
             game.player = Some(
                 horizon_client::motion::PlayerMotion::new(
@@ -200,10 +200,10 @@ mod tests {
                 Err(OfflinePlayerDataRefusal::NoServer),
             );
             assert!(!playerdata::path(dir.path(), 42).exists());
-            game.lan_acting = Some(5);
-            game.lan_acting_entity = Some(30);
-            game.lan_acting_uuid = Some(GUEST);
-            game.lan_acting_name = Some("Guest".into());
+            game.actor.connection = Some(5);
+            game.actor.entity = Some(30);
+            game.actor.uuid = Some(GUEST);
+            game.actor.name = Some("Guest".into());
             game.player = Some(
                 horizon_client::motion::PlayerMotion::new(
                     game.motion,

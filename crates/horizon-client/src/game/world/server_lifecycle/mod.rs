@@ -231,7 +231,8 @@ impl Game<'_> {
     /// warning to log.
     pub(in crate::game) fn keep_interrupted_players(&mut self) -> Option<&'static str> {
         let interrupted: Vec<u32> = self
-            .lan_acting
+            .actor
+            .connection
             .into_iter()
             .chain(self.guest_turns.swaps.iter().copied())
             .chain(self.guest_turns.interrupted.drain(..))

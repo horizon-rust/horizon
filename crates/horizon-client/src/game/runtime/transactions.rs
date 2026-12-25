@@ -1138,7 +1138,7 @@ impl Game<'_> {
         else {
             return;
         };
-        let guest = self.lan_acting.and_then(|conn| {
+        let guest = self.actor.connection.and_then(|conn| {
             let guest = self
                 .lan
                 .as_ref()?

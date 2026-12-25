@@ -23,7 +23,7 @@ fn reset_player(game: &mut Game<'_>, food: i32) {
     player.ground.on_ground = true;
     game.player = Some(player);
     game.keys.clear();
-    game.using = None;
+    game.item_use.active = None;
     let remote = game.remote.as_mut().unwrap();
     remote.health = (20.0, food, 5.0);
     remote.sent.sprinting = false;
@@ -172,7 +172,7 @@ fn matrix(mods: mod_api::Mods) {
             assert!(!game.player.as_ref().unwrap().sprinting);
             reset_player(game, 20);
             game.inventory[0] = Some(horizon_client::items::ItemStack::new("minecraft:apple", 1));
-            game.using = Some((0, 0));
+            game.item_use.active = Some((0, 0));
             tick(game);
             assert!(!game.player.as_ref().unwrap().sprinting);
 

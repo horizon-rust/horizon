@@ -98,11 +98,11 @@ fn a_guest_turn_contact_dimension_follows_the_execution_role() {
                     let outer = horizon_client::block_contact::current_level();
                     let nested = game.as_guest(13, |game| {
                         (
-                            game.lan_acting,
+                            game.actor.connection,
                             horizon_client::block_contact::current_level(),
                         )
                     });
-                    (outer, nested, game.lan_acting)
+                    (outer, nested, game.actor.connection)
                 })
                 .expect("guest 12's turn");
             let want = server.then_some(dim);
@@ -116,7 +116,10 @@ fn a_guest_turn_contact_dimension_follows_the_execution_role() {
                 "{role:?} dedicated={dedicated}: the nested turn"
             );
             assert_eq!(acting, Some(12), "{role:?}: the acting guest in its turn");
-            assert_eq!(game.lan_acting, None, "{role:?}: restored after the turn");
+            assert_eq!(
+                game.actor.connection, None,
+                "{role:?}: restored after the turn"
+            );
             assert_eq!(
                 horizon_client::block_contact::current_level(),
                 None,

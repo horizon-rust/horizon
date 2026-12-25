@@ -886,7 +886,7 @@ fn server_services_preserve_identity_and_message_delivery() {
                 a.tab_list(game, &Text::literal("header"), &Text::literal("footer"))
                     .unwrap()
             );
-            let packets = &game.guest_packets;
+            let packets = &game.guest_outbox.packets;
             assert!(matches!(&packets[packets.len() - 3], C::SystemChat(p) if !p.overlay));
             assert!(matches!(&packets[packets.len() - 2], C::SystemChat(p) if p.overlay));
             assert!(matches!(&packets[packets.len() - 1], C::TabList(_)));
@@ -1281,7 +1281,7 @@ fn guest_damage_unwind_restores_and_next_same_connection_hit_lands() {
                 g.set_game_mode(GameMode::Survival);
             })
             .unwrap();
-            let outer = game.lan_acting;
+            let outer = game.actor.connection;
             let position = game.player.as_ref().map(|p| p.position);
             let health = game
                 .lan
@@ -1306,7 +1306,7 @@ fn guest_damage_unwind_restores_and_next_same_connection_hit_lands() {
             assert_eq!(panic.downcast_ref::<u32>(), Some(&73129));
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
             assert!(game.guest_turns.swaps.is_empty());
-            assert_eq!(game.lan_acting, outer);
+            assert_eq!(game.actor.connection, outer);
             assert_eq!(game.player.as_ref().map(|p| p.position), position);
             assert!(hit(game).is_some());
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1325,7 +1325,7 @@ fn guest_damage_unwind_restores_and_next_same_connection_hit_lands() {
                     < health
             );
             assert!(game.guest_turns.swaps.is_empty());
-            assert_eq!(game.lan_acting, outer);
+            assert_eq!(game.actor.connection, outer);
             assert_eq!(game.player.as_ref().map(|p| p.position), position);
             assert_eq!(
                 game.as_guest(13, |g| {
@@ -1370,7 +1370,7 @@ fn guest_message_capture_is_restored_after_a_real_native_panic() {
                 .unwrap();
             }
             assert!(game.chat_capture.is_none());
-            let outer = game.lan_acting;
+            let outer = game.actor.connection;
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 game.as_guest_messaged(13, |g| {
                     g.pvp_land(
@@ -1386,7 +1386,7 @@ fn guest_message_capture_is_restored_after_a_real_native_panic() {
                 game.guest_turns.swaps.is_empty(),
                 "guest swap fix must have run"
             );
-            assert_eq!(game.lan_acting, outer);
+            assert_eq!(game.actor.connection, outer);
             assert!(
                 game.chat_capture.is_none(),
                 "real native panic leaked the guest message capture"
@@ -1447,7 +1447,7 @@ fn a_panic_in_a_turn_end_callback_still_restores_the_guest() {
             let food =
                 |game: &super::Game<'_>| game.lan.as_ref().unwrap().hub.guest(13).unwrap().food;
             let before = food(game);
-            let outer = game.lan_acting;
+            let outer = game.actor.connection;
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 game.as_guest(13, |g| g.player.as_mut().unwrap().health.food.food -= 3)
             }))
@@ -1458,7 +1458,7 @@ fn a_panic_in_a_turn_end_callback_still_restores_the_guest() {
                 game.guest_turns.swaps.is_empty(),
                 "the guest swap was restored"
             );
-            assert_eq!(game.lan_acting, outer);
+            assert_eq!(game.actor.connection, outer);
             assert_eq!(
                 food(game),
                 before - 3,
@@ -1503,7 +1503,7 @@ fn summon_stand(game: &mut super::Game<'_>) -> mod_api::EntityRef {
 /// Whether anything the server sent the acting player since `before` is a chat line.
 fn told_since(game: &super::Game<'_>, before: usize) -> bool {
     use horizon_protocol::packets::play::Clientbound as C;
-    game.guest_packets[before..]
+    game.guest_outbox.packets[before..]
         .iter()
         .any(|p| matches!(p, C::SystemChat(_)))
 }
@@ -1588,10 +1588,10 @@ fn run_command_answers_a_player_and_no_one_for_another_entity() {
         let stand = summon_stand(game);
         game.as_guest(12, |game| {
             for (line, ran) in [("tick query", true), ("kill @e[type=minecraft:pig]", false)] {
-                let before = game.guest_packets.len();
+                let before = game.guest_outbox.packets.len();
                 assert_eq!(a.run_command(game, line, Admins), ran, "{line}");
                 assert!(told_since(game, before), "the player is told: {line}");
-                let before = game.guest_packets.len();
+                let before = game.guest_outbox.packets.len();
                 assert_eq!(stand.run_command(game, line, Admins), ran, "{line}");
                 assert!(!told_since(game, before), "no one is told: {line}");
             }
@@ -1866,13 +1866,13 @@ fn multiple_players_cannot_ride_same_mount() {
 #[ignore = "daily"]
 fn crash_teardown_saves_a_guest_whose_turn_panicked_with_the_world() {
     with_guests(|game| {
-        let outer = game.lan_acting;
+        let outer = game.actor.connection;
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             game.as_guest(13, |_| std::panic::panic_any(18117_u32))
         }))
         .unwrap_err();
         assert_eq!(panic.downcast_ref::<u32>(), Some(&18117));
-        assert_eq!(game.lan_acting, outer);
+        assert_eq!(game.actor.connection, outer);
         assert!(game.keep_interrupted_players().is_none());
         let placed = |game: &super::Game<'_>, conn| {
             game.lan.as_ref().unwrap().hub.guest(conn).unwrap().placed
@@ -2104,13 +2104,13 @@ fn a_mod_sends_a_player_titles_as_the_title_command_does() {
         let a = game.players().server_players()[0];
         let stale = mod_api::__private::game::player_ref(a.entity(), 99);
         game.as_guest(12, |game| {
-            let before = game.guest_packets.len();
+            let before = game.guest_outbox.packets.len();
             assert!(a.subtitle(game, Text::literal("small")).unwrap());
             assert!(a.title(game, Text::literal("big")).unwrap());
             assert!(a.title_times(game, 5, -1, 15));
             assert!(a.clear_title(game, false));
             assert!(a.clear_title(game, true));
-            let sent = &game.guest_packets[before..];
+            let sent = &game.guest_outbox.packets[before..];
             assert_eq!(sent.len(), 5);
             assert!(matches!(&sent[0], C::SetSubtitleText(_)));
             assert!(matches!(&sent[1], C::SetTitleText(_)));
@@ -2137,7 +2137,7 @@ fn a_mod_sends_a_player_titles_as_the_title_command_does() {
             assert!(!stale.title(game, Text::literal("nobody")).unwrap());
             assert!(!stale.title_times(game, 1, 1, 1));
             assert!(!stale.clear_title(game, true));
-            assert_eq!(game.guest_packets.len(), before + 5);
+            assert_eq!(game.guest_outbox.packets.len(), before + 5);
         })
         .unwrap();
     });

@@ -1440,12 +1440,14 @@ impl Game<'_> {
         // `ServerPlayer.drop` sees `useItem.isEmpty()` and stops the use
         // itself, on that stack, before the entity spawns.
         let stop_stack = self
-            .using
+            .item_use
+            .active
             .is_some_and(|(slot, _)| {
                 slot == self.selected && self.inventory[self.selected].is_none()
             })
             .then(|| {
-                self.use_start
+                self.item_use
+                    .start
                     .item
                     .clone()
                     .unwrap_or_else(|| thrown.clone())

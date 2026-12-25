@@ -38,14 +38,14 @@ fn bundle_completes_on_tick_200() {
             ];
             game.screen = Screen::Playing;
             game.right = true;
-            game.lan_acting = Some(1);
+            game.actor.connection = Some(1);
             EVENTS.with(|events| events.borrow_mut().clear());
             assert!(game.start_using_item());
             for _ in 0..199 {
                 game.tick_using();
             }
-            assert_eq!(game.using, Some((game.selected, 199)));
-            assert!(game.guest_entity_events.is_empty());
+            assert_eq!(game.item_use.active, Some((game.selected, 199)));
+            assert!(game.guest_outbox.entity_events.is_empty());
             assert_eq!(calls.load(Ordering::Relaxed), 0);
             EVENTS.with(|events| {
                 assert!(
@@ -56,8 +56,8 @@ fn bundle_completes_on_tick_200() {
                 )
             });
             game.tick_using();
-            assert_eq!(game.using, None);
-            assert_eq!(game.guest_entity_events, vec![9]);
+            assert_eq!(game.item_use.active, None);
+            assert_eq!(game.guest_outbox.entity_events, vec![9]);
             assert_eq!(calls.load(Ordering::Relaxed), 1);
             EVENTS.with(|events| {
                 assert_eq!(
@@ -75,7 +75,7 @@ fn bundle_completes_on_tick_200() {
                 )
             });
             game.tick_using();
-            assert_eq!(game.guest_entity_events, vec![9]);
+            assert_eq!(game.guest_outbox.entity_events, vec![9]);
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         })
         .expect("prepared resources required");

@@ -40,7 +40,7 @@ fn falling_impacts_wear_the_helmet_before_normal_armor_and_reduction() {
     game.world_root = scratch.clone();
     game.creative = false;
     // Equipment breaks are server notifications, with no local visual RNG.
-    game.lan_acting = Some(1);
+    game.actor.connection = Some(1);
     let position = Vec3::new(4.5, 100.0, 4.5);
     game.falling.push(Box::new(FallingBlock {
         id: 71,

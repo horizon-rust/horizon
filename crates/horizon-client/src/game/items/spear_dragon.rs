@@ -43,7 +43,7 @@ impl Game<'_> {
         }
         if magic {
             let (width, height) = (hi.x - lo.x, hi.y - lo.y);
-            self.critical_hit(self.lan_acting, entity, feet, width, height, true);
+            self.critical_hit(self.actor.connection, entity, feet, width, height, true);
         }
         // `setLastHurtMob` forgets the last one for a target that isn't living.
         self.set_player_hurt_target(None);
@@ -92,7 +92,7 @@ impl Game<'_> {
         }
         // `EntityTypes.ENDER_DRAGON`: 16 wide and 8 high.
         if magic {
-            self.critical_hit(self.lan_acting, id as i32, feet, 16.0, 8.0, true);
+            self.critical_hit(self.actor.connection, id as i32, feet, 16.0, 8.0, true);
         }
         self.set_player_hurt_target(Some(id));
         self.dragon_stab_wear(id, hurt);

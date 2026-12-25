@@ -117,7 +117,7 @@ impl Game<'_> {
     pub(in crate::game) fn cramming_crowd(&self, own: Aabb, grid: bool) -> Crowd {
         let own_team = self.player_team();
         if grid {
-            self.crowd_in(own, self.lan_acting, Some(own_team), usize::MAX)
+            self.crowd_in(own, self.actor.connection, Some(own_team), usize::MAX)
         } else {
             self.crowd_walk(own, own_team)
         }
@@ -137,8 +137,8 @@ impl Game<'_> {
         }
         if let Some(host) = self.lan.as_ref() {
             for g in host.hub.guests.iter() {
-                if Some(g.conn) != self.lan_acting
-                    && guest_pushable(&host.hub, self.lan_acting, g)
+                if Some(g.conn) != self.actor.connection
+                    && guest_pushable(&host.hub, self.actor.connection, g)
                     && g.bounds().intersects(own)
                     && pushable_by(own_team, self.score.board.players_team(&g.name), true)
                 {

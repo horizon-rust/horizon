@@ -916,8 +916,8 @@ impl Game<'_> {
         let mut local = Some(local);
         for &t in players {
             match t {
-                Target::Player if self.lan_acting.is_some() => {
-                    self.guest_packets.push(packet.clone());
+                Target::Player if self.actor.connection.is_some() => {
+                    self.guest_outbox.packets.push(packet.clone());
                 }
                 Target::Player => {
                     if let Some(local) = local.take() {

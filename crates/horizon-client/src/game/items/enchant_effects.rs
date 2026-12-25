@@ -1654,7 +1654,7 @@ impl Game<'_> {
             let event = crate::game::sculk::BlastEventSource {
                 source: attributed.then_some(horizon_client_core::who::EventSource::Player),
                 owner: None,
-                guest: self.lan_acting.filter(|_| attributed),
+                guest: self.actor.connection.filter(|_| attributed),
                 exploding: false,
                 source_bounds: None,
             };

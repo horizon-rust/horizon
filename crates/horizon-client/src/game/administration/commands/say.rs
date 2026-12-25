@@ -16,7 +16,7 @@ impl Game<'_> {
         // A player's command whose output is captured (a function, `execute …
         // run say`, the command harness) gets the announcement with that
         // output, in order; everyone else gets the broadcast.
-        let captured_for = self.chat_capture.as_ref().and(self.lan_acting);
+        let captured_for = self.chat_capture.as_ref().and(self.actor.connection);
         // SayCommand and EmoteCommands broadcast independently of the command
         // source's feedback: to every player, and logged.
         let (chat_type, key) = if id == "say" {
@@ -60,9 +60,7 @@ impl Game<'_> {
             // the captured output, unless `chat_recipient` hid the line from
             // them. Without one (the console), the broadcast reached everyone
             // and the console logged it above.
-            let acting_hidden = self
-                .lan_acting_uuid
-                .is_some_and(|uuid| hidden.contains(&uuid))
+            let acting_hidden = self.actor.uuid.is_some_and(|uuid| hidden.contains(&uuid))
                 || captured_for.is_some_and(|conn| {
                     self.lan.as_ref().is_some_and(|host| {
                         host.hub
@@ -104,7 +102,7 @@ impl Game<'_> {
                 .map(|guest| guest.conn);
             let capture = self.cmds.record_own_chat
                 && conn.is_some()
-                && conn == self.lan_acting
+                && conn == self.actor.connection
                 && self.chat_capture.is_some();
             // `Hub::send_disguised` gives lines only to players who show chat; the captured
             // copies must not bring them back as command feedback.

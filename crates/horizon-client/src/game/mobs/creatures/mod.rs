@@ -551,7 +551,7 @@ impl Game<'_> {
     /// player (arismoko/horizon#1077). None where the view stands for nobody: no player of
     /// the game's own, a fake one, or a guest's turn acting in its place.
     pub(super) fn player_identity(&self) -> Option<([i32; 4], u32)> {
-        if self.lan_acting_fake || self.lan_acting_uuid.is_some() || self.player.is_none() {
+        if self.actor.fake || self.actor.uuid.is_some() || self.player.is_none() {
             return None;
         }
         let uuid = self.level.player_uuid?;
@@ -574,7 +574,7 @@ impl Game<'_> {
         }
     }
     pub(super) fn player_view(&self) -> Option<PlayerView> {
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return None;
         }
         let p = self.player.as_ref()?;
@@ -617,7 +617,8 @@ impl Game<'_> {
             invisible: self.potions.effects.get("invisibility").is_some(),
             spectator: self.spectator(),
             hidden: self.lan.as_ref().is_some_and(|host| {
-                self.lan_acting_uuid
+                self.actor
+                    .uuid
                     .or_else(|| {
                         self.level
                             .player_uuid
@@ -2047,11 +2048,13 @@ impl Game<'_> {
         // kill. When a player hurt it last, that hit also set the credit.
         if consumed && catalyst_xp > 0 && m.ai.last_hurt_by == Some(Who::Player) {
             let who = match killer {
-                Some(Some(conn)) if self.lan_acting == Some(conn) => {
+                Some(Some(conn)) if self.actor.connection == Some(conn) => {
                     Some(super::commands::Target::Player)
                 }
                 Some(Some(conn)) => Some(super::commands::Target::Guest(conn)),
-                Some(None) if self.lan_acting.is_none() => Some(super::commands::Target::Player),
+                Some(None) if self.actor.connection.is_none() => {
+                    Some(super::commands::Target::Player)
+                }
                 _ => None,
             };
             if let Some(who) = who {
@@ -2070,7 +2073,7 @@ impl Game<'_> {
         if let Some(killer) = killer {
             // Only the resolved player receives statistics and advancements.
             match killer {
-                Some(conn) if self.lan_acting != Some(conn) => {
+                Some(conn) if self.actor.connection != Some(conn) => {
                     self.as_guest(conn, |g| g.credit_kill(m));
                 }
                 _ => self.credit_kill(m),
@@ -2274,11 +2277,11 @@ impl Game<'_> {
     /// The entity id of the player `killer_uuid` names for `conn`.
     pub(super) fn player_entity_id_by_connection(&self, conn: Option<u32>) -> Option<i32> {
         match conn {
-            Some(conn) if self.lan_acting != Some(conn) => {
+            Some(conn) if self.actor.connection != Some(conn) => {
                 Some(self.lan.as_ref()?.hub.guest(conn)?.entity_id)
             }
             Some(_) => Some(self.own_entity_id()),
-            None if self.lan_acting.is_none() && self.player.is_some() => {
+            None if self.actor.connection.is_none() && self.player.is_some() => {
                 Some(self.own_entity_id())
             }
             None => None,
@@ -2287,11 +2290,11 @@ impl Game<'_> {
     fn killer_uuid(&mut self, conn: Option<u32>) -> Option<u128> {
         match conn {
             // During that guest's own turn, the player in place has their UUID.
-            Some(conn) if self.lan_acting != Some(conn) => {
+            Some(conn) if self.actor.connection != Some(conn) => {
                 Some(self.lan.as_ref()?.hub.guest(conn)?.uuid)
             }
             Some(_) => Some(self.native_acting_id()),
-            None if self.lan_acting.is_none() && self.player.is_some() => {
+            None if self.actor.connection.is_none() && self.player.is_some() => {
                 Some(self.native_acting_id())
             }
             None => None,
@@ -2573,7 +2576,7 @@ impl Game<'_> {
     }
     /// Remember the acting player for a mob's `lastHurtByPlayer`.
     pub(super) fn remember_mob_player_credit(&mut self, victim: u32) {
-        if let Some(uuid) = self.player_uuid_of(self.lan_acting) {
+        if let Some(uuid) = self.player_uuid_of(self.actor.connection) {
             if let Some(m) = self.mobs.iter_mut().find(|m| m.id == victim) {
                 // `setLastHurtByPlayer(player, 100)`: the reference and its
                 // memory time are set as one pair, not left to whichever
@@ -2610,7 +2613,7 @@ impl Game<'_> {
         if self.player.is_some()
             && horizon_client::mobs::tame::owned_by(Some(uuid), self.acting_uuid())
         {
-            return Some(self.lan_acting);
+            return Some(self.actor.connection);
         }
         let uuid = horizon_client::lan::playerdata::ints_uuid(uuid);
         self.lan
@@ -3361,7 +3364,7 @@ impl Game<'_> {
         let mut cursed = Vec::new();
         self.for_each_player(|g| {
             if g.elder_curse_player(mob, at, silent) {
-                cursed.push(g.lan_acting);
+                cursed.push(g.actor.connection);
             }
         });
         // A guest's client shows the apparition and plays the curse itself
@@ -3408,7 +3411,7 @@ impl Game<'_> {
         }
         let at = [p.position.x, p.position.y, p.position.z];
         self.give_player_effect("minecraft:mining_fatigue", 6000, 2);
-        if self.lan_acting.is_none() {
+        if self.actor.connection.is_none() {
             // ClientPacketListener.handleGameEvent: the apparition always, the
             // curse sound unless the elder is silent.
             if crate::mobs::guardian::elder_curse_param(silent) == 1.0 {
@@ -4290,7 +4293,7 @@ impl Game<'_> {
                         // A local host has a player body but no guest connection.
                         // Do not use the saved world owner's UUID when no host is present.
                         if self.player.is_some()
-                            && self.lan_acting.is_none()
+                            && self.actor.connection.is_none()
                             && let Some(uuid) = self.level.player_uuid
                         {
                             owners.insert(uuid);
@@ -4624,7 +4627,7 @@ impl Game<'_> {
         // friendly fire before the zero-damage contact.
         let refused = refused
             || (p.owner == Some(Who::Player)
-                && p.guest == self.lan_acting
+                && p.guest == self.actor.connection
                 && !self.player_may_harm(self.player_team(), self.player_team()));
         let saved = std::mem::replace(&mut self.combat.refuse_player_hit, refused);
         self.mob_hits_player(
@@ -5121,7 +5124,7 @@ impl Game<'_> {
         guest: Option<u32>,
         at: [f64; 3],
     ) {
-        if let Some(conn) = guest.filter(|conn| self.lan_acting != Some(*conn)) {
+        if let Some(conn) = guest.filter(|conn| self.actor.connection != Some(*conn)) {
             let dispatched = self
                 .as_guest(conn, |g| {
                     g.projectile_event("minecraft:projectile_shoot", owner, at);
@@ -5254,7 +5257,9 @@ impl Game<'_> {
     pub(super) fn remember_projectile_target(&mut self, p: &Projectile, target: Option<u32>) {
         match p.owner {
             Some(Who::Mob(id)) => self.set_mob_hurt_target(id, target),
-            Some(Who::Player) if p.guest == self.lan_acting => self.set_player_hurt_target(target),
+            Some(Who::Player) if p.guest == self.actor.connection => {
+                self.set_player_hurt_target(target)
+            }
             Some(Who::Player) => {
                 if let Some(conn) = p.guest
                     && let Some(shooter) = self.lan.as_ref().and_then(|h| h.hub.guest(conn))
@@ -5741,7 +5746,7 @@ impl Game<'_> {
             }
         }
         if kind == ProjectileKind::Egg
-            && let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
+            && let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone())
         {
             self.native_player_egg_throw(player, &name);
         }

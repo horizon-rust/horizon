@@ -216,12 +216,12 @@ fn block_part_set_placed_by_runs_from_code_transactions_and_items() {
         }
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(12.5, 64.0, 12.5)).unwrap());
         bind_local_player(game, 20, 456);
-        game.lan_acting_fake = true;
+        game.actor.fake = true;
         // `native_acting_player` mints the entity id from `native_acting_entity`,
         // which is 0 with no guest connection; the handle read must match it.
-        game.lan_acting_entity = Some(0);
-        game.lan_acting_name = Some("Placer".into());
-        game.lan_acting_permission = Some(0);
+        game.actor.entity = Some(0);
+        game.actor.name = Some("Placer".into());
+        game.actor.permission = Some(0);
         game.creative = false;
         game.yaw = 0.0;
 

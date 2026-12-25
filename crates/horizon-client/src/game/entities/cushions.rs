@@ -512,7 +512,7 @@ impl Game<'_> {
             Some(Target::Player) => self.creative,
             // The guest whose turn it is is in place already (the hub is out of
             // `self.lan` while it acts), as `sculk::entity_event_by` reads it.
-            Some(Target::Guest(conn)) if self.lan_acting == Some(*conn) => self.creative,
+            Some(Target::Guest(conn)) if self.actor.connection == Some(*conn) => self.creative,
             Some(Target::Guest(conn)) => self.command_guest(*conn).is_some_and(|g| g.creative()),
             _ => false,
         }

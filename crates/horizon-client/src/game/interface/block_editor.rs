@@ -932,7 +932,7 @@ mod tests {
         assert!(game.block_editor.is_none());
 
         game.ui.registries.permission = 2;
-        game.lan_acting = Some(12);
+        game.actor.connection = Some(12);
         game.open_block_effect_menu([pos.0, pos.1, pos.2]);
         assert_eq!(game.screen, Screen::Playing, "a guest turn opened a screen");
         assert!(game.block_editor.is_none());

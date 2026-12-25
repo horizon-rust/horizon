@@ -149,9 +149,9 @@ mod tests {
                     player.ground.on_ground = true;
                     game.player = Some(player);
                     crate::game::native_entity_refs::tests::bind_local_player(game, 7, 1);
-                    game.lan_acting_uuid = Some(1);
-                    game.lan_acting_entity = Some(7);
-                    game.lan_acting_name = Some("attacker".into());
+                    game.actor.uuid = Some(1);
+                    game.actor.entity = Some(7);
+                    game.actor.name = Some("attacker".into());
                     let golem = game
                         .res
                         .mob_types()

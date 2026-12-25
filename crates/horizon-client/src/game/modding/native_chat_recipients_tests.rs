@@ -417,8 +417,8 @@ fn captured_say_hidden_from_the_acting_guest_is_not_replayed_to_them() {
             lines(&second);
             game.build_registries();
             let outer = game.command_source.replace(game.server_source());
-            game.lan_acting = Some(13);
-            game.lan_acting_uuid = Some(13);
+            game.actor.connection = Some(13);
+            game.actor.uuid = Some(13);
             game.chat_capture = Some(Vec::new());
             assert!(game.as_console(|g| g.run_command("say a secret")));
             assert_eq!(lines(&first), 1, "unhidden guest still receives /say");
@@ -441,8 +441,8 @@ fn captured_say_hidden_from_the_acting_guest_is_not_replayed_to_them() {
                 1,
                 "an unhidden line still arrives with the captured output"
             );
-            game.lan_acting = None;
-            game.lan_acting_uuid = None;
+            game.actor.connection = None;
+            game.actor.uuid = None;
             game.command_source = outer;
         });
     });

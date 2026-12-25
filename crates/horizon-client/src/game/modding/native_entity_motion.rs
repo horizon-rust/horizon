@@ -131,7 +131,7 @@ impl Game<'_> {
         t: Target,
     ) -> Option<&horizon_client::lan::guest::Guest> {
         match t {
-            Target::Player => self.command_guest(self.lan_acting?),
+            Target::Player => self.command_guest(self.actor.connection?),
             Target::Guest(conn) => self.command_guest(conn),
             _ => None,
         }

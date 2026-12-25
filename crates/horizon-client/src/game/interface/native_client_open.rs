@@ -18,7 +18,7 @@ fn valid_mod_dir_segment(mod_id: &str) -> bool {
 
 impl Game<'_> {
     fn can_open_desktop(&self) -> bool {
-        self.options.is_client_start() && !self.options.headless && self.lan_acting.is_none()
+        self.options.is_client_start() && !self.options.headless && self.actor.connection.is_none()
     }
 
     /// `ClientHost::open_url`: queues vanilla's untrusted link confirmation screen

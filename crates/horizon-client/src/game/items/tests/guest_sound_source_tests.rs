@@ -19,7 +19,7 @@ fn guest_game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resource
         )
         .unwrap(),
     );
-    game.lan_acting = Some(1);
+    game.actor.connection = Some(1);
     game.audio.capture = Some(Vec::new());
     game
 }
@@ -46,7 +46,8 @@ fn top(pos: [i32; 3]) -> Hit {
 
 /// The acting guest's sounds the others hear: event and category.
 fn heard<'g>(game: &'g Game<'_>) -> Vec<(&'g str, SoundSource)> {
-    game.guest_level_sounds
+    game.guest_outbox
+        .level_sounds
         .iter()
         .map(|(event, _, _, _, source)| (event.trim_start_matches("minecraft:"), *source))
         .collect()
@@ -68,7 +69,7 @@ fn a_guests_axe_strip_is_heard_on_blocks() {
     game.with_player_actor(|g| g.use_hand(Some(&hit))).unwrap();
     game.guest_use = None;
     assert_eq!(heard(&game), [("item.axe.strip", SoundSource::Blocks)]);
-    assert!(game.guest_player_sounds.is_empty());
+    assert!(game.guest_outbox.player_sounds.is_empty());
 }
 
 /// A guest emptying buckets: a water bucket's `item.bucket.empty` on Blocks
@@ -96,7 +97,7 @@ fn a_guests_bucket_empty_sounds_keep_their_vanilla_category() {
             ("item.bucket.empty_fish", SoundSource::Neutral),
         ]
     );
-    assert!(game.guest_player_sounds.is_empty());
+    assert!(game.guest_outbox.player_sounds.is_empty());
 }
 
 /// A guest filling a bucket from powder snow: the fill sound played from
@@ -177,7 +178,7 @@ fn a_second_guests_fill_does_not_steal_the_first_guests_from_the_capture() {
     );
     assert_eq!(heard(&game).len(), 1, "{:?}", heard(&game));
     assert_eq!(
-        game.guest_level_sounds[0].1,
+        game.guest_outbox.level_sounds[0].1,
         [2.5, 4.0, 2.5],
         "only this guest's own fill (at its eyes) left the capture"
     );

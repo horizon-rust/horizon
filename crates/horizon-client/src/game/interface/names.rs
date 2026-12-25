@@ -154,9 +154,7 @@ impl Game<'_> {
         let ctx = self.who_context(Some(Who::Player), None);
         self.post_game_event("minecraft:entity_interact", at, ctx);
         self.swing_arm();
-        if let (Some(player), Some(player_name)) =
-            (self.lan_acting_uuid, self.lan_acting_name.clone())
-        {
+        if let (Some(player), Some(player_name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_name_entity(player, &player_name, entity_id, &entity_name);
         }
         true

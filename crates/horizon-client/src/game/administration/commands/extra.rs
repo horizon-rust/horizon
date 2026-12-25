@@ -259,7 +259,7 @@ impl Game<'_> {
         }
         // A guest's camera is the hub's: the view moves in the guests' tick.
         let guest = match player {
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             Target::Guest(conn) => Some(conn),
             _ => None,
         };
@@ -359,7 +359,7 @@ impl Game<'_> {
     /// must use its connection so the next server tick still finds that body.
     pub(super) fn waypoint_target(&self, t: Target) -> Target {
         match t {
-            Target::Player => self.lan_acting.map_or(t, Target::Guest),
+            Target::Player => self.actor.connection.map_or(t, Target::Guest),
             _ => t,
         }
     }
@@ -417,7 +417,7 @@ impl Game<'_> {
             .iter()
             .copied()
             .map(|t| match t {
-                Target::Guest(conn) if self.lan_acting == Some(conn) => Target::Player,
+                Target::Guest(conn) if self.actor.connection == Some(conn) => Target::Player,
                 _ => t,
             })
             .collect()
@@ -623,7 +623,7 @@ impl Game<'_> {
     fn post_effects_of(&self, t: Target) -> Vec<String> {
         let conn = match t {
             Target::Guest(conn) => Some(conn),
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             _ => return Vec::new(),
         };
         match conn {
@@ -644,7 +644,7 @@ impl Game<'_> {
     ) -> bool {
         let conn = match t {
             Target::Guest(conn) => Some(conn),
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             _ => return false,
         };
         match conn {
@@ -852,7 +852,7 @@ impl Game<'_> {
             // place (a LAN world's is the singleplayer owner).
             let conn = match target {
                 Target::Guest(conn) => Some(conn),
-                Target::Player => self.lan_acting,
+                Target::Player => self.actor.connection,
                 _ => None,
             };
             let Some(conn) = conn else { continue };
@@ -965,7 +965,7 @@ impl Game<'_> {
         let profile = match t {
             // The player in place: a guest's own login profile while their
             // command runs.
-            Target::Player => match self.lan_acting.and_then(guest_profile) {
+            Target::Player => match self.actor.connection.and_then(guest_profile) {
                 Some(profile) => profile,
                 None => ResolvedProfile {
                     id: horizon_client::lan::playerdata::ints_uuid(self.acting_uuid()),
@@ -1233,7 +1233,7 @@ impl Game<'_> {
                 Some(explicit) => explicit.clone(),
                 None => {
                     let mut source = self.player_source();
-                    if let Some(conn) = self.lan_acting {
+                    if let Some(conn) = self.actor.connection {
                         source.entity = Some(Target::Guest(conn));
                     }
                     source
@@ -1308,9 +1308,8 @@ impl Game<'_> {
     fn asker(&self, source: Option<super::execute::Source>) -> Asker {
         let conn = match source.as_ref().and_then(|s| s.entity) {
             Some(Target::Guest(conn)) => Some(conn),
-            _ => {
-                (self.regions.remote_source.as_ref()).map_or(self.lan_acting, |remote| remote.conn)
-            }
+            _ => (self.regions.remote_source.as_ref())
+                .map_or(self.actor.connection, |remote| remote.conn),
         };
         Asker {
             source,
@@ -1350,7 +1349,9 @@ impl Game<'_> {
             }
             return;
         }
-        if let Some(conn) = asker.conn.filter(|&conn| self.lan_acting != Some(conn))
+        if let Some(conn) = asker
+            .conn
+            .filter(|&conn| self.actor.connection != Some(conn))
             && let Some(host) = &self.lan
         {
             // A region may hold them.
@@ -1472,8 +1473,8 @@ impl Game<'_> {
         });
         for &t in targets {
             match t {
-                Target::Player if self.lan_acting.is_some() => {
-                    self.guest_packets.push(packet.clone());
+                Target::Player if self.actor.connection.is_some() => {
+                    self.guest_outbox.packets.push(packet.clone());
                 }
                 Target::Player => self.show_play_dialog(holder),
                 Target::Guest(conn) => {
@@ -1490,8 +1491,8 @@ impl Game<'_> {
         let packet = C::ClearDialog(Empty);
         for &t in targets {
             match t {
-                Target::Player if self.lan_acting.is_some() => {
-                    self.guest_packets.push(packet.clone());
+                Target::Player if self.actor.connection.is_some() => {
+                    self.guest_outbox.packets.push(packet.clone());
                 }
                 Target::Player => self.clear_dialog(),
                 Target::Guest(conn) => {

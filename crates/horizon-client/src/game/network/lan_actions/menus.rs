@@ -26,7 +26,7 @@ impl Game<'_> {
             }
         };
         // The guest whose turn it is is in place already.
-        if self.lan_acting == Some(conn) {
+        if self.actor.connection == Some(conn) {
             hook(self);
         } else {
             self.as_guest(conn, hook);
@@ -152,7 +152,7 @@ impl Game<'_> {
         // near hears the locked chest; no menu opens.
         // In the guest's own turn (a mod opening the menu from their click) what they hold is
         // in the game's fields, not in their record.
-        let hand = if self.lan_acting == Some(conn) {
+        let hand = if self.actor.connection == Some(conn) {
             self.stack_in(self.selected).cloned()
         } else {
             guest.inventory.get(guest.selected).cloned().flatten()
@@ -260,7 +260,7 @@ impl Game<'_> {
                     game.unpack_loot(crate::game::container_loot::LootTarget::Block(key), player);
                 }
             };
-            if self.lan_acting_uuid == Some(uuid) {
+            if self.actor.uuid == Some(uuid) {
                 roll(self);
             } else if self.as_guest(conn, roll).is_none() {
                 return MenuOpen::Refused;

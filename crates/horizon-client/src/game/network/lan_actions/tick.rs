@@ -282,10 +282,10 @@ impl Game<'_> {
             // ServerGamePacketListenerImpl.tick's dropSpamThrottler.
             play.creative_drops = play.creative_drops.saturating_sub(1);
             let digging = if entity_canceled { None } else { play.digging };
-            let using = play.using.is_some();
+            let using = play.item_use.active.is_some();
             // Only a spear's use tick (`KineticWeapon.damageEntities`) reads the
             // players it could stab: the list is not built for any other use.
-            let stabbing = play.using.is_some_and(|(slot, _)| {
+            let stabbing = play.item_use.active.is_some_and(|(slot, _)| {
                 let g = &host.hub.guests[gi];
                 crate::game::spear_players::uses_spear(&g.inventory, g.offhand.as_ref(), slot)
             });
@@ -318,7 +318,7 @@ impl Game<'_> {
                     }
                     g.lan_dig_events_held = false;
                     g.forced_hit = None;
-                    g.right = g.using.is_some();
+                    g.right = g.item_use.active.is_some();
                     g.tick_using();
                     g.kinetic.stab_players = outer;
                     if g.use_delay > 0 {

@@ -667,7 +667,7 @@ impl Game<'_> {
             .filter(|g| {
                 // The acting guest's mode is live in `Game` during its turn; the hub
                 // hears of a change only in `leave_guest`.
-                let spectator = if self.lan_acting_uuid == Some(g.uuid) {
+                let spectator = if self.actor.uuid == Some(g.uuid) {
                     self.spectator()
                 } else {
                     g.spectator()
@@ -684,7 +684,7 @@ impl Game<'_> {
             })
             .collect();
         if self.level_in_place(level)
-            && !self.lan_acting_fake
+            && !self.actor.fake
             && !self.spectator()
             && self
                 .container

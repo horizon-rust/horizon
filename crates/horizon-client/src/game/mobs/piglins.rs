@@ -28,7 +28,7 @@ impl Game<'_> {
             .lan
             .as_ref()
             .and_then(|host| host.mob_players.get(&source).copied())
-            .or(self.lan_acting);
+            .or(self.actor.connection);
         if self.accepts_mob_alert(mob, target, player) {
             self.set_event_ai_target(mob, Some(target), player);
         }
@@ -375,16 +375,17 @@ impl Game<'_> {
             let d2 = m.distance_sqr(p.position);
             if d2 <= range * range && self.can_see(m.center(), eye) {
                 let uuid = self
-                    .lan_acting_uuid
+                    .actor
+                    .uuid
                     .map(horizon_client::lan::playerdata::uuid_ints)
                     .or(self.level.player_uuid);
-                best = Some(((self.lan_acting, uuid), d2));
+                best = Some(((self.actor.connection, uuid), d2));
             }
         }
         if let Some(h) = self.lan.as_ref() {
             for g in &h.hub.guests {
                 // The guest acted as now is `self.player` above.
-                if Some(g.conn) != self.lan_acting
+                if Some(g.conn) != self.actor.connection
                     && h.hub.here(g)
                     && g.loaded
                     && !g.dead
@@ -440,13 +441,14 @@ impl Game<'_> {
     /// The UUID of the player on connection `conn` (`None`: the host).
     fn connection_player_uuid(&self, conn: Option<u32>) -> Option<[i32; 4]> {
         match conn {
-            Some(conn) if self.lan_acting != Some(conn) => self
+            Some(conn) if self.actor.connection != Some(conn) => self
                 .lan
                 .as_ref()
                 .and_then(|h| h.hub.guest(conn))
                 .map(|g| horizon_client::lan::playerdata::uuid_ints(g.uuid)),
             Some(_) => self
-                .lan_acting_uuid
+                .actor
+                .uuid
                 .map(horizon_client::lan::playerdata::uuid_ints),
             None => self.level.player_uuid,
         }
@@ -465,7 +467,7 @@ impl Game<'_> {
     /// `PiglinAi.angerNearbyPiglins`.
     pub(super) fn anger_piglins(&mut self, only_if_seen: bool) {
         // Fake players never become a mob's target.
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return;
         }
         let Some(p) = self.player.as_ref() else {
@@ -477,7 +479,8 @@ impl Game<'_> {
         let at = p.position;
         let eye = [at.x, at.y + 1.62, at.z];
         let player_uuid = self
-            .lan_acting_uuid
+            .actor
+            .uuid
             .map(horizon_client::lan::playerdata::uuid_ints)
             .or(self.level.player_uuid);
         let universal = self
@@ -512,7 +515,8 @@ impl Game<'_> {
             let id = self.mobs[i].id;
             let change = if mod_api::__private::listened(mod_api::HookId::LivingChangeTarget) {
                 let original = self
-                    .lan_acting_entity
+                    .actor
+                    .entity
                     .or_else(|| self.player_identity().map(|(_, id)| id))
                     .and_then(|id| self.entity(id))
                     .and_then(|entity| self.living(entity));

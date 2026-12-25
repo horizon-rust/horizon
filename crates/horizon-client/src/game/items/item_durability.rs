@@ -25,7 +25,7 @@ impl Game<'_> {
         macro_rules! player_hit_level {
             () => {{
                 let extra = horizon_client::health::PlayerHitExtra {
-                    uuid: self.lan_acting_uuid,
+                    uuid: self.actor.uuid,
                     effects: Some(&self.potions.effects),
                     main_hand: self.inventory.get(self.selected).and_then(|s| s.as_ref()),
                     off_hand: self.offhand.as_ref(),
@@ -120,7 +120,7 @@ impl Game<'_> {
         // Tell the local player's active input device at the accepted-damage point. Polling
         // health later can miss a complete simulation step, and a guest's damage belongs to that
         // guest rather than the host's controller.
-        if self.lan_acting.is_none() && outcome.dealt > 0.0 {
+        if self.actor.connection.is_none() && outcome.dealt > 0.0 {
             self.input_feedback(horizon_client::input_source::Feedback::Hurt(outcome.dealt));
         }
         Ok(outcome)
@@ -233,7 +233,7 @@ impl Game<'_> {
         // ArmorHurtEvent: once for the pieces that would wear, a server player's only.
         let mut amounts = [amount; 4];
         if mod_api::__private::listened(mod_api::HookId::ArmorHurt)
-            && let (Some(uuid), Some(player)) = (self.lan_acting_uuid, self.lan_acting_entity)
+            && let (Some(uuid), Some(player)) = (self.actor.uuid, self.actor.entity)
         {
             let mut entries: Vec<mod_api::ArmorHurt> = eligible
                 .iter()

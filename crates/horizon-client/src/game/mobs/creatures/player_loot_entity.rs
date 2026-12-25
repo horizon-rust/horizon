@@ -54,11 +54,10 @@ impl Game<'_> {
             if let Some(entity) = self.as_guest_here(conn, |g| {
                 own(
                     g,
-                    g.lan_acting_name.clone().map(|name| {
+                    g.actor.name.clone().map(|name| {
                         (
                             name,
-                            g.lan_acting_uuid
-                                .map(horizon_client::lan::playerdata::uuid_ints),
+                            g.actor.uuid.map(horizon_client::lan::playerdata::uuid_ints),
                         )
                     }),
                 )

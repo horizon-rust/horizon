@@ -129,7 +129,7 @@ impl Game<'_> {
         use horizon_client_core::who::EventSource;
         match target {
             Target::Player => BlastEventSource {
-                guest: self.lan_acting,
+                guest: self.actor.connection,
                 ..BlastEventSource::of(EventSource::Player)
             },
             Target::Guest(conn) => BlastEventSource {
@@ -279,7 +279,7 @@ impl Game<'_> {
         self.combat.explosion_source_named = true;
         let owner = match target {
             Target::Tnt(_) => return self.set_tnt_blast_owner(id),
-            Target::Player => Some((Who::Player, self.lan_acting)),
+            Target::Player => Some((Who::Player, self.actor.connection)),
             Target::Guest(conn) => Some((Who::Player, Some(conn))),
             Target::Dragon(_) | Target::Stand(_) => {
                 let kind = match target {
@@ -307,7 +307,7 @@ impl Game<'_> {
             }),
             Target::Hook(_) => self.fishing_hook_by_id(id).map(|(_, caster)| match caster {
                 Target::Guest(conn) => (Who::Player, Some(conn)),
-                _ => (Who::Player, self.lan_acting),
+                _ => (Who::Player, self.actor.connection),
             }),
             _ => None,
         };

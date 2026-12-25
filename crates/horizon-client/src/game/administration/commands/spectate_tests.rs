@@ -97,7 +97,7 @@ fn spectate_checks_named_player_mode_not_source() {
         );
 
         // An acting guest in spectator mode is evaluated live in self (#21019).
-        game.lan_acting = Some(1);
+        game.actor.connection = Some(1);
         game.set_mode(GameMode::Spectator);
         assert!(game.target_spectator(super::super::Target::Guest(1)));
         assert!(game.target_spectator(super::super::Target::Player));
@@ -106,7 +106,7 @@ fn spectate_checks_named_player_mode_not_source() {
         game.set_mode(GameMode::Survival);
         assert!(!game.target_spectator(super::super::Target::Guest(1)));
         assert!(!game.target_spectator(super::super::Target::Player));
-        game.lan_acting = None;
+        game.actor.connection = None;
     });
 }
 

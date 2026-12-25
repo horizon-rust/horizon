@@ -61,7 +61,7 @@ impl Game<'_> {
     /// (`native_tnt_primed`); the acting guest, if any, is its player.
     pub(super) fn tnt_prime_allowed(&mut self, pos: BlockPos) -> bool {
         let mut cancel = false;
-        self.native_tnt_primed(self.lan_acting_uuid, [pos.x, pos.y, pos.z], &mut cancel);
+        self.native_tnt_primed(self.actor.uuid, [pos.x, pos.y, pos.z], &mut cancel);
         // `TntBlock.prime` lights no fuse with `tnt_explodes` off.
         !cancel
             && self
@@ -486,7 +486,7 @@ impl Game<'_> {
         if !self.tnt_prime_allowed(pos) {
             return Ok(true);
         }
-        let guest = self.lan_acting;
+        let guest = self.actor.connection;
         self.spawn_primed_tnt(pos, false, Some(Who::Player), guest);
         let air = self.world.air;
         self.with_level(|b, level, ticks| {

@@ -440,7 +440,7 @@ impl Game<'_> {
             let mut players = Vec::new();
             // A command runs with its source player swapped out of the hub.
             if game.riding.is_some_and(|id| tree.contains(&id))
-                && let (Some(conn), Some(player)) = (game.lan_acting, game.player.as_ref())
+                && let (Some(conn), Some(player)) = (game.actor.connection, game.player.as_ref())
             {
                 players.push((
                     conn,
@@ -451,7 +451,7 @@ impl Game<'_> {
             }
             if let Some(host) = game.lan.as_ref() {
                 for guest in &host.hub.guests {
-                    if Some(guest.conn) != game.lan_acting
+                    if Some(guest.conn) != game.actor.connection
                         && guest.vehicle.is_some_and(|id| tree.contains(&id))
                     {
                         players.push((
@@ -761,7 +761,7 @@ impl Game<'_> {
                     self.pitch = pitch;
                 }
                 // A server's player hears the turn alone when its turn ends.
-                self.rotation_forced = self.lan_acting.is_some();
+                self.rotation_forced = self.actor.connection.is_some();
             }
             Target::Mob(id) => {
                 if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {

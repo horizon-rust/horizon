@@ -16,8 +16,8 @@ use horizon_core::{
     position::BlockPos,
 };
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod part_color;
 mod store;
@@ -1453,7 +1453,7 @@ impl Game<'_> {
         }
         // EmptyMapItem.use: consumed, then counted.
         self.award_stat("used", "minecraft:map", 1);
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_map_filled(player, &name, id);
         }
         self.play_player_bound_sound(
@@ -1620,7 +1620,7 @@ impl Game<'_> {
         let (yaw, dim) = (self.yaw, self.dimension_id());
         let game_time = self.world.game_time;
         // The guest whose turn it is, else the host.
-        let me = self.lan_acting.unwrap_or(HOST);
+        let me = self.actor.connection.unwrap_or(HOST);
         // The tag lookup is for carried maps alone; do it once on the first one, not on idle ticks.
         let mut invisible = None;
         // Map updates do not change the inventory. Read one stack at a time (offhand last),
@@ -1812,7 +1812,7 @@ impl Game<'_> {
         if has_ceiling {
             radius /= 2;
         }
-        let h = m.holder(self.lan_acting.unwrap_or(HOST));
+        let h = m.holder(self.actor.connection.unwrap_or(HOST));
         h.step += 1;
         let step = h.step;
         drop(m);

@@ -78,7 +78,7 @@ impl Game<'_> {
         match read {
             PlayerRead::Acting { .. } => {
                 self.attack_ticks = ticks;
-                if self.lan_acting.is_none() {
+                if self.actor.connection.is_none() {
                     self.hand_render.strength.ticker = ticks;
                 }
                 true
@@ -354,8 +354,8 @@ mod tests {
         with_game(|game| {
             game.player =
                 Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-            game.lan_acting_uuid = Some(123);
-            game.lan_acting_entity = Some(0);
+            game.actor.uuid = Some(123);
+            game.actor.entity = Some(0);
             let acting_id = game.native_acting_id();
             let player = game.player(acting_id).expect("acting player");
 

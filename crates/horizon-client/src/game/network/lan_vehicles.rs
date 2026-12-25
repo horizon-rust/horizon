@@ -151,7 +151,7 @@ impl Game<'_> {
                 continue;
             };
             let hook = |game: &mut Self| game.native_vehicle_moved(Some(uuid), &kind, from, to);
-            if self.lan_acting == Some(conn) {
+            if self.actor.connection == Some(conn) {
                 hook(self);
             } else {
                 self.as_guest(conn, hook);
@@ -247,7 +247,7 @@ impl Game<'_> {
         if let Some(pos) = self.guest_turns.swaps.iter().position(|&c| c == conn) {
             if pos + 1 < self.guest_turns.outer_ridings.len() {
                 return self.guest_turns.outer_ridings[pos + 1];
-            } else if Some(conn) == self.lan_acting {
+            } else if Some(conn) == self.actor.connection {
                 return self.riding;
             }
         }
@@ -256,7 +256,7 @@ impl Game<'_> {
 
     /// Returns the live vehicle for the host.
     pub(super) fn host_current_vehicle(&self) -> Option<u32> {
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             self.guest_turns.outer_ridings.first().copied().flatten()
         } else {
             self.riding
@@ -268,11 +268,12 @@ impl Game<'_> {
     pub(super) fn ridden_by_guest(&self, vehicle: u32) -> bool {
         let other_guest = self.lan.as_ref().is_some_and(|h| {
             h.hub.guests.iter().any(|g| {
-                Some(g.conn) != self.lan_acting
+                Some(g.conn) != self.actor.connection
                     && self.guest_current_vehicle(g.conn) == Some(vehicle)
             })
         });
-        let host_rides = self.lan_acting.is_some() && self.host_current_vehicle() == Some(vehicle);
+        let host_rides =
+            self.actor.connection.is_some() && self.host_current_vehicle() == Some(vehicle);
         other_guest || host_rides
     }
     /// Whether a server player rides `vehicle` (`Entity.isPassenger`: a
@@ -1371,7 +1372,7 @@ mod controller_tests {
         host.hub.guests.push(rider);
         game.lan = Some(host);
         game.as_guest(2, |g| {
-            g.using = Some((0, 100));
+            g.item_use.active = Some((0, 100));
         });
         // First contact at a walk: too slow to damage, and no stab is
         // made, so no contact cooldown starts either.

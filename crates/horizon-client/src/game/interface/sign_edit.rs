@@ -296,13 +296,15 @@ impl Game<'_> {
     /// action bar. A guest gets a packet, so its own client translates it.
     fn sign_click_actions_disabled(&mut self) {
         const KEY: &str = "sign.click_actions_disabled";
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             let message = horizon_client::text::Text::translate(KEY, &[])
                 .with_color(horizon_client::text::RED);
-            self.guest_packets.push(C::SystemChat(play::SystemChat {
-                content: horizon_client::lan::data::component_nbt(&message.component()),
-                overlay: true,
-            }));
+            self.guest_outbox
+                .packets
+                .push(C::SystemChat(play::SystemChat {
+                    content: horizon_client::lan::data::component_nbt(&message.component()),
+                    overlay: true,
+                }));
         } else {
             self.message = Some((
                 self.translate_with_fallback(KEY, "Click actions are disabled for this sign"),
@@ -565,7 +567,7 @@ impl Game<'_> {
             game.right = false;
             game.capture(false);
         });
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_open_sign(player, &name, [pos.0, pos.1, pos.2], front);
         }
     }

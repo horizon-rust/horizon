@@ -283,11 +283,11 @@ mod tests {
                 Some(vec!["minecraft:stick".to_string()])
             );
             // In the guest's turn their state is in the game.
-            game.lan_acting_uuid = Some(123);
-            game.lan_acting_entity = Some(20);
+            game.actor.uuid = Some(123);
+            game.actor.entity = Some(20);
             assert_eq!(jump(game), Some(3));
-            game.lan_acting_uuid = None;
-            game.lan_acting_entity = None;
+            game.actor.uuid = None;
+            game.actor.entity = None;
             // A guest without play state yet has counted nothing.
             game.lan.as_mut().unwrap().play.remove(&1);
             assert_eq!(jump(game), Some(0));

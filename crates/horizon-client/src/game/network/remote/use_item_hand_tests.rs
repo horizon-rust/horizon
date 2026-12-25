@@ -20,11 +20,11 @@ fn identical_instant_stacks_report_the_selected_interaction_hand() {
                     ..Controls::default()
                 };
                 game.swing = Default::default();
-                assert!(game.using.is_none());
+                assert!(game.item_use.active.is_none());
                 game.guest_use = Some(super::super::super::GuestUse::Item(hand));
                 assert_eq!(game.use_item_as_player().unwrap(), Some(hand));
                 assert_eq!(game.swing.attack_hand(), hand);
-                assert!(game.using.is_none());
+                assert!(game.item_use.active.is_none());
                 assert_eq!(
                     observer.0.lock().unwrap().steps,
                     [Step::Air(LogicalSide::Server, hand), Step::ItemPart]

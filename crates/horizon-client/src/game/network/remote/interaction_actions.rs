@@ -167,7 +167,7 @@ impl Game<'_> {
         }
         // A piercing weapon neither breaks blocks nor swings on its own.
         if self.clicks.miss_time > 0
-            || self.using.is_some()
+            || self.item_use.active.is_some()
             || self
                 .held()
                 .is_some_and(|s| horizon_client::spear::Kinetic::of(&s.item).is_some())

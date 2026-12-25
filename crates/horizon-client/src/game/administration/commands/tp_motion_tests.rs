@@ -97,9 +97,9 @@ fn a_waking_teleport_tells_the_mods_where_it_put_the_player() {
         // A command's teleport of a server's player is told to the mods once
         // their move is in the hub: `TeleportNote` is that queue, and
         // `flush_teleport_notes` hands its `to` to `native_player_teleported`.
-        game.lan_acting = Some(1);
-        game.lan_acting_uuid = Some(99);
-        game.lan_acting_name = Some("Alice".into());
+        game.actor.connection = Some(1);
+        game.actor.uuid = Some(99);
+        game.actor.name = Some("Alice".into());
         sleep(game);
         // What `tp @s ~ ~ ~2` hands `teleportTo`: the command resolves the
         // relative destination against the bed before the wake moves them.

@@ -232,7 +232,7 @@ fn dead_guests_resource_pack_answers_reach_only_the_v2_hook() {
                     .hub
                     .update_guest(13, |guest| guest.dead = true)
                     .unwrap();
-                let outer = game.lan_acting;
+                let outer = game.actor.connection;
                 // (connection, pack id, Action number); guest 13 is dead.
                 let cases = [(12, 7, 3), (13, 8, 0), (13, 9, 1), (13, 10, 7)];
                 for (conn, id, action) in cases {
@@ -240,7 +240,7 @@ fn dead_guests_resource_pack_answers_reach_only_the_v2_hook() {
                         conn,
                         S::ResourcePack(ResourcePackResponse { id, action }),
                     );
-                    assert_eq!(game.lan_acting, outer);
+                    assert_eq!(game.actor.connection, outer);
                 }
                 let answer = |version, conn: u32, pack, status| Answer {
                     version,

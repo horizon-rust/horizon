@@ -538,7 +538,8 @@ impl Game<'_> {
                 .any(|m| m.id == cause.entity.0 && !m.removed);
         }
         let acting = self
-            .lan_acting_entity
+            .actor
+            .entity
             .or_else(|| self.player.as_ref().map(|p| p.entity_id as u32));
         acting == Some(cause.entity.0)
             || self.lan.as_ref().is_some_and(|host| {
@@ -1275,7 +1276,7 @@ impl Game<'_> {
             return None;
         }
         // `getEntities(this.source, ...)`: a player that is the blast's source is spared.
-        let acting = self.lan_acting_entity.or(Some(p.entity_id as u32));
+        let acting = self.actor.entity.or(Some(p.entity_id as u32));
         if self.combat.explosion_source_named && exploding == acting {
             return None;
         }
@@ -1558,10 +1559,7 @@ impl Game<'_> {
         // shoulder inside a hurt is a new entity and must not be hit by
         // this same blast (vanilla gathers the affected list first).
         let mut cursor = self.entity_id_cursor();
-        let own = if self
-            .lan_acting_entity
-            .is_some_and(|id| !self.combat.visits(id))
-        {
+        let own = if self.actor.entity.is_some_and(|id| !self.combat.visits(id)) {
             None
         } else {
             self.explosion_hurt_player(
@@ -1573,7 +1571,7 @@ impl Game<'_> {
                 blast_source.as_ref(),
             )
         };
-        let mut pushed: Vec<_> = self.lan_acting.zip(own).into_iter().collect();
+        let mut pushed: Vec<_> = self.actor.connection.zip(own).into_iter().collect();
         if let Some(host) = self.lan.as_ref() {
             let combat = &self.combat;
             let guests: Vec<u32> = host

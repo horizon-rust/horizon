@@ -127,19 +127,19 @@ fn mining_uses_admitted_stack_tools_and_actual_eye_immersion() {
     }
     // The refactored final mutation must keep the caller's explicit break slot.
     assert!(game.run_command("item replace entity @s weapon.mainhand with minecraft:diamond_pickaxe[minecraft:damage=1560]"));
-    game.lan_acting = Some(777);
-    game.guest_equipment_breaks.clear();
+    game.actor.connection = Some(777);
+    game.guest_outbox.equipment_breaks.clear();
     game.damage_held_in_slot(1, horizon_core::equipment_slot::EquipmentSlot::OffHand);
     assert!(game.held().is_none());
-    assert_eq!(*game.guest_equipment_breaks.last().unwrap(), 48);
-    game.lan_acting = None;
+    assert_eq!(*game.guest_outbox.equipment_breaks.last().unwrap(), 48);
+    game.actor.connection = None;
     assert!(game.run_command(&format!("item replace entity @s weapon.mainhand with minecraft:diamond_pickaxe[{tool},minecraft:damage=1560]")));
-    game.lan_acting = Some(777);
-    game.guest_equipment_breaks.clear();
+    game.actor.connection = Some(777);
+    game.guest_outbox.equipment_breaks.clear();
     game.mine_block_with_held("minecraft:stone", 1.5);
     assert!(game.held().is_none());
-    assert_eq!(*game.guest_equipment_breaks.last().unwrap(), 47);
-    game.lan_acting = None;
+    assert_eq!(*game.guest_outbox.equipment_breaks.last().unwrap(), 47);
+    game.actor.connection = None;
     std::fs::remove_dir_all(scratch).unwrap();
 }
 

@@ -120,8 +120,8 @@ fn the_warden_spawn_tracker_names_the_actor() {
         return;
     };
     // The LAN owner Alice, as `as_guest` puts them in place.
-    game.lan_acting_uuid = Some(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
-    game.lan_acting_name = Some("Alice".into());
+    game.actor.uuid = Some(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    game.actor.name = Some("Alice".into());
     game.chat_capture = Some(Vec::new());
     assert_eq!(run(&mut game, "warden_spawn_tracker set 1").unwrap(), 1);
     let said = game.chat_capture.take().unwrap();

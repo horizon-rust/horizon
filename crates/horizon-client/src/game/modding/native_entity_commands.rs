@@ -68,7 +68,7 @@ impl Game<'_> {
         let permission = level.level();
         match target {
             // The acting player, in place for this turn.
-            Target::Player => match self.lan_acting_uuid {
+            Target::Player => match self.actor.uuid {
                 Some(uuid) => self.run_command_as_player(uuid, line, permission, silent),
                 None => (false, Vec::new()),
             },
@@ -142,7 +142,7 @@ impl Game<'_> {
                 for line in &lines {
                     self.native_send(uuid, system_chat(line));
                 }
-                self.send_admin_feedback(self.lan_acting);
+                self.send_admin_feedback(self.actor.connection);
             }
             (ok, lines)
         }));
@@ -286,7 +286,7 @@ mod tests {
                     let level = PermissionLevel::from_level(i32::from(
                         player.permission_level(game).unwrap(),
                     ));
-                    let before = game.guest_packets.len();
+                    let before = game.guest_outbox.packets.len();
                     // A surrounding command's output must stay separate from this run.
                     game.chat_capture = Some(vec![Text::literal("outer command")]);
                     let result =
@@ -307,7 +307,7 @@ mod tests {
                         assert_eq!(result.feedback, ["Set own game mode to Creative Mode"]);
                         assert_eq!(player.game_mode(game), Some(GameMode::Creative));
                     }
-                    let chat: Vec<_> = game.guest_packets[before..]
+                    let chat: Vec<_> = game.guest_outbox.packets[before..]
                         .iter()
                         .filter_map(|packet| match packet {
                             C::SystemChat(chat) if !chat.overlay => {
@@ -390,7 +390,7 @@ mod tests {
             }
 
             game.as_guest(12, |game| {
-                let mut before = game.guest_packets.len();
+                let mut before = game.guest_outbox.packets.len();
                 game.chat_capture = Some(vec![Text::literal("outer command")]);
 
                 // Positive control: a non-silent run at permission 2 tells the
@@ -403,7 +403,7 @@ mod tests {
                 );
                 assert!(control);
                 assert_eq!(player.game_mode(game), Some(GameMode::Creative));
-                let control_chat: Vec<_> = game.guest_packets[before..]
+                let control_chat: Vec<_> = game.guest_outbox.packets[before..]
                     .iter()
                     .filter_map(|packet| match packet {
                         C::SystemChat(chat) if !chat.overlay => {
@@ -433,7 +433,7 @@ mod tests {
                 for rx in &receivers {
                     let _ = system_chats(rx);
                 }
-                before = game.guest_packets.len();
+                before = game.guest_outbox.packets.len();
 
                 // Refused at permission 0: fails silently without telling the player or ops.
                 let denied = player.entity().run_command_silent(
@@ -454,7 +454,7 @@ mod tests {
                 assert_eq!(player.game_mode(game), Some(GameMode::Creative));
 
                 // Neither the player's guest_packets nor either guest's sender received SystemChat.
-                let acting_chat: Vec<_> = game.guest_packets[before..]
+                let acting_chat: Vec<_> = game.guest_outbox.packets[before..]
                     .iter()
                     .filter(|packet| matches!(packet, C::SystemChat(chat) if !chat.overlay))
                     .collect();

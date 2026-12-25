@@ -31,7 +31,7 @@ impl Game<'_> {
     pub(in super::super) fn pearl_takes_owner(&mut self, to: Vec3, damage: f32) {
         let owner = OWNER_LEVEL.with(Cell::get);
         let away = owner.filter(|level| *level != self.dim);
-        if let (Some(conn), Some(owner)) = (self.lan_acting, away) {
+        if let (Some(conn), Some(owner)) = (self.actor.connection, away) {
             // Into the pearl's level: a new body there, out of its vehicle and
             // with no fall distance or motion (`run_level_teleports`); the
             // rotation is the player's own (`Relative.ROTATION`). The owner

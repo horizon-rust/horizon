@@ -96,9 +96,9 @@ fn extinguish_fire_preserves_player_guest_stand_and_item_sound_routes() {
                 game.dropped[0].random =
                     horizon_core::random::EntityRandom::own(LegacyRandom::new(1234));
                 game.audio.capture = Some(Vec::new());
-                let actor = game.lan_acting;
+                let actor = game.actor.connection;
                 assert!(entity.extinguish_fire(game));
-                assert_eq!(game.lan_acting, actor);
+                assert_eq!(game.actor.connection, actor);
                 assert_eq!(entity.fire_ticks(game), Some(ticks.min(0)));
                 let captured = game.audio.capture.as_ref().unwrap();
                 if ticks > 0 {

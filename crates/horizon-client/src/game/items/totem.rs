@@ -79,7 +79,7 @@ impl Game<'_> {
             return None;
         }
         // The mods hear a server player's totem before it is used up.
-        if let (Some(uuid), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(uuid), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_totem(uuid, &name);
         }
         let p = self.player.as_mut()?;

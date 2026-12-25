@@ -72,7 +72,7 @@ fn another_player_cannot_take_a_mobs_lead_with_a_lead() {
     game.mobs[0].extra.leash = Some(LeashHolder::Player);
     game.mobs[0].extra.leash_player = Some(other);
     game.inventory[game.selected] = Some(ItemStack::new("minecraft:lead", 1));
-    game.lan_acting_uuid = Some(123); // a different player
+    game.actor.uuid = Some(123); // a different player
 
     assert!(!game.interact_leash(0, "minecraft:lead"));
     assert_eq!(game.mobs[0].extra.leash, Some(LeashHolder::Player));

@@ -277,7 +277,7 @@ impl Game<'_> {
             }
             play.swing.tick();
         }
-        if self.lan_acting.is_none() {
+        if self.actor.connection.is_none() {
             let swung = self.swings_started.wrapping_sub(self.host_swings_sent) > 0;
             self.host_swings_sent = self.swings_started;
             if swung

@@ -12,9 +12,7 @@ pub(super) enum MenuOpen {
 pub(in crate::game) struct GuestPlay {
     mining: Option<Mining>,
     destroy_delay: u32,
-    using: Option<(usize, u32)>,
-    use_duration: i32,
-    use_start: super::using_item::UseStart,
+    item_use: super::turn_state::ItemUse,
     use_delay: u32,
     /// The shield's ItemCooldowns entry: an axe disabled it for this many ticks.
     pub(super) shield_cooldown: u32,
@@ -202,9 +200,7 @@ pub(super) struct GuestSwap {
     container: Option<(i32, i32, i32)>,
     mining: Option<Mining>,
     destroy_delay: u32,
-    using: Option<(usize, u32)>,
-    use_duration: i32,
-    use_start: super::using_item::UseStart,
+    item_use: super::turn_state::ItemUse,
     use_delay: u32,
     pub(super) shield_cooldown: u32,
     /// The guest's item cooldowns (`Game::cooldowns` for its turn).
@@ -237,34 +233,13 @@ pub(super) struct GuestSwap {
     /// The guest's own damage record, in place while they act.
     combat: super::combat::CombatTracker,
     /// The guest whose turn this one nests in, if any.
-    acting: (
-        Option<u32>,
-        Option<String>,
-        Option<u128>,
-        Option<u8>,
-        Option<u32>,
-        Option<i32>,
-    ),
-    /// Whether the outer turn is a fake player.
-    acting_fake: bool,
-    /// Whether the outer turn is the hidden virtual operator.
-    acting_virtual_operator: bool,
+    acting: super::turn_state::ActingGuest,
     /// That turn's other-player building boxes.
     building_boxes: BuildingPlayers,
     /// That turn's `known_movement`.
     known_movement: Vec3,
-    /// The packets queued for that guest.
-    packets: Vec<play::Clientbound>,
-    /// The entity events queued for that guest.
-    entity_events: Vec<i8>,
-    /// The equipment breaks queued for that guest.
-    equipment_breaks: Vec<i8>,
-    /// The cooldown packets queued for that guest.
-    cooldown_events: Vec<(std::sync::Arc<str>, i32)>,
-    /// The player-source sounds queued for that guest.
-    player_sounds: Vec<(String, [f64; 3], f32, f32)>,
-    /// The `Level.playSound(player, …)` sounds queued for that guest, with their source.
-    level_sounds: Vec<(String, [f64; 3], f32, f32, mod_api::SoundSource)>,
+    /// The outer turn’s queued packets, feedback and sounds.
+    outbox: super::turn_state::GuestOutbox,
     /// The host's count of swings started, kept while the guest acts.
     swings: u32,
     /// How many projectiles there were: those added since are the guest's.
@@ -309,19 +284,19 @@ impl GuestPlay {
     }
     /// The item in use: its slot and for how many ticks.
     pub(super) fn using(&self) -> Option<(usize, u32)> {
-        self.using
+        self.item_use.active
     }
     /// `LivingEntity.getUsedItemHand` of the item in use, none when none is.
     pub(super) fn used_hand(&self) -> Option<Hand> {
-        super::item_use::hand_of(self.using)
+        super::item_use::hand_of(self.item_use.active)
     }
     /// `LivingEntity.useItemRemaining` of the item in use, 0 when none is.
     pub(super) fn use_remaining(&self) -> i32 {
-        super::item_use::remaining_of(self.using, self.use_duration)
+        super::item_use::remaining_of(self.item_use.active, self.item_use.duration)
     }
     /// Sets `useItemRemaining`; false when no item is in use.
     pub(super) fn set_use_remaining(&mut self, remaining: i32) -> bool {
-        super::item_use::set_remaining(self.using, &mut self.use_duration, remaining)
+        super::item_use::set_remaining(self.item_use.active, &mut self.item_use.duration, remaining)
     }
     /// The `ServerPlayerGameMode.destroyProgressStart` a STOP on `pos` is measured from: the clock
     /// belongs to the block the START named (`destroyPos`), and only a START writes either, so a
@@ -2521,12 +2496,12 @@ mod tests {
                 )
                 .unwrap(),
             );
-            game.lan_acting_fake = false;
+            game.actor.fake = false;
             let real = game.sleep_counts();
             assert_eq!(real.0, 1);
-            game.lan_acting_fake = true;
+            game.actor.fake = true;
             assert_eq!(game.sleep_counts(), (0, 0, 0));
-            game.lan_acting_fake = false;
+            game.actor.fake = false;
             assert_eq!(game.sleep_counts(), real);
         });
     }

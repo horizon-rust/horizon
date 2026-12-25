@@ -717,7 +717,8 @@ impl Game<'_> {
     /// `PlayerList.isOp` for the player acting now: a server's guest by their
     /// own level, else the window's player.
     pub(super) fn acting_player_is_op(&self) -> bool {
-        self.lan_acting_permission
+        self.actor
+            .permission
             .unwrap_or(self.ui.registries.permission)
             > 0
     }

@@ -37,7 +37,7 @@ impl Game<'_> {
                 .lan
                 .as_ref()
                 .and_then(|host| host.mob_players.get(&mob).copied())
-                .or(self.lan_acting);
+                .or(self.actor.connection);
             if self.set_event_ai_target(mob, Some(Who::Mob(target)), player)
                 && let Some(at) = self.mobs.iter().position(|m| m.id == mob)
                 && let Some(who) = self.mobs[at].ai.target
@@ -118,7 +118,7 @@ impl Game<'_> {
             .lan
             .as_ref()
             .and_then(|host| host.mob_players.get(&mob).copied())
-            .or(self.lan_acting);
+            .or(self.actor.connection);
         self.set_event_ai_target(mob, Some(target), player);
         if let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) {
             m.ai.aggressive |= aggressive;

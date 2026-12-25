@@ -15,7 +15,7 @@ use horizon_core::geometry::Vec3;
 
 /// `stack` in the main hand, clicked at `hit` as `Minecraft.startUseItem` does.
 fn click(game: &mut Game<'_>, hit: Hit, stack: ItemStack) {
-    game.using = None;
+    game.item_use.active = None;
     game.cooldowns = Default::default();
     *game.held_mut() = Some(stack);
     game.forced_hit = Some(hit);

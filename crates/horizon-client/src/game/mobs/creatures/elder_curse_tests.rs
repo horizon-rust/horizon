@@ -16,8 +16,8 @@ fn scene<'a>(
     let mut game = server_game(resources);
     game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
     bind_local_player(&mut game, 7, 7);
-    game.lan_acting_name = Some(PLAYER_NAME.into());
-    game.lan_acting_permission = Some(4);
+    game.actor.name = Some(PLAYER_NAME.into());
+    game.actor.permission = Some(4);
     game.set_game_mode(GameMode::Survival);
     let elder = game
         .res

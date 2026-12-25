@@ -356,7 +356,7 @@ impl Game<'_> {
 
     /// `LivingEntity.isUsingItem`, by what letting go does.
     fn pad_guide_active(&self) -> Option<Active> {
-        let (slot, _) = self.using?;
+        let (slot, _) = self.item_use.active?;
         let held = self.stack_in(slot);
         Some(
             if held.is_some_and(|s| {

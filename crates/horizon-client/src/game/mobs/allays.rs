@@ -18,7 +18,7 @@ impl Game<'_> {
     /// (`predict_allay_interaction`).
     fn play_allay_sound(&mut self, sound: &str, at: [f64; 3], allay: u32) {
         let sound = LevelSound::new(sound, at, 2.0, 1.0).in_source(SoundSource::Neutral);
-        self.play_bound_sound(sound, allay, self.lan_acting);
+        self.play_bound_sound(sound, allay, self.actor.connection);
     }
     /// The client's `Allay.mobInteract` runs before the server's response.
     /// Whether `predict_allay_interaction` would act, on a copy of the allay.

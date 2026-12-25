@@ -123,7 +123,7 @@ impl Game<'_> {
             );
             // PlayerList.broadcastSystemMessage: every player hears the roll,
             // the source's own copy with the captured output it has (`/say`'s).
-            let captured = self.chat_capture.as_ref().and(self.lan_acting);
+            let captured = self.chat_capture.as_ref().and(self.actor.connection);
             if let Some(host) = &self.lan {
                 let content = horizon_client::lan::data::component_nbt(&line.component());
                 match captured {
@@ -134,7 +134,7 @@ impl Game<'_> {
             // MinecraftServer.sendSystemMessage: the server's log, unless the
             // console's captured reply below is what logs it (`console_reply`).
             if self.options.dedicated.is_some()
-                && (self.lan_acting.is_some() || self.chat_capture.is_none())
+                && (self.actor.connection.is_some() || self.chat_capture.is_none())
             {
                 super::super::dedicated::log("INFO", &format!("System chat: {}", line.plain()));
             }
@@ -209,18 +209,18 @@ impl Game<'_> {
         };
         // A server swaps the acting guest into Target::Player. It is still
         // a connection, not a local copy to send back as system feedback.
-        let local = self.lan_acting.is_none()
+        let local = self.actor.connection.is_none()
             && self.player.is_some()
             && (entity == Target::Player || same_team(self.acting_player_name()));
         let capture = self.cmds.record_own_chat
             && self.chat_capture.is_some()
             && match entity {
-                Target::Player => self.lan_acting.is_some(),
-                Target::Guest(conn) => self.lan_acting == Some(conn),
+                Target::Player => self.actor.connection.is_some(),
+                Target::Guest(conn) => self.actor.connection == Some(conn),
                 _ => false,
             };
         let capture_conn = if capture {
-            self.lan_acting.filter(|&conn| {
+            self.actor.connection.filter(|&conn| {
                 self.lan.as_ref().is_some_and(|host| {
                     host.hub
                         .guests
@@ -273,7 +273,7 @@ impl Game<'_> {
             for k in 0..host.hub.guests.len() {
                 let guest = &host.hub.guests[k];
                 let sent = entity == Target::Guest(guest.conn)
-                    || (entity == Target::Player && self.lan_acting == Some(guest.conn));
+                    || (entity == Target::Player && self.actor.connection == Some(guest.conn));
                 if !guest.placed
                     || !guest.participates_online()
                     || (!sent && !same_team(&guest.name))

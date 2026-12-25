@@ -193,7 +193,7 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
     assert!(chats(&receivers[1]).is_empty());
     assert!(game.chat_capture.as_ref().unwrap().is_empty());
     assert_eq!(game.dim, Dim::Nether);
-    assert_eq!(game.lan_acting, None);
+    assert_eq!(game.actor.connection, None);
     assert_eq!(
         game.player.as_ref().unwrap().position,
         Vec3::new(1.5, 200.0, 1.5)
@@ -222,7 +222,7 @@ fn added_issuer_actor_missing_guest_and_restoration_controls() {
     assert!(chats(&receivers[1]).is_empty());
     assert!(game.chat_capture.as_ref().unwrap().is_empty());
     assert_eq!(game.dim, Dim::Nether);
-    assert_eq!(game.lan_acting, None);
+    assert_eq!(game.actor.connection, None);
     assert_eq!(
         format!("{:?}", game.command_source.as_ref().unwrap()),
         format!("{outer:?}")

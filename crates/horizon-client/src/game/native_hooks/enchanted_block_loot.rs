@@ -162,8 +162,8 @@ mod tests {
                 .registry
                 .default_state("minecraft:gravel")
                 .unwrap();
-            game.lan_acting_entity = Some(42);
-            game.lan_acting = Some(1);
+            game.actor.entity = Some(42);
+            game.actor.connection = Some(1);
             let mut pick = ItemStack::new("minecraft:iron_pickaxe", 1);
             pick.enchant("minecraft:fortune", 3);
             let reads = Arc::new(Mutex::new(Vec::new()));
@@ -197,8 +197,8 @@ mod tests {
             );
             reads.lock().unwrap().clear();
 
-            game.lan_acting_entity = None;
-            game.lan_acting = None;
+            game.actor.entity = None;
+            game.actor.connection = None;
             let origin = horizon_core::geometry::Vec3::ZERO;
             let mut host = horizon_client::motion::PlayerMotion::new(game.motion, origin).unwrap();
             host.entity_id = 7;

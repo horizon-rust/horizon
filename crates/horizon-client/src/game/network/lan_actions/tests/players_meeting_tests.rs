@@ -33,14 +33,14 @@ fn both(game: &mut Game<'_>, area: Aabb) -> (Vec<Option<u32>>, Vec<Option<u32>>,
     let mut old = Vec::new();
     game.for_each_player(|g| {
         if own_box(g).is_some_and(|b| b.intersects(area)) {
-            old.push(g.lan_acting);
+            old.push(g.actor.connection);
         }
     });
     let swaps_before = LOCAL_SWAPS.get();
     let mut new = Vec::new();
     game.for_each_player_meeting(area, |g| {
         if own_box(g).is_some_and(|b| b.intersects(area)) {
-            new.push(g.lan_acting);
+            new.push(g.actor.connection);
         }
     });
     (old, new, LOCAL_SWAPS.get() - swaps_before)

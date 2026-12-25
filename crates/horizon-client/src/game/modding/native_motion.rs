@@ -208,7 +208,7 @@ impl Game<'_> {
     pub(super) fn player_hold_up(&mut self, player: PlayerRef) -> bool {
         use super::commands::Target;
         let conn = match self.native_entity_target(player.entity()) {
-            Some(Target::Player) => self.lan_acting,
+            Some(Target::Player) => self.actor.connection,
             Some(Target::Guest(conn)) => Some(conn),
             _ => return false,
         };
@@ -228,8 +228,8 @@ impl Game<'_> {
                 // Connected server guests swap into `self.player` during their turn, but their
                 // packet moves only commit position and ground state, not all four collision flags.
                 if self.is_logical_server()
-                    && (self.lan_acting.is_some() || self.lan_acting_uuid.is_some())
-                    && !self.lan_acting_fake
+                    && (self.actor.connection.is_some() || self.actor.uuid.is_some())
+                    && !self.actor.fake
                 {
                     return None;
                 }
@@ -280,7 +280,7 @@ impl Game<'_> {
                 let position = match body {
                     Some(p) => p.position,
                     None if self.is_logical_server() => {
-                        let g = self.command_guest(self.lan_acting?)?;
+                        let g = self.command_guest(self.actor.connection?)?;
                         Vec3::new(g.position[0], g.position[1], g.position[2])
                     }
                     None => return None,

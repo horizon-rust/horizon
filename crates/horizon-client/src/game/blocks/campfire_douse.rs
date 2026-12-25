@@ -203,7 +203,7 @@ impl Game<'_> {
         self.level_event_at(1009, pos, 0);
         // CampfireBlock.douse: the acting client's own smoke (twenty puffs),
         // then the block change game event from the player.
-        if self.lan_acting.is_none() {
+        if self.actor.connection.is_none() {
             let signal = state.properties.get("signal_fire").map(String::as_str) == Some("true");
             self.campfire_douse_puffs(pos, signal);
         }

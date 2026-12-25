@@ -318,7 +318,7 @@ mod tests {
                 .set_other("minecraft:instrument", Some(Tag::String(id.into())));
             game.inventory[game.selected] = Some(stack.clone());
             game.cooldowns.remove("minecraft:goat_horn");
-            game.using = None;
+            game.item_use.active = None;
             // Client playback never enters the server's outbound sound queue.
             let before = game.audio.engine.active_instances();
             game.remote_use_instrument_body(&stack);
@@ -340,13 +340,19 @@ mod tests {
                 .find(|(group, _)| group.as_ref() == "minecraft:goat_horn")
                 .map(|(_, ticks)| ticks);
             assert_eq!(cooldown, Some(expected_ticks), "{id}");
-            assert!(game.using.is_some(), "{id}: predicted horn use started");
+            assert!(
+                game.item_use.active.is_some(),
+                "{id}: predicted horn use started"
+            );
             for _ in 0..(expected_ticks - 1) {
                 game.remote_tick_using_body();
-                assert!(game.using.is_some(), "{id}: still held up");
+                assert!(game.item_use.active.is_some(), "{id}: still held up");
             }
             game.remote_tick_using_body();
-            assert!(game.using.is_none(), "{id}: stops after use_duration");
+            assert!(
+                game.item_use.active.is_none(),
+                "{id}: stops after use_duration"
+            );
         }
     }
 }

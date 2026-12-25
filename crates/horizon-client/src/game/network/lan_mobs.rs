@@ -327,7 +327,7 @@ impl Game<'_> {
         // in, the host is in neither the body in place nor the guest list,
         // so a hurt record naming the host by entity id resolves through
         // `guest_view_host` (`hurt_mob_who`).
-        let host_identity = if self.lan_acting_uuid.is_none() && !self.lan_acting_fake {
+        let host_identity = if self.actor.uuid.is_none() && !self.actor.fake {
             match (self.level.player_uuid, self.player.as_ref()) {
                 (Some(uuid), Some(p)) => u32::try_from(p.entity_id).ok().map(|id| (uuid, id)),
                 _ => None,
@@ -379,7 +379,9 @@ impl Game<'_> {
         if FULL.get() {
             return self.guest_view_in_a_turn(conn, view);
         }
-        if !gate(11, self.lan_acting.is_none()) || !gate(12, self.guest_turns.swaps.is_empty()) {
+        if !gate(11, self.actor.connection.is_none())
+            || !gate(12, self.guest_turns.swaps.is_empty())
+        {
             return self.guest_view_in_a_turn(conn, view);
         }
         let host = self.lan.as_mut()?;
@@ -453,20 +455,20 @@ impl Game<'_> {
         let sleeping = std::mem::replace(&mut self.sleeping, bed);
         let sleep_timer = std::mem::replace(&mut self.sleep_timer, sleep_timer);
         let acting = (
-            self.lan_acting.replace(conn),
-            self.lan_acting_name.replace(name),
-            self.lan_acting_uuid.replace(uuid),
-            std::mem::replace(&mut self.lan_acting_fake, false),
-            std::mem::replace(&mut self.lan_acting_virtual_operator, false),
+            self.actor.connection.replace(conn),
+            self.actor.name.replace(name),
+            self.actor.uuid.replace(uuid),
+            std::mem::replace(&mut self.actor.fake, false),
+            std::mem::replace(&mut self.actor.virtual_operator, false),
         );
         // The view can call a native armor hook. Restore both players before unwinding.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| view(self)));
         (
-            self.lan_acting,
-            self.lan_acting_name,
-            self.lan_acting_uuid,
-            self.lan_acting_fake,
-            self.lan_acting_virtual_operator,
+            self.actor.connection,
+            self.actor.name,
+            self.actor.uuid,
+            self.actor.fake,
+            self.actor.virtual_operator,
         ) = acting;
         self.sleep_timer = sleep_timer;
         self.sleeping = sleeping;
@@ -585,7 +587,7 @@ impl Game<'_> {
     /// Guests in hub order whose boxes may meet the area. Always include
     /// the acting guest, whose current body can differ from its indexed box.
     pub(super) fn guests_meeting_except(&self, area: Aabb, except: Option<u32>) -> Vec<u32> {
-        let acting = self.lan_acting;
+        let acting = self.actor.connection;
         let Some(host) = self.lan.as_ref() else {
             return Vec::new();
         };
@@ -895,7 +897,7 @@ impl Game<'_> {
             .map(|g| {
                 let [x, y, z] = g.position;
                 // The acting guest's effects are on the game while their turn runs.
-                let effects = if self.lan_acting == Some(g.conn) {
+                let effects = if self.actor.connection == Some(g.conn) {
                     &self.potions.effects
                 } else {
                     &g.effects
@@ -916,7 +918,8 @@ impl Game<'_> {
     }
     /// The UUID of the player acting: the guest `as_guest` runs, else the host.
     pub(super) fn acting_uuid(&self) -> [i32; 4] {
-        self.lan_acting_uuid
+        self.actor
+            .uuid
             .map(horizon_client::lan::playerdata::uuid_ints)
             .or(self.level.player_uuid)
             .unwrap_or_default()

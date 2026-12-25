@@ -72,7 +72,7 @@ impl Game<'_> {
             return false;
         };
         let except = match target {
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             Target::Guest(conn) => Some(conn),
             _ => {
                 if self.entity_is_silent(entity) == Some(true) {

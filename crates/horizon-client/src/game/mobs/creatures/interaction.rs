@@ -205,8 +205,7 @@ impl Game<'_> {
                 }
                 // The milk bucket is given: a cow, mooshroom or goat was milked.
                 if g == "minecraft:milk_bucket"
-                    && let (Some(player), Some(name)) =
-                        (self.lan_acting_uuid, self.lan_acting_name.clone())
+                    && let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone())
                 {
                     self.native_player_milk_entity(player, &name, mob.0 as i32, &mob.1);
                 }
@@ -278,8 +277,7 @@ impl Game<'_> {
             } else {
                 *self.held_mut() = Some(filled);
             }
-            if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
-            {
+            if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
                 self.native_player_bucket_entity(player, &name, id, &species);
             }
             self.swing_arm();
@@ -290,8 +288,7 @@ impl Game<'_> {
         if self.mobs[index].alive() && self.age_lock_takes(&self.mobs[index], item) {
             let entity_id = self.mobs[index].id;
             self.set_age_locked(index);
-            if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
-            {
+            if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
                 self.native_player_toggle_entity_age_lock(
                     player,
                     &name,
@@ -679,9 +676,9 @@ impl Game<'_> {
         // only grew is not in love).
         if loved && self.mobs[index].extra.in_love > 0 {
             let id = self.mobs[index].id;
-            self.mob_credit.love_cause.insert(id, self.lan_acting);
+            self.mob_credit.love_cause.insert(id, self.actor.connection);
             let kind = self.mobs[index].kind.id.clone();
-            self.native_entity_enter_love_mode(id, &kind, self.lan_acting_uuid);
+            self.native_entity_enter_love_mode(id, &kind, self.actor.uuid);
             if let Some(current_index) = self.feeding_animal_index(index, id) {
                 index = current_index;
                 self.mob_event_particles(id, 18);

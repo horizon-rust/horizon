@@ -151,7 +151,7 @@ impl Game<'_> {
     pub(super) fn area_critical_hit(&mut self, id: i32, area: Aabb, magic: bool) {
         let (feet, size) = (area.bottom_center(), area.size());
         self.critical_hit(
-            self.lan_acting,
+            self.actor.connection,
             id,
             [feet.x, feet.y, feet.z],
             size.x,
@@ -387,7 +387,7 @@ impl Game<'_> {
             self.award_custom_stat("damage_dealt", (actual * 10.0).round() as i32);
             if crit {
                 self.critical_hit(
-                    self.lan_acting,
+                    self.actor.connection,
                     self.mobs[index].id as i32,
                     feet,
                     width,
@@ -398,7 +398,7 @@ impl Game<'_> {
             // Player.attackVisualEffects: magicCrit when the enchantments added damage.
             if magic {
                 self.critical_hit(
-                    self.lan_acting,
+                    self.actor.connection,
                     self.mobs[index].id as i32,
                     feet,
                     width,

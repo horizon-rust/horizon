@@ -72,7 +72,7 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn provenance_player_destruction_on(&self) -> bool {
-        self.lan_acting_uuid.is_some()
+        self.actor.uuid.is_some()
             && self
                 .lan
                 .as_ref()
@@ -92,10 +92,10 @@ impl Game<'_> {
         mut stack: ItemStack,
         reason: Destroy,
     ) {
-        if self.lan_acting_virtual_operator {
+        if self.actor.virtual_operator {
             return;
         }
-        let Some(player) = self.lan_acting_uuid else {
+        let Some(player) = self.actor.uuid else {
             return;
         };
         let Some(host) = self.lan.as_ref().and_then(|lan| lan.hub.provenance_host()) else {

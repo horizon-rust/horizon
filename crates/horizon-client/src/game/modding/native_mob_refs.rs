@@ -76,7 +76,7 @@ impl Game<'_> {
                 })
             }
             Target::Player => {
-                if self.lan_acting_fake {
+                if self.actor.fake {
                     return None;
                 }
                 let player = self.player.as_ref()?;
@@ -87,7 +87,8 @@ impl Game<'_> {
                         || player.health.permanently_invulnerable
                         || player.health.invulnerable_time > 0,
                     uuid: self
-                        .lan_acting_uuid
+                        .actor
+                        .uuid
                         .map(horizon_client::lan::playerdata::uuid_ints)
                         .or(self.level.player_uuid)
                         .unwrap_or_default(),
@@ -355,7 +356,7 @@ impl Game<'_> {
             None => (None, None),
             Some(target) => match self.native_entity_target(target.entity())? {
                 Target::Mob(id) => (Some(Who::Mob(id)), None),
-                t @ Target::Guest(conn) if self.lan_acting_uuid.is_none() => {
+                t @ Target::Guest(conn) if self.actor.uuid.is_none() => {
                     self.native_player_facts(t)?;
                     let guest = self.lan.as_ref()?.hub.guest(conn)?;
                     if guest.dimension != self.dim.id() {
@@ -365,7 +366,7 @@ impl Game<'_> {
                 }
                 t @ Target::Player => {
                     self.native_player_facts(t)?;
-                    match self.lan_acting {
+                    match self.actor.connection {
                         Some(conn) if self.lan.is_some() => (Some(Who::Player), Some(conn)),
                         _ => return None,
                     }

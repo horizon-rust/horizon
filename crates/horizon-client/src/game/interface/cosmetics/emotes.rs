@@ -219,7 +219,12 @@ impl Game<'_> {
             .player
             .as_ref()
             .is_some_and(|p| p.health.hurt_animation_time > 0);
-        if moved || hurt || self.swing.swinging() || self.using.is_some() || !self.may_emote() {
+        if moved
+            || hurt
+            || self.swing.swinging()
+            || self.item_use.active.is_some()
+            || !self.may_emote()
+        {
             self.stop_emote();
         }
         let now = self.player_model.as_ref().map_or(0.0, |m| m.age as f32);

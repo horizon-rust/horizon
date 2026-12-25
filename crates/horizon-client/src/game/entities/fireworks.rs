@@ -221,7 +221,7 @@ impl Game<'_> {
         );
         let mut rocket = self.new_rocket(at, stack, false, &mut random_source::entity());
         rocket.owner = Some(Who::Player);
-        rocket.guest = self.lan_acting;
+        rocket.guest = self.actor.connection;
         rocket.owner_uuid = self.player_uuid_of(rocket.guest);
         let id = rocket.id;
         self.rockets.push(rocket);
@@ -256,7 +256,7 @@ impl Game<'_> {
         rocket.turn_to_shot();
         rocket.angled = true;
         rocket.owner = owner;
-        rocket.guest = self.lan_acting.filter(|_| owner == Some(Who::Player));
+        rocket.guest = self.actor.connection.filter(|_| owner == Some(Who::Player));
         if owner == Some(Who::Player) {
             rocket.owner_uuid = self.player_uuid_of(rocket.guest);
         }
@@ -339,7 +339,7 @@ impl Game<'_> {
         let at = self.player.as_ref().map_or(Vec3::ZERO, |p| p.position);
         let mut rocket = self.new_rocket(at, stack, true, &mut random_source::entity());
         rocket.owner = Some(Who::Player);
-        rocket.guest = self.lan_acting;
+        rocket.guest = self.actor.connection;
         rocket.owner_uuid = self.player_uuid_of(rocket.guest);
         let id = rocket.id;
         self.rockets.push(rocket);
@@ -350,7 +350,7 @@ impl Game<'_> {
         }
         self.award_stat("used", "minecraft:firework_rocket", 1);
         self.swing_arm();
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+        if let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             self.native_player_elytra_boost(player, &name);
         }
         true
@@ -725,7 +725,7 @@ impl Game<'_> {
     /// `FireworkRocketEntity.explode`'s game event: EXPLODE at the rocket, from
     /// its owner (`Projectile.getOwner`), a guest's rocket as theirs.
     fn rocket_explode_event(&mut self, mut owner: Option<Who>, guest: Option<u32>, at: [f64; 3]) {
-        if let Some(conn) = guest.filter(|conn| self.lan_acting != Some(*conn)) {
+        if let Some(conn) = guest.filter(|conn| self.actor.connection != Some(*conn)) {
             let posted = self
                 .as_guest(conn, |g| {
                     let ctx = g.who_context(owner, None);
@@ -1155,8 +1155,8 @@ mod tests {
             .expect("cow")
             .clone();
         // A server action keeps the guest identity while its hub is swapped out.
-        game.lan_acting = Some(11);
-        game.lan_acting_entity = Some(37);
+        game.actor.connection = Some(11);
+        game.actor.entity = Some(37);
         let me = game.acting_uuid();
         let someone_else = [me[0].wrapping_add(1), me[1], me[2], me[3]];
         let mut leashed = |id, at: Vec3, owner: [i32; 4]| {

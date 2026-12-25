@@ -64,7 +64,7 @@ impl Game<'_> {
     /// category ([`Self::bucket_sound_source`]), not the one its name suggests: `item.*` is
     /// not a player's sound here.
     pub(in crate::game) fn keep_guest_bucket_sounds(&mut self, sound: &str, mob: bool) {
-        let acting = self.lan_acting.is_some();
+        let acting = self.actor.connection.is_some();
         let Some(capture) = self.audio.capture.as_mut() else {
             return;
         };
@@ -75,7 +75,7 @@ impl Game<'_> {
                 continue;
             };
             if acting {
-                self.guest_level_sounds.push((
+                self.guest_outbox.level_sounds.push((
                     entry.event,
                     entry.position,
                     entry.volume,
@@ -102,7 +102,7 @@ impl Game<'_> {
     /// action's play appended its entry last, so the last same-named entry
     /// is this guest's.
     pub(in crate::game) fn keep_guest_actor_sound(&mut self, name: &str) {
-        if self.lan_acting.is_none() {
+        if self.actor.connection.is_none() {
             return;
         }
         let Some(capture) = self.audio.capture.as_mut() else {
@@ -116,7 +116,7 @@ impl Game<'_> {
             .get(entry.source)
             .copied()
             .unwrap_or(SoundSource::Master);
-        self.guest_level_sounds.push((
+        self.guest_outbox.level_sounds.push((
             entry.event,
             entry.position,
             entry.volume,

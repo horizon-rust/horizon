@@ -479,7 +479,7 @@ fn a_host_splash_stats_are_not_credited_to_the_guest_it_hits() {
     game.mobs.push(mob);
     let stack = ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:harming");
     let owner = game.potion_owner(Some(horizon_client::mobs::Who::Player), None);
-    game.lan_acting = Some(42);
+    game.actor.connection = Some(42);
     game.splash(&stack, at, Some(at), None, 3, &owner, true, Vec3::ZERO);
     assert!(game.mobs[0].health < 10.0);
     assert_eq!(
@@ -487,7 +487,7 @@ fn a_host_splash_stats_are_not_credited_to_the_guest_it_hits() {
         0,
         "the guest victim is not credited for the host's splash"
     );
-    game.lan_acting = None;
+    game.actor.connection = None;
     game.mobs[0].invulnerable = 0;
     game.splash(&stack, at, Some(at), None, 3, &owner, true, Vec3::ZERO);
     assert_eq!(

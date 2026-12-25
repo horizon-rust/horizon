@@ -32,7 +32,7 @@ impl Game<'_> {
     pub(in crate::game) fn acting_spawn_protection(
         &self,
     ) -> Option<horizon_client::motion::SpawnProtection> {
-        self.spawn_protection_area(self.lan_acting_spawn_protection)
+        self.spawn_protection_area(self.actor.spawn_protection)
     }
 
     /// [`Self::acting_spawn_protection`] for a radius known before the
@@ -647,7 +647,7 @@ impl Game<'_> {
     }
 
     fn guest_stack_in_use(host: &LanHost, conn: u32, gi: usize) -> Option<ItemStack> {
-        let (slot, _) = host.play.get(&conn)?.using?;
+        let (slot, _) = host.play.get(&conn)?.item_use.active?;
         let guest = &host.hub.guests[gi];
         if slot == crate::game::shield::OFFHAND_SLOT {
             guest.offhand.clone()
@@ -666,7 +666,7 @@ impl Game<'_> {
             .and_then(|host| Self::guest_stack_in_use(host, conn, gi));
         self.as_guest(conn, |g| match used {
             Some(stack) => g.stop_using_item(&stack),
-            None => g.using = None,
+            None => g.item_use.active = None,
         });
     }
 
@@ -739,7 +739,7 @@ impl Game<'_> {
             g.player_on_equip("mainhand", old_main, main.as_ref());
             match used {
                 Some(stack) => g.stop_using_item(&stack),
-                None => g.using = None,
+                None => g.item_use.active = None,
             }
         });
         if mod_api::__private::listened(mod_api::HookId::PlayerSwapWithEquipmentSlot) {
@@ -802,13 +802,15 @@ impl Game<'_> {
         let stops_use = changed
             && self.lan.as_ref().is_some_and(|host| {
                 host.play.get(&conn).is_some_and(|play| {
-                    play.using
+                    play.item_use
+                        .active
                         .is_some_and(|(slot, _)| slot != crate::game::shield::OFFHAND_SLOT)
                 })
             });
         if stops_use {
             self.as_guest(conn, |g| {
-                if g.using
+                if g.item_use
+                    .active
                     .is_some_and(|(slot, _)| slot != crate::game::shield::OFFHAND_SLOT)
                 {
                     g.stop_active_item_use();
@@ -1583,7 +1585,7 @@ impl Game<'_> {
             game.native_creative_slot(uuid, &name, slot, item, count, &mut cancel)
         };
         // The guest whose turn it is is in place already.
-        if self.lan_acting == Some(conn) {
+        if self.actor.connection == Some(conn) {
             hook(self);
         } else {
             self.as_guest(conn, hook);

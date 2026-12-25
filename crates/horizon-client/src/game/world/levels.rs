@@ -410,7 +410,7 @@ impl Game<'_> {
     ) -> bool {
         let player = match target {
             Target::Guest(conn) => Some(conn),
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             _ => None,
         };
         if player

@@ -18,7 +18,7 @@ impl Game<'_> {
         let (_, owner) = self.fishing_hook_by_id(hook.entity().id())?;
         let id = match owner {
             // The one whose turn it is: their handle is the acting entity.
-            Target::Player => self.lan_acting_entity?,
+            Target::Player => self.actor.entity?,
             guest => super::wire_entity_id_to_u32(self.network_entity_id(guest)?),
         };
         self.entity(id)

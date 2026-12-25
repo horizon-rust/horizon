@@ -245,7 +245,7 @@ impl Game<'_> {
             || mod_api::__private::listened(mod_api::HookId::ScreenInitPost)
             || mod_api::__private::listened(mod_api::HookId::ScreenInitPostV2))
             && self.options.execution_role.is_client()
-            && self.lan_acting.is_none()
+            && self.actor.connection.is_none()
     }
     /// The hooks' answer to a change from `current` to `new`, for every path
     /// that changes the screen: `screen_change` (Opening, then Closing for
@@ -550,7 +550,7 @@ impl Game<'_> {
     /// dialog or a prompt, with neither a player nor a title screen, while a
     /// world loads, or on a guest's behalf.
     pub(super) fn mod_screen_blocked(&self) -> bool {
-        self.lan_acting.is_some()
+        self.actor.connection.is_some()
             || (self.player.is_none() && self.title.is_none())
             || self.screen_over_playing()
             || self.remote_loading()
@@ -3407,7 +3407,8 @@ impl Game<'_> {
             return (self.own_uuid(), self.own_entity_id());
         }
         let entity = self
-            .lan_acting_entity
+            .actor
+            .entity
             .map_or_else(|| self.own_entity_id(), |id| id as i32);
         (self.native_acting_id(), entity)
     }
@@ -4024,7 +4025,7 @@ impl Game<'_> {
                     None,
                 );
             };
-            if self.lan_acting == Some(conn) {
+            if self.actor.connection == Some(conn) {
                 post(self);
             } else {
                 self.as_guest(conn, post);
@@ -4557,7 +4558,7 @@ impl Game<'_> {
     /// player's (`ui.registries.permission`) is withheld so it falls through to the server as an
     /// unknown command would.
     pub(super) fn client_mod_command(&mut self, command: &str) -> bool {
-        if self.lan_acting.is_some() {
+        if self.actor.connection.is_some() {
             return false;
         }
         if self.client_command_withheld(command) {

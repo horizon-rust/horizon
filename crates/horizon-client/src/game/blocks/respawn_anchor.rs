@@ -261,8 +261,7 @@ impl Game<'_> {
         pos: Option<[i32; 3]>,
         forced: bool,
     ) -> bool {
-        let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
-        else {
+        let (Some(player), Some(name)) = (self.actor.uuid, self.actor.name.clone()) else {
             return false;
         };
         let mut cancel = false;

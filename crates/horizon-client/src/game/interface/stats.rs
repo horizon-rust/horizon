@@ -140,14 +140,14 @@ impl Game<'_> {
     /// `ServerPlayer.awardStat`: `n` more of the statistic `ty` (a bare type
     /// such as `used`) and `key`, unless a native mod cancels the award.
     pub(super) fn award_stat(&mut self, ty: &str, key: &str, n: i32) {
-        if self.lan_acting_fake {
+        if self.actor.fake {
             return;
         }
         // No mod, no name copied: the per-tick counters come through here.
         let acting = if !mod_api::__private::listened(mod_api::HookId::PlayerStatAward) {
             None
         } else {
-            self.lan_acting_uuid.zip(self.lan_acting_name.clone())
+            self.actor.uuid.zip(self.actor.name.clone())
         };
         // The queued event only feeds the scoreboard's statistic criteria, which read nothing
         // while the board has no objective: queue it only when the board has one (as
@@ -218,8 +218,7 @@ impl Game<'_> {
         // to descend in flight, in water or while gliding counts; a pose forced
         // to crouch under a low ceiling with the key up does not.
         let discrete = p.shift_key_down;
-        if !self.lan_acting_fake && !mod_api::__private::listened(mod_api::HookId::PlayerStatAward)
-        {
+        if !self.actor.fake && !mod_api::__private::listened(mod_api::HookId::PlayerStatAward) {
             let mut mask = (1 << 0) | (1 << 1);
             if alive {
                 mask |= 1 << 2;

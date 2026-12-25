@@ -39,10 +39,10 @@ fn repair_with(id: &str, chest: bool, table: &Enchantments, mods: mod_api::Mods)
                 .unwrap();
                 player.entity_id = 30;
                 game.player = Some(player);
-                game.lan_acting = Some(7);
-                game.lan_acting_entity = Some(30);
-                game.lan_acting_uuid = Some(30);
-                game.lan_acting_name = Some("Mender".into());
+                game.actor.connection = Some(7);
+                game.actor.entity = Some(30);
+                game.actor.uuid = Some(30);
+                game.actor.name = Some("Mender".into());
                 bind_acting_guest(game);
             }
             let root = tempfile::tempdir().unwrap();

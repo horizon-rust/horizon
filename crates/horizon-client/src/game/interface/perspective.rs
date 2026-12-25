@@ -592,19 +592,26 @@ impl Game<'_> {
         let position = p.position;
         let (fall_flying, fly_ticks, velocity) = (p.fall_flying, p.fall_fly_ticks, p.velocity);
         let spinning = p.auto_spin_attack_ticks > 0;
-        let using = self.using.map(|(_, ticks)| ticks as i32 + 1).unwrap_or(0);
+        let using = self
+            .item_use
+            .active
+            .map(|(_, ticks)| ticks as i32 + 1)
+            .unwrap_or(0);
         let using_off_hand = self
-            .using
+            .item_use
+            .active
             .is_some_and(|(slot, _)| slot == super::shield::OFFHAND_SLOT);
         let use_animation = self
-            .using
+            .item_use
+            .active
             .and_then(|(slot, _)| self.stack_in(slot))
             .map_or_else(Default::default, |stack| self.item_use_animation(stack));
         let charged = self.inventory[self.selected]
             .as_ref()
             .is_some_and(|s| s.data().is_some_and(|d| !d.charged.is_empty()));
         let charge_duration = self
-            .using
+            .item_use
+            .active
             .and_then(|(slot, _)| self.stack_in(slot))
             .map_or(DEFAULT_CROSSBOW_CHARGE_TICKS, |stack| {
                 self.crossbow_charge_preview(stack, &p.random)

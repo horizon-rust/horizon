@@ -119,9 +119,7 @@ impl Game<'_> {
                 Species::SnowGolem | Species::Bogged => mob.alive() && !mob.extra.sheared,
                 _ => false,
             };
-        if shearable
-            && let (Some(uuid), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
-        {
+        if shearable && let (Some(uuid), Some(name)) = (self.actor.uuid, self.actor.name.clone()) {
             let mut cancel = false;
             let off_hand = self.hand == Hand::Off;
             self.native_player_shear_entity(uuid, &name, id as i32, off_hand, &mut cancel);

@@ -79,7 +79,9 @@ impl Game<'_> {
     fn native_living_player_effects(&self, t: Target) -> Option<&PlayerEffects> {
         match t {
             Target::Player => Some(&self.potions.effects),
-            Target::Guest(conn) if self.lan_acting == Some(conn) => Some(&self.potions.effects),
+            Target::Guest(conn) if self.actor.connection == Some(conn) => {
+                Some(&self.potions.effects)
+            }
             Target::Guest(conn) => Some(&self.lan.as_ref()?.hub.guest(conn)?.effects),
             _ => None,
         }

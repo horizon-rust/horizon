@@ -2242,7 +2242,7 @@ impl Game<'_> {
                 dimension,
             } = note;
             // In place when it is their turn already (as_guest finds them swapped in).
-            if self.lan_acting == Some(conn) {
+            if self.actor.connection == Some(conn) {
                 self.teleported_because(uuid, &name, from, to, &dimension, "command");
             } else {
                 self.as_guest(conn, |g| {

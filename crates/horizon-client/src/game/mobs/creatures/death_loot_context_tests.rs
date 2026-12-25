@@ -272,7 +272,7 @@ fn death_loot_killer_is_not_the_acting_guest() {
                 if let Some(conn) = acting {
                     game.as_guest(conn, |g| g.mob_died(&victim)).unwrap();
                 } else {
-                    assert!(game.lan_acting.is_none());
+                    assert!(game.actor.connection.is_none());
                     game.mob_died(&victim);
                 }
             }

@@ -349,7 +349,7 @@ fn a_guests_burp_reaches_the_guest_eater() {
     let info = game.items().get("minecraft:apple").unwrap().clone();
     let consumable = game.consumable(&stack).expect("apple consumable");
     game.audio.capture = Some(Vec::new());
-    game.lan_acting = Some(ISSUER);
+    game.actor.connection = Some(ISSUER);
     game.finish_consuming(&info, &consumable, &stack);
     let captured = game.audio.capture.take().unwrap();
     assert!(

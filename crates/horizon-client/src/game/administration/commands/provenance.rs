@@ -77,7 +77,7 @@ impl Game<'_> {
 
     pub(super) fn command_mint_actor(&self) -> Actor {
         Actor::Command {
-            by: self.lan_acting_uuid,
+            by: self.actor.uuid,
         }
     }
 
@@ -133,7 +133,7 @@ impl Game<'_> {
         {
             return Ok(0);
         }
-        let requester = if let Some(conn) = self.lan_acting {
+        let requester = if let Some(conn) = self.actor.connection {
             let guest = host
                 .hub
                 .guest(conn)

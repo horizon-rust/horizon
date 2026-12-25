@@ -535,7 +535,7 @@ impl Game<'_> {
             .last_death
             .clone()
             .map(|(dimension, pos)| GlobalPos { dimension, pos });
-        if let (Some((slot, ticks)), Some(stack)) = (self.using, stack)
+        if let (Some((slot, ticks)), Some(stack)) = (self.item_use.active, stack)
             && self.stack_in(slot) == Some(stack)
         {
             owner.using_this_item = true;
@@ -544,7 +544,7 @@ impl Game<'_> {
             owner.use_duration = self.use_duration(stack);
             // getUseItemRemainingTicks: the duration the use started with,
             // as LivingEntityUseItemEvent.Start and .Tick left it (`game/items/item_use.rs`).
-            owner.use_item_remaining_ticks = self.use_duration - ticks as i32;
+            owner.use_item_remaining_ticks = self.item_use.duration - ticks as i32;
             owner.crossbow_charge_duration = self
                 .player
                 .as_ref()

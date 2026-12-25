@@ -28,7 +28,7 @@ impl Game<'_> {
     fn ender_viewer(&self, player: PlayerRef) -> Option<u32> {
         let guest = self.online_player_record(player)?;
         // set_health can kill or revive the actor before leave_guest commits the body.
-        let health = if self.lan_acting == Some(guest.conn) {
+        let health = if self.actor.connection == Some(guest.conn) {
             self.player.as_ref()?.health.health()
         } else {
             guest.health

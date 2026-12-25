@@ -151,7 +151,7 @@ impl Game<'_> {
             return None;
         }
         if clear_wolf_target {
-            self.set_event_ai_target(id, None, self.lan_acting);
+            self.set_event_ai_target(id, None, self.actor.connection);
         }
         Some(response)
     }

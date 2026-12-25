@@ -117,7 +117,9 @@ impl Game<'_> {
     /// `ChestBlockEntity.startOpen` / `stopOpen` for a non-spectator. A
     /// guest's installed menu owns the count, not the use that requested it.
     pub(super) fn container_opener_event(&mut self, key: (i32, i32, i32), open: bool) -> bool {
-        self.lan_acting.is_none() && !self.spectator() && self.container_openers_changed(key, open)
+        self.actor.connection.is_none()
+            && !self.spectator()
+            && self.container_openers_changed(key, open)
     }
     /// A player opened (`open`) or closed the container at `key`: the opener
     /// count block event (`ContainerOpenersCounter` / `ShulkerBoxBlockEntity`

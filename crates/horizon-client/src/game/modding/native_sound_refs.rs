@@ -100,7 +100,7 @@ impl Game<'_> {
         };
         let target = self.native_player_sound_target(player).ok_or(())?;
         Ok(match target {
-            Target::Player => self.lan_acting,
+            Target::Player => self.actor.connection,
             Target::Guest(conn) => Some(conn),
             _ => None,
         })

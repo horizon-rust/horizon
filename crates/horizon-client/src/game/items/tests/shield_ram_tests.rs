@@ -79,7 +79,7 @@ fn a_shield_halves_the_push_of_a_ram() {
     game.player.as_mut().unwrap().velocity = Vec3::ZERO;
     game.offhand = Some(ItemStack::new("minecraft:shield", 1));
     // `BlocksAttacks.blockDelayTicks` of the shield: 0.25s.
-    game.using = Some((super::OFFHAND_SLOT, 5));
+    game.item_use.active = Some((super::OFFHAND_SLOT, 5));
     assert_eq!(
         ram(&mut game).z,
         -3.75,

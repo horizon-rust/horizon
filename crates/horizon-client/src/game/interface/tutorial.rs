@@ -211,7 +211,7 @@ impl super::Game<'_> {
         // guest's tutorial is their own client's to record.
         if self.options.dedicated.is_some()
             || self.serving.is_some()
-            || self.lan_acting.is_some()
+            || self.actor.connection.is_some()
             || self.title.is_some()
             || self.player.is_none()
         {
@@ -236,7 +236,7 @@ impl super::Game<'_> {
         // guest's tutorial is their own client's to record.
         if self.options.dedicated.is_some()
             || self.serving.is_some()
-            || self.lan_acting.is_some()
+            || self.actor.connection.is_some()
             || self.title.is_some()
             || self.player.is_none()
         {
