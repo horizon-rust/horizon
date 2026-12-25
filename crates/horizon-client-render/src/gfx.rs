@@ -13987,6 +13987,8 @@ impl Renderer {
             // A scaled screenshot's encoder hit a GPU error and may have been rejected:
             // invalidate incremental caches and re-upload on the next frame.
             self.frame_lost = true;
+            // Made or grown in this frame without scopes of its own, it may be invalid.
+            self.block_draws = None;
             if let Some(vis) = &mut self.visbuf {
                 vis.forget();
             }
