@@ -819,7 +819,8 @@ def save_results(directory, part, base, revision, changed_during_run, seconds, s
         "changed_during_run": changed_during_run, "seconds": seconds,
         "machine": machine_facts(),
         "steps": {step.name: {"check": check_of(step), "status": step.status, "detail": step.detail,
-                              "seconds": step.seconds, "timings": step.timings_lines} for step in steps}}), encoding="utf-8")
+                              "seconds": step.seconds, "timings": step.timings_lines,
+                              "datafix": getattr(step, "datafix_selected", False)} for step in steps}}), encoding="utf-8")
     path.with_suffix(".tmp").replace(path)
 
 
@@ -836,14 +837,19 @@ def merge_results(directory, base, revision, steps):
             if found["changed_during_run"]:
                 changed.add(found["part"])
                 continue
-            results.update({name: {**result, "machine": found["machine"]} for name, result in found["steps"].items()})
+            # Read whole before anything counts: a file with a part missing adds nothing.
+            part_results = {name: {"machine": found["machine"], **{key: result[key] for key in (
+                "check", "status", "detail", "seconds", "timings", "datafix")}} for name, result in found["steps"].items()}
             slowest = max(slowest, found["seconds"])
-        except (OSError, ValueError, KeyError, TypeError) as error:
+            results.update(part_results)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             print(f"pr_ready: {path} is no part's result: {error!r}", file=sys.stderr)
     for step in steps:
         found, part = results.get(step.name), part_of(step)
-        # Parity is only listed where the vanilla data is missing, but a part may have had it.
-        ran_elsewhere = step.status == "list" and found and found["status"] in {"pass", "fail"}
+        # Parity is only listed where the vanilla data is missing, but a part may have had it. A part that left
+        # datafix out doesn't answer a merge that asks for it.
+        ran_elsewhere = (step.status == "list" and found and found["status"] in {"pass", "fail"}
+                         and (found["datafix"] or not getattr(step, "datafix_selected", False)))
         if step.status is not None and not ran_elsewhere:
             continue
         if ran_elsewhere or (found and found["check"] == check_of(step)):
@@ -1610,17 +1616,22 @@ def main():
         parser.error(f"--host {args.host} needs {RBUILD}; without the fleet, run it here (no --host)")
     started = time.monotonic()
     revision = revision_state()
-    changed = parity.changed_files(args.base)
+    # A part's checks, its changed files and the merge name the commit: a base branch that moves meanwhile changes nothing.
+    try:
+        base_commit = git("rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}").strip()
+    except subprocess.CalledProcessError:
+        parser.error(f"no commit {args.base} (git fetch?)")
+    changed = parity.changed_files(base_commit)
     if changed is None:
         parser.error(f"no merge base with {args.base} (git fetch?)")
     if args.results and revision[1]:
         parser.error("--results needs a clean checkout: its results stand for a commit")
-    base_commit = git("rev-parse", f"{args.base}^{{commit}}").strip()
+    if args.results:
+        (args.results / f"{args.part}.json").unlink(missing_ok=True)  # an interrupted retry must not leave the old verdict
     merge_base = git("merge-base", "HEAD", base_commit).strip()
     counts = line_counts(merge_base, changed)
     skipped = skipped_in_branch(merge_base, changed)
     crates_of, libraries, dependencies = packages() if any(workspace_rust(p) for p in changed) else ({}, set(), {})
-    # A part's checks and the merge name the commit: a base branch that moves meanwhile changes nothing.
     base = base_commit if args.part or args.merge else args.base
     steps = plan(args, base, changed, crates_of, libraries, dependencies, review_base=merge_base)
     if args.list_parts:

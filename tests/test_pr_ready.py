@@ -484,6 +484,10 @@ class PrReadyTests(unittest.TestCase):
             (folder / "clippy.json").unlink()
             (folder / "python.json").write_text('{"part": "pyt', encoding="utf-8")
             (folder / "unreadable.json").mkdir()
+            rules = json.loads((folder / "rules.json").read_text(encoding="utf-8"))
+            for name, broken in (("no-steps", {"steps": None}), ("no-list", {"steps": {"clippy": {"status": "pass"}}}),
+                                 ("no-seconds", {"steps": {"clippy": {**rules["steps"]["Layers"]}}, "seconds": None})):
+                (folder / f"{name}.json").write_text(json.dumps({**rules, **broken}), encoding="utf-8")
             _, steps = self.merged(folder, changed)
         self.assertEqual({name for name, step in steps.items() if step.status == "fail"},
                          {"clippy", "Python tests"})
@@ -508,6 +512,16 @@ class PrReadyTests(unittest.TestCase):
                 pr_ready.save_results(Path(folder), "parity", "base", ("head", "", ""), False, 7, [parity])
                 _, steps = self.merged(Path(folder), changed)
                 self.assertEqual((steps["Parity"].status, steps["Parity"].detail), (status, "1 affected"))
+
+    def test_merging_with_datafix_refuses_a_parity_run_without_it(self):
+        changed = {"crates/horizon-client/src/game.rs"}
+        for ran, status in ((False, "list"), (True, "pass")):
+            with self.subTest(ran=ran), tempfile.TemporaryDirectory() as folder:
+                parity = pr_ready.Step("Parity", "python3 tools/parity.py --changed base")
+                parity.status, parity.detail, parity.datafix_selected = "pass", "1 affected", ran
+                pr_ready.save_results(Path(folder), "parity", "base", ("head", "", ""), False, 7, [parity])
+                _, steps = self.merged(Path(folder), changed, datafix=True)
+                self.assertEqual(steps["Parity"].status, status)
 
     def test_an_untouched_content_root_is_not_blamed_on_missing_data(self):
         content = pr_ready.Step("content root tests", "cargo test", skip="content root untouched")
@@ -568,6 +582,9 @@ class PrReadyTests(unittest.TestCase):
             self.assertEqual(os.listdir(folder), [])
             self.assertFalse(run(folder, clean, clean))
             self.assertTrue(run(folder, clean, other))
+            with mock.patch.object(pr_ready, "plan", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                run(folder, clean, clean)
+            self.assertEqual(os.listdir(folder), [])  # an interrupted retry leaves no old verdict
 
     def test_merging_keeps_the_parts_timings(self):
         changed = {"crates/horizon-client/src/game.rs"}
