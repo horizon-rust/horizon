@@ -11,11 +11,18 @@ from tests.symlinks import symlink_or_skip
 from tools.ci.rust_changes import (
     EMBEDDED, UNKNOWN_CHANGE, changed_entries, changed_paths, declared_internals, mentions_replaceable, needs_android,
     needs_extension_pair, needs_launcher, needs_mod_api, needs_rust, needs_rust_alone, needs_server_build, needs_tooling,
-    needs_windows_wasm_cache, selections,
+    needs_wgpu_hal, needs_windows_wasm_cache, selections,
 )
 
 
 class RustChangesTests(unittest.TestCase):
+    def test_vendored_hal_tests_follow_only_the_crate_and_unknown_diffs(self):
+        for path in ("third_party/wgpu-hal/src/vulkan/adapter.rs", "third_party/wgpu-hal/README.md"):
+            self.assertTrue(needs_rust([path]))
+            self.assertTrue(needs_wgpu_hal([("D", path)]))
+        self.assertTrue(needs_wgpu_hal([("?", UNKNOWN_CHANGE)]))
+        self.assertFalse(needs_wgpu_hal([("M", "Cargo.lock"), ("A", "third_party/wgpu-hal-extra/lib.rs")]))
+
     def test_only_content_changes_skip_rust(self):
         self.assertFalse(needs_rust([]))
         self.assertFalse(needs_rust([
