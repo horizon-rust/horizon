@@ -5,6 +5,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, SystemTime},
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -38,6 +39,12 @@ fn a_manifest_is_parsed_again_only_when_its_file_changes() {
     let write = |id: &str| {
         std::fs::write(folder.join(MANIFEST), manifest(id, "0.2")).unwrap();
         package(&packed, &manifest(id, "0.2"));
+        // Long enough ago that the parsed manifest is kept.
+        for file in [&folder.join(MANIFEST), &packed] {
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+        }
     };
     write("warm");
     for path in [&folder, &packed] {
@@ -49,6 +56,21 @@ fn a_manifest_is_parsed_again_only_when_its_file_changes() {
     for path in [&folder, &packed] {
         assert_eq!(Pack::cached_manifest(path).unwrap().id, "warmer");
         assert_eq!(Pack::declared_id(path).as_deref(), Some("warmer"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An edit of the same length within one step of the file system's clock leaves the stamp as it was.
+#[test]
+fn a_quick_edit_of_the_same_length_is_seen() {
+    let dir = scratch("quick");
+    let text = dir.join(MANIFEST);
+    let now = SystemTime::now();
+    for id in ["warm", "cold"] {
+        std::fs::write(&text, manifest(id, "0.2")).unwrap();
+        let file = std::fs::File::options().write(true).open(&text).unwrap();
+        file.set_modified(now).unwrap();
+        assert_eq!(Pack::cached_manifest(&dir).unwrap().id, id);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

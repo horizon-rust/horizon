@@ -7,7 +7,7 @@ use std::{
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 /// A packaged pack's extension.
@@ -179,6 +179,8 @@ fn read_manifest_text(path: &Path) -> Result<String, String> {
 /// A manifest parsed before, by the length and modification time its file had then.
 struct Parsed {
     stamp: (u64, SystemTime),
+    /// Whether the file was old enough that a later edit has another modification time.
+    settled: bool,
     manifest: Result<Arc<Manifest>, String>,
     /// The `id` it declares, also where the manifest is refused.
     id: Option<String>,
@@ -201,10 +203,12 @@ fn parsed(path: &Path) -> Result<Arc<Parsed>, String> {
             e.to_string()
         })?;
     if let Some(kept) = known().as_ref().and_then(|known| known.get(path))
+        && kept.settled
         && kept.stamp == stamp
     {
         return Ok(kept.clone());
     }
+    let read_at = SystemTime::now();
     let text = read_manifest_text(path)?;
     let manifest = Manifest::parse(&text).map(Arc::new);
     let id = match &manifest {
@@ -213,6 +217,10 @@ fn parsed(path: &Path) -> Result<Arc<Parsed>, String> {
     };
     let parsed = Arc::new(Parsed {
         stamp,
+        // The coarsest file systems count in steps of two seconds.
+        settled: read_at
+            .duration_since(stamp.1)
+            .is_ok_and(|age| age > Duration::from_secs(2)),
         manifest,
         id,
     });
