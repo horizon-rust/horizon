@@ -1294,6 +1294,8 @@ impl Game<'_> {
             kind: self.target_type(target),
             position: [c.position.x, c.position.y, c.position.z],
             on_ground: c.on_ground,
+            in_water: c.in_water,
+            tick_count: Some(c.tick_count),
             supporting_block: c.support.supporting_block.map(|p| [p.x, p.y, p.z]),
             passengers: self
                 .mobs
@@ -4195,6 +4197,22 @@ mod tests {
             game.riding = Some(32440);
             assert!(rides(game, "minecraft:minecart"));
             assert!(!rides(game, "minecraft:oak_boat"));
+            let cart_is = |game: &Game<'_>, wanted: serde_json::Value| {
+                let player = game.player_entity();
+                let wanted = serde_json::json!({"minecraft:vehicle": wanted});
+                adv::entity(&wanted, &player, &View(game), player.position)
+            };
+            let wet = |wet: bool| serde_json::json!({"minecraft:flags": {"is_in_water": wet}});
+            let every_five = serde_json::json!({"minecraft:periodic_tick": 5});
+            for (in_water, ticks) in [(false, 10), (true, 11)] {
+                game.carts.update(0, |c| {
+                    c.in_water = in_water;
+                    c.tick_count = ticks;
+                });
+                assert!(cart_is(game, wet(in_water)), "in water: {in_water}");
+                assert!(!cart_is(game, wet(!in_water)), "in water: {in_water}");
+                assert_eq!(cart_is(game, every_five.clone()), ticks == 10);
+            }
         });
     }
 
