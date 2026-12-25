@@ -152,6 +152,39 @@ impl Style {
             self.font.clone_from(&base.font);
         }
     }
+    /// The bytes of the strings this style owns, which every clone of it copies. What it shares
+    /// (hovers, dialogs, payloads, profiles) is not counted.
+    pub(crate) fn owned_bytes(&self) -> usize {
+        let click = match &self.click {
+            Some(
+                ClickEvent::OpenUrl(s)
+                | ClickEvent::SuggestCommand(s)
+                | ClickEvent::RunCommand(s)
+                | ClickEvent::CopyToClipboard(s)
+                | ClickEvent::OpenFile(s)
+                | ClickEvent::Profiler(s)
+                | ClickEvent::Custom { id: s, .. },
+            ) => s.len(),
+            Some(ClickEvent::ChangePage(_) | ClickEvent::ShowDialog(_)) | None => 0,
+        };
+        let object = match &self.inline_object {
+            Some(InlineObject::Player { fallback, .. }) => fallback.len(),
+            Some(InlineObject::Atlas {
+                atlas,
+                sprite,
+                fallback,
+            }) => atlas.len() + sprite.len() + fallback.len(),
+            None => 0,
+        };
+        let strings = [&self.insertion, &self.font];
+        click
+            + object
+            + strings
+                .into_iter()
+                .flatten()
+                .map(String::len)
+                .sum::<usize>()
+    }
     pub fn is_bold(&self) -> bool {
         self.bold == Some(true)
     }

@@ -597,6 +597,8 @@ mod kept_names {
     /// The size of a prefix, suffix and member kept together, at most (`fits`): the slots outlive
     /// the team, outside what the scoreboard is charged for. A gradient of thirty letters fits.
     const LARGEST: usize = 4096;
+    /// The size of the spans it draws, at most (`drawn_fits`).
+    const LARGEST_DRAWN: usize = 16 * 1024;
 
     struct Kept {
         prefix: Comp,
@@ -629,11 +631,13 @@ mod kept_names {
         }
     }
 
-    /// [`fits`] for what `text` draws, hovers included: a short translation can repeat its
-    /// arguments into far more than its component's size.
+    /// [`fits`] for the spans `text` draws, their styles and hovers included: a short
+    /// translation can repeat its arguments into far more than its component's size.
     fn drawn_fits(text: &Text, left: &mut usize) -> bool {
         text.spans.iter().all(|span| {
-            let Some(rest) = left.checked_sub(32 + span.text.len()) else {
+            let Some(rest) = left.checked_sub(
+                std::mem::size_of_val(span) + span.text.len() + span.style.owned_bytes(),
+            ) else {
                 return false;
             };
             *left = rest;
@@ -690,7 +694,7 @@ mod kept_names {
                 return k.formatted.clone();
             }
             let formatted = team.format_name(member.clone());
-            let (mut left, mut drawn_left) = (LARGEST, LARGEST);
+            let (mut left, mut drawn_left) = (LARGEST, LARGEST_DRAWN);
             if fits(&team.prefix, &mut left)
                 && fits(&team.suffix, &mut left)
                 && fits(&member.component_view(), &mut left)
@@ -1933,6 +1937,11 @@ mod tests {
         team.prefix = literal("[A] ");
         team.formatted_name(member());
         assert!(kept_names::keeps(team, &member()));
+        // A gradient of twenty letters still is.
+        let letter = |i| serde_json::json!({"text": "g", "color": format!("#0000{i:02x}")});
+        team.prefix = (0..20).map(letter).collect();
+        team.formatted_name(member());
+        assert!(kept_names::keeps(team, &member()));
         // A large prefix, and a large name under a small one.
         team.prefix = literal(&"x".repeat(5000));
         team.formatted_name(member());
@@ -1941,19 +1950,21 @@ mod tests {
         let long = Text::untrusted("y".repeat(5000));
         team.formatted_name(long.clone());
         assert!(!kept_names::keeps(team, &long));
-        // A small component that draws far more than its size.
-        let mut nested = serde_json::json!("0123456789");
-        for _ in 0..3 {
-            nested = serde_json::json!({
+        // Small components that draw far more than their size: long text, and one letter with a
+        // long style, a hundred times over.
+        let long = serde_json::json!("z".repeat(600));
+        let styled = serde_json::json!({"text": "z", "insertion": "i".repeat(2500)});
+        for part in [long, styled] {
+            let wide = comp_text(&serde_json::json!({
                 "translate": "plugin.no.such.key",
-                "fallback": "%1$s%1$s%1$s%1$s%1$s%1$s%1$s%1$s%1$s%1$s",
-                "with": [nested],
-            });
+                "fallback": "%1$s".repeat(100),
+                "with": [part],
+            }));
+            let drawn: usize = wide.spans.iter().map(|s| s.text.len()).sum();
+            assert!(drawn >= 100);
+            team.formatted_name(wide.clone());
+            assert!(!kept_names::keeps(team, &wide));
         }
-        let wide = comp_text(&nested);
-        assert!(wide.spans.iter().map(|s| s.text.len()).sum::<usize>() >= 10_000);
-        team.formatted_name(wide.clone());
-        assert!(!kept_names::keeps(team, &wide));
     }
 
     #[test]
