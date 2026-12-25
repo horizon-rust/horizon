@@ -886,6 +886,13 @@ fn decoded_component(id: &str, want: &horizon_core::nbt::Tag) -> horizon_core::n
         .cloned()
         .unwrap_or_else(|| want.clone())
 }
+/// Whether a wanted component equals the stack's. A prototype keeps the numbers
+/// and defaults its data file wrote, so both sides are read before comparing.
+fn same_component(id: &str, want: &horizon_core::nbt::Tag, have: &horizon_core::nbt::Tag) -> bool {
+    let want = decoded_component(id, want);
+    component_tag_eq(Some(&want), Some(have))
+        || component_tag_eq(Some(&want), Some(&decoded_component(id, have)))
+}
 /// Query snapshot of supported known movement, in blocks/tick, and actual fall distance.
 #[derive(Clone, Copy, Debug)]
 pub struct MovementView {
@@ -1225,8 +1232,11 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
         {
             continue;
         }
-        let wanted = decoded_component(&id, &crate::scoreboard::json_to_tag(want));
-        if !component_tag_eq(Some(&wanted), it.component(&id)) {
+        let wanted = crate::scoreboard::json_to_tag(want);
+        if !it
+            .component(&id)
+            .is_some_and(|have| same_component(&id, &wanted, have))
+        {
             return false;
         }
     }

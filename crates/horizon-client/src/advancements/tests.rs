@@ -298,6 +298,12 @@ fn index_on_vanilla_tree() {
 }
 struct Flat;
 impl World for Flat {
+    fn item_prototype(&self, item: &str) -> Option<horizon_core::nbt::Tag> {
+        (item == "minecraft:firework_rocket").then(|| {
+            let fireworks = serde_json::json!({"minecraft:fireworks": {"flight_duration": 1}});
+            crate::scoreboard::json_to_tag(&fireworks)
+        })
+    }
     fn dimension(&self) -> &str {
         "minecraft:overworld"
     }
@@ -691,6 +697,40 @@ fn item_predicates_test_books_fireworks_trims_and_containers() {
         assert!(!test(&no, stack), "{kind} {no} should not match");
         assert!(!test(&yes, &stick), "a stick has no {kind}");
     }
+}
+/// An unpatched rocket holds its item's default fireworks, whose numbers are as
+/// the data file wrote them; naming every field still equals them.
+#[test]
+fn a_default_rocket_equals_its_fireworks_written_in_full() {
+    use serde_json::json;
+    let want = |flight: i32| {
+        json!({"items": "minecraft:firework_rocket", "components": {
+            "minecraft:fireworks": {"flight_duration": flight, "explosions": []}}})
+    };
+    let rocket = ItemView {
+        id: "minecraft:firework_rocket".into(),
+        count: 1,
+        prototype: Flat.item_prototype("minecraft:firework_rocket"),
+        ..Default::default()
+    };
+    assert!(item(&want(1), &rocket, &Flat));
+    assert!(!item(&want(2), &rocket, &Flat));
+
+    let barrel = ItemView {
+        id: "minecraft:barrel".into(),
+        count: 1,
+        components: Some(crate::scoreboard::json_to_tag(
+            &json!({"minecraft:container": [
+            {"slot": 0, "item": {"id": "minecraft:firework_rocket", "count": 1}}]}),
+        )),
+        ..Default::default()
+    };
+    let holds = |flight| {
+        json!({"predicates": {"minecraft:container": {
+            "items": {"contains": [want(flight)]}}}})
+    };
+    assert!(item(&holds(1), &barrel, &Flat));
+    assert!(!item(&holds(2), &barrel, &Flat));
 }
 /// `DamagePredicate.matches`: the stack needs the damage component, and
 /// `durability` is what is left of `max_damage`.
