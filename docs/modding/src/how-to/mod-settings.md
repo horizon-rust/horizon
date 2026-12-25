@@ -146,7 +146,7 @@ leaf with the same name, and keys past the length cap come back from `register_s
 specs do, and builder output mixes freely with hand-written specs.
 
 Text comes in two kinds. `SettingSpec::text(key, label, default, max_len)` is one line in a text field, and
-`SettingSpec::text_list(key, label, default, max_len)` is up to 64 lines, drawn as rows the player adds and
+`SettingSpec::text_list(key, label, default, max_len)` is up to 64 lines (64 KiB together), drawn as rows the player adds and
 removes. `max_len` is the longest line, 1 to 1024 UTF-16 units; a line holds no control character. Read them
 with `setting_text` and `setting_text_list`. `setting_changed` fires on every edit, so a mod may see a value
 while the player is still typing it. `host.setting` and `host.set_setting` see the text as it is kept: a text

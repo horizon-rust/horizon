@@ -77,6 +77,16 @@ pub(super) fn read_raw(dir: &Path, owner: &str, key: &str) -> Option<String> {
     mod_api::__private::setting(owner, key)?;
     horizon_world::native_load_context::read_setting(dir, key)
 }
+/// A setting's value as its mod reads it: a text or a list of texts as kept, any other trimmed.
+pub(super) fn read_kept(dir: &Path, owner: &str, key: &str) -> Option<String> {
+    let spec = mod_api::__private::setting(owner, key)?;
+    match spec.kind {
+        mod_api::SettingKind::TextLine { .. } | mod_api::SettingKind::TextList { .. } => {
+            read_whole(dir, owner, key)
+        }
+        _ => read_raw(dir, owner, key),
+    }
+}
 /// [`read_raw`] without the trim: a text's spaces and a list's empty last entries are the
 /// player's.
 pub(super) fn read_whole(dir: &Path, owner: &str, key: &str) -> Option<String> {
@@ -180,6 +190,9 @@ mod tests {
             );
             assert_eq!(texts("skip", false), None, "a list is not a text");
             assert!(store(&a, "a", "prefix", " b "));
+            assert_eq!(read_kept(&a, "a", "prefix"), Some(" b ".into()));
+            assert!(store(&a, "a", "on", " true "));
+            assert_eq!(read_kept(&a, "a", "on"), Some("true".into()));
             assert_eq!(texts("prefix", false), Some(vec![" b ".into()]));
             assert!(store(&a, "a", "skip", " dirt\n\n"));
             assert_eq!(

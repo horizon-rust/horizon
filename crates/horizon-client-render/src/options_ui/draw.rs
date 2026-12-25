@@ -518,7 +518,7 @@ impl OptionsUi {
                     } else {
                         let mut edit = ui::EditBox::new(0.0, 0.0, wd.w, wd.h);
                         edit.max_length = *max_len;
-                        edit.insert_text(value);
+                        edit.value.clone_from(value);
                         edit.key(winit::keyboard::KeyCode::Home, false, false);
                         edit.focused = false;
                         edit

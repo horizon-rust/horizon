@@ -8,7 +8,11 @@ pub const SETTING_KEY_MAX: usize = 64;
 /// The longest a text setting, or one entry of a text list, may allow, in UTF-16 units.
 pub const SETTING_TEXT_MAX: usize = 1024;
 
-/// The most entries a text list holds.
+/// The most bytes a text list's file holds, its line breaks counted: a larger one would be left
+/// out of what a mod reads while it registers.
+const SETTING_LIST_BYTES: usize = 64 * 1024;
+
+/// The most entries a text list holds. All of them together take at most 64 KiB.
 pub const SETTING_LIST_MAX: usize = 64;
 
 /// What a setting is, with its default.
@@ -457,7 +461,8 @@ fn text_fits(text: &str, max_len: usize) -> bool {
 fn check_texts(entries: &[String], max_len: usize) -> Result<(), SettingError> {
     let fits = (1..=SETTING_TEXT_MAX).contains(&max_len)
         && entries.len() <= SETTING_LIST_MAX
-        && entries.iter().all(|entry| text_fits(entry, max_len));
+        && entries.iter().all(|entry| text_fits(entry, max_len))
+        && entries.iter().map(|entry| entry.len() + 1).sum::<usize>() <= SETTING_LIST_BYTES;
     fits.then_some(()).ok_or(SettingError::DefaultOutOfRange)
 }
 
@@ -782,6 +787,11 @@ mod tests {
             None
         );
         assert_eq!(text.store_texts(&[]), None);
+        let long = SettingSpec::text_list("long", "a.long", [""; 0], SETTING_TEXT_MAX);
+        let mut entries = vec!["a".repeat(SETTING_TEXT_MAX); SETTING_LIST_MAX - 1];
+        assert!(long.store_texts(&entries).is_some());
+        entries.push("a".repeat(SETTING_TEXT_MAX));
+        assert_eq!(long.store_texts(&entries), None, "more than 64 KiB");
         assert_eq!(text.store(SettingValue::TextLine), None);
     }
 

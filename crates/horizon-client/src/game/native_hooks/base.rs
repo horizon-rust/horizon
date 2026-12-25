@@ -5277,7 +5277,7 @@ impl Game<'_> {
         if Self::another_mods(mod_id) {
             return None;
         }
-        self.stored_setting(mod_id, key)
+        mod_settings::read_kept(&self.native_data_dir(mod_id), mod_id, key)
     }
     pub(super) fn stored_setting(&self, mod_id: &str, key: &str) -> Option<String> {
         mod_settings::read_raw(&self.native_data_dir(mod_id), mod_id, key)

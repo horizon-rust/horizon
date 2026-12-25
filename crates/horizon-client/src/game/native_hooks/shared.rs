@@ -4511,11 +4511,24 @@ impl Game<'_> {
             NativeSettingValue::Text { value, .. } => spec.store_texts(std::slice::from_ref(value)),
             NativeSettingValue::TextList { values, .. } => spec.store_texts(values),
         });
+        let text = matches!(
+            setting.value,
+            NativeSettingValue::Text { .. } | NativeSettingValue::TextList { .. }
+        );
         let Some(kept) = kept else {
+            // A list too long to keep: the page goes back to what is kept.
+            if text {
+                self.native_settings_refresh(i);
+            }
             return;
         };
         if self.store_setting(&id, &key, &kept) {
             self.native_setting_changed(&id, &key);
+        }
+        // The mod may have rewritten the value on hearing of it, or the write failed: the page
+        // shows what is kept, so the next edit starts from that.
+        if text {
+            self.native_settings_refresh(i);
         }
     }
     /// Native mod `i`'s page opened: its settings' kept values read again.

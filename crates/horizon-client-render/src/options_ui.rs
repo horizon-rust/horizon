@@ -1913,6 +1913,8 @@ pub struct OptionsUi {
     native_box: Option<((usize, usize, usize), ui::EditBox)>,
     /// That box holds typed text the setting doesn't have yet.
     native_typed: bool,
+    /// The button is held since a press on a mod's field: moving the pointer selects.
+    native_drag: bool,
     /// Browse mods: the registry's projects, filled by the game.
     pub mod_browser: crate::mod_browser::ModBrowser,
     /// The project whose page is open (`Page::ModProject`).
@@ -3787,6 +3789,12 @@ impl OptionsUi {
             }
         }
         if drag {
+            if self.native_drag
+                && let Some(edit) = self.focused_box()
+            {
+                edit.drag_to(atlas, x);
+                return events;
+            }
             if let Some(previous_y) = self.scrollbar_drag_y {
                 if let Some((_, thumb)) = ui::scrollbar_thumb(top, bottom, content, self.scroll) {
                     let max = content - (bottom - top);
@@ -3849,6 +3857,7 @@ impl OptionsUi {
             }
             // A click focuses the widget for its highlight only: vanilla's wheel
             // steps a keyboard-focused widget from anywhere, not a clicked one.
+            let had_focus = self.focus == Some(focus_id(wd_idx, wd));
             self.focus = Some(focus_id(wd_idx, wd));
             self.focus_from_keyboard = false;
             match &wd.kind {
@@ -3971,10 +3980,19 @@ impl OptionsUi {
                 }
                 WKind::Field { .. } => {
                     self.can_change_value = false;
+                    if !had_focus {
+                        self.native_box = None;
+                    }
                     self.sync_field(s);
+                    let shift = self.shift;
                     if let Some(edit) = self.focused_box() {
                         [edit.x, edit.y, edit.width, edit.height] = [wd.x, wd.y, wd.w, wd.h];
-                        edit.click(atlas, x, false, false);
+                        // An unfocused field shows its start: the press lands in what is shown.
+                        if !had_focus {
+                            edit.key(winit::keyboard::KeyCode::Home, false, false);
+                        }
+                        edit.click(atlas, x, shift, false);
+                        self.native_drag = true;
                     }
                 }
                 WKind::LanguageRow { code, .. } => {
@@ -4002,6 +4020,7 @@ impl OptionsUi {
     }
     pub fn release(&mut self) -> Vec<Event> {
         self.scrollbar_drag_y = None;
+        self.native_drag = false;
         if let Some(p) = &mut self.pack_screen {
             p.release();
         }
@@ -4880,6 +4899,7 @@ impl OptionsUi {
                 self.focus_from_keyboard = true;
                 self.can_change_value = false;
             }
+            self.sync_field(s);
             return Vec::new();
         }
 
@@ -4921,6 +4941,7 @@ impl OptionsUi {
                 self.focus_from_keyboard = true;
                 self.can_change_value = false;
             }
+            self.sync_field(s);
             return Vec::new();
         }
 
@@ -5173,6 +5194,12 @@ mod tests {
         ui.focus = Some(FocusId::Act(Act::NativeRemove(0, 1, 0)));
         ui.key(&mut s, &atlas, K::Enter, None);
         assert_eq!(entries(&s), [""]);
+
+        // An arrow that reaches a field readies it for pasted and composed text.
+        ui.focus = Some(FocusId::Act(Act::NativeAdd(0, 1)));
+        ui.key(&mut s, &atlas, K::ArrowUp, None);
+        assert!(ui.focused_field().is_some());
+        assert!(ui.focused_box().is_some());
 
         // A character typing cannot enter stays through focus and a cursor key.
         let V::Text { value: held, .. } =
