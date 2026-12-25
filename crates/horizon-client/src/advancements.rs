@@ -2,7 +2,9 @@
 //! progress (`PlayerAdvancements`) and the predicates criteria test
 //! (`EntityPredicate`, `ItemPredicate`, `LocationPredicate`, the loot
 //! conditions advancements use).
+mod player_triggers;
 mod state_ranges;
+pub use player_triggers::{bred_animals, changed_dimension, recipe_unlocked};
 
 use horizon_command::args::slot_range_ids;
 use horizon_world::lazy_json::LazyJson;

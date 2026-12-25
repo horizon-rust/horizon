@@ -1838,11 +1838,12 @@ impl Game<'_> {
         let tree = self.adv.tree.clone();
         for r in &allowed {
             let list = tree.recipe_criteria(r);
-            self.trigger_criteria(&tree, &list, |c, _| {
-                c["recipes"]
-                    .as_str()
-                    .is_some_and(|id| adv::full(id) == r.as_str())
-            });
+            if list.is_empty() {
+                continue;
+            }
+            // Seen anew for each recipe: an advancement's reward may change the player.
+            let me = self.player_entity_for("minecraft:recipe_unlocked");
+            self.trigger_criteria(&tree, &list, |c, w| adv::recipe_unlocked(c, &me, r, w));
         }
         taken_back
     }
@@ -3291,25 +3292,7 @@ impl Game<'_> {
         let me = self.player_entity_for("minecraft:bred_animals");
         let (parent, partner, child) = (parent.clone(), partner.clone(), child.cloned());
         self.trigger("minecraft:bred_animals", move |c, w| {
-            let test = |key: &str, e: Option<&EntityView>| {
-                c[key].is_null()
-                    || e.is_some_and(|e| {
-                        adv::conditions(
-                            &c[key],
-                            &adv::Entities {
-                                this: Some(e),
-                                origin: me.position,
-                                tool: None,
-                                block_pos: None,
-                            },
-                            w,
-                        )
-                    })
-            };
-            // matches(parent, partner, child) or (partner, parent, child).
-            (test("parent", Some(&parent)) && test("partner", Some(&partner))
-                || test("parent", Some(&partner)) && test("partner", Some(&parent)))
-                && test("child", child.as_ref())
+            adv::bred_animals(c, &me, [&parent, &partner], child.as_ref(), w)
         });
     }
     /// `ChangeDimensionTrigger`, and `ServerPlayer.enteredNetherPosition`: the
@@ -3329,10 +3312,10 @@ impl Game<'_> {
     /// credits triggers the criterion (`END` → `OVERWORLD`, whatever level
     /// the point is in) and leaves that position as it is.
     pub(super) fn trigger_changed_dimension(&mut self, from: Dim, to: Dim) {
+        let me = self.player_entity_for("minecraft:changed_dimension");
         let (from_id, to_id) = (from.id().to_owned(), to.id().to_owned());
-        self.trigger("minecraft:changed_dimension", move |c, _| {
-            c["from"].as_str().is_none_or(|f| adv::full(f) == from_id)
-                && c["to"].as_str().is_none_or(|t| adv::full(t) == to_id)
+        self.trigger("minecraft:changed_dimension", move |c, w| {
+            adv::changed_dimension(c, &me, &from_id, &to_id, w)
         });
     }
     /// `ToastManager.SLOT_COUNT`.

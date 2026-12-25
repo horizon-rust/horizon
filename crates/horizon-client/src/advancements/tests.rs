@@ -456,6 +456,80 @@ fn a_recipe_crafted_criterion_matches_the_whole_id_only() {
         "the whole id award_crafted passes matches"
     );
 }
+/// `SimpleCriterionTrigger.trigger` tests `player` for every trigger. Breeding,
+/// changing dimension and unlocking a recipe used to skip it.
+#[test]
+fn breeding_travel_and_recipes_test_the_player() {
+    let standing = EntityView {
+        kind: "minecraft:player".into(),
+        ..Default::default()
+    };
+    let sneaking = EntityView {
+        sneaking: true,
+        ..standing.clone()
+    };
+    let mob = |kind: &str| EntityView {
+        kind: kind.into(),
+        ..Default::default()
+    };
+    let (horse, donkey, mule) = (
+        mob("minecraft:horse"),
+        mob("minecraft:donkey"),
+        mob("minecraft:mule"),
+    );
+    // The old inline predicate and the condition list are both read.
+    let inline = json!({"minecraft:flags": {"is_sneaking": true}});
+    let listed = json!([{
+        "condition": "minecraft:entity_properties", "entity": "this", "predicate": inline}]);
+    for player in [inline, listed] {
+        let bred = json!({"player": player, "parent": {"minecraft:entity_type": "minecraft:donkey"},
+            "child": {"minecraft:entity_type": "minecraft:mule"}});
+        let breed = |me, child| bred_animals(&bred, me, [&horse, &donkey], child, &Flat);
+        assert!(breed(&sneaking, Some(&mule)), "the parents in either order");
+        assert!(!breed(&standing, Some(&mule)));
+        assert!(!breed(&sneaking, None), "a child was asked for");
+
+        let travel = json!({"player": player, "to": "the_nether"});
+        let go = |me, to| changed_dimension(&travel, me, "minecraft:overworld", to, &Flat);
+        assert!(go(&sneaking, "minecraft:the_nether"));
+        assert!(!go(&standing, "minecraft:the_nether"));
+        assert!(!go(&sneaking, "minecraft:the_end"));
+
+        let unlock = json!({"player": player, "recipes": "stick"});
+        assert!(recipe_unlocked(
+            &unlock,
+            &sneaking,
+            "minecraft:stick",
+            &Flat
+        ));
+        assert!(!recipe_unlocked(
+            &unlock,
+            &standing,
+            "minecraft:stick",
+            &Flat
+        ));
+        assert!(!recipe_unlocked(&unlock, &sneaking, "minecraft:bow", &Flat));
+    }
+    let any = json!({});
+    assert!(bred_animals(
+        &any,
+        &standing,
+        [&horse, &donkey],
+        None,
+        &Flat
+    ));
+    assert!(changed_dimension(
+        &any,
+        &standing,
+        "minecraft:the_end",
+        "minecraft:overworld",
+        &Flat
+    ));
+    assert!(
+        !recipe_unlocked(&any, &standing, "minecraft:stick", &Flat),
+        "`recipes` is required"
+    );
+}
 /// `LockCode.canUnlock` for a chest with
 /// `lock:{items:"minecraft:gold_ingot"}`: a gold ingot opens it, an empty
 /// hand or another item does not, and a spectator always does.

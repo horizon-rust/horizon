@@ -1,0 +1,42 @@
+//! `matches` of the triggers that test the player and little else.
+//! `SimpleCriterionTrigger.trigger` tests `player` for every one of them.
+use super::{Entities, EntityView, World, conditions, full, id_matches};
+use serde_json::Value;
+
+fn seen_by<'a>(entity: &'a EntityView, me: &EntityView) -> Entities<'a> {
+    Entities {
+        this: Some(entity),
+        origin: me.position,
+        tool: None,
+        block_pos: None,
+    }
+}
+fn player(c: &Value, me: &EntityView, w: &dyn World) -> bool {
+    conditions(&c["player"], &seen_by(me, me), w)
+}
+/// `BredAnimalsTrigger.TriggerInstance.matches`: the parents in either order,
+/// and the child, which an egg layer or a frog does not have.
+pub fn bred_animals(
+    c: &Value,
+    me: &EntityView,
+    parents: [&EntityView; 2],
+    child: Option<&EntityView>,
+    w: &dyn World,
+) -> bool {
+    let test = |key: &str, e: Option<&EntityView>| {
+        c[key].is_null() || e.is_some_and(|e| conditions(&c[key], &seen_by(e, me), w))
+    };
+    let pair = |a, b| test("parent", Some(a)) && test("partner", Some(b));
+    let [a, b] = parents;
+    player(c, me, w) && (pair(a, b) || pair(b, a)) && test("child", child)
+}
+/// `ChangeDimensionTrigger.TriggerInstance.matches`, on whole level ids.
+pub fn changed_dimension(c: &Value, me: &EntityView, from: &str, to: &str, w: &dyn World) -> bool {
+    let is = |key: &str, id: &str| c[key].as_str().is_none_or(|want| full(want) == id);
+    player(c, me, w) && is("from", from) && is("to", to)
+}
+/// `RecipeUnlockedTrigger.TriggerInstance.matches`, on a whole recipe id. The
+/// field is required, so a criterion without it matches nothing.
+pub fn recipe_unlocked(c: &Value, me: &EntityView, recipe: &str, w: &dyn World) -> bool {
+    !c["recipes"].is_null() && id_matches(&c["recipes"], "recipe", recipe, w) && player(c, me, w)
+}
