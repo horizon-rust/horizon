@@ -267,3 +267,65 @@ fn remaining_hit_callers_observe_refusals_and_zero_damage() {
         })
     });
 }
+
+fn guest_crossbow_blast(game: &mut Game<'_>, friendly_fire: bool) {
+    let host = game.acting_player_name().to_owned();
+    game.score.board.add_team("red").allow_friendly_fire = friendly_fire;
+    assert!(game.score.board.add_to_team(&host, "red"));
+    assert!(game.score.board.add_to_team("guest12", "red"));
+    let at = Vec3::new(10.0, 64.0, 5.0);
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+    let mut body = PlayerMotion::new(game.motion, at).unwrap();
+    body.entity_id = 99;
+    game.player = Some(body);
+    game.level.player_uuid = Some([0, 0, 0, 99]);
+    game.set_game_mode(GameMode::Creative);
+    game.set_game_mode(GameMode::Survival);
+    game.player
+        .as_mut()
+        .unwrap()
+        .set_health(5.0, false)
+        .unwrap();
+    game.as_guest(12, |g| {
+        let stack = ItemStack::new("minecraft:firework_rocket", 1);
+        g.launch_angled_rocket(at, &stack, Some(Who::Player), |_| Vec3::new(1.0, 0.0, 0.0));
+    })
+    .unwrap();
+    let join = game.rockets[0].join;
+    let mut rocket = game.rockets.extract(join).unwrap();
+    rocket.explosions.push(FireworkExplosion::default());
+    game.explode_rocket(&rocket);
+    game.rockets.retire_extracted(rocket.id, join);
+    let events = std::mem::take(&mut game.player.as_mut().unwrap().events);
+    game.record_combat(&events);
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_crossbow_rocket_respects_friendly_fire() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        guest_crossbow_blast(game, false);
+        assert_eq!(game.player.as_ref().unwrap().health.health(), 5.0);
+        assert_eq!(game.combat.kill_credit(game.world.game_time), None);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_crossbow_rocket_credits_its_shooter() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        guest_crossbow_blast(game, true);
+        assert_eq!(game.player.as_ref().unwrap().health.health(), 0.0);
+        let credit = game.combat.kill_credit(game.world.game_time);
+        let death = game
+            .combat_death_message_for(Text::literal("Victim"))
+            .component();
+        assert_eq!(
+            (credit, death.to_string().contains("guest12")),
+            (Some(12), true),
+            "{death}"
+        );
+    });
+}
