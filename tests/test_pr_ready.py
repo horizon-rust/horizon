@@ -481,13 +481,16 @@ class PrReadyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             self.saved_parts(folder, changed)
+            saved = json.loads((folder / "clippy.json").read_text(encoding="utf-8"))
+            clippy = saved["steps"]["clippy"]
             (folder / "clippy.json").unlink()
             (folder / "python.json").write_text('{"part": "pyt', encoding="utf-8")
             (folder / "unreadable.json").mkdir()
-            rules = json.loads((folder / "rules.json").read_text(encoding="utf-8"))
-            for name, broken in (("no-steps", {"steps": None}), ("no-list", {"steps": {"clippy": {"status": "pass"}}}),
-                                 ("no-seconds", {"steps": {"clippy": {**rules["steps"]["Layers"]}}, "seconds": None})):
-                (folder / f"{name}.json").write_text(json.dumps({**rules, **broken}), encoding="utf-8")
+            for name, broken in (("steps", {"steps": None}), ("fields", {"steps": {"clippy": {"status": "pass"}}}),
+                                 ("seconds", {"seconds": None}), ("machine", {"machine": "vm"}),
+                                 ("status", {"steps": {"clippy": {**clippy, "status": "ok"}}}),
+                                 ("datafix", {"steps": {"clippy": {**clippy, "datafix": "false"}}})):
+                (folder / f"broken-{name}.json").write_text(json.dumps({**saved, **broken}), encoding="utf-8")
             _, steps = self.merged(folder, changed)
         self.assertEqual({name for name, step in steps.items() if step.status == "fail"},
                          {"clippy", "Python tests"})
@@ -511,7 +514,8 @@ class PrReadyTests(unittest.TestCase):
                 parity.status, parity.detail = status, "1 affected"
                 pr_ready.save_results(Path(folder), "parity", "base", ("head", "", ""), False, 7, [parity])
                 _, steps = self.merged(Path(folder), changed)
-                self.assertEqual((steps["Parity"].status, steps["Parity"].detail), (status, "1 affected"))
+                self.assertEqual((steps["Parity"].status, steps["Parity"].detail),
+                                 (status, "1 affected; as selected on the machine that ran it"))
 
     def test_merging_with_datafix_refuses_a_parity_run_without_it(self):
         changed = {"crates/horizon-client/src/game.rs"}
@@ -559,6 +563,7 @@ class PrReadyTests(unittest.TestCase):
                                            ("head", "", ""))
                 self.assertEqual((gpu in block, no_data in block), (shown, shown), block)
 
+    @unittest.skipIf(os.name == "nt", "--part needs a Unix shell")
     def test_a_part_keeps_results_only_for_the_commit_it_checked(self):
         clean, dirty, other = ("head", "", ""), ("head", " M a", "diff"), ("other", "", "")
 

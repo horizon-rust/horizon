@@ -840,6 +840,10 @@ def merge_results(directory, base, revision, steps):
             # Read whole before anything counts: a file with a part missing adds nothing.
             part_results = {name: {"machine": found["machine"], **{key: result[key] for key in (
                 "check", "status", "detail", "seconds", "timings", "datafix")}} for name, result in found["steps"].items()}
+            facts = [found["machine"][name] for name in ("gpu_tests_skipped", "prepared_data")]
+            if any(type(fact) is not bool for fact in facts + [result["datafix"] for result in part_results.values()]) \
+                    or any(result["status"] not in MARK for result in part_results.values()):
+                raise ValueError("a status or fact this version doesn't write")
             slowest = max(slowest, found["seconds"])
             results.update(part_results)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -855,6 +859,8 @@ def merge_results(directory, base, revision, steps):
         if ran_elsewhere or (found and found["check"] == check_of(step)):
             step.status, step.detail, step.seconds = found["status"], found["detail"], found["seconds"]
             step.timings_lines, step.machine = found["timings"], found["machine"]
+            if ran_elsewhere:  # that machine chose the harnesses: its host rules and records can differ from these
+                step.detail = "; ".join(filter(None, (step.detail, "as selected on the machine that ran it")))
         else:
             step.status = "fail"
             step.machine = {"gpu_tests_skipped": False, "prepared_data": True}  # ran nowhere: the failure says it all
@@ -1614,6 +1620,8 @@ def main():
         parser.error("--results goes with --part")
     if args.host != "local" and not RBUILD.exists():
         parser.error(f"--host {args.host} needs {RBUILD}; without the fleet, run it here (no --host)")
+    if args.results:
+        (args.results / f"{args.part}.json").unlink(missing_ok=True)  # an interrupted retry must not leave the old verdict
     started = time.monotonic()
     revision = revision_state()
     # A part's checks, its changed files and the merge name the commit: a base branch that moves meanwhile changes nothing.
@@ -1626,8 +1634,6 @@ def main():
         parser.error(f"no merge base with {args.base} (git fetch?)")
     if args.results and revision[1]:
         parser.error("--results needs a clean checkout: its results stand for a commit")
-    if args.results:
-        (args.results / f"{args.part}.json").unlink(missing_ok=True)  # an interrupted retry must not leave the old verdict
     merge_base = git("merge-base", "HEAD", base_commit).strip()
     counts = line_counts(merge_base, changed)
     skipped = skipped_in_branch(merge_base, changed)
