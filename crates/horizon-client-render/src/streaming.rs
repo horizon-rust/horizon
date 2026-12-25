@@ -100,9 +100,8 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     }
     /// The entities saved for a chunk apart from its terrain, for one that is generated: `load`
     /// returns a saved chunk's with it.
-    fn stored_entities(&self, _x: i32, _z: i32) -> Vec<horizon_core::nbt::Tag> {
-        Vec::new()
-    }
+    fn read_entities(&self, _chunk: &mut Chunk) {}
+    fn accept_entities(&self, _chunk: &Chunk) {}
     /// What a loaded chunk needs from the generator before the game uses it,
     /// on the worker that loaded it.
     fn prepare_loaded(&self, _worker: &mut Self::Worker, _chunk: &Chunk) {}
@@ -322,10 +321,14 @@ pub type Own = Arc<dyn Fn(i32, i32) -> Option<Tenure> + Send + Sync>;
 trait Saves: LodSource + ProtoAccess {
     fn save_protos(&self, protos: &[&Proto]);
     fn save_finished(&self, chunk: Chunk);
+    fn accept_entities(&self, chunk: &Chunk);
 }
 impl<G: ChunkGenerator> Saves for G {
     fn save_protos(&self, protos: &[&Proto]) {
         ChunkGenerator::save_protos(self, protos);
+    }
+    fn accept_entities(&self, chunk: &Chunk) {
+        ChunkGenerator::accept_entities(self, chunk);
     }
     fn save_finished(&self, chunk: Chunk) {
         ChunkGenerator::save_finished(self, chunk);
@@ -2111,8 +2114,7 @@ impl<G: ChunkGenerator> Jobs<G> {
 /// or generated: an entity can be saved in a chunk that has never been generated.
 fn add_stored_entities<G: ChunkGenerator>(generator: &G, chunk: &mut Chunk) {
     chunk.entities.truncate(chunk.generated_entities);
-    let stored = generator.stored_entities(chunk.x, chunk.z);
-    chunk.entities.extend(stored);
+    generator.read_entities(chunk);
 }
 pub struct WorkerContext {
     pub assets: Arc<crate::assets::Assets>,
@@ -2871,6 +2873,7 @@ impl Streaming {
         // Generated columns are saved like edited ones, as vanilla saves
         // every chunk it generates (marked once the column is installed).
         let fresh = chunk.fresh;
+        self.saves.accept_entities(&chunk);
         world.install_chunk_block_entities(&mut chunk);
         world
             .block_names
@@ -10130,12 +10133,14 @@ mod reload_tests {
             }
             chunk
         }
-        fn stored_entities(&self, x: i32, z: i32) -> Vec<horizon_core::nbt::Tag> {
-            if (x, z) == (1, 0) {
+        fn read_entities(&self, chunk: &mut Chunk) {
+            let (x, z) = (chunk.x, chunk.z);
+            let stored = if (x, z) == (1, 0) {
                 self.entities.lock().unwrap().clone()
             } else {
                 Vec::new()
-            }
+            };
+            chunk.entities.extend(stored);
         }
         fn load(&self, x: i32, z: i32) -> Option<Chunk> {
             use std::sync::atomic::Ordering;

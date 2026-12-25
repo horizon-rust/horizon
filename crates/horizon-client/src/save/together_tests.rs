@@ -116,6 +116,98 @@ fn submit_job(save: &SaveDir, entities: HashMap<Key, EntityEdit>, apart: bool, e
     save.submit(write).unwrap();
 }
 
+/// Hold the result until the writer has finished. Neither the pending record nor
+/// the edit is visible at either end of the read.
+fn overtaken_read(fail: bool, edit: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level");
+    let save = SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+    let key = (31, 0);
+    let mut write = Some(if edit {
+        let entities = HashMap::from([(
+            key,
+            EntityEdit {
+                add: vec![cart(1, 4)],
+                ..Default::default()
+            },
+        )]);
+        Some((save.register_edits(&entities), entities))
+    } else {
+        None
+    });
+    let loaded = save.load_entities_from(key.0, key.1, None, || {
+        let read = save.try_read_record("entities", key.0, key.1);
+        let Some(job) = write.take() else { return read };
+        if let Some((registered, entities)) = job {
+            submit_job(&save, entities, false, registered);
+        } else {
+            save.save_entities(vec![(key, vec![cart(1, 4)])]).unwrap();
+        }
+        save.flush().unwrap();
+        if fail { Err(()) } else { read }
+    });
+    let reopen = || SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+    assert_eq!(reopen().load_entities(31, 0), [cart(1, 4)]);
+    save.save_entities(vec![(key, vec![])]).unwrap();
+    assert!(reopen().try_load_entities(31, 0).unwrap().is_empty());
+    assert_eq!(loaded.unwrap(), [cart(1, 4)]);
+}
+
+#[test]
+fn empty_read_overtaken_by_a_whole_record() {
+    overtaken_read(false, false);
+}
+
+#[test]
+fn failed_read_overtaken_by_a_whole_record() {
+    overtaken_read(true, false);
+}
+
+#[test]
+fn failed_read_overtaken_by_an_edit_accepted_after_registration() {
+    overtaken_read(true, true);
+}
+
+#[test]
+fn older_delete_cannot_hide_a_newer_whole_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level");
+    let save = SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+    let key = (31, 0);
+    save.save_entities(vec![(key, vec![cart(1, 5)])]).unwrap();
+    let (tell, started) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    faults::set(
+        &level,
+        Some(Arc::new(move |_, kind, _| {
+            if kind == "entities" {
+                tell.send(()).unwrap();
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+            }
+            false
+        })),
+    );
+    let remove = EntityEdit {
+        remove: HashSet::from([uuid(1)]),
+        add: Vec::new(),
+    };
+    queue_job(&save, HashMap::from([(key, remove)]), false);
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    faults::set(&level, None);
+    save.save_entities_later(vec![(key, vec![cart(1, 4)])])
+        .unwrap();
+    release.send(()).unwrap();
+    save.flush().unwrap();
+    let reopen = || SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+    assert_eq!(reopen().load_entities(31, 0), [cart(1, 4)]);
+    save.save_entities(vec![(key, vec![])]).unwrap();
+    assert!(reopen().try_load_entities(31, 0).unwrap().is_empty());
+}
+
 fn random(state: &mut u64, below: u64) -> u64 {
     *state = state
         .wrapping_mul(6364136223846793005)

@@ -7265,9 +7265,7 @@ fn failed_entity_erase_stays_eligible_for_retry_until_persisted() {
     assert_eq!(backend.delete_attempts.load(Ordering::SeqCst), 2);
 }
 
-/// `try_load_entities` distinguishes a genuinely absent record (`Ok(vec![])`) from one that this
-/// version cannot read (`Err`), keeps that record protected in `failed_entity_reads`,
-/// and clears the failure mark once a subsequent read succeeds.
+/// A failed read protects just that column. The next load can use a repaired record.
 #[test]
 fn try_load_entities_distinguishes_missing_from_read_failure() {
     let tmp = tempfile::tempdir().unwrap();
@@ -7296,11 +7294,15 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
         "an entity record of unknown compression must return Err, not Ok(empty)"
     );
     // Writing an empty list must not clobber the protected record.
-    save.save_entities(vec![((0, 0), Vec::new())]).unwrap();
+    let save = Arc::new(save);
+    let mut chunk = Chunk::empty(0, 0);
+    save.read_chunk_entities(&mut chunk);
+    super::backend_tests::streaming(save.clone()).save_finished(chunk);
+    save.flush().unwrap();
     assert_eq!(std::fs::read(&region_path).unwrap(), unknown);
 
     // Once the file is removed and its cached handle evicted, a fresh read succeeds
-    // and clears `failed_entity_reads`, allowing subsequent writes to persist.
+    // and its own snapshot can be written.
     std::fs::remove_file(&region_path).unwrap();
     save.entity_regions.lock().unwrap().regions.clear();
     assert!(save.try_load_entities(0, 0).unwrap().is_empty());

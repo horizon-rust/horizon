@@ -2744,6 +2744,9 @@ impl Game<'_> {
             Vec::new()
         };
         let mut keys = held_keys.clone();
+        keys.retain(|key| {
+            self.world.chunks[key].entity_read != horizon_client::chunk::EntityRead::Unreadable
+        });
         let mut extra_unheld: HashSet<(i32, i32)> = HashSet::new();
         if terminal {
             for e in &inventory {
@@ -2762,7 +2765,7 @@ impl Game<'_> {
         let (mut chunks, mut written_ids) = if regions_active || terminal {
             self.entity_chunks_with_ids(&keys, false)
         } else {
-            (self.entity_chunks(&held_keys, false), Default::default())
+            (self.entity_chunks(&keys, false), Default::default())
         };
         self.end_save_index(indexed);
         let mut limbo_read_failures: Vec<(i32, i32)> = Vec::new();
@@ -2771,14 +2774,14 @@ impl Game<'_> {
             // `world.chunks`: drop empty unheld chunks, and merge non-duplicate existing on-disk
             // entities into non-empty unheld chunks.
             chunks.retain(|(key, tags)| !extra_unheld.contains(key) || !tags.is_empty());
-            // A chunk whose record does not read keeps it (`try_load_entities` noted the failure)
+            // A chunk whose record does not read keeps it
             // and is dropped from this batch; healthy chunks still save below before returning an
             // error for the unpersisted limbo chunks.
             limbo_read_failures = stored_tree::merge(
                 &mut chunks,
                 &extra_unheld,
                 |(x, z)| self.save.try_load_entities(x, z),
-                |(x, z)| self.save.keeps_unread_entities(x, z),
+                |_| false,
             );
             written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
         }
@@ -2826,7 +2829,7 @@ impl Game<'_> {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         self.prune_entity_memory();
-        self.leave_out_unread(&mut census);
+        Self::leave_out_unread(&mut census, &mut keys, &chunks);
         let fence = self.regions.abandoned.as_deref();
         if !wait && census.is_some() {
             self.save.save_entities_for_census(chunks, &keys, fence)?;
@@ -2843,11 +2846,20 @@ impl Game<'_> {
         Ok(())
     }
     /// The ledger does not hear of a save of chunks whose entity record did not read: that one stays as it is.
-    fn leave_out_unread(&self, census: &mut Option<EntityCensus>) {
+    fn leave_out_unread(
+        census: &mut Option<EntityCensus>,
+        keys: &mut HashSet<ChunkKey>,
+        chunks: &[(ChunkKey, Vec<Tag>)],
+    ) {
+        // The batch is a subset of the selected keys, including empty columns.
+        if keys.len() != chunks.len() {
+            keys.clear();
+            keys.extend(chunks.iter().map(|(key, _)| *key));
+        }
         if let Some(census) = census {
             census.retain(|(place, _)| match place {
                 horizon_core::provenance::Place::EntityChunk { cx, cz, .. } => {
-                    !self.save.keeps_unread_entities(*cx, *cz)
+                    keys.contains(&(*cx, *cz))
                 }
                 _ => true,
             });
@@ -3012,6 +3024,21 @@ impl Game<'_> {
                 _ => None,
             };
     }
+    fn select_unload(
+        unloaded: &[Arc<Chunk>],
+        keys: &mut HashSet<ChunkKey>,
+        chunks: &mut Vec<(ChunkKey, Vec<Tag>)>,
+        written: &mut Option<EntityCensus>,
+    ) {
+        for chunk in unloaded {
+            if chunk.entity_read == horizon_client::chunk::EntityRead::Unreadable {
+                keys.remove(&(chunk.x, chunk.z));
+            }
+        }
+        chunks.retain(|(key, _)| keys.contains(key));
+        Self::leave_out_unread(written, keys, chunks);
+    }
+
     /// Save and remove the entities of chunks that unloaded.
     pub(super) fn unload_entities(&mut self, unloaded: &[Arc<Chunk>]) {
         if unloaded.is_empty() {
@@ -3019,16 +3046,16 @@ impl Game<'_> {
         }
         self.spawn_loaded_entities();
         self.sweep_removals_before_save();
-        let keys: HashSet<(i32, i32)> = unloaded.iter().map(|c| (c.x, c.z)).collect();
+        let mut keys: HashSet<(i32, i32)> = unloaded.iter().map(|c| (c.x, c.z)).collect();
         self.name_item_holders(&keys);
         let census = self.collect_entity_provenance(&keys);
         let mut written = census.clone();
-        self.leave_out_unread(&mut written);
-        let chunks = self.entity_chunks(&keys, true);
+        let mut chunks = self.entity_chunks(&keys, true);
         let counts: Vec<_> = chunks
             .iter()
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
+        Self::select_unload(unloaded, &mut keys, &mut chunks, &mut written);
         let fence = self.regions.abandoned.as_deref();
         let saved = if census.is_some() {
             self.save.save_entities_for_census(chunks, &keys, fence)
@@ -3047,7 +3074,9 @@ impl Game<'_> {
             }
             self.publish_provenance_census(Pass::Unload, &census);
         }
-        self.note_entities_stored(&keys);
+        if saved.is_ok() {
+            self.note_entities_stored(&keys);
+        }
         for (chunk, count) in counts {
             self.native_entities_unload(self.dim.id(), [chunk.0, chunk.1], count);
         }
