@@ -255,8 +255,8 @@ impl Game<'_> {
         self.gather_tooltip(stack, lines, images, screen, false)
             .map(|(elements, _)| elements)
     }
-    /// [`Self::gather_tooltip_components`] and how many lines its first element, the title, takes
-    /// (`Tooltip.linesBeforeExtraSpace`). With `split` a line wraps at vanilla's width where no
+    /// [`Self::gather_tooltip_components`] and how many elements end with the title, its first
+    /// text (`Tooltip.linesBeforeExtraSpace`). With `split` a line wraps at vanilla's width where no
     /// mod set one (`Tooltip.toCharSequence`).
     pub(super) fn gather_tooltip(
         &self,
@@ -315,8 +315,8 @@ impl Game<'_> {
             Some(max_width as f32)
         };
         let mut result = Vec::new();
-        let mut title_lines = 1;
-        for (index, element) in elements.into_iter().enumerate() {
+        let mut title_lines = None;
+        for element in elements {
             match element {
                 TooltipElement::Text(text, color) => {
                     let text = text.try_into_engine(&()).ok()?.resolve_legacy();
@@ -329,6 +329,7 @@ impl Game<'_> {
                     } else {
                         result.push(Element::Text(text, color));
                     }
+                    title_lines.get_or_insert(result.len());
                 }
                 TooltipElement::Image(image) => {
                     if let Some(size) = tooltip_component_size(Some(image.size)) {
@@ -336,11 +337,8 @@ impl Game<'_> {
                     }
                 }
             }
-            if index == 0 {
-                title_lines = result.len().max(1);
-            }
         }
-        Some((result, title_lines))
+        Some((result, title_lines.unwrap_or(1)))
     }
 
     /// The plain lines of `stack`'s normal creative tooltip, mod edits

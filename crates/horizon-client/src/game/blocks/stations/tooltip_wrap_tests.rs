@@ -2,7 +2,9 @@
 //! `split_lines` false; a trade offer, a text component's item and the creative search do not.
 use super::*;
 use horizon_core::nbt::Tag;
-use mod_api::{ClientHost, Flow, Hooks, ModEntry, RenderTooltipPreEvent};
+use mod_api::{
+    ClientHost, Flow, Hooks, ModEntry, RenderTooltipGatherComponentsEvent, RenderTooltipPreEvent,
+};
 use std::sync::{Arc, Mutex};
 
 const NAME: &str = "This is a very long custom item name that vanilla wraps over several lines";
@@ -41,6 +43,24 @@ fn stick(name: &str) -> ItemStack {
     stack
 }
 
+/// Puts an image of this height before every tooltip's title.
+struct Before(f32);
+#[mod_api::__subscriptions]
+impl Hooks for Before {
+    fn render_tooltip_gather_components(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut RenderTooltipGatherComponentsEvent<'_>,
+    ) -> Flow {
+        let image = TooltipImage {
+            source: mod_api::TooltipImageSource::Bundle(event.stack.clone()),
+            size: [8.0, self.0],
+        };
+        event.elements.insert(0, TooltipElement::Image(image));
+        Flow::Continue
+    }
+}
+
 #[test]
 #[ignore = "daily"]
 fn an_items_long_lines_wrap_unless_its_display_keeps_them_whole() {
@@ -76,6 +96,20 @@ fn an_items_long_lines_wrap_unless_its_display_keeps_them_whole() {
             game.draw_stack_tooltip(&mut batch, &stick("Short name"), 10.0, 20.0);
             assert_eq!(drawn.lines().len(), 1);
 
+            let mut described = stick("Short name");
+            described.data_mut().set_other(
+                "minecraft:lore",
+                Some(Tag::List(vec![Tag::String(NAME.into())])),
+            );
+            game.draw_stack_tooltip(&mut batch, &described, 10.0, 20.0);
+            let lines = drawn.lines();
+            assert_eq!(lines[0].plain(), "Short name");
+            assert!(lines.len() > 2, "{} lines", lines.len());
+            let font = &game.gui.atlas.font;
+            assert!(lines.iter().all(|line| font.width_text(line) <= 170.0));
+            let words: Vec<_> = lines[1..].iter().map(|line| line.plain()).collect();
+            assert_eq!(words.join(" "), NAME, "the lore keeps its text");
+
             let mut whole = long.clone();
             whole.data_mut().set_other(
                 "minecraft:tooltip_display",
@@ -95,4 +129,26 @@ fn an_items_long_lines_wrap_unless_its_display_keeps_them_whole() {
             assert!(indexed.iter().any(|line| line == NAME), "{indexed:?}");
         });
     });
+}
+
+/// The gap comes after the whole title when a mod puts an image before it, drawn or dropped.
+#[test]
+#[ignore = "daily"]
+fn an_image_before_a_wrapped_title_keeps_the_gap_after_it() {
+    for (height, images) in [(0.0, 0), (f32::NAN, 0), (8.0, 1)] {
+        let mods = vec![ModEntry::new("tooltip_before", Box::new(Before(height)))].into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                let long = stick(NAME);
+                let mut lines = game.stack_tooltip_lines(&long, false, false);
+                lines.truncate(1);
+                lines.push((horizon_client::text::Text::literal("Rest"), u32::MAX));
+                let (elements, title) = game
+                    .gather_tooltip(&long, lines, Vec::new(), (640.0, 480.0), true)
+                    .unwrap();
+                assert!(title > images + 1, "height {height}: the title wraps");
+                assert_eq!(elements.len(), title + 1, "height {height}");
+            });
+        });
+    }
 }
