@@ -31,7 +31,7 @@ pub struct Hit {
 pub struct DownloadedPack {
     /// File name reported by the provider (sanitized by the engine before writing).
     pub filename: String,
-    /// Verified file bytes.
+    /// Downloaded file bytes (verified against the provider's checksum when supplied).
     pub bytes: Vec<u8>,
 }
 
@@ -47,7 +47,8 @@ pub trait Provider: Sync {
     fn search(&self, query: &str, chosen: &BTreeSet<usize>) -> Result<Vec<Hit>, String>;
     /// Fetches raw image bytes (PNG, WebP or JPEG) for an icon URL, capped at `max_bytes`.
     fn fetch_icon(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>, String>;
-    /// Resolves, downloads and verifies the pack for `id` and `game_version`, capped at `max_bytes`.
+    /// Resolves and downloads the pack for `id` and `game_version`, verifying its checksum when
+    /// supplied, capped at `max_bytes`.
     fn download(
         &self,
         id: &str,

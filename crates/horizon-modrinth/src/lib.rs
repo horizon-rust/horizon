@@ -674,6 +674,42 @@ mod tests {
     }
 
     #[test]
+    fn primary_file_wins_and_falls_back_to_first_when_unmarked() {
+        let body = json!([
+            {
+                "files": [
+                    {"url": "https://cdn.example/x.txt", "filename": "x.txt", "primary": false},
+                    {
+                        "url": "https://cdn.example/p.zip",
+                        "filename": "p.zip",
+                        "primary": true,
+                        "hashes": {"sha1": "ABC"}
+                    }
+                ]
+            },
+            {
+                "files": [
+                    {"url": "https://cdn.example/old.zip", "filename": "old.zip", "primary": true}
+                ]
+            }
+        ])
+        .to_string();
+        let file = parse_version_file(&body).unwrap();
+        assert_eq!(
+            (file.url.as_str(), file.filename.as_str()),
+            ("https://cdn.example/p.zip", "p.zip")
+        );
+        assert_eq!(file.sha1.as_deref(), Some("abc"));
+
+        let unmarked = json!([
+            {"files": [{"url": "https://cdn.example/a.zip", "filename": "a.zip"}]}
+        ])
+        .to_string();
+        assert_eq!(parse_version_file(&unmarked).unwrap().filename, "a.zip");
+        assert!(parse_version_file("[]").is_err());
+    }
+
+    #[test]
     fn filters_unlisted_and_archived_versions_and_resolves_fallback() {
         let ver = |name: &str, status: &str, game: &str| {
             json!({
@@ -688,10 +724,39 @@ mod tests {
             ver("ok.zip", "listed", "26.3")
         ])
         .to_string();
-        assert_eq!(parse_version_file(&body).unwrap().filename, "ok.zip");
+        for preferred in [&[][..], &["26.4"][..], &["26.3"][..]] {
+            assert_eq!(
+                parse_version_file_preferring(&body, preferred)
+                    .unwrap()
+                    .filename,
+                "ok.zip",
+                "{preferred:?}"
+            );
+        }
         assert!(
             parse_version_file(&json!([ver("arch.zip", "archived", "26.4")]).to_string()).is_err()
         );
+
+        let mut exact_calls = Vec::new();
+        let exact = resolve_version_file(TEST_API, "abc", "26.4", &["26.3"], |url| {
+            exact_calls.push(url.to_owned());
+            Ok(json!([ver("exact.zip", "listed", "26.4")]).to_string())
+        })
+        .unwrap();
+        assert_eq!(exact.filename, "exact.zip");
+        assert_eq!(
+            exact_calls,
+            vec![versions_for_game_url(TEST_API, "abc", "26.4")]
+        );
+
+        let mut err_calls = 0;
+        let err = resolve_version_file(TEST_API, "abc", "26.4", &["26.3"], |_| {
+            err_calls += 1;
+            Err("HTTP 503".into())
+        })
+        .unwrap_err();
+        assert_eq!(err, "HTTP 503");
+        assert_eq!(err_calls, 1);
 
         let mut calls = Vec::new();
         let picked = resolve_version_file(TEST_API, "abc", "26.4", &["26.3"], |url| {

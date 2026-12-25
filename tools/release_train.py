@@ -94,6 +94,7 @@ LAUNCHER_PATHS = [
     "crates/horizon-mod-source/",
     "crates/horizon-mod-surface/",
     "crates/horizon-mod-vocab/",
+    "crates/horizon-modrinth/",
     "crates/horizon-perf-format/",
     "crates/horizon-platform/",
     "crates/horizon-port-pack/",
