@@ -20,17 +20,17 @@ impl Renderer {
         if !visibility.sky {
             return;
         }
-        match self.core_sky.as_ref().filter(|c| c.draws_disc()) {
+        match self.sky.core.as_ref().filter(|c| c.draws_disc()) {
             Some(core) => {
                 core.draw_disc(pass);
                 pass.set_bind_group(0, &self.group, &[]);
             }
             None => {
-                draw_sky_part(pass, visibility, &self.sky_base, None, 3);
+                draw_sky_part(pass, visibility, &self.sky.base, None, 3);
             }
         }
         if sunrise_visible(frame, visibility) {
-            match self.core_sky.as_ref().filter(|c| c.draws_sunrise()) {
+            match self.sky.core.as_ref().filter(|c| c.draws_sunrise()) {
                 Some(core) => {
                     core.draw_sunrise(pass);
                     pass.set_bind_group(0, &self.group, &[]);
@@ -38,8 +38,8 @@ impl Renderer {
                 None => draw_sky_part(
                     pass,
                     visibility,
-                    &self.sunrise_pipeline,
-                    Some(&self.sunrise_buffer),
+                    &self.sky.sunrise_pipeline,
+                    Some(&self.sky.sunrise_buffer),
                     super::sunrise_fan::VERTICES as u32,
                 ),
             }
@@ -51,7 +51,7 @@ impl Renderer {
         pass: &mut wgpu::RenderPass<'_>,
         visibility: SkyVisibility,
     ) {
-        draw_sky_part(pass, visibility, &self.dark_disc, None, 3);
+        draw_sky_part(pass, visibility, &self.sky.dark_disc, None, 3);
     }
 }
 

@@ -14,7 +14,7 @@ impl Renderer {
             water_mask_quads,
             ..
         } = *counts;
-        pass.set_pipeline(&self.water_mask_pipeline);
+        pass.set_pipeline(&self.feature_pipelines.water_mask);
         pass.set_bind_group(0, &self.entity_group, &[]);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
@@ -36,13 +36,13 @@ impl Renderer {
     ) {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.entity_group, &[]);
-        pass.set_bind_group(1, &self.cloud_group, &[]);
+        pass.set_bind_group(1, &self.clouds.group, &[]);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         // The sector-ordered quads follow the drawing order's. Each
         // range is bound at its start: no base instance on OpenGL.
         for range in cloud_ranges {
             let at = u64::from(cloud_quads + range.start) * 4;
-            pass.set_vertex_buffer(0, self.cloud_instances.slice(at..));
+            pass.set_vertex_buffer(0, self.clouds.instances.slice(at..));
             pass.draw_indexed(0..6, 0, 0..range.end - range.start);
         }
     }
@@ -184,8 +184,8 @@ impl Renderer {
                 .filter(|b| !frame.title && !b.sides.is_empty())
         {
             pass.set_pipeline(&f.border[s]);
-            pass.set_bind_group(0, &self.border_group, &[]);
-            pass.set_vertex_buffer(0, self.border_vertices.slice(..));
+            pass.set_bind_group(0, &self.border.group, &[]);
+            pass.set_vertex_buffer(0, self.border.vertices.slice(..));
             for &side in &b.sides {
                 let first = side as u32 * 6;
                 pass.draw_indexed(first..first + 6, 0, 0..1);

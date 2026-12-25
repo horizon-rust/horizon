@@ -317,7 +317,7 @@ impl Renderer {
         });
         pass.set_bind_group(0, &self.group, &[]);
         if lists.sky {
-            pass.set_pipeline(&self.sky);
+            pass.set_pipeline(&self.sky.mirror);
             pass.draw(0..3, 0..1);
         }
         let flat = self.flat.as_ref().filter(|_| lists.flat);
@@ -347,13 +347,13 @@ impl Renderer {
         let static_entities = frame
             .visible_static_block_entity_sections
             .iter()
-            .filter_map(|section| self.static_entity_sections.get(section));
+            .filter_map(|section| self.static_entities.sections.get(section));
         if !frame.visible_static_block_entity_sections.is_empty() {
-            pass.set_pipeline(&self.static_entity_pipeline);
+            pass.set_pipeline(&self.static_entities.pipeline);
             pass.set_bind_group(0, &self.entity_group, &[]);
-            pass.set_bind_group(1, &self.static_entity_group, &[]);
+            pass.set_bind_group(1, &self.static_entities.group, &[]);
             pass.set_index_buffer(
-                self.static_entity_indices.slice(..),
+                self.static_entities.indices.slice(..),
                 wgpu::IndexFormat::Uint32,
             );
             // The blended sections last, as the main pass draws them.
@@ -362,9 +362,9 @@ impl Renderer {
                 let quads = gpu.vertices / 4;
                 if quads > 0 {
                     pass.set_pipeline(if gpu.blended {
-                        &self.static_text_pipeline
+                        &self.static_entities.text_pipeline
                     } else {
-                        &self.static_entity_pipeline
+                        &self.static_entities.pipeline
                     });
                     pass.set_vertex_buffer(0, gpu.buffer.slice(..));
                     pass.set_vertex_buffer(1, gpu.origin_buffer.slice(..));
@@ -373,15 +373,15 @@ impl Renderer {
             }
         }
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        if lists.entity_quads > 0 || !self.prepared_draws.is_empty() {
+        if lists.entity_quads > 0 || !self.prepared.draws.is_empty() {
             let pipeline = match view.clip_plane {
                 Some(_) => &self.world_views.clipped_entities,
-                None => &self.entity_pipeline,
+                None => &self.feature_pipelines.entity,
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.entity_group, &[]);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-            if self.prepared_draws.is_empty() {
+            if self.prepared.draws.is_empty() {
                 pass.draw_indexed(0..lists.entity_quads * 6, 0, 0..1);
             } else {
                 // the prepared block-entity models the world pass draws, in the same stream order
@@ -394,13 +394,13 @@ impl Renderer {
                         core_models: None,
                         vertices: &self.entity_buffer,
                         indices: &self.indices,
-                        blocks: self.block_draws.as_ref(),
+                        blocks: self.prepared.block_draws.as_ref(),
                         clipped: view.clip_plane.is_some(),
                     },
-                    self.prepared_models.as_ref(),
-                    &self.prepared_instance_buffer,
-                    &self.prepared_draws,
-                    &self.prepared_ranges,
+                    self.prepared.models.as_ref(),
+                    &self.prepared.instance_buffer,
+                    &self.prepared.draws,
+                    &self.prepared.ranges,
                 );
             }
         }

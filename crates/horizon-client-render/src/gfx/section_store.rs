@@ -151,7 +151,7 @@ impl Renderer {
                         now: Instant::now(),
                         fade_ms,
                         uploaded: &self.section_uploaded,
-                        retiring: &self.lod_retiring,
+                        retiring: &self.lod_transitions.retiring,
                     };
                     section.gpu_fading = decide_fade(&section, key, &mut gpu.fades, f);
                 }
@@ -390,13 +390,14 @@ impl Renderer {
         }
         let has_opaque_translucent = mesh.translucent.as_chunks::<4>().0.iter().any(|q| {
             let layer = (q[0].layer & 0x7fff) as usize;
-            self.sprite_has_opaque_alpha
+            self.animated
+                .has_opaque_alpha
                 .get(layer)
                 .copied()
                 .unwrap_or(true)
         });
         let animated_layers =
-            collect_animated_layers(mesh, |layer| self.animations.is_animated(layer));
+            collect_animated_layers(mesh, |layer| self.animated.sprites.is_animated(layer));
         Some(SectionGpu {
             page,
             start,
@@ -716,10 +717,11 @@ impl Renderer {
     /// Whether a section may be fading in or out over far terrain (`SectionGpu::fade`):
     /// otherwise every section's code is 0.
     pub(super) fn sections_fading_over_lods(&self, now: std::time::Instant) -> bool {
-        !self.lod_retiring.is_empty()
-            || !self.lod_leaving.is_empty()
+        !self.lod_transitions.retiring.is_empty()
+            || !self.lod_transitions.leaving.is_empty()
             || self
-                .newest_lod_fade
+                .lod_transitions
+                .newest_fade
                 .is_some_and(|t| now.saturating_duration_since(t) < lod::FADE)
     }
     /// Block entities in sections which can intersect the camera frustum.
@@ -841,7 +843,7 @@ impl Renderer {
     }
     /// Block-entity cache work and upload volume from the last rendered frame.
     pub fn static_block_entity_frame_stats(&self) -> StaticCacheFrameStats {
-        self.static_entity_frame_stats
+        self.static_entities.frame_stats
     }
     /// Drops every section, for a level whose chunks hold `layout`.
     pub fn clear_sections(&mut self, layout: crate::chunk::ColumnLayout) {
@@ -890,7 +892,7 @@ impl Renderer {
         self.phase2_runs.shrink_to_fit();
         self.shadow_runs.shrink_to_fit();
         self.newest_upload = None;
-        self.newest_lod_fade = None;
+        self.lod_transitions.newest_fade = None;
         self.block_entity_revision = next_block_entity_revision();
         self.light_blocks.clear();
         self.light_blocks.shrink_to_fit();
@@ -899,11 +901,11 @@ impl Renderer {
         self.sections.shrink_to_fit();
         self.ray_clear();
         self.lods = lod::Tiles::default();
-        self.lod_cutout.clear();
-        self.lod_retiring.clear();
-        self.lod_leaving.clear();
-        self.lod_pending = None;
-        self.lod_tracker.clear();
+        self.lod_transitions.cutout.clear();
+        self.lod_transitions.retiring.clear();
+        self.lod_transitions.leaving.clear();
+        self.lod_transitions.pending = None;
+        self.lod_transitions.tracker.clear();
         self.detail_columns.clear();
         self.detail_columns.shrink_to_fit();
         self.deferred_sections.clear();
@@ -951,16 +953,16 @@ impl Renderer {
         self.occlusion = occlusion::Occlusion::new(layout.min_y(), layout.sections() as i32);
         // The clouds grew to the tallest layer drawn; a new renderer makes four vertices
         // and a fresh mesh, whose vertex, cell and mask room starts empty.
-        self.cloud_mesh = Default::default();
-        self.cloud_rebuild.release();
-        self.cloud_vertices = None;
+        self.clouds.mesh = Default::default();
+        self.clouds.rebuild.release();
+        self.clouds.vertices = None;
         if let Some(buffer) = frame_targets::buffer(
             &self.device,
             "Cloud quads",
             4,
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         ) {
-            self.cloud_instances = buffer;
+            self.clouds.instances = buffer;
         }
         // The Hi-Z pyramid and the depth it bound are the window's: the next world's
         // first `bind_depth` makes them again. The test and phase 2 buffers the world
@@ -989,14 +991,14 @@ impl Renderer {
         self.uploads.release_world();
         self.section_uploads.release_world();
         // Far tiles' maps and sets kept the peak's room.
-        self.lod_cutout.shrink_to_fit();
-        self.lod_retiring.shrink_to_fit();
-        self.lod_leaving.shrink_to_fit();
+        self.lod_transitions.cutout.shrink_to_fit();
+        self.lod_transitions.retiring.shrink_to_fit();
+        self.lod_transitions.leaving.shrink_to_fit();
         self.lod_cull_free.shrink_to_fit();
-        self.static_entity_sections.clear();
-        self.static_entity_sections.shrink_to_fit();
-        self.static_entity_pool.clear();
-        self.static_entity_pool.shrink_to_fit();
+        self.static_entities.sections.clear();
+        self.static_entities.sections.shrink_to_fit();
+        self.static_entities.pool.clear();
+        self.static_entities.pool.shrink_to_fit();
         self.reset_world_buffers();
         // The skin's bind group still holds the entity buffer `reset_world_buffers` replaced;
         // its model and parts/jobs buffers grew to the world's peak too (#19332).
@@ -1024,7 +1026,7 @@ impl Renderer {
         }
         let prepared_capacity = 64;
         let prepared_usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-        if self.prepared_instance_capacity > prepared_capacity
+        if self.prepared.instance_capacity > prepared_capacity
             && let Some(buffer) = frame_targets::buffer(
                 &self.device,
                 "Prepared model instances",
@@ -1032,8 +1034,8 @@ impl Renderer {
                 prepared_usage,
             )
         {
-            self.prepared_instance_buffer = buffer;
-            self.prepared_instance_capacity = prepared_capacity;
+            self.prepared.instance_buffer = buffer;
+            self.prepared.instance_capacity = prepared_capacity;
         }
         let entity_capacity = 1 << 14;
         let entity_usage = self.entity_usage();
@@ -1049,7 +1051,7 @@ impl Renderer {
             self.entity_capacity = entity_capacity;
         }
         let debug_line_capacity = 4096;
-        if self.debug_line_capacity > debug_line_capacity
+        if self.lines.capacity > debug_line_capacity
             && let Some(buffer) = frame_targets::buffer(
                 &self.device,
                 "Debug lines",
@@ -1057,11 +1059,11 @@ impl Renderer {
                 prepared_usage,
             )
         {
-            self.debug_line_buffer = buffer;
-            self.debug_line_capacity = debug_line_capacity;
+            self.lines.buffer = buffer;
+            self.lines.capacity = debug_line_capacity;
         }
         let screen_capacity = 64;
-        if self.screen_capacity > screen_capacity
+        if self.screen.capacity > screen_capacity
             && let Some(buffer) = frame_targets::buffer(
                 &self.device,
                 "Screen effect vertices",
@@ -1069,8 +1071,8 @@ impl Renderer {
                 prepared_usage,
             )
         {
-            self.screen_buffer = buffer;
-            self.screen_capacity = screen_capacity;
+            self.screen.buffer = buffer;
+            self.screen.capacity = screen_capacity;
         }
         let indirect_capacity = 1024;
         if self.indirect_capacity > indirect_capacity {
@@ -1094,11 +1096,11 @@ impl Renderer {
             self.index_quads = index_quads;
         }
         let static_index_quads = 1 << 14;
-        if self.static_entity_index_quads > static_index_quads
+        if self.static_entities.index_quads > static_index_quads
             && let Some(buffer) = Self::quad_indices(&self.device, static_index_quads)
         {
-            self.static_entity_indices = buffer;
-            self.static_entity_index_quads = static_index_quads;
+            self.static_entities.indices = buffer;
+            self.static_entities.index_quads = static_index_quads;
         }
     }
 
@@ -1120,8 +1122,9 @@ impl Renderer {
         if split == self.translucent_arena.is_some() {
             return;
         }
-        self.sections_dropped |=
-            !self.sections.is_empty() || !self.lods.is_empty() || self.lod_pending.is_some();
+        self.sections_dropped |= !self.sections.is_empty()
+            || !self.lods.is_empty()
+            || self.lod_transitions.pending.is_some();
         self.clear_sections(self.layout);
         (self.sorted_indices, self.translucent_arena) = arena::Arena::translucent_arenas(
             &self.device,
@@ -1216,7 +1219,7 @@ impl Renderer {
             && section.leaving.is_none()
         {
             section.leaving = Some(now);
-            self.lod_leaving.push((key, now));
+            self.lod_transitions.leaving.push((key, now));
             if let Some(gpu) = &mut self.gpu_culling {
                 hold_fading(&mut self.sections, &mut gpu.records, key);
             }
@@ -1225,7 +1228,7 @@ impl Renderer {
     /// Releases the sections that have faded out (`leave_section`).
     pub(super) fn release_left(&mut self, now: std::time::Instant) {
         let mut done = Vec::new();
-        self.lod_leaving.retain(|&(key, since)| {
+        self.lod_transitions.leaving.retain(|&(key, since)| {
             let left = now.saturating_duration_since(since) >= lod::FADE;
             if left {
                 done.push((key, since));
@@ -1260,7 +1263,7 @@ impl Renderer {
         // took 10 ms of one frame. Far terrain fades the sections out instead.
         let keys = columns.len() * self.layout.sections();
         if self.lods.is_empty()
-            && self.lod_cutout.is_empty()
+            && self.lod_transitions.cutout.is_empty()
             && keys >= self.sections.len().max(BULK_REMOVAL_KEYS)
         {
             self.remove_columns_at_once(&columns);
@@ -1274,7 +1277,8 @@ impl Renderer {
             }
             self.occlusion.remove_column(x, z);
             self.deferred_sections.remove_column((x, z));
-            let retiring = !self.lod_cutout.is_empty() && self.lod_cutout.contains(&(x, z));
+            let retiring = !self.lod_transitions.cutout.is_empty()
+                && self.lod_transitions.cutout.contains(&(x, z));
             for sy in 0..self.layout.sections() as i32 {
                 let key = (x, sy, z);
                 block_entities |= self.block_entities.remove(&key).is_some();
@@ -1293,7 +1297,7 @@ impl Renderer {
                 }
                 if retiring {
                     // Distant tiles still leave its column out: drawn until they don't.
-                    self.lod_retiring.insert(key);
+                    self.lod_transitions.retiring.insert(key);
                     if let Some(gpu) = &mut self.gpu_culling {
                         hold_fading(&mut self.sections, &mut gpu.records, key);
                     }
@@ -1378,10 +1382,10 @@ impl Renderer {
     pub fn release_settled_memory(&mut self) {
         self.sections.shrink_to_fit();
         self.lods.shrink_to_fit();
-        self.lod_tracker.shrink_to_fit();
-        self.lod_cutout.shrink_to_fit();
-        self.lod_retiring.shrink_to_fit();
-        self.lod_leaving.shrink_to_fit();
+        self.lod_transitions.tracker.shrink_to_fit();
+        self.lod_transitions.cutout.shrink_to_fit();
+        self.lod_transitions.retiring.shrink_to_fit();
+        self.lod_transitions.leaving.shrink_to_fit();
         self.lod_cull_free.shrink_to_fit();
         self.detail_columns.shrink_to_fit();
         self.upload_retries.shrink_to_fit();

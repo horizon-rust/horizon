@@ -13,9 +13,9 @@ impl Renderer {
         let static_sections = frame.static_block_entities;
         let mut static_bytes_uploaded = 0;
         let catalog_revision = frame.static_block_entity_stats.snapshot_revision;
-        if catalog_revision != self.static_entity_catalog_revision {
+        if catalog_revision != self.static_entities.catalog_revision {
             let mut evicted = Vec::new();
-            self.static_entity_sections.retain(|section, _| {
+            self.static_entities.sections.retain(|section, _| {
                 let keep = static_sections
                     .binary_search_by_key(section, |snapshot| snapshot.section)
                     .is_ok();
@@ -25,9 +25,11 @@ impl Renderer {
                 true
             });
             for section in evicted {
-                if let Some(gpu) = self.static_entity_sections.remove(&section) {
-                    self.static_entity_pool.put_vertex(gpu.capacity, gpu.buffer);
-                    self.static_entity_pool.put_origin(gpu.origin_buffer);
+                if let Some(gpu) = self.static_entities.sections.remove(&section) {
+                    self.static_entities
+                        .pool
+                        .put_vertex(gpu.capacity, gpu.buffer);
+                    self.static_entities.pool.put_origin(gpu.origin_buffer);
                 }
             }
             // A section without the room for its buffers (#13624) keeps what it had and is
@@ -68,9 +70,13 @@ impl Renderer {
                 };
             for snapshot in static_sections {
                 let vertices = snapshot.vertices.len() as u64;
-                if !self.static_entity_sections.contains_key(&snapshot.section) {
+                if !self
+                    .static_entities
+                    .sections
+                    .contains_key(&snapshot.section)
+                {
                     let Some(origin_buffer) = origin(
-                        &mut self.static_entity_pool,
+                        &mut self.static_entities.pool,
                         &self.device,
                         &self.queue,
                         &snapshot.origin,
@@ -79,14 +85,14 @@ impl Renderer {
                         continue;
                     };
                     let Some((capacity, buffer)) =
-                        vertex_buffer(&mut self.static_entity_pool, &self.device, vertices)
+                        vertex_buffer(&mut self.static_entities.pool, &self.device, vertices)
                     else {
-                        self.static_entity_pool.put_origin(origin_buffer);
+                        self.static_entities.pool.put_origin(origin_buffer);
                         missed = true;
                         continue;
                     };
                     static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
-                    self.static_entity_sections.insert(
+                    self.static_entities.sections.insert(
                         snapshot.section,
                         GpuStaticEntitySection {
                             buffer,
@@ -100,7 +106,8 @@ impl Renderer {
                     );
                 }
                 let gpu = self
-                    .static_entity_sections
+                    .static_entities
+                    .sections
                     .get_mut(&snapshot.section)
                     .expect("made above");
                 if gpu.origin != Some(snapshot.origin) {
@@ -117,14 +124,16 @@ impl Renderer {
                 }
                 if vertices > gpu.capacity {
                     let Some((capacity, buffer)) =
-                        vertex_buffer(&mut self.static_entity_pool, &self.device, vertices)
+                        vertex_buffer(&mut self.static_entities.pool, &self.device, vertices)
                     else {
                         missed = true;
                         continue;
                     };
                     let old_capacity = std::mem::replace(&mut gpu.capacity, capacity);
                     let old_buffer = std::mem::replace(&mut gpu.buffer, buffer);
-                    self.static_entity_pool.put_vertex(old_capacity, old_buffer);
+                    self.static_entities
+                        .pool
+                        .put_vertex(old_capacity, old_buffer);
                 }
                 self.uploads.buffer(
                     encoder,
@@ -138,50 +147,50 @@ impl Renderer {
                 gpu.blended = snapshot.blended;
             }
             if missed {
-                self.static_entity_pool.clear();
+                self.static_entities.pool.clear();
             } else {
-                self.static_entity_catalog_revision = catalog_revision;
+                self.static_entities.catalog_revision = catalog_revision;
             }
         }
         let static_entity_quads = frame
             .visible_static_block_entity_sections
             .iter()
-            .filter_map(|section| self.static_entity_sections.get(section))
+            .filter_map(|section| self.static_entities.sections.get(section))
             .map(|section| section.vertices / 4)
             .sum::<u32>();
         let max_static_section_quads = frame
             .visible_static_block_entity_sections
             .iter()
-            .filter_map(|section| self.static_entity_sections.get(section))
+            .filter_map(|section| self.static_entities.sections.get(section))
             .map(|section| section.vertices / 4)
             .max()
             .unwrap_or(0);
-        if max_static_section_quads > self.static_entity_index_quads {
+        if max_static_section_quads > self.static_entities.index_quads {
             let quads = max_static_section_quads.next_power_of_two();
             let indices = Self::grown_quad_indices(&self.device, &self.queue, quads)?;
-            self.static_entity_index_quads = quads;
-            self.static_entity_indices = indices;
+            self.static_entities.index_quads = quads;
+            self.static_entities.indices = indices;
         }
         // A Horizon pack's shadow pass draws every retained section, not only those in view.
         // Those are extra casters: when the indices can't grow for them, the frame goes on and
         // the shadow pass leaves out the sections that don't fit.
         if self.native_entity_shadow() {
-            let max_resident_quads = (self.static_entity_sections.values())
+            let max_resident_quads = (self.static_entities.sections.values())
                 .map(|section| section.vertices / 4)
                 .max()
                 .unwrap_or(0);
-            if max_resident_quads > self.static_entity_index_quads {
+            if max_resident_quads > self.static_entities.index_quads {
                 let quads = max_resident_quads.next_power_of_two();
                 if let Some(indices) = Self::grown_quad_indices(&self.device, &self.queue, quads) {
-                    self.static_entity_index_quads = quads;
-                    self.static_entity_indices = indices;
+                    self.static_entities.index_quads = quads;
+                    self.static_entities.indices = indices;
                 }
             }
         }
         // A Horizon pack's shadow pass places every resident section, in view or not.
         let placed = !frame.visible_static_block_entity_sections.is_empty()
-            || (self.native_entity_shadow() && !self.static_entity_sections.is_empty());
-        if placed && self.static_entity_camera != Some(frame.camera) {
+            || (self.native_entity_shadow() && !self.static_entities.sections.is_empty());
+        if placed && self.static_entities.camera != Some(frame.camera) {
             let camera_floor = [
                 frame.camera.x.floor() as i32,
                 frame.camera.y.floor() as i32,
@@ -198,15 +207,15 @@ impl Renderer {
             };
             self.uploads.buffer(
                 encoder,
-                &self.static_entity_transform,
+                &self.static_entities.transform,
                 0,
                 bytemuck::bytes_of(&transform),
             );
             static_bytes_uploaded += std::mem::size_of::<StaticEntityUniform>() as u64;
-            self.static_entity_camera = Some(frame.camera);
+            self.static_entities.camera = Some(frame.camera);
         }
-        self.static_entity_frame_stats = frame.static_block_entity_stats;
-        self.static_entity_frame_stats.static_bytes_uploaded = static_bytes_uploaded;
+        self.static_entities.frame_stats = frame.static_block_entity_stats;
+        self.static_entities.frame_stats.static_bytes_uploaded = static_bytes_uploaded;
         Some(static_entity_quads)
     }
 }

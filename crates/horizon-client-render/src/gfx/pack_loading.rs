@@ -66,7 +66,7 @@ impl Renderer {
                     .atlas_texture
                     .as_ref()
                     .map(|t| t.create_view(&Default::default())),
-                clouds: Some(&self.cloud_bindings),
+                clouds: Some(&self.clouds.bindings),
                 weather: true,
                 hand: true,
             };
@@ -131,8 +131,9 @@ impl Renderer {
         if !attributes && !self.arena.attributes() {
             return;
         }
-        self.sections_dropped |=
-            !self.sections.is_empty() || !self.lods.is_empty() || self.lod_pending.is_some();
+        self.sections_dropped |= !self.sections.is_empty()
+            || !self.lods.is_empty()
+            || self.lod_transitions.pending.is_some();
         self.clear_sections(self.layout);
         if attributes {
             self.terrain_encoding = terrain_layout::TerrainLayout::select(
@@ -259,8 +260,9 @@ impl Renderer {
             holds &= arena.set_looks(&self.device, on);
         }
         if !holds || on {
-            self.sections_dropped |=
-                !self.sections.is_empty() || !self.lods.is_empty() || self.lod_pending.is_some();
+            self.sections_dropped |= !self.sections.is_empty()
+                || !self.lods.is_empty()
+                || self.lod_transitions.pending.is_some();
             self.clear_sections(self.layout);
             // Flat draws size a translucent page's table by it when they make the table: it
             // changes with `clear_sections`, which drops the tables.
@@ -352,7 +354,7 @@ impl Renderer {
             .filter(|_| input == TerrainInput::Flat)
             .map(|f| f.draw_layout.clone());
         let terrain = self.pack_atlases.colour.is_some();
-        let clouds = self.cloud_bindings.clone();
+        let clouds = self.clouds.bindings.clone();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancelled = cancel.clone();
         let build = move || {
@@ -572,7 +574,7 @@ impl Renderer {
             overlay: self.output.frame.overlay_format,
             msaa: self.msaa.built(),
             entities: self.entity_bindings.clone(),
-            retained_entities: self.static_entity_pipeline.get_bind_group_layout(1),
+            retained_entities: self.static_entities.pipeline.get_bind_group_layout(1),
             weather_groups: [
                 self.weather.entity_layout.clone(),
                 self.weather.time_layout.clone(),
@@ -780,7 +782,7 @@ impl Renderer {
             sprite_materials: &sprite_materials,
             sprite_textures: &sprite_textures,
             entities: &self.entity_bindings,
-            retained_entities: &self.static_entity_pipeline.get_bind_group_layout(1),
+            retained_entities: &self.static_entities.pipeline.get_bind_group_layout(1),
             weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
             pbr: native_pbr.as_ref(),
             entity_maps: self.shared_material_maps.each_ref().map(Option::as_ref),

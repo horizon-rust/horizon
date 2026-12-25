@@ -197,11 +197,11 @@ pub fn fill_instance_ranges(
 }
 
 /// Draw entity ranges and prepared runs in stream order.
-pub fn draw_ordered<'a>(
-    pass: &mut wgpu::RenderPass<'a>,
-    entities: &EntityRangePass<'a>,
-    models: Option<&'a PreparedModels>,
-    instances: &'a wgpu::Buffer,
+pub fn draw_ordered(
+    pass: &mut wgpu::RenderPass<'_>,
+    entities: &EntityRangePass<'_>,
+    models: Option<&PreparedModels>,
+    instances: &wgpu::Buffer,
     draws: &[PreparedModelDraw],
     ranges: &[OrderedSpan],
 ) {
@@ -416,10 +416,10 @@ impl PreparedModels {
     }
 
     /// Draw `run.count` copies starting at `run.first`.
-    pub fn draw_run<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        instance: &'a wgpu::Buffer,
+    pub fn draw_run(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        instance: &wgpu::Buffer,
         range: (u32, u32),
         run: InstanceRun,
     ) {
@@ -438,10 +438,10 @@ impl PreparedModels {
     }
 
     /// Draw one copy from `instance` at `instance_index`.
-    pub fn draw_at<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        instance: &'a wgpu::Buffer,
+    pub fn draw_at(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        instance: &wgpu::Buffer,
         range: (u32, u32),
         instance_index: u32,
     ) {
@@ -457,10 +457,10 @@ impl PreparedModels {
     }
 
     /// Draw the first copy.
-    pub fn draw<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        instance: &'a wgpu::Buffer,
+    pub fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        instance: &wgpu::Buffer,
         range: (u32, u32),
     ) {
         self.draw_at(pass, instance, range, 0);

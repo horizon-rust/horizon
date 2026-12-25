@@ -27,11 +27,11 @@ impl Renderer {
             if let Some(input) = frame.clouds.as_ref().filter(|_| native_clouds) {
                 let prepared = crate::spans::time("clouds", || {
                     let target = crate::clouds::Target {
-                        mesh: &mut self.cloud_mesh,
-                        instances: &mut self.cloud_instances,
-                        vertices: &mut self.cloud_vertices,
+                        mesh: &mut self.clouds.mesh,
+                        instances: &mut self.clouds.instances,
+                        vertices: &mut self.clouds.vertices,
                     };
-                    self.cloud_rebuild.prepare(
+                    self.clouds.rebuild.prepare(
                         target,
                         &self.device,
                         &self.queue,
@@ -41,12 +41,12 @@ impl Renderer {
                 });
                 let Some((quads, uniform)) = prepared else {
                     // The mesh is built again once there is room.
-                    self.cloud_rebuild.forget();
+                    self.clouds.rebuild.forget();
                     return None;
                 };
                 self.uploads.buffer(
                     encoder,
-                    &self.cloud_uniform,
+                    &self.clouds.uniform,
                     0,
                     bytemuck::bytes_of(&uniform),
                 );
@@ -59,9 +59,9 @@ impl Renderer {
         let mut cloud_range_buf: [std::ops::Range<u32>; 16] = std::array::from_fn(|_| 0..0);
         let mut cloud_range_count = 0usize;
         if cloud_quads > 0 {
-            let top_y = self.cloud_rebuild.tile_top();
+            let top_y = self.clouds.rebuild.tile_top();
             let [ox, oy, oz] = cloud_offset;
-            let tiles = self.cloud_rebuild.tiles();
+            let tiles = self.clouds.rebuild.tiles();
             let n = tiles.len();
             if (4..=16).contains(&n) {
                 let mut min_x = [0.0f32; 16];

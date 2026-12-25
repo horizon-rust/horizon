@@ -75,7 +75,7 @@ impl Renderer {
             self.draw_world_text(
                 pass,
                 core_text::Mode::PolygonOffset,
-                &self.text_polygon_offset_pipeline,
+                &self.feature_pipelines.text_polygon_offset,
                 entity_quads,
                 text_quads,
                 posed,
@@ -86,7 +86,7 @@ impl Renderer {
         // come before the translucent items, which then cover them (#7026).
         if shadow_quads > 0 && !oit_on {
             pass.stage(own_timing.as_deref_mut(), "shadows");
-            pass.set_pipeline(&self.shadow_blob_pipeline);
+            pass.set_pipeline(&self.feature_pipelines.shadow_blob);
             pass.set_bind_group(0, &self.entity_group, &[]);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
             pass.draw_indexed(
@@ -105,7 +105,7 @@ impl Renderer {
             external::set_entity_pipeline(
                 pass,
                 translucent_stage,
-                &self.translucent_item_pipeline,
+                &self.feature_pipelines.translucent_item,
                 false,
                 self.entity_quads.group(),
             );
@@ -151,7 +151,7 @@ impl Renderer {
         }
         if dynamic_opaque_quads > 0 {
             pass.stage(own_timing.as_deref_mut(), "dynamic entity quads");
-            pass.set_pipeline(&self.entity_pipeline);
+            pass.set_pipeline(&self.feature_pipelines.entity);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
             for (handle, range) in &self.entity_dynamic.opaque_runs {
                 let group = self
@@ -169,7 +169,7 @@ impl Renderer {
                 own_timing.as_deref_mut(),
                 "dynamic translucent entity quads",
             );
-            pass.set_pipeline(&self.entity_pipeline);
+            pass.set_pipeline(&self.feature_pipelines.entity);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
             for (handle, range) in &self.entity_dynamic.translucent_runs {
                 let group = self
@@ -200,7 +200,7 @@ impl Renderer {
         // A solid block's crack is classic whatever the setting (`DESTROY_TYPES`, solid phase).
         if crumbling_quads > 0 {
             pass.stage(own_timing.as_deref_mut(), "block breaking");
-            pass.set_pipeline(&self.crumbling_pipeline);
+            pass.set_pipeline(&self.feature_pipelines.crumbling);
             pass.set_bind_group(0, &self.entity_group, &[]);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
             pass.draw_indexed(
@@ -214,7 +214,7 @@ impl Renderer {
         // before translucent terrain, so no water shows inside the boat.
         if water_mask_quads > 0 && !oit_on {
             pass.stage(own_timing.as_deref_mut(), "boat water mask");
-            pass.set_pipeline(&self.water_mask_pipeline);
+            pass.set_pipeline(&self.feature_pipelines.water_mask);
             pass.set_bind_group(0, &self.entity_group, &[]);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
             pass.draw_indexed(
@@ -227,14 +227,14 @@ impl Renderer {
         }
         if !frame.lightning.bolts.is_empty() && !oit_on {
             pass.stage(own_timing.as_deref_mut(), "lightning");
-            pass.set_pipeline(&self.lightning_pipeline);
+            pass.set_pipeline(&self.feature_pipelines.lightning);
             pass.set_bind_group(0, &self.entity_group, &[]);
             self.lightning.draw(pass, &frame.lightning);
             pass.set_bind_group(0, &self.group, &[]);
         }
         if swirl_quads > 0 && !oit_on {
             pass.stage(own_timing, "energy swirl");
-            pass.set_pipeline(&self.energy_swirl_pipeline);
+            pass.set_pipeline(&self.feature_pipelines.energy_swirl);
             pass.set_bind_group(0, &self.entity_group, &[]);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
             pass.draw_indexed(
@@ -253,16 +253,16 @@ impl Renderer {
 
     /// `LevelRenderer.executeTranslucentAfterTerrain`: particles, world text, the outline and cracks
     /// on translucent blocks. `additive_particles` where the frame has any to draw.
-    pub(super) fn draw_features_after_terrain<'a>(
+    pub(super) fn draw_features_after_terrain(
         &self,
-        pass: &mut pack_timing::CountedPass<'a>,
+        pass: &mut pack_timing::CountedPass<'_>,
         mut own_timing: Option<&mut pack_timing::PassTiming>,
         frame: &Frame,
         counts: &QuadCounts,
         oit_on: bool,
         entity_stage: Option<external::EntityLayers<'_>>,
         pack_frame: &impl Fn(&mut wgpu::RenderPass<'_>),
-        additive_particles: Option<&entity_batch::AdditiveTargets<'a>>,
+        additive_particles: Option<&entity_batch::AdditiveTargets<'_>>,
         oit_world_text: bool,
         outline_edges: usize,
         pack_draws_outline: bool,
@@ -296,7 +296,7 @@ impl Renderer {
             external::set_entity_pipeline(
                 pass,
                 translucent_stage,
-                &self.entity_pipeline,
+                &self.feature_pipelines.entity,
                 false,
                 self.entity_quads.group(),
             );
@@ -330,13 +330,13 @@ impl Renderer {
             for (mode, pipeline, count, offset) in [
                 (
                     core_text::Mode::Normal,
-                    &self.world_text_pipeline,
+                    &self.feature_pipelines.world_text,
                     world_text_quads,
                     first,
                 ),
                 (
                     core_text::Mode::PolygonOffset,
-                    &self.text_polygon_offset_pipeline,
+                    &self.feature_pipelines.text_polygon_offset,
                     world_text_offset_quads,
                     first + world_text_quads,
                 ),
@@ -356,7 +356,7 @@ impl Renderer {
         // Cracks multiply the existing light; scalar OIT coverage cannot carry that factor.
         if translucent_crumbling_quads > 0 && (!oit_on || hdr_gain) {
             pass.stage(own_timing, "block breaking");
-            pass.set_pipeline(&self.crumbling_pipeline);
+            pass.set_pipeline(&self.feature_pipelines.crumbling);
             pass.set_bind_group(0, &self.entity_group, &[]);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
             pass.draw_indexed(

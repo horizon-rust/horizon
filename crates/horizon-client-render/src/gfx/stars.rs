@@ -68,14 +68,18 @@ struct Uniform {
     hdr_light: [f32; 4],
 }
 
+struct StarMesh {
+    vertices: wgpu::Buffer,
+    count: u32,
+}
 pub(super) struct Stars {
     pipeline: wgpu::RenderPipeline,
     pipeline_after_solid: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
-    vertices: Option<wgpu::Buffer>,
-    count: u32,
-    needs_mesh: bool,
+    // Build at the first actual draw, not when a loading renderer prepares the sky.
+    // Mods may intentionally leave the mesh empty. That result is cached too.
+    mesh: std::sync::OnceLock<Option<StarMesh>>,
     use_after_solid: bool,
 }
 
@@ -184,29 +188,27 @@ impl Stars {
             pipeline_after_solid,
             group,
             uniform,
-            vertices: None,
-            count: 0,
-            needs_mesh: true,
+            mesh: std::sync::OnceLock::new(),
             use_after_solid: false,
         }
     }
 
-    fn build_mesh(&mut self, device: &wgpu::Device) {
+    fn build_mesh(device: &wgpu::Device) -> Option<StarMesh> {
         let mut triangles = star_triangles();
         if listened(HookId::BuildStars) {
             native_build_stars(&mut StarMeshEdit::new(&mut triangles));
         }
-        if !triangles.is_empty() {
-            self.vertices = Some(
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Stars vertex buffer"),
-                    contents: bytemuck::cast_slice(&triangles),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-            );
+        if triangles.is_empty() {
+            return None;
         }
-        self.count = triangles.len() as u32;
-        self.needs_mesh = false;
+        Some(StarMesh {
+            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Stars vertex buffer"),
+                contents: bytemuck::cast_slice(&triangles),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            count: triangles.len() as u32,
+        })
     }
 
     /// This frame's sky rotation (camera-relative world from star space,
@@ -241,7 +243,7 @@ impl Stars {
     /// Once the renderer really reaches the star stage, run the build with client setup
     /// complete. Loading renderers never need star geometry. Both pipelines use this same mesh.
     pub(super) fn draw_stage(
-        &mut self,
+        &self,
         device: &wgpu::Device,
         pass: &mut wgpu::RenderPass<'_>,
         core: Option<&super::core_sky::CoreSky>,
@@ -249,10 +251,7 @@ impl Stars {
         angle_degrees: f32,
         brightness: f32,
     ) -> bool {
-        if self.needs_mesh {
-            self.build_mesh(device);
-        }
-        let Some(vertices) = &self.vertices else {
+        let Some(mesh) = self.mesh.get_or_init(|| Self::build_mesh(device)) else {
             return false;
         };
         if listened(HookId::RenderStars) {
@@ -268,7 +267,7 @@ impl Stars {
             }
         }
         match core {
-            Some(core) => core.draw_stars(pass, vertices, self.count),
+            Some(core) => core.draw_stars(pass, &mesh.vertices, mesh.count),
             None => self.draw(pass),
         }
         true
@@ -276,7 +275,7 @@ impl Stars {
 
     #[horizon_mod_api_macros::replaceable]
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let Some(vertices) = &self.vertices else {
+        let Some(Some(mesh)) = self.mesh.get() else {
             return;
         };
         pass.set_pipeline(if self.use_after_solid {
@@ -285,8 +284,8 @@ impl Stars {
             &self.pipeline
         });
         pass.set_bind_group(0, &self.group, &[]);
-        pass.set_vertex_buffer(0, vertices.slice(..));
-        pass.draw(0..self.count, 0..1);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.draw(0..mesh.count, 0..1);
     }
 }
 
