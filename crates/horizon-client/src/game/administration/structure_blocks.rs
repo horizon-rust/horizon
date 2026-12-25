@@ -56,8 +56,9 @@ fn portable_path(path: &str) -> bool {
 }
 
 /// Writes `template` as `name`'s file in the world at `world_root`, whole or not at all: a crash or
-/// a full disk leaves the structure that was saved there before. A region's game that is
-/// `abandoned` by then writes nothing.
+/// a full disk leaves the structure that was saved there before, and so does a region's game that
+/// is `abandoned` when it last looks, just before the new file takes the old one's place. Whether
+/// the new one is there.
 fn write_template_file(
     world_root: &Path,
     name: &str,
@@ -75,14 +76,25 @@ fn write_template_file(
         .join(format!("{path}.nbt"));
     let written = template
         .stored()
-        .and_then(|bytes| save::write_durable_fenced(&file, &bytes, abandoned));
-    written.unwrap_or_else(|e| {
-        log::warn!(
-            "Horizon: structure template {name} was not saved: {}: {e}",
-            file.display()
-        );
-        false
-    })
+        .and_then(|bytes| save::replace_file_fenced(&file, &bytes, abandoned));
+    match written {
+        Ok(save::Replaced::Durable) => true,
+        Ok(save::Replaced::Unsynced(e)) => {
+            log::warn!(
+                "Horizon: structure template {name} was saved, but a power cut may still undo it: {}: {e}",
+                file.display()
+            );
+            true
+        }
+        Ok(save::Replaced::Abandoned) => false,
+        Err(e) => {
+            log::warn!(
+                "Horizon: structure template {name} was not saved: {}: {e}",
+                file.display()
+            );
+            false
+        }
+    }
 }
 
 /// Clamps a `SetStructureBlock`'s `offset` to `[-limit, limit]` and its `size`
@@ -925,6 +937,33 @@ mod tests {
         std::fs::create_dir(folder.join("small.nbt_new")).unwrap();
         assert!(!save(&template(3)));
         assert_eq!(width(&file), [2, 1, 1]);
+    }
+
+    /// In a folder that can be written but not listed, the new file takes the old one's place and
+    /// then can't be synced: it is saved, and said to be.
+    #[cfg(unix)]
+    #[test]
+    fn a_structure_in_place_but_not_synced_counts_as_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        let world = tempfile::tempdir().unwrap();
+        let folder = world.path().join("generated/demo/structures");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o300);
+        // Root lists it all the same.
+        let listed = std::fs::File::open(&folder).is_ok();
+        let size = Tag::List(vec![Tag::Int(1); 3]);
+        let template = TemplateFile::save(&NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("size", size)]),
+        })
+        .unwrap();
+        let saved = listed || write_template_file(world.path(), "demo:small", &template, None);
+        mode(0o700);
+        assert!(saved);
+        assert!(listed || folder.join("small.nbt").exists());
     }
 
     #[test]

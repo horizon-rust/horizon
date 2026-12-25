@@ -6292,7 +6292,9 @@ fn own_staging(path: &Path) -> std::io::Result<PathBuf> {
                 let start = (number.split_once('-'))
                     .filter(|(_, n)| n.parse::<u64>().is_ok())
                     .and_then(|(start, _)| start.parse::<u128>().ok());
-                (file.ends_with(".dat") || file.ends_with(".json"))
+                [".dat", ".json", ".nbt"]
+                    .iter()
+                    .any(|kind| file.ends_with(kind))
                     && start.is_some_and(|start| start != *START)
             }) {
                 let _ = fs::remove_file(entry.path());
@@ -6576,8 +6578,35 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(write_durable_io(path, bytes)?)
 }
 
+/// What came of a write that replaces a file whole and did not fail before that.
+#[derive(Debug)]
+pub enum Replaced {
+    /// The new file is in place and synced to the disk.
+    Durable,
+    /// The new file is in place, but its folder could not be synced: a power cut may still bring
+    /// the old one back.
+    Unsynced(std::io::Error),
+    /// The game that wrote it was let go: the old file is as it was.
+    Abandoned,
+}
+
+impl Replaced {
+    /// Whether the new file is in place, for a caller that needs it on the disk too.
+    fn durable(self) -> std::io::Result<bool> {
+        match self {
+            Self::Durable => Ok(true),
+            Self::Unsynced(e) => Err(e),
+            Self::Abandoned => Ok(false),
+        }
+    }
+}
+
 /// [`write_durable`], keeping the operating system's error (its kind and code).
 pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_file(path, bytes)?.durable().map(|_| ())
+}
+
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<Replaced> {
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -6585,7 +6614,7 @@ pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
     let temporary = path.with_file_name(format!("{file}_new"));
-    write_durable_at(path, &temporary, bytes, || true).map(|_| ())
+    write_durable_at(path, &temporary, bytes, || true)
 }
 
 /// [`write_durable_io`] for a region's game, whose mark `abandoned` is, with the checks and the
@@ -6595,12 +6624,22 @@ pub fn write_durable_fenced(
     bytes: &[u8],
     abandoned: Option<&std::sync::atomic::AtomicBool>,
 ) -> std::io::Result<bool> {
+    replace_file_fenced(path, bytes, abandoned)?.durable()
+}
+
+/// [`write_durable_fenced`] for a caller that tells a new file it could not sync from an old one
+/// left in place. An error: the old file is as it was.
+pub fn replace_file_fenced(
+    path: &Path,
+    bytes: &[u8],
+    abandoned: Option<&std::sync::atomic::AtomicBool>,
+) -> std::io::Result<Replaced> {
     let Some(abandoned) = abandoned else {
-        return write_durable_io(path, bytes).map(|()| true);
+        return replace_file(path, bytes);
     };
     let ours = || !abandoned.load(std::sync::atomic::Ordering::Acquire);
     if !ours() {
-        return Ok(false);
+        return Ok(Replaced::Abandoned);
     }
     write_durable_at(path, &own_staging(path)?, bytes, ours)
 }
@@ -6610,7 +6649,7 @@ fn write_durable_at(
     temporary: &Path,
     bytes: &[u8],
     allow_commit: impl Fn() -> bool,
-) -> std::io::Result<bool> {
+) -> std::io::Result<Replaced> {
     use std::io::Write;
     let mut file = horizon_core::no_follow::create(temporary)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
@@ -6625,10 +6664,12 @@ fn write_durable_at(
     });
     if !matches!(placed, Ok(true)) {
         let _ = fs::remove_file(temporary);
-        return placed;
+        return placed.map(|_| Replaced::Abandoned);
     }
-    sync_folder(path)?;
-    Ok(true)
+    Ok(match sync_folder(path) {
+        Ok(()) => Replaced::Durable,
+        Err(e) => Replaced::Unsynced(e),
+    })
 }
 
 /// The folder of `path` synced, so that a rename into it is on the disk (POSIX; Windows has

@@ -7566,6 +7566,43 @@ fn a_fenced_write_that_wakes_late_leaves_the_file_to_the_writer_that_took_over()
     assert_eq!(names("_new"), [""; 0], "left behind");
 }
 
+/// The first write into a folder since the program started removes what an earlier start left staged
+/// there for a saved file of any kind, and nothing else.
+#[test]
+fn a_fenced_write_removes_what_an_earlier_start_left_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let live = std::sync::atomic::AtomicBool::new(false);
+    let own = own_staging(&tmp.path().join("elsewhere/house.nbt")).unwrap();
+    let own = own.file_name().unwrap().to_str().unwrap();
+    let stale = [
+        "house.nbt_new-1-7",
+        "other.nbt_new-1-0",
+        "player.dat_new-1-7",
+        "player.json_new-1-7",
+    ];
+    let kept = [
+        own,
+        "house.nbt_new",
+        "house.nbt_new-1",
+        "house.nbt_new-1-x",
+        "house.nbt_new-x-1",
+        "house.png_new-1-7",
+        "other.nbt",
+    ];
+    for name in stale.iter().chain(&kept) {
+        std::fs::write(tmp.path().join(name), b"left").unwrap();
+    }
+    let path = tmp.path().join("house.nbt");
+    assert!(write_durable_fenced(&path, b"new", Some(&live)).unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    for name in stale {
+        assert!(!tmp.path().join(name).exists(), "{name} is still there");
+    }
+    for name in kept {
+        assert_eq!(std::fs::read(tmp.path().join(name)).unwrap(), b"left");
+    }
+}
+
 /// The commit of one player's file is stuck on the disk: the files of other players are written meanwhile, by a region
 /// and by the server's own game.
 #[test]
