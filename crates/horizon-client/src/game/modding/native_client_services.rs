@@ -144,7 +144,15 @@ impl Game<'_> {
         if r.w == 0 || r.h == 0 {
             return false;
         }
-        let (du, dv) = ((r.u1 - r.u0) / r.w as f32, (r.v1 - r.v0) / r.h as f32);
+        let (max_u, max_v) = (r.w as f32, r.h as f32);
+        let in_sprite_bounds = triangles.iter().all(|tri| {
+            tri.iter()
+                .all(|v| v.uv[0] >= 0.0 && v.uv[0] <= max_u && v.uv[1] >= 0.0 && v.uv[1] <= max_v)
+        });
+        if !in_sprite_bounds {
+            return false;
+        }
+        let (du, dv) = ((r.u1 - r.u0) / max_u, (r.v1 - r.v0) / max_v);
         for tri in triangles {
             let corners = [
                 [tri[0].pos[0] + dx, tri[0].pos[1] + dy],

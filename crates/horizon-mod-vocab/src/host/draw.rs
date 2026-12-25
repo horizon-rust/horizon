@@ -104,7 +104,10 @@ pub trait DrawContext {
     /// atlas sprites). Each corner carries a GUI-pixel position, a UV in the sprite's own pixels,
     /// and a straight-alpha ARGB tint (`0xAARRGGBB`). Either winding draws, under the current
     /// translation and clip ([`push_clip`](Self::push_clip)). Returns `false` and draws nothing
-    /// if the sprite is unknown or any corner or UV is non-finite before or after translation.
+    /// if `triangles` is empty, the sprite is unknown, any corner or UV is non-finite before or
+    /// after translation, or (for GUI atlas sprites) any UV falls outside the sprite's pixel
+    /// bounds (`0..=width`, `0..=height`). Standalone dynamic textures keep their configured
+    /// sampler addressing mode.
     fn sprite_triangles(&mut self, name: &str, triangles: &[[GuiTexturedVertex; 3]]) -> bool {
         unimplemented!("DrawContext::sprite_triangles")
     }
