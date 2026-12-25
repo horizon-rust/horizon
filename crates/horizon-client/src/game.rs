@@ -1137,12 +1137,27 @@ struct LoadingOverlayPreviewInput {
     buttons: HashSet<MouseButton>,
 }
 
+/// One block model as a falling or just-landed block draws it: nothing of it depends on the
+/// entity, so it is worked out once per state and selected models.
+struct FallingModel {
+    /// The selected baked-model slots, which tell a state's models apart.
+    slots: Vec<u32>,
+    /// The drawn faces' vertices at the origin.
+    vertices: Vec<Vertex>,
+    /// A face is blended, so it has to be sorted with the rest of the frame's.
+    blended: bool,
+    /// The drawn faces' quads, in the vertices' order, which light each face of a landed
+    /// block. None when such a block can't be an instance: blended, a tinted face (its colour
+    /// depends on where it is), or more faces than a cube.
+    faces: Option<Vec<horizon_assets::bake::ModelQuad>>,
+}
+
 /// Falling models by state and selected-model slot list, with a running
 /// count of every entry so the total cap is checked in O(1) instead of
 /// summing each state's list on every miss once the cap is reached.
 #[derive(Default)]
 struct FallingVertexCache {
-    entries: HashMap<BlockStateId, Vec<(Vec<u32>, Vec<Vertex>)>>,
+    entries: HashMap<BlockStateId, Vec<FallingModel>>,
     total: usize,
 }
 
@@ -1264,6 +1279,8 @@ struct Game<'a> {
     /// The last update that unloaded columns while `release_when_settled` is set: the release
     /// waits for a quiet spell after it (`update_world`, #19332).
     release_last_unload: Option<Instant>,
+    /// When [`Game::trim_room`] last ran.
+    trimmed_at: Instant,
     /// The far terrain distance `apply_settings` last applied: a smaller one
     /// arms the same settled release as a smaller render distance (#19332).
     applied_far_distance: u32,
@@ -1507,6 +1524,8 @@ struct Game<'a> {
     debug_renderers_version: Option<u64>,
     /// Reused storage for the frame-local native debug hitbox projection.
     debug_hitboxes: Vec<mod_api::DebugEntityHitbox>,
+    /// The last frame's gizmo lists, empty, kept for their room.
+    gizmo_scratch: horizon_client::gizmos::Gizmos,
     /// Next undrawn mod layer in HUD `gui_layers::order`; `None` while hidden or outside its pass.
     hud_layer_next: Option<usize>,
     /// What drew in this HUD pass, for the elements that show with a parent.
@@ -1750,6 +1769,8 @@ struct Game<'a> {
     cooldowns: horizon_client::cooldowns::Cooldowns,
     /// The source of a command run through /execute (the player otherwise).
     command_source: Option<commands::execute::Source>,
+    /// The entity of an `anchored eyes` source and its eye height, read in the entity's own level.
+    command_source_eyes: Option<(commands::Target, f64)>,
     /// Whether the current mob damage command names a shulker bullet as its projectile source.
     command_damage_by_shulker_bullet: bool,
     native_command_filter: bool,
@@ -1789,6 +1810,10 @@ struct Game<'a> {
     /// Swings of uses whose client predicts them (`SwingSource.PREDICTED`):
     /// a server does not send these back to the player who swung.
     predicted_swings: u32,
+    /// How the main and off hand swing for a click (`swing_arm`): their stacks'
+    /// `interact_animation` during a right click, else the default. None during a
+    /// guest's attack, whose Punch swings the arm.
+    click_animations: Option<[horizon_client::first_person::SwingAnimation; 2]>,
     /// The first-person equip heights and the items the hands show (with
     /// the slot each came from).
     heights: horizon_client::first_person::HandHeights,
@@ -2424,6 +2449,8 @@ struct Game<'a> {
     /// The `stabbed` keys this use stabbed on a projectile: the spear_mobs
     /// trigger counts only living entities among the stabbed.
     stabbed_projectiles: HashSet<(Option<u32>, u32)>,
+    /// End crystals are also excluded from the living-entity count.
+    stabbed_crystals: HashSet<(Option<u32>, u32)>,
     /// The other players the acting player's spear can reach this turn,
     /// taken from the hub before it (`spear_players`).
     stab_players: Vec<spear_players::StabPlayer>,
@@ -2996,9 +3023,9 @@ impl Game<'_> {
                     self.inventory.get(slot)?.as_ref()
                 }
             })
-            .and_then(|s| self.items().get(&s.item));
-        let item_use_speed = item_in_use.map(|i| i.use_speed);
-        let item_use_slows_sprint = item_in_use.is_some_and(|i| !i.can_sprint);
+            .map(|s| s.use_slowdown(self.items().get(&s.item)));
+        let item_use_speed = item_in_use.map(|(speed, _)| speed);
+        let item_use_slows_sprint = item_in_use.is_some_and(|(_, slows)| slows);
         let respiration = self.armor[0]
             .as_ref()
             .map_or(0, |s| s.enchantment_level("minecraft:respiration") as i32);
@@ -5545,6 +5572,10 @@ impl Game<'_> {
             // placed boat) joins before the entities tick.
             span("mods_joins_flush", || self.native_joins_flush(false, 0));
             span("lan_mark_synced", || self.lan_mark_synced());
+            // `ServerLevel.addDuringTeleport`: arrivals from an earlier-ticked
+            // level must join before both entity-pass cutoffs, so they tick
+            // here in the same server tick.
+            span("portal_arrivals", || self.tick_portal_arrivals());
             // `EntityTickList.forEach`: what joined before the entity pass
             // (function summons, dropped or dispensed items) ticks in it;
             // what joins during it waits for the next tick
@@ -5576,10 +5607,7 @@ impl Game<'_> {
                 self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))
             })?;
             horizon_client::spans::time("tick_cushions", || self.tick_cushions());
-            // ServerLevel.tick: the arrivals of this server tick are in the level
-            // (`addDuringTeleport`), and each vehicle handles its portal as its
-            // own tick opens.
-            span("portal_arrivals", || self.tick_portal_arrivals());
+            // Each vehicle handles its portal as its own tick opens.
             span("vehicle_portals", || self.handle_vehicle_portals());
             self.ordered_before(ordered_tick::Batch::Boats)?;
             horizon_client::spans::time("tick_boats", || self.tick_boats());
@@ -6482,14 +6510,15 @@ impl Game<'_> {
         // ProjectileUtil.getEntityHitResult also skips whatever shares the
         // camera entity's root vehicle chain: resolve that root and the
         // passenger links once for the whole pick.
-        let parents = self.vehicle_parents();
+        let camera_root = self.camera_root_vehicle();
+        let parents = self.vehicle_parents(camera_root);
         pick_entity::pick_mob_within(
             &self.mobs,
             eye,
             dir,
             reach,
             [self.riding, self.remote_camera_id()],
-            self.camera_root_vehicle(),
+            camera_root,
             &|id| parents.get(&id).copied(),
         )
     }
@@ -9709,7 +9738,7 @@ impl Game<'_> {
             self.client_particle_geometry(camera, alpha, fov_degrees, &mut entities);
         }
         let mut world_geometry = self.world_geometry.take().expect("view storage");
-        let g = self.fill_world_geometry(
+        let mut g = self.fill_world_geometry(
             title,
             camera.to_array(),
             view,
@@ -9721,13 +9750,25 @@ impl Game<'_> {
         // hitboxes (F3+G, F3+B) and mod rims in their usual order.
         let have_rims = lines.len() != fishing_end;
         let gizmo_count = g.lines.len();
-        lines.extend(g.lines);
+        // Without other lines the gizmos' list is the frame's: nothing to copy.
+        if lines.is_empty() {
+            std::mem::swap(&mut lines, &mut g.lines);
+        } else {
+            lines.append(&mut g.lines);
+        }
         if have_rims {
             lines[fishing_end..].rotate_right(gizmo_count);
         }
         let debug_lines_on_top = horizon_client::gizmos::camera_relative(&g.on_top, at, view);
         pr.lap("pr_debug");
         let debug_lines = horizon_client::gizmos::camera_relative(&lines, at, view);
+        // The larger of the two lists takes the next frame's gizmos.
+        lines.clear();
+        if lines.capacity() > g.lines.capacity() {
+            g.lines = lines;
+        }
+        g.on_top.clear();
+        self.gizmo_scratch = g;
         let colored_lights = if self.title.is_none() {
             visuals.finish(self, camera)
         } else {
@@ -11706,15 +11747,7 @@ impl Game<'_> {
                     if !exporting {
                         self.limit_frame(framerate_limit.value);
                     }
-                    let paused = self.pauses_game();
-                    if paused != self.pause {
-                        let mut cancel = false;
-                        self.native_client_pause_change_pre(paused, &mut cancel);
-                        if !cancel {
-                            self.pause = paused;
-                            self.native_client_pause_change_post(paused);
-                        }
-                    }
+                    self.update_pause_state();
                     self.service_integrated_lod_eviction();
                     if let Some(server) = &self.integrated {
                         server.set_paused(self.pause);
@@ -12051,6 +12084,7 @@ impl<'a> Game<'a> {
             view_arriving: false,
             release_when_settled: false,
             release_last_unload: None,
+            trimmed_at: Instant::now(),
             applied_far_distance: 0,
             options,
             command_harness_scheduled_tick_range: false,
@@ -12184,6 +12218,7 @@ impl<'a> Game<'a> {
             debug_renderers: Vec::new(),
             debug_renderers_version: None,
             debug_hitboxes: Vec::new(),
+            gizmo_scratch: Default::default(),
             hud_layer_next: None,
             hud_pass: Default::default(),
             hud_layers_drawn: Default::default(),
@@ -12296,6 +12331,7 @@ impl<'a> Game<'a> {
             shield_cooldown: 0,
             cooldowns: Default::default(),
             command_source: None,
+            command_source_eyes: None,
             command_damage_by_shulker_bullet: false,
             native_command_filter: false,
             titles: Default::default(),
@@ -12317,6 +12353,7 @@ impl<'a> Game<'a> {
             swings_started: 0,
             host_swings_sent: 0,
             predicted_swings: 0,
+            click_animations: Some(Default::default()),
             heights: Default::default(),
             sway: Default::default(),
             visible_hands: [(0, None), (0, None)],
@@ -12648,6 +12685,7 @@ impl<'a> Game<'a> {
             lan_kinetic_hits: Vec::new(),
             stabbed: HashMap::new(),
             stabbed_projectiles: HashSet::new(),
+            stabbed_crystals: HashSet::new(),
             stab_players: Vec::new(),
             player_stabs: Vec::new(),
             known_movement: Vec3::ZERO,

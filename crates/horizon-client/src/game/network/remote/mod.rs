@@ -945,6 +945,8 @@ pub(super) struct Remote {
     default_clock: Option<i32>,
     overworld_clock: Option<i32>,
     clock_game_time: i64,
+    /// The level the server's spawn (`Game::spawn`) is in: `RespawnData.dimension`.
+    pub(in crate::game) spawn_dimension: Option<String>,
     /// `ClientChunkCache.Storage`'s view centre (ClientboundSetChunkCacheCenterPacket).
     pub(in crate::game) chunk_center: (i32, i32),
     /// Ring-indexed slots mirroring `ClientChunkCache.Storage` eviction on slot reuse.
@@ -1336,6 +1338,25 @@ impl Game<'_> {
         r.entities
             .get(&id)
             .map_or(TrackedKind::Other, |t| tracked_kind(&t.kind))
+    }
+    /// The position in `mobs` of the mob or player a packet names. An entity tracked as a type
+    /// `spawn_entity` gives no `Mob` (an item, arrow, boat or minecart) answers `None` from its
+    /// type: `mob_index` keeps no slot for it, so asking there walks every mob.
+    pub(super) fn remote_mob_slot(&mut self, id: i32) -> Option<usize> {
+        if let Some(i) = self.mob_index.cached(&self.mobs, id as u32) {
+            return Some(i);
+        }
+        let mobless = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.entities.get(&id))
+            .is_some_and(|t| {
+                t.kind != "minecraft:player" && !self.res.mob_types().contains_key(&t.kind)
+            });
+        if mobless {
+            return None;
+        }
+        self.mob_index.find(&self.mobs, id as u32)
     }
     pub(super) fn client_attachment_entity_exists(&self, holder: Holder) -> bool {
         self.client_attachment_entity_exists_body(holder)

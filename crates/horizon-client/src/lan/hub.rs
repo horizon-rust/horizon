@@ -3833,6 +3833,9 @@ impl Hub {
             // ChunkMap.addEntity pairs a joining entity with the players there are; with none,
             // a later viewer pairs it from its state then, so nothing is kept for one.
             self.fresh_joined.remove(&self.config.dimension);
+            if let Some(level) = self.entities.get_mut(&self.config.dimension) {
+                level.trim();
+            }
             if !self
                 .guests
                 .iter()
@@ -5670,7 +5673,7 @@ impl Hub {
                     .then_some((mobs, severe))
             });
             if let Some((mobs, severe)) = pressure {
-                let older = g.sender.older_client;
+                let older = g.sender.client_release();
                 mob_flow::pace(&mut g.tracker, out, mobs, ticks, severe, older);
             } else {
                 mob_flow::flush(&mut g.tracker, out);

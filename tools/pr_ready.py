@@ -795,7 +795,7 @@ def plan(args, base, changed, crates_of, libraries, dependencies, review_base=No
     launcher_skip = None if launcher else "launcher untouched"
     for name, command in [("launcher rustfmt", "cargo fmt --check"),
                           ("launcher clippy", "python3 ../tools/ci/check_warnings.py cargo clippy --keep-going --all-targets --locked $features"),
-                          ("launcher tests", "cargo test --locked --lib --bins $features")]:
+                          ("launcher tests", "cargo test --locked --lib --bins --tests $features")]:
         home = f"\n{LAUNCHER_TEST_SCRATCH}" if name == "launcher tests" else ""
         steps.append(Step(name, f"cd launcher && {LAUNCHER_FEATURES}{home}\nin_shell {shlex.quote(command)}",
                           skip=launcher_skip, summary=tests_passed if name == "launcher tests" else None))
@@ -1236,7 +1236,7 @@ def run_windows(steps, verbose, environment=None, processes=None):
                        "--all-targets", "--locked"]
             cwd = ROOT / "launcher"
         elif step.name == "launcher tests":
-            command = ["cargo", "test", "--locked", "--lib", "--bins"]
+            command = ["cargo", "test", "--locked", "--lib", "--bins", "--tests"]
             cwd = ROOT / "launcher"
             scratch = tempfile.mkdtemp(prefix="horizon-launcher-tests-", dir=launcher_test_base())
             env.update({name: os.path.join(scratch, path) for name, path in LAUNCHER_TEST_HOME})
@@ -1333,7 +1333,19 @@ def finish(step, verbose):
     elif step.status == "fail":
         step.detail = (step.summary(step.output) if step.summary else "") or step.detail or "failed"
         if not verbose and step.output:
-            print("".join(step.output.splitlines(keepends=True)[-40:]), end="", file=sys.stderr)
+            lines = step.output.splitlines(keepends=True)
+            tail = 40
+            if step.name == "Python tests" and len(lines) > tail:
+                # unittest puts the case name before the traceback. Keep clipped
+                # headers, but don't repeat ones already visible in the tail.
+                headers = [line for i, line in enumerate(lines[:-tail])
+                           if i and lines[i - 1].startswith("===")
+                           and line.startswith(("FAIL: ", "ERROR: ", "UNEXPECTED SUCCESS: "))]
+                limit = 8
+                sys.stderr.writelines(headers[:limit])
+                if len(headers) > limit:
+                    print(f"... {len(headers) - limit} more test cases (use --verbose)", file=sys.stderr)
+            print("".join(lines[-tail:]), end="", file=sys.stderr)
     took = f" ({duration(step.seconds)})" if step.seconds is not None else ""
     print(f"  {step.name}: {step.status}{took}", file=sys.stderr, flush=True)
 
