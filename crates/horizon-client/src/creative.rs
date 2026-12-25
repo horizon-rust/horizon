@@ -1032,6 +1032,8 @@ impl Creative {
             .iter()
             .map(|p| p.namespaced_id())
             .collect();
+        let mut listed = HashSet::new();
+        let mut vanilla_additions = Vec::new();
         let mut tabs: Vec<_> = self
             .exported
             .iter()
@@ -1113,12 +1115,24 @@ impl Creative {
                     .filter(|(tab, _)| *tab == e.tab.id)
                     .flat_map(|(_, stacks)| stacks)
                     .filter(usable);
-                append_unique_stacks(&mut items, stacks, |_| {});
+                // Record declarations and hook additions before a pack can remove them.
+                // Neither should come back as a plain stack through the Search fallback.
+                if e.category && e.tab.page > 0 {
+                    listed.extend(items.iter().map(|stack| stack.item.clone()));
+                }
+                append_unique_stacks(&mut items, stacks.clone(), |stack| {
+                    listed.insert(stack.item.clone());
+                });
                 let mut tab = Tab {
                     items,
                     ..e.tab.header()
                 };
                 self.apply_pack(&mut tab);
+                if e.category && tab.page == 0 {
+                    vanilla_additions.extend(stacks.filter(|s| {
+                        self.pack.is_empty() || tab.items.iter().any(|t| same_components(t, s))
+                    }));
+                }
                 tab
             })
             .collect();
@@ -1257,14 +1271,6 @@ impl Creative {
                 }
             }
         }
-        // Start with the declarations, before a pack or hook can remove a variant.
-        // Removing the last stack must not turn it into a plain fallback item.
-        let mut listed: HashSet<_> = self
-            .exported
-            .iter()
-            .filter(|e| e.category && e.tab.page > 0)
-            .flat_map(|e| e.tab.items.iter().map(|stack| stack.item.clone()))
-            .collect();
         // CreativeModeTabs.bootstrap (SEARCH): vanilla already exported its searchable
         // stacks, including search-only variants. Visit the extra categories in tab order.
         let names: HashMap<_, _> = self
@@ -1272,13 +1278,6 @@ impl Creative {
             .iter()
             .map(|(s, name)| (s.item.as_ref(), name))
             .collect();
-        let vanilla_additions = tabs
-            .iter()
-            .zip(&self.exported)
-            .filter(|(tab, e)| e.category && tab.page == 0)
-            .flat_map(|(tab, _)| added.iter().filter(move |(id, _)| *id == tab.id))
-            .flat_map(|(_, items)| items)
-            .filter(usable);
         // Tags belong to the item. Build the lookup only when a variant needs it.
         let tags_by_item = std::cell::LazyCell::new(|| {
             let mut tags = HashMap::new();
@@ -1304,8 +1303,7 @@ impl Creative {
             }
             entry
         };
-        append_unique_stacks(&mut search_items, vanilla_additions, |stack| {
-            listed.insert(stack.item.clone());
+        append_unique_stacks(&mut search_items, vanilla_additions.into_iter(), |stack| {
             search_index.push(index_stack(stack));
         });
         let mut search_edits = &[][..];
@@ -2621,23 +2619,24 @@ mod tests {
         }
     }
 
+    struct RemoveRuby(&'static str);
+    impl crate::pack_hooks::TabModifier for RemoveRuby {
+        fn aims_at(&self, tab: &str) -> bool {
+            tab == self.0
+        }
+        fn apply(&self, items: &mut Vec<String>, _: &dyn Fn(&str, &str) -> bool) {
+            items.retain(|id| id != "gems:ruby");
+        }
+        fn icon(&self) -> Option<&str> {
+            None
+        }
+        fn name(&self) -> Option<&serde_json::Value> {
+            None
+        }
+    }
+
     #[test]
     fn pack_removal_does_not_replace_a_declared_variant_with_a_plain_item() {
-        struct RemoveRuby;
-        impl crate::pack_hooks::TabModifier for RemoveRuby {
-            fn aims_at(&self, tab: &str) -> bool {
-                tab == "gems:stones"
-            }
-            fn apply(&self, items: &mut Vec<String>, _: &dyn Fn(&str, &str) -> bool) {
-                items.retain(|id| id != "gems:ruby");
-            }
-            fn icon(&self) -> Option<&str> {
-                None
-            }
-            fn name(&self) -> Option<&serde_json::Value> {
-                None
-            }
-        }
         let mut c = Creative::from_json(&serde_json::json!({
             "mod_items":[["gems:ruby","Ruby"],["gems:amber","Amber"]],
             "tabs":[
@@ -2647,8 +2646,33 @@ mod tests {
                 ]}
             ]
         })).unwrap();
-        c.set_pack_modifiers(vec![Box::new(RemoveRuby)]);
+        c.set_pack_modifiers(vec![Box::new(RemoveRuby("gems:stones"))]);
         assert_eq!(c.search_items(), [ItemStack::new("gems:amber", 1)]);
+    }
+
+    #[test]
+    fn pack_removal_keeps_hook_variants_and_plain_replacements_out_of_search() {
+        for (id, page) in [("gems:stones", 1), ("minecraft:ingredients", 0)] {
+            let mut c = Creative::from_json(&serde_json::json!({
+                "mod_items":[["gems:ruby","Ruby"],["gems:amber","Amber"]],
+                "tabs":[
+                    {"type":"SEARCH","items":[]},
+                    {"id":id,"type":"CATEGORY","page":page,"items":[]}
+                ]
+            }))
+            .unwrap();
+            let mut ruby = ItemStack::new("gems:ruby", 1);
+            ruby.data_mut().custom_name = Some(Tag::String("Polished".into()));
+            c.build(
+                false,
+                vec![(id.into(), vec![ruby.clone()])],
+                &Names::default(),
+            );
+            let amber = ItemStack::new("gems:amber", 1);
+            assert_eq!(c.search_items(), [ruby, amber.clone()], "{id}");
+            c.set_pack_modifiers(vec![Box::new(RemoveRuby(id))]);
+            assert_eq!(c.search_items(), [amber], "{id}");
+        }
     }
 
     #[test]
