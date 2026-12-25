@@ -2113,7 +2113,7 @@ impl Game<'_> {
                 if damage >= 0.0 {
                     g.hurt_player_by("minecraft:ender_pearl", damage);
                 }
-                true
+                g.player.as_ref().is_some_and(|p| !p.health.dead_or_dying())
             })
             .unwrap_or(false);
         if !taken {

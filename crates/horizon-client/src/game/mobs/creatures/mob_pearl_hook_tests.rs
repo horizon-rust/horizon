@@ -64,6 +64,11 @@ impl Hooks for PlayerPearlProbe {
         if let Some(pearl) = self.1 {
             assert_eq!(event.pearl, pearl);
         }
+        if self.0.load(Ordering::SeqCst) == 5 {
+            assert_eq!(event.hit_entity, Some(111));
+            event.damage = 40.0;
+            return Flow::Continue;
+        }
         // What the pearl hit: the block and its face, no entity.
         assert_eq!(event.hit_entity, None);
         assert_eq!(
@@ -296,6 +301,11 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
             let mut pearl = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Player));
             pearl.id = 70;
             pearl.previous = at;
+            let block = Hit::Block {
+                pos: [6, 75, 6],
+                at,
+                face: [0, 1, 0],
+            };
             for (step, want) in [
                 (0, [3.0, 64.0, 5.0]),
                 (1, [12.0, 80.0, -4.0]),
@@ -306,16 +316,7 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
                         .unwrap();
                 }
                 mode.store(step, Ordering::SeqCst);
-                game.land_far_pearl(
-                    &pearl,
-                    Hit::Block {
-                        pos: [6, 75, 6],
-                        at,
-                        face: [0, 1, 0],
-                    },
-                    12,
-                )
-                .unwrap();
+                game.land_far_pearl(&pearl, block, 12).unwrap();
                 game.run_region_tasks();
                 if step == 3 {
                     assert_eq!(mode.load(Ordering::SeqCst), 4, "sleeping thrower's hook");
@@ -324,6 +325,23 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
                 assert_eq!(guest.position, want);
                 assert_eq!(guest.motion.as_ref().unwrap().health.health(), 20.0);
             }
+
+            // A crystal vanishes on impact. The hook still sees its ID and
+            // sets lethal damage, so the owner cannot be handed off.
+            game.as_guest(12, |g| g.sleeping = None).unwrap();
+            mode.store(5, Ordering::SeqCst);
+            game.crystals
+                .push(crate::game::dragon::Crystal::new(111, at, false, 0));
+            let hit = Hit::Entity {
+                who: Who::Mob(crate::game::dragon::CRYSTAL_IDS),
+                at,
+            };
+            game.land_far_pearl(&pearl, hit, 12).unwrap();
+            assert!(game.crystals.is_empty());
+            game.run_region_tasks();
+            let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+            assert!(guest.motion.as_ref().unwrap().health.dead_or_dying());
+            assert_eq!(guest.position, [12.0, 80.0, -4.0]);
         });
     });
 }
