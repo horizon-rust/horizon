@@ -16,7 +16,10 @@ compile=$!
 RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod wasm-std "$std" &
 stdlib=$!
 status=0
-(cd crates/horizon-mod-wasm/tests/extension-pair && RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod build --wasm) || status=$?
+# The staged workspace misses the root profile's optimizations for the API
+# generator. Speed up its host build scripts without changing the guest profile.
+(cd crates/horizon-mod-wasm/tests/extension-pair &&
+  CARGO_PROFILE_HORIZON_WASM_BUILD_OVERRIDE_OPT_LEVEL=1 RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod build --wasm) || status=$?
 wait "$stdlib" || status=$?
 wait "$compile" || status=$?
 if [ "$status" -ne 0 ]; then exit "$status"; fi

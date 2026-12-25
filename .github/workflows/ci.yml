@@ -656,6 +656,7 @@ jobs:
       - name: Install Rust toolchain, the ALSA and udev headers the client links against, and the mold linker
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+          SCCACHE_SHARED_ONLY: "1"
         run: tools/ci/install_rust.sh libasound2-dev libudev-dev mold
       - name: Our runners as GitHub's (a default Rust toolchain)
         run: rustup default stable
@@ -777,6 +778,7 @@ jobs:
       - name: Install Rust toolchain, the ALSA and udev headers the client links against, and the mold linker
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+          SCCACHE_SHARED_ONLY: "1"
         run: tools/ci/install_rust.sh libasound2-dev libudev-dev mold
       - name: Our runners as GitHub's (a default Rust toolchain)
         run: rustup default stable
