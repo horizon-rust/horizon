@@ -709,6 +709,32 @@ pub(super) fn player_slot_map(
     }
     slots
 }
+/// What a player holds and wears, in the order `EntityView::equipment` keeps:
+/// the hands, then head to feet.
+fn worn_views(
+    held: Option<&ItemStack>,
+    offhand: Option<&ItemStack>,
+    armor: &[Option<ItemStack>; 4],
+    defaults: &std::collections::HashMap<String, horizon_core::nbt::Compound>,
+) -> [Option<ItemView>; 7] {
+    let mut views: [Option<ItemView>; 7] = Default::default();
+    let worn = armor.iter().map(Option::as_ref);
+    for (view, stack) in views.iter_mut().zip([held, offhand].into_iter().chain(worn)) {
+        *view = stack.map(|s| item_view(s, defaults));
+    }
+    views
+}
+/// A player's active effects as `EntityPredicate` sees them.
+fn effect_views(effects: &horizon_client::effects::PlayerEffects) -> Vec<adv::EffectView> {
+    let view = |e: &horizon_client::effects::EffectInstance| adv::EffectView {
+        id: horizon_client::brewing::namespaced(e.id).to_owned(),
+        amplifier: e.amplifier,
+        duration: e.duration,
+        ambient: e.ambient,
+        visible: e.visible,
+    };
+    effects.list.iter().map(view).collect()
+}
 impl Game<'_> {
     fn adv_path(&self) -> Option<std::path::PathBuf> {
         Some(super::stats::player_json(
@@ -875,6 +901,7 @@ impl Game<'_> {
                 // `isOnFire` (its fire ticks: players are not fire immune), `isSwimming` (the shared flag
                 // `updateSwimming` sets) and `isInWater` (`wasTouchingWater`).
                 let body = g.motion.as_deref();
+                let defaults = &self.items().component_defaults;
                 EntityView {
                     kind: self.target_type(t),
                     position: g.position,
@@ -904,6 +931,23 @@ impl Game<'_> {
                             _ => "survival",
                         }
                         .to_owned(),
+                    ),
+                    equipment: worn_views(
+                        g.inventory.get(g.selected).and_then(Option::as_ref),
+                        g.offhand.as_ref(),
+                        &g.armor,
+                        defaults,
+                    ),
+                    effects: effect_views(&g.effects),
+                    slots: player_slot_map(
+                        &g.inventory,
+                        g.selected,
+                        &g.armor,
+                        &g.offhand,
+                        &g.carried,
+                        &g.craft_grid,
+                        2,
+                        defaults,
                     ),
                     ..EntityView::default()
                 }
@@ -1021,18 +1065,7 @@ impl Game<'_> {
     /// levitation) does not grant on that hit: the trigger belongs inside
     /// `hurtServer`, before the post-hit effects.
     pub(in crate::game) fn player_effect_views(&self) -> Vec<adv::EffectView> {
-        self.potions
-            .effects
-            .list
-            .iter()
-            .map(|e| adv::EffectView {
-                id: horizon_client::brewing::namespaced(e.id).to_owned(),
-                amplifier: e.amplifier,
-                duration: e.duration,
-                ambient: e.ambient,
-                visible: e.visible,
-            })
-            .collect()
+        effect_views(&self.potions.effects)
     }
     /// [`Self::player_entity`] for `trigger`'s criteria: what the player
     /// looks at, and its level, statistics, advancements and recipes, only
@@ -1112,19 +1145,12 @@ impl Game<'_> {
         let Some(p) = self.player.as_ref() else {
             return EntityView::default();
         };
-        let mut eq: [Option<ItemView>; 7] = Default::default();
-        eq[0] = self
-            .held()
-            .map(|s| item_view(s, &self.items().component_defaults));
-        eq[1] = self
-            .offhand
-            .as_ref()
-            .map(|s| item_view(s, &self.items().component_defaults));
-        for (i, a) in self.armor.iter().enumerate() {
-            eq[2 + i] = a
-                .as_ref()
-                .map(|s| item_view(s, &self.items().component_defaults));
-        }
+        let eq = worn_views(
+            self.held(),
+            self.offhand.as_ref(),
+            &self.armor,
+            &self.items().component_defaults,
+        );
         let vehicle = self.riding.and_then(|id| {
             self.mobs
                 .iter()
