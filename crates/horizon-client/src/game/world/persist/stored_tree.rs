@@ -43,7 +43,10 @@ pub(super) fn merge(
     }
     let mut written = Uuids::default();
     if stored.keys().any(|key| !held.contains(key)) {
-        for (_, tags) in chunks.iter().filter(|(key, _)| !skipped(*key)) {
+        for (key, tags) in chunks.iter() {
+            if skipped(*key) || (held.contains(key) && merge_keys.contains(key)) {
+                continue;
+            }
             for tag in tags {
                 collect_tag_uuids(tag, &mut written);
             }
@@ -206,15 +209,15 @@ mod tests {
     ) -> HashMap<ChunkKey, Vec<Tag>> {
         let mut disk: HashMap<_, _> = stored.iter().cloned().collect();
         let mut chunks = live.to_vec();
-        let unheld = if b_held {
-            HashSet::from([A])
+        let (unheld, held) = if b_held {
+            (HashSet::from([A]), HashSet::from([B]))
         } else {
-            HashSet::from([A, B])
+            (HashSet::from([A, B]), HashSet::new())
         };
         merge(
             &mut chunks,
             &unheld,
-            &HashSet::new(),
+            &held,
             |key| {
                 if broken == Some(key) {
                     return Err("unreadable".into());
@@ -225,6 +228,22 @@ mod tests {
         );
         disk.extend(chunks.into_iter().filter(|(key, _)| broken != Some(*key)));
         disk
+    }
+
+    #[test]
+    fn a_repaired_column_is_merged_separately() {
+        let cow = entity(COW, vec![]);
+        let horse = entity(HORSE, vec![]);
+        let mut chunks = vec![(A, vec![horse.clone()]), (B, vec![cow.clone()])];
+        let failed = merge(
+            &mut chunks,
+            &HashSet::from([A, B]),
+            &HashSet::from([B]),
+            |key| Ok(if key == A { vec![cow.clone()] } else { vec![] }),
+            |_| false,
+        );
+        assert!(failed.is_empty());
+        assert_eq!(chunks[0], (A, vec![cow, horse]));
     }
 
     /// The zombie on the horse in A; one of them is back in A at the stop, the other one in B.
