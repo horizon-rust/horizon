@@ -477,13 +477,17 @@ the timer. Fade times default to 10, 70 and 20 ticks; a negative value in
 `drawn_text(kind, text)` is asked for each text just before it is drawn: Tab list names, `list` objective numbers,
 header and footer; the sidebar's title, lines and the number or text beside them; and text display entities. `kind` is
 a `DrawnTextKind`; match it with a `_` arm, more may be added. `text` is a component tree (a name is often a team
-prefix, the name and a suffix), so look in `children` too.
+prefix, the name and a suffix), so look in `children` too, and in a translation's `arguments`. A call does not mean the
+text ends up on screen: a spectator's Tab score, or a text display culled at its glyphs, can still be asked about.
 
 ```rust
 fn drawn_text(&self, _: &dyn ClientHost, event: &mut DrawnTextEvent<'_>) {
     fn hide(text: &mut mod_api::Text) {
-        if let mod_api::text::TextContent::Literal(s) = &mut text.content {
-            *s = s.replace("Steve", "Alex");
+        use mod_api::text::TextContent;
+        match &mut text.content {
+            TextContent::Literal(s) => *s = s.replace("Steve", "Alex"),
+            TextContent::Translatable { arguments, .. } => arguments.iter_mut().for_each(hide),
+            _ => {}
         }
         text.children.iter_mut().for_each(hide);
     }

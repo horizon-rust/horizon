@@ -465,9 +465,11 @@ impl Game<'_> {
             if shown.is_empty() || !self.display_in_view(camera, position, &display.data, scale) {
                 continue;
             }
-            let mut text = (*shown).clone();
+            // Legacy `§` codes reach the mods as styles, as in the Tab list and sidebar.
+            let input = shown.resolved();
+            let mut text = (*input).clone();
             self.drawn_text(mod_api::DrawnTextKind::TextDisplay, &mut text);
-            if text != *shown {
+            if text != *input {
                 replaced.insert(id, std::sync::Arc::new(text));
             }
         }
@@ -997,6 +999,15 @@ mod tests {
             }
         }
 
+        struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+        #[mod_api::__subscriptions]
+        impl Hooks for Recorder {
+            fn drawn_text(&self, _: &dyn ClientHost, event: &mut DrawnTextEvent<'_>) {
+                self.0.lock().unwrap().push(format!("{:?}", event.text));
+            }
+        }
+
         with_client_game(|game| {
             let mut display = RemoteTextDisplay::new(Shows::Text, [0.0, 0.0, -5.0], 0.0);
             display.metadata(&[(
@@ -1011,13 +1022,39 @@ mod tests {
                 game.text_display_geometry(glam::DVec3::ZERO, 1.0, &mut normal, &mut through);
                 let display = &game.text_displays[&1];
                 assert_eq!(display.shown.text.plain(), "Zed");
-                display.lines.as_ref().unwrap().lines.width
+                let width = display.lines.as_ref().unwrap().lines.width;
+                (width, normal.len() + through.len())
             };
             let stock = width(game);
             let mods = vec![ModEntry::new("longer", Box::new(Longer))].into();
             let replaced = mod_platform::testing::with_mods(mods, || width(game));
-            assert!(replaced > stock * 3.0, "{replaced} against {stock}");
+            assert!(replaced.0 > stock.0 * 3.0, "{replaced:?} against {stock:?}");
+            assert!(replaced.1 > stock.1, "{replaced:?} against {stock:?}");
             assert_eq!(width(game), stock);
+
+            // A component's `§` codes reach the mods as styles, and an answer left alone
+            // replaces nothing.
+            let legacy = horizon_core::nbt::Tag::compound([(
+                "text",
+                horizon_core::nbt::Tag::String("§cZed".into()),
+            )]);
+            let display = game.text_displays.get_mut(&1).unwrap();
+            display.metadata(&[(23, 5, Value::Text(legacy))]);
+            display.tick();
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mods = vec![ModEntry::new("recorder", Box::new(Recorder(seen.clone())))].into();
+            mod_platform::testing::with_mods(mods, || {
+                let scale = game.view_scale();
+                let replaced = game.replaced_display_texts(glam::DVec3::ZERO, 1.0, scale);
+                assert!(replaced.is_empty());
+            });
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert!(
+                seen[0].contains("Zed") && !seen[0].contains('§'),
+                "{}",
+                seen[0]
+            );
         });
     }
 }
