@@ -514,6 +514,14 @@ class ServerBenchWorldTests(unittest.TestCase):
         # Bots on another machine need the server to listen beyond this one.
         self.assertEqual(tomllib.loads(harden_toml(text, bots_via=True))['server']['bind'], '')
 
+    def test_cloning_players_requires_a_source_world(self):
+        with self.assertRaises(SystemExit) as error:
+            parse_args(['--clone-players'])
+        self.assertEqual(error.exception.code, 2)
+        args = parse_args(['--clone-players', '--world', 'source'])
+        self.assertTrue(args.clone_players)
+        self.assertEqual(args.world, Path('source'))
+
     def test_a_world_is_copied_whole_and_without_its_lock(self):
         from tools.server_bench import copy_world
         with tempfile.TemporaryDirectory() as tmp:
