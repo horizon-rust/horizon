@@ -6482,14 +6482,15 @@ impl Game<'_> {
         // ProjectileUtil.getEntityHitResult also skips whatever shares the
         // camera entity's root vehicle chain: resolve that root and the
         // passenger links once for the whole pick.
-        let parents = self.vehicle_parents();
+        let camera_root = self.camera_root_vehicle();
+        let parents = self.vehicle_parents(camera_root);
         pick_entity::pick_mob_within(
             &self.mobs,
             eye,
             dir,
             reach,
             [self.riding, self.remote_camera_id()],
-            self.camera_root_vehicle(),
+            camera_root,
             &|id| parents.get(&id).copied(),
         )
     }
