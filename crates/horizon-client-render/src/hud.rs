@@ -4383,7 +4383,6 @@ pub struct HudRenderer {
     cit_glint: Option<cit_glint::CitGlintPass>,
     uniform: wgpu::Buffer,
     buffer: wgpu::Buffer,
-    capacity: u64,
     format: wgpu::TextureFormat,
     coverage: bool,
     atlas_view: wgpu::TextureView,
@@ -4706,7 +4705,6 @@ impl HudRenderer {
             cit_glint: None,
             uniform,
             buffer,
-            capacity,
             format,
             coverage,
             atlas_view: view.clone(),
@@ -4869,9 +4867,34 @@ impl HudRenderer {
             }
         }
     }
-    /// Stage the batch's atlas patches, vertices and uniform: before the
-    /// frame's first pass, so the copies share one command buffer.
-    pub fn prepare(
+    /// Before taking a swapchain image or staging uploads, ensure the batch fits. The
+    /// buffer itself records capacity, so a failed growth leaves the old size intact.
+    #[must_use]
+    pub(crate) fn reserve_vertices(&mut self, device: &wgpu::Device, count: usize) -> bool {
+        use crate::gfx::frame_targets::{Kind, checked};
+
+        let stride = std::mem::size_of::<HudVertex>() as u64;
+        let count = count as u64;
+        if count * stride <= self.buffer.size() {
+            return true;
+        }
+        let Some(buffer) = checked(device, Kind::Buffers, || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("HUD vertices"),
+                size: count.next_power_of_two() * stride,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        }) else {
+            return false;
+        };
+        self.buffer = buffer;
+        true
+    }
+
+    /// After `reserve_vertices`, stage the batch's atlas patches, vertices and uniform:
+    /// before the frame's first pass, so the copies share one command buffer.
+    pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         uploads: &mut crate::gfx::upload::Uploads,
@@ -4886,16 +4909,9 @@ impl HudRenderer {
             return;
         }
         self.prepare_font_groups(device);
-        let count = batch.vertices.len() as u64;
-        if count > self.capacity {
-            self.capacity = count.next_power_of_two();
-            self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("HUD vertices"),
-                size: self.capacity * std::mem::size_of::<HudVertex>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
+        debug_assert!(
+            std::mem::size_of_val(batch.vertices.as_slice()) as u64 <= self.buffer.size()
+        );
         uploads.buffer(
             encoder,
             &self.buffer,

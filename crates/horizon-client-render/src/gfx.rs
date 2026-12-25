@@ -2083,6 +2083,35 @@ fn should_defer_sky(s: SkyDeferral) -> bool {
         && !s.core_sky_draws_sunrise
 }
 
+/// Texture inputs for a new renderer. The mip chains may already have been prepared
+/// on a worker; otherwise the renderer builds them from these same pixels.
+pub struct RendererTextures<'a> {
+    pub sprite_pixels: &'a [u8],
+    pub sprite_size: u32,
+    pub sprite_minimum_size: u32,
+    pub layers: u32,
+    pub sprite_mips: &'a [crate::mipmap::Settings],
+    pub animations: &'a [SpriteAnimation],
+    pub hud_atlas: (&'a [u8], u32, u32),
+    pub glint: (&'a [u8], u32, u32),
+    pub glint_armor: (&'a [u8], u32, u32),
+    pub forcefield: (&'a [u8], u32),
+    pub panorama_faces: Arc<panorama::Faces>,
+    pub prepared: Option<PreparedTextures>,
+}
+
+/// Device and frame choices at startup or resource reload.
+pub struct RendererOptions<'a> {
+    pub offscreen: bool,
+    pub api: GraphicsApi,
+    pub translucent_batching: bool,
+    pub shader_pack: bool,
+    pub pack_starts_wide: bool,
+    pub settings: &'a crate::graphics::Graphics,
+    pub request: FrameRequest,
+    pub display: DisplayReading,
+}
+
 pub struct Renderer {
     /// The last frame's world warp (`Frame::world_warp`), for culls made outside its draw.
     world_warp: Option<WorldWarp>,
@@ -2365,7 +2394,6 @@ pub struct Renderer {
     /// Ordinary-stream cuts for `prepared_draws`, filled once per frame.
     prepared_cuts: Vec<u32>,
     prepared_ranges: Vec<prepared_model::OrderedSpan>,
-    prepared_uploaded: Vec<PreparedModelInstance>,
     prepared_instance_buffer: wgpu::Buffer,
     prepared_instance_capacity: u64,
     /// The entity resources with the hand's projection (`hand_globals`).
@@ -3542,10 +3570,10 @@ impl Renderer {
             .map(|models| models.generation())
     }
 
-    /// This frame's prepared copies, in entity-stream order. The stored list keeps its capacity.
-    pub fn stage_prepared_draws(&mut self, draws: &[PreparedModelDraw]) {
-        self.prepared_draws.clear();
-        self.prepared_draws.extend_from_slice(draws);
+    /// Hand off this frame's draws in entity-stream order, returning the previous allocation.
+    pub fn stage_prepared_draws(&mut self, draws: &mut Vec<PreparedModelDraw>) {
+        std::mem::swap(&mut self.prepared_draws, draws);
+        draws.clear();
     }
 
     /// Whether blocks staged as instances are drawn like their vertices in the entity stream:
@@ -3587,29 +3615,34 @@ impl Renderer {
 
     pub async fn new<'a>(
         window: impl Into<RendererWindow<'a>>,
-        offscreen: bool,
-        sprite_pixels: &[u8],
-        sprite_size: u32,
-        sprite_minimum_size: u32,
-        layers: u32,
-        sprite_mips: &[crate::mipmap::Settings],
-        animations: &[SpriteAnimation],
-        hud_atlas: (&[u8], u32, u32),
-        glint: (&[u8], u32, u32),
-        glint_armor: (&[u8], u32, u32),
-        forcefield: (&[u8], u32),
-        panorama_faces: Arc<panorama::Faces>,
-        prepared: Option<PreparedTextures>,
         previous: Option<&Self>,
-        api: GraphicsApi,
-        translucent_batching: bool,
-        (shader_pack, pack_starts_wide): (bool, bool),
-        // The settings and the pack's `request` pick the frame (`output::resolve_frame`),
-        // with what this window's display reported to the renderer before (`display`).
-        settings: &crate::graphics::Graphics,
-        request: output::FrameRequest,
-        display: output::DisplayReading,
+        textures: RendererTextures<'_>,
+        options: RendererOptions<'_>,
     ) -> Result<Self> {
+        let RendererTextures {
+            sprite_pixels,
+            sprite_size,
+            sprite_minimum_size,
+            layers,
+            sprite_mips,
+            animations,
+            hud_atlas,
+            glint,
+            glint_armor,
+            forcefield,
+            panorama_faces,
+            prepared,
+        } = textures;
+        let RendererOptions {
+            offscreen,
+            api,
+            translucent_batching,
+            shader_pack,
+            pack_starts_wide,
+            settings,
+            request,
+            display,
+        } = options;
         shader_loop_proofs();
         let mut target = window.into();
         let Opened {
@@ -6102,7 +6135,6 @@ impl Renderer {
             block_draws: None,
             prepared_cuts: Vec::new(),
             prepared_ranges: Vec::new(),
-            prepared_uploaded: Vec::new(),
             prepared_instance_buffer,
             prepared_instance_capacity,
             static_entity_group,
@@ -8045,7 +8077,9 @@ impl Renderer {
         if self.device_lost() {
             return Err("the graphics device was lost".into());
         }
-        if !matches!(rendered, Ok(true)) && !frame.hud.patches.is_empty() {
+        let (presented, replay) =
+            frame_targets::finish_frame(rendered, scaled.is_some(), &frame.hud.patches);
+        if !replay.is_empty() {
             let section_copies = self.section_copies.take();
             let has_section_copies = section_copies.is_some();
             let mut encoder = section_copies.unwrap_or_else(|| {
@@ -8055,7 +8089,7 @@ impl Renderer {
                     })
             });
             self.hud
-                .upload_patches(&mut self.uploads, &mut encoder, &frame.hud.patches);
+                .upload_patches(&mut self.uploads, &mut encoder, replay);
             self.uploads.finish(&encoder);
             if has_section_copies {
                 self.section_copy_bytes = 0;
@@ -8065,8 +8099,7 @@ impl Renderer {
         } else if let Some(copies) = self.take_section_copies() {
             self.queue.submit([copies]);
         }
-        // A scaled screenshot's frame never reached the window.
-        rendered.map(|drawn| drawn && scaled.is_none())
+        presented
     }
     /// Why the last frame was not drawn; `None` when it was (#19436).
     pub fn not_drawn(&self) -> Option<NotDrawn> {
@@ -8174,43 +8207,8 @@ impl Renderer {
         self.world_post.scale = scale;
         drawn
     }
-    /// `checks`: the error scopes of a scaled screenshot's frame, checked before its PNG is written.
-    /// `output`: what this frame is drawn for, the window's output or a screenshot's.
-    fn draw_frame(
-        &mut self,
-        frame: &Frame,
-        checks: Option<GpuChecks>,
-        output: output::EffectiveOutput,
-    ) -> Result<bool> {
-        debug_assert_eq!(output.encoding, self.hdr.as_ref().map(|hdr| hdr.output));
-        // Its steps as spans (HORIZON_SPIKES): each lap names the step that just ended.
-        let mut laps = crate::spans::laps();
-        let landing = Instant::now();
-        self.land_frame();
-        // Waiting for the previous frame (offscreen: at most two on the GPU), not work.
-        let landed = landing.elapsed();
-        self.queue.take_waited();
-        // The last frame, landed now, given up on the submit thread or not (#13624).
-        if self.queue.copies_lost() {
-            panic!(
-                "Horizon renderer: video memory is full: the section copies could not be                  submitted, and their terrain cannot be drawn again (#13624)"
-            );
-        }
-        let lost_there = self.queue.take_lost();
-        if std::mem::take(&mut self.handed_off) && !lost_there {
-            self.given_up = 0;
-        }
-        if lost_there {
-            self.upload_handed_patches();
-            self.frame_lost = true;
-            self.frame_given_up();
-        }
-        if std::mem::take(&mut self.frame_lost) {
-            self.upload_again();
-        }
-        if let Some(rt) = &mut self.ray_scene {
-            rt.begin_frame();
-        }
+    /// Set up frame history and retire unused terrain pages before acquiring a surface.
+    fn prepare_frame_layout(&mut self, frame: &Frame) {
         // A GUI-only interval interrupts world history even if the surface refuses its frame.
         if frame.gui_only && !self.gui_only {
             self.world_post.reset_temporal_sequence();
@@ -8252,14 +8250,136 @@ impl Renderer {
         if let Some(mesh_terrain) = &mut self.mesh_terrain {
             mesh_terrain.store.trim(|page| self.arena.has_page(page));
         }
+    }
+
+    /// Decide whether the present thread owns this frame, and stop it before a direct draw.
+    fn prepare_frame_generation(&mut self, frame: &Frame) -> bool {
+        // Frame generation: its present thread acquires and presents, this frame draws
+        // into frames of its own. Not over menus that blur the frame, a shader pack's own post
+        // passes (an Iris-style pack's; a native pack draws inside the frame's passes, so the
+        // offscreen frames carry it and it is allowed unless HORIZON_FRAMEGEN_NATIVE_PACK=0),
+        // HDR output without the HUD's layer (or the float frame HDR was started with) or
+        // the title screen.
+        let fg = !frame.gui_only
+            && self.frame_export.is_none()
+            && self.frame_gen.on
+            && self.frame_gen.supported
+            && !(self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room)
+            // Without HDR, the frame is the surface's format, except a native pack's float
+            // frame, which draws through a readback stand-in.
+            && (self.hdr.as_ref()).map_or(
+                self.executor.is_some()
+                    || self.output.frame.format == self.config.format.remove_srgb_suffix(),
+                hdr::Hdr::layered,
+            )
+            && !frame.title
+            && frame.menu_blur.is_none()
+            && frame.hud.blur_regions(0..u32::MAX).next().is_none()
+            && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
+            && (self.executor.is_none() || frame_gen::native_pack_allowed())
+            && (self.surface.is_none()
+                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
+        // Why frame generation stayed off while the player asked for it, once per
+        // condition change: a wrong-looking refusal is otherwise invisible.
+        if !fg && self.frame_gen.on && self.frame_export.is_none() && !frame.title {
+            let reason = if !self.frame_gen.supported {
+                Some("this GPU/backend does not support frame generation compute")
+            } else if self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room {
+                None // Its own state; it said so when it changed.
+            } else if self.hdr.as_ref().is_some_and(|h| !h.layered()) {
+                Some("HDR output without the HUD's layer")
+            } else if self.hdr.is_none()
+                && self.executor.is_none()
+                && self.output.frame.format != self.config.format.remove_srgb_suffix()
+            {
+                Some("the float frame HDR was started with")
+            } else if frame.menu_blur.is_some()
+                || frame.hud.blur_regions(0..u32::MAX).next().is_some()
+            {
+                None // Transient: the pause menu's blur, or a mod's region blur.
+            } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
+                Some("a shaders/ pack's own post passes")
+            } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
+                Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
+            } else if !(self.surface.is_none()
+                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST))
+            {
+                Some("the surface cannot be copied to")
+            } else {
+                None
+            };
+            if let Some(reason) = reason
+                && self.frame_gen.logged_refusal.as_deref() != Some(reason)
+            {
+                log::info!("Horizon renderer: frame generation off while enabled ({reason})");
+                self.frame_gen.logged_refusal = Some(reason.to_owned());
+            }
+        }
+        if fg {
+            self.frame_gen.logged_refusal = None;
+        } else {
+            self.frame_gen.stop();
+        }
+        fg
+    }
+
+    /// `checks`: the error scopes of a scaled screenshot's frame, checked before its PNG is written.
+    /// `output`: what this frame is drawn for, the window's output or a screenshot's.
+    fn draw_frame(
+        &mut self,
+        frame: &Frame,
+        checks: Option<GpuChecks>,
+        output: output::EffectiveOutput,
+    ) -> Result<bool> {
+        debug_assert_eq!(output.encoding, self.hdr.as_ref().map(|hdr| hdr.output));
+        // Its steps as spans (HORIZON_SPIKES): each lap names the step that just ended.
+        let mut laps = crate::spans::laps();
+        let landing = Instant::now();
+        self.land_frame();
+        // Waiting for the previous frame (offscreen: at most two on the GPU), not work.
+        let landed = landing.elapsed();
+        self.queue.take_waited();
+        // The last frame, landed now, given up on the submit thread or not (#13624).
+        if self.queue.copies_lost() {
+            panic!(
+                "Horizon renderer: video memory is full: the section copies could not be                  submitted, and their terrain cannot be drawn again (#13624)"
+            );
+        }
+        let lost_there = self.queue.take_lost();
+        if std::mem::take(&mut self.handed_off) && !lost_there {
+            self.given_up = 0;
+        }
+        if lost_there {
+            self.upload_handed_patches();
+            self.frame_lost = true;
+            self.frame_given_up();
+        }
+        if std::mem::take(&mut self.frame_lost) {
+            self.upload_again();
+        }
+        if let Some(rt) = &mut self.ray_scene {
+            rt.begin_frame();
+        }
+        self.prepare_frame_layout(frame);
         if self.suspended {
             return self.refuse(NotDrawn::Suspended);
         }
         // A window frame without the room for a target it draws into is skipped before it takes
         // a swapchain image, and tried again on the next (#13624). A scaled screenshot's frame
         // is under its own scopes (`checks`), which take it again at half the size.
+        frame_targets::begin_frame();
+        if !self
+            .hud
+            .reserve_vertices(&self.device, frame.hud.vertices.len())
+        {
+            if checks.is_some() {
+                self.screenshot_halvings += 1;
+                return self.refuse(NotDrawn::ScreenshotNoMemory);
+            }
+            self.frame_given_up();
+            return self.refuse(NotDrawn::NoRoom);
+        }
         if checks.is_none() {
-            frame_targets::begin_frame();
             if self.depth.is_none() && !self.remake_depth() {
                 // The over-pack depth is window-sized too: let go of it before trying again.
                 if let Some(primitives) = &mut self.pack_primitives {
@@ -8333,72 +8453,7 @@ impl Renderer {
             self.surface_unconfigured = false;
         }
         laps.lap("r_prepare");
-        // Frame generation: its present thread acquires and presents, this frame draws
-        // into frames of its own. Not over menus that blur the frame, a shader pack's own post
-        // passes (an Iris-style pack's; a native pack draws inside the frame's passes, so the
-        // offscreen frames carry it and it is allowed unless HORIZON_FRAMEGEN_NATIVE_PACK=0),
-        // HDR output without the HUD's layer (or the float frame HDR was started with) or
-        // the title screen.
-        let fg = !frame.gui_only
-            && self.frame_export.is_none()
-            && self.frame_gen.on
-            && self.frame_gen.supported
-            && !(self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room)
-            // Without HDR, the frame is the surface's format, except a native pack's float
-            // frame, which draws through a readback stand-in.
-            && (self.hdr.as_ref()).map_or(
-                self.executor.is_some()
-                    || self.output.frame.format == self.config.format.remove_srgb_suffix(),
-                hdr::Hdr::layered,
-            )
-            && !frame.title
-            && frame.menu_blur.is_none()
-            && frame.hud.blur_regions(0..u32::MAX).next().is_none()
-            && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
-            && (self.executor.is_none() || frame_gen::native_pack_allowed())
-            && (self.surface.is_none()
-                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
-        // Why frame generation stayed off while the player asked for it, once per
-        // condition change: a wrong-looking refusal is otherwise invisible.
-        if !fg && self.frame_gen.on && self.frame_export.is_none() && !frame.title {
-            let reason = if !self.frame_gen.supported {
-                Some("this GPU/backend does not support frame generation compute")
-            } else if self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room {
-                None // Its own state; it said so when it changed.
-            } else if self.hdr.as_ref().is_some_and(|h| !h.layered()) {
-                Some("HDR output without the HUD's layer")
-            } else if self.hdr.is_none()
-                && self.executor.is_none()
-                && self.output.frame.format != self.config.format.remove_srgb_suffix()
-            {
-                Some("the float frame HDR was started with")
-            } else if frame.menu_blur.is_some()
-                || frame.hud.blur_regions(0..u32::MAX).next().is_some()
-            {
-                None // Transient: the pause menu's blur, or a mod's region blur.
-            } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
-                Some("a shaders/ pack's own post passes")
-            } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
-                Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
-            } else if !(self.surface.is_none()
-                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST))
-            {
-                Some("the surface cannot be copied to")
-            } else {
-                None
-            };
-            if let Some(reason) = reason
-                && self.frame_gen.logged_refusal.as_deref() != Some(reason)
-            {
-                log::info!("Horizon renderer: frame generation off while enabled ({reason})");
-                self.frame_gen.logged_refusal = Some(reason.to_owned());
-            }
-        }
-        if fg {
-            self.frame_gen.logged_refusal = None;
-        } else {
-            self.frame_gen.stop();
-        }
+        let fg = self.prepare_frame_generation(frame);
         // Waits for the submit thread since the last frame's present (this frame's uploads).
         let queued = self.queue.take_waited();
         let acquire = Instant::now();
@@ -10663,14 +10718,19 @@ impl Renderer {
             self.prepared_instance_capacity = slots;
         }
         if prepared_count > 0 {
-            self.prepared_uploaded.clear();
-            self.prepared_uploaded
-                .extend(self.prepared_draws.iter().map(|draw| draw.instance));
-            self.uploads.buffer(
+            self.uploads.write_buffer(
                 &mut encoder,
                 &self.prepared_instance_buffer,
                 0,
-                bytemuck::cast_slice(&self.prepared_uploaded),
+                prepared_count * stride,
+                |mut view| {
+                    for (i, draw) in self.prepared_draws.iter().enumerate() {
+                        let offset = i * size_of::<PreparedModelInstance>();
+                        let bytes = bytemuck::bytes_of(&draw.instance);
+                        view.slice(offset..offset + bytes.len())
+                            .copy_from_slice(bytes);
+                    }
+                },
             );
         }
         self.prepared_ranges.clear();
@@ -13987,7 +14047,9 @@ impl Renderer {
         if screenshot && let Some((_, Some(post))) = &mut self.pack_post {
             post.screenshot_checked(failed.is_some());
         }
-        if failed.is_some() {
+        let accepted = failed.is_none();
+        if !accepted {
+            self.refusal = Some(NotDrawn::ScreenshotNoMemory);
             // A scaled screenshot's encoder hit a GPU error and may have been rejected:
             // invalidate incremental caches and re-upload on the next frame.
             self.frame_lost = true;
@@ -14078,7 +14140,7 @@ impl Renderer {
         self.last_encode = started.elapsed().saturating_sub(self.last_wait);
         let _ = self.started;
         self.restore_drawn_world(world);
-        export_result.map(|()| true)
+        export_result.map(|()| accepted)
     }
 
     fn restore_drawn_world(&mut self, world: Option<DrawnWorld>) {
