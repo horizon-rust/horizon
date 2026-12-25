@@ -1450,9 +1450,34 @@ pub(crate) fn remove(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The bytes an installed version takes on disk.
-pub fn disk_use(tag: &str) -> u64 {
-    disk_use_in(&version_dir(tag))
+/// The bytes each installed version takes on disk, and what they take together: a file several
+/// versions share (`copy_resources`) counts in each of them and once in the total.
+pub fn disk_use(tags: &[String]) -> (Vec<(String, u64)>, u64) {
+    disk_use_of(&versions_dir(), tags)
+}
+
+fn disk_use_of(versions: &Path, tags: &[String]) -> (Vec<(String, u64)>, u64) {
+    use crate::{cache_cleanup::Links, storage};
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0u64;
+    let each = tags.iter().map(|tag| {
+        let dir = versions.join(tag);
+        let bytes = match storage::survey(&dir, Links::GameMade) {
+            Ok(files) => {
+                total = total.saturating_add(storage::sum_new(&files, &mut seen));
+                storage::sum_new(&files, &mut std::collections::HashSet::new())
+            }
+            // A folder the walk refuses still gets a figure, without what it shares.
+            Err(_) => {
+                let bytes = disk_use_in(&dir);
+                total = total.saturating_add(bytes);
+                bytes
+            }
+        };
+        (tag.clone(), bytes)
+    });
+    let each = each.collect();
+    (each, total)
 }
 
 /// The bytes under `dir`, never recursing through a link (`file_type` does not
@@ -1859,20 +1884,12 @@ fn files_under(dir: &Path, relative: &Path) -> Vec<PathBuf> {
 }
 
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    copy_dir_except(from, to, None)
-}
-
-/// Copy a folder, leaving out one directory or file when given.
-pub(crate) fn copy_dir_except(from: &Path, to: &Path, skip: Option<&Path>) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
-        if Some(entry.path().as_path()) == skip {
-            continue;
-        }
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_dir_except(&entry.path(), &target, skip)?;
+            copy_dir(&entry.path(), &target)?;
         } else {
             prepare::clone_or_copy(&entry.path(), &target)?;
         }
@@ -1880,10 +1897,56 @@ pub(crate) fn copy_dir_except(from: &Path, to: &Path, skip: Option<&Path>) -> st
     Ok(())
 }
 
+/// The folders of prepared resources that hold only members of the pinned client jar and
+/// SHA-1-pinned asset objects. Preparers replace these files and never write anything else there,
+/// so versions that pin the same jars can share them.
+const SHARED_RESOURCES: [&str; 2] = ["assets", "data"];
+
+/// Puts the prepared resources at `from` into the new folder `to`, leaving out `skip`.
+/// `SHARED_RESOURCES` are cloned or hard-linked where the filesystem can. The rest is copied:
+/// preparing again rewrites those files in place, which would change both versions.
+fn copy_resources(from: &Path, to: &Path, skip: &Path) -> std::io::Result<()> {
+    fn share(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let (path, target) = (entry.path(), to.join(entry.file_name()));
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                share(&path, &target)?;
+            } else if kind.is_file() {
+                prepare::clone_link_or_copy(&path, &target)?;
+            } else {
+                prepare::clone_or_copy(&path, &target)?;
+            }
+        }
+        Ok(())
+    }
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (path, target) = (entry.path(), to.join(entry.file_name()));
+        if path == skip {
+            continue;
+        }
+        if !entry.file_type()?.is_dir() {
+            prepare::clone_or_copy(&path, &target)?;
+        } else if SHARED_RESOURCES
+            .iter()
+            .any(|name| entry.file_name() == *name)
+        {
+            share(&path, &target)?;
+        } else {
+            copy_dir(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
 /// After an install: when `tag` is not prepared but another installed version made the same
-/// resources, copies them (not hard links: preparing again rewrites files in place, which would
-/// change both). The player then needs neither their Minecraft folder nor a new preparation to
-/// play a release that only changed Horizon. Returns the version they came from.
+/// resources, takes them over (`copy_resources`). The player then needs neither their Minecraft
+/// folder nor a new preparation to play a release that only changed Horizon. Returns the version
+/// they came from.
 fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
     let target = versions.join(tag);
     let to = resources_at(&target);
@@ -1977,7 +2040,7 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         let _ = fs::remove_dir_all(&partial);
         // Without the data file: it names its own root, so the copy could not use it.
         let data_file = from.join(prepared_files::FILE_NAME);
-        let copied = copy_dir_except(&from, &partial, Some(&data_file)).and_then(|_| {
+        let copied = copy_resources(&from, &partial, &data_file).and_then(|_| {
             if to.join(RESOURCES_MANIFEST).exists() {
                 return Ok(false); // Prepared meanwhile, by another copy or the player.
             }
@@ -9244,6 +9307,67 @@ pub fn {f}("
         write("blocked", ".local", "not a dir");
         assert_eq!(reuse_prepared(&versions, "blocked"), None);
         let _ = fs::remove_dir_all(&versions);
+    }
+
+    /// Where the filesystem has hard links and no clones (NTFS, ext4), a version that takes over
+    /// another's resources adds no second copy of the jar's files, and neither version can
+    /// change the other: not by writing what an exporter wrote, not by being deleted.
+    #[test]
+    fn versions_share_the_jars_files_and_nothing_that_is_rewritten() {
+        let versions = tempfile::tempdir().unwrap();
+        let versions = versions.path();
+        let write = |tag: &str, path: &str, data: &[u8]| {
+            let path = versions.join(tag).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        };
+        let oracle = "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java";
+        let lock = serde_json::json!({"minecraft": {"version": "26.3", "client_sha1": "c", "server_sha1": "s"}});
+        for tag in ["v1", "v2"] {
+            write(tag, COMPLETE, b"");
+            write(tag, "research-lock.json", lock.to_string().as_bytes());
+            write(tag, oracle, b"heightmap");
+        }
+        let root = ".local/horizon-client/26.3";
+        let (sound, tag_file) = (
+            "assets/minecraft/sounds/a.ogg",
+            "data/minecraft/tags/a.json",
+        );
+        let texture = vec![7u8; 3 << 20];
+        write(
+            "v1",
+            &format!("{root}/{RESOURCES_MANIFEST}"),
+            b"{\"schema\": 7}",
+        );
+        write("v1", &format!("{root}/worldgen/biomes.json"), b"{}");
+        write("v1", &format!("{root}/{sound}"), &texture);
+        write("v1", &format!("{root}/{tag_file}"), b"[1]");
+        assert_eq!(reuse_prepared(versions, "v2"), Some("v1".into()));
+        let at = |tag: &str, name: &str| versions.join(tag).join(root).join(name);
+        for name in [sound, tag_file, "worldgen/biomes.json", RESOURCES_MANIFEST] {
+            assert_eq!(
+                fs::read(at("v2", name)).unwrap(),
+                fs::read(at("v1", name)).unwrap(),
+                "{name}"
+            );
+        }
+
+        // Each version is measured whole, the shared file once in the total. A filesystem that
+        // clones gives the copy an identity of its own, so only NTFS is certain here.
+        let tags = ["v1".to_string(), "v2".to_string()];
+        let (each, total) = disk_use_of(versions, &tags);
+        let size = texture.len() as u64;
+        assert!(each.iter().all(|(_, bytes)| *bytes >= size), "{each:?}");
+        if cfg!(windows) {
+            assert!(total < 2 * size, "{total} for {each:?}");
+        }
+
+        // What preparing again rewrites in place stays each version's own.
+        fs::write(at("v2", "worldgen/biomes.json"), b"{\"new\": 1}").unwrap();
+        assert_eq!(fs::read(at("v1", "worldgen/biomes.json")).unwrap(), b"{}");
+        fs::remove_dir_all(versions.join("v1")).unwrap();
+        assert_eq!(fs::read(at("v2", sound)).unwrap(), texture);
+        assert_eq!(fs::read(at("v2", tag_file)).unwrap(), b"[1]");
     }
 
     #[test]

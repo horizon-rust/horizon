@@ -363,7 +363,7 @@ impl Launcher {
                     }
                     self.start_next_install();
                 }
-                Msg::DiskUse(disk) => self.disk = disk,
+                Msg::DiskUse(disk, total) => (self.disk, self.disk_total) = (disk, total),
                 Msg::Storage(result) => self.storage_arrived(result),
                 Msg::Imported(result) => {
                     let dropped_route = self.active_build_import_route.take();
