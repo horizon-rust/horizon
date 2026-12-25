@@ -307,7 +307,7 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
     };
     let (additional_id, hide_id) = v1_21_4::tooltip_ids();
     let mut added = Vec::new();
-    let mut lossy_food = false;
+    let mut mark_food = false;
     for (kind, value) in &stack.added {
         let old = ids::component(*kind);
         if old < 0 {
@@ -318,10 +318,17 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
             if stack.removed.contains(&CONSUMABLE) || stack.removed.contains(&FOOD) {
                 continue;
             }
-            let Ok((bytes, lossy)) = write_food(stack, value) else {
+            // An unmapped effect can't be sent in old FoodProperties. Keep
+            // the food and remainder on the wire and carry the original action.
+            let consumable = stack.component(CONSUMABLE);
+            let Ok((bytes, lossy)) = write_food(stack, value, consumable)
+                .or_else(|_| write_food(stack, value, None).map(|(bytes, _)| (bytes, true)))
+            else {
                 continue;
             };
-            lossy_food = lossy;
+            let collision = matches!(stack.component(component::CUSTOM_DATA),
+                Some(Component::Nbt(data)) if data.get(CONSUMABLE_MARK).is_some());
+            mark_food = !stand_in::Exact::active() && (lossy || collision);
             body.bytes(&bytes);
         } else if *kind == FIRE_RESISTANT {
             if !matches!(value,Component::Raw(bytes) if *bytes==fire_types()) {
@@ -350,7 +357,7 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
         }
         added.push((old, body.data));
     }
-    if lossy_food && !stand_in::Exact::active() {
+    if mark_food {
         preserve_consumable(stack, &mut added);
     }
     if hide {
@@ -366,10 +373,7 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
         } else {
             ids::component(*kind)
         };
-        if old >= 0
-            && !removed.contains(&old)
-            && !(*kind == component::CUSTOM_DATA && lossy_food && !stand_in::Exact::active())
-        {
+        if old >= 0 && !removed.contains(&old) && !(*kind == component::CUSTOM_DATA && mark_food) {
             removed.push(old);
         }
     }
@@ -404,14 +408,14 @@ fn raw(value: &Component) -> Result<&[u8]> {
 const CONSUMABLE_MARK: &str = "horizon:legacy_consumable";
 
 fn preserve_consumable(stack: &Stack, added: &mut Vec<(i32, Vec<u8>)>) {
-    let Some(Component::Raw(bytes)) = stack.component(CONSUMABLE) else {
-        return;
-    };
     let mut data = match stack.component(component::CUSTOM_DATA) {
         Some(Component::Nbt(Tag::Compound(data))) => data.clone(),
         _ => Default::default(),
     };
-    let mut marker = vec![("value", Tag::ByteArray(bytes.clone()))];
+    let mut marker = Vec::new();
+    if let Some(Component::Raw(bytes)) = stack.component(CONSUMABLE) {
+        marker.push(("value", Tag::ByteArray(bytes.clone())));
+    }
     if let Some(previous) = data.remove(&CONSUMABLE_MARK.into()) {
         marker.push(("previous", previous));
     }
@@ -438,19 +442,23 @@ fn restore_consumable(stack: &mut Stack) {
     let Some(marker) = data.get(&CONSUMABLE_MARK.into()) else {
         return;
     };
-    let Some(Tag::ByteArray(bytes)) = marker.get("value") else {
+    let value = if let Some(Tag::ByteArray(bytes)) = marker.get("value") {
+        // Custom data is client-controlled. Parse exactly one pinned component.
+        let _pinned = ids::pinned();
+        let mut r = Reader::new(bytes);
+        let Ok(value) = Component::read(CONSUMABLE, &mut r) else {
+            return;
+        };
+        if r.remaining() != 0 {
+            return;
+        }
+        Some(value)
+    } else if marker.get("previous").is_some() {
+        // A food-only patch needed to escape an existing key.
+        None
+    } else {
         return;
     };
-    // Custom data is client-controlled. Parse exactly one pinned component
-    // before putting anything into the translated packet.
-    let _pinned = ids::pinned();
-    let mut r = Reader::new(bytes);
-    let Ok(value) = Component::read(CONSUMABLE, &mut r) else {
-        return;
-    };
-    if r.remaining() != 0 {
-        return;
-    }
     let mut data = data.clone();
     data.remove(&CONSUMABLE_MARK.into());
     if let Some(previous) = marker.get("previous") {
@@ -461,7 +469,9 @@ fn restore_consumable(stack: &mut Stack) {
     stack
         .added
         .retain(|(kind, _)| !matches!(*kind, CONSUMABLE | component::CUSTOM_DATA));
-    stack.added.push((CONSUMABLE, value));
+    if let Some(value) = value {
+        stack.added.push((CONSUMABLE, value));
+    }
     if present || !data.is_empty() {
         stack
             .added
@@ -471,7 +481,11 @@ fn restore_consumable(stack: &mut Stack) {
     }
 }
 
-fn write_food(stack: &Stack, value: &Component) -> Result<(Vec<u8>, bool)> {
+fn write_food(
+    stack: &Stack,
+    value: &Component,
+    consumable: Option<&Component>,
+) -> Result<(Vec<u8>, bool)> {
     let mut lossy = false;
     let mut food = Reader::new(raw(value)?);
     let mut w = Writer::new();
@@ -479,7 +493,7 @@ fn write_food(stack: &Stack, value: &Component) -> Result<(Vec<u8>, bool)> {
     w.f32(food.f32()?);
     w.bool(food.bool()?);
     let mut effects = Vec::new();
-    let seconds = if let Some(value) = stack.component(CONSUMABLE) {
+    let seconds = if let Some(value) = consumable {
         let mut r = Reader::new(raw(value)?);
         let seconds = r.f32()?;
         lossy |= r.varint()? != 1; // read_food supplies EAT
@@ -594,14 +608,53 @@ mod tests {
             ("a", Tag::Int(7)),
             (CONSUMABLE_MARK, Tag::Int(3)),
         ]));
+        assert_food_return(food, Some(consumable), Some(custom));
+    }
+
+    #[test]
+    fn ordinary_food_escapes_foreign_consumable_marker() {
+        let custom = Component::Nbt(Tag::compound([(
+            CONSUMABLE_MARK,
+            Tag::compound([(
+                "value",
+                Tag::ByteArray(bytes("3fcccccd0101f5030101034180000001")),
+            )]),
+        )]));
+        for consumable in [None, Some(Component::Raw(bytes("3fcccccd0101f5030100")))] {
+            assert_food_return(
+                Component::Raw(bytes("033fa0000000")),
+                consumable,
+                Some(custom.clone()),
+            );
+        }
+    }
+
+    #[test]
+    fn food_with_an_unknown_legacy_effect_survives_creative_return() {
+        // Apply breath_of_the_nautilus (39) for 20 ticks with probability 1.
+        let consumable = Component::Raw(bytes("3fcccccd0101f50301010001270014000101003f800000"));
+        assert_food_return(
+            Component::Raw(bytes("033fa0000000")),
+            Some(consumable),
+            None,
+        );
+    }
+
+    fn assert_food_return(
+        food: Component,
+        consumable: Option<Component>,
+        custom: Option<Component>,
+    ) {
         for version in [ServerVersion::V1_20_6, ServerVersion::V1_21_1] {
             let ids = version.ids().unwrap();
             let mut original = Stack::new(1060, 1);
-            original.added = vec![
-                (FOOD, food.clone()),
-                (CONSUMABLE, consumable.clone()),
-                (component::CUSTOM_DATA, custom.clone()),
-            ];
+            original.added.push((FOOD, food.clone()));
+            if let Some(value) = &consumable {
+                original.added.push((CONSUMABLE, value.clone()));
+            }
+            if let Some(value) = &custom {
+                original.added.push((component::CUSTOM_DATA, value.clone()));
+            }
             let mut w = Writer::new();
             {
                 let _down = ids::renumbering(ids, Way::Down);
@@ -613,8 +666,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(returned.component(FOOD), Some(&food));
-            assert_eq!(returned.component(CONSUMABLE), Some(&consumable));
-            assert_eq!(returned.component(component::CUSTOM_DATA), Some(&custom));
+            assert_eq!(returned.component(CONSUMABLE), consumable.as_ref());
+            assert_eq!(returned.component(component::CUSTOM_DATA), custom.as_ref());
         }
     }
 
