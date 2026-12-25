@@ -30,6 +30,9 @@ fn a_guest_pearl_landing_on_a_teammate_takes_only_its_thrower() {
             _: &mut dyn ServerHost,
             event: &mut EnderPearlTeleportEvent<'_>,
         ) -> Flow {
+            if event.pearl == 103 {
+                return Flow::Cancel;
+            }
             self.0.lock().unwrap().0 = event.hit_entity;
             Flow::Continue
         }
@@ -112,6 +115,32 @@ fn a_guest_pearl_landing_on_a_teammate_takes_only_its_thrower() {
             assert_eq!(guest.position, [at.x, at.y, at.z]);
             assert_eq!(guest.motion.as_ref().unwrap().health.health(), 15.0);
             assert_eq!(*struck.lock().unwrap(), (Some(99), 12));
+
+            // Cancel the teleport so its fall damage cannot dislodge the parrot.
+            let returning = |g: &mut crate::game::Game<'_>, who| {
+                g.level.player_extra =
+                    Some(Tag::compound([("ShoulderEntityLeft", parrot.clone())]));
+                let mut shot = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Player));
+                shot.guest = g.lan_acting;
+                shot.id = 103;
+                assert!(g.native_acting_player().is_some());
+                let health = g.player.as_ref().unwrap().health.health();
+                g.projectile_hit(&shot, horizon_client::projectiles::Hit::Entity { who, at })
+                    .unwrap();
+                assert_eq!(g.player.as_ref().unwrap().health.health(), health);
+                assert_eq!(
+                    g.level
+                        .player_extra
+                        .as_ref()
+                        .and_then(|e| e.get("ShoulderEntityLeft")),
+                    Some(&parrot)
+                );
+            };
+            crate::game::native_entity_refs::tests::bind_local_player(game, 99, 99);
+            game.lan_acting_name = Some(game.acting_player_name().to_owned());
+            game.lan_acting_permission = Some(4);
+            returning(game, Who::Player);
+            game.as_guest(12, |g| returning(g, Who::Mob(12))).unwrap();
         })
     });
 }

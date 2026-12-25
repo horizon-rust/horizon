@@ -6257,6 +6257,12 @@ impl Game<'_> {
         };
         self.combat.projectile_direct =
             Some(self.target_name(super::commands::Target::Projectile(p.id)));
+        // A pearl that comes back to its thrower still checks PvP and
+        // friendly fire before the zero-damage contact.
+        let refused = refused
+            || (p.owner == Some(Who::Player)
+                && p.guest == self.lan_acting
+                && !self.player_may_harm(self.player_team(), self.player_team()));
         let saved = std::mem::replace(&mut self.combat.refuse_player_hit, refused);
         self.mob_hits_player(
             0.0,
