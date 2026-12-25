@@ -9488,6 +9488,9 @@ impl Renderer {
                 .filter(|_| !frame.title)
                 .and_then(|n| n.terrain_layers())
                 .is_none();
+        if let Some(quads) = &mut self.quad_cull {
+            quads.begin_frame();
+        }
         let quads_key = tune::Key {
             // The last frame's render size.
             pixels: {
@@ -11570,10 +11573,6 @@ impl Renderer {
                 };
                 timer.mark(native.tune_prepass(key, Instant::now()));
             }
-            // Never the same frame as the pre-pass's: a pack's terrain is not culled by quad.
-            if let Some(mark) = self.quad_cull.as_mut().and_then(|q| q.take_mark()) {
-                timer.mark(Some(mark));
-            }
         }
         // One of Horizon's own packs with a material stage, or an entity stage: terrain draws with
         // its layers, and the entities with its pipelines, which read the pack's frame at group 3.
@@ -11750,7 +11749,12 @@ impl Renderer {
                 );
             }
             if let Some(quads) = &mut self.quad_cull {
-                quads.end_frame(quads_culled);
+                // Never the same frame as the pre-pass's: a pack's terrain is not culled by quad.
+                if let Some(mark) = quads.end_frame(quads_culled)
+                    && let Some(timer) = &mut self.gpu_timer
+                {
+                    timer.mark(Some(mark));
+                }
             }
             let world_pixels = pixel_count(world_depth);
             let first_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

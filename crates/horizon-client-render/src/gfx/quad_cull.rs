@@ -531,6 +531,12 @@ impl QuadCull {
         }
     }
 
+    /// Before every frame: an abandoned one may have left its choice and mark.
+    pub(super) fn begin_frame(&mut self) {
+        self.on = false;
+        self.mark = None;
+    }
+
     /// Before a frame that could cull quads: whether it should, which also forces `cull`'s
     /// section test. Where measured, this is one frame of the tuner's.
     pub(super) fn wants(&mut self, key: Key, now: Instant) -> bool {
@@ -548,11 +554,6 @@ impl QuadCull {
     /// Whether the tuner lets this frame cull, after `wants`.
     pub(super) fn allowed(&self) -> bool {
         self.tune.is_none() || self.on
-    }
-
-    /// The mark to time this frame with, while the tuner runs a trial.
-    pub(super) fn take_mark(&mut self) -> Option<u32> {
-        self.mark.take()
     }
 
     /// The GPU time of a marked frame, this one's or another tuner's.
@@ -625,12 +626,14 @@ impl QuadCull {
     }
 
     /// After each world frame: a while without culling lets go of the pages, so a page the
-    /// arena retired is not kept alive by a binding.
-    pub(super) fn end_frame(&mut self, culled: bool) {
-        self.on = false;
+    /// arena retired is not kept alive by a binding. Returns the mark to time this frame with,
+    /// if it is one of a trial and was drawn the way the trial asked.
+    pub(super) fn end_frame(&mut self, culled: bool) -> Option<u32> {
         if self.gate.idle(culled) {
             self.release();
         }
+        let on = std::mem::take(&mut self.on);
+        self.mark.take().filter(|_| culled == on)
     }
 
     /// The frame's chunks and buffers, and phase 1's pass, recorded before the world pass.
