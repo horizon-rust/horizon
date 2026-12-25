@@ -697,12 +697,12 @@ jobs:
             cargo build --locked -p horizon-mod-api-gen --example hook_snapshot
           fi
           cargo build --locked -p horizon-mod-api --example wire_layouts
-          # The PR surface report also builds this binary. Warm it on disks that PRs can reuse.
-          if [ "$STORE" = true ]; then
-            cargo build --locked --quiet -p horizon-stage --bin horizon-stage
-          fi
-      # The builds above must pass; keeping, uploading and fetching their results need not: a failure only costs pull
-      # requests the time of building the base, and must not hold up the merge queue.
+      # Only the generator and layout builds above are required here. The PR builds the
+      # surface tool again, so a failed prebuild must not block the merge queue.
+      - name: Warm the surface tool on disks pull requests reuse
+        if: github.event_name != 'pull_request' && env.SAVE_BUILD_DISK == 'true' && startsWith(runner.name, 'blacksmith-')
+        continue-on-error: true
+        run: cargo build --locked --quiet -p horizon-stage --bin horizon-stage
       - name: Keep this commit's compiled layouts, and stage both results
         id: stage
         if: github.event_name != 'pull_request' && env.SAVE_BUILD_DISK == 'true' && startsWith(runner.name, 'blacksmith-')
