@@ -604,7 +604,10 @@ impl Names {
         self.get(&format!("item.{namespace}.{path}"))
             .or_else(|| self.get(&format!("block.{namespace}.{path}")))
             .map(str::to_owned)
-            .unwrap_or_else(|| path.replace('_', " "))
+            .unwrap_or_else(|| Self::untranslated_item(path))
+    }
+    fn untranslated_item(path: &str) -> String {
+        path.replace('_', " ")
     }
     /// An item's display name in the selected language: `item.*` then
     /// `block.*`, then the pinned English map (`Names::item`).
@@ -1290,6 +1293,11 @@ impl Creative {
                 // Variants use the stack's actual tooltip, including custom names.
                 if stack.data().is_none() {
                     entry.lines.push((*name).clone());
+                    // The exporter uses the raw path when no English name is available.
+                    // Keep it searchable alongside the name shown by Names::item.
+                    if name.as_str() == entry.path && entry.path.contains('_') {
+                        entry.lines.push(Names::untranslated_item(&entry.path));
+                    }
                 }
             } else if let Some(tags) = tags_by_item.get(stack.item.as_ref()) {
                 entry.tags.clone_from(tags);
@@ -1359,12 +1367,10 @@ impl Creative {
             search_index.push(index_stack(stack));
         });
         // Unlike vanilla, preserve Search access for published mods that declare no tab.
-        for (stack, name) in &self.mod_items {
+        for (stack, _) in &self.mod_items {
             if !listed.contains(&stack.item) {
-                let mut entry = SearchEntry::for_stack(stack);
-                entry.lines.push(name.clone());
                 search_items.push(stack.clone());
-                search_index.push(entry);
+                search_index.push(index_stack(stack));
             }
         }
         for edit in search_edits {
@@ -2583,6 +2589,36 @@ mod tests {
         assert!(tooltip_lists_tabs(true, false));
         assert!(tooltip_lists_tabs(false, true));
         assert!(tooltip_lists_tabs(false, false));
+    }
+
+    #[test]
+    fn untranslated_mod_items_match_both_the_path_and_the_display_name() {
+        let mut c = Creative::from_json(&serde_json::json!({
+            "mod_items": [
+                ["declared:raw_ruby", "raw_ruby"],
+                ["inserted:raw_ruby", "raw_ruby"],
+                ["unlisted:raw_ruby", "raw_ruby"]
+            ],
+            "tabs": [
+                {"id":"minecraft:search","type":"SEARCH","items":[]},
+                {"id":"gems:stones","type":"CATEGORY","page":1,
+                 "items":[r#"{id:"declared:raw_ruby",count:1}"#]}
+            ]
+        }))
+        .unwrap();
+        let names = Names::default();
+        c.build_catalog(
+            false,
+            None,
+            Some(vec![(
+                "gems:stones".into(),
+                vec![CatalogEdit::Append(ItemStack::new("inserted:raw_ruby", 1))],
+            )]),
+            &names,
+        );
+        for term in ["raw ruby", "raw_ruby"] {
+            assert_eq!(c.search_results(term, &names), [0, 1, 2], "{term}");
+        }
     }
 
     #[test]
