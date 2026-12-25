@@ -206,6 +206,8 @@ fn remaining_hit_callers_observe_refusals_and_zero_damage() {
             assert_eq!(game.player.as_ref().unwrap().health.health(), 20.0);
             assert_eq!(game.player.as_ref().unwrap().position, pearl.previous);
 
+            // A pearl can leave an endermite in range of the next blast.
+            game.mobs.clear();
             // A blast's entity query includes resident dead and not-yet-loaded
             // network players, unlike the combat-target helper formerly used here.
             use horizon_client::lan::{NetConfig, hub::HubConfig};
@@ -268,7 +270,13 @@ fn remaining_hit_callers_observe_refusals_and_zero_damage() {
     });
 }
 
-fn guest_crossbow_blast(game: &mut Game<'_>, friendly_fire: bool) {
+fn guest_crossbow_blast(
+    game: &mut Game<'_>,
+    friendly_fire: bool,
+    health: f32,
+    shots: &[(u32, usize)],
+    restored: bool,
+) {
     let host = game.acting_player_name().to_owned();
     game.score.board.add_team("red").allow_friendly_fire = friendly_fire;
     assert!(game.score.board.add_to_team(&host, "red"));
@@ -286,18 +294,27 @@ fn guest_crossbow_blast(game: &mut Game<'_>, friendly_fire: bool) {
     game.player
         .as_mut()
         .unwrap()
-        .set_health(5.0, false)
+        .set_health(health, false)
         .unwrap();
-    game.as_guest(12, |g| {
-        let stack = ItemStack::new("minecraft:firework_rocket", 1);
-        g.launch_angled_rocket(at, &stack, Some(Who::Player), |_| Vec3::new(1.0, 0.0, 0.0));
-    })
-    .unwrap();
-    let join = game.rockets[0].join;
-    let mut rocket = game.rockets.extract(join).unwrap();
-    rocket.explosions.push(FireworkExplosion::default());
-    game.explode_rocket(&rocket);
-    game.rockets.retire_extracted(rocket.id, join);
+    for &(shooter, stars) in shots {
+        game.as_guest(shooter, |g| {
+            let stack = ItemStack::new("minecraft:firework_rocket", 1);
+            g.launch_angled_rocket(at, &stack, Some(Who::Player), |_| Vec3::new(1.0, 0.0, 0.0));
+        })
+        .unwrap();
+        let join = game.rockets[0].join;
+        let mut rocket = game.rockets.extract(join).unwrap();
+        if restored {
+            assert!(rocket.owner_uuid.is_some());
+            rocket.owner = None;
+            rocket.guest = None;
+        }
+        rocket
+            .explosions
+            .resize_with(stars, FireworkExplosion::default);
+        game.explode_rocket(&rocket);
+        game.rockets.retire_extracted(rocket.id, join);
+    }
     let events = std::mem::take(&mut game.player.as_mut().unwrap().events);
     game.record_combat(&events);
 }
@@ -306,7 +323,7 @@ fn guest_crossbow_blast(game: &mut Game<'_>, friendly_fire: bool) {
 #[ignore = "daily"]
 fn a_crossbow_rocket_respects_friendly_fire() {
     crate::game::native_guest_turn_tests::with_guests(|game| {
-        guest_crossbow_blast(game, false);
+        guest_crossbow_blast(game, false, 5.0, &[(12, 1)], false);
         assert_eq!(game.player.as_ref().unwrap().health.health(), 5.0);
         assert_eq!(game.combat.kill_credit(game.world.game_time), None);
     });
@@ -316,7 +333,7 @@ fn a_crossbow_rocket_respects_friendly_fire() {
 #[ignore = "daily"]
 fn a_crossbow_rocket_credits_its_shooter() {
     crate::game::native_guest_turn_tests::with_guests(|game| {
-        guest_crossbow_blast(game, true);
+        guest_crossbow_blast(game, true, 5.0, &[(12, 1)], false);
         assert_eq!(game.player.as_ref().unwrap().health.health(), 0.0);
         let credit = game.combat.kill_credit(game.world.game_time);
         let death = game
@@ -327,5 +344,34 @@ fn a_crossbow_rocket_credits_its_shooter() {
             (Some(12), true),
             "{death}"
         );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_rocket_ignored_during_cooldown_does_not_take_the_next_kill() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        // Seven damage starts the cooldown. The next seven do nothing,
+        // then the stronger blast deals the remaining two before the drain.
+        guest_crossbow_blast(game, true, 9.0, &[(13, 1), (12, 1), (13, 2)], false);
+        assert_eq!(game.player.as_ref().unwrap().health.health(), 0.0);
+        let death = game
+            .combat_death_message_for(Text::literal("Victim"))
+            .component();
+        assert_eq!(
+            game.combat.kill_credit(game.world.game_time),
+            Some(13),
+            "{death}"
+        );
+        assert!(death.to_string().contains("guest13"), "{death}");
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_saved_rocket_identifies_its_shooter_by_uuid() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        guest_crossbow_blast(game, true, 5.0, &[(12, 1)], true);
+        assert_eq!(game.combat.kill_credit(game.world.game_time), Some(12));
     });
 }

@@ -583,21 +583,37 @@ impl Game<'_> {
             let boosted = r.guest.filter(|_| r.attached);
             // Resolve the shooter before swapping in a victim. The rocket
             // remains the direct entity even when its owner has left.
-            let shooter =
-                r.owner
-                    .filter(|owner| *owner == Who::Player)
-                    .and_then(|_| self.player_entity_id_by_connection(r.guest))
-                    .map(|id| {
-                        let guest = r.guest.and_then(|conn| self.lan.as_ref()?.hub.guest(conn));
-                        let name = guest.map_or_else(
-                            || self.player_display_name(),
-                            |g| self.player_text(&g.name, g.uuid),
-                        );
-                        let team = self.score.board.players_team(
-                            guest.map_or_else(|| self.acting_player_name(), |g| &g.name),
-                        );
-                        (id, name, team.cloned())
-                    });
+            use super::commands::Target;
+            let shooter = (|| {
+                let conn = match r.owner {
+                    Some(Who::Player) => r.guest,
+                    Some(Who::Mob(_)) => return None,
+                    None => {
+                        let target = self.target_by_uuid(
+                            horizon_client::lan::playerdata::ints_uuid(r.owner_uuid?),
+                        )?;
+                        if self.target_level(target) != self.dim {
+                            return None;
+                        }
+                        match target {
+                            Target::Player => None,
+                            Target::Guest(conn) => Some(conn),
+                            _ => return None,
+                        }
+                    }
+                };
+                let id = self.player_entity_id_by_connection(conn)?;
+                let guest = conn.and_then(|conn| self.lan.as_ref()?.hub.guest(conn));
+                let name = guest.map_or_else(
+                    || self.player_display_name(),
+                    |g| self.player_text(&g.name, g.uuid),
+                );
+                let team = self
+                    .score
+                    .board
+                    .players_team(guest.map_or_else(|| self.acting_player_name(), |g| &g.name));
+                Some((id, name, team.cloned()))
+            })();
             let attack = Attack {
                 projectile: Some(r.id as i32),
                 projectile_entity: Some(("minecraft:firework_rocket", at)),
