@@ -252,9 +252,11 @@ HUD layer registered below `minecraft:crosshair`. The block, water and fire over
 ## Fading or cancelling Nausea's spin and swirl
 
 `nausea_distortion_pre` is asked about `NauseaDistortion::Spin` (the level turning and stretching) and
-`NauseaDistortion::Overlay` (the green swirl drawn when Distortion Effects is below 100%). Lower `strength` (0 to 1) to
-fade a part, or cancel the hook to leave it out. The player's options and the status effect stay, and a nether portal
-still spins the view as strongly as the portal is.
+`NauseaDistortion::Overlay` (the green swirl, at Distortion Effects below 100% and with no portal overlay showing).
+Lower `strength` (0 to 1) to fade a part, or cancel the hook to leave it out. The player's options and the status effect
+stay, and a nether portal still spins the view as strongly as the portal is.
+
+Horizon does not draw the swirl yet, so fading or cancelling `Overlay` has no visible effect until it does.
 
 ## Skipping or changing the totem animation
 

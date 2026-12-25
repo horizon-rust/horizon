@@ -131,6 +131,28 @@ mod tests {
                 game.screen_fx.portal = 0.0;
                 game.screen_fx.o_portal = 0.0;
 
+                // In between, Spin comes in before Distortion Effects and Overlay after it.
+                distortion(game, 0.5);
+                answer(Answer::Keep);
+                spin(game);
+                frame(game);
+                assert_eq!(
+                    asked(),
+                    [
+                        (NauseaDistortion::Spin, 1.0),
+                        (NauseaDistortion::Overlay, 0.5)
+                    ]
+                );
+                // A portal's overlay replaces the swirl, which is then not asked about.
+                game.screen_fx.portal = 0.5;
+                game.screen_fx.o_portal = 0.5;
+                answer(Answer::Keep);
+                spin(game);
+                frame(game);
+                assert_eq!(asked(), [(NauseaDistortion::Spin, 1.0)]);
+                game.screen_fx.portal = 0.0;
+                game.screen_fx.o_portal = 0.0;
+
                 distortion(game, 0.0);
                 answer(Answer::Keep);
                 assert_eq!(spin(game), glam::Mat4::IDENTITY);
