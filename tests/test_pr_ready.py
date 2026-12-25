@@ -483,6 +483,7 @@ class PrReadyTests(unittest.TestCase):
             self.saved_parts(folder, changed)
             (folder / "clippy.json").unlink()
             (folder / "python.json").write_text('{"part": "pyt', encoding="utf-8")
+            (folder / "unreadable.json").mkdir()
             _, steps = self.merged(folder, changed)
         self.assertEqual({name for name, step in steps.items() if step.status == "fail"},
                          {"clippy", "Python tests"})
@@ -498,6 +499,23 @@ class PrReadyTests(unittest.TestCase):
                 due, steps = self.merged(Path(folder), changed, **merging)
                 self.assertEqual({name for name, step in steps.items() if step.status == "fail"}, due)
 
+    def test_merging_keeps_a_parity_run_that_this_machine_can_only_list(self):
+        changed = {"crates/horizon-client/src/game.rs"}
+        for status in ("pass", "fail"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                parity = pr_ready.Step("Parity", "python3 tools/parity.py --changed base")
+                parity.status, parity.detail = status, "1 affected"
+                pr_ready.save_results(Path(folder), "parity", "base", ("head", "", ""), False, 7, [parity])
+                _, steps = self.merged(Path(folder), changed)
+                self.assertEqual((steps["Parity"].status, steps["Parity"].detail), (status, "1 affected"))
+
+    def test_an_untouched_content_root_is_not_blamed_on_missing_data(self):
+        content = pr_ready.Step("content root tests", "cargo test", skip="content root untouched")
+        with mock.patch.object(pr_ready, "machine_facts",
+                               return_value={"gpu_tests_skipped": False, "prepared_data": False}):
+            block = pr_ready.block(args(), "origin/main", "abcdef123", [], {}, [content], "skip-release", 0, ("head", "", ""))
+        self.assertIn("data-backed tests not run: content root untouched", block)
+
     def test_merging_refuses_a_result_for_other_crates(self):
         with tempfile.TemporaryDirectory() as folder:
             self.saved_parts(Path(folder), {"crates/horizon-world/src/lib.rs"})
@@ -511,7 +529,7 @@ class PrReadyTests(unittest.TestCase):
         @contextlib.contextmanager
         def machine(backend, prepared):
             with tempfile.TemporaryDirectory() as resources, \
-                    mock.patch.dict(os.environ, {"WGPU_BACKEND": backend, "HORIZON_TEST_RESOURCES": resources}), \
+                    patched_environment({"WGPU_BACKEND": backend, "HORIZON_TEST_RESOURCES": resources}), \
                     mock.patch.object(pr_ready.sys, "platform", "linux"):
                 if prepared:
                     (Path(resources) / "gameplay-facts.json").write_text("{}", encoding="utf-8")
@@ -531,6 +549,8 @@ class PrReadyTests(unittest.TestCase):
         clean, dirty, other = ("head", "", ""), ("head", " M a", "diff"), ("other", "", "")
 
         def passes(steps, *_):
+            # The base by its commit, not by a name that can move to another one meanwhile.
+            self.assertNotIn("--base HEAD", " ".join(step.command or "" for step in steps))
             for step in steps:
                 step.status = step.status or "pass"
 

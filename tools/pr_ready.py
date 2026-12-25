@@ -838,13 +838,15 @@ def merge_results(directory, base, revision, steps):
                 continue
             results.update({name: {**result, "machine": found["machine"]} for name, result in found["steps"].items()})
             slowest = max(slowest, found["seconds"])
-        except (ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"pr_ready: {path} is no part's result: {error!r}", file=sys.stderr)
     for step in steps:
-        if step.status is not None:
-            continue
         found, part = results.get(step.name), part_of(step)
-        if found and found["check"] == check_of(step):
+        # Parity is only listed where the vanilla data is missing, but a part may have had it.
+        ran_elsewhere = step.status == "list" and found and found["status"] in {"pass", "fail"}
+        if step.status is not None and not ran_elsewhere:
+            continue
+        if ran_elsewhere or (found and found["check"] == check_of(step)):
             step.status, step.detail, step.seconds = found["status"], found["detail"], found["seconds"]
             step.timings_lines, step.machine = found["timings"], found["machine"]
         else:
@@ -1552,7 +1554,9 @@ def block(args, base, merge_base, changed, counts, steps, label, elapsed, revisi
             and (step.machine or here)["gpu_tests_skipped"] for step in steps):
         lines.append("| GPU tests | skipped, though counted as passed above: WGPU_BACKEND=dx12 has no adapter here |")
     content = next((step for step in steps if step.name == "content root tests"), None)
-    if args.host == "local" and not ((content and content.machine) or here)["prepared_data"]:
+    if content and content.status == "skip":
+        data_tests = "data-backed tests not run: content root untouched"
+    elif args.host == "local" and not ((content and content.machine) or here)["prepared_data"]:
         data_tests = "data-backed tests not run: no prepared data here"
     elif content and content.status in {"pass", "fail"}:
         data_tests = f"data-backed tests: horizon-client-lib mod_content::tests:: (--ignored): {content.detail or content.status}"
@@ -1611,12 +1615,14 @@ def main():
         parser.error(f"no merge base with {args.base} (git fetch?)")
     if args.results and revision[1]:
         parser.error("--results needs a clean checkout: its results stand for a commit")
-    merge_base = git("merge-base", "HEAD", args.base).strip()
     base_commit = git("rev-parse", f"{args.base}^{{commit}}").strip()
+    merge_base = git("merge-base", "HEAD", base_commit).strip()
     counts = line_counts(merge_base, changed)
     skipped = skipped_in_branch(merge_base, changed)
     crates_of, libraries, dependencies = packages() if any(workspace_rust(p) for p in changed) else ({}, set(), {})
-    steps = plan(args, args.base, changed, crates_of, libraries, dependencies, review_base=merge_base)
+    # A part's checks and the merge name the commit: a base branch that moves meanwhile changes nothing.
+    base = base_commit if args.part or args.merge else args.base
+    steps = plan(args, base, changed, crates_of, libraries, dependencies, review_base=merge_base)
     if args.list_parts:
         due = {part_of(step) for step in steps if step.status is None}
         print(json.dumps([part for part in PARTS if part in due]))
@@ -1629,7 +1635,8 @@ def main():
     if args.merge:
         slowest = merge_results(args.merge, base_commit, revision, steps)
         print(block(args, args.base, merge_base, sorted(changed), counts, steps,
-                    suggested_label(changed, release_train.exporters()), slowest, revision, skipped=skipped))
+                    suggested_label(changed, release_train.exporters()), slowest, revision,
+                    revision_state() != revision, skipped))
         return 1 if any(step.status == "fail" for step in steps) else 0
     problem = lock_problem(changed)
     for lock in (step for step in steps if step.name == "Cargo.lock"):  # not in every part
