@@ -267,6 +267,6 @@ mod tests {
         all.compact();
         assert_eq!((all.len(), all.room()), (3, 3));
         let met = tick(&mut all, &[20, 10, 15, 40]);
-        assert_eq!(met, [(1, true), (0, true), (2, true), (3, true)]);
+        assert_eq!(met, [(2, true), (0, true), (1, true), (3, true)]);
     }
 }

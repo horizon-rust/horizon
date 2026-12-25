@@ -2661,7 +2661,11 @@ mod tests {
                 states.clear();
                 let ids = (1..=3).chain(10..10 + if tick == 0 { crowd } else { 0 });
                 states.extend(ids.map(|id| {
-                    let x = if id < 10 { f64::from(tick % 7) + 0.5 } else { 8.0 };
+                    let x = if id < 10 {
+                        f64::from(tick % 7) + 0.5
+                    } else {
+                        8.0
+                    };
                     let mut e = state(x);
                     (e.id, e.uuid) = (id, id as u128);
                     e
