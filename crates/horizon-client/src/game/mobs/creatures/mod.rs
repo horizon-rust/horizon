@@ -5533,7 +5533,11 @@ impl Game<'_> {
             });
         }
         let mut projectiles = self.creatures.projectiles.lift();
-        let mut proj_ids: Vec<u32> = if has_each {
+        // A mod may keep a projectile from a portal: it is asked with the projectile where its
+        // flight ended, which then ticks again from before that flight, by the answer.
+        let travel_asked = self.native_hears_travel();
+        let mut answered: Option<(u32, bool)> = None;
+        let mut proj_ids: Vec<u32> = if has_each || travel_asked {
             projectiles.iter().map(|p| p.id).collect()
         } else {
             Vec::new()
@@ -5574,6 +5578,11 @@ impl Game<'_> {
         // projectile's search goes over these alone.
         let mut redirectable_candidates =
             redirectable_projectile_indices(&projectiles, &redirectable_types);
+        // `Projectile.tick` handles a portal the projectile moved through before it handles
+        // what it hit there. Few levels have a portal, and only those are asked.
+        let mut portal_sections = std::mem::take(&mut self.portals.sections);
+        let has_portals = self.remote.is_none() && self.level_may_hold_portal(&mut portal_sections);
+        let portal_sections = std::cell::RefCell::new(portal_sections);
         let mut i = 0;
         while i < projectiles.len() {
             if self.entity_joined_this_pass(projectiles[i].id) {
@@ -5605,10 +5614,11 @@ impl Game<'_> {
                 i += 1;
                 continue;
             }
+            let answer = answered.take().filter(|a| a.0 == current_id).map(|a| a.1);
             let mut current_join = projectiles[i].join;
             let current_kind = projectiles[i].entity_type();
             let each_here = has_each && round.each(current_kind);
-            if each_here {
+            if each_here && answer.is_none() {
                 let mut canceled = false;
                 let proj_changed = self.projectile_yield_each(
                     &mut projectiles,
@@ -5684,12 +5694,26 @@ impl Game<'_> {
             let pearl_chunk_before = matches!(projectiles[i].kind, ProjectileKind::EnderPearl)
                 .then(|| Self::chunk_of(at));
             let mut redirect = None;
+            let met = std::cell::Cell::new(None);
+            let to_ask = has_portals && travel_asked && answer.is_none();
+            let unflown = to_ask.then(|| projectiles[i].clone());
             {
                 // A projectile's tick reads blocks, fluids and boxes, never the teams: their pass over
                 // every entity ran once per projectile (`mob_teams`).
                 let w = self.mob_world_base_without_teams(&[]);
                 let rain = self.arrow_rain();
-                let scene = self.arrow_scene(&rain);
+                let leaves = |p: &Projectile, from: Vec3| {
+                    let owner = super::nether_portal::pearl_owner(p);
+                    let sections = &mut portal_sections.borrow_mut();
+                    if answer != Some(false) {
+                        met.set(self.portal_in_flight(p, from, p.position, owner, sections));
+                    }
+                    met.get().is_some()
+                };
+                let mut scene = self.arrow_scene(&rain);
+                if has_portals {
+                    scene.portals = Some(&leaves);
+                }
                 projectiles.update(i, |p| {
                     if vanish
                         && matches!(p.kind, ProjectileKind::EnderPearl)
@@ -5756,7 +5780,7 @@ impl Game<'_> {
                         // The pickable projectiles come after the entities.
                         near.extend_from_slice(&winds);
                     }
-                    let (keep, hit) = if p.arrow.is_some() {
+                    let (mut keep, mut hit) = if p.arrow.is_some() {
                         // The owner's root-vehicle tree: until the arrow has
                         // left it none of it can be hit, and the tree is only
                         // gathered while that is still to decide.
@@ -5776,6 +5800,24 @@ impl Game<'_> {
                             border,
                         })
                     };
+                    if has_portals && p.arrow.is_none() && hit != Hit::None {
+                        let hit_at = p.position;
+                        if matches!(p.kind, ProjectileKind::ShulkerBullet { .. }) {
+                            // `ShulkerBullet.tick` goes the whole way of its motion.
+                            p.position = p.previous.add_vector(p.velocity);
+                        }
+                        if leaves(p, p.previous) {
+                            (keep, hit) = (true, Hit::None);
+                        } else {
+                            p.position = hit_at;
+                        }
+                    }
+                    if shooter.is_some() {
+                        p.owner = Some(Who::Player);
+                    }
+                    if to_ask && met.get().is_some() {
+                        return;
+                    }
                     // A contact of a projectile without horizontal motion makes nothing (`powder_snow_particle`:
                     // `particle_velocity` refuses it before any draw), so its sweep is skipped: every arrow stuck in
                     // the ground swept its cells each tick.
@@ -5793,9 +5835,6 @@ impl Game<'_> {
                         ) {
                             snow_contacts.push((block, p.position, p.velocity));
                         }
-                    }
-                    if shooter.is_some() {
-                        p.owner = Some(Who::Player);
                     }
                     if let Some(at) = p.take_shoot_event() {
                         shoot_events.push((p.owner, p.guest, [at.x, at.y, at.z]));
@@ -5909,6 +5948,44 @@ impl Game<'_> {
                         redirect = Some((j, (p.owner, p.owner_uuid, p.guest)));
                     }
                 });
+            }
+            if let Some(way) = met.get().filter(|_| answer.is_none()) {
+                if let Some(unflown) = unflown {
+                    let flown = (projectiles[i].position, projectiles[i].velocity);
+                    let mut may = false;
+                    let proj_changed = self.projectile_yield_each(
+                        &mut projectiles,
+                        &mut proj_ids,
+                        &mut keep_flags,
+                        &mut impacts,
+                        &mut cache,
+                        |game| may = game.may_leave_by(current_id, way),
+                    );
+                    if proj_changed {
+                        redirectable_candidates =
+                            redirectable_projectile_indices(&projectiles, &redirectable_types);
+                    }
+                    // One the mod moved, turned or discarded is done for this tick.
+                    let target = super::commands::Target::Projectile(current_id);
+                    let here = projectiles.iter().position(|p| {
+                        p.id == current_id
+                            && (p.position, p.velocity) == flown
+                            && !self.persist.removals.contains(&target)
+                    });
+                    if let Some(here) = here {
+                        projectiles.store_back(here, unflown);
+                        answered = Some((current_id, may));
+                    }
+                    i = here
+                        .or_else(|| {
+                            projectiles.iter().position(|p| {
+                                !self.entity_joined_this_pass(p.id) && p.join > current_join
+                            })
+                        })
+                        .unwrap_or(projectiles.len());
+                    continue;
+                }
+                self.may_leave_by(current_id, way);
             }
             // `AbstractHurtingProjectile.tick` ignites a fireball every tick, and
             // `Entity.igniteForTicks` clears its freeze.
@@ -6024,6 +6101,7 @@ impl Game<'_> {
             }
         }
         horizon_threads::work::clear_work();
+        self.portals.sections = portal_sections.into_inner();
         self.creatures.pickable_projectile_targets = winds;
         for (block, position, movement) in snow_contacts {
             self.powder_snow_particle(block, position, movement);
@@ -6767,6 +6845,7 @@ impl Game<'_> {
             owners: self,
             can_harm_player: self,
             border: Some(self.border.bounds()),
+            portals: None,
         }
     }
     /// Dispatch with the projectile's actual owner context, including a guest shooter.
