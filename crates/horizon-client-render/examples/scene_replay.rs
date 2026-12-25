@@ -213,27 +213,32 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut renderer = pollster::block_on(Renderer::new(
         window,
-        true,
-        &pixels,
-        render.sprite_size,
-        render.sprite_minimum_size,
-        render.texture_layers,
-        &render.sprite_mips,
-        &render.animations,
-        (&one[..], 1, 1),
-        (&zero[..], 1, 1),
-        (&zero[..], 1, 1),
-        (&zero[..], 1),
-        Arc::new(Faces::colour([0, 0, 0, 255])),
-        Some(prepared),
         None,
-        settings.graphics_api(),
-        settings.translucent_batching,
-        (false, false),
-        // HDR off, as the replays draw.
-        &horizon_client_render::graphics::Graphics::default(),
-        Default::default(),
-        Default::default(),
+        horizon_client_render::gfx::RendererTextures {
+            sprite_pixels: &pixels,
+            sprite_size: render.sprite_size,
+            sprite_minimum_size: render.sprite_minimum_size,
+            layers: render.texture_layers,
+            sprite_mips: &render.sprite_mips,
+            animations: &render.animations,
+            hud_atlas: (&one[..], 1, 1),
+            glint: (&zero[..], 1, 1),
+            glint_armor: (&zero[..], 1, 1),
+            forcefield: (&zero[..], 1),
+            panorama_faces: Arc::new(Faces::colour([0, 0, 0, 255])),
+            prepared: Some(prepared),
+        },
+        horizon_client_render::gfx::RendererOptions {
+            offscreen: true,
+            api: settings.graphics_api(),
+            translucent_batching: settings.translucent_batching,
+            shader_pack: false,
+            pack_starts_wide: false,
+            // HDR off, as the replays draw.
+            settings: &horizon_client_render::graphics::Graphics::default(),
+            request: Default::default(),
+            display: Default::default(),
+        },
     ))?;
     drop(pixels);
     render.pixels.pack();

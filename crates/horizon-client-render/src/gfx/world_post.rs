@@ -183,31 +183,31 @@ impl UpscalerBackend for ExternalUpscaler<'_> {
             .head
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut hook_frame = crate::render_slots::upscale::NativeUpscale::new(
-            self.device,
-            self.queue,
+        let mut hook_frame = crate::render_slots::upscale::NativeUpscale {
+            device: self.device,
+            queue: self.queue,
             encoder,
-            &mut head,
-            frame.color.texture(),
-            frame.color,
-            self.depth_texture,
-            frame.depth,
-            &external.texture,
-            &external.view,
-            frame.color.texture().format(),
-            // The TAA world target is always 2.2-encoded (docs/hdr-passes.md Rules 3 & 4), a
-            // pack's picture linear.
-            frame.linear,
-            frame.render_size,
-            frame.output_size,
-            frame.jitter_clip,
-            frame.jitter_pixels,
-            frame.reproject,
-            frame.reset,
-            frame.index,
-            frame.motion_field,
-            1.0,
-        );
+            head: &mut head,
+            color: frame.color.texture(),
+            color_view: frame.color,
+            depth: self.depth_texture,
+            depth_view: frame.depth,
+            output: &external.texture,
+            output_view: &external.view,
+            color_format: frame.color.texture().format(),
+            linear_light: frame.linear,
+            render_size: frame.render_size,
+            output_size: frame.output_size,
+            jitter_clip: frame.jitter_clip,
+            jitter_pixels: frame.jitter_pixels,
+            reproject: frame.reproject,
+            reset: frame.reset,
+            index: frame.index,
+            motion: frame.motion_field,
+            exposure: 1.0,
+            handled: false,
+            skip_sharpen: false,
+        };
         (self.listener)(&mut hook_frame);
         self.handled.set(hook_frame.is_handled());
         self.skip_sharpen.set(hook_frame.wants_skip_sharpen());

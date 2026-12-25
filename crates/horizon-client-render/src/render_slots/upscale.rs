@@ -25,7 +25,7 @@ pub struct NativeUpscale<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
-    head: &'a mut Vec<wgpu::CommandBuffer>,
+    pub(crate) head: &'a mut Vec<wgpu::CommandBuffer>,
     /// The jittered low-resolution world colour texture (`render_size`, `color_format`).
     pub color: &'a wgpu::Texture,
     pub color_view: &'a wgpu::TextureView,
@@ -62,61 +62,11 @@ pub struct NativeUpscale<'a> {
     pub motion: Option<&'a wgpu::TextureView>,
     /// Pre-exposure scale (`1.0` baseline).
     pub exposure: f32,
-    handled: bool,
-    skip_sharpen: bool,
+    pub(crate) handled: bool,
+    pub(crate) skip_sharpen: bool,
 }
 
-impl<'a> NativeUpscale<'a> {
-    pub(crate) fn new(
-        device: &'a wgpu::Device,
-        queue: &'a wgpu::Queue,
-        encoder: &'a mut wgpu::CommandEncoder,
-        head: &'a mut Vec<wgpu::CommandBuffer>,
-        color: &'a wgpu::Texture,
-        color_view: &'a wgpu::TextureView,
-        depth: &'a wgpu::Texture,
-        depth_view: &'a wgpu::TextureView,
-        output: &'a wgpu::Texture,
-        output_view: &'a wgpu::TextureView,
-        color_format: wgpu::TextureFormat,
-        linear_light: bool,
-        render_size: [u32; 2],
-        output_size: [u32; 2],
-        jitter_clip: [f32; 2],
-        jitter_pixels: [f32; 2],
-        reproject: [[f32; 4]; 4],
-        reset: bool,
-        index: u32,
-        motion: Option<&'a wgpu::TextureView>,
-        exposure: f32,
-    ) -> Self {
-        Self {
-            device,
-            queue,
-            encoder,
-            head,
-            color,
-            color_view,
-            depth,
-            depth_view,
-            output,
-            output_view,
-            color_format,
-            linear_light,
-            render_size,
-            output_size,
-            jitter_clip,
-            jitter_pixels,
-            reproject,
-            reset,
-            index,
-            motion,
-            exposure,
-            handled: false,
-            skip_sharpen: false,
-        }
-    }
-
+impl NativeUpscale<'_> {
     /// Run command buffers of the mod's own here: after what the frame recorded so far, before
     /// what follows. [`Self::encoder`] is then a new, empty one.
     ///

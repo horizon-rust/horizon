@@ -919,6 +919,7 @@ pub fn render_hud(
             &batch.dynamic_commands,
         );
     }
+    assert!(hud.reserve_vertices(&frame.device, batch.vertices.len()));
     hud.prepare(&frame.device, &mut uploads, &mut encoder, batch, size);
     uploads.finish(&encoder);
     hud.draw(&mut encoder, &color, &depth, batch, size);

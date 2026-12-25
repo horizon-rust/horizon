@@ -223,7 +223,7 @@ impl Gpu {
             pixels,
         );
         let view = atlas.create_view(&Default::default());
-        let hud = HudRenderer::new(
+        let mut hud = HudRenderer::new(
             &device,
             hud_coverage::HUD_FORMAT,
             &view,
@@ -233,6 +233,7 @@ impl Gpu {
             true,
         )
         .unwrap();
+        hud.atlas_texture = Some(atlas);
         Some(Self { device, queue, hud })
     }
 
@@ -256,6 +257,10 @@ impl Gpu {
 
     /// Exercise the production HUD upload path, including standalone pictures and core uniforms.
     fn prepare(&mut self, batch: &HudBatch) {
+        assert!(
+            self.hud
+                .reserve_vertices(&self.device, batch.vertices.len())
+        );
         let mut uploads = crate::gfx::upload::Uploads::new(&self.device);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.hud
@@ -370,6 +375,79 @@ fn quad(batch: &mut HudBatch, blend: Blend, color: u32, x: f32, uv: f32) {
         color,
     );
     batch.blend_since(start, blend);
+}
+
+#[test]
+fn rejected_hud_growth_keeps_the_previous_buffer_for_smaller_frames() {
+    use crate::gfx::frame_targets;
+
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut gpu) = Gpu::new() else {
+        return;
+    };
+    let old = gpu.hud.buffer.clone();
+    let capacity = old.size() as usize / std::mem::size_of::<HudVertex>();
+    let mut batch = HudBatch::scratch([4, 2]);
+    quad(&mut batch, Blend::Alpha, rgba(0, 255, 0, 255), 0.0, 0.25);
+    for scaled in [false, true] {
+        frame_targets::begin_frame();
+        frame_targets::NO_ROOM.set(1);
+        let mut grow = || gpu.hud.reserve_vertices(&gpu.device, capacity + 1);
+        let grew = if scaled {
+            frame_targets::in_screenshot(grow)
+        } else {
+            grow()
+        };
+        assert!(!grew);
+        assert_eq!(gpu.hud.buffer, old);
+        frame_targets::begin_frame();
+        gpu.prepare(&batch);
+        let (pixels, _) = gpu.draw(&batch, 0.0, 0.0, true);
+        assert_eq!(&pixels[..4], &[0, 255, 0, 255]);
+    }
+    assert!(gpu.hud.reserve_vertices(&gpu.device, capacity + 1));
+    assert!(gpu.hud.buffer.size() > old.size());
+}
+
+#[test]
+fn rejected_scaled_capture_replays_a_one_shot_atlas_patch_before_retry() {
+    use crate::gfx::frame_targets::finish_frame;
+
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut gpu) = Gpu::new() else {
+        return;
+    };
+    let mut batch = HudBatch::scratch([4, 2]);
+    quad(&mut batch, Blend::Alpha, u32::MAX, 0.0, 0.25);
+    batch.patches.push(crate::font::Patch {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        rgba: vec![255, 0, 0, 255],
+    });
+    // Record the patch with the capture, but discard that encoder as on rejection.
+    let mut uploads = crate::gfx::upload::Uploads::new(&gpu.device);
+    let mut capture = gpu.device.create_command_encoder(&Default::default());
+    assert!(gpu.hud.reserve_vertices(&gpu.device, batch.vertices.len()));
+    gpu.hud
+        .prepare(&gpu.device, &mut uploads, &mut capture, &batch, [4, 2]);
+    uploads.finish(&capture);
+    drop(capture);
+    let (presented, replay) = finish_frame(Ok(false), true, &batch.patches);
+    assert!(!presented.unwrap());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    gpu.hud.upload_patches(&mut uploads, &mut encoder, replay);
+    uploads.finish(&encoder);
+    gpu.queue.submit([encoder.finish()]);
+
+    let (presented, replay) = finish_frame(Ok(true), true, &batch.patches);
+    assert!(!presented.unwrap());
+    assert!(replay.is_empty());
+    batch.patches.clear();
+    gpu.prepare(&batch);
+    let (pixels, _) = gpu.draw(&batch, 0.0, 0.0, true);
+    assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
 }
 
 #[test]
@@ -669,12 +747,7 @@ void main() {
             .font_pages()
             .unwrap()
             .upload(&gpu.device, &gpu.queue);
-        let mut uploads = crate::gfx::upload::Uploads::new(&gpu.device);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        gpu.hud
-            .prepare(&gpu.device, &mut uploads, &mut encoder, &batch, [4, 2]);
-        uploads.finish(&encoder);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.prepare(&batch);
         let (color, mask) = gpu.draw(&batch, 0.0, 0.0, true);
         eprintln!(
             "core/text GUI world={world} pixel={:?} coverage={}",
@@ -770,12 +843,7 @@ fn translated_gui_text_uses_each_fonts_page_and_stock_needs_no_page() {
         if let Some(pages) = gpu.hud.font_pages() {
             pages.upload(&gpu.device, &gpu.queue);
         }
-        let mut uploads = crate::gfx::upload::Uploads::new(&gpu.device);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        gpu.hud
-            .prepare(&gpu.device, &mut uploads, &mut encoder, &batch, [4, 2]);
-        uploads.finish(&encoder);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.prepare(&batch);
         let (color, mask) = gpu.draw(&batch, 0.0, 0.0, true);
         let [a, b] = expected;
         assert_eq!(
@@ -798,12 +866,7 @@ fn translated_gui_text_uses_each_fonts_page_and_stock_needs_no_page() {
                 .font_pages()
                 .unwrap()
                 .upload(&gpu.device, &gpu.queue);
-            let mut uploads = crate::gfx::upload::Uploads::new(&gpu.device);
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            gpu.hud
-                .prepare(&gpu.device, &mut uploads, &mut encoder, &gray, [4, 2]);
-            uploads.finish(&encoder);
-            gpu.queue.submit([encoder.finish()]);
+            gpu.prepare(&gray);
             let (color, _) = gpu.draw(&gray, 0.0, 0.0, true);
             let pixels = color.as_chunks::<4>().0;
             assert!(
@@ -1042,12 +1105,7 @@ void main() {
         tint,
         false,
     );
-    let mut uploads = crate::gfx::upload::Uploads::new(&gpu.device);
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    gpu.hud
-        .prepare(&gpu.device, &mut uploads, &mut encoder, &packed, [4, 2]);
-    uploads.finish(&encoder);
-    gpu.queue.submit([encoder.finish()]);
+    gpu.prepare(&packed);
     let (colors, mask) = gpu.draw(&packed, 0.0, 0.0, true);
     assert_eq!(
         &colors[0..4],

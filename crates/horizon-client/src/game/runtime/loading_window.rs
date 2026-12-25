@@ -1,6 +1,7 @@
 //! The window's first renderer and frames: the renderer built from the prepared textures, the
 //! boot screen's frame, and `start_game`, which turns the loaded resources into a `Game`.
 use super::*;
+use horizon_client::gfx::{RendererOptions, RendererTextures};
 
 /// CPU mip chains for the block sprites and world border.
 pub(super) fn prepare_renderer_textures(
@@ -59,30 +60,35 @@ pub(super) fn build_renderer(
     };
     let mut renderer = pollster::block_on(Renderer::new(
         window,
-        offscreen,
-        &assets.pixels.get(),
-        assets.sprite_size,
-        assets.sprite_minimum_size,
-        assets.texture_layers,
-        &assets.sprite_mips,
-        &assets.animations,
-        (&atlas_pixels, atlas.width, atlas.height),
-        (&atlas.glint.0, atlas.glint.1, atlas.glint.2),
-        (
-            &atlas.glint_armor.0,
-            atlas.glint_armor.1,
-            atlas.glint_armor.2,
-        ),
-        (&pack.forcefield.2, pack.forcefield.0),
-        gui.panorama.clone(),
-        Some(prepared),
         previous,
-        api,
-        translucent_batching,
-        (shader_pack.draws_flat, shader_pack.starts_wide),
-        settings,
-        shader_pack.frame(),
-        display,
+        RendererTextures {
+            sprite_pixels: &assets.pixels.get(),
+            sprite_size: assets.sprite_size,
+            sprite_minimum_size: assets.sprite_minimum_size,
+            layers: assets.texture_layers,
+            sprite_mips: &assets.sprite_mips,
+            animations: &assets.animations,
+            hud_atlas: (&atlas_pixels, atlas.width, atlas.height),
+            glint: (&atlas.glint.0, atlas.glint.1, atlas.glint.2),
+            glint_armor: (
+                &atlas.glint_armor.0,
+                atlas.glint_armor.1,
+                atlas.glint_armor.2,
+            ),
+            forcefield: (&pack.forcefield.2, pack.forcefield.0),
+            panorama_faces: gui.panorama.clone(),
+            prepared: Some(prepared),
+        },
+        RendererOptions {
+            offscreen,
+            api,
+            translucent_batching,
+            shader_pack: shader_pack.draws_flat,
+            pack_starts_wide: shader_pack.starts_wide,
+            settings,
+            request: shader_pack.frame(),
+            display,
+        },
     ))?;
     let (prepared_vertices, prepared_ranges) =
         native_block_entity_draw::StandaloneGeometry::new(pack, gui).prepared_upload();
@@ -173,31 +179,35 @@ pub(super) fn loading_renderer(
     }
     let mut renderer = pollster::block_on(Renderer::new(
         window,
-        offscreen,
-        &[255, 255, 255, 255],
-        1,
-        1,
-        1,
-        &[],
-        &[],
-        (&pixels, width, height),
-        (glint_pixels, glint_width, glint_height),
-        (glint_pixels, glint_width, glint_height),
-        (&FORCEFIELD[..], 1),
-        panorama,
-        None,
         previous,
-        api,
-        // It draws no terrain.
-        false,
-        (false, false),
-        // An 8-bit frame, which HDR output takes as well: HDR off until the settings apply.
-        &horizon_client::graphics::Graphics {
-            ray_tracing,
-            ..Default::default()
+        RendererTextures {
+            sprite_pixels: &[255, 255, 255, 255],
+            sprite_size: 1,
+            sprite_minimum_size: 1,
+            layers: 1,
+            sprite_mips: &[],
+            animations: &[],
+            hud_atlas: (&pixels, width, height),
+            glint: (glint_pixels, glint_width, glint_height),
+            glint_armor: (glint_pixels, glint_width, glint_height),
+            forcefield: (&FORCEFIELD[..], 1),
+            panorama_faces: panorama,
+            prepared: None,
         },
-        horizon_client::gfx::FrameRequest::new().with_ray_tracing(rays),
-        previous.map(|r| r.display_reading()).unwrap_or_default(),
+        RendererOptions {
+            offscreen,
+            api,
+            translucent_batching: false,
+            shader_pack: false,
+            pack_starts_wide: false,
+            // An 8-bit frame until the saved settings apply.
+            settings: &horizon_client::graphics::Graphics {
+                ray_tracing,
+                ..Default::default()
+            },
+            request: horizon_client::gfx::FrameRequest::new().with_ray_tracing(rays),
+            display: previous.map(|r| r.display_reading()).unwrap_or_default(),
+        },
     ))?;
     if let Some(atlas) = atlas {
         renderer.hud.install_atlas(&renderer.device, atlas);
