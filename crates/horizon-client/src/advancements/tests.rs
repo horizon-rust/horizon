@@ -538,6 +538,19 @@ fn breeding_travel_and_recipes_test_the_player() {
         "minecraft:overworld",
         &Flat
     ));
+    for list in [json!([null]), json!(["minecraft:bow", null])] {
+        let malformed = json!({"recipes": list});
+        assert!(!recipe_unlocked(
+            &malformed,
+            &standing,
+            "minecraft:stick",
+            &Flat
+        ));
+    }
+    // `location` is seen from the block, eight blocks from the player's feet.
+    let far = json!({"location": {"minecraft:distance": {"absolute": {"min": 8.0}}}});
+    assert!(used_on_block(&far, &standing, [8, 0, 0], None, &Flat));
+    assert!(!used_on_block(&far, &standing, [0, 0, 0], None, &Flat));
     assert!(
         !recipe_unlocked(&any, &standing, "minecraft:stick", &Flat),
         "`recipes` is required"
@@ -2295,6 +2308,53 @@ fn player_facts_are_asked_by_the_triggers_that_name_them() {
     );
     assert_eq!(tree.player_facts_asked("minecraft:recipe_unlocked"), none);
     assert_eq!(tree.player_facts_asked("minecraft:using_item"), none);
+}
+/// A `player` that names a predicate file by its bare id, alone, in a list or
+/// inverted, may ask anything of the player: nothing it reads is left out.
+#[test]
+fn a_player_condition_naming_a_predicate_file_asks_for_everything() {
+    let criterion = |trigger: &str, player: Value| json!({"criteria": {"c": {"trigger": trigger, "conditions": {"player": player}}}});
+    let mut tree = tree_of(&[
+        (
+            "pack:a",
+            criterion("minecraft:bred_animals", json!("pack:p")),
+        ),
+        (
+            "pack:b",
+            criterion("minecraft:changed_dimension", json!(["pack:p"])),
+        ),
+        (
+            "pack:c",
+            criterion(
+                "minecraft:placed_block",
+                json!({"condition": "minecraft:inverted", "term": "pack:p"}),
+            ),
+        ),
+        (
+            "pack:d",
+            criterion(
+                "minecraft:using_item",
+                json!({"minecraft:flags": {"is_sneaking": true}}),
+            ),
+        ),
+    ]);
+    tree.index_looking_at();
+    tree.index_nbt();
+    tree.index_slots();
+    for named in ["bred_animals", "changed_dimension", "placed_block"] {
+        let trigger = format!("minecraft:{named}");
+        assert_eq!(
+            tree.player_facts_asked(&trigger),
+            FactsAsked::ALL,
+            "{named}"
+        );
+        assert!(tree.may_look(&trigger), "{named}");
+        assert!(tree.may_test_nbt(&trigger), "{named}");
+        assert!(tree.may_test_slots(&trigger), "{named}");
+    }
+    let inline = "minecraft:using_item";
+    assert_eq!(tree.player_facts_asked(inline), FactsAsked::default());
+    assert!(!tree.may_look(inline) && !tree.may_test_nbt(inline) && !tree.may_test_slots(inline));
 }
 #[test]
 fn a_command_predicate_asks_only_the_player_facts_it_names() {

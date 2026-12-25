@@ -1842,7 +1842,15 @@ impl Game<'_> {
                 continue;
             }
             // Seen anew for each recipe: an advancement's reward may change the player.
-            let me = self.player_entity_for("minecraft:recipe_unlocked");
+            // Nearly every recipe's own advancement asks nothing of them.
+            let asks = |&(a, c): &(usize, usize)| {
+                !tree.list[a].criteria[c].conditions.read()["player"].is_null()
+            };
+            let me = if list.iter().any(asks) {
+                self.player_entity_for("minecraft:recipe_unlocked")
+            } else {
+                EntityView::default()
+            };
             self.trigger_criteria(&tree, &list, |c, w| adv::recipe_unlocked(c, &me, r, w));
         }
         taken_back
