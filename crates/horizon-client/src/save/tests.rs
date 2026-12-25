@@ -7394,8 +7394,9 @@ fn effects_are_marked_in_an_entity_record_an_earlier_build_wrote() {
         ])
     };
     let ridden = Tag::compound([
-        ("id", string("minecraft:boat")),
+        ("id", string("mymod:boat")),
         ("Passengers", Tag::List(vec![pig()])),
+        ("HorizonMobPassengers", Tag::List(vec![pig()])),
     ]);
     save.save_entities(vec![((0, 0), vec![ridden.clone()])])
         .unwrap();
@@ -7422,8 +7423,9 @@ fn effects_are_marked_in_an_entity_record_an_earlier_build_wrote() {
         Tag::Byte(1),
     );
     let expected = Tag::compound([
-        ("id", string("minecraft:boat")),
-        ("Passengers", Tag::List(vec![marked])),
+        ("id", string("mymod:boat")),
+        ("Passengers", Tag::List(vec![marked.clone()])),
+        ("HorizonMobPassengers", Tag::List(vec![marked])),
     ]);
     assert_eq!(save.load_entities(1, 0), vec![expected]);
 }
