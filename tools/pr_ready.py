@@ -824,6 +824,17 @@ def save_results(directory, part, base, revision, changed_during_run, seconds, s
     path.with_suffix(".tmp").replace(path)
 
 
+# What save_results writes for a check; a skipped one has no seconds.
+RESULT_FIELDS = {"check": (list,), "status": (str,), "detail": (str,), "seconds": (int, float, type(None)),
+                 "timings": (list,), "datafix": (bool,)}
+
+
+def typed(value, kinds):
+    if type(value) not in kinds:
+        raise TypeError(f"{value!r} is not what a part writes")
+    return value
+
+
 def merge_results(directory, base, revision, steps):
     """Fill the steps from the parts' result files; returns the slowest part's seconds. A check that should have run
     fails unless a part ran that very check on this clean commit, against this base: a part that crashed, never started
@@ -837,23 +848,21 @@ def merge_results(directory, base, revision, steps):
             if found["changed_during_run"]:
                 changed.add(found["part"])
                 continue
-            # Read whole before anything counts: a file with a part missing adds nothing.
-            part_results = {name: {"machine": found["machine"], **{key: result[key] for key in (
-                "check", "status", "detail", "seconds", "timings", "datafix")}} for name, result in found["steps"].items()}
-            facts = [found["machine"][name] for name in ("gpu_tests_skipped", "prepared_data")]
-            if any(type(fact) is not bool for fact in facts + [result["datafix"] for result in part_results.values()]) \
-                    or any(result["status"] not in MARK or type(result["detail"]) is not str
-                           for result in part_results.values()):
-                raise ValueError("a status, detail or fact this version doesn't write")
+            # Checked whole before anything counts: a damaged file adds nothing.
+            machine = {name: typed(found["machine"][name], (bool,)) for name in ("gpu_tests_skipped", "prepared_data")}
+            part_results = {name: {"machine": machine, **{key: typed(result[key], kind) for key, kind in RESULT_FIELDS.items()}}
+                            for name, result in found["steps"].items()}
             slowest = max(slowest, found["seconds"])
             results.update(part_results)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             print(f"pr_ready: {path} is no part's result: {error!r}", file=sys.stderr)
     for step in steps:
         found, part = results.get(step.name), part_of(step)
+        if found and found["status"] not in {"pass", "fail"}:
+            found = None  # no verdict: the part didn't run it
         # Parity is only listed where the vanilla data is missing, but a part may have had it. A part that left
         # datafix out doesn't answer a merge that asks for it.
-        ran_elsewhere = (step.status == "list" and found and found["status"] in {"pass", "fail"}
+        ran_elsewhere = (step.status == "list" and found
                          and (found["datafix"] or not getattr(step, "datafix_selected", False)))
         if step.status is not None and not ran_elsewhere:
             continue
@@ -1613,7 +1622,8 @@ def main():
     parts.add_argument("--list-parts", action="store_true", help="print the parts with checks to run, as JSON, and stop")
     parts.add_argument("--part", choices=PARTS, help="run only this part's checks")
     parts.add_argument("--merge", type=Path, metavar="DIR", help="run nothing: print the block from the parts' results in DIR")
-    parser.add_argument("--results", type=Path, metavar="DIR", help="with --part: keep its results in DIR for --merge")
+    parser.add_argument("--results", type=Path, metavar="DIR",
+                        help="with --part: keep its results in DIR for --merge; DIR belongs outside the checkout, which must stay clean")
     args = parser.parse_args()
     if args.part and (os.name == "nt" or args.host != "local"):
         parser.error("--part runs on this machine, with a Unix shell")

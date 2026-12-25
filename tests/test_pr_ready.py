@@ -489,7 +489,8 @@ class PrReadyTests(unittest.TestCase):
             for name, broken in (("steps", {"steps": None}), ("fields", {"steps": {"clippy": {"status": "pass"}}}),
                                  ("seconds", {"seconds": None}), ("machine", {"machine": "vm"}),
                                  ("detail", {"steps": {"clippy": {**clippy, "detail": 1}}}),
-                                 ("status", {"steps": {"clippy": {**clippy, "status": "ok"}}}),
+                                 ("status", {"steps": {"clippy": {**clippy, "status": "skip"}}}),
+                                 ("timings", {"steps": {"clippy": {**clippy, "timings": 1}}}),
                                  ("datafix", {"steps": {"clippy": {**clippy, "datafix": "false"}}})):
                 (folder / f"broken-{name}.json").write_text(json.dumps({**saved, **broken}), encoding="utf-8")
             _, steps = self.merged(folder, changed)
@@ -615,6 +616,7 @@ class PrReadyTests(unittest.TestCase):
                 mock.patch.object(pr_ready, "revision_state", return_value=("head", "", "")), \
                 mock.patch.object(pr_ready.parity, "changed_files", return_value={"Cargo.lock"}), \
                 mock.patch.object(pr_ready, "run_checks", side_effect=fails), \
+                mock.patch.object(pr_ready, "packages", return_value=(PACKAGES, LIBRARIES, DEPENDENCIES)), \
                 mock.patch.object(pr_ready, "old_rust", return_value="1.0 is old"), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             pr_ready.main()
