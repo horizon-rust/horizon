@@ -861,9 +861,11 @@ def merge_results(directory, base, revision, steps):
         if found and found["status"] not in {"pass", "fail"}:
             found = None  # no verdict: the part didn't run it
         # Parity is only listed where the vanilla data is missing, but a part may have had it. A part that left
-        # datafix out doesn't answer a merge that asks for it.
-        ran_elsewhere = (step.status == "list" and found
-                         and (found["datafix"] or not getattr(step, "datafix_selected", False)))
+        # datafix out doesn't answer a merge that asks for it. A failure always shows, also where the records here
+        # select no harness and the plan already says "pass".
+        ran_elsewhere = found and (
+            step.status in {"list", "pass"} and found["status"] == "fail"
+            or step.status == "list" and (found["datafix"] or not getattr(step, "datafix_selected", False)))
         if step.status is not None and not ran_elsewhere:
             continue
         if ran_elsewhere or (found and found["check"] == check_of(step)):

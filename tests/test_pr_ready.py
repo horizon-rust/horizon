@@ -529,6 +529,18 @@ class PrReadyTests(unittest.TestCase):
                 _, steps = self.merged(Path(folder), changed, datafix=True)
                 self.assertEqual(steps["Parity"].status, status)
 
+    def test_a_parity_failure_shows_where_this_machine_selects_no_harness(self):
+        for ran, expected in (("fail", ("fail", "1 failed; as selected on the machine that ran it")),
+                              ("pass", ("pass", "no harness affected"))):
+            with self.subTest(ran=ran), tempfile.TemporaryDirectory() as folder:
+                parity = pr_ready.Step("Parity", "python3 tools/parity.py --changed base")
+                parity.status, parity.detail = ran, "1 failed"
+                pr_ready.save_results(Path(folder), "parity", "base", ("head", "", ""), False, 7, [parity])
+                planned = pr_ready.Step("Parity")
+                planned.status, planned.detail = "pass", "no harness affected"
+                pr_ready.merge_results(Path(folder), "base", ("head", "", ""), [planned])
+                self.assertEqual((planned.status, planned.detail), expected)
+
     def test_an_untouched_content_root_is_not_blamed_on_missing_data(self):
         content = pr_ready.Step("content root tests", "cargo test", skip="content root untouched")
         with mock.patch.object(pr_ready, "machine_facts",
