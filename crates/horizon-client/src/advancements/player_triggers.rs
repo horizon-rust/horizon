@@ -1,6 +1,6 @@
 //! `matches` of the triggers that test the player and little else.
 //! `SimpleCriterionTrigger.trigger` tests `player` for every one of them.
-use super::{Entities, EntityView, World, conditions, full, id_matches};
+use super::{Entities, EntityView, ItemView, World, conditions, full, id_matches};
 use serde_json::Value;
 
 fn seen_by<'a>(entity: &'a EntityView, me: &EntityView) -> Entities<'a> {
@@ -39,4 +39,21 @@ pub fn changed_dimension(c: &Value, me: &EntityView, from: &str, to: &str, w: &d
 /// field is required, so a criterion without it matches nothing.
 pub fn recipe_unlocked(c: &Value, me: &EntityView, recipe: &str, w: &dyn World) -> bool {
     !c["recipes"].is_null() && id_matches(&c["recipes"], "recipe", recipe, w) && player(c, me, w)
+}
+/// `matches` of `ItemUsedOnLocationTrigger` and the two block interaction
+/// triggers: the player, and `location` at the block's centre with the `tool`.
+pub fn used_on_block(
+    c: &Value,
+    me: &EntityView,
+    pos: [i32; 3],
+    tool: Option<&ItemView>,
+    w: &dyn World,
+) -> bool {
+    let location = Entities {
+        this: Some(me),
+        origin: pos.map(|c| f64::from(c) + 0.5),
+        tool,
+        block_pos: Some(pos),
+    };
+    player(c, me, w) && conditions(&c["location"], &location, w)
 }

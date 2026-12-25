@@ -4,7 +4,7 @@
 //! conditions advancements use).
 mod player_triggers;
 mod state_ranges;
-pub use player_triggers::{bred_animals, changed_dimension, recipe_unlocked};
+pub use player_triggers::{bred_animals, changed_dimension, recipe_unlocked, used_on_block};
 
 use horizon_command::args::slot_range_ids;
 use horizon_world::lazy_json::LazyJson;

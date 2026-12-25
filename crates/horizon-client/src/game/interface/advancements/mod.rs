@@ -3053,19 +3053,7 @@ impl Game<'_> {
     }
     /// `ItemUsedOnLocationTrigger` (placed_block, item_used_on_block).
     pub(super) fn trigger_block(&mut self, name: &str, pos: [i32; 3], stack: &ItemStack) {
-        #[cfg(test)]
-        crate::game::block_use_completion_tests::record(name, Some(stack));
-        let me = self.player_entity_for(name);
-        let it = item_view(stack, &self.items().component_defaults);
-        self.trigger(name, move |c, w| {
-            let ctx = adv::Entities {
-                this: Some(&me),
-                origin: me.position,
-                tool: Some(&it),
-                block_pos: Some(pos),
-            };
-            adv::conditions(&c["location"], &ctx, w)
-        });
+        self.trigger_block_use(name, pos, Some(stack));
     }
     /// `DefaultBlockInteractionTrigger` (default_block_use): the player, and
     /// the block's `BLOCK_USE` context at its centre, with no tool.
@@ -3083,22 +3071,8 @@ impl Game<'_> {
         crate::game::block_use_completion_tests::record(name, stack);
         let me = self.player_entity_for(name);
         let it = stack.map(|s| item_view(s, &self.items().component_defaults));
-        let centre = pos.map(|c| f64::from(c) + 0.5);
         self.trigger(name, move |c, w| {
-            let player = adv::Entities {
-                this: Some(&me),
-                origin: me.position,
-                tool: None,
-                block_pos: None,
-            };
-            let location = adv::Entities {
-                origin: centre,
-                tool: it.as_ref(),
-                block_pos: Some(pos),
-                ..player
-            };
-            adv::conditions(&c["player"], &player, w)
-                && adv::conditions(&c["location"], &location, w)
+            adv::used_on_block(c, &me, pos, it.as_ref(), w)
         });
     }
     /// `LightningStrikeTrigger`: the bolt, and the mobs around it that it did

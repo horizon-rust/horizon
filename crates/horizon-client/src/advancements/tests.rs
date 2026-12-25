@@ -457,7 +457,8 @@ fn a_recipe_crafted_criterion_matches_the_whole_id_only() {
     );
 }
 /// `SimpleCriterionTrigger.trigger` tests `player` for every trigger. Breeding,
-/// changing dimension and unlocking a recipe used to skip it.
+/// changing dimension, unlocking a recipe and using an item on a block used to
+/// skip it.
 #[test]
 fn breeding_travel_and_recipes_test_the_player() {
     let standing = EntityView {
@@ -494,6 +495,18 @@ fn breeding_travel_and_recipes_test_the_player() {
         assert!(go(&sneaking, "minecraft:the_nether"));
         assert!(!go(&standing, "minecraft:the_nether"));
         assert!(!go(&sneaking, "minecraft:the_end"));
+
+        let torch = ItemView {
+            id: "minecraft:torch".into(),
+            count: 1,
+            ..Default::default()
+        };
+        let place = json!({"player": player, "location": [
+            {"condition": "minecraft:match_tool", "predicate": {"items": "minecraft:torch"}}]});
+        let put = |me, tool| used_on_block(&place, me, [4, 64, 4], tool, &Flat);
+        assert!(put(&sneaking, Some(&torch)));
+        assert!(!put(&standing, Some(&torch)));
+        assert!(!put(&sneaking, None), "the tool is tested too");
 
         let unlock = json!({"player": player, "recipes": "stick"});
         assert!(recipe_unlocked(

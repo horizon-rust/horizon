@@ -129,7 +129,7 @@ ItemUsedOnLocationTrigger.trigger	port	crates/horizon-client/src/game/interface/
 ItemUsedOnLocationTrigger.TriggerInstance.placedBlock	skip:java		builder
 ItemUsedOnLocationTrigger.TriggerInstance.placedBlockWithProperties	skip:java		builder
 ItemUsedOnLocationTrigger.TriggerInstance.itemUsedOnLocation	skip:java		builder
-ItemUsedOnLocationTrigger.TriggerInstance.matches	port	crates/horizon-client/src/game/interface/advancements/mod.rs::Game::trigger_block	the location test
+ItemUsedOnLocationTrigger.TriggerInstance.matches	port	crates/horizon-client/src/advancements/player_triggers.rs::used_on_block	the player and the location
 ItemUsedOnLocationTrigger.TriggerInstance.validate	skip:data		load-time validation
 KilledByArrowTrigger.trigger	port	crates/horizon-client/src/game/interface/advancements/mod.rs::Game::trigger_killed_by_arrow	victims and the weapon
 KilledByArrowTrigger.TriggerInstance.crossbowKilled	skip:java		builder
