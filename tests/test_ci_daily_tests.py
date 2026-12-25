@@ -84,8 +84,8 @@ class DailyTestsWorkflowTests(unittest.TestCase):
         verify = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))["jobs"]["verify-test"]
         self.assertEqual(verify["env"][name], "1")
         # A testbox runs any command, those that need the daily tests too.
-        testbox = (workflows / "testbox.yml").read_text(encoding="utf-8").splitlines()
-        self.assertNotIn(name, "\n".join(line for line in testbox if not line.lstrip().startswith("#")))
+        testbox = (workflows / "testbox.yml").read_text(encoding="utf-8")
+        self.assertNotIn(name, re.sub(r"(?m)(^|\s)#.*", "", testbox))  # only comments may name it
         self.assertNotIn(name, self.text)
         with mock.patch.dict("os.environ", {name: "1"}), \
                 mock.patch.object(daily_each.subprocess, "run") as run:
