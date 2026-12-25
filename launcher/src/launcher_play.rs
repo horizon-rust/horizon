@@ -1,6 +1,75 @@
 //! Installing and removing builds, preparing and starting the game, and the accounts' sign-in.
 use super::*;
 
+struct PendingBuildImport {
+    path: std::path::PathBuf,
+    instance: instances::Instance,
+}
+
+/// The unsigned build being confirmed or copied, and the notice left by a drop.
+pub(super) struct BuildImport {
+    pub(super) copying: bool,
+    pub(super) error: Option<String>,
+    pending: Option<PendingBuildImport>,
+    /// A finished Build and play waiting for the consent dialog to close.
+    pub(super) deferred_play: Option<(String, String)>,
+    /// Another drop can replace the visible notice without rerouting the running import.
+    active_drop: Option<Page>,
+    pub(super) notice_origin: Option<Page>,
+    focus: FocusHandle,
+    cancel_focus: FocusHandle,
+    trust_focus: FocusHandle,
+}
+
+impl BuildImport {
+    pub(super) fn new(cx: &mut Context<Launcher>) -> Self {
+        Self {
+            copying: false,
+            error: None,
+            pending: None,
+            deferred_play: None,
+            active_drop: None,
+            notice_origin: None,
+            focus: cx.focus_handle(),
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            trust_focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    pub(super) fn awaiting_consent(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn ask(&mut self, pending: PendingBuildImport, drop_origin: Option<Page>) {
+        self.active_drop = drop_origin;
+        self.notice_origin = drop_origin;
+        self.pending = Some(pending);
+    }
+
+    fn trust(&mut self) -> Option<PendingBuildImport> {
+        let pending = self.pending.take()?;
+        self.deferred_play = None;
+        self.copying = true;
+        Some(pending)
+    }
+
+    fn cancel(&mut self) {
+        self.pending = None;
+        self.active_drop = None;
+        self.notice_origin = None;
+    }
+
+    pub(super) fn finish(&mut self) -> Option<Page> {
+        let origin = self.active_drop.take();
+        self.copying = false;
+        origin
+    }
+
+    pub(super) fn dropped_here(&self, page: Page) -> bool {
+        self.active_drop.or(self.notice_origin) == Some(page)
+    }
+}
+
 impl Launcher {
     /// After a native crash with no report (`backend::native_crash_exit`): when the game's output
     /// ends while its Vulkan or OpenGL renderer started, a crash in the graphics driver
@@ -213,7 +282,9 @@ impl Launcher {
     /// the folder of the same program imported again; a build waiting for the
     /// player's answer is the one import at a time.
     pub(crate) fn can_import_build(&self) -> bool {
-        !self.importing_build && self.pending_build_import.is_none() && self.removing.is_empty()
+        !self.build_import.copying
+            && !self.build_import.awaiting_consent()
+            && self.removing.is_empty()
     }
     /// Asks the player to trust the build at `path` before it is imported
     /// ([`Self::build_import_consent`]), as the picker does. Separate from
@@ -232,25 +303,20 @@ impl Launcher {
         if !self.can_import_build() {
             return;
         }
-        self.import_error = None;
+        self.build_import.error = None;
         self.importing.note = None;
-        self.active_build_import_route = Some(BuildImportRoute {
-            origin: self.page,
-            dropped,
-        });
-        self.build_import_origin = Some(self.page);
-        self.build_import_dropped = dropped;
-        self.pending_build_import = Some(PendingBuildImport { path, instance });
+        self.build_import.ask(
+            PendingBuildImport { path, instance },
+            dropped.then_some(self.page),
+        );
         cx.notify();
     }
     /// The player trusts the build asked about: imports it on a thread.
     /// `Msg::Imported` ends it. The only way the window imports a build.
     fn trust_build_import(&mut self, cx: &mut Context<Self>) {
-        let Some(PendingBuildImport { path, instance }) = self.pending_build_import.take() else {
+        let Some(PendingBuildImport { path, instance }) = self.build_import.trust() else {
             return;
         };
-        self.deferred_play_after_build = None;
-        self.importing_build = true;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Imported(build_import::import_for(
@@ -261,14 +327,12 @@ impl Launcher {
     }
     /// Cancel and Escape: the build asked about is not imported.
     pub(crate) fn cancel_build_import(&mut self) {
-        self.pending_build_import = None;
-        self.active_build_import_route = None;
-        self.clear_build_import_notice();
+        self.build_import.cancel();
         self.resume_deferred_play_after_build();
     }
 
     fn resume_deferred_play_after_build(&mut self) {
-        let Some((wanted, built)) = self.deferred_play_after_build.take() else {
+        let Some((wanted, built)) = self.build_import.deferred_play.take() else {
             return;
         };
         if self
@@ -280,8 +344,7 @@ impl Launcher {
     }
 
     pub(crate) fn clear_build_import_notice(&mut self) {
-        self.build_import_origin = None;
-        self.build_import_dropped = false;
+        self.build_import.notice_origin = None;
     }
     /// The question before a picked or dropped build is imported: nothing signed
     /// it, so it runs with the player's rights only if they say they trust it,
@@ -291,15 +354,15 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let path = self.pending_build_import.as_ref()?.path.clone();
-        if !self.build_import_focus.contains_focused(window, cx) {
-            window.focus(&self.build_import_focus, cx);
+        let path = self.build_import.pending.as_ref()?.path.clone();
+        if !self.build_import.focus.contains_focused(window, cx) {
+            window.focus(&self.build_import.focus, cx);
         }
         let t = self.theme;
         let file = path.display().to_string();
         Some(
             div()
-                .track_focus(&self.build_import_focus)
+                .track_focus(&self.build_import.focus)
                 .tab_group()
                 .tab_stop(false)
                 .absolute()
@@ -313,15 +376,15 @@ impl Launcher {
                         KEYBOARD.store(true, Ordering::Relaxed);
                         let shift = ev.keystroke.modifiers.shift;
                         let target = if shift {
-                            if this.build_import_trust_focus.is_focused(window) {
-                                &this.build_import_cancel_focus
+                            if this.build_import.trust_focus.is_focused(window) {
+                                &this.build_import.cancel_focus
                             } else {
-                                &this.build_import_trust_focus
+                                &this.build_import.trust_focus
                             }
-                        } else if this.build_import_cancel_focus.is_focused(window) {
-                            &this.build_import_trust_focus
+                        } else if this.build_import.cancel_focus.is_focused(window) {
+                            &this.build_import.trust_focus
                         } else {
-                            &this.build_import_cancel_focus
+                            &this.build_import.cancel_focus
                         };
                         window.focus(target, cx);
                     } else {
@@ -378,7 +441,7 @@ impl Launcher {
                                         Kind::Secondary,
                                         &t,
                                     )
-                                        .track_focus(&self.build_import_cancel_focus)
+                                        .track_focus(&self.build_import.cancel_focus)
                                         .w(px(120.))
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                             this.cancel_build_import();
@@ -392,7 +455,7 @@ impl Launcher {
                                         Kind::Primary,
                                         &t,
                                     )
-                                    .track_focus(&self.build_import_trust_focus)
+                                    .track_focus(&self.build_import.trust_focus)
                                     .w(px(160.))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.trust_build_import(cx);
@@ -482,7 +545,7 @@ impl Launcher {
     }
 
     pub(super) fn prepare_and_play(&mut self) {
-        if self.pending_build_import.is_some() || self.play_blocked_by_migration() {
+        if self.build_import.awaiting_consent() || self.play_blocked_by_migration() {
             return;
         }
         let Some((tag, instance)) = self
@@ -546,10 +609,10 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
-        if self.pending_build_import.is_some() {
+        if self.build_import.awaiting_consent() {
             return;
         }
-        self.deferred_play_after_build = None;
+        self.build_import.deferred_play = None;
         let id = self
             .selected_instance()
             .map_or(instances::DEFAULT, |i| i.id.as_str());
@@ -604,7 +667,7 @@ impl Launcher {
     /// (downloaded the first time, their lines in the log), then `drain` starts the game when
     /// the command arrives.
     pub(crate) fn start_java(&mut self, instance: instances::Instance, server: Option<String>) {
-        if self.pending_build_import.is_some() {
+        if self.build_import.awaiting_consent() {
             return;
         }
         self.client_error = None;
@@ -697,7 +760,7 @@ impl Launcher {
     pub(crate) fn can_start(&self, tag: &str) -> bool {
         let running = self.client.is_some() || self.starting_client.is_some();
         self.settings.instance_versions_migrated
-            && self.pending_build_import.is_none()
+            && !self.build_import.awaiting_consent()
             && starts_now(backend::is_prepared(tag), self.preparing, running)
     }
 
@@ -712,7 +775,7 @@ impl Launcher {
     /// a start whose pre-launch command still runs owns the window's Stop (Windows), and the
     /// queued Play waits rather than taking the Stop over.
     pub(crate) fn start_queued_play(&mut self) -> bool {
-        if self.pending_build_import.is_some() {
+        if self.build_import.awaiting_consent() {
             return false;
         }
         let start_busy = self.preparing
@@ -756,7 +819,7 @@ impl Launcher {
     /// Whether a server's Join starts the selected instance now: a Java instance too, as Play
     /// would (no game running or starting).
     pub(crate) fn can_join_selected(&self) -> bool {
-        if self.pending_build_import.is_some() {
+        if self.build_import.awaiting_consent() {
             return false;
         }
         match self.selected_instance() {
@@ -787,7 +850,7 @@ impl Launcher {
     /// Starts the game: the session first (a network round trip when the token needs
     /// renewing), then `drain` starts the process when it arrives.
     pub(crate) fn start_client(&mut self, tag: String, instance_id: Option<String>) {
-        if self.pending_build_import.is_some()
+        if self.build_import.awaiting_consent()
             || self.play_blocked_by_migration()
             || !self.version_still_installed(&tag)
         {
@@ -999,14 +1062,15 @@ impl Launcher {
     }
 
     pub(crate) fn begin_auth_job(&mut self, uuid: &str) -> Option<u64> {
-        if self.auth_busy.contains_key(uuid) {
+        if self.auth.busy.contains_key(uuid) {
             return None;
         }
-        self.auth_next += 1;
-        self.auth_busy.insert(uuid.into(), self.auth_next);
-        self.auth_progress
+        self.auth.next += 1;
+        self.auth.busy.insert(uuid.into(), self.auth.next);
+        self.auth
+            .progress
             .insert(uuid.into(), account::session::Phase::Queued);
-        Some(self.auth_next)
+        Some(self.auth.next)
     }
 
     /// Asks the keychain whether an account here owns the game. It can block (D-Bus), so not on
@@ -1025,10 +1089,13 @@ impl Launcher {
     /// [`account::KEYCHAIN_WAIT`]): the sign-ins it couldn't read are read again, without a restart.
     /// Once a run, so a keychain that asks for every read can't keep the player in a loop.
     pub(crate) fn read_after_late_keychain(&mut self) {
-        if self.late_keychain_read || account::late_answers() == 0 || !self.auth_busy.is_empty() {
+        if self.auth.late_keychain_read
+            || account::late_answers() == 0
+            || !self.auth.busy.is_empty()
+        {
             return;
         }
-        self.late_keychain_read = true;
+        self.auth.late_keychain_read = true;
         self.read_owner();
         self.load_auth_statuses(true);
     }
@@ -1037,7 +1104,7 @@ impl Launcher {
     /// keeps drawing independent of keychain prompts, network timeouts and refresh operations.
     /// `renew_due`: renew a token with less than [`account::RENEW_AHEAD`] left, ahead of Play.
     pub(crate) fn load_auth_statuses(&mut self, renew_due: bool) {
-        self.auth_checked = Some(Instant::now());
+        self.auth.checked = Some(Instant::now());
         for account in self.accounts.accounts.clone() {
             let Some(generation) = self.begin_auth_job(&account.uuid) else {
                 continue;
@@ -1075,11 +1142,11 @@ impl Launcher {
             // Another job for this account is running (a status read that asked nothing about
             // ownership): keep the recheck and run it when that job ends
             // ([`Self::retry_pending_recheck`]), or a fresh "no" never blocks the next Play.
-            self.pending_recheck = Some(uuid);
+            self.auth.pending_recheck = Some(uuid);
             return;
         };
-        if self.pending_recheck.as_deref() == Some(uuid.as_str()) {
-            self.pending_recheck = None;
+        if self.auth.pending_recheck.as_deref() == Some(uuid.as_str()) {
+            self.auth.pending_recheck = None;
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -1095,7 +1162,7 @@ impl Launcher {
     /// Runs a recheck kept back by a busy account job ([`Self::recheck_ownership`]), called as
     /// a job ends: if its account is busy with another job still, it is kept again.
     pub(crate) fn retry_pending_recheck(&mut self) {
-        if let Some(uuid) = self.pending_recheck.take() {
+        if let Some(uuid) = self.auth.pending_recheck.take() {
             self.recheck_ownership(uuid);
         }
     }
@@ -1107,17 +1174,7 @@ impl Launcher {
         let wall = std::time::SystemTime::now();
         let slept = woke_from_sleep(self.drained_at, wall);
         self.drained_at = wall;
-        let periodic = self
-            .renew_checked
-            .is_none_or(|at| at.elapsed() >= RENEW_CHECK_EVERY);
-        if !slept && !periodic {
-            return;
-        }
-        self.renew_checked = Some(Instant::now());
-        let now = account::session::now_secs();
-        let due =
-            (self.auth_status.values()).any(|status| account::session::renew_ahead(status, now));
-        if slept || due {
+        if self.auth.renewal_due(slept) {
             self.load_auth_statuses(true);
         }
     }
@@ -1220,6 +1277,70 @@ impl Launcher {
             }
         })
         .detach();
+    }
+}
+
+/// Account workers publish progress and a terminal result for one generation per UUID.
+#[derive(Default)]
+pub(super) struct AuthJobs {
+    pub(super) status: HashMap<String, account::session::Status>,
+    pub(super) progress: HashMap<String, account::session::Phase>,
+    pub(super) busy: HashMap<String, u64>,
+    next: u64,
+    /// When page switches last checked every account's sign-in.
+    checked: Option<Instant>,
+    /// The last check whether a token is due for its renewal ahead of time.
+    renew_checked: Option<Instant>,
+    /// An ownership recheck requested by Play behind another job for the same account.
+    pending_recheck: Option<String>,
+    /// Whether the sign-ins were read again after the keychain answered late.
+    late_keychain_read: bool,
+}
+
+impl AuthJobs {
+    pub(super) fn check_due(&self, accounts: &Accounts) -> bool {
+        self.checked
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+            || accounts
+                .accounts
+                .iter()
+                .any(|a| !self.status.contains_key(&a.uuid))
+    }
+
+    pub(super) fn record_progress(
+        &mut self,
+        uuid: String,
+        generation: u64,
+        phase: account::session::Phase,
+    ) {
+        if self.busy.get(&uuid) == Some(&generation) {
+            self.progress.insert(uuid, phase);
+        }
+    }
+
+    pub(super) fn finish(&mut self, uuid: &str, generation: u64) -> bool {
+        if self.busy.get(uuid) != Some(&generation) {
+            return false;
+        }
+        self.busy.remove(uuid);
+        self.progress.remove(uuid);
+        true
+    }
+
+    fn renewal_due(&mut self, slept: bool) -> bool {
+        let periodic = self
+            .renew_checked
+            .is_none_or(|at| at.elapsed() >= RENEW_CHECK_EVERY);
+        if !slept && !periodic {
+            return false;
+        }
+        self.renew_checked = Some(Instant::now());
+        let now = account::session::now_secs();
+        let due = self
+            .status
+            .values()
+            .any(|status| account::session::renew_ahead(status, now));
+        slept || due
     }
 }
 

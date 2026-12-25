@@ -207,7 +207,7 @@ impl Launcher {
         let elsewhere = self.client.is_some()
             || self.starting_client.is_some()
             || self.pending_consent.is_some()
-            || self.pending_build_import.is_some()
+            || self.build_import.awaiting_consent()
             || self.welcoming()
             || self.asking_consent()
             || self.asking_owner();

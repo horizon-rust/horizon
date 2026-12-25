@@ -99,17 +99,113 @@ fn up_to(report: &storage::Report, asked: Option<Category>) -> u64 {
     }
 }
 
+/// Settings' inventory, outstanding cache work and the current visit's permission question.
+#[derive(Default)]
+pub(super) struct StorageState {
+    report: Option<storage::Report>,
+    pending: bool,
+    /// The Settings visit (`visit`) the last count or cleanup started in: a count that
+    /// failed is tried again on the next visit, not on every frame of this one.
+    tried: u64,
+    /// The cleanups lowered cache limits asked for and those that ran: one still owed (a count
+    /// was running, the build lock was busy, a newer limit came) runs before the next count.
+    trims: Trims,
+    /// The running storage work is such a cleanup, settling the requests up to this generation.
+    trimming: Option<u64>,
+    /// A Clear the player still has to confirm: `Some(None)` is Clear all.
+    confirm: Option<Option<storage::Category>>,
+    error: Option<String>,
+    /// Turn off for native mods was pressed once: how many switched-on native mods it would
+    /// switch off, and in how many instances, counted then (`glass_storage.rs`).
+    revoke: Option<(usize, usize)>,
+    /// Storage is counting native mods for Turn off: the count of this Settings visit.
+    counting: Option<u64>,
+    /// Each page switch: a count from an earlier visit is dropped when it arrives.
+    visit: u64,
+    /// Why Turn off didn't finish, shown at the Native mods row.
+    pub(super) revoke_error: Option<String>,
+}
+
+impl StorageState {
+    pub(super) fn page_changed(&mut self, from: Page, to: Page) {
+        // A Turn off question left open isn't still asked the next time Settings opens.
+        self.revoke = None;
+        // A Turn off error is read on the visit it shows in: leaving Settings settles it.
+        if from == Page::Settings && to != Page::Settings {
+            self.revoke_error = None;
+        }
+        self.counting = None;
+        self.visit += 1;
+    }
+
+    pub(super) fn needs_count(&self) -> bool {
+        count_now(
+            self.report.is_some(),
+            self.pending,
+            self.error.is_some(),
+            self.tried == self.visit,
+        )
+    }
+
+    fn begin(&mut self, clear: Option<Category>, all: bool) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.trimming = trims(self.trims.owed(), clear, all).then(|| self.trims.start());
+        self.pending = true;
+        self.tried = self.visit;
+        // The last failure is stale once the count is tried again: the running count shows instead.
+        self.error = None;
+        true
+    }
+
+    /// Whether a newer or deferred cleanup should start immediately.
+    fn finish(&mut self, result: Result<Box<storage::Report>, String>) -> bool {
+        self.pending = false;
+        let trimming = self.trimming.take();
+        let succeeded = result.is_ok();
+        if let Some(generation) = trimming {
+            self.trims.ended(generation, succeeded);
+        }
+        match result {
+            Ok(report) => {
+                self.report = Some(*report);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        // Asked for while other work ran, or a newer limit saved while a cleanup ran: it runs
+        // now. One that just failed waits for Recount or the next visit, not a retry loop
+        // against a held lock.
+        self.trims.owed() && (trimming.is_none() || succeeded)
+    }
+
+    fn begin_native_count(&mut self) -> u64 {
+        self.counting = Some(self.visit);
+        self.revoke_error = None;
+        self.visit
+    }
+
+    fn native_counted(&mut self, visit: u64, counted: (usize, usize)) -> bool {
+        // A count from a visit the player has left asks nothing.
+        if self.counting != Some(visit) {
+            return false;
+        }
+        self.counting = None;
+        self.revoke = Some(counted);
+        true
+    }
+}
+
 impl Launcher {
     /// Counts storage (after a Clear, when asked). With a lowered limit's cleanup owed, a plain
     /// count frees what is over the limit first, then counts, under one hold of the build lock so
     /// the count cannot find that cleanup busy.
     pub(super) fn refresh_storage(&mut self, clear: Option<Category>, all: bool) {
-        if self.storage_pending {
+        if !self.storage.begin(clear, all) {
             return;
         }
-        self.storage_trimming =
-            trims(self.storage_trims.owed(), clear, all).then(|| self.storage_trims.start());
-        if self.storage_trimming.is_some() {
+        if self.storage.trimming.is_some() {
             self.storage_work(|storage| {
                 storage.evict()?;
                 storage.report(None, false)
@@ -120,13 +216,9 @@ impl Launcher {
     }
 
     fn storage_work(
-        &mut self,
+        &self,
         work: impl FnOnce(&storage::Storage) -> Result<storage::Report, storage::Error> + Send + 'static,
     ) {
-        self.storage_pending = true;
-        self.storage_tried = self.storage_visit;
-        // The last failure is stale once the count is tried again: the running count shows instead.
-        self.storage_error = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = storage::Storage::open()
@@ -139,40 +231,25 @@ impl Launcher {
 
     /// A finished measurement or Clear from the worker.
     pub(super) fn storage_arrived(&mut self, result: Result<Box<storage::Report>, String>) {
-        self.storage_pending = false;
-        let trimming = self.storage_trimming.take();
-        let succeeded = result.is_ok();
-        if let Some(generation) = trimming {
-            self.storage_trims.ended(generation, succeeded);
-        }
-        match result {
-            Ok(report) => {
-                self.storage_report = Some(*report);
-                self.storage_error = None;
-            }
-            Err(error) => self.storage_error = Some(error),
-        }
-        // Asked for while other work ran, or a newer limit saved while a cleanup ran: it runs
-        // now. One that just failed waits for Recount or the next visit, not a retry loop
-        // against a held lock.
-        if self.storage_trims.owed() && (trimming.is_none() || succeeded) {
+        if self.storage.finish(result) {
             self.refresh_storage(None, false);
         }
     }
 
     pub(super) fn glass_storage(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let blocked = self.storage_pending
-            || self.storage_error.as_deref()
+        let blocked = self.storage.pending
+            || self.storage.error.as_deref()
                 == Some(tr(
                     "A native build or cache cleanup is running. Try again when it finishes.",
                 ));
         let mut card = div().flex().flex_col().p(px(8.)).gap(px(12.));
         let total_bytes = self
-            .storage_report
+            .storage
+            .report
             .as_ref()
             .map(|report| up_to(report, None));
-        let total = counted(total_bytes, self.storage_pending);
+        let total = counted(total_bytes, self.storage.pending);
         // Nothing to clear is not a press: Clear dims at nothing, as while a build runs, and
         // while nothing is counted it can't say what it would free.
         let all_blocked = blocked || total_bytes.is_none_or(|bytes| bytes == 0);
@@ -208,7 +285,7 @@ impl Launcher {
                             .when(all_blocked, |b| b.cursor_default())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !all_blocked {
-                                    this.storage_confirm = Some(None);
+                                    this.storage.confirm = Some(None);
                                 }
                                 cx.notify();
                             })),
@@ -237,15 +314,15 @@ impl Launcher {
                         match this.settings.save() {
                             // The cleanup reads the saved limit.
                             Ok(()) => {
-                                this.storage_trims.limit_moved(old, value);
-                                if this.storage_trims.owed() {
+                                this.storage.trims.limit_moved(old, value);
+                                if this.storage.trims.owed() {
                                     this.refresh_storage(None, false);
                                 }
                             }
                             // Unsaved, the limit stays what it was: picking it again is a change.
                             Err(error) => {
                                 this.settings.cache_limit_gib = old;
-                                this.storage_error = Some(error);
+                                this.storage.error = Some(error);
                             }
                         }
                         cx.notify();
@@ -261,13 +338,13 @@ impl Launcher {
         if self.client.is_some() {
             card = card.child(tr("A game is running. Files it may use are kept."));
         }
-        if self.storage_pending {
+        if self.storage.pending {
             card = card.child(tr("A build or storage operation is running."));
         }
-        if let Some(error) = &self.storage_error {
+        if let Some(error) = &self.storage.error {
             card = card.child(error.clone());
         }
-        if let Some(asked) = self.storage_confirm {
+        if let Some(asked) = self.storage.confirm {
             card = card.child(self.storage_confirmation(asked, cx));
         }
         let summary = card;
@@ -278,7 +355,8 @@ impl Launcher {
         for category in Category::ALL {
             let label = category_label(category);
             let row = self
-                .storage_report
+                .storage
+                .report
                 .as_ref()
                 .and_then(|report| report.rows.iter().find(|row| row.category == category));
             let mut detail = div()
@@ -287,7 +365,7 @@ impl Launcher {
                 .gap(px(2.))
                 .child(counted(
                     row.map(|row| row.remaining_bytes),
-                    self.storage_pending,
+                    self.storage.pending,
                 ))
                 .child(tr(category_about(category)));
             let row_blocked = blocked || row.is_none_or(|row| row.remaining_bytes == 0);
@@ -316,7 +394,7 @@ impl Launcher {
                     .when(row_blocked, |b| b.cursor_default())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !row_blocked {
-                            this.storage_confirm = Some(Some(category));
+                            this.storage.confirm = Some(Some(category));
                         }
                         cx.notify();
                     }))
@@ -330,14 +408,14 @@ impl Launcher {
             // Turn off asks first: it switches mods off in every instance, and each comes back
             // only from its own instance. Counting and switching off read every instance's
             // mods, so both run off the window's thread.
-            let (detail, actions) = match self.storage_revoke {
+            let (detail, actions) = match self.storage.revoke {
                 None => (
                     tr(
                         "Allowed: they run with access to your computer. Turn off takes the \
                         permission back; Horizon asks again before the next build.",
                     )
                     .to_string(),
-                    div().child(match self.storage_counting {
+                    div().child(match self.storage.counting {
                         // Counting: the button waits, so a second press starts nothing.
                         Some(_) => disabled(button(
                             "storage-revoke",
@@ -396,7 +474,7 @@ impl Launcher {
                                 &t,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.storage_revoke = None;
+                                this.storage.revoke = None;
                                 cx.notify();
                             })),
                         ),
@@ -404,7 +482,8 @@ impl Launcher {
             };
             // A Turn off that didn't finish says so here, where it was pressed.
             let detail = div().child(detail).children(
-                self.storage_revoke_error
+                self.storage
+                    .revoke_error
                     .clone()
                     .map(|error| div().text_color(ui::danger()).child(error)),
             );
@@ -422,7 +501,8 @@ impl Launcher {
                             "Not allowed: Horizon asks before it builds the first one.",
                         ))
                         .children(
-                            self.storage_revoke_error
+                            self.storage
+                                .revoke_error
                                 .clone()
                                 .map(|error| div().text_color(ui::danger()).child(error)),
                         )
@@ -443,9 +523,7 @@ impl Launcher {
     /// Counts the switched-on native mods and the instances holding them, on a worker, then
     /// asks before Turn off.
     fn storage_count_native(&mut self, cx: &mut Context<Self>) {
-        let visit = self.storage_visit;
-        self.storage_counting = Some(visit);
-        self.storage_revoke_error = None;
+        let visit = self.storage.begin_native_count();
         let task = cx.background_executor().spawn(async move {
             let counts: Vec<usize> = instances::list_with_removed()
                 .iter()
@@ -457,10 +535,7 @@ impl Launcher {
         cx.spawn(async move |this, cx| {
             let counted = task.await;
             let _ = this.update(cx, |this, cx| {
-                // A count from a visit the player has left asks nothing.
-                if this.storage_counting == Some(visit) {
-                    this.storage_counting = None;
-                    this.storage_revoke = Some(counted);
+                if this.storage.native_counted(visit, counted) {
                     cx.notify();
                 }
             });
@@ -473,9 +548,9 @@ impl Launcher {
     /// every native mod off, on a worker; a build card still open is cleared, so its buttons ask
     /// again rather than fail.
     fn turn_off_native_mods(&mut self, cx: &mut Context<Self>) {
-        self.storage_revoke = None;
+        self.storage.revoke = None;
         if let Err(error) = self.settings.revoke_native_mods() {
-            self.storage_revoke_error = Some(error);
+            self.storage.revoke_error = Some(error);
             cx.notify();
             return;
         }
@@ -498,7 +573,7 @@ impl Launcher {
         cx.spawn(async move |this, cx| {
             let failure = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.storage_revoke_error = failure.map(|(id, instance, error)| {
+                this.storage.revoke_error = failure.map(|(id, instance, error)| {
                     trf(
                         "The permission is off, but {mod} in {instance} couldn't be switched off \
                          ({error}). Switch it off in {instance}'s Installed mods.",
@@ -521,7 +596,8 @@ impl Launcher {
     fn storage_confirmation(&self, asked: Option<Category>, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let bytes = self
-            .storage_report
+            .storage
+            .report
             .as_ref()
             .map_or(0, |report| up_to(report, asked));
         let size = storage::format_bytes(bytes);
@@ -543,7 +619,7 @@ impl Launcher {
                 .child(
                     button("storage-confirm-cancel", "Cancel", Kind::Secondary, &t).on_click(
                         cx.listener(|this, _, _, cx| {
-                            answer(&mut this.storage_confirm, false);
+                            answer(&mut this.storage.confirm, false);
                             cx.notify();
                         }),
                     ),
@@ -551,7 +627,7 @@ impl Launcher {
                 .child(
                     button("storage-confirm-clear", "Clear", Kind::Primary, &t).on_click(
                         cx.listener(|this, _, _, cx| {
-                            if let Some(clear) = answer(&mut this.storage_confirm, true) {
+                            if let Some(clear) = answer(&mut this.storage.confirm, true) {
                                 this.refresh_storage(clear, clear.is_none());
                             }
                             cx.notify();
@@ -597,21 +673,20 @@ mod tests {
     /// once, and a count that worked is not repeated.
     #[test]
     fn a_failed_count_is_tried_again_on_the_next_visit_only() {
-        assert!(count_now(false, false, false, false), "first visit counts");
-        assert!(!count_now(false, true, false, false), "one count at a time");
+        let mut storage = StorageState::default();
+        assert!(storage.needs_count(), "first visit counts");
+        assert!(storage.begin(None, false));
+        assert!(!storage.needs_count(), "one count at a time");
+        assert!(!storage.finish(Err("busy".into())));
+        assert!(!storage.needs_count(), "failed this visit: not every frame");
+        storage.page_changed(Page::Settings, Page::Play);
+        storage.page_changed(Page::Play, Page::Settings);
+        assert!(storage.needs_count(), "failed earlier: again");
         assert!(
             !count_now(true, false, false, false),
             "counted stays counted"
         );
-        assert!(
-            count_now(false, false, true, false),
-            "failed earlier: again"
-        );
         assert!(count_now(true, false, true, false), "a failed Clear: again");
-        assert!(
-            !count_now(false, false, true, true),
-            "failed this visit: not every frame"
-        );
     }
 
     /// #19481: a lowered limit's cleanup the build lock refused stays owed, and the next count

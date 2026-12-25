@@ -259,7 +259,7 @@ impl Launcher {
             }
             InstanceKind::Port => {
                 let slug = &i.id["port:".len()..];
-                let summary = self.packs.iter().find(|p| p.slug == slug);
+                let summary = self.modpacks.find(slug);
                 (
                     Tone::Live,
                     summary.map_or_else(|| tr("Modpack").into(), |p| p.summary()),
@@ -320,10 +320,10 @@ impl Launcher {
             );
             let current = match i.kind {
                 InstanceKind::Default | InstanceKind::Own => {
-                    !(on_packs && self.pack_open.is_some()) && selected.as_ref() == Some(&i.id)
+                    !(on_packs && self.modpacks.open.is_some()) && selected.as_ref() == Some(&i.id)
                 }
                 InstanceKind::Port => {
-                    on_packs && self.pack_open.as_deref() == Some(&i.id["port:".len()..])
+                    on_packs && self.modpacks.open.as_deref() == Some(&i.id["port:".len()..])
                 }
                 InstanceKind::Pack => false,
             };

@@ -290,7 +290,7 @@ impl Launcher {
         let active_work = self.client.is_some()
             || self.starting_client.is_some()
             || self.preparing
-            || self.pending_build_import.is_some()
+            || self.build_import.awaiting_consent()
             || busy_install
             || busy_native;
         let needs_prepare = self.settings.instance_versions_migrated

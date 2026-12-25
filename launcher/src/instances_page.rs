@@ -269,9 +269,9 @@ impl Launcher {
                 ),
                 InstanceKind::Port => {
                     let slug = &i.id["port:".len()..];
-                    let summary = self.packs.iter().find(|p| p.slug == slug);
+                    let summary = self.modpacks.find(slug);
                     (
-                        on_packs && self.pack_open.as_deref() == Some(slug),
+                        on_packs && self.modpacks.open.as_deref() == Some(slug),
                         summary.map_or_else(|| tr("Modpack").into(), |p| p.summary()),
                     )
                 }

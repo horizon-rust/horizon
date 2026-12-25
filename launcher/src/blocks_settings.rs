@@ -465,7 +465,7 @@ impl Launcher {
                                 }
                             }
                             Err(error) => this.consent_error = Some(error),
-                            Ok(Some(action)) => { this.consent_error = None; this.storage_revoke_error = None; match action {
+                            Ok(Some(action)) => { this.consent_error = None; this.storage.revoke_error = None; match action {
                                 PendingConsent::Build(..) => this.build_native_allowed(),
                                 PendingConsent::Toggle(entry) => this.mods_switch(&entry),
                                 PendingConsent::Install(request) => this.mods_install(request),
@@ -853,9 +853,9 @@ impl Launcher {
                     _ => None,
                 });
             let progress = sign_in_progress
-                .or_else(|| self.auth_progress.get(&uuid).map(|phase| phase.label()));
-            let busy = self.auth_busy.contains_key(&uuid) || sign_in_progress.is_some();
-            let status = self.auth_status.get(&uuid);
+                .or_else(|| self.auth.progress.get(&uuid).map(|phase| phase.label()));
+            let busy = self.auth.busy.contains_key(&uuid) || sign_in_progress.is_some();
+            let status = self.auth.status.get(&uuid);
             let needs_sign_in =
                 status.is_some_and(|s| s.state == account::session::State::SignInRequired);
             let refresh_id = uuid.clone();

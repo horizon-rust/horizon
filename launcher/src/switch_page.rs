@@ -65,7 +65,7 @@ impl Launcher {
 
     /// Everyone the player can play as (each account's UUID, name, subtitle, and sign-in flag).
     pub(super) fn players(&self) -> Vec<AccountMenuRow> {
-        account_menu_rows(&self.accounts.accounts, &self.auth_status)
+        account_menu_rows(&self.accounts.accounts, &self.auth.status)
     }
 
     /// The menu under the account chip, while open.

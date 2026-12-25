@@ -367,7 +367,7 @@ impl Launcher {
         };
         // The space they take and Import a game build (not in the mockup): a quiet line above
         // the list.
-        let import: AnyElement = if self.importing_build {
+        let import: AnyElement = if self.build_import.copying {
             div()
                 .flex()
                 .items_center()
@@ -430,7 +430,12 @@ impl Launcher {
                 .child(actions),
         );
         page = page
-            .children(self.import_error.clone().map(|e| notice(e, &t).mb(px(10.))))
+            .children(
+                self.build_import
+                    .error
+                    .clone()
+                    .map(|e| notice(e, &t).mb(px(10.))),
+            )
             .children(self.glass_local_builds(
                 "Native mod builds",
                 &native_mods::is_native,

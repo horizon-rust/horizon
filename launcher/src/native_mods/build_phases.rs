@@ -9,7 +9,7 @@ use std::time::Instant;
 /// (the game, or the headless engine) and installed as its own version,
 /// `native-<revision>-<key>` (the key hashes the revision, the mods' files, the tool's commit,
 /// the profile and the target). A build already made is used again. A mod pinned to another
-/// Horizon revision is refused: the error starts with [`MISMATCH`] and names the mismatched pins.
+/// Horizon revision is refused: [`Failed::Mismatch`] names the mismatched pins.
 /// Building never changes a mod's Horizon pin to match the installed game. Isolation leaves out
 /// only a mod blamed by mixin or compiler diagnostics and its required dependents; servers refuse
 /// failures without leaving anything out.
@@ -639,7 +639,7 @@ impl BuildSdk {
         // made for it exactly. Any other build tests each mod made for another build (SDK design §10).
         let sdk = if developer {
             if let Some(list) = mismatch(mods, revision) {
-                return Err(mismatch_error(&list).into());
+                return Err(Failed::Mismatch(list));
             }
             None
         } else {

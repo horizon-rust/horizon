@@ -126,28 +126,20 @@ impl Launcher {
     /// What the last drop did, in a corner over the page until closed.
     pub(super) fn import_note(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        let build_drop_here = self
-            .active_build_import_route
-            .or_else(|| {
-                self.build_import_dropped.then_some(BuildImportRoute {
-                    origin: self.build_import_origin?,
-                    dropped: true,
-                })
-            })
-            .is_some_and(|route| route.dropped && route.origin == self.page);
+        let build_drop_here = self.build_import.dropped_here(self.page);
         let line = match (&self.importing.note, self.importing.busy) {
             (_, n) if n > 0 => text(theme::LABEL)
                 .text_color(t.ink_soft)
                 .child(tr("Making the instance from the shared file…")),
-            (None, _) if build_drop_here && self.importing_build => text(theme::LABEL)
+            (None, _) if build_drop_here && self.build_import.copying => text(theme::LABEL)
                 .text_color(t.ink_soft)
                 .child(tr("Importing the game build…")),
-            (Some(Ok(said)), _) if !self.build_import_dropped || build_drop_here => {
+            (Some(Ok(said)), _) if self.build_import.notice_origin.is_none() || build_drop_here => {
                 text(theme::LABEL)
                     .text_color(t.ink_soft)
                     .child(said.clone())
             }
-            (Some(Err(e)), _) if !self.build_import_dropped || build_drop_here => {
+            (Some(Err(e)), _) if self.build_import.notice_origin.is_none() || build_drop_here => {
                 text(theme::LABEL).text_color(t.danger).child(e.clone())
             }
             (None, _) => return None,

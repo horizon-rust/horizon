@@ -54,7 +54,7 @@ pub enum Msg {
         sizes: std::collections::HashMap<String, u64>,
     },
     Line(Job, String),
-    Exit(Job, Result<(), String>),
+    Exit(Job, Result<(), crate::refusals::ExitError>),
     /// Boxed: two releases, the largest message by far.
     Updates(Result<Box<Updates>, String>),
     LauncherProgress(f32),

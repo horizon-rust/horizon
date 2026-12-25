@@ -235,7 +235,7 @@ impl Launcher {
             return self.glass_versions(used, cx);
         }
         // The list's own action at the end of the line above it: a build the player has.
-        let import: AnyElement = if self.importing_build {
+        let import: AnyElement = if self.build_import.copying {
             div()
                 .flex()
                 .items_center()
@@ -272,7 +272,7 @@ impl Launcher {
                     }))
                     .child(import),
             )
-            .children(self.import_error.clone().map(|e| notice(e, &t)));
+            .children(self.build_import.error.clone().map(|e| notice(e, &t)));
         // Builds made here, not downloaded, are listed apart from the releases.
         let page = page
             .children(self.local_builds("Native mod builds", native_mods::is_native, None, cx))

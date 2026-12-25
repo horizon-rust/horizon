@@ -70,15 +70,15 @@ impl Launcher {
     fn location_busy(&self) -> bool {
         self.installing.is_some()
             || !self.removing.is_empty()
-            || self.importing_build
+            || self.build_import.copying
             || self.native_step.is_some()
             || self.preparing
             || self.client.is_some()
             || self.starting_client.is_some()
             || self.starting_pack.is_some()
-            || self.pack_busy
+            || self.modpacks.busy
             || self.mods.busy.is_some()
-            || !self.auth_busy.is_empty()
+            || !self.auth.busy.is_empty()
             || (self.sign_in.is_some() && !matches!(self.sign_in_state, Some(SignInState::Done(_))))
             || matches!(self.self_update, SelfUpdate::Downloading(..))
             || self.servers.location_busy()

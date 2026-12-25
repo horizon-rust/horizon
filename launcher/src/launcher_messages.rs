@@ -1,8 +1,22 @@
 //! The backend's messages, drained every frame (`Launcher::drain`).
 use super::*;
+use horizon_launcher::refusals::ExitError;
 
 impl Launcher {
     pub(crate) fn drain(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
+        let mut changed = self.before_messages(cx);
+        while let Ok(msg) = self.rx.try_recv() {
+            // Even a stale reply wakes the view. Drain all replies before settling queued work.
+            changed = true;
+            self.handle_message(msg, window, cx);
+        }
+        changed |= self.after_messages(window, cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn before_messages(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         // A game said which shader API it serves: the packs judged by the launcher's own line
         // while it was asked are judged again.
@@ -36,804 +50,13 @@ impl Launcher {
             Some(perf::Step::Quit) => cx.quit(),
             Some(perf::Step::Wait) | None => {}
         }
-        while let Ok(msg) = self.rx.try_recv() {
-            changed = true;
-            match msg {
-                Msg::Releases(r) => {
-                    horizon_launcher::launcher_log::outcome("Load releases", r.is_ok());
-                    if let (Ok(_), Some(checked)) = (&r, self.checked) {
-                        self.perf.record_since("launcher.release_list_ms", checked);
-                    }
-                    let ok = r.is_ok();
-                    if let Ok(catalog) = &r {
-                        horizon_launcher::nightly::note_published(&catalog.builds);
-                        if catalog.source == backend::ReleaseSource::Network {
-                            self.stable_failed = None;
-                        }
-                    }
-                    self.releases =
-                        r.map_or_else(Load::Failed, |catalog| Load::Ready(catalog.builds));
-                    if ok {
-                        // Nightlies of one day are ordered by when they came out, known now, and
-                        // installed builds name their Minecraft version where the list doesn't.
-                        self.refresh_installed();
-                    }
-                    self.notes.clear();
-                    self.stale_list = stale_list();
-                }
-                Msg::StableRetry(next) => {
-                    // The same download under its new tag still belongs to the instance's update.
-                    if self.stable_install.take().is_some() {
-                        self.instance_install = Some(next.tag.clone());
-                        self.stable_install = Some(next);
-                    }
-                }
-                Msg::Links(links) => {
-                    // The official server may have moved: its list entry and its count follow.
-                    self.multiplayer.stale();
-                    telemetry::set_official_server(&links.official_server);
-                    self.links = links;
-                    self.follow_min_launcher(cx);
-                }
-                // The page reads is_prepared when drawn; `changed` redraws it.
-                Msg::Reused(_) => self.refresh_installed(),
-                Msg::Keychain(said) => self.keychain = said,
-                Msg::Owner(owns) => self.owner = Some(owns),
-                Msg::AccountHead(uuid, url, face, failed) => {
-                    self.profile_heads.loaded(&uuid, &url, face, failed)
-                }
-                Msg::AccountProgress(uuid, generation, phase) => {
-                    if self.auth_busy.get(&uuid) == Some(&generation) {
-                        self.auth_progress.insert(uuid, phase);
-                    }
-                }
-                Msg::AccountStatus(uuid, generation, status) => {
-                    if self.auth_busy.get(&uuid) != Some(&generation) {
-                        continue;
-                    }
-                    self.auth_busy.remove(&uuid);
-                    self.auth_progress.remove(&uuid);
-                    // A recheck Play asked for behind this job runs now that it has ended.
-                    self.retry_pending_recheck();
-                    if self.accounts.find(&uuid).is_some() {
-                        if status.state == account::session::State::Ready {
-                            self.owner = Some(true);
-                        }
-                        self.auth_status.insert(uuid, status);
-                        // A refresh may have saved a new name or skin: show it now.
-                        let saved = Accounts::load();
-                        if saved != self.accounts {
-                            self.accounts = saved;
-                            self.load_profile_heads();
-                        }
-                    }
-                    self.keychain = account::no_keychain(&self.accounts.accounts);
-                    // A start under way shows it itself, with the rest it has to say.
-                    if self.starting_client.is_none() {
-                        self.client_error = account::with_unsaved(self.client_error.take());
-                    }
-                }
-                Msg::AccountRemoved(uuid, generation, result) => {
-                    if self.auth_busy.get(&uuid) != Some(&generation) {
-                        continue;
-                    }
-                    self.auth_busy.remove(&uuid);
-                    self.auth_progress.remove(&uuid);
-                    self.retry_pending_recheck();
-                    match result {
-                        Ok(owns) => {
-                            self.accounts = Accounts::load();
-                            self.auth_status.remove(&uuid);
-                            self.owner = Some(owns);
-                            self.keychain = account::no_keychain(&self.accounts.accounts);
-                        }
-                        Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
-                    }
-                }
-                Msg::Playing(playing) => self.playing = playing,
-                Msg::OfficialPlayers(players) => self.official_players = players,
-                // The start's thread set up the run folder and started the game (#17333): the
-                // window only takes it.
-                Msg::JavaGame(id, home, game) => {
-                    self.starting_client = None;
-                    self.starting_instance = None;
-                    let stopped = self.take_pre_launch_stop();
-                    match game {
-                        Ok((launched, vars)) => {
-                            self.client_vars = vars;
-                            self.client = Some(launched.running);
-                            self.client_home = Some(home);
-                            self.client_run = Some((id, Instant::now()));
-                            self.client_error = account::with_unsaved(None);
-                            if stopped {
-                                // Stop was pressed as the game was being created.
-                                self.stop_client();
-                            } else {
-                                self.step_aside(cx);
-                            }
-                        }
-                        Err(e) => {
-                            if e == account::NoOwner::default().to_string() {
-                                self.owner = Some(false);
-                                self.owner_screen_open = true;
-                                self.client_error = Some(account::NoOwner::default().in_window());
-                            } else {
-                                self.client_error = Some(e);
-                            }
-                            self.client_error = account::with_unsaved(self.client_error.take());
-                        }
-                    }
-                }
-                Msg::PlayStep(step) => {
-                    if let Some(line) = self.play_step.said(self.starting_client.is_some(), step) {
-                        console_page::keep_line(
-                            &mut self.prepare_log,
-                            &mut self.log_revision,
-                            line,
-                        );
-                    }
-                }
-                Msg::JarConsent { jars, reply } => jar_launch::consent(window, jars, reply, cx),
-                Msg::PlayTime(name, took) => self.perf.record(
-                    &format!("launcher.play.{name}_ms"),
-                    took.as_secs_f64() * 1000.0,
-                ),
-                Msg::JarClient {
-                    run,
-                    started,
-                    found,
-                } => {
-                    self.perf
-                        .record_since("launcher.play.handoff_ms", found.sent);
-                    self.starting_client = None;
-                    self.starting_instance = None;
-                    self.starting_pack = None;
-                    self.joining = None;
-                    self.quick_play = None;
-                    let PlayFound {
-                        owner,
-                        notice,
-                        vars,
-                        recheck,
-                        registry_after_exit,
-                        ..
-                    } = *found;
-                    self.registry_after_exit |= registry_after_exit;
-                    if let Some(owner) = owner {
-                        self.owner = Some(owner);
-                        self.owner_screen_open |= !owner;
-                        self.accounts = Accounts::load();
-                    }
-                    self.client_error = notice;
-                    self.client_vars = vars;
-                    let stopped = self.take_pre_launch_stop();
-                    // The start's thread set up the run folder and started the game (#17333).
-                    match *started {
-                        Ok(launched) => {
-                            self.client_home = launched.home;
-                            self.client = Some(launched.running);
-                            self.play_spawned = Some(launched.spawned);
-                            self.client_run = run.map(|id| (id, Instant::now()));
-                            if stopped {
-                                // Stop was pressed as the game was being created.
-                                self.stop_client();
-                            } else {
-                                self.step_aside(cx);
-                            }
-                        }
-                        // A start that does not happen leaves no session file behind.
-                        Err(e) => {
-                            self.client_error = Some(e);
-                            account::discard_unread_sessions();
-                        }
-                    }
-                    self.client_error = account::with_unsaved(self.client_error.take());
-                    // No game started: the registry update it stopped runs now.
-                    if self.client.is_none() && std::mem::take(&mut self.registry_after_exit) {
-                        self.mods_auto_update();
-                    }
-                    // The account that played on its saved ownership answer is asked again now,
-                    // the game running: a no blocks the next Play, never this one. No game
-                    // started, nothing to ask yet (the next Play still has the saved answer).
-                    if let Some(uuid) = recheck.filter(|_| self.client.is_some()) {
-                        self.recheck_ownership(uuid);
-                    }
-                    self.load_auth_statuses(false);
-                }
-                Msg::Progress(tag, p) => {
-                    self.bar = (self.bar.1, p);
-                    self.installing = Some((tag, p));
-                }
-                Msg::Installed(tag, result) => {
-                    self.installing = None;
-                    self.bar = (0., 0.);
-                    self.refresh_installed();
-                    let as_update = self.update_install.take_if(|t| *t == tag);
-                    let for_instance = self.instance_install.take_if(|t| *t == tag).is_some();
-                    let manual_target = self.manual_install_for.take();
-                    let stable = self.stable_install.take_if(|r| r.tag == tag);
-                    if let (Ok(()), Some(started)) = (&result, self.install_started.take()) {
-                        let name = if as_update.is_some() {
-                            "launcher.update_ms"
-                        } else {
-                            "launcher.install_ms"
-                        };
-                        self.perf.record_since(name, started);
-                    }
-                    match result {
-                        Ok(()) => {
-                            if as_update.is_some()
-                                && horizon_launcher::nightly::date_of(&tag).is_some()
-                            {
-                                if let Err(e) = backend::mark_auto_installed(&tag) {
-                                    eprintln!("Could not mark updated Nightly {tag}: {e}");
-                                }
-                            }
-                            if self.updates.horizon.as_ref().is_some_and(|r| r.tag == tag) {
-                                self.updates.horizon = None;
-                            }
-                            let saved = if let Some(target) = manual_target {
-                                match horizon_launcher::instances::finish_manual_install(
-                                    &target, &tag,
-                                ) {
-                                    Ok(()) => {
-                                        self.reload_instances();
-                                        if self.settings_save_error.is_none() {
-                                            let saved = Settings::load();
-                                            if saved
-                                                .selected
-                                                .as_ref()
-                                                .is_some_and(|s| self.installed.contains(s))
-                                            {
-                                                self.settings.selection_from(&saved);
-                                            }
-                                        }
-                                        true
-                                    }
-                                    Err(e) => {
-                                        self.record_install_error(tag.clone(), e);
-                                        false
-                                    }
-                                }
-                            } else if !self.settings.instance_versions_migrated {
-                                // A failed migration must preserve the old global pick.
-                                false
-                            } else {
-                                let before: Vec<String> = self
-                                    .installed
-                                    .iter()
-                                    .filter(|t| **t != tag)
-                                    .cloned()
-                                    .collect();
-                                // An instance install moves a follower only for a Nightly pin.
-                                // Home's Stable update never moves it.
-                                let instance = (for_instance || stable.is_some()).then(|| {
-                                    stable.is_none()
-                                        && horizon_launcher::instances::list().iter().any(|i| {
-                                            i.java.is_none()
-                                                && i.channel
-                                                    == horizon_launcher::instances::Channel::Nightly
-                                                && i.version.as_deref() == Some(tag.as_str())
-                                        })
-                                });
-                                match Settings::finish_install(
-                                    &tag,
-                                    &before,
-                                    &self.installed,
-                                    backend::InstallCause {
-                                        update: as_update.is_some(),
-                                        instance,
-                                    },
-                                ) {
-                                    Ok(saved) => {
-                                        // Retry writes the whole snapshot. Keep pending preferences
-                                        // and their notice, but never undo the committed selection.
-                                        self.settings.selection_from(&saved);
-                                        true
-                                    }
-                                    Err(e) => {
-                                        self.record_install_error(tag.clone(), e);
-                                        false
-                                    }
-                                }
-                            };
-                            if saved {
-                                let tx = self.tx.clone();
-                                std::thread::spawn(move || {
-                                    let _ = tx.send(Msg::Pruned(backend::prune_old_versions(&tag)));
-                                });
-                            }
-                        }
-                        Err(e) => {
-                            // Home's Stable update already read the list again and retried
-                            // once: this build isn't offered again until the list is read
-                            // from the network, not from a kept copy.
-                            self.stable_failed = stable.or(self.stable_failed.take());
-                            self.record_install_error(tag, e);
-                        }
-                    }
-                    self.check_held();
-                    self.start_next_install();
-                    // After the selection and the queued install: a build waiting for this
-                    // install sees both.
-                    self.native_look_again(None, None);
-                }
-                Msg::Removed(tag, result) => {
-                    self.removing.retain(|t| *t != tag);
-                    self.refresh_installed();
-                    if self.settings_save_error.is_none() {
-                        self.settings.selection_from(&Settings::load());
-                    }
-                    self.settings.keep_installed_selection(&self.installed);
-                    if let Err(e) = result {
-                        self.record_install_error(tag, e);
-                    }
-                    self.start_next_install();
-                }
-                Msg::DiskUse { generation, sizes } => self.version_scan.finish(generation, sizes),
-                Msg::Storage(result) => self.storage_arrived(result),
-                Msg::Imported(result) => {
-                    let dropped_route = self.active_build_import_route.take();
-                    let dropped = dropped_route.is_some_and(|route| route.dropped);
-                    self.importing_build = false;
-                    self.refresh_installed();
-                    match result {
-                        // Import already used the build for the selected instance on disk.
-                        Ok(tag) => {
-                            self.reload_instances();
-                            if dropped {
-                                self.importing.note = Some(Ok(trf(
-                                    "Imported build {version}.",
-                                    &[("version", &tag)],
-                                )));
-                            }
-                        }
-                        Err(e) if dropped => self.importing.note = Some(Err(e)),
-                        Err(e) => self.import_error = Some(e),
-                    }
-                    if let Some(route) = dropped_route.filter(|route| route.dropped) {
-                        self.build_import_origin = Some(route.origin);
-                        self.build_import_dropped = true;
-                    } else {
-                        self.clear_build_import_notice();
-                    }
-                }
-                Msg::Pruned(gone) => {
-                    if !gone.is_empty() {
-                        self.refresh_installed();
-                    }
-                }
-                Msg::Updates(Ok(updates)) => {
-                    self.checking_updates = false;
-                    self.update_error = None;
-                    self.updates = *updates;
-                    // Back online: a check that couldn't be made is made now.
-                    if self.held.unknown() {
-                        self.check_held();
-                    }
-                    if self.settings.auto_install() {
-                        self.install_update();
-                    }
-                    if let Some(release) = self.updates.launcher.clone() {
-                        self.update_launcher(release);
-                    }
-                }
-                Msg::Updates(Err(e)) => {
-                    self.checking_updates = false;
-                    self.update_error = Some(e);
-                }
-                Msg::Held(waiting) => self.held_checked(waiting),
-                Msg::HeldStep(step) => self.held_step(step),
-                Msg::HeldUpdated(result) => self.held_updated(result),
-                Msg::NativeRegistryConsent(inventory, reply) => {
-                    native_registry_consent::show(window, inventory, reply, cx)
-                }
-                Msg::NativeProgress(step, progress) => {
-                    if !self.native_stopping {
-                        self.native_step = Some(step);
-                        self.native_progress = Some(progress);
-                    }
-                }
-                Msg::Native(result) => {
-                    // The last step of a build that worked says how it went.
-                    let stopping = std::mem::take(&mut self.native_stopping);
-                    let last = self.native_step.take().filter(|_| !stopping);
-                    self.native_progress = None;
-                    self.first_build = None;
-                    // Build and play: the game starts once the build worked, and only for the
-                    // instance it was pressed for, still on the build just made (another may
-                    // have been picked, or its version changed, meanwhile).
-                    let wanted = self.play_after_build.take();
-                    let built = result.as_ref().ok().cloned();
-                    let cancelled = matches!(&result, Err(native_mods::Failed::Other(error)) if error == native_mods::CANCELLED);
-                    self.native_done = match (&result, cancelled) {
-                        (Ok(_), _) => last,
-                        (Err(_), true) => Some(tr(native_mods::CANCELLED).into()),
-                        (Err(_), false) => None,
-                    };
-                    self.refresh_installed();
-                    self.reload_instances();
-                    let request = self.native_failed_request.clone();
-                    if result.is_ok() {
-                        // An update's mods changed with it.
-                        if self.native_along.take().is_some() {
-                            self.instance_mods_changed();
-                            self.mods.reload_pending = true;
-                        }
-                    } else {
-                        // Checked again: a refused update can have another plan now.
-                        *self.mods.native_update.borrow_mut() = None;
-                    }
-                    // A build attempt ended: an open panel reads the log it left.
-                    self.native_log_mark_stale();
-                    // No permission: the question is the answer, not the refusal's words —
-                    // but only for the build's own instance, still selected, and only for
-                    // mods that can be read. Another instance selected meanwhile keeps the
-                    // refusal's words (its own build asks when it is asked), and a mod that
-                    // cannot be read is reported for repair instead of asked about: no
-                    // consent can be recorded for it, so asking would loop.
-                    let failed_home = self.native_for.as_ref().and_then(|id| {
-                        instances::list()
-                            .into_iter()
-                            .find(|i| &i.id == id)
-                            .map(|i| {
-                                let base =
-                                    request.as_ref().and_then(|(_, base, _)| base.as_deref());
-                                self.native_home(&i, base)
-                            })
-                    });
-                    let still_selected = self.native_for.is_some()
-                        && self
-                            .selected_instance()
-                            .is_some_and(|i| Some(&i.id) == self.native_for.as_ref());
-                    let mut no_consent = false;
-                    if still_selected {
-                        if let Some(home) = &failed_home {
-                            let unreadable = native_status::unreadable_enabled(home);
-                            let refused: Option<Vec<String>> = match &result {
-                                Err(native_mods::Failed::NoConsent) => Some(
-                                    native_status::enabled(home)
-                                        .into_iter()
-                                        .map(|(id, _, _)| id)
-                                        .collect(),
-                                ),
-                                Err(native_mods::Failed::Unconsented(ids)) => Some(ids.clone()),
-                                _ => None,
-                            };
-                            if let Some(refused) = refused {
-                                let manifest_names = native_status::enabled_names(home);
-                                let named: Vec<native_consent::NamedMod> = refused
-                                    .iter()
-                                    .filter(|id| !unreadable.contains(id))
-                                    .map(|id| {
-                                        let manifest_name = manifest_names
-                                            .iter()
-                                            .find(|(mid, _)| mid == id)
-                                            .map(|(_, name)| name.as_str());
-                                        self.native_mod_named(id, manifest_name)
-                                    })
-                                    .collect();
-                                if !named.is_empty() {
-                                    self.native_consent_build = (self.native_along.is_some())
-                                        .then(|| request.map(|(_, base, back_up)| (base, back_up)))
-                                        .flatten();
-                                    self.pending_consent =
-                                        Some(PendingConsent::build(named, home.clone()));
-                                    no_consent = true;
-                                } else if let Some(id) = self.native_for.clone() {
-                                    no_consent = self.refuse_unreadable(&id, home);
-                                }
-                            }
-                        }
-                    }
-                    if let (Err(e), false) = (result, cancelled || no_consent) {
-                        if let native_mods::Failed::Worlds(stake) = &e {
-                            self.keep_stop(stake);
-                            // Build and play stopped on the worlds choice: keep the
-                            // launch intent for the backup-and-rebuild continuation,
-                            // which runs the same build again (#24311).
-                            if wanted.is_some() {
-                                self.play_after_build = wanted.clone();
-                            }
-                        }
-                        if let native_mods::Failed::Mods { left, .. } = &e {
-                            self.native_failed_mods = left.iter().map(|l| l.id.clone()).collect();
-                        }
-                        // Read against the mods this build was given, not the instance now
-                        // selected.
-                        let built = std::mem::take(&mut self.native_built_mods);
-                        self.native_failed(e.said(native_mods::Caller::Window), &built);
-                    }
-                    let play_now = wanted.is_some()
-                        && built.is_some()
-                        && self
-                            .selected_instance()
-                            .is_some_and(|i| Some(&i.id) == wanted.as_ref() && i.version == built);
-                    if play_now {
-                        if self.pending_build_import.is_some() {
-                            self.deferred_play_after_build = wanted.zip(built);
-                        } else {
-                            self.play();
-                        }
-                    }
-                }
-                Msg::LauncherProgress(p) => {
-                    if let SelfUpdate::Downloading(_, f) = &mut self.self_update {
-                        *f = p;
-                    }
-                }
-                Msg::LauncherUpdated(result) => {
-                    horizon_launcher::launcher_log::outcome(
-                        "Stage launcher update",
-                        result.is_ok(),
-                    );
-                    let version = match &self.self_update {
-                        SelfUpdate::Downloading(v, _) => v.clone(),
-                        _ => String::new(),
-                    };
-                    self.self_update = match result {
-                        Ok(staged) => {
-                            horizon_launcher::update_handoff::set_pending(staged);
-                            SelfUpdate::Ready(version)
-                        }
-                        Err(e) => SelfUpdate::Failed(e),
-                    };
-                    self.follow_min_launcher(cx);
-                }
-                Msg::LauncherRestartFailed(why) => {
-                    self.launcher_restart_failed(why);
-                    // The restart had removed the router's ports.
-                    self.sync_router_ports();
-                }
-                Msg::PackLine(line) => {
-                    self.pack_log.push_back(line);
-                    if self.pack_log.len() > LOG_LINES {
-                        self.pack_log.pop_front();
-                    }
-                }
-                Msg::PackDone(result) => self.pack_done(result),
-                Msg::ImportedPacks(asked, packs) => self.packs_read(asked, packs),
-                Msg::FoundPacks(found) => {
-                    self.found_scanning = false;
-                    self.found_packs = found;
-                }
-                // Old versions log their session; it never reaches the window.
-                Msg::Line(_, line) if line.contains("Session ID is") => {}
-                Msg::Line(job, line) => {
-                    if job == Job::Client && line.starts_with(perf::GAME_FIRST_FRAME) {
-                        if let Some(pressed) = self.play_pressed.take() {
-                            self.perf
-                                .record_since("launcher.play_to_game_frame_ms", pressed);
-                        }
-                        if let Some(spawned) = self.play_spawned.take() {
-                            self.perf
-                                .record_since("launcher.play.spawn_to_frame_ms", spawned);
-                        }
-                    }
-                    // The MCP server keeps its own server's log; the launcher's are the preparer's
-                    // and the game's.
-                    if job != Job::Server {
-                        console_page::keep_line(
-                            &mut self.prepare_log,
-                            &mut self.log_revision,
-                            line,
-                        );
-                    }
-                }
-                Msg::Exit(job, result) => {
-                    // A preparation (or a build) ended: the disk may have changed under the pages.
-                    backend::forget_prepared();
-                    let error = result.err();
-                    match job {
-                        Job::Prepare => {
-                            self.preparing = false;
-                            let job = self.prepare_job.take();
-                            let cancelled = job.as_ref().is_some_and(|job| job.cancelled());
-                            let tag = job.as_ref().map(|job| job.tag.as_str());
-                            let error = if cancelled {
-                                Some(backend::prepare_job::cancelled())
-                            } else {
-                                prepare_outcome(error, tag, backend::check_prepared)
-                            };
-                            if cancelled {
-                                horizon_launcher::launcher_log::info(
-                                    "Prepare game cancelled by player",
-                                );
-                            } else {
-                                horizon_launcher::launcher_log::outcome(
-                                    "Prepare game",
-                                    error.is_none(),
-                                );
-                            }
-                            // A Play waiting for this preparation starts below once nothing
-                            // else is starting; one it failed for cannot.
-                            if error.is_some() {
-                                self.play_when_prepared = None;
-                            }
-                            if let (None, Some(started)) = (&error, self.prepare_started.take()) {
-                                self.perf.record_since("launcher.prepare_ms", started);
-                            }
-                            // A preparer process's exit status says little, so its last line
-                            // follows; the launcher's own errors are full sentences already.
-                            self.prepare_error = error.map(|e| {
-                                let tail = self
-                                    .prepare_log
-                                    .iter()
-                                    .rev()
-                                    .find(|l| !l.trim().is_empty())
-                                    .filter(|_| e.starts_with("Exited with"));
-                                tail.map_or(e.clone(), |t| format!("{e}: {t}"))
-                            });
-                            self.prepare_fix = prepare_fix_after(
-                                !cancelled && self.prepare_error.is_some(),
-                                backend::prepare_offers_mojang(),
-                                tag,
-                            );
-                            // Deleted while it was being prepared: said as Prepare says it.
-                            if let Some(tag) =
-                                tag.filter(|_| !cancelled && self.prepare_error.is_some())
-                            {
-                                self.version_still_installed(tag);
-                            }
-                            let (ended, error) =
-                                (tag.map(backend::prepared_in), self.prepare_error.clone());
-                            if cancelled {
-                                if let Some(base) = ended.as_deref() {
-                                    self.cancel_dependent_build(base);
-                                }
-                            }
-                            self.start_next_install();
-                            self.native_look_again(ended.as_deref(), error.as_deref());
-                        }
-                        Job::Client => {
-                            // The exit thread reaped the game; its child keeps the status.
-                            let client = self.client.take();
-                            let stop_pressed = std::mem::take(&mut self.client_stop_pressed);
-                            if stop_pressed {
-                                horizon_launcher::launcher_log::info("Game stopped by player");
-                            } else {
-                                horizon_launcher::launcher_log::outcome(
-                                    "Game exit",
-                                    error.is_none(),
-                                );
-                            }
-                            let leases_refused = client
-                                .as_ref()
-                                .is_some_and(|client| client.leases_refused.load(Ordering::SeqCst));
-                            let status = client.and_then(|client| {
-                                client
-                                    .child
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .try_wait()
-                                    .ok()?
-                            });
-                            let native_crash = status.is_some_and(backend::native_crash_exit);
-                            // Any session file the game didn't read (it crashed first).
-                            account::discard_unread_sessions();
-                            self.play_spawned = None;
-                            // The registry update this start stopped, now that no game reads
-                            // the mods folders.
-                            if std::mem::take(&mut self.registry_after_exit) {
-                                self.mods_auto_update();
-                            }
-                            self.come_back(cx);
-                            // The game saved: last played, sizes and pictures changed.
-                            self.worlds.stale();
-                            self.multiplayer.stale();
-                            self.screenshots.stale();
-                            self.game_packs.stale();
-                            let vars = std::mem::take(&mut self.client_vars);
-                            let run_instance = self.client_run.as_ref().map(|(id, _)| id.clone());
-                            if let Some((id, started)) = self.client_run.take() {
-                                if let Err(e) = instances::record_play(&id, started.elapsed()) {
-                                    eprintln!("Play time not saved: {e}");
-                                }
-                                if let Some(i) = instances::list().into_iter().find(|i| i.id == id)
-                                {
-                                    horizon_launcher::launch::run_after_exit(
-                                        &i.launch, &i.home, &vars,
-                                    );
-                                }
-                                self.reload_instances();
-                            }
-                            // The run's own game folder: an instance's or a pack's keeps its reports.
-                            let home = self.client_home.clone().unwrap_or_else(backend::game_home);
-                            let since = self.client_started.take();
-                            let report =
-                                horizon_launcher::refusals::crash_report(leases_refused, || {
-                                    since
-                                        .and_then(|since| backend::crash_report_since(&home, since))
-                                });
-                            let start_crash = if native_crash && report.is_none() {
-                                self.start_crash_action()
-                            } else {
-                                None
-                            };
-                            // The game may have changed its graphics settings, or the launcher
-                            // just did: the instance's notice is read again.
-                            self.api_notice.replace(None);
-                            if let Some(action) = start_crash {
-                                if let backend::StartCrashAction::Switched { crashed, api_label } =
-                                    action
-                                {
-                                    let line = format!(
-                                        "Horizon launcher: the {crashed} renderer crashed while starting in {}, so graphicsApi was switched from auto to {api_label}",
-                                        home.display()
-                                    );
-                                    // Windows only, as the record and the notice are.
-                                    if std::env::consts::OS == "windows" {
-                                        eprintln!("{line}");
-                                        console_page::keep_line(
-                                            &mut self.prepare_log,
-                                            &mut self.log_revision,
-                                            line,
-                                        );
-                                    }
-                                }
-                                self.client_error = Some(format_start_crash_action(action, &home));
-                            } else if error.is_some() || report.is_some() {
-                                let summary = report
-                                    .as_ref()
-                                    .and_then(|p| std::fs::read_to_string(p).ok())
-                                    .and_then(|text| backend::crash_summary(&text))
-                                    .or_else(|| {
-                                        error.as_ref().map(|e| {
-                                            horizon_launcher::refusals::crash_text(
-                                                e,
-                                                leases_refused,
-                                                status.and_then(|status| status.code()),
-                                                self.prepare_log.iter().map(String::as_str),
-                                            )
-                                        })
-                                    })
-                                    .unwrap_or_default();
-                                let has_report = report.is_some();
-                                // The game refused its prepared resources: the launcher prepares
-                                // them again and starts the game, once; a second refusal asks.
-                                let prepare = self
-                                    .client_build
-                                    .clone()
-                                    .filter(|_| backend::crash_needs_prepare(&summary))
-                                    .map(|tag| (tag, run_instance));
-                                if let Some((tag, instance)) = prepare
-                                    .clone()
-                                    .filter(|(tag, _)| self.auto_prepared.as_ref() != Some(tag))
-                                {
-                                    if self.prepare_again(tag.clone(), instance) {
-                                        self.auto_prepared = Some(tag);
-                                        continue;
-                                    }
-                                }
-                                self.crash = Some(Crash {
-                                    home,
-                                    report,
-                                    summary,
-                                    copied: false,
-                                    leases_refused,
-                                    prepare,
-                                });
-                                if console_page::should_open_logs_on_exit(
-                                    false,
-                                    error.is_some(),
-                                    has_report,
-                                    stop_pressed,
-                                ) {
-                                    self.open_logs_after_crash();
-                                }
-                            } else {
-                                // A run that ended well: a later refusal is fixed on its own again.
-                                self.auto_prepared = None;
-                            }
-                        }
-                        Job::Server => {}
-                    }
-                }
-            }
-        }
+        changed
+    }
+
+    fn after_messages(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) -> bool {
         // A start that ended (the game started, or it failed) is on no step.
         self.play_step.settle(self.starting_client.is_some());
-        changed |= self.servers_tick();
+        let mut changed = self.servers_tick();
         changed |= self.mods_tick(window, cx);
         changed |= self.github_tick();
         changed |= self.native_log_read(cx);
@@ -847,8 +70,8 @@ impl Launcher {
         changed |= specimen::wanted() && !motion::still();
         if let Some(sign_in) = &self.sign_in {
             if let Some(state) = sign_in_change(&mut self.sign_in_state, sign_in.state()) {
-                if let SignInState::Done(Ok(ref account)) = state {
-                    self.auth_busy.remove(&account.uuid);
+                if let SignInState::Done(Ok(account)) = &state {
+                    self.auth.busy.remove(&account.uuid);
                     self.sign_in_target = None;
                     self.accounts = Accounts::load();
                     self.load_profile_heads();
@@ -882,8 +105,792 @@ impl Launcher {
         // Stop among it) to finish, starts as soon as nothing else is starting.
         changed |= self.start_queued_play();
         changed |= self.refresh_native_prepare();
-        if changed {
-            cx.notify();
+        changed
+    }
+
+    fn handle_message(&mut self, msg: Msg, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
+        match msg {
+            Msg::Releases(r) => self.releases_arrived(r),
+            Msg::StableRetry(next) => {
+                // The same download under its new tag still belongs to the instance's update.
+                if self.stable_install.take().is_some() {
+                    self.instance_install = Some(next.tag.clone());
+                    self.stable_install = Some(next);
+                }
+            }
+            Msg::Links(links) => {
+                // The official server may have moved: its list entry and its count follow.
+                self.multiplayer.stale();
+                telemetry::set_official_server(&links.official_server);
+                self.links = links;
+                self.follow_min_launcher(cx);
+            }
+            // The page reads is_prepared when drawn; `changed` redraws it.
+            Msg::Reused(_) => self.refresh_installed(),
+            Msg::Keychain(said) => self.keychain = said,
+            Msg::Owner(owns) => self.owner = Some(owns),
+            Msg::AccountHead(uuid, url, face, failed) => {
+                self.profile_heads.loaded(&uuid, &url, face, failed)
+            }
+            Msg::AccountProgress(uuid, generation, phase) => {
+                self.auth.record_progress(uuid, generation, phase);
+            }
+            Msg::AccountStatus(uuid, generation, status) => {
+                self.account_status_arrived(uuid, generation, status)
+            }
+            Msg::AccountRemoved(uuid, generation, result) => {
+                self.account_removed(uuid, generation, result)
+            }
+            Msg::Playing(playing) => self.playing = playing,
+            Msg::OfficialPlayers(players) => self.official_players = players,
+            // The start's thread set up the run folder and started the game (#17333): the
+            // window only takes it.
+            Msg::JavaGame(id, home, game) => self.java_game_started(id, home, game, cx),
+            Msg::PlayStep(step) => {
+                if let Some(line) = self.play_step.said(self.starting_client.is_some(), step) {
+                    console_page::keep_line(&mut self.prepare_log, &mut self.log_revision, line);
+                }
+            }
+            Msg::JarConsent { jars, reply } => jar_launch::consent(window, jars, reply, cx),
+            Msg::PlayTime(name, took) => self.perf.record(
+                &format!("launcher.play.{name}_ms"),
+                took.as_secs_f64() * 1000.0,
+            ),
+            Msg::JarClient {
+                run,
+                started,
+                found,
+            } => self.jar_client_started(run, *started, *found, cx),
+            Msg::Progress(tag, p) => {
+                self.bar = (self.bar.1, p);
+                self.installing = Some((tag, p));
+            }
+            Msg::Installed(tag, result) => self.install_finished(tag, result),
+            Msg::Removed(tag, result) => self.removal_finished(tag, result),
+            Msg::DiskUse { generation, sizes } => self.version_scan.finish(generation, sizes),
+            Msg::Storage(result) => self.storage_arrived(result),
+            Msg::Imported(result) => self.build_import_finished(result),
+            Msg::Pruned(gone) => {
+                if !gone.is_empty() {
+                    self.refresh_installed();
+                }
+            }
+            Msg::Updates(Ok(updates)) => self.updates_arrived(*updates),
+            Msg::Updates(Err(e)) => {
+                self.checking_updates = false;
+                self.update_error = Some(e);
+            }
+            Msg::Held(waiting) => self.held_checked(waiting),
+            Msg::HeldStep(step) => self.held_step(step),
+            Msg::HeldUpdated(result) => self.held_updated(result),
+            Msg::NativeRegistryConsent(inventory, reply) => {
+                native_registry_consent::show(window, inventory, reply, cx)
+            }
+            Msg::NativeProgress(step, progress) => {
+                if !self.native_stopping {
+                    self.native_step = Some(step);
+                    self.native_progress = Some(progress);
+                }
+            }
+            Msg::Native(result) => self.native_build_finished(result),
+            Msg::LauncherProgress(p) => {
+                if let SelfUpdate::Downloading(_, f) = &mut self.self_update {
+                    *f = p;
+                }
+            }
+            Msg::LauncherUpdated(result) => self.launcher_update_staged(result, cx),
+            Msg::LauncherRestartFailed(why) => {
+                self.launcher_restart_failed(why);
+                // The restart had removed the router's ports.
+                self.sync_router_ports();
+            }
+            Msg::PackLine(line) => self.modpacks.push_line(line),
+            Msg::PackDone(result) => self.pack_done(result),
+            Msg::ImportedPacks(asked, packs) => self.packs_read(asked, packs),
+            Msg::FoundPacks(found) => self.modpacks.scan_finished(found),
+            // Old versions log their session; it never reaches the window.
+            Msg::Line(_, line) if line.contains("Session ID is") => {}
+            Msg::Line(job, line) => self.job_line(job, line),
+            Msg::Exit(job, result) => {
+                // A preparation (or a build) ended: the disk may have changed under the pages.
+                backend::forget_prepared();
+                let error = result.err();
+                match job {
+                    Job::Prepare => self.prepare_exited(error),
+                    Job::Client => self.client_exited(error, cx),
+                    Job::Server => {}
+                }
+            }
+        }
+    }
+
+    fn releases_arrived(&mut self, r: Result<backend::ReleaseCatalog, String>) {
+        horizon_launcher::launcher_log::outcome("Load releases", r.is_ok());
+        if let (Ok(_), Some(checked)) = (&r, self.checked) {
+            self.perf.record_since("launcher.release_list_ms", checked);
+        }
+        let ok = r.is_ok();
+        if let Ok(catalog) = &r {
+            horizon_launcher::nightly::note_published(&catalog.builds);
+            if catalog.source == backend::ReleaseSource::Network {
+                self.stable_failed = None;
+            }
+        }
+        self.releases = r.map_or_else(Load::Failed, |catalog| Load::Ready(catalog.builds));
+        if ok {
+            // Nightlies of one day are ordered by when they came out, known now, and
+            // installed builds name their Minecraft version where the list doesn't.
+            self.refresh_installed();
+        }
+        self.notes.clear();
+        self.stale_list = stale_list();
+    }
+
+    fn account_status_arrived(
+        &mut self,
+        uuid: String,
+        generation: u64,
+        status: account::session::Status,
+    ) {
+        if !self.auth.finish(&uuid, generation) {
+            return;
+        }
+        // A recheck Play asked for behind this job runs now that it has ended.
+        self.retry_pending_recheck();
+        if self.accounts.find(&uuid).is_some() {
+            if status.state == account::session::State::Ready {
+                self.owner = Some(true);
+            }
+            self.auth.status.insert(uuid, status);
+            // A refresh may have saved a new name or skin: show it now.
+            let saved = Accounts::load();
+            if saved != self.accounts {
+                self.accounts = saved;
+                self.load_profile_heads();
+            }
+        }
+        self.keychain = account::no_keychain(&self.accounts.accounts);
+        // A start under way shows it itself, with the rest it has to say.
+        if self.starting_client.is_none() {
+            self.client_error = account::with_unsaved(self.client_error.take());
+        }
+    }
+
+    fn account_removed(&mut self, uuid: String, generation: u64, result: Result<bool, String>) {
+        if !self.auth.finish(&uuid, generation) {
+            return;
+        }
+        self.retry_pending_recheck();
+        match result {
+            Ok(owns) => {
+                self.accounts = Accounts::load();
+                self.auth.status.remove(&uuid);
+                self.owner = Some(owns);
+                self.keychain = account::no_keychain(&self.accounts.accounts);
+            }
+            Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
+        }
+    }
+
+    fn java_game_started(
+        &mut self,
+        id: String,
+        home: std::path::PathBuf,
+        game: Result<(backend::Launched, horizon_launcher::launch::Vars), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.starting_client = None;
+        self.starting_instance = None;
+        let stopped = self.take_pre_launch_stop();
+        match game {
+            Ok((launched, vars)) => {
+                self.client_vars = vars;
+                self.client = Some(launched.running);
+                self.client_home = Some(home);
+                self.client_run = Some((id, Instant::now()));
+                self.client_error = account::with_unsaved(None);
+                if stopped {
+                    // Stop was pressed as the game was being created.
+                    self.stop_client();
+                } else {
+                    self.step_aside(cx);
+                }
+            }
+            Err(e) => {
+                if e == account::NoOwner::default().to_string() {
+                    self.owner = Some(false);
+                    self.owner_screen_open = true;
+                    self.client_error = Some(account::NoOwner::default().in_window());
+                } else {
+                    self.client_error = Some(e);
+                }
+                self.client_error = account::with_unsaved(self.client_error.take());
+            }
+        }
+    }
+
+    fn jar_client_started(
+        &mut self,
+        run: Option<String>,
+        started: Result<backend::Launched, String>,
+        found: PlayFound,
+        cx: &mut Context<Self>,
+    ) {
+        self.perf
+            .record_since("launcher.play.handoff_ms", found.sent);
+        self.starting_client = None;
+        self.starting_instance = None;
+        self.starting_pack = None;
+        self.joining = None;
+        self.quick_play = None;
+        let PlayFound {
+            owner,
+            notice,
+            vars,
+            recheck,
+            registry_after_exit,
+            ..
+        } = found;
+        self.registry_after_exit |= registry_after_exit;
+        if let Some(owner) = owner {
+            self.owner = Some(owner);
+            self.owner_screen_open |= !owner;
+            self.accounts = Accounts::load();
+        }
+        self.client_error = notice;
+        self.client_vars = vars;
+        let stopped = self.take_pre_launch_stop();
+        // The start's thread set up the run folder and started the game (#17333).
+        match started {
+            Ok(launched) => {
+                self.client_home = launched.home;
+                self.client = Some(launched.running);
+                self.play_spawned = Some(launched.spawned);
+                self.client_run = run.map(|id| (id, Instant::now()));
+                if stopped {
+                    // Stop was pressed as the game was being created.
+                    self.stop_client();
+                } else {
+                    self.step_aside(cx);
+                }
+            }
+            // A start that does not happen leaves no session file behind.
+            Err(e) => {
+                self.client_error = Some(e);
+                account::discard_unread_sessions();
+            }
+        }
+        self.client_error = account::with_unsaved(self.client_error.take());
+        // No game started: the registry update it stopped runs now.
+        if self.client.is_none() && std::mem::take(&mut self.registry_after_exit) {
+            self.mods_auto_update();
+        }
+        // The account that played on its saved ownership answer is asked again now,
+        // the game running: a no blocks the next Play, never this one. No game
+        // started, nothing to ask yet (the next Play still has the saved answer).
+        if let Some(uuid) = recheck.filter(|_| self.client.is_some()) {
+            self.recheck_ownership(uuid);
+        }
+        self.load_auth_statuses(false);
+    }
+
+    fn install_finished(&mut self, tag: String, result: Result<(), String>) {
+        self.installing = None;
+        self.bar = (0., 0.);
+        self.refresh_installed();
+        let as_update = self.update_install.take_if(|t| *t == tag);
+        let for_instance = self.instance_install.take_if(|t| *t == tag).is_some();
+        let manual_target = self.manual_install_for.take();
+        let stable = self.stable_install.take_if(|r| r.tag == tag);
+        if let (Ok(()), Some(started)) = (&result, self.install_started.take()) {
+            let name = if as_update.is_some() {
+                "launcher.update_ms"
+            } else {
+                "launcher.install_ms"
+            };
+            self.perf.record_since(name, started);
+        }
+        match result {
+            Ok(()) => {
+                if as_update.is_some() && horizon_launcher::nightly::date_of(&tag).is_some() {
+                    if let Err(e) = backend::mark_auto_installed(&tag) {
+                        eprintln!("Could not mark updated Nightly {tag}: {e}");
+                    }
+                }
+                if self.updates.horizon.as_ref().is_some_and(|r| r.tag == tag) {
+                    self.updates.horizon = None;
+                }
+                let saved = if let Some(target) = manual_target {
+                    match horizon_launcher::instances::finish_manual_install(&target, &tag) {
+                        Ok(()) => {
+                            self.reload_instances();
+                            if self.settings_save_error.is_none() {
+                                let saved = Settings::load();
+                                if saved
+                                    .selected
+                                    .as_ref()
+                                    .is_some_and(|s| self.installed.contains(s))
+                                {
+                                    self.settings.selection_from(&saved);
+                                }
+                            }
+                            true
+                        }
+                        Err(e) => {
+                            self.record_install_error(tag.clone(), e);
+                            false
+                        }
+                    }
+                } else if !self.settings.instance_versions_migrated {
+                    // A failed migration must preserve the old global pick.
+                    false
+                } else {
+                    let before: Vec<String> = self
+                        .installed
+                        .iter()
+                        .filter(|t| **t != tag)
+                        .cloned()
+                        .collect();
+                    // An instance install moves a follower only for a Nightly pin.
+                    // Home's Stable update never moves it.
+                    let instance = (for_instance || stable.is_some()).then(|| {
+                        stable.is_none()
+                            && horizon_launcher::instances::list().iter().any(|i| {
+                                i.java.is_none()
+                                    && i.channel == horizon_launcher::instances::Channel::Nightly
+                                    && i.version.as_deref() == Some(tag.as_str())
+                            })
+                    });
+                    match Settings::finish_install(
+                        &tag,
+                        &before,
+                        &self.installed,
+                        backend::InstallCause {
+                            update: as_update.is_some(),
+                            instance,
+                        },
+                    ) {
+                        Ok(saved) => {
+                            // Retry writes the whole snapshot. Keep pending preferences
+                            // and their notice, but never undo the committed selection.
+                            self.settings.selection_from(&saved);
+                            true
+                        }
+                        Err(e) => {
+                            self.record_install_error(tag.clone(), e);
+                            false
+                        }
+                    }
+                };
+                if saved {
+                    let tx = self.tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(Msg::Pruned(backend::prune_old_versions(&tag)));
+                    });
+                }
+            }
+            Err(e) => {
+                // Home's Stable update already read the list again and retried
+                // once: this build isn't offered again until the list is read
+                // from the network, not from a kept copy.
+                self.stable_failed = stable.or(self.stable_failed.take());
+                self.record_install_error(tag, e);
+            }
+        }
+        self.check_held();
+        self.start_next_install();
+        // After the selection and the queued install: a build waiting for this
+        // install sees both.
+        self.native_look_again(None, None);
+    }
+
+    fn removal_finished(&mut self, tag: String, result: Result<(), String>) {
+        self.removing.retain(|t| *t != tag);
+        self.refresh_installed();
+        if self.settings_save_error.is_none() {
+            self.settings.selection_from(&Settings::load());
+        }
+        self.settings.keep_installed_selection(&self.installed);
+        if let Err(e) = result {
+            self.record_install_error(tag, e);
+        }
+        self.start_next_install();
+    }
+
+    fn build_import_finished(&mut self, result: Result<String, String>) {
+        let origin = self.build_import.finish();
+        let dropped = origin.is_some();
+        self.refresh_installed();
+        match result {
+            // Import already used the build for the selected instance on disk.
+            Ok(tag) => {
+                self.reload_instances();
+                if dropped {
+                    self.importing.note =
+                        Some(Ok(trf("Imported build {version}.", &[("version", &tag)])));
+                }
+            }
+            Err(e) if dropped => self.importing.note = Some(Err(e)),
+            Err(e) => self.build_import.error = Some(e),
+        }
+        self.build_import.notice_origin = origin;
+    }
+
+    fn updates_arrived(&mut self, updates: Updates) {
+        self.checking_updates = false;
+        self.update_error = None;
+        self.updates = updates;
+        // Back online: a check that couldn't be made is made now.
+        if self.held.unknown() {
+            self.check_held();
+        }
+        if self.settings.auto_install() {
+            self.install_update();
+        }
+        if let Some(release) = self.updates.launcher.clone() {
+            self.update_launcher(release);
+        }
+    }
+
+    fn native_build_finished(&mut self, result: Result<String, native_mods::Failed>) {
+        // The last step of a build that worked says how it went.
+        let stopping = std::mem::take(&mut self.native_stopping);
+        let last = self.native_step.take().filter(|_| !stopping);
+        self.native_progress = None;
+        self.first_build = None;
+        // Build and play: the game starts once the build worked, and only for the
+        // instance it was pressed for, still on the build just made (another may
+        // have been picked, or its version changed, meanwhile).
+        let wanted = self.play_after_build.take();
+        let built = result.as_ref().ok().cloned();
+        let cancelled = matches!(&result, Err(native_mods::Failed::Other(error)) if error == native_mods::CANCELLED);
+        self.native_done = match (&result, cancelled) {
+            (Ok(_), _) => last,
+            (Err(_), true) => Some(tr(native_mods::CANCELLED).into()),
+            (Err(_), false) => None,
+        };
+        self.refresh_installed();
+        self.reload_instances();
+        let request = self.native_failed_request.clone();
+        if result.is_ok() {
+            // An update's mods changed with it.
+            if self.native_along.take().is_some() {
+                self.instance_mods_changed();
+                self.mods.reload_pending = true;
+            }
+        } else {
+            // Checked again: a refused update can have another plan now.
+            *self.mods.native_update.borrow_mut() = None;
+        }
+        // A build attempt ended: an open panel reads the log it left.
+        self.native_log_mark_stale();
+        // No permission: the question is the answer, not the refusal's words —
+        // but only for the build's own instance, still selected, and only for
+        // mods that can be read. Another instance selected meanwhile keeps the
+        // refusal's words (its own build asks when it is asked), and a mod that
+        // cannot be read is reported for repair instead of asked about: no
+        // consent can be recorded for it, so asking would loop.
+        let failed_home = self.native_for.as_ref().and_then(|id| {
+            instances::list()
+                .into_iter()
+                .find(|i| &i.id == id)
+                .map(|i| {
+                    let base = request.as_ref().and_then(|(_, base, _)| base.as_deref());
+                    self.native_home(&i, base)
+                })
+        });
+        let still_selected = self.native_for.is_some()
+            && self
+                .selected_instance()
+                .is_some_and(|i| Some(&i.id) == self.native_for.as_ref());
+        let mut no_consent = false;
+        if still_selected {
+            if let Some(home) = &failed_home {
+                let unreadable = native_status::unreadable_enabled(home);
+                let refused: Option<Vec<String>> = match &result {
+                    Err(native_mods::Failed::NoConsent) => Some(
+                        native_status::enabled(home)
+                            .into_iter()
+                            .map(|(id, _, _)| id)
+                            .collect(),
+                    ),
+                    Err(native_mods::Failed::Unconsented(ids)) => Some(ids.clone()),
+                    _ => None,
+                };
+                if let Some(refused) = refused {
+                    let manifest_names = native_status::enabled_names(home);
+                    let named: Vec<native_consent::NamedMod> = refused
+                        .iter()
+                        .filter(|id| !unreadable.contains(id))
+                        .map(|id| {
+                            let manifest_name = manifest_names
+                                .iter()
+                                .find(|(mid, _)| mid == id)
+                                .map(|(_, name)| name.as_str());
+                            self.native_mod_named(id, manifest_name)
+                        })
+                        .collect();
+                    if !named.is_empty() {
+                        self.native_consent_build = (self.native_along.is_some())
+                            .then(|| request.map(|(_, base, back_up)| (base, back_up)))
+                            .flatten();
+                        self.pending_consent = Some(PendingConsent::build(named, home.clone()));
+                        no_consent = true;
+                    } else if let Some(id) = self.native_for.clone() {
+                        no_consent = self.refuse_unreadable(&id, home);
+                    }
+                }
+            }
+        }
+        if let (Err(e), false) = (result, cancelled || no_consent) {
+            if let native_mods::Failed::Worlds(stake) = &e {
+                self.keep_stop(stake);
+                // Build and play stopped on the worlds choice: keep the
+                // launch intent for the backup-and-rebuild continuation,
+                // which runs the same build again (#24311).
+                if wanted.is_some() {
+                    self.play_after_build = wanted.clone();
+                }
+            }
+            if let native_mods::Failed::Mods { left, .. } = &e {
+                self.native_failed_mods = left.iter().map(|l| l.id.clone()).collect();
+            }
+            // Read against the mods this build was given, not the instance now
+            // selected.
+            let built = std::mem::take(&mut self.native_built_mods);
+            self.native_failed(e.said(native_mods::Caller::Window), &built);
+        }
+        let play_now = wanted.is_some()
+            && built.is_some()
+            && self
+                .selected_instance()
+                .is_some_and(|i| Some(&i.id) == wanted.as_ref() && i.version == built);
+        if play_now {
+            if self.build_import.awaiting_consent() {
+                self.build_import.deferred_play = wanted.zip(built);
+            } else {
+                self.play();
+            }
+        }
+    }
+
+    fn launcher_update_staged(
+        &mut self,
+        result: Result<Option<backend::PendingUpdate>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        horizon_launcher::launcher_log::outcome("Stage launcher update", result.is_ok());
+        let version = match &self.self_update {
+            SelfUpdate::Downloading(v, _) => v.clone(),
+            _ => String::new(),
+        };
+        self.self_update = match result {
+            Ok(staged) => {
+                horizon_launcher::update_handoff::set_pending(staged);
+                SelfUpdate::Ready(version)
+            }
+            Err(e) => SelfUpdate::Failed(e),
+        };
+        self.follow_min_launcher(cx);
+    }
+
+    fn job_line(&mut self, job: Job, line: String) {
+        if job == Job::Client && line.starts_with(perf::GAME_FIRST_FRAME) {
+            if let Some(pressed) = self.play_pressed.take() {
+                self.perf
+                    .record_since("launcher.play_to_game_frame_ms", pressed);
+            }
+            if let Some(spawned) = self.play_spawned.take() {
+                self.perf
+                    .record_since("launcher.play.spawn_to_frame_ms", spawned);
+            }
+        }
+        // The MCP server keeps its own server's log; the launcher's are the preparer's
+        // and the game's.
+        if job != Job::Server {
+            console_page::keep_line(&mut self.prepare_log, &mut self.log_revision, line);
+        }
+    }
+
+    fn prepare_exited(&mut self, error: Option<ExitError>) {
+        self.preparing = false;
+        let job = self.prepare_job.take();
+        let cancelled = job.as_ref().is_some_and(|job| job.cancelled());
+        let tag = job.as_ref().map(|job| job.tag.as_str());
+        let error = if cancelled {
+            Some(backend::prepare_job::cancelled())
+        } else {
+            // The preparer may explain a bad status in its last line. The launcher's
+            // own errors are already complete, and never get unrelated log output.
+            let error = error.map(|error| match error {
+                ExitError::Process(status) => match self
+                    .prepare_log
+                    .iter()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                {
+                    Some(last) => format!("{status}: {last}"),
+                    None => status,
+                },
+                other => other.into(),
+            });
+            prepare_outcome(error, tag, backend::check_prepared)
+        };
+        if cancelled {
+            horizon_launcher::launcher_log::info("Prepare game cancelled by player");
+        } else {
+            horizon_launcher::launcher_log::outcome("Prepare game", error.is_none());
+        }
+        // A Play waiting for this preparation starts below once nothing
+        // else is starting; one it failed for cannot.
+        if error.is_some() {
+            self.play_when_prepared = None;
+        }
+        if let (None, Some(started)) = (&error, self.prepare_started.take()) {
+            self.perf.record_since("launcher.prepare_ms", started);
+        }
+        self.prepare_error = error;
+        self.prepare_fix = prepare_fix_after(
+            !cancelled && self.prepare_error.is_some(),
+            backend::prepare_offers_mojang(),
+            tag,
+        );
+        // Deleted while it was being prepared: said as Prepare says it.
+        if let Some(tag) = tag.filter(|_| !cancelled && self.prepare_error.is_some()) {
+            self.version_still_installed(tag);
+        }
+        let (ended, error) = (tag.map(backend::prepared_in), self.prepare_error.clone());
+        if cancelled {
+            if let Some(base) = ended.as_deref() {
+                self.cancel_dependent_build(base);
+            }
+        }
+        self.start_next_install();
+        self.native_look_again(ended.as_deref(), error.as_deref());
+    }
+
+    fn client_exited(&mut self, error: Option<ExitError>, cx: &mut Context<Self>) {
+        // The exit thread reaped the game; its child keeps the status.
+        let client = self.client.take();
+        let stop_pressed = std::mem::take(&mut self.client_stop_pressed);
+        if stop_pressed {
+            horizon_launcher::launcher_log::info("Game stopped by player");
+        } else {
+            horizon_launcher::launcher_log::outcome("Game exit", error.is_none());
+        }
+        let leases_refused = matches!(error, Some(ExitError::LeasesRefused(_)));
+        let status = client.and_then(|client| {
+            client
+                .child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .try_wait()
+                .ok()?
+        });
+        let native_crash = status.is_some_and(backend::native_crash_exit);
+        // Any session file the game didn't read (it crashed first).
+        account::discard_unread_sessions();
+        self.play_spawned = None;
+        // The registry update this start stopped, now that no game reads
+        // the mods folders.
+        if std::mem::take(&mut self.registry_after_exit) {
+            self.mods_auto_update();
+        }
+        self.come_back(cx);
+        // The game saved: last played, sizes and pictures changed.
+        self.worlds.stale();
+        self.multiplayer.stale();
+        self.screenshots.stale();
+        self.game_packs.stale();
+        let vars = std::mem::take(&mut self.client_vars);
+        let run_instance = self.client_run.as_ref().map(|(id, _)| id.clone());
+        if let Some((id, started)) = self.client_run.take() {
+            if let Err(e) = instances::record_play(&id, started.elapsed()) {
+                eprintln!("Play time not saved: {e}");
+            }
+            if let Some(i) = instances::list().into_iter().find(|i| i.id == id) {
+                horizon_launcher::launch::run_after_exit(&i.launch, &i.home, &vars);
+            }
+            self.reload_instances();
+        }
+        // The run's own game folder: an instance's or a pack's keeps its reports.
+        let home = self.client_home.clone().unwrap_or_else(backend::game_home);
+        let since = self.client_started.take();
+        let report = horizon_launcher::refusals::crash_report(leases_refused, || {
+            since.and_then(|since| backend::crash_report_since(&home, since))
+        });
+        let start_crash = if native_crash && report.is_none() {
+            self.start_crash_action()
+        } else {
+            None
+        };
+        // The game may have changed its graphics settings, or the launcher
+        // just did: the instance's notice is read again.
+        self.api_notice.replace(None);
+        if let Some(action) = start_crash {
+            if let backend::StartCrashAction::Switched { crashed, api_label } = action {
+                let line = format!(
+                    "Horizon launcher: the {crashed} renderer crashed while starting in {}, so graphicsApi was switched from auto to {api_label}",
+                    home.display()
+                );
+                // Windows only, as the record and the notice are.
+                if std::env::consts::OS == "windows" {
+                    eprintln!("{line}");
+                    console_page::keep_line(&mut self.prepare_log, &mut self.log_revision, line);
+                }
+            }
+            self.client_error = Some(format_start_crash_action(action, &home));
+        } else if error.is_some() || report.is_some() {
+            let summary = report
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|text| backend::crash_summary(&text))
+                .or_else(|| {
+                    error.as_ref().map(|e| {
+                        horizon_launcher::refusals::crash_text(
+                            e,
+                            status.and_then(|status| status.code()),
+                            self.prepare_log.iter().map(String::as_str),
+                        )
+                    })
+                })
+                .unwrap_or_default();
+            let has_report = report.is_some();
+            // The game refused its prepared resources: the launcher prepares
+            // them again and starts the game, once; a second refusal asks.
+            let prepare = self
+                .client_build
+                .clone()
+                .filter(|_| backend::crash_needs_prepare(&summary))
+                .map(|tag| (tag, run_instance));
+            if let Some((tag, instance)) = prepare
+                .clone()
+                .filter(|(tag, _)| self.auto_prepared.as_ref() != Some(tag))
+            {
+                if self.prepare_again(tag.clone(), instance) {
+                    self.auto_prepared = Some(tag);
+                    return;
+                }
+            }
+            self.crash = Some(Crash {
+                home,
+                report,
+                summary,
+                copied: false,
+                leases_refused,
+                prepare,
+            });
+            if console_page::should_open_logs_on_exit(
+                false,
+                error.is_some(),
+                has_report,
+                stop_pressed,
+            ) {
+                self.open_logs_after_crash();
+            }
+        } else {
+            // A run that ended well: a later refusal is fixed on its own again.
+            self.auto_prepared = None;
         }
     }
 }

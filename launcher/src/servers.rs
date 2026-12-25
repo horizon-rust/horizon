@@ -862,6 +862,12 @@ pub struct Problem {
 }
 
 impl Problem {
+    fn prepare(message: String) -> Self {
+        Self {
+            message,
+            fix: Some(Fix::Prepare),
+        }
+    }
     pub fn plain(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -1140,16 +1146,7 @@ pub fn create(spec: &NewServer, tag: Option<&str>, log: &dyn Fn(String)) -> Resu
             Problem::plain("Install a Horizon version first (Versions page), then prepare it.")
         })?;
         log(format!("Setting up the server programs from Horizon {tag}"));
-        set_up(tag).map_err(|e| {
-            if e.contains("prepared") {
-                Problem {
-                    message: e,
-                    fix: Some(Fix::Prepare),
-                }
-            } else {
-                Problem::plain(e)
-            }
-        })?;
+        set_up(tag)?;
     }
     let name = if spec.name.trim().is_empty() {
         "My server".to_string()

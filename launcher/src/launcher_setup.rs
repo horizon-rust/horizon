@@ -168,31 +168,12 @@ impl Launcher {
             installing: None,
             removing: Vec::new(),
             version_scan: blocks_versions::VersionScan::default(),
-            storage_report: None,
-            storage_pending: false,
-            storage_tried: 0,
-            storage_trims: Default::default(),
-            storage_trimming: None,
-            storage_confirm: None,
-            storage_error: None,
-            storage_revoke: None,
-            storage_counting: None,
-            storage_visit: 0,
-            storage_revoke_error: None,
+            storage: Default::default(),
             native_consent_build: None,
             native_along: None,
             install_error: None,
-            importing_build: false,
-            import_error: None,
-            pending_build_import: None,
-            deferred_play_after_build: None,
-            active_build_import_route: None,
-            build_import_origin: None,
-            build_import_dropped: false,
             held: held_update_dialog::Held::new(cx),
-            build_import_focus: cx.focus_handle(),
-            build_import_cancel_focus: cx.focus_handle().tab_stop(true),
-            build_import_trust_focus: cx.focus_handle().tab_stop(true),
+            build_import: launcher_play::BuildImport::new(cx),
             native_step: None,
             native_stopping: false,
             native_prepare_first: None,
@@ -287,15 +268,10 @@ impl Launcher {
             palette_leaving: None,
             toast_seen: None,
             accounts: Accounts::load(),
-            auth_status: HashMap::new(),
-            auth_progress: HashMap::new(),
+            auth: Default::default(),
             profile_heads: profile_heads::Heads::default(),
-            auth_checked: None,
             sign_in_target: None,
             sign_in_restart_failed: None,
-            auth_busy: HashMap::new(),
-            auth_next: 0,
-            pending_recheck: None,
             sign_in: None,
             sign_in_state: None,
             keychain: None,
@@ -343,23 +319,11 @@ impl Launcher {
             play_spawned: None,
             registry_after_exit: false,
             drained_at: std::time::SystemTime::now(),
-            renew_checked: None,
             play_step: Default::default(),
             bench: perf::Bench::from_env(),
-            packs: Vec::new(),
-            registry_packs: Vec::new(),
-            packs_loaded: None,
-            packs_reading: Default::default(),
-            pack_open: None,
-            pack_filter: None,
-            pack_busy: false,
-            pack_log: VecDeque::new(),
-            pack_error: None,
-            found_packs: Vec::new(),
-            found_scanning: false,
+            modpacks: Default::default(),
             starting_pack: None,
             starting_work: None,
-            porting: None,
             mods: mods_page::Mods::new(cx),
             github: github_mods_page::Github::new(cx),
             instances: instances_page::Instances::default(),
@@ -371,7 +335,6 @@ impl Launcher {
             game_packs: packs_page::Packs::default(),
             shader_answers: 0,
             native_answers: 0,
-            late_keychain_read: false,
             world_packs: datapacks_page::WorldPacks::default(),
             export: None,
             launch: None,
@@ -522,22 +485,11 @@ impl Launcher {
         self.accounts = Accounts::load();
         // Each check reads the keychain (a prompt on macOS): page switches check every account
         // at most once a minute, and an account added meanwhile at once.
-        if self
-            .auth_checked
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
-            || (self.accounts.accounts.iter()).any(|a| !self.auth_status.contains_key(&a.uuid))
-        {
+        if self.auth.check_due(&self.accounts) {
             self.load_auth_statuses(true);
         }
         self.load_profile_heads();
-        // A Turn off question left open isn't still asked the next time Settings opens.
-        self.storage_revoke = None;
-        // A Turn off error is read on the visit it shows in: leaving Settings settles it.
-        if self.page == Page::Settings && page != Page::Settings {
-            self.storage_revoke_error = None;
-        }
-        self.storage_counting = None;
-        self.storage_visit += 1;
+        self.storage.page_changed(self.page, page);
         self.wardrobe_reload |= matches!(page, Page::Wardrobe | Page::Shop);
         // The glass look's Settings is a dialog over the page: opening or closing it keeps the
         // page under it as it was (its scroll, no fade).

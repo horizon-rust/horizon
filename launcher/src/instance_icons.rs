@@ -45,7 +45,7 @@ impl Launcher {
         let loader = match instance.kind {
             InstanceKind::Port => {
                 let slug = &instance.id["port:".len()..];
-                let pack = self.packs.iter().find(|p| p.slug == slug);
+                let pack = self.modpacks.find(slug);
                 pack.map(|p| p.pack.loader.to_ascii_lowercase())
             }
             _ => instance

@@ -1080,7 +1080,7 @@ impl Launcher {
     pub(super) fn show_modpack(&mut self, slug: Option<String>) {
         self.go(Page::Mods);
         if slug.is_some() {
-            self.pack_open = slug;
+            self.modpacks.open = slug;
             self.mods.report_list.reset();
         }
         if self.mods.set_kind(PackKind::Modpack) && self.mods.loaded {
@@ -1167,7 +1167,7 @@ impl Launcher {
                     m.installed_list.reset();
                     if modpack {
                         // The Modpacks page reads its list again.
-                        self.packs_loaded = None;
+                        self.modpacks.loaded = None;
                     }
                 }
                 Event::ConfirmPack {

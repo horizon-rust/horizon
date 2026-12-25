@@ -263,17 +263,6 @@ struct QueuedInstall {
     source: InstallSource,
 }
 
-#[derive(Clone, Copy)]
-struct BuildImportRoute {
-    origin: Page,
-    dropped: bool,
-}
-
-struct PendingBuildImport {
-    path: std::path::PathBuf,
-    instance: instances::Instance,
-}
-
 struct Launcher {
     theme: Theme,
     page: Page,
@@ -345,51 +334,14 @@ struct Launcher {
     /// More than one may run at once: a row's Remove stays usable while another version goes.
     removing: Vec<String>,
     version_scan: blocks_versions::VersionScan,
-    storage_report: Option<storage::Report>,
-    storage_pending: bool,
-    /// The Settings visit (`storage_visit`) the last count or cleanup started in: a count that
-    /// failed is tried again on the next visit, not on every frame of this one.
-    storage_tried: u64,
-    /// The cleanups lowered cache limits asked for and those that ran: one still owed (a count
-    /// was running, the build lock was busy, a newer limit came) runs before the next count.
-    storage_trims: crate::glass_storage::Trims,
-    /// The running storage work is such a cleanup, settling the requests up to this generation.
-    storage_trimming: Option<u64>,
-    /// A Clear the player still has to confirm: `Some(None)` is Clear all.
-    storage_confirm: Option<Option<storage::Category>>,
-    storage_error: Option<String>,
-    /// Turn off for native mods was pressed once: how many switched-on native mods it would
-    /// switch off, and in how many instances, counted then (`glass_storage.rs`).
-    storage_revoke: Option<(usize, usize)>,
-    /// Storage is counting native mods for Turn off: the count of this Settings visit.
-    storage_counting: Option<u64>,
-    /// Each page switch: a count from an earlier visit is dropped when it arrives.
-    storage_visit: u64,
-    /// Why Turn off didn't finish, shown at the Native mods row.
-    storage_revoke_error: Option<String>,
+    storage: glass_storage::StorageState,
     /// The build asked for (its base and back-up choice) while the permission question is open:
     /// Allow resumes it, not a plain build.
     native_consent_build: Option<(Option<String>, native_mods::BackUp)>,
     /// The native update whose mods change with it: builds of its instance on its base use them.
     native_along: Option<native_build::Along>,
     install_error: Option<(String, String)>,
-    /// Import a game build (`build_import`, on the Versions page): whether one is being copied in,
-    /// and why the last one failed.
-    importing_build: bool,
-    import_error: Option<String>,
-    /// A picked or dropped build waiting for the player to trust it (`build_import_consent`).
-    pending_build_import: Option<PendingBuildImport>,
-    /// A finished "Build and play" waiting for the unsigned-build consent dialog to close.
-    deferred_play_after_build: Option<(String, String)>,
-    /// Routing for the build import that is waiting for consent or running.
-    active_build_import_route: Option<BuildImportRoute>,
-    /// The page where a dropped build import started, so its progress and result stay there.
-    build_import_origin: Option<Page>,
-    build_import_dropped: bool,
-    /// The unsigned-build question owns focus while it is visible.
-    build_import_focus: FocusHandle,
-    build_import_cancel_focus: FocusHandle,
-    build_import_trust_focus: FocusHandle,
+    build_import: launcher_play::BuildImport,
     /// Instances held back from a newer build their mods don't load on (`held_update_dialog`).
     held: held_update_dialog::Held,
     /// Native mods (`native_mods`, on the Mods page): the build's step while it runs, why it
@@ -540,19 +492,11 @@ struct Launcher {
     root_focus: FocusHandle,
     /// Microsoft accounts (accounts.json), the sign-in under way and what it last showed.
     accounts: Accounts,
-    auth_status: HashMap<String, account::session::Status>,
-    auth_progress: HashMap<String, account::session::Phase>,
+    auth: launcher_play::AuthJobs,
     profile_heads: profile_heads::Heads,
-    /// When page switches last checked every account's sign-in.
-    auth_checked: Option<Instant>,
     sign_in_target: Option<account::Account>,
     /// Why the restart the failed sign-in needs didn't happen.
     sign_in_restart_failed: Option<String>,
-    auth_busy: HashMap<String, u64>,
-    auth_next: u64,
-    /// An ownership recheck Play asked for while another account job for its account was
-    /// running: run when that job ends, so the check is not lost ([`Launcher::recheck_ownership`]).
-    pending_recheck: Option<String>,
     sign_in: Option<SignIn>,
     sign_in_state: Option<SignInState>,
     /// What to say when the keychain doesn't keep sign-ins ([`account::no_keychain`]).
@@ -656,35 +600,15 @@ struct Launcher {
     registry_after_exit: bool,
     /// The wall clock at the last message drain: a jump says the computer slept.
     drained_at: std::time::SystemTime,
-    /// The last check whether a token is due for its renewal ahead of time.
-    renew_checked: Option<Instant>,
     /// The step the start in progress said last (`play_step`).
     play_step: play_step::PlayStep,
     /// `horizon-launcher benchmark` started this window to measure it.
     bench: Option<perf::Bench>,
-    /// The Modpacks page: the imported packs (read when the page first opens), the one shown,
-    /// the report's filter, and the pipeline step running now with its log.
-    packs: Vec<horizon_launcher::modpacks::Imported>,
-    /// Modpacks installed from Horizon's registry, each its own profile.
-    registry_packs: Vec<horizon_launcher::browser::horizon::pack::Installed>,
-    packs_loaded: Option<Instant>,
-    /// The imported packs' read on a thread, and whether it may still apply (`load_packs`).
-    packs_reading: modpacks_page::PackReads,
-    pack_open: Option<String>,
-    pack_filter: Option<horizon_port_pack::report::Status>,
-    pack_busy: bool,
-    pack_log: VecDeque<String>,
-    pack_error: Option<String>,
-    /// Other launchers' modpacks on this computer, offered above the imported ones, and whether
-    /// the scan for them runs now.
-    found_packs: Vec<horizon_launcher::other_launchers::Found>,
-    found_scanning: bool,
+    modpacks: modpacks_page::Modpacks,
     /// The game starting now plays this pack's profile (its work folder).
     starting_pack: Option<std::path::PathBuf>,
     /// The folder of the instance a start is preparing, while `starting_client` is set.
     starting_work: Option<std::path::PathBuf>,
-    /// The pack folder a Port step is rebuilding now.
-    porting: Option<std::path::PathBuf>,
     /// The Mods page: the browser's search, installs and updates (`mods_page.rs`).
     mods: mods_page::Mods,
     github: github_mods_page::Github,
@@ -702,9 +626,6 @@ struct Launcher {
     shader_answers: u64,
     /// `native_status::answers` when last drawn: native mod files a worker found changed.
     native_answers: u64,
-    /// Whether the sign-ins were read again after the keychain answered late
-    /// ([`Self::read_after_late_keychain`]).
-    late_keychain_read: bool,
     world_packs: datapacks_page::WorldPacks,
     export: Option<export_page::ExportPanel>,
     launch: Option<launch_page::LaunchPanel>,

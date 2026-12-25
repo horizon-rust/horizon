@@ -773,7 +773,7 @@ impl Launcher {
                 } else {
                     (ready, owner)
                 };
-                let press = play_press(ready, owner, self.pending_build_import.is_some());
+                let press = play_press(ready, owner, self.build_import.awaiting_consent());
                 let build_first =
                     needs_build && update.is_none() && matches!(press, PlayPress::Play);
                 let (label, icon) = match &update {
@@ -916,7 +916,7 @@ impl Launcher {
         // The menu eases in as it opens and back out as it closes ([`motion::toward`]).
         let menu_in = motion::toward("play-menu", open, motion::POP);
         if open || menu_in > 0. {
-            let locked = any_game_active || !busy_none || self.pending_build_import.is_some();
+            let locked = any_game_active || !busy_none || self.build_import.awaiting_consent();
             let mut items: Vec<(&'static str, SharedString, String, bool, PlayItem)> = Vec::new();
             if !tag.is_empty() {
                 let version = backend::game_version(tag);

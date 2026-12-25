@@ -1,6 +1,7 @@
 //! Everything that is not UI: GitHub, installs, resource preparation, the game's processes and
 //! updates. The GUI, the CLI and the MCP server all go through this module. Functions here
 //! block; the GUI runs them on threads and reads their messages.
+use crate::download_retry::Failure as DownloadFailure;
 use crate::i18n::trf;
 use crate::{account, mojang, sources};
 use horizon_platform::{prepare, prepared_files};
@@ -515,7 +516,7 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
 }
 
 /// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
-pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, String> {
+pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, DownloadFailure> {
     // Followed hop by hop, each hop judged by `secure_url` before it is asked for: a
     // loopback-initial agent does not follow redirects itself (see `agent`), and an https
     // agent's own following is https-only already, so a 3xx reaching here is one of ours to
@@ -523,7 +524,7 @@ pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, St
     let mut current = url.to_owned();
     for _ in 0..=5 {
         if !crate::proxy::secure_url(&current) {
-            return Err(trf("{url} must use HTTPS", &[("url", current.as_str())]));
+            return Err(trf("{url} must use HTTPS", &[("url", current.as_str())]).into());
         }
         let mut request = agent(&current).get(&current);
         // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
@@ -544,26 +545,30 @@ pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, St
                         if current.starts_with("https://api.github.com/")
                             && rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
                     {
-                        "GitHub's rate limit was reached. Try again in a few minutes.".into()
+                        DownloadFailure::GitHubRateLimit
                     }
-                    ureq::Error::Status(code, _) => format!("{current} answered {code}"),
-                    ureq::Error::Transport(t) => format!("No connection: {t}"),
+                    ureq::Error::Status(code, _) => {
+                        DownloadFailure::Http(code, format!("{current} answered {code}"))
+                    }
+                    ureq::Error::Transport(t) => {
+                        DownloadFailure::Offline(format!("No connection: {t}"))
+                    }
                 });
             }
         };
         if (300..400).contains(&response.status()) {
             let Some(location) = response.header("Location").map(str::to_owned) else {
-                return Err(format!("{current} answered {}", response.status()));
+                return Err(format!("{current} answered {}", response.status()).into());
             };
             let Some(target) = crate::proxy::redirect_target(&current, &location) else {
-                return Err(format!("{current} answered {}", response.status()));
+                return Err(format!("{current} answered {}", response.status()).into());
             };
             current = target;
             continue;
         }
         return Ok(Some(response));
     }
-    Err(format!("{url} redirected too many times"))
+    Err(format!("{url} redirected too many times").into())
 }
 
 /// Whether a status with these headers is GitHub's rate limit: always a 429; a 403 only with
@@ -4278,7 +4283,8 @@ impl Logged {
                         }
                     }
                     Msg::Exit(_, result) => {
-                        *e.lock().unwrap_or_else(|e| e.into_inner()) = Some(result)
+                        *e.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(result.map_err(String::from))
                     }
                     _ => {}
                 }
@@ -5542,8 +5548,6 @@ pub enum Job {
 pub struct Running {
     pub child: Arc<Mutex<Child>>,
     pub stdin: Option<ChildStdin>,
-    /// Set before `Msg::Exit` when the game refused its folder leases (exit 78).
-    pub leases_refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub use crate::run_leases::control::startup_cleanup;
@@ -10322,7 +10326,6 @@ pub fn {f}("
             running: Running {
                 child: Arc::new(Mutex::new(child)),
                 stdin: None,
-                leases_refused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
             log: Arc::new(Mutex::new(std::collections::VecDeque::from([
                 "one".to_owned()

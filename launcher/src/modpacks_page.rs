@@ -72,23 +72,83 @@ impl PackReads {
     }
 }
 
-impl Launcher {
-    fn open_pack(&self) -> Option<&Imported> {
-        let slug = self.pack_open.as_ref()?;
-        self.packs.iter().find(|p| &p.slug == slug)
+/// The Modpacks tab and both sidebars share one catalog and one import/port pipeline.
+#[derive(Default)]
+pub(super) struct Modpacks {
+    imported: Vec<Imported>,
+    /// Modpacks installed from Horizon's registry, each its own profile.
+    registry: Vec<horizon_pack::Installed>,
+    pub(super) loaded: Option<Instant>,
+    reading: PackReads,
+    pub(super) open: Option<String>,
+    filter: Option<Status>,
+    pub(super) busy: bool,
+    log: VecDeque<String>,
+    error: Option<String>,
+    /// Other launchers' modpacks on this computer, offered above the imported ones.
+    found: Vec<Found>,
+    scanning: bool,
+    /// The pack folder a Port step is rebuilding now.
+    porting: Option<PathBuf>,
+}
+
+impl Modpacks {
+    pub(super) fn find(&self, slug: &str) -> Option<&Imported> {
+        self.imported.iter().find(|p| p.slug == slug)
     }
 
+    fn open_pack(&self) -> Option<&Imported> {
+        self.find(self.open.as_deref()?)
+    }
+
+    fn begin_job(&mut self) -> bool {
+        if self.busy {
+            return false;
+        }
+        self.busy = true;
+        self.log.clear();
+        self.error = None;
+        true
+    }
+
+    pub(super) fn push_line(&mut self, line: String) {
+        self.log.push_back(line);
+        if self.log.len() > LOG_LINES {
+            self.log.pop_front();
+        }
+    }
+
+    pub(super) fn scan_finished(&mut self, found: Vec<Found>) {
+        self.scanning = false;
+        self.found = found;
+    }
+
+    fn record_import(&mut self, pack: Imported) {
+        self.open = Some(pack.slug.clone());
+        self.imported.retain(|p| p.slug != pack.slug);
+        self.imported.push(pack);
+        self.imported
+            .sort_by_key(|p| p.title().to_ascii_lowercase());
+        self.changed();
+    }
+
+    /// The window changed its packs: a read still running is out of date, and is asked again.
+    fn changed(&mut self) {
+        if self.reading.changed() {
+            self.loaded = None;
+        }
+    }
+}
+
+impl Launcher {
     /// Runs a pipeline step on a thread; its lines and its end arrive as messages.
     pub(super) fn pack_job(
         &mut self,
         job: impl FnOnce(&dyn Fn(String)) -> Result<Imported, String> + Send + 'static,
     ) {
-        if self.pack_busy {
+        if !self.modpacks.begin_job() {
             return;
         }
-        self.pack_busy = true;
-        self.pack_log.clear();
-        self.pack_error = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let lines = tx.clone();
@@ -105,18 +165,14 @@ impl Launcher {
 
     /// A finished step: the pack's new state, opened.
     pub(super) fn pack_done(&mut self, result: Result<Box<Imported>, String>) {
-        self.pack_busy = false;
-        self.porting = None;
+        self.modpacks.busy = false;
+        self.modpacks.porting = None;
         match result {
             Ok(pack) => {
                 self.mods.report_list.reset();
-                self.pack_open = Some(pack.slug.clone());
-                self.packs.retain(|p| p.slug != pack.slug);
-                self.packs.push(*pack);
-                self.packs.sort_by_key(|p| p.title().to_ascii_lowercase());
-                self.packs_changed();
+                self.modpacks.record_import(*pack);
             }
-            Err(e) => self.pack_error = Some(e),
+            Err(e) => self.modpacks.error = Some(e),
         }
     }
 
@@ -142,7 +198,7 @@ impl Launcher {
 
     /// Ports the open pack; `from` is a folder of the player's jars, chosen when `ask`.
     fn port_pack(&mut self, ask: bool, cx: &mut Context<Self>) {
-        let Some(work) = self.open_pack().map(|p| p.work.clone()) else {
+        let Some(work) = self.modpacks.open_pack().map(|p| p.work.clone()) else {
             return;
         };
         let resources = self
@@ -184,7 +240,7 @@ impl Launcher {
             .starting_work
             .as_deref()
             .filter(|_| self.starting_client.is_some());
-        folder_busy(work, starting, self.porting.as_deref())
+        folder_busy(work, starting, self.modpacks.porting.as_deref())
     }
 
     /// Ports pack folder `work` with `job`, unless a start of it is preparing.
@@ -194,13 +250,13 @@ impl Launcher {
         job: impl FnOnce(&dyn Fn(String)) -> Result<Imported, String> + Send + 'static,
     ) {
         if let Some(why) = self.pack_folder_busy(&work) {
-            self.pack_error = Some(tr(why).into());
+            self.modpacks.error = Some(tr(why).into());
             return;
         }
-        if self.pack_busy {
+        if self.modpacks.busy {
             return;
         }
-        self.porting = Some(work);
+        self.modpacks.porting = Some(work);
         self.pack_job(job);
     }
 
@@ -211,7 +267,7 @@ impl Launcher {
         let (tag, pack_id) = match pack {
             Ok(launch) => launch,
             Err(e) => {
-                self.pack_error = Some(e);
+                self.modpacks.error = Some(e);
                 return;
             }
         };
@@ -224,10 +280,10 @@ impl Launcher {
 
     /// Looks for other launchers' modpacks on a thread: their folders can be slow to read.
     fn scan_found_packs(&mut self) {
-        if self.found_scanning {
+        if self.modpacks.scanning {
             return;
         }
-        self.found_scanning = true;
+        self.modpacks.scanning = true;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             use horizon_launcher::sources::{Folders, Os};
@@ -241,43 +297,36 @@ impl Launcher {
     /// Reads the imported packs, once (the sidebar and the Modpacks tab both show them), and
     /// looks again for other launchers' modpacks.
     pub(super) fn load_packs(&mut self) {
-        if self.packs_loaded.is_none() {
+        if self.modpacks.loaded.is_none() {
             self.scan_found_packs();
-            self.registry_packs = horizon_pack::list();
+            self.modpacks.registry = horizon_pack::list();
             self.reload_instances();
             // On a thread: a pack's reports and carried mods can be tens of thousands of files,
             // and the sidebar asks for them on the first frame (#18074).
-            let read = self.packs_reading.ask();
+            let read = self.modpacks.reading.ask();
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(Msg::ImportedPacks(read, modpacks::list()));
             });
-            self.packs_loaded = Some(Instant::now());
+            self.modpacks.loaded = Some(Instant::now());
         }
     }
 
-    /// The window changed its packs: a read still running is out of date, and is asked again.
     /// The list without a removed pack, and the instance Play starts now ([`instances::remove_pack`]).
     fn pack_removed(&mut self) {
         self.reload_instances();
         self.settings.instance = backend::Settings::load().instance;
     }
 
-    fn packs_changed(&mut self) {
-        if self.packs_reading.changed() {
-            self.packs_loaded = None;
-        }
-    }
-
     /// The imported packs of read `read`; one overtaken by a later read or a change is dropped.
     pub(super) fn packs_read(&mut self, read: u64, packs: Vec<Imported>) {
-        if !self.packs_reading.arrived(read) {
+        if !self.modpacks.reading.arrived(read) {
             return;
         }
         self.mods.report_list.reset();
-        self.packs = packs;
-        if self.pack_open.is_none() {
-            self.pack_open = self.packs.first().map(|p| p.slug.clone());
+        self.modpacks.imported = packs;
+        if self.modpacks.open.is_none() {
+            self.modpacks.open = self.modpacks.imported.first().map(|p| p.slug.clone());
         }
     }
 
@@ -285,7 +334,7 @@ impl Launcher {
     pub(super) fn imported_packs(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         self.load_packs();
-        let busy = self.pack_busy;
+        let busy = self.modpacks.busy;
         let pick = |id: &'static str, label: &'static str, folder: bool| {
             let b = button(id, label, Kind::Secondary, &t);
             if busy {
@@ -310,42 +359,42 @@ impl Launcher {
                  the pack as its own profile. Nothing is uploaded or shared.",
             )));
         let mut page = div().flex().flex_col().gap(px(16.));
-        if !self.found_packs.is_empty() {
+        if !self.modpacks.found.is_empty() {
             page = page.child(self.found_pack_rows(cx));
         }
         page = page
             .child(section_title("Your modpacks", "archive", &t))
             .child(actions);
-        if busy || !self.pack_log.is_empty() {
+        if busy || !self.modpacks.log.is_empty() {
             page = page.child(self.pack_log_plate(&t));
         }
-        if let Some(e) = &self.pack_error {
+        if let Some(e) = &self.modpacks.error {
             page = page.child(notice(e.clone(), &t));
         }
-        if !self.registry_packs.is_empty() {
+        if !self.modpacks.registry.is_empty() {
             page = page.child(self.registry_pack_rows(cx));
         }
-        if self.packs.is_empty()
-            && (!self.registry_packs.is_empty() || self.packs_reading.running())
+        if self.modpacks.imported.is_empty()
+            && (!self.modpacks.registry.is_empty() || self.modpacks.reading.running())
         {
             return page;
         }
-        if self.packs.is_empty() {
+        if self.modpacks.imported.is_empty() {
             return page.child(text(theme::CAPTION).text_color(t.muted).child(tr(
                 "No modpack imported yet: import one, or find one below.",
             )));
         }
-        if self.packs.len() > 1 {
+        if self.modpacks.imported.len() > 1 {
             let mut list = div().flex().flex_col();
-            for (i, p) in self.packs.iter().enumerate() {
-                let open = self.pack_open.as_ref() == Some(&p.slug);
+            for (i, p) in self.modpacks.imported.iter().enumerate() {
+                let open = self.modpacks.open.as_ref() == Some(&p.slug);
                 let slug = p.slug.clone();
                 let right = if open {
                     caps(tr("Open")).text_color(t.accent).into_any_element()
                 } else {
                     button(format!("open-{slug}"), "Open", Kind::Ghost, &t)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.pack_open = Some(slug.clone());
+                            this.modpacks.open = Some(slug.clone());
                             this.mods.report_list.reset();
                             cx.notify();
                         }))
@@ -372,18 +421,18 @@ impl Launcher {
     fn found_pack_rows(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let mut list = div().flex().flex_col();
-        for (i, found) in self.found_packs.iter().enumerate() {
-            let imported = modpacks::imported_slug(&self.packs, found);
+        for (i, found) in self.modpacks.found.iter().enumerate() {
+            let imported = modpacks::imported_slug(&self.modpacks.imported, found);
             let id = format!("found-{i}");
             let right = if let Some(slug) = imported {
                 button(id, "Open", Kind::Ghost, &t).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
-                        this.pack_open = Some(slug.clone());
+                        this.modpacks.open = Some(slug.clone());
                         this.mods.report_list.reset();
                         cx.notify();
                     },
                 ))
-            } else if self.pack_busy {
+            } else if self.modpacks.busy {
                 disabled(button(id, "Import", Kind::Secondary, &t))
             } else {
                 let folder = modpacks::found_folder(found);
@@ -415,7 +464,7 @@ impl Launcher {
     fn registry_pack_rows(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let mut list = div().flex().flex_col();
-        for (i, p) in self.registry_packs.iter().enumerate() {
+        for (i, p) in self.modpacks.registry.iter().enumerate() {
             let (play, remove) = (p.work.clone(), p.work.clone());
             let id = p.id.clone();
             let key = format!("horizon:{id}");
@@ -452,10 +501,10 @@ impl Launcher {
                             if this.confirm_remove.as_ref() == Some(&key) {
                                 match instances::remove_pack(&remove) {
                                     Ok(()) => {
-                                        this.packs_loaded = None;
+                                        this.modpacks.loaded = None;
                                         this.pack_removed();
                                     }
-                                    Err(e) => this.pack_error = Some(e),
+                                    Err(e) => this.modpacks.error = Some(e),
                                 }
                                 this.confirm_remove = None;
                             } else {
@@ -486,17 +535,25 @@ impl Launcher {
     }
 
     fn pack_log_plate(&self, t: &Theme) -> Div {
-        let start = self.pack_log.len().saturating_sub(LOG_SHOWN);
+        let start = self.modpacks.log.len().saturating_sub(LOG_SHOWN);
         plate(t)
             .flex()
             .flex_col()
             .gap(px(4.))
             .p(px(16.))
             .child(
-                caps(tr(if self.pack_busy { "Working" } else { "Done" }))
-                    .text_color(if self.pack_busy { t.accent } else { t.muted }),
+                caps(tr(if self.modpacks.busy {
+                    "Working"
+                } else {
+                    "Done"
+                }))
+                .text_color(if self.modpacks.busy {
+                    t.accent
+                } else {
+                    t.muted
+                }),
             )
-            .children(self.pack_log.iter().skip(start).map(|line| {
+            .children(self.modpacks.log.iter().skip(start).map(|line| {
                 text(theme::CAPTION)
                     .font_family(theme::MONO)
                     .text_color(t.ink_soft)
@@ -507,7 +564,7 @@ impl Launcher {
 
     fn pack_detail(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        let p = self.open_pack()?;
+        let p = self.modpacks.open_pack()?;
         let mut counts = div().flex().gap(px(12.));
         for (status, label) in FILTERS.iter().skip(1) {
             let status = status.expect("the first filter is All");
@@ -543,7 +600,7 @@ impl Launcher {
             )
         };
         let mut play = button("pack-play", play_label, Kind::Primary, &t);
-        if !p.can_play() || !can_play || self.pack_busy {
+        if !p.can_play() || !can_play || self.modpacks.busy {
             play = disabled(play);
         } else {
             let work = p.work.clone();
@@ -564,7 +621,7 @@ impl Launcher {
         };
         let mut port = button("pack-port", port_label, Kind::Secondary, &t);
         let mut from = button("pack-from", "Use jars from my instance…", Kind::Ghost, &t);
-        if self.pack_busy || !p.can_port() || self.pack_folder_busy(&p.work).is_some() {
+        if self.modpacks.busy || !p.can_port() || self.pack_folder_busy(&p.work).is_some() {
             port = disabled(port);
             from = disabled(from);
         } else {
@@ -603,13 +660,13 @@ impl Launcher {
             if this.confirm_remove.as_ref() == Some(&slug) {
                 match instances::remove_pack(&work) {
                     Ok(()) => {
-                        this.packs.retain(|p| p.slug != slug);
-                        this.pack_open = this.packs.first().map(|p| p.slug.clone());
+                        this.modpacks.imported.retain(|p| p.slug != slug);
+                        this.modpacks.open = this.modpacks.imported.first().map(|p| p.slug.clone());
                         this.mods.report_list.reset();
-                        this.packs_changed();
+                        this.modpacks.changed();
                         this.pack_removed();
                     }
-                    Err(e) => this.pack_error = Some(e),
+                    Err(e) => this.modpacks.error = Some(e),
                 }
                 this.confirm_remove = None;
             } else {
@@ -643,14 +700,14 @@ impl Launcher {
         let mut rows: Vec<&horizon_port_pack::report::Row> = p
             .rows
             .iter()
-            .filter(|r| self.pack_filter.is_none_or(|s| r.status == s))
+            .filter(|r| self.modpacks.filter.is_none_or(|s| r.status == s))
             .collect();
         rows.sort_by(|a, b| (a.status, &a.key).cmp(&(b.status, &b.key)));
-        let filter = segments("pack-filter", &FILTERS, self.pack_filter, &t, {
+        let filter = segments("pack-filter", &FILTERS, self.modpacks.filter, &t, {
             let this = cx.entity().downgrade();
             move |value, _, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.pack_filter = value;
+                    this.modpacks.filter = value;
                     this.mods.report_list.reset();
                     cx.notify();
                 });
@@ -759,8 +816,9 @@ fn found_detail(found: &Found, t: &Theme) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{folder_busy, PackReads};
+    use super::{folder_busy, Modpacks};
     use std::path::Path;
+    use std::time::Instant;
 
     /// A pack folder being started is not ported, and one being ported is not started; other
     /// folders go on (#18074). Compared by folder, whatever the instance list holds.
@@ -783,21 +841,27 @@ mod tests {
     /// applies (#18074).
     #[test]
     fn a_read_from_before_a_change_never_applies() {
-        let mut reads = PackReads::default();
-        let first = reads.ask();
-        assert!(reads.changed(), "a fresh read is asked for");
-        assert!(!reads.arrived(first));
-        assert!(!reads.running());
-        let fresh = reads.ask();
-        assert!(!reads.arrived(first));
-        assert!(reads.arrived(fresh));
-        assert!(!reads.arrived(fresh), "applied once");
+        let mut packs = Modpacks {
+            loaded: Some(Instant::now()),
+            ..Default::default()
+        };
+        let first = packs.reading.ask();
+        packs.changed();
+        assert!(packs.loaded.is_none(), "a fresh read is asked for");
+        assert!(!packs.reading.arrived(first));
+        assert!(!packs.reading.running());
+        let fresh = packs.reading.ask();
+        packs.loaded = Some(Instant::now());
+        assert!(!packs.reading.arrived(first));
+        assert!(packs.reading.arrived(fresh));
+        assert!(!packs.reading.arrived(fresh), "applied once");
 
         // A change with no read running asks for none; an overtaken read is dropped.
-        assert!(!reads.changed());
-        let older = reads.ask();
-        let newer = reads.ask();
-        assert!(!reads.arrived(older));
-        assert!(reads.arrived(newer));
+        packs.changed();
+        assert!(packs.loaded.is_some());
+        let older = packs.reading.ask();
+        let newer = packs.reading.ask();
+        assert!(!packs.reading.arrived(older));
+        assert!(packs.reading.arrived(newer));
     }
 }

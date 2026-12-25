@@ -248,7 +248,7 @@ impl Render for Launcher {
             .id("root")
             .track_focus(&self.root_focus)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.pending_build_import.is_some() {
+                if ev.keystroke.key == "escape" && this.build_import.awaiting_consent() {
                     this.cancel_build_import();
                     cx.stop_propagation();
                     cx.notify();
