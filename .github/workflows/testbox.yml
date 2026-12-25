@@ -122,7 +122,8 @@ jobs:
           RUSTC_BOOTSTRAP = "1"
           HORIZON_NO_AUDIO = "1"
           # As verify-test, whose build this reuses: horizon-client's daily tests are checked but not built. To run one
-          # here, set HORIZON_SKIP_DAILY_TESTS=0 on the command; without it the test fails and says so.
+          # here, also through a parity harness, set HORIZON_SKIP_DAILY_TESTS=0 on the command; without it the test
+          # fails and says so.
           HORIZON_SKIP_DAILY_TESTS = "1"
           HORIZON_TELEMETRY_URL = "off"
           # As ci.yml's test job: no GPU, so GPU tests skip instead of failing on whatever GL adapter the box offers.

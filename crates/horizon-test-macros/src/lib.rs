@@ -35,6 +35,15 @@ use proc_macro::{Delimiter, TokenStream, TokenTree};
 /// }
 /// ```
 ///
+/// ```compile_fail,test_harness
+/// #[horizon_test_macros::test]
+/// #[ignore = "daily"]
+/// #[should_panic]
+/// fn panics_and_never_returns() -> ! {
+///     panic!()
+/// }
+/// ```
+///
 /// ```test_harness
 /// #[horizon_test_macros::test]
 /// #[ignore = "daily"]
@@ -63,7 +72,7 @@ fn group(delimiter: Delimiter, tokens: TokenStream) -> TokenTree {
 }
 
 /// For an `item` with `#[ignore = "daily"]`: an ignored test of its name that holds it as an unused function, and fails.
-/// A second unused function calls it as the test harness would, so its signature is still a test's.
+/// A second unused function uses it as the test harness would, so its signature is still a test's.
 fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
     let mut daily = false;
     let mut should_panic = false;
@@ -108,17 +117,17 @@ fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
 
     let mut body = parsed("#[allow(dead_code)]");
     body.extend(function);
-    // As for the standard `#[test]`: a `#[should_panic]` test returns nothing, any other what a `main` may.
-    body.extend(parsed(if should_panic {
-        "#[allow(dead_code)] fn __called_as_a_test()"
+    // As for the standard `#[test]`: a `#[should_panic]` test returns `()`, any other what a `main` may.
+    let (signature, call) = if should_panic {
+        ("-> fn()", "")
     } else {
-        "#[allow(dead_code)] fn __called_as_a_test() -> impl ::std::process::Termination"
-    }));
-    let call = [
-        name.clone()?,
-        group(Delimiter::Parenthesis, TokenStream::new()),
-    ];
-    body.extend([group(Delimiter::Brace, call.into_iter().collect())]);
+        ("-> impl ::std::process::Termination", "()")
+    };
+    body.extend(parsed("#[allow(dead_code)] fn __used_as_a_test()"));
+    body.extend(parsed(signature));
+    let mut usage = TokenStream::from(name.clone()?);
+    usage.extend(parsed(call));
+    body.extend([group(Delimiter::Brace, usage)]);
     body.extend(parsed(
         "::core::panic!(\"this build left the daily tests out: set HORIZON_SKIP_DAILY_TESTS=0 to build and run them\")",
     ));

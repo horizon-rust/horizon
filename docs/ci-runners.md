@@ -429,9 +429,11 @@ pull request, the merge queue or a Nightly. It takes the data by the fuzzer's ru
   above, write access is the guard against a branch that edits the workflow file itself.
 - **One process per test.** `tools/ci/daily_each.py` runs the program the build job made: a test that crashes, hangs or
   fills the memory costs its own result only. One that fails runs once more, alone, before it counts.
-- **Built here only.** `verify`, `tools/pr_ready.py` and a testbox set `HORIZON_SKIP_DAILY_TESTS=1`: horizon-client's
-  daily tests are then type-checked but not built (`crates/horizon-test-macros`). One run from such a build fails and names
-  the variable. A plain `cargo test` builds them; on a testbox, `HORIZON_SKIP_DAILY_TESTS=0 cargo test` does.
+- **Built here only.** `verify`, `tools/pr_ready.py` (except its Parity step) and a testbox set
+  `HORIZON_SKIP_DAILY_TESTS=1`: horizon-client's daily tests are then type-checked but not built
+  (`crates/horizon-test-macros`), and one run from such a build fails and names the variable. With `0`, as in the Parity
+  step, or without the variable, they are built. On a testbox, put `HORIZON_SKIP_DAILY_TESTS=0` before a `cargo test` or
+  a parity harness (`tools/parity.py`, `tools/test_*_parity.py`) that runs one.
 - **Skipped tests.** Rows with the reason `wasm-fixture` need a compiled guest that no workflow builds. The log, the run's
   summary and the issue name them with that reason. One whose test is gone makes the run red, like any other row.
 - **What leaves the runner.** One JSON file per job with test names, panic locations in tracked sources and counts. What
