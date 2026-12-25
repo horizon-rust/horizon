@@ -383,7 +383,10 @@ impl Game<'_> {
         };
         // The charge owner is the indirect source of the explosion.
         let owner = match p.owner {
-            Some(Who::Player) => Some(self.own_entity_id() as u32),
+            Some(Who::Player) => self.combat.enchantment_projectile_attacker.or_else(|| {
+                self.player_entity_id_by_connection(p.guest)
+                    .map(|id| id as u32)
+            }),
             Some(Who::Mob(id)) => self.mobs.iter().any(|m| m.id == id).then_some(id),
             None => None,
         };

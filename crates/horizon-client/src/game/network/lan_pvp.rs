@@ -27,12 +27,14 @@ use horizon_protocol::packets::play::{self, Clientbound as C};
 /// and experience bottles, which splash where they hit a player
 /// (`AbstractThrownPotion.onHitEntity`): thrown straight up on a served
 /// world they break on their thrower falling back, where before they flew
-/// past every player to the ground (#20451). Pearls and wind charges fly
-/// past players as before.
+/// past every player to the ground (#20451). Wind charges burst on contact
+/// and pearls take their owner to the impact.
 pub(super) fn meets_players(kind: &ProjectileKind) -> bool {
     matches!(
         kind,
         ProjectileKind::Arrow { .. }
+            | ProjectileKind::WindCharge
+            | ProjectileKind::EnderPearl
             | ProjectileKind::Snowball
             | ProjectileKind::IceBall
             | ProjectileKind::Egg
@@ -152,6 +154,10 @@ pub(super) struct Strike {
 #[cfg(test)]
 #[path = "tests/pvp_damage_dealt_tests.rs"]
 mod damage_dealt_tests;
+
+#[cfg(test)]
+#[path = "tests/player_projectile_tests.rs"]
+mod player_projectile_tests;
 
 /// What a player's blow did to the player it hurt, for the attacker's
 /// `Player.setLastHurtMob` and `damageStatsAndHearts`.
@@ -398,7 +404,10 @@ impl Game<'_> {
 
     /// The player a player's projectile hit, when it hit one.
     pub(super) fn projectile_pvp_victim(&self, p: &Projectile, hit: Hit) -> Option<Victim> {
-        if p.owner != Some(Who::Player) || !meets_players(&p.kind) {
+        if p.owner != Some(Who::Player)
+            || !meets_players(&p.kind)
+            || p.kind == ProjectileKind::EnderPearl
+        {
             return None;
         }
         let Hit::Entity { who, .. } = hit else {
