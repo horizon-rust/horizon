@@ -1712,9 +1712,7 @@ impl Game<'_> {
             {
                 return None;
             }
-            let uuid = self.uuid_for(root);
-            let b = self.boat_object(root)?;
-            let mut tag = b.to_nbt(uuid, self.persist.raw.get(&root));
+            let mut tag = self.boat_object_nbt(root)?;
             self.put_mob_passengers(&mut tag, root);
             write_attachments(&mut tag, root, &self.entity_attachments);
             return Some(tag);

@@ -739,13 +739,7 @@ impl Game<'_> {
         let (kind, mut tag) = if let Some(object) = self.mob_object_slot(root) {
             (VehicleTreeKind::Mob, self.mob_object_nbt(object))
         } else if self.boat_object(root).is_some() {
-            let uuid = self.uuid_for(root);
-            let mut tag = self
-                .boat_object(root)?
-                .to_nbt(uuid, self.persist.raw.get(&root));
-            if let Some(index) = self.boats.iter().position(|boat| boat.id == root) {
-                self.write_boat_leash(&mut tag, index);
-            }
+            let mut tag = self.boat_object_nbt(root)?;
             self.save_portal_cooldown(root, &mut tag);
             (VehicleTreeKind::Boat, tag)
         } else if self.cart_object(root).is_some() {
