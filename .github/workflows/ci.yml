@@ -488,6 +488,11 @@ jobs:
         run: timeout -k 5 10 tools/ci/load_probe.sh || echo "The load probe did not run"
   verify-test:
     name: verify (Rust tests)
+    env:
+      # horizon-client's daily tests are type-checked but not built: this job never runs them, and building them made its
+      # largest rustc process much larger. daily-tests.yml builds and runs them. For the whole job, so its cargo runs
+      # share one build.
+      HORIZON_SKIP_DAILY_TESTS: "1"
     outputs:
       wgpu_hal: ${{ steps.wgpu_hal.outcome }}
     needs: verify-scope
