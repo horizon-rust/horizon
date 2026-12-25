@@ -43,14 +43,18 @@ fn flag<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T {
         .unwrap_or(default)
 }
 
-/// CPU seconds of each live thread, summed by name. Linux counts in 1/100 s.
+/// CPU seconds of each live thread but the main one, summed by name. Linux counts in 1/100 s.
 fn thread_seconds() -> BTreeMap<String, f64> {
     let mut by_name = BTreeMap::new();
+    let main_task = std::process::id().to_string();
     for task in std::fs::read_dir("/proc/self/task")
         .into_iter()
         .flatten()
         .flatten()
     {
+        if task.file_name().to_str() == Some(main_task.as_str()) {
+            continue;
+        }
         let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else {
             continue;
         };
@@ -175,9 +179,9 @@ fn main() -> Result<(), Error> {
     let mut total = 0.0;
     for (name, seconds) in &after {
         let spent = seconds - before.get(name).copied().unwrap_or(0.0);
-        if name != "far_terrain_bench" && spent >= 0.05 {
+        total += spent;
+        if spent >= 0.05 {
             println!("cpu {spent:8.2} s  {name}");
-            total += spent;
         }
     }
     println!("cpu {total:8.2} s  total but the loop");
