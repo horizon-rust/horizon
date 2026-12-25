@@ -179,9 +179,9 @@ impl EntityState {
 }
 
 /// Lists and tables with room for this many entities or fewer keep it.
-const KEPT_ROOM: usize = 4096;
+pub(super) const KEPT_ROOM: usize = 4096;
 /// The ticks a crowd must have been gone before its room is given back.
-const ROOM_WAIT: u32 = 200;
+pub(super) const ROOM_WAIT: u32 = 200;
 
 /// How long the room kept for entities has been far more than they need: a
 /// crowd that has gone leaves its peak behind, which ordinary comings and
@@ -2273,9 +2273,21 @@ impl Entities {
         if self.states.len() > stamped {
             self.states.retain(|s| s.seen == now);
         }
+        self.trim();
+    }
+
+    /// One pass toward giving back a crowd's room. [`Self::tick`] makes its own;
+    /// the hub makes one for a level nobody is sent, which runs no tick.
+    pub fn trim(&mut self) {
         if self.slack.due(self.states.len(), self.states.room()) {
             self.give_back_room();
         }
+    }
+
+    /// How many entities the tracker has slots for.
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.states.room()
     }
 
     /// Frees what the lists and tables sized by the number of entities hold past
@@ -2702,6 +2714,21 @@ mod tests {
         assert!(after_crowd.iter().any(|out| !out.is_empty()));
         assert_eq!((room, listed), (3, 3));
         assert_eq!(few_room, 103);
+    }
+
+    #[test]
+    fn room_goes_only_after_an_unbroken_quiet_wait() {
+        let mut slack = Slack::default();
+        let room = KEPT_ROOM * 4;
+        for _ in 1..ROOM_WAIT {
+            assert!(!slack.due(3, room));
+        }
+        // One busy pass in place of the last quiet one starts the wait again.
+        assert!(!slack.due(room / 2, room));
+        for _ in 1..ROOM_WAIT {
+            assert!(!slack.due(3, room));
+        }
+        assert!(slack.due(3, room));
     }
 
     #[test]
