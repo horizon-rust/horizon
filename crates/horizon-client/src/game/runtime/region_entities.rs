@@ -2113,7 +2113,9 @@ impl Game<'_> {
                 if damage >= 0.0 {
                     g.hurt_player_by("minecraft:ender_pearl", damage);
                 }
-                g.player.as_ref().is_some_and(|p| !p.health.dead_or_dying())
+                // Vanilla moves first. Finish the handoff even on lethal damage
+                // so the player or their drops end up at the landing spot.
+                true
             })
             .unwrap_or(false);
         if !taken {

@@ -280,24 +280,40 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
         Box::new(PlayerPearlProbe(mode.clone(), Some(70))),
     )]
     .into();
-    mod_platform::testing::with_mods(mods, || {
-        crate::game::native_guest_turn_tests::with_guests(|game| {
-            game.ui.difficulty = 0;
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(12, |g| {
-                    g.loaded = true;
-                    g.load_timeout = 0;
-                })
-                .unwrap();
-            game.as_guest(12, |g| {
-                g.set_game_mode(horizon_client::command::args::GameMode::Creative);
-                g.set_game_mode(horizon_client::command::args::GameMode::Survival);
+    let at = Vec3::new(6.0, 75.0, 6.0);
+    let prepare = |game: &mut crate::game::Game<'_>| {
+        game.ui.difficulty = 0;
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(12, |g| {
+                g.loaded = true;
+                g.load_timeout = 0;
             })
             .unwrap();
-            let at = Vec3::new(6.0, 75.0, 6.0);
+        game.as_guest(12, |g| {
+            g.set_game_mode(horizon_client::command::args::GameMode::Creative);
+            g.set_game_mode(horizon_client::command::args::GameMode::Survival);
+        })
+        .unwrap();
+    };
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        prepare(game);
+        game.as_guest(12, |g| {
+            g.player.as_mut().unwrap().set_health(5.0, false).unwrap()
+        })
+        .unwrap();
+        game.send_far_pearl(12, at, false);
+        game.run_region_tasks();
+        let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+        assert!(guest.motion.as_ref().unwrap().health.dead_or_dying());
+        assert_eq!(guest.position, [6.0, 75.0, 6.0]);
+    });
+
+    mod_platform::testing::with_mods(mods, || {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            prepare(game);
             let mut pearl = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Player));
             pearl.id = 70;
             pearl.previous = at;
@@ -327,7 +343,7 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
             }
 
             // A crystal vanishes on impact. The hook still sees its ID and
-            // sets lethal damage, so the owner cannot be handed off.
+            // sets lethal damage. The owner dies at the landing spot.
             game.as_guest(12, |g| g.sleeping = None).unwrap();
             mode.store(5, Ordering::SeqCst);
             game.crystals
@@ -341,7 +357,7 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
             game.run_region_tasks();
             let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
             assert!(guest.motion.as_ref().unwrap().health.dead_or_dying());
-            assert_eq!(guest.position, [12.0, 80.0, -4.0]);
+            assert_eq!(guest.position, [6.0, 75.0, 6.0]);
         });
     });
 }
