@@ -187,6 +187,13 @@ impl SaveDir {
         if records.is_empty() {
             return barrier();
         }
+        let turn = (folder == Folder::Entities).then(|| {
+            #[cfg(test)]
+            if self.together.try_lock().is_err() {
+                together::faults::refused(&self.root, "waiting for entity submission", (0, 0));
+            }
+            self.together.lock().unwrap_or_else(|e| e.into_inner())
+        });
         let mut batch = self.register_fenced_with_poi_and_callbacks(folder, records, poi, fence)?;
         if matches!(wait, Wait::Async) {
             return self.submit(batch);
@@ -196,6 +203,7 @@ impl SaveDir {
         let (reply, result) = mpsc::channel();
         batch.reply = Some(reply);
         self.submit(batch)?;
+        drop(turn);
         if fence.is_some_and(|abandoned| abandoned.load(Ordering::Acquire)) {
             return Err(WriteFenced.into());
         }

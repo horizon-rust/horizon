@@ -101,6 +101,10 @@ fn sorted(mut entities: Vec<Tag>) -> Vec<Tag> {
 
 fn queue_job(save: &SaveDir, entities: HashMap<Key, EntityEdit>, apart: bool) {
     let edits = save.register_edits(&entities);
+    submit_job(save, entities, apart, edits);
+}
+
+fn submit_job(save: &SaveDir, entities: HashMap<Key, EntityEdit>, apart: bool, edits: Registered) {
     let mut write = save.nothing_to_write(None).unwrap();
     let job = Together {
         entities,
@@ -519,4 +523,59 @@ fn a_close_does_not_write_what_was_refused_past_an_edit_on_its_way() {
     faults::set(&level, None);
     let disk = SaveDir::new(level, crate::save::LevelShape::OVERWORLD);
     assert!(disk.load_entities(0, 0).is_empty());
+}
+
+#[test]
+fn a_whole_record_cannot_pass_an_edit_waiting_for_submission() {
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level");
+    let save = SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+    let (a, b) = ((31, 0), (32, 0));
+    save.save_entities(vec![(a, vec![cart(1, 5)])]).unwrap();
+    let entities = HashMap::from([
+        (
+            a,
+            EntityEdit {
+                remove: HashSet::from([uuid(1)]),
+                ..Default::default()
+            },
+        ),
+        (
+            b,
+            EntityEdit {
+                add: vec![cart(1, 5)],
+                ..Default::default()
+            },
+        ),
+    ]);
+    // Pause the move between registration and submission. A later snapshot
+    // of the destination must replace it, even if the cart has moved again.
+    let turn = save.together.lock().unwrap();
+    let registered = save.register_edits(&entities);
+    let (tell, ready) = mpsc::channel();
+    let waiting = tell.clone();
+    faults::set(
+        &level,
+        Some(Arc::new(move |_, kind, _| {
+            if kind == "waiting for entity submission" {
+                waiting.send(()).unwrap();
+            }
+            false
+        })),
+    );
+    std::thread::scope(|scope| {
+        let save = &save;
+        scope.spawn(move || {
+            save.save_entities(vec![(b, vec![cart(2, 4)])]).unwrap();
+            let _ = tell.send(());
+        });
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        faults::set(&level, None);
+        submit_job(save, entities, false, registered);
+        drop(turn);
+    });
+    save.flush().unwrap();
+    let disk = SaveDir::new(level, crate::save::LevelShape::OVERWORLD);
+    assert!(disk.try_load_entities(a.0, a.1).unwrap().is_empty());
+    assert_eq!(disk.load_entities(b.0, b.1), [cart(2, 4)]);
 }

@@ -636,6 +636,8 @@ impl SaveDir {
     }
 
     /// Queues `job` as one write. Nothing is queued once `fence` is set, and `job` is forgotten then.
+    /// A removal can overlap another region's whole save of the source chunk.
+    /// Additions go only to chunks the submitting region holds.
     pub fn save_together(&self, mut job: Together, fence: Option<&AtomicBool>) -> Result<()> {
         let _turn = self.together.lock().unwrap_or_else(|e| e.into_inner());
         let mut registered = self.register_edits(&job.entities);
@@ -701,6 +703,7 @@ impl SaveDir {
         if wait {
             self.wait_for_saves_together(Duration::from_secs(60));
         }
+        let _turn = self.together.lock().unwrap_or_else(|e| e.into_inner());
         let mut entities: HashMap<Key, EntityEdit> = HashMap::new();
         let edits = self.entity_edits.lock().unwrap_or_else(|e| e.into_inner());
         if (edits.0.values().flat_map(BTreeMap::values)).any(|edit| edit.state != State::Failed) {
@@ -752,7 +755,6 @@ impl SaveDir {
     pub fn wait_for_saves_together(&self, limit: Duration) -> bool {
         // Whatever is being queued right now is in the queue after this.
         let turn = self.together.lock();
-        drop(turn);
         let (tell, done) = mpsc::channel();
         let job = Together {
             entities: HashMap::new(),
@@ -767,7 +769,9 @@ impl SaveDir {
             reply: None,
             together: Some(Running::new(job, self.register_edits(&HashMap::new()))),
         };
-        self.submit(write).is_ok() && done.recv_timeout(limit).is_ok()
+        let submitted = self.submit(write).is_ok();
+        drop(turn);
+        submitted && done.recv_timeout(limit).is_ok()
     }
 }
 
