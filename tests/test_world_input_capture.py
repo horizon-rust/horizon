@@ -142,33 +142,43 @@ impl Replay { fn playing(&self) -> bool { self.driver.is_some() } }
 struct Options { offscreen: bool }
 #[derive(Default)]
 struct ServerPacks { prompt: Option<()> }
+#[derive(Default)]
+struct PendingPrompts { command: Option<()> }
+#[derive(Default)]
+struct NativeScreen { pointer: ModScreenPointer }
+#[derive(Default)]
+struct PointerGrab {
+    captured: bool, mode: Option<CursorGrabMode>, regrab_on_refocus: bool, hook_active: bool,
+}
+#[derive(Default)]
+struct SplitView {
+    window: bool, origin: [u32; 2], unclaimed_window: bool, unclaimed_modifiers: Option<u8>,
+}
 struct Game {
     focused: bool, agent_pointer: bool, window: Option<Window>, mouse: Mouse,
-    keyboard_mouse: bool, split_window: bool, view_at: [u32; 2],
-    captured: bool, capture_mode: Option<CursorGrabMode>, regrab_on_refocus: bool, title: Option<()>, screen: Screen,
+    keyboard_mouse: bool, split_view: SplitView, pointer: PointerGrab, title: Option<()>, screen: Screen,
     remote: Option<Remote>,
     replay: Replay,
     mining: bool, lan_acting: Option<u32>, renderer: Option<Renderer>, cursor: GuiPointer,
-    server_packs: ServerPacks, command_prompt: Option<()>, options: Options, settings: Settings,
-    unclaimed_window: bool, scripted: bool, focus_after_run: Option<bool>, applied_focus: Vec<bool>,
-    unclaimed_modifiers: Option<u8>, applied_modifiers: Vec<u8>, native_screen_pointer: ModScreenPointer,
-    mouse_grab_hook_active: bool, grab_vetoed: bool, player: Option<()>, over_playing: bool, remote_loading: bool,
+    server_packs: ServerPacks, links: PendingPrompts, options: Options, settings: Settings,
+    scripted: bool, focus_after_run: Option<bool>, applied_focus: Vec<bool>,
+    applied_modifiers: Vec<u8>, native_screen: NativeScreen,
+    grab_vetoed: bool, player: Option<()>, over_playing: bool, remote_loading: bool,
     clicks: Clicks,
 }
 impl Default for Game {
     fn default() -> Self {
         Self { focused: true, agent_pointer: false,
             window: Some(Window { focus: Cell::new(true), ..Window::default() }),
-            keyboard_mouse: true, split_window: false, view_at: [0, 0],
-            mouse: Mouse::default(), captured: false, capture_mode: None, regrab_on_refocus: false, title: None,
+            keyboard_mouse: true, split_view: SplitView::default(),
+            mouse: Mouse::default(), pointer: PointerGrab::default(), title: None,
             screen: Screen::Playing, remote: None, replay: Replay::default(),
             mining: false, lan_acting: None,
             renderer: None, cursor: GuiPointer::default(), server_packs: ServerPacks::default(),
-            command_prompt: None, options: Options::default(), settings: Settings,
-            unclaimed_window: false, scripted: false, focus_after_run: None, applied_focus: Vec::new(),
-            unclaimed_modifiers: None, applied_modifiers: Vec::new(),
-            native_screen_pointer: ModScreenPointer::default(), clicks: Clicks::default(),
-            mouse_grab_hook_active: false, grab_vetoed: false, player: Some(()), over_playing: false, remote_loading: false }
+            links: PendingPrompts::default(), options: Options::default(), settings: Settings,
+            scripted: false, focus_after_run: None, applied_focus: Vec::new(),
+            applied_modifiers: Vec::new(), native_screen: NativeScreen::default(), clicks: Clicks::default(),
+            grab_vetoed: false, player: Some(()), over_playing: false, remote_loading: false }
     }
 }
 HELPER
@@ -203,7 +213,7 @@ fn main() {
         game.title = Some(());
         game.window.as_ref().unwrap().visible.set(true);
         game.capture(true);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         let window = game.window.as_ref().unwrap();
         assert_eq!((window.grabs.get(), window.warps.get()), (0, 0));
         assert!(window.visible.get());
@@ -215,17 +225,17 @@ fn main() {
         let mut game = Game::default();
         game.title = Some(());
         game.options.offscreen = offscreen;
-        game.unclaimed_window = unclaimed;
+        game.split_view.unclaimed_window = unclaimed;
         game.scripted = scripted;
         game.agent_pointer = true;
         let window = game.window.as_ref().unwrap();
         window.focus.set(false);
         window.visible.set(true);
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         assert!(game.mouse.ignore_first);
         assert!(!game.agent_pointer);
-        assert!(game.capture_mode.is_none());
+        assert!(game.pointer.mode.is_none());
         let window = game.window.as_ref().unwrap();
         assert_eq!((window.grabs.get(), window.warps.get()), (0, 0));
         assert!(window.visible.get());
@@ -236,33 +246,33 @@ fn main() {
         game.window.as_ref().unwrap().focus.set(false);
         game.window.as_ref().unwrap().visible.set(true);
         game.capture(true);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         let window = game.window.as_ref().unwrap();
         assert_eq!((window.grabs.get(), window.warps.get()), (0, 0));
         assert!(window.visible.get());
         window.focus.set(true);
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
     }
     // The server pack prompt keeps the pointer: nothing grabs it while it is open.
     {
         let mut game = Game::default();
         game.server_packs.prompt = Some(());
         game.capture(true);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         game.server_packs.prompt = None;
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
     }
     // So does a clicked command's confirmation.
     {
         let mut game = Game::default();
-        game.command_prompt = Some(());
+        game.links.command = Some(());
         game.capture(true);
-        assert!(!game.captured);
-        game.command_prompt = None;
+        assert!(!game.pointer.captured);
+        game.links.command = None;
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
     }
     // New and existing worlds, returning to title, and reopening a world.
     for remote in [false, true] {
@@ -272,10 +282,10 @@ fn main() {
             game.title = Some(());
             game.capture(false);
             game.capture_loaded_world();
-            assert!(!game.captured);
+            assert!(!game.pointer.captured);
             game.title = None;
             game.capture_loaded_world();
-            assert!(game.captured);
+            assert!(game.pointer.captured);
             assert!(game.mouse.ignore_first);
             assert!(!game.window.as_ref().unwrap().visible.get());
             for screen in [Screen::Paused, Screen::Inventory] {
@@ -284,11 +294,11 @@ fn main() {
                 game.capture(false);
                 assert!(!game.mining);
                 game.capture_loaded_world();
-                assert!(!game.captured);
+                assert!(!game.pointer.captured);
                 assert!(game.window.as_ref().unwrap().visible.get());
                 game.screen = Screen::Playing;
                 game.capture(true);
-                assert!(game.captured);
+                assert!(game.pointer.captured);
             }
         }
         // Alt+Tab during loading: no native grab or agent-pointer reset.
@@ -296,19 +306,19 @@ fn main() {
         game.mining = true;
         game.capture(false);
         assert!(!game.mining);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert!(game.window.as_ref().unwrap().visible.get());
         game.agent_pointer = true;
         let grabs = game.window.as_ref().unwrap().grabs.get();
         game.capture_loaded_world();
         game.capture(true);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert!(game.agent_pointer);
         assert_eq!(game.window.as_ref().unwrap().grabs.get(), grabs);
         game.focused = true;
-        assert!(!game.captured); // Setting the flag is not a grab: `capture` is.
+        assert!(!game.pointer.captured); // Setting the flag is not a grab: `capture` is.
         game.capture(true); // `regrab_on_refocus`, or a click on the world.
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         assert_eq!(game.cursor.position, (213.5, 120.0)); // The grab puts the mouse at the centre.
     }
     // A window that held the pointer asks for it back when the focus returns:
@@ -318,71 +328,71 @@ fn main() {
     {
         let mut game = Game::default();
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         let grabs = game.window.as_ref().unwrap().grabs.get();
         game.focused = false; // Alt+Tab: the release `window_event` makes.
-        game.regrab_on_refocus = game.captured;
+        game.pointer.regrab_on_refocus = game.pointer.captured;
         game.capture(false);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         game.focused = true;
         game.regrab_on_refocus();
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         assert!(game.window.as_ref().unwrap().grabs.get() > grabs);
         assert!(game.mouse.ignore_first);
         // Taken once: a focus gain that follows a screen's release takes nothing.
         game.capture(false);
         let grabs = game.window.as_ref().unwrap().grabs.get();
         game.regrab_on_refocus();
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert_eq!(game.window.as_ref().unwrap().grabs.get(), grabs);
         // A screen open while the window was away keeps the pointer free.
-        game.regrab_on_refocus = true;
+        game.pointer.regrab_on_refocus = true;
         game.screen = Screen::Inventory;
         game.regrab_on_refocus();
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert_eq!(game.window.as_ref().unwrap().grabs.get(), grabs);
         // A window that never held the pointer does not take it on focus.
         game.screen = Screen::Playing;
         game.regrab_on_refocus();
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert_eq!(game.window.as_ref().unwrap().grabs.get(), grabs);
         // A prompt over the world keeps the pointer, as the grab itself checks.
-        game.regrab_on_refocus = true;
+        game.pointer.regrab_on_refocus = true;
         game.server_packs.prompt = Some(());
         game.regrab_on_refocus();
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
     }
     // A mod's screen takes the pointer back on focus only while its mod asks for the grab.
     for grab in [false, true] {
         let mut game = Game::default();
         game.screen = Screen::Mod;
-        game.native_screen_pointer.grab = grab;
-        game.regrab_on_refocus = true;
+        game.native_screen.pointer.grab = grab;
+        game.pointer.regrab_on_refocus = true;
         game.regrab_on_refocus();
-        assert_eq!(game.captured, grab, "grab={grab}");
+        assert_eq!(game.pointer.captured, grab, "grab={grab}");
     }
     // A replay keeps the pointer released after focus returns.
     {
         let mut game = Game::default();
         game.replay.driver = Some(());
         game.capture(true);
-        assert!(game.captured);
-        game.regrab_on_refocus = true;
+        assert!(game.pointer.captured);
+        game.pointer.regrab_on_refocus = true;
         game.focused = false;
         game.capture(false);
         game.focused = true;
         game.regrab_on_refocus();
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
     }
     // A controller-only player's screens leave the shared native pointer alone.
     {
         let mut game = Game::default();
         game.keyboard_mouse = false;
-        game.captured = true;
+        game.pointer.captured = true;
         game.mining = true;
         for capture in [false, true] {
             game.capture(capture);
-            assert!(!game.captured);
+            assert!(!game.pointer.captured);
             assert!(!game.mining);
             let window = game.window.as_ref().unwrap();
             assert_eq!(window.grabs.get(), 0);
@@ -394,14 +404,14 @@ fn main() {
     // its menu cursor remains in local GUI coordinates.
     {
         let mut game = Game::default();
-        game.view_at = [1200, 400];
+        game.split_view.origin = [1200, 400];
         game.renderer = Some(Renderer { config: Config { width: 1000, height: 600 } });
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         assert_eq!(game.window.as_ref().unwrap().at.get(), (1700.0, 700.0));
         assert_eq!(game.cursor.position, (250.0, 150.0));
         game.capture(false);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert_eq!(game.window.as_ref().unwrap().at.get(), (1700.0, 700.0));
         assert_eq!(game.cursor.position, (250.0, 150.0));
     }
@@ -410,15 +420,15 @@ fn main() {
     {
         let mut game = Game::default();
         game.options.offscreen = true;
-        game.split_window = true;
+        game.split_view.window = true;
         game.window.as_ref().unwrap().visible.set(true);
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         let window = game.window.as_ref().unwrap();
         assert_eq!(window.grabs.get(), 1, "split owner must grab the native pointer");
         assert!(!window.visible.get());
         game.capture(false);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert!(game.window.as_ref().unwrap().visible.get());
     }
     // `--offscreen` shows no window: the grab is the game's own, and the system
@@ -428,12 +438,12 @@ fn main() {
         game.options.offscreen = true;
         game.window.as_ref().unwrap().visible.set(true);
         game.capture_loaded_world();
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         assert!(game.mouse.ignore_first);
         game.capture(false);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         let window = game.window.as_ref().unwrap();
         assert_eq!((window.grabs.get(), window.warps.get()), (0, 0));
         assert!(window.visible.get());
@@ -442,11 +452,11 @@ fn main() {
     // does, focused or not: the person's pointer is never grabbed, warped or hidden.
     for focused in [true, false] {
         let mut game = Game::default();
-        game.unclaimed_window = true;
+        game.split_view.unclaimed_window = true;
         game.focused = focused;
         game.window.as_ref().unwrap().visible.set(true);
         game.capture_loaded_world();
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         game.capture(false);
         game.capture(true);
         let window = game.window.as_ref().unwrap();
@@ -457,11 +467,11 @@ fn main() {
         // game hears of the focus the window has by then, if it didn't know.
         game.window.as_ref().unwrap().focus.set(true);
         game.claim_window(&Loop);
-        assert!(!game.unclaimed_window);
-        assert!(!game.captured);
+        assert!(!game.split_view.unclaimed_window);
+        assert!(!game.pointer.captured);
         assert_eq!(game.applied_focus, if focused { vec![] } else { vec![true] });
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         let window = game.window.as_ref().unwrap();
         assert_eq!(window.grabs.get(), 1);
         assert!(!window.visible.get());
@@ -470,37 +480,37 @@ fn main() {
     // the focus is elsewhere: nothing is grabbed until it comes, as in any window.
     {
         let mut game = Game::default();
-        game.unclaimed_window = true;
+        game.split_view.unclaimed_window = true;
         game.window.as_ref().unwrap().focus.set(false);
         game.claim_window(&Loop);
         assert_eq!(game.applied_focus, vec![false]);
         game.capture(true);
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert_eq!(game.window.as_ref().unwrap().grabs.get(), 0);
     }
     // An agent's `pad focus false` in play leaves a regrab owed. The claim drops it: the focus
     // catching up takes nothing, so the press still finds the pointer free and takes it.
     {
         let mut game = Game::default();
-        game.unclaimed_window = true;
+        game.split_view.unclaimed_window = true;
         game.capture_loaded_world();
         game.focused = false;
-        game.regrab_on_refocus = true;
+        game.pointer.regrab_on_refocus = true;
         game.window.as_ref().unwrap().focus.set(true);
         game.claim_window(&Loop);
         assert_eq!(game.applied_focus, vec![true]);
-        assert!(!game.captured, "the press must take the pointer, not attack");
+        assert!(!game.pointer.captured, "the press must take the pointer, not attack");
         assert_eq!(game.window.as_ref().unwrap().grabs.get(), 0);
     }
     // A Shift the person held before the click reaches the game at the claim, after the focus.
     {
         let mut game = Game::default();
-        game.unclaimed_window = true;
-        game.unclaimed_modifiers = Some(1);
+        game.split_view.unclaimed_window = true;
+        game.split_view.unclaimed_modifiers = Some(1);
         game.window.as_ref().unwrap().focus.set(true);
         game.claim_window(&Loop);
         assert_eq!(game.applied_modifiers, vec![1]);
-        assert_eq!(game.unclaimed_modifiers, None);
+        assert_eq!(game.split_view.unclaimed_modifiers, None);
     }
     // A scripted run's grab is the game's own, even in a window the person clicked into,
     // and once it ends the system pointer follows: a run that closed a screen leaves the
@@ -510,7 +520,7 @@ fn main() {
         game.window.as_ref().unwrap().visible.set(true);
         game.scripted = true;
         game.capture(true);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         let window = game.window.as_ref().unwrap();
         assert_eq!((window.grabs.get(), window.warps.get()), (0, 0));
         assert!(window.visible.get());
@@ -518,7 +528,7 @@ fn main() {
         assert_eq!(game.window.as_ref().unwrap().grabs.get(), 0, "nothing moves while it runs");
         game.scripted = false;
         game.settle_after_run(&Loop);
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         let window = game.window.as_ref().unwrap();
         assert_eq!(window.grabs.get(), 1);
         assert!(!window.visible.get());
@@ -533,13 +543,13 @@ fn main() {
         let warps = game.window.as_ref().unwrap().warps.get();
         game.scripted = true;
         game.capture(false);
-        assert!(!game.captured);
-        assert!(game.capture_mode.is_some());
+        assert!(!game.pointer.captured);
+        assert!(game.pointer.mode.is_some());
         assert_eq!(game.window.as_ref().unwrap().warps.get(), warps);
         game.scripted = false;
         game.settle_after_run(&Loop);
-        assert!(!game.captured);
-        assert!(game.capture_mode.is_none());
+        assert!(!game.pointer.captured);
+        assert!(game.pointer.mode.is_none());
         assert!(game.window.as_ref().unwrap().visible.get());
     }
     // A person's click into the window or away from it during the run applies once it ends.
@@ -559,7 +569,7 @@ fn main() {
     game.remote = Some(Remote);
     game.screen = Screen::Chat;
     game.capture_loaded_world();
-    assert!(!game.captured);
+    assert!(!game.pointer.captured);
     assert_eq!(game.window.as_ref().unwrap().grabs.get(), 0);
     game.remote = None;
     game.screen = Screen::Playing;
@@ -571,7 +581,7 @@ fn main() {
     let grab_warps = 1;
     game.renderer = Some(Renderer { config: Config { width: 1000, height: 600 } });
     game.capture(true);
-    assert!(game.captured);
+    assert!(game.pointer.captured);
     let window = game.window.as_ref().unwrap();
     assert_eq!((window.warps.get(), window.at.get()), (grab_warps, (500.0, 300.0)));
     game.capture(false);
@@ -592,7 +602,7 @@ fn main() {
     game.renderer = None;
     game.window.as_mut().unwrap().fail = true;
     game.capture_loaded_world();
-    assert!(!game.captured);
+    assert!(!game.pointer.captured);
     assert!(game.window.as_ref().unwrap().visible.get());
     // A client mod reads and sets the grab in the world
     // (`ClientHost::mouse_grabbed` / `set_mouse_grabbed`), as vanilla's
@@ -637,12 +647,12 @@ fn main() {
         assert!(game.mouse_grabbed());
         // Releasing cancels the regrab a focus return owes.
         game.focused = false;
-        game.regrab_on_refocus = game.captured;
+        game.pointer.regrab_on_refocus = game.pointer.captured;
         game.capture(false);
         assert!(!game.mouse_grabbed());
-        assert!(game.regrab_on_refocus);
+        assert!(game.pointer.regrab_on_refocus);
         assert!(!game.set_mouse_grabbed(false));
-        assert!(!game.regrab_on_refocus);
+        assert!(!game.pointer.regrab_on_refocus);
         game.focused = true;
         game.regrab_on_refocus();
         assert!(!game.mouse_grabbed(), "a release cancels the owed regrab");
@@ -651,7 +661,7 @@ fn main() {
         game.window.as_ref().unwrap().focus.set(false);
         assert!(!game.set_mouse_grabbed(true));
         assert!(!game.mouse_grabbed());
-        assert!(game.regrab_on_refocus);
+        assert!(game.pointer.regrab_on_refocus);
         game.focused = true;
         game.window.as_ref().unwrap().focus.set(true);
         game.regrab_on_refocus();
@@ -667,7 +677,7 @@ fn main() {
         assert_eq!(game.clicks.miss_time, 0, "plain capture sets no missTime");
         game.capture(false);
         game.capture_loaded_world();
-        assert!(game.captured);
+        assert!(game.pointer.captured);
         assert_eq!(game.clicks.miss_time, 10000);
         game.clicks.miss_time = 0;
         game.capture_loaded_world();
@@ -675,12 +685,12 @@ fn main() {
         game.capture(false);
         game.window.as_ref().unwrap().focus.set(false);
         game.capture_loaded_world();
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert_eq!(game.clicks.miss_time, 0, "refused grab: no missTime");
         game.window.as_ref().unwrap().focus.set(true);
         game.window.as_mut().unwrap().fail = true;
         game.capture_loaded_world();
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert_eq!(game.clicks.miss_time, 10000, "failed native grab still sets missTime, as vanilla");
     }
 }
@@ -737,10 +747,13 @@ impl Radial { fn is_open(&self) -> bool { self.0 } }
 struct Pad { radial: Radial }
 struct Replay { driver: Option<()> }
 impl Replay { fn playing(&self) -> bool { self.driver.is_some() } }
+struct PointerGrab { captured: bool }
+struct SplitView { window: bool, unclaimed_window: bool }
+#[derive(Default)] struct NativeScreen { pointer: ModScreenPointer }
 struct Game {
-    pending_save: Option<()>, captured: bool, focused: bool, keyboard_mouse: bool, split_window: bool,
+    pending_save: Option<()>, pointer: PointerGrab, focused: bool, keyboard_mouse: bool, split_view: SplitView,
     options: Options, screen: Screen, mouse: MouseLook, last_input: Instant, pad: Pad, scripted: bool,
-    unclaimed_window: bool, replay: Replay, native_screen_pointer: ModScreenPointer,
+    replay: Replay, native_screen: NativeScreen,
 }
 impl Game {
     fn scripted_run(&self) -> bool { self.scripted }
@@ -773,12 +786,13 @@ fn main() {
         // A replay suppresses recorded-view motion.
         for replay in [false, true] {
             let mut game = Game {
-                pending_save: saving.then_some(()), captured: true, focused: active,
-                keyboard_mouse: owner, split_window: split, options: Options { offscreen },
+                pending_save: saving.then_some(()), pointer: PointerGrab { captured: true }, focused: active,
+                keyboard_mouse: owner, split_view: SplitView { window: split, unclaimed_window: unclaimed },
+                options: Options { offscreen },
                 screen: if playing { Screen::Playing } else { Screen::Paused },
                 mouse: MouseLook::default(), last_input: Instant::now(), pad: Pad { radial: Radial(radial) },
-                scripted, unclaimed_window: unclaimed, replay: Replay { driver: replay.then_some(()) },
-                native_screen_pointer: ModScreenPointer::default(),
+                scripted, replay: Replay { driver: replay.then_some(()) },
+                native_screen: NativeScreen::default(),
             };
             game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (0.0, 0.0) });
             game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (20.0, -10.0) });
@@ -794,11 +808,12 @@ fn main() {
     // A mod screen never turns the camera; one that grabbed the pointer reads the motion itself.
     for grab in [false, true] {
         let mut game = Game {
-            pending_save: None, captured: true, focused: true, keyboard_mouse: true, split_window: false,
+            pending_save: None, pointer: PointerGrab { captured: true }, focused: true, keyboard_mouse: true,
+            split_view: SplitView { window: false, unclaimed_window: false },
             options: Options { offscreen: false }, screen: Screen::Mod, mouse: MouseLook::default(),
             last_input: Instant::now(), pad: Pad { radial: Radial(false) }, scripted: false,
-            unclaimed_window: false, replay: Replay { driver: None },
-            native_screen_pointer: ModScreenPointer { grab, motion: [0.0; 2] },
+            replay: Replay { driver: None },
+            native_screen: NativeScreen { pointer: ModScreenPointer { grab, motion: [0.0; 2] } },
         };
         game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (20.0, -10.0) });
         let look = LookOptions { sensitivity: 0.5, smooth_camera: false, scoping: false, invert_x: false, invert_y: false, yaw_scale: 1.0 };
@@ -806,7 +821,7 @@ fn main() {
             .map_or(false, |(x, y)| x != 0.0 || y != 0.0);
         assert!(!turned, "a mod screen turned the camera (grab={grab})");
         let want = if grab { [20.0, -10.0] } else { [0.0, 0.0] };
-        assert_eq!(game.native_screen_pointer.motion, want, "grab={grab}");
+        assert_eq!(game.native_screen.pointer.motion, want, "grab={grab}");
     }
 }
 '''
@@ -822,16 +837,17 @@ fn main() {
 use std::sync::Arc;
 struct Window(usize);
 impl Window { fn id(&self) -> usize { self.0 } }
-struct Game { captured: bool, window: Option<Arc<Window>> }
-impl Game { fn capture(&mut self, captured: bool) { self.captured = captured; } }
+struct PointerGrab { captured: bool }
+struct Game { pointer: PointerGrab, window: Option<Arc<Window>> }
+impl Game { fn capture(&mut self, captured: bool) { self.pointer.captured = captured; } }
 FUNCTION
 fn main() {
     let first = Arc::new(Window(1));
-    let mut game = Game { captured: true, window: Some(first.clone()) };
+    let mut game = Game { pointer: PointerGrab { captured: true }, window: Some(first.clone()) };
     into_window(&mut game, first.clone());
-    assert!(game.captured, "a player joining or a layout resize must not release P1's existing native window");
+    assert!(game.pointer.captured, "a player joining or a layout resize must not release P1's existing native window");
     into_window(&mut game, Arc::new(Window(2)));
-    assert!(!game.captured, "moving to a different native window releases the previous grab");
+    assert!(!game.pointer.captured, "moving to a different native window releases the previous grab");
     assert_eq!(game.window.as_ref().unwrap().id(), 2);
 }
 '''.replace("FUNCTION", body)

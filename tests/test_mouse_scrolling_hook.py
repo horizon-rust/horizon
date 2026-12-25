@@ -38,18 +38,20 @@ struct Replay { playing: bool }
 impl Replay { fn playing(&self) -> bool { self.playing } }
 impl SpectatorGui { fn is_menu_active(&self) -> bool { self.active } }
 fn glfw_modifiers(bits: u32) -> u32 { bits }
+struct Physical { buttons: HashSet<MouseButton>, legacy_block_suppressed: Option<usize> }
 struct Game { screen: Screen, overlay: bool, sleeping: Option<()>, player: Option<Player>,
-    cancel: bool, mouse: mouse::MouseLook, selected: usize, legacy_block_suppressed: Option<usize>,
-    settings: Settings, physical_buttons: HashSet<MouseButton>, cursor: GuiPointer, modifiers: u32,
+    cancel: bool, mouse: mouse::MouseLook, selected: usize, physical: Physical,
+    settings: Settings, cursor: GuiPointer, modifiers: u32,
     spectator: bool, spectator_gui: SpectatorGui, menu_scrolls: Vec<i32>, replay: Replay,
     calls: Vec<([f64; 2], [i32; 2], [bool; 3], [f32; 2], u32)> }
 impl Game {
     fn has_shift_down(&self) -> bool { (self.modifiers & 1) != 0 }
     fn new() -> Self { Self { screen: Screen::Playing, overlay: false, sleeping: None,
         player: Some(Player { flying_speed: 0.1 }),
-        cancel: false, mouse: mouse::MouseLook::default(), selected: 4, legacy_block_suppressed: None,
+        cancel: false, mouse: mouse::MouseLook::default(), selected: 4,
         settings: Settings { discrete_scroll: false, mouse_wheel_sensitivity: 1.0, extras: Extras { macos_shift_hotbar_scroll_fix: false } },
-        physical_buttons: HashSet::from([MouseButton::Left, MouseButton::Right]),
+        physical: Physical { buttons: HashSet::from([MouseButton::Left, MouseButton::Right]),
+            legacy_block_suppressed: None },
         cursor: (10.0, 20.0).into(), modifiers: 5, spectator: false, spectator_gui: SpectatorGui { active: false },
         menu_scrolls: vec![], replay: Replay { playing: false }, calls: vec![] } }
     fn screen_over_playing(&self) -> bool { self.overlay }

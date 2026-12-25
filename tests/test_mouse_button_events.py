@@ -24,24 +24,25 @@ use std::collections::HashSet;
 enum WindowEvent { MouseInput { state: ElementState, button: i32 }, Resized(()), Other }
 fn glfw_button(button: i32) -> i32 { button }
 fn glfw_modifiers(modifiers: u32) -> u32 { modifiers }
-struct Game { physical_buttons: HashSet<i32>, modifiers: u32, synthetic: bool, cancel: bool,
+struct PhysicalInput { buttons: HashSet<i32> }
+struct Game { physical: PhysicalInput, modifiers: u32, synthetic: bool, cancel: bool,
               early: bool, calls: Vec<&'static str> }
 impl Game {
     fn pad_synthetic_input(&self) -> bool { self.synthetic }
     fn pad_mod_screen_input(&self) -> bool { false }
     fn native_mouse_button_pre(&mut self, button: i32, pressed: bool, modifiers: u32, canceled: &mut bool) {
         assert_eq!((button, modifiers), (2, 5));
-        assert_eq!(self.physical_buttons.contains(&button), pressed);
+        assert_eq!(self.physical.buttons.contains(&button), pressed);
         self.calls.push("pre"); *canceled = self.cancel;
     }
     fn native_mouse_button_post(&mut self, button: i32, pressed: bool, modifiers: u32) {
         assert_eq!((button, modifiers), (2, 5));
-        assert_eq!(self.physical_buttons.contains(&button), pressed);
+        assert_eq!(self.physical.buttons.contains(&button), pressed);
         self.calls.push("post");
     }
     fn mod_mappings_button(&mut self, button: i32, pressed: bool) {
         assert_eq!(button, 2);
-        assert_eq!(self.physical_buttons.contains(&button), pressed);
+        assert_eq!(self.physical.buttons.contains(&button), pressed);
         self.calls.push("mappings");
     }
     fn settle_title_mode(&mut self) {}
@@ -63,14 +64,14 @@ fn dispatch_order_and_bookkeeping() {
             (true, false, false, vec!["pre"]),
             (false, false, true, vec!["pre", "mappings", "handle", "post"]),
             (true, true, false, vec!["handle", "finish"])] {
-            let mut game = Game { physical_buttons: HashSet::from([2]), modifiers: 5,
+            let mut game = Game { physical: PhysicalInput { buttons: HashSet::from([2]) }, modifiers: 5,
                 synthetic, cancel, early, calls: vec![] };
             game.dispatch(WindowEvent::MouseInput { state, button: 2 });
             assert_eq!(game.calls, expected);
-            assert_eq!(game.physical_buttons.contains(&2), state == ElementState::Pressed);
+            assert_eq!(game.physical.buttons.contains(&2), state == ElementState::Pressed);
         }
     }
-    let mut game = Game { physical_buttons: HashSet::new(), modifiers: 5, synthetic: false,
+    let mut game = Game { physical: PhysicalInput { buttons: HashSet::new() }, modifiers: 5, synthetic: false,
         cancel: true, early: false, calls: vec![] };
     game.dispatch(WindowEvent::Other);
     assert_eq!(game.calls, ["handle", "finish"]);

@@ -59,8 +59,9 @@ impl Title {
 }
 struct Pad { menu: PadMenu }
 struct PadMenu { held: [bool; 2] }
-struct Game { title: Option<Title>, drag_button: Option<MouseButton>, physical_buttons: HashSet<MouseButton>, physical_keys: HashSet<i32>,
-    raw_physical_buttons: HashSet<MouseButton>, pad: Pad,
+struct Physical { drag_button: Option<MouseButton>, buttons: HashSet<MouseButton>, keys: HashSet<i32>,
+    raw_buttons: HashSet<MouseButton> }
+struct Game { title: Option<Title>, physical: Physical, pad: Pad,
     cursor: GuiPointer, modifiers: ModifiersState, synthetic: bool, open: bool, cancel: bool, handled: usize, posts: usize,
     calls: RefCell<Vec<(i32, [f32; 2], (f32, f32))>> }
 impl Game {
@@ -89,16 +90,17 @@ impl Game {
 fn lifecycle_and_cancellation() {
     use MouseButton::{Left, Right};
     for cancel in [false, true] {
-        let mut game = Game { title: Some(Title::default()), drag_button: None, physical_buttons: HashSet::from([Left, Right]),
-            raw_physical_buttons: HashSet::from([Left]),
+        let mut game = Game { title: Some(Title::default()),
+            physical: Physical { drag_button: None, buttons: HashSet::from([Left, Right]),
+                raw_buttons: HashSet::from([Left]), keys: HashSet::from([10]) },
             pad: Pad { menu: PadMenu { held: [false, false] } },
-            physical_keys: HashSet::from([10]), cursor: (10.0, 10.0).into(), modifiers: ModifiersState(5), synthetic: false,
+            cursor: (10.0, 10.0).into(), modifiers: ModifiersState(5), synthetic: false,
             open: true, cancel, handled: 0, posts: 0, calls: RefCell::new(vec![]) };
         game.track_drag_button(Left, true);
         game.track_drag_button(Right, true);
         game.track_drag_button(Left, false);
         // Any release ends the drag (vanilla clears activeButton): right is still held, no drag.
-        assert_eq!(game.drag_button, None);
+        assert_eq!(game.physical.drag_button, None);
         game.track_drag_button(Right, true);
         game.pointer(Point { x: 50.0, y: 30.0 }).unwrap();
         game.pointer(Point { x: 54.0, y: 34.0 }).unwrap();
@@ -117,21 +119,21 @@ fn lifecycle_and_cancellation() {
         game.pointer(Point { x: 56.0, y: 36.0 }).unwrap();
         game.synthetic = false; game.open = false;
         game.pointer(Point { x: 58.0, y: 38.0 }).unwrap();
-        game.open = true; game.physical_buttons.clear();
+        game.open = true; game.physical.buttons.clear();
         game.pointer(Point { x: 60.0, y: 40.0 }).unwrap();
         assert!(game.calls.borrow().is_empty());
         game.track_drag_button(Right, false);
-        assert_eq!(game.drag_button, None);
+        assert_eq!(game.physical.drag_button, None);
         game.track_drag_button(Left, true);
-        game.physical_buttons.insert(Left);
+        game.physical.buttons.insert(Left);
         game.focus(WindowEvent::Focused(true));
         assert_eq!(game.title.as_ref().unwrap().releases, 0);
         game.focus(WindowEvent::Focused(false));
         assert_eq!(game.title.as_ref().unwrap().releases, 1);
         assert_eq!(game.modifiers.0, 0);
-        assert_eq!(game.drag_button, None);
-        assert!(game.physical_buttons.is_empty() && game.physical_keys.is_empty());
-        assert!(game.raw_physical_buttons.is_empty());
+        assert_eq!(game.physical.drag_button, None);
+        assert!(game.physical.buttons.is_empty() && game.physical.keys.is_empty());
+        assert!(game.physical.raw_buttons.is_empty());
         game.title = None;
         game.focus(WindowEvent::Focused(false));
         game.pointer(Point { x: 62.0, y: 42.0 }).unwrap();
@@ -179,9 +181,9 @@ struct View { mouse: (f32, f32) }
 type Point = winit::dpi::PhysicalPosition<f64>;
 struct Pad { menu: PadMenu }
 struct PadMenu { held: [bool; 2] }
+struct Physical { drag_button: Option<MouseButton>, buttons: HashSet<MouseButton> }
 struct Game {
-    drag_button: Option<MouseButton>,
-    physical_buttons: HashSet<MouseButton>,
+    physical: Physical,
     pad: Pad,
     cursor: GuiPointer,
     modifiers: ModifiersState,
@@ -227,8 +229,7 @@ impl Game {
 }
 fn new_game() -> Game {
     Game {
-        drag_button: None,
-        physical_buttons: HashSet::new(),
+        physical: Physical { drag_button: None, buttons: HashSet::new() },
         pad: Pad { menu: PadMenu { held: [false, false] } },
         cursor: (10.0, 10.0).into(),
         modifiers: ModifiersState(5),
@@ -281,20 +282,20 @@ fn held_button_blocks_hover_and_container_cancel_blocks_drag_observer() {
     use MouseButton::{Left, Right};
     let mut game = new_game();
     // Press Left, press Right, release Left: drag_button is None, Right still held.
-    game.physical_buttons.insert(Left);
+    game.physical.buttons.insert(Left);
     game.track_drag_button(Left, true);
-    game.physical_buttons.insert(Right);
+    game.physical.buttons.insert(Right);
     game.track_drag_button(Right, true);
-    game.physical_buttons.remove(&Left);
+    game.physical.buttons.remove(&Left);
     game.track_drag_button(Left, false);
-    assert_eq!(game.drag_button, None);
+    assert_eq!(game.physical.drag_button, None);
     game.pointer(Point { x: 30.0, y: 30.0 }).unwrap();
     assert!(game.hovers.borrow().is_empty());
     assert!(game.drags.borrow().is_empty());
     assert!(game.observed.borrow().is_empty());
 
     // Release Right: movement is now hover.
-    game.physical_buttons.remove(&Right);
+    game.physical.buttons.remove(&Right);
     game.track_drag_button(Right, false);
     game.pointer(Point { x: 40.0, y: 40.0 }).unwrap();
     assert_eq!(*game.hovers.borrow(), [([5.0, 5.0], (20.0, 20.0))]);
@@ -302,7 +303,7 @@ fn held_button_blocks_hover_and_container_cancel_blocks_drag_observer() {
 
     // Drag cancelled by container gate does not notify observer.
     game.observed.borrow_mut().clear();
-    game.physical_buttons.insert(Left);
+    game.physical.buttons.insert(Left);
     game.track_drag_button(Left, true);
     game.cancel_container = true;
     game.pointer(Point { x: 50.0, y: 50.0 }).unwrap();
