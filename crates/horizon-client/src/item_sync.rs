@@ -485,7 +485,7 @@ pub fn decode_consumable_bytes_with(
     let sound = if r.bool().ok()? {
         match r.varint().ok()? {
             0 => {
-                let s = r.string(32767).ok()?.to_owned();
+                let s = r.string(32767).ok()?;
                 if r.bool().ok()? {
                     let _ = r.f32().ok();
                 }

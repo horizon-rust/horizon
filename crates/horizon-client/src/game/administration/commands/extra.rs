@@ -215,7 +215,7 @@ fn tr_error(key: &str, args: &[Text]) -> CommandError {
 impl Game<'_> {
     /// CommandSourceStack.getPlayerOrException.
     pub(in crate::game) fn source_player(&self) -> R<Target> {
-        match self.command_source.map(|s| s.entity) {
+        match self.command_source.as_ref().map(|s| s.entity) {
             None | Some(Some(Target::Player)) => Ok(Target::Player),
             _ => Err(err("permissions.requires.player", &[])),
         }
@@ -905,7 +905,7 @@ impl Game<'_> {
                 key: NameOrId::Name(name.clone()),
                 kind: "name",
                 argument: Text::literal(name),
-                asker: self.asker(self.command_source),
+                asker: self.asker(self.command_source.clone()),
             });
             return Ok(1);
         }
@@ -920,7 +920,7 @@ impl Game<'_> {
                 key: NameOrId::Id(id),
                 kind: "id",
                 argument: Text::literal(horizon_protocol::crypto::uuid_string(id)),
-                asker: self.asker(self.command_source),
+                asker: self.asker(self.command_source.clone()),
             });
             return Ok(1);
         }
@@ -1183,7 +1183,7 @@ impl Game<'_> {
         };
         for line in lines {
             out.push_str(&format!("{}[C] {line}", indent(depth + 1)));
-            match self.execute_line(line, source) {
+            match self.execute_line(line, source.clone()) {
                 Ok(v) => out.push_str(&format!(" -> {v}\n")),
                 Err(e) => {
                     out.push('\n');
@@ -1229,8 +1229,8 @@ impl Game<'_> {
             // and clobbering it with `lan_acting` (A) would send B's
             // lines to A. (A quiet guest's silent source behaves the
             // same: captured as-is, its lines stay suppressed.)
-            let source = match self.command_source {
-                Some(explicit) => explicit,
+            let source = match &self.command_source {
+                Some(explicit) => explicit.clone(),
                 None => {
                     let mut source = self.player_source();
                     if let Some(conn) = self.lan_acting {
@@ -1306,7 +1306,7 @@ impl Game<'_> {
 
     /// Who runs the command in place, from `source`, for an answer in a later tick ([`Self::answer_later`]).
     fn asker(&self, source: Option<super::execute::Source>) -> Asker {
-        let conn = match source.and_then(|s| s.entity) {
+        let conn = match source.as_ref().and_then(|s| s.entity) {
             Some(Target::Guest(conn)) => Some(conn),
             _ => {
                 (self.regions.remote_source.as_ref()).map_or(self.lan_acting, |remote| remote.conn)

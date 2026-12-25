@@ -805,11 +805,12 @@ pub fn with_icon(attributes: winit::window::WindowAttributes) -> winit::window::
     // Vanilla 26.3 Window.createWindow: SDL_SetWindowMinimumSize(windowHandle, 320, 240).
     let attributes =
         attributes.with_min_inner_size(winit::dpi::LogicalSize::new(320.0f64, 240.0f64));
-    let attributes = attributes.with_window_icon(icon.clone());
     #[cfg(target_os = "windows")]
-    let attributes =
-        winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon);
-    attributes
+    let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(
+        attributes,
+        icon.clone(),
+    );
+    attributes.with_window_icon(icon)
 }
 
 /// The screen a window is on: its size in physical pixels, its refresh rate where the OS gives

@@ -1785,7 +1785,7 @@ impl Title {
         {
             if apply {
                 options.world_type = crate::save::WorldPreset::SingleBiomeSurface;
-                options.single_biome = buffet.biome.clone();
+                options.single_biome = buffet.biome;
                 options.apply_builtin_overworld_edit();
             }
             self.set_mode(Mode::Create {
@@ -2272,7 +2272,7 @@ impl Title {
                         "symlink_warning.message.world",
                         "You are trying to open a world whose folder holds links to other files. That can be a risk to the rest of your files, so the world stays closed.",
                     ),
-                    return_to: Box::new(return_to.clone()),
+                    return_to: Box::new(return_to),
                     alert: Some(Alert::Symlink),
                 });
                 return Action::None;

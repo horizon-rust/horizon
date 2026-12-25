@@ -167,7 +167,8 @@ struct StopWatchdog(Option<Arc<Watchdog>>);
 impl Drop for StopWatchdog {
     fn drop(&mut self) {
         if let Some(watchdog) = &self.0 {
-            watchdog.running.store(false, Ordering::Relaxed);
+            watchdog.running.store(false, Ordering::Release);
+            watchdog.server.retire();
         }
     }
 }
@@ -209,13 +210,16 @@ impl Watchdog {
     /// `ServerWatchdog.run`.
     fn run(&self, max: Duration) {
         let max = u64::try_from(max.as_nanos()).unwrap_or(u64::MAX);
-        while self.running.load(Ordering::Relaxed) {
+        while self.running.load(Ordering::Acquire) {
             let next = self.next_nanos.load(Ordering::Relaxed);
             let now = u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX);
             let behind = now.saturating_sub(next);
             if behind > max {
                 // ServerWatchdog: the server thread's stack first, while it is still stuck.
                 let stack = self.server.stack(Duration::from_secs(5));
+                if !self.running.load(Ordering::Acquire) {
+                    return;
+                }
                 let took = format!("{:.2}", behind as f32 / 1e9);
                 let should = format!(
                     "{:.2}",
@@ -2479,7 +2483,7 @@ impl Game<'_> {
                 emergency.request_and_wait(Duration::from_secs(30));
             }
         });
-        let finished = Finished(emergency.clone());
+        let finished = Finished(emergency);
         let result = self.run_server_lifecycle(true, Self::run_dedicated_inner);
         // Everything the stop saves has been saved: the crashing worker may go.
         drop(finished);
@@ -3239,7 +3243,7 @@ impl Game<'_> {
         let mut loop_err: Option<Box<dyn std::error::Error>> = None;
         self.fns.permission = Some(props.function_permission_level.clamp(0, 4) as u8);
         let watchdog = Watchdog::start(props.max_tick_time);
-        let _stop_watchdog = StopWatchdog(watchdog.clone());
+        let stop_watchdog = StopWatchdog(watchdog.clone());
         let mut overload_warned: Option<Instant> = None;
         // When the watchdog last took its performance-stats snapshot from
         // this loop; the watchdog thread cannot reach a stuck tick for it.
@@ -3446,9 +3450,7 @@ impl Game<'_> {
                 );
             }
         }
-        if let Some(watchdog) = &watchdog {
-            watchdog.running.store(false, Ordering::Relaxed);
-        }
+        drop(stop_watchdog);
         // Always despawn any active virtual operator (closing its native menu) on both normal and
         // error/panic exits, without letting a close-hook panic prevent the shutdown save.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

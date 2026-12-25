@@ -5,6 +5,8 @@
 //! input reaches neither bound, so it acts in the same order and on the same tick as it would on an
 //! unbounded queue; only input added in a loop is spread over several ticks.
 
+use std::collections::VecDeque;
+
 /// The bounds of one queue.
 #[derive(Clone, Copy, Debug)]
 pub struct QueueLimits {
@@ -30,7 +32,7 @@ pub(crate) fn refuse(logged: &mut bool, limits: QueueLimits) {
 /// A first-in, first-out queue of entries, bounded by its [`QueueLimits`].
 #[derive(Debug)]
 pub struct InputQueue<T> {
-    entries: Vec<T>,
+    entries: VecDeque<T>,
     limits: QueueLimits,
     refused: bool,
 }
@@ -38,7 +40,7 @@ pub struct InputQueue<T> {
 impl<T> InputQueue<T> {
     pub const fn new(limits: QueueLimits) -> Self {
         Self {
-            entries: Vec::new(),
+            entries: VecDeque::new(),
             limits,
             refused: false,
         }
@@ -49,25 +51,25 @@ impl<T> InputQueue<T> {
         if self.entries.len() >= self.limits.max_len {
             refuse(&mut self.refused, self.limits);
         } else {
-            self.entries.push(entry);
+            self.entries.push_back(entry);
         }
     }
-    /// The entries this tick acts on, oldest first, at most `per_tick` of them. The rest stay
-    /// queued, and an entry pushed while the caller works through these waits behind them.
+    /// Consume this tick's oldest entries. Dropping the drain removes the entire prefix,
+    /// even if the caller only reads its last entry.
+    pub fn drain_tick(&mut self) -> impl DoubleEndedIterator<Item = T> + '_ {
+        let n = self.entries.len().min(self.limits.per_tick);
+        self.entries.drain(..n)
+    }
+    /// An owned snapshot for dispatch that may itself enqueue more input.
     pub fn take_tick(&mut self) -> Vec<T> {
-        let rest = if self.entries.len() > self.limits.per_tick {
-            self.entries.split_off(self.limits.per_tick)
-        } else {
-            Vec::new()
-        };
-        std::mem::replace(&mut self.entries, rest)
+        self.drain_tick().collect()
     }
     /// Drop every entry (a screen opened: `KeyMapping.releaseAll`).
     pub fn clear(&mut self) {
         self.entries.clear();
     }
     /// The queued entries, oldest first.
-    pub fn entries(&self) -> &[T] {
+    pub fn entries(&self) -> &VecDeque<T> {
         &self.entries
     }
 }
@@ -169,16 +171,20 @@ impl HotbarQueue {
     /// Slots clicked this tick in ascending slot order (`0..9`), consuming at most one click per
     /// key per tick; additional clicks stay queued for subsequent ticks even if `take_tick` is
     /// called more than once before [`end_tick`](Self::end_tick).
-    pub fn take_tick(&mut self) -> Vec<usize> {
-        let mut selected = Vec::new();
+    pub fn take_tick(&mut self) -> impl Iterator<Item = usize> + '_ {
         // Early drains must never revisit a lower slot in the same tick.
-        for (slot, queue) in self.slots.iter_mut().enumerate().skip(self.next_slot) {
-            if queue.take_tick() > 0 {
-                self.next_slot = slot + 1;
-                selected.push(slot);
-            }
-        }
-        selected
+        let next = &mut self.next_slot;
+        self.slots
+            .iter_mut()
+            .enumerate()
+            .skip(*next)
+            .filter_map(move |(slot, queue)| {
+                if queue.take_tick() == 0 {
+                    return None;
+                }
+                *next = slot + 1;
+                Some(slot)
+            })
     }
     /// End the current tick so queued repeat clicks can act on the next tick.
     pub fn end_tick(&mut self) {
@@ -223,7 +229,7 @@ mod tests {
         for entry in 0..9 {
             queue.push(entry);
         }
-        assert_eq!(queue.entries(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert!(queue.entries().iter().copied().eq(0..8));
         assert_eq!(queue.take_tick(), [0, 1, 2]);
         queue.push(100);
         assert_eq!(queue.take_tick(), [3, 4, 5]);
@@ -280,18 +286,18 @@ mod tests {
         hotbar.push(4);
         hotbar.push(9); // out of range: ignored
         assert_eq!(hotbar.total(), 4);
-        assert_eq!(hotbar.take_tick(), [1, 4, 6]);
+        assert!(hotbar.take_tick().eq([1, 4, 6]));
         // Repeated drains in the same tick (e.g. before drop/swap/pick) must not consume the
         // remaining repeat of slot 1 until `end_tick()`.
-        assert_eq!(hotbar.take_tick(), Vec::<usize>::new());
+        assert_eq!(hotbar.take_tick().next(), None);
         assert_eq!(hotbar.count(1), 1);
         hotbar.push(0);
         hotbar.push(8);
-        assert_eq!(hotbar.take_tick(), [8]);
+        assert!(hotbar.take_tick().eq([8]));
         hotbar.end_tick();
-        assert_eq!(hotbar.take_tick(), [0, 1]);
+        assert!(hotbar.take_tick().eq([0, 1]));
         assert!(hotbar.is_empty());
         hotbar.end_tick();
-        assert_eq!(hotbar.take_tick(), Vec::<usize>::new());
+        assert_eq!(hotbar.take_tick().next(), None);
     }
 }

@@ -190,7 +190,9 @@ fn gamemode_needs_a_player_source() {
     let mut resources = None;
     let mut game = game(&mut resources, false, false, false, false);
     let server = game.server_source();
-    let refused = game.execute_line("gamemode survival", server).unwrap_err();
+    let refused = game
+        .execute_line("gamemode survival", server.clone())
+        .unwrap_err();
     assert!(
         format!("{refused:?}").contains("permissions.requires.player"),
         "{refused:?}"

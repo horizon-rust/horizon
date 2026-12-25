@@ -11,24 +11,18 @@ impl Game<'_> {
     /// `Hud.nextContextualInfoState` as a mod reads it, pin included:
     /// `Empty` outside a client world.
     pub(in crate::game) fn current_contextual_bar(&self) -> mod_api::ContextualBar {
-        use horizon_client::locator_bar::ContextualBar as Bar;
         if !self.native_window() || self.player.is_none() {
             return mod_api::ContextualBar::Empty;
         }
         let spectator = self.spectator();
-        match Bar::next(
+        mod_api::ContextualBar::next(
             self.waypoints.has_waypoints(),
             !spectator && self.jumpable_mount(),
             self.mount_jumping(),
             !self.creative && !spectator,
             self.experience_recent(),
             self.experience_bar_pinned(),
-        ) {
-            Bar::Empty => mod_api::ContextualBar::Empty,
-            Bar::Experience => mod_api::ContextualBar::Experience,
-            Bar::Locator => mod_api::ContextualBar::Locator,
-            Bar::JumpableVehicle => mod_api::ContextualBar::JumpableVehicle,
-        }
+        )
     }
 
     /// A mod's experience-bar pin, recorded against the calling mod.

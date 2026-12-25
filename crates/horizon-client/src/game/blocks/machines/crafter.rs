@@ -141,7 +141,10 @@ impl Game<'_> {
         }
         let grid: Vec<Option<ItemStack>> = crafter.items.to_vec();
         // Query active world recipes with this level's saved-map context.
-        let maps = self.level_maps(grid.iter().flatten());
+        let maps = self.level_maps(
+            horizon_client::menu::Kind::CrafterBlock,
+            grid.iter().flatten().filter_map(crate::game::maps::map_id),
+        );
         let found = self
             .recipes()
             .find_for(
@@ -149,7 +152,7 @@ impl Game<'_> {
                 horizon_client::crafting::Crafter::block([pos.x, pos.y, pos.z]),
                 &grid,
                 3,
-                &|id| maps.state(id).map(|(_, scale)| scale),
+                &|id| maps.as_ref()?.state(id).map(|(_, scale)| scale),
             )
             .map(|(name, result)| (name.to_owned(), result))
             .filter(|(_, result)| result.count > 0);
@@ -194,8 +197,10 @@ impl Game<'_> {
         );
         // ItemStack.onCraftedBySystem invokes MapItem.onCraftedPostProcess
         // before dispensing, registering the derived map under its new id.
-        Menu::map_crafted(Some(&maps), &mut result);
-        self.register_made_maps(maps);
+        Menu::map_crafted(maps.as_ref().map(|m| m as _), &mut result);
+        if let Some(maps) = maps {
+            self.register_made_maps(maps);
+        }
         // The remainders come from the grid as it was before anything moved.
         let remainders = self
             .recipes()

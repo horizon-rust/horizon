@@ -243,12 +243,16 @@ impl GameCpuResources {
     }
 }
 
+/// A menu handoff has already baked its models. Keep that large bundle out
+/// of the loader message and the event-loop stack until `Game::new` takes it.
+pub(super) enum CpuSource {
+    Prepared(Box<GameCpuResources>),
+    Synchronous(Option<Arc<horizon_client::mobs::EntityModelDocument>>),
+}
+
 /// The data the background loader produces for `Game::new`.
 pub(super) struct Loaded {
-    pub(super) game_cpu: Option<GameCpuResources>,
-    /// The one parsed `entity-models.json`, for the handoff `Game::new` does
-    /// itself on the synchronous launch.
-    pub(super) entity_models: Option<Arc<horizon_client::mobs::EntityModelDocument>>,
+    pub(super) game_cpu: CpuSource,
     pub(super) renderer_cpu: Option<horizon_client::gfx::PreparedTextures>,
     /// `renderer_cpu` on its way to the menu's GPU ([`Self::upload_textures`]).
     pub(super) renderer_upload: Option<TextureUpload>,

@@ -351,15 +351,15 @@ impl Game<'_> {
     }
     /// CommandSourceStack.sendFailure: red text.
     pub(super) fn command_failure(&mut self, message: Text) {
-        if self.command_source.is_some_and(|s| s.silent) {
+        if self.command_source.as_ref().is_some_and(|s| s.silent) {
             return;
         }
         let message = Text::empty().append(message).with_color(text::RED);
-        if let Some(block) = self.command_source.and_then(|s| s.block) {
+        if let Some(block) = self.command_source.as_ref().and_then(|s| s.block) {
             self.command_block_output(block, message);
             return;
         }
-        if let Some(cart) = self.command_source.and_then(|s| s.cart) {
+        if let Some(cart) = self.command_source.as_ref().and_then(|s| s.cart) {
             self.cart_command_output(cart, message);
             return;
         }
@@ -369,23 +369,24 @@ impl Game<'_> {
     /// the originating source (when it accepts success) and, when `broadcast` is true, to
     /// other operators (`send_command_feedback`) and the server log (`log_admin_commands`).
     pub(in crate::game) fn send_success(&mut self, message: Text, broadcast: bool) {
-        if self.command_source.is_some_and(|s| s.silent) {
+        if self.command_source.as_ref().is_some_and(|s| s.silent) {
             return;
         }
-        if let Some(source) = self.command_source
+        if let Some(source) = &self.command_source
             && (source.block.is_some() || source.cart.is_some())
         {
             let entity_name = broadcast
                 .then(|| source.entity.map(|entity| self.target_name(entity)))
                 .flatten();
+            let (block, cart) = (source.block, source.cart);
             let origin = execute::Source {
                 dimension: source.origin_dimension,
-                ..source
+                ..source.clone()
             };
             self.with_source(origin, |game| {
-                if let Some(block) = source.block {
+                if let Some(block) = block {
                     game.command_block_success(block, message, broadcast, entity_name);
-                } else if let Some(cart) = source.cart {
+                } else if let Some(cart) = cart {
                     game.cart_command_success(cart, message, broadcast, entity_name);
                 }
             });
@@ -501,7 +502,7 @@ impl Game<'_> {
         let (to_operators, to_console) = self.admin_broadcast_rules(self.lan_acting.is_some());
         DeferredSaveAll {
             who: self.admin_who(),
-            silent: self.command_source.is_some_and(|s| s.silent),
+            silent: self.command_source.as_ref().is_some_and(|s| s.silent),
             to_source: self.accepts_success(),
             to_operators,
             to_console,
@@ -540,6 +541,7 @@ impl Game<'_> {
     }
     pub(super) fn source_rotation(&self) -> [f32; 2] {
         self.command_source
+            .as_ref()
             .map_or([self.yaw, self.pitch], |s| s.rot)
     }
     /// LocalCoordinates use the anchored position; world coordinates the position.
@@ -726,7 +728,7 @@ impl Game<'_> {
             ]
         };
         let mut source_candidates: Vec<Target> = Vec::new();
-        match (s.kind, self.command_source) {
+        match (s.kind, &self.command_source) {
             // @s: the executing entity (none for a server source).
             ('s', Some(source)) => source_candidates.extend(source.entity),
             ('s', None) => source_candidates.extend(self.source_entity()),
@@ -2419,7 +2421,7 @@ impl Game<'_> {
         };
         // Entity.lookAt: from the source's anchor (the feet, unless `anchored
         // eyes`) on the teleported entity, so the eyes depend on the target.
-        let anchored_eyes = self.command_source.is_some_and(|s| s.eyes);
+        let anchored_eyes = self.command_source.as_ref().is_some_and(|s| s.eyes);
         let look_at = |this: &Self, t: Target, at: [f64; 3]| {
             let f = facing?;
             let eye = if anchored_eyes {
@@ -4176,6 +4178,7 @@ impl Game<'_> {
         self.sync_shared_player_visibility();
         let source_is_player = self
             .command_source
+            .as_ref()
             .map_or(self.lan_acting.is_some() || self.player.is_some(), |s| {
                 s.origin_player
             });
@@ -4280,7 +4283,7 @@ impl Game<'_> {
     /// the executing player's UUID when the source is a player (guest or host),
     /// or `0` (nil) when the source is not a player (console, command block, function).
     fn source_chat_sender(&mut self) -> u128 {
-        match self.command_source {
+        match &self.command_source {
             Some(source) => match source.entity {
                 Some(Target::Guest(conn)) => self.command_guest(conn).map_or(0, |guest| guest.uuid),
                 Some(Target::Player) => self.acting_chat_sender(),

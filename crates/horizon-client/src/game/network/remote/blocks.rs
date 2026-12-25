@@ -75,7 +75,7 @@ impl Game<'_> {
         if let Some(p) = self
             .remote
             .as_mut()
-            .and_then(|r| r.predictions.get_mut(&pos))
+            .and_then(|r| r.prediction.predictions.get_mut(&pos))
         {
             p.state = state;
             return;
@@ -89,8 +89,9 @@ impl Game<'_> {
         let Some(r) = self.remote.as_mut() else {
             return;
         };
-        let last_teleport = r.last_teleport_sequence;
+        let last_teleport = r.prediction.last_teleport_sequence;
         let settled: Vec<_> = r
+            .prediction
             .predictions
             .iter()
             .filter(|(_, p)| p.sequence <= sequence)
@@ -98,7 +99,7 @@ impl Game<'_> {
             .collect();
         for (pos, prediction) in settled {
             if let Some(r) = self.remote.as_mut() {
-                r.predictions.remove(&pos);
+                r.prediction.predictions.remove(&pos);
             }
             if self.world.block(pos[0], pos[1], pos[2]).0 as i32 == prediction.state {
                 continue;

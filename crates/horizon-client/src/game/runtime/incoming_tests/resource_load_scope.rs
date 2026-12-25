@@ -169,7 +169,7 @@ fn a_server_role_load_prepares_no_window_textures() {
         let _ = rest.handle.join();
     }
     assert!(
-        game_cpu.is_some(),
+        matches!(game_cpu, CpuSource::Prepared(_)),
         "the game's handoff tables still prepare"
     );
     assert!(

@@ -443,8 +443,8 @@ impl Game<'_> {
         Some(DetachedMenu {
             container: *container,
             menu: menu.clone(),
-            title: r.menu_title.clone(),
-            title_snapshot: r.menu_title_snapshot.clone(),
+            title: r.menu_state.title.clone(),
+            title_snapshot: r.menu_state.title_snapshot.clone(),
         })
     }
     /// The detached menu a shown mod screen reads its identity and title
@@ -594,7 +594,7 @@ impl Game<'_> {
         self.mod_screen_detached_menu = None;
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(None);
-            r.menu_state_id = 0;
+            r.menu_state.menu_state_id = 0;
             r.set_menu_title(None);
             r.craft_result = None;
         }
@@ -629,7 +629,7 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             r.menu
                 .set(Some((container, "minecraft:merchant".to_owned())));
-            r.menu_state_id = 0;
+            r.menu_state.menu_state_id = 0;
             r.set_menu_title(Some(text.clone()));
         }
         let mut session = horizon_client::merchant::Session::new(Vec::new(), true);
@@ -716,7 +716,7 @@ impl Game<'_> {
             self.mod_screen = None;
             if let Some(r) = self.remote.as_mut() {
                 r.menu.set(Some((p.container, menu)));
-                r.menu_state_id = 0;
+                r.menu_state.menu_state_id = 0;
                 r.set_menu_title(None);
             }
             // A menu whose screen opens replaces a dialog, as below.
@@ -817,7 +817,7 @@ impl Game<'_> {
         let title = menu_title(&p.title);
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(Some((p.container, menu.clone())));
-            r.menu_state_id = 0;
+            r.menu_state.menu_state_id = 0;
             r.set_menu_title(Some(title));
         }
         self.craft_size = if menu == "minecraft:crafting" { 3 } else { 2 };
@@ -909,7 +909,7 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             r.menu
                 .set(Some((p.container, format!("{MOUNT_MENU}{columns}"))));
-            r.menu_state_id = 0;
+            r.menu_state.menu_state_id = 0;
             r.craft_result = None;
             r.set_menu_title(None);
         }

@@ -1,0 +1,9 @@
+horizon-client game::cartography::tests::inventory_stages_a_carried_map_but_only_publishes_an_accepted_lock lib daily resources
+horizon-client game::nether_portal::tests::canceling_a_guest_portal_trip_keeps_cooldowns_separate lib daily resources
+horizon-client game::stats::player_stat_award_tests::projectile_stats_belong_only_to_the_shooter_and_the_targets_of_that_hit lib daily resources
+horizon-client game::combat::criterion_trigger_tests::guardian_retaliation_preserves_the_original_hits_tail_and_credit lib daily resources
+horizon-client game::combat::criterion_trigger_tests::an_immune_sulfur_cube_stops_an_arrow_without_firing_player_hurt_entity lib daily resources
+horizon-client game::native_hooks::entity_inside::sweep_tests::item_contacts_draw_from_the_level_and_defer_both_block_writes lib daily resources
+horizon-client game::remote::tests::replay_and_memory_connections_do_not_inherit_the_replaced_session lib daily resources
+horizon-client game::global_scores::a_regions_score_delta_survives_new_snapshots_only_until_acknowledged lib daily resources
+horizon-client-lib mobs::monster_brain::target_hook_tests::living_rescan_preserves_ties_and_forgets_old_visibility_and_departures lib daily resources

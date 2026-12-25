@@ -798,7 +798,7 @@ impl Game<'_> {
         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
         let parsed = match request::parse(&words) {
             Ok(parsed) => parsed,
-            Err(e) => return self.notify(lines::error(&e.to_string())),
+            Err(e) => return self.notify(lines::error(&e)),
         };
         let running = self.profile.status().capturing;
         let idle_answer = match parsed.request {

@@ -943,7 +943,7 @@ pub(super) fn load_resources_with_source(
         core: WorldCore {
             item_data,
             facts,
-            biomes: biomes.clone(),
+            biomes,
             environment,
             collision,
             motion,
@@ -1089,9 +1089,13 @@ pub(super) fn load_resources_with_source(
             "Horizon: handoff CPU resources prepared on worker in {} ms",
             prepared_at.elapsed().as_millis()
         );
-        (Some(game_cpu), renderer_cpu, sounds)
+        (
+            CpuSource::Prepared(Box::new(game_cpu)),
+            renderer_cpu,
+            sounds,
+        )
     } else {
-        (None, None, None)
+        (CpuSource::Synchronous(entity_models), None, None)
     };
     // The client reload listeners register once before any prepare runs (no
     // game exists yet) and prepare here beside the rest of the load, against
@@ -1115,7 +1119,6 @@ pub(super) fn load_resources_with_source(
     };
     Ok(Loaded {
         game_cpu,
-        entity_models,
         renderer_cpu,
         renderer_upload: None,
         sounds,

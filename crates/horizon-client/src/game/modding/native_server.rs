@@ -1833,7 +1833,7 @@ impl Game<'_> {
     /// originating source using vanilla's silence and block/cart track-output rules,
     /// independent of `send_command_feedback`.
     pub(super) fn native_failure(&mut self, line: Text) {
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
+        let source = self.owned_command_source();
         if source.silent {
             return;
         }
@@ -2365,8 +2365,11 @@ impl Game<'_> {
         &mut self,
         permission: u8,
     ) -> super::commands::R<mod_api::CommandSource> {
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
-        if !source.origin_player {
+        let origin_player = self
+            .command_source
+            .as_ref()
+            .map_or(self.player.is_some(), |s| s.origin_player);
+        if !origin_player {
             return self.native_command_origin(permission);
         }
         let player = self
@@ -2420,7 +2423,7 @@ impl Game<'_> {
         use super::commands::err;
         use mod_api::CommandSource;
         let permission = mod_api::PermissionLevel::from_level(i32::from(permission));
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
+        let source = self.owned_command_source();
         let origin = if let Some(id) = self.exec.functions.last() {
             CommandSource::Function {
                 id: mod_api::Identifier::parse(id).map_err(|_| err("command.failed", &[]))?,
@@ -3163,7 +3166,9 @@ mod tests {
                     block.track_output = track;
                     block.last_output = None;
                 }
-                game.with_source(source, |game| game.native_feedback(Text::literal("answer")));
+                game.with_source(source.clone(), |game| {
+                    game.native_feedback(Text::literal("answer"))
+                });
                 let Some(BlockEntity::CommandBlock(block)) =
                     game.world.block_entities.get(&(1, 64, 1))
                 else {

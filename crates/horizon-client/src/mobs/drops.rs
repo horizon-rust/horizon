@@ -4,7 +4,7 @@
 //! sequence), `Mob.dropCustomDeathLoot` (equipment by drop chance, with the
 //! entity random), the species' extra drops (an enderman's carried block) and
 //! the experience orbs.
-use super::{Mob, Species, equine, gear, raider, render::DYE_NAMES};
+use super::{Mob, Species, ai::is_monster, equine, gear, raider, render::DYE_NAMES};
 use crate::random_sequences::RandomSequences;
 use horizon_core::random::{LegacyRandom, LevelRandom, RandomSource};
 use horizon_world::{
@@ -92,48 +92,6 @@ impl DeathRolls for PlainRolls<'_> {
     }
 }
 
-/// `instanceof Monster` (Monster.shouldDropLoot/shouldDropExperience).
-pub fn is_monster(s: Species) -> bool {
-    use Species as S;
-    matches!(
-        s,
-        S::Blaze
-            | S::Bogged
-            | S::Breeze
-            | S::CaveSpider
-            | S::Creaking
-            | S::Creeper
-            | S::Drowned
-            | S::ElderGuardian
-            | S::Enderman
-            | S::Endermite
-            | S::Evoker
-            | S::Frostbite
-            | S::Giant
-            | S::Guardian
-            | S::Husk
-            | S::Illusioner
-            | S::Parched
-            | S::Piglin
-            | S::PiglinBrute
-            | S::Pillager
-            | S::Ravager
-            | S::Silverfish
-            | S::Skeleton
-            | S::Spider
-            | S::Stray
-            | S::Vex
-            | S::Vindicator
-            | S::Warden
-            | S::Witch
-            | S::Wither
-            | S::WitherSkeleton
-            | S::Zoglin
-            | S::Zombie
-            | S::ZombieVillager
-            | S::ZombifiedPiglin
-    )
-}
 /// `Mob.xpReward` as the constructors set it.
 fn xp_reward(m: &Mob) -> i32 {
     use Species as S;
@@ -644,7 +602,7 @@ pub fn finish_death(
     let s = m.species();
     if table_rolled {
         // Mob.dropCustomDeathLoot.
-        let damage_params = damage_context(this.clone(), d);
+        let damage_params = damage_context(this, d);
         for (index, slot) in SLOTS.iter().enumerate() {
             let stack = slot_item(m, slot);
             let Some((mut chance, preserve)) = slot_chance(m, d, &damage_params, slot) else {
@@ -1381,6 +1339,27 @@ mod slot_tests {
         k.id = id.into();
         k.species = species;
         Mob::new(1, kind, Vec3::ZERO, 0.0)
+    }
+
+    #[test]
+    fn hostile_sounds_do_not_grant_monster_baby_loot() {
+        for (species, id, loot, xp) in [
+            (Species::Zombie, "minecraft:zombie", true, true),
+            (Species::Wither, "minecraft:wither", true, true),
+            (Species::Hoglin, "minecraft:hoglin", false, true),
+            (Species::Phantom, "minecraft:phantom", false, false),
+            (Species::Rabbit, "minecraft:rabbit", false, false),
+        ] {
+            let mut m = mob(id, species);
+            // Content types can be babies even when their template cannot.
+            Arc::make_mut(&mut m.kind).always_baby = true;
+            if species == Species::Rabbit {
+                m.extra.variant = crate::mobs::rabbit::EVIL;
+            }
+            assert_eq!(m.sound_source(), mod_api::SoundSource::Hostile, "{id}");
+            assert_eq!(death_loot_table(&m, true).is_some(), loot, "{id}");
+            assert_eq!(drops_experience(&m), xp, "{id}");
+        }
     }
 
     /// A wolf's armor is the body slot, with the durability it lost; a

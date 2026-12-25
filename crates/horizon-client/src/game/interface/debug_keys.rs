@@ -624,7 +624,7 @@ impl Game<'_> {
                 .value(target)
                 .text(" ms")
         } else {
-            let brand = self.remote.as_ref().map_or("", |r| r.brand.as_str());
+            let brand = self.remote.as_ref().map_or("", |r| r.display_brand());
             Fact::default().text("\"").value(brand).text("\"")
         };
         if !status.is_empty() {

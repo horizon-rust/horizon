@@ -60,7 +60,7 @@ impl Screen {
             Some(upload::UploadError::Failed(message)) => {
                 crate::lang::tr("mco.upload.failed", &[message])
             }
-            Some(upload::UploadError::TooLarge) => running.clone(),
+            Some(upload::UploadError::TooLarge) => running,
             None if *done => t("mco.upload.done"),
             None => running,
         };

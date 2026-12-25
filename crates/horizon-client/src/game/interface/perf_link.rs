@@ -112,7 +112,7 @@ impl Game<'_> {
     }
 
     fn server_brand(&self) -> &str {
-        self.remote.as_ref().map_or("", |r| r.brand.as_str())
+        self.remote.as_ref().map_or("", |r| r.display_brand())
     }
 
     fn send_perf(&self, request: &Request) {

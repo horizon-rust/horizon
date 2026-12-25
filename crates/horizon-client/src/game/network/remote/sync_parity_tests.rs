@@ -510,7 +510,7 @@ fn empty_reconfiguration_then_login() {
         game.player.as_mut().unwrap().health.animate_hurt();
         game.store_skin("skins/test".into(), vec![255; 64 * 64 * 4]);
         let r = game.remote.as_mut().unwrap();
-        r.skin_textures.insert(
+        r.appearance.skin_textures.insert(
             42,
             StoredTextures {
                 textures: horizon_client::skins::Textures {
@@ -521,7 +521,7 @@ fn empty_reconfiguration_then_login() {
                 verified: true,
             },
         );
-        r.skins.insert(42, "skins/test".into());
+        r.appearance.skins.insert(42, "skins/test".into());
         r.is_destroying = true;
         r.destroying = Some(([1, 64, 1], 1, 0.5));
         game.mining = Some(Mining {
@@ -602,7 +602,9 @@ fn empty_reconfiguration_then_login() {
         assert_eq!(game.player.as_ref().unwrap().health.hurt.hurt_time, 0);
         assert!(game.cooldowns.is_empty());
         assert_eq!(game.stats.get("custom", "minecraft:jump"), 0);
-        assert!(!r.skin_textures.contains_key(&42) && !r.skins.contains_key(&42));
+        assert!(
+            !r.appearance.skin_textures.contains_key(&42) && !r.appearance.skins.contains_key(&42)
+        );
         assert!(game.skin_downloads.borrow().image("skins/test").is_some());
         assert!(
             game.ui

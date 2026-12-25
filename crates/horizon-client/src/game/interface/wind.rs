@@ -517,7 +517,7 @@ impl Game<'_> {
                     direct: true,
                     direct_on_fire: false,
                 };
-                let mut hurt = false;
+                let mut hurt = horizon_client::mobs::HurtOutcome::default();
                 if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
                     // Breeze.isInvulnerableTo: its own kind's charges.
                     if owner_breeze && m.species() == Species::Breeze {
@@ -542,8 +542,9 @@ impl Game<'_> {
                 self.settle_creaking_hurt(id);
                 if p.owner == Some(Who::Player) {
                     self.remember_mob_player_credit(id);
+                    self.settle_dealt_stats_of(p.guest, hurt.dealt);
                 }
-                if hurt {
+                if hurt.reported {
                     self.shot_post_attack(p, who, p.kind.id(), "minecraft:wind_charge");
                 }
             }

@@ -50,6 +50,7 @@ impl horizon_client::spectator_menu::LivePlayers for SpectatorLive<'_> {
         }
         let enabled = r.tab_players.get(&uuid)?.game_mode != SPECTATOR;
         let skin = r
+            .appearance
             .skins
             .get(&uuid)
             .cloned()
@@ -97,17 +98,17 @@ impl Game<'_> {
         let fingerprint = (
             r.listed.len(),
             r.listed.iter().fold(0, |xor, uuid| xor ^ uuid),
-            r.skins_revision,
+            r.appearance.skins_revision,
             self.gui.atlas.object_skins_revision,
         );
-        if r.published_skins == Some(fingerprint) {
+        if r.appearance.published_skins == Some(fingerprint) {
             return;
         }
         for uuid in &r.listed {
             let Some(p) = r.tab_players.get(uuid) else {
                 continue;
             };
-            let skin = r.skins.get(uuid).map_or_else(
+            let skin = r.appearance.skins.get(uuid).map_or_else(
                 || horizon_client::tab_list::default_skin(*uuid),
                 String::as_str,
             );
@@ -121,7 +122,7 @@ impl Game<'_> {
             }
         }
         // Publication itself mutates the atlas; cache its final revision.
-        r.published_skins = Some((
+        r.appearance.published_skins = Some((
             fingerprint.0,
             fingerprint.1,
             fingerprint.2,
@@ -144,7 +145,7 @@ impl Game<'_> {
             p.skin = self
                 .remote
                 .as_ref()
-                .and_then(|r| r.skins.get(&p.uuid).cloned())
+                .and_then(|r| r.appearance.skins.get(&p.uuid).cloned())
                 .unwrap_or_else(|| horizon_client::tab_list::default_skin(p.uuid).to_owned());
         }
         let r = self.remote.as_ref()?;
@@ -211,7 +212,7 @@ impl Game<'_> {
         let Some(r) = self.remote.as_mut() else {
             return;
         };
-        r.own_profile.poll(auth);
+        r.appearance.own_profile.poll(auth);
     }
     /// `PlayerInfo.getSkin` for every player entity, including NPCs that are
     /// never in the tab list: resolve each profile's textures and give the
@@ -266,10 +267,10 @@ impl Game<'_> {
         let local = local.unwrap_or(r.profile);
         let mut entries = skin_entries(
             &r.level_players,
-            &r.skin_textures,
+            &r.appearance.skin_textures,
             &mut r.level_player_textures,
         );
-        let own = match &r.own_profile {
+        let own = match &r.appearance.own_profile {
             OwnProfile::Done(Some(t)) => Some(t.clone()),
             _ => None,
         };
@@ -423,11 +424,11 @@ impl Game<'_> {
             self.reapply_local_player_skin_override();
         }
         if let Some(r) = self.remote.as_mut()
-            && (r.skins != skins || r.skin_slim != slim)
+            && (r.appearance.skins != skins || r.appearance.skin_slim != slim)
         {
-            r.skins_revision = r.skins_revision.wrapping_add(1);
-            r.skins = skins;
-            r.skin_slim = slim;
+            r.appearance.skins_revision = r.appearance.skins_revision.wrapping_add(1);
+            r.appearance.skins = skins;
+            r.appearance.skin_slim = slim;
         }
     }
 
@@ -607,7 +608,7 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_ref()
             && r.tab_players.contains_key(&uuid)
         {
-            let skin = r.skins.get(&uuid).map_or_else(
+            let skin = r.appearance.skins.get(&uuid).map_or_else(
                 || horizon_client::tab_list::default_skin(uuid),
                 String::as_str,
             );

@@ -392,7 +392,7 @@ pub fn name_line(stack: &ItemStack, translate: &dyn Fn(&str) -> Option<String>) 
         .split_once(':')
         .unwrap_or(("minecraft", &stack.item));
     if let Some(name) = stack.custom_name() {
-        return name.to_owned();
+        return name;
     }
     // A potion's or tipped arrow's own name comes before its `item_name`.
     let contents = crate::brewing::contents_name_key(stack);

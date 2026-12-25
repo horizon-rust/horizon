@@ -548,7 +548,8 @@ impl Game<'_> {
         // before the server's packs can ask for theirs (`ServerPacks` keeps
         // its own reload from overlapping).
         let selection_reloading = self
-            .pack_reload
+            .pack_load
+            .active
             .as_ref()
             .is_some_and(|r| r.kind() == ReloadKind::Selection);
         let finished = self

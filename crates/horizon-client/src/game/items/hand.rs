@@ -8,7 +8,7 @@ use horizon_client::{
     Result,
     attack_strength::HeldStack,
     first_person::{Hand, HandWorld, Hit, SwingAnimation, UseResult, swing_duration},
-    input_queue::{ClickQueue, QueueLimits},
+    input_queue::{ClickQueue, HOTBAR_SLOTS, HotbarQueue, InputQueue, QueueLimits},
     interaction_input::{Button, click_queue},
     items::ItemStack,
 };
@@ -55,6 +55,25 @@ pub(super) const PHYSICAL_HOTBAR_PRESSES: QueueLimits = QueueLimits {
     per_tick: 1,
 };
 use horizon_core::geometry::{Aabb, Vec3};
+
+/// Keep physical arrival positions among FIFO mod presses, but assign the physical
+/// slots in ascending order. Only the last selection is observable.
+fn queued_hotbar_slot(
+    physical: &mut HotbarQueue,
+    stamps: &mut [std::collections::VecDeque<u64>; HOTBAR_SLOTS],
+    mods: &mut InputQueue<(u64, usize)>,
+) -> Option<usize> {
+    let mut last_slot = None;
+    let mut latest = None;
+    for slot in physical.take_tick() {
+        last_slot = Some(slot);
+        latest = latest.max(stamps[slot].pop_front());
+    }
+    match mods.drain_tick().next_back() {
+        Some((stamp, slot)) if Some(stamp) > latest => Some(slot),
+        _ => last_slot,
+    }
+}
 
 /// The point a `ServerboundInteractPacket` carries: `EntityHitResult.getLocation()
 /// - entity.position()`, measured from the entity's feet, as
@@ -420,23 +439,12 @@ impl Game<'_> {
         self.select_queued_hotbar();
     }
     /// `handleKeybinds`' number keys (`keyHotbarSlots[i].consumeClick`).
-    ///
-    /// Keep the arrival positions of physical presses among FIFO mod clicks, but
-    /// assign physical slots in ascending order. Only the final selection is observable.
     pub(super) fn select_queued_hotbar(&mut self) {
-        let physical = self.physical_hotbar_presses.take_tick();
-        let mods = self.hotbar_presses.take_tick();
-        let physical_at = physical
-            .iter()
-            .filter_map(|&slot| self.physical_hotbar_stamps[slot].pop_front())
-            .max();
-        let next = if let Some(&(stamp, slot)) = mods.last()
-            && Some(stamp) > physical_at
-        {
-            Some(slot)
-        } else {
-            physical.last().copied()
-        };
+        let next = queued_hotbar_slot(
+            &mut self.physical_hotbar_presses,
+            &mut self.physical_hotbar_stamps,
+            &mut self.hotbar_presses,
+        );
         if let Some(slot) = next
             && slot != self.selected
         {
@@ -1626,6 +1634,47 @@ fn shown_instead(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotbar_orders_physical_slots_at_their_arrival_positions_among_mod_clicks() {
+        let mut keys = HotbarQueue::new(PHYSICAL_HOTBAR_PRESSES);
+        let mut stamps = std::array::from_fn(|_| std::collections::VecDeque::new());
+        let mut mods = InputQueue::new(HOTBAR_PRESSES);
+        keys.push(5);
+        stamps[5].push_back(0);
+        mods.push((1, 8));
+        keys.push(1);
+        stamps[1].push_back(2);
+        // The last press was physical, but the highest physical slot wins.
+        assert_eq!(
+            queued_hotbar_slot(&mut keys, &mut stamps, &mut mods),
+            Some(5)
+        );
+
+        keys.push(2);
+        stamps[2].push_back(3);
+        keys.push(6);
+        stamps[6].push_back(4);
+        for stamp in 5..68 {
+            mods.push((stamp, 1));
+        }
+        mods.push((68, 4));
+        mods.push((69, 7));
+        assert_eq!(
+            queued_hotbar_slot(&mut keys, &mut stamps, &mut mods),
+            Some(4)
+        );
+        assert_eq!(
+            queued_hotbar_slot(&mut keys, &mut stamps, &mut mods),
+            Some(7)
+        );
+        assert_eq!(queued_hotbar_slot(&mut keys, &mut stamps, &mut mods), None);
+        keys.end_tick();
+        assert_eq!(
+            queued_hotbar_slot(&mut keys, &mut stamps, &mut mods),
+            Some(2)
+        );
+    }
 
     /// A zombie-sized box whose near face is `distance` blocks ahead of an
     /// eye at the origin looking along +z.

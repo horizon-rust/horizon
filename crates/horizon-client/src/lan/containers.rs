@@ -125,7 +125,7 @@ impl ObservedClick {
         // were discarded by the world, so their counts cannot inflate the click.
         for (range, uuid) in thrown.into_iter().zip(spawned).rev() {
             if let Some(uuid) = uuid {
-                if let Some(root) = after.get_mut(range.clone()).and_then(<[_]>::first_mut) {
+                if let Some(root) = after.get_mut(range).and_then(<[_]>::first_mut) {
                     root.at = Location::Entity {
                         uuid: *uuid,
                         slot: 0,

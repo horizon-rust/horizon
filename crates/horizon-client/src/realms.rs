@@ -4830,7 +4830,7 @@ impl Screen {
             server,
             slot,
             kind,
-            creation: creation.clone(),
+            creation,
             templates: None,
             job: None,
             reset: task,

@@ -23,7 +23,7 @@ impl Game<'_> {
     ) {
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(Some((container, menu)));
-            r.menu_state_id = 0;
+            r.menu_state.menu_state_id = 0;
             r.set_menu_title(Some(title));
         }
         self.mount_menu_reset();

@@ -265,11 +265,12 @@ mod tests {
                     assert_eq!(game.select(&token_selector), [Target::Mob(112)]);
 
                     // `@s` still sees a dead executing entity.
-                    let prev_source = game.command_source;
-                    game.command_source = Some(crate::game::commands::execute::Source {
-                        entity: Some(Target::Mob(112)),
-                        ..game.player_source()
-                    });
+                    let prev_source =
+                        game.command_source
+                            .replace(crate::game::commands::execute::Source {
+                                entity: Some(Target::Mob(112)),
+                                ..game.player_source()
+                            });
                     let self_selector = Selector {
                         kind: 's',
                         include_entities: true,

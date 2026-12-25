@@ -95,7 +95,7 @@ impl Game<'_> {
             || self.player.is_none()
             || self.integrated_starting.is_some()
             || self.pending_entry.is_some()
-            || self.pack_reload.is_some()
+            || self.pack_load.active.is_some()
             || self.pending_save.is_some()
             || capture_level_loading(
                 self.remote.as_ref().map(|r| &r.level_load),

@@ -109,11 +109,12 @@ use hand::interact_location;
 pub(crate) use hit::Hit;
 use horizon_client::random_source;
 use loading_window::{
-    build_renderer, loading_frame, loading_renderer, prepare_renderer_textures, start_game,
+    GameStart, build_renderer, loading_frame, loading_renderer, prepare_renderer_textures,
+    start_game,
 };
 use resource_loader::{
-    EntityModels, GameCpuResources, Loaded, LoaderMsg, PendingWorldEntry, WorldRestLoader,
-    run_loading, write_report,
+    CpuSource, EntityModels, GameCpuResources, Loaded, LoaderMsg, PendingWorldEntry,
+    WorldRestLoader, run_loading, write_report,
 };
 use window_handler::ClientQuit;
 // `Action` here is the title screen's buttons (`title::Action`).
@@ -1137,6 +1138,43 @@ struct LoadingOverlayPreviewInput {
     buttons: HashSet<MouseButton>,
 }
 
+/// Selection requests can arrive during an active reload or world load. Only
+/// the latest selection matters, and finishing one worker must not lose it.
+#[derive(Default)]
+struct PackLoad {
+    pending: bool,
+    active: Option<packs::PackReload>,
+    folder: Option<PackFolder>,
+    preview: Cell<Option<LoadingOverlayPreview>>,
+    preview_input: LoadingOverlayPreviewInput,
+}
+
+struct PackFolder {
+    checked_at: Instant,
+    entries: Vec<(String, u64, Option<std::time::SystemTime>)>,
+}
+
+impl PackLoad {
+    fn busy(&self) -> bool {
+        self.pending || self.active.is_some()
+    }
+
+    fn take_pending(&mut self) -> bool {
+        self.active.is_none() && std::mem::take(&mut self.pending)
+    }
+
+    fn begin_frame(&mut self) {
+        if let Some(reload) = &mut self.active {
+            // A skipped frame never consumed its replacement HUD.
+            reload.draw = None;
+        }
+    }
+
+    fn take_draw(&mut self) -> Option<HudBatch> {
+        self.active.as_mut()?.draw.take()
+    }
+}
+
 /// One block model as a falling or just-landed block draws it: nothing of it depends on the
 /// entity, so it is worked out once per state and selected models.
 struct FallingModel {
@@ -1180,29 +1218,10 @@ struct Game<'a> {
     /// `DebugEntryChunkGeneration`'s `lastPos` and `result`: F3's `Density` line is sampled
     /// again only when the feet block (or the dimension) changes.
     debug_density: RefCell<debug_keys::DensityCache>,
-    pending_pack_reload: bool,
+    pack_load: PackLoad,
     /// HDR, picked path and outcome at the last frame attempt, including a failed replacement
     /// (`follow_frame`).
     frame_attempted: render_settings::FrameAttempt,
-    /// When `resourcepacks/` was last looked at for the open pack screen, and what it held
-    /// (`watch_pack_folder`).
-    pack_folder: Option<(
-        std::time::Instant,
-        Vec<(String, u64, Option<std::time::SystemTime>)>,
-    )>,
-    /// A pack reload staged on a worker (`LoadingOverlay`): the frame draws
-    /// its progress and fades back to the screen after application.
-    pack_reload: Option<packs::PackReload>,
-    /// A mod hid the reload overlay in `reload_overlay` on the last frame it
-    /// was consulted: the world or screen draws as usual and input stays
-    /// live until the reload applies. Cleared when a reload starts or applies.
-    reload_overlay_hidden: bool,
-    /// The hiding mod's draw for the frame being built, merged onto its HUD
-    /// in `prepare_frame_hud`; taken there, so a frame that never reaches it
-    /// drops it with the next frame's clear.
-    reload_overlay_draw: Option<HudBatch>,
-    loading_overlay_preview: Cell<Option<LoadingOverlayPreview>>,
-    loading_overlay_preview_input: LoadingOverlayPreviewInput,
     /// A server's resource packs (game/world/server_packs.rs).
     server_packs: server_packs::ServerPackState,
     /// `seenInsecureChatWarning` and its toast (game/network/insecure_chat.rs).
@@ -1562,6 +1581,8 @@ struct Game<'a> {
     hud_draws: Vec<hud_layout::GuiDraw>,
     /// Reusable per-frame glyph scratch buffer shared across HUD text draws.
     hud_glyph_scratch: HudGlyphScratch,
+    /// Slot decorations also render outside the main HUD pass and from mod draw callbacks.
+    item_decoration_scratch: RefCell<hud_overlays::ItemDecorationScratch>,
     /// What ends the game with an error; kept as it is, so main can tell a debug crash.
     error: Option<held_error::HeldError>,
     message: Option<(String, Instant)>,
@@ -8661,7 +8682,8 @@ impl Game<'_> {
             return false;
         }
         // Client setup can request this before any frame. Start the clock when it is drawn.
-        self.loading_overlay_preview
+        self.pack_load
+            .preview
             .set(Some(LoadingOverlayPreview::Queued(Duration::from_millis(
                 u64::from(desired_ms),
             ))));
@@ -8669,8 +8691,7 @@ impl Game<'_> {
     }
 
     fn loading_overlay_preview_interrupted(&self) -> bool {
-        self.pack_reload.is_some()
-            || self.pending_pack_reload
+        self.pack_load.busy()
             || self.integrated_starting.is_some()
             || self.pending_entry.is_some()
             || self.remote_screen_up()
@@ -8681,12 +8702,12 @@ impl Game<'_> {
     }
 
     fn loading_overlay_preview_active(&self) -> bool {
-        if self.loading_overlay_preview.get().is_none() {
+        if self.pack_load.preview.get().is_none() {
             return false;
         }
         // A real load takes over permanently, rather than pausing a stale preview.
         if self.loading_overlay_preview_interrupted() {
-            self.loading_overlay_preview.set(None);
+            self.pack_load.preview.set(None);
             return false;
         }
         true
@@ -8694,12 +8715,12 @@ impl Game<'_> {
 
     fn prepare_loading_overlay_preview_input(&mut self) {
         if !matches!(
-            self.loading_overlay_preview.get(),
+            self.pack_load.preview.get(),
             Some(LoadingOverlayPreview::Queued(_))
         ) {
             return;
         }
-        let input = &mut self.loading_overlay_preview_input;
+        let input = &mut self.pack_load.preview_input;
         input.keys.extend(self.physical_keys.drain());
         input.buttons.extend(self.physical_buttons.drain());
         self.keys.clear();
@@ -8715,12 +8736,13 @@ impl Game<'_> {
 
     fn dismiss_loading_overlay_preview(&self) {
         // Do not let the dismissal or a second input reach the screen before it is shown again.
-        self.loading_overlay_preview
+        self.pack_load
+            .preview
             .set(Some(LoadingOverlayPreview::Closing));
     }
 
     fn loading_overlay_preview_frame(&self) -> Option<(f32, LoadingOverlayPreview)> {
-        match self.loading_overlay_preview.get()? {
+        match self.pack_load.preview.get()? {
             LoadingOverlayPreview::Queued(duration) => Some((
                 0.0,
                 LoadingOverlayPreview::Showing {
@@ -8803,7 +8825,7 @@ impl Game<'_> {
         consume: impl FnOnce(&mut Renderer, &Frame<'_>) -> Result<bool>,
     ) -> Result<bool> {
         self.shader_overlay_frame = false;
-        self.reload_overlay_draw = None;
+        self.pack_load.begin_frame();
         // Every read of `hud_layer_bounds` in this frame sees the last HUD pass's boxes.
         self.hud_layers_drawn.frame_start();
         self.begin_frame_draws();
@@ -8946,12 +8968,16 @@ impl Game<'_> {
         // A pack reload covers the frame with its progress (`LoadingOverlay`)
         // until its fade-out finishes, unless a mod hides it in
         // `reload_overlay`: then the frame below draws the world or screen as
-        // usual, input stays live (the input gate reads `reload_overlay_hidden`),
+        // usual, input stays live (the input gate reads the active reload),
         // and the mod's draw rides on its HUD.
         //
         // `LoadingOverlay.extractRenderState`: draw the actual screen underneath
         // during both transitions. Skip preparing the world only when fully covered.
-        let reload_checkpoint = self.pack_reload.as_ref().map(packs::PackReload::checkpoint);
+        let reload_checkpoint = self
+            .pack_load
+            .active
+            .as_ref()
+            .map(packs::PackReload::checkpoint);
         let reload_frame = if let Some((line, progress, stage)) = reload_checkpoint {
             let mut canceled = false;
             let mut draw = None;
@@ -8960,9 +8986,9 @@ impl Game<'_> {
                 self.native_reload_overlay(progress, stage, line, &mut batch, &mut canceled);
                 draw = canceled.then_some(batch);
             }
-            let was_hidden = self.reload_overlay_hidden;
-            self.reload_overlay_hidden = canceled;
-            self.reload_overlay_draw = draw;
+            let reload = self.pack_load.active.as_mut().unwrap();
+            let was_hidden = std::mem::replace(&mut reload.hidden, canceled);
+            reload.draw = draw;
             if was_hidden && !canceled {
                 // The stock overlay takes input again: let go of what was pressed
                 // while it was hidden (`KeyMapping.releaseAll`).
@@ -8971,11 +8997,9 @@ impl Game<'_> {
                 self.left = false;
                 self.right = false;
             }
-            let frame = self.pack_reload.as_mut().unwrap().overlay.frame(
-                Instant::now(),
-                progress,
-                self.frame_ticks,
-            );
+            let frame = reload
+                .overlay
+                .frame(Instant::now(), progress, self.frame_ticks);
             (!canceled).then(|| {
                 let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
                 let (style, logo) = Self::native_loading_overlay_brand(
@@ -9018,7 +9042,7 @@ impl Game<'_> {
             self.frame_drawn = matches!(result, Ok(true));
             self.hud_throttle.frame_ended(self.frame_drawn);
             if self.frame_drawn {
-                self.loading_overlay_preview.set(Some(next));
+                self.pack_load.preview.set(Some(next));
             }
             return result;
         }
@@ -9966,11 +9990,11 @@ impl Game<'_> {
         self.hud_throttle.frame_ended(self.frame_drawn);
         if self.frame_drawn
             && matches!(
-                self.loading_overlay_preview.get(),
+                self.pack_load.preview.get(),
                 Some(LoadingOverlayPreview::Closing)
             )
         {
-            self.loading_overlay_preview.set(None);
+            self.pack_load.preview.set(None);
         }
         // Restore storage even when rendering fails (for example, a lost surface).
         self.hud_batch = hud;
@@ -10009,7 +10033,8 @@ impl Game<'_> {
     ) -> HudBatch {
         let mut hud = std::mem::replace(&mut self.hud_batch, HudBatch::scratch([1, 1]));
         // A reload overlay draws this frame only, so neither reuse nor cache its batch.
-        let transient_overlay = reload.is_some() || self.reload_overlay_draw.is_some();
+        let replacement = self.pack_load.take_draw();
+        let transient_overlay = reload.is_some() || replacement.is_some();
         // Past a few hundred fps the HUD is the same batch frame after frame.
         if !transient_overlay && self.reuse_hud(&mut hud, size) {
             return hud;
@@ -10024,7 +10049,7 @@ impl Game<'_> {
         self.native_gui_render_post(&mut hud, self.ui.hide_gui, self.focused);
         // A mod hiding the reload overlay drew over this frame in
         // `reload_overlay`; its vertices ride on top of the HUD and screen.
-        if let Some(mut draw) = self.reload_overlay_draw.take() {
+        if let Some(mut draw) = replacement {
             hud.append(&mut draw);
         }
         self.resolve_inline_profiles(&hud.inline_profiles);
@@ -12015,14 +12040,8 @@ impl<'a> Game<'a> {
             rest_loader: None,
             pending_entry: None,
             debug_density: RefCell::default(),
-            pending_pack_reload: false,
+            pack_load: PackLoad::default(),
             frame_attempted: render_settings::FrameAttempt::default(),
-            pack_folder: None,
-            pack_reload: None,
-            reload_overlay_hidden: false,
-            reload_overlay_draw: None,
-            loading_overlay_preview: Cell::new(None),
-            loading_overlay_preview_input: LoadingOverlayPreviewInput::default(),
             server_packs: Default::default(),
             insecure_chat: Default::default(),
             link_prompt: None,
@@ -12175,6 +12194,7 @@ impl<'a> Game<'a> {
             hotbar_items: Default::default(),
             hud_draws: Vec::new(),
             hud_glyph_scratch: HudGlyphScratch::new(),
+            item_decoration_scratch: RefCell::default(),
             started: now,
             spectator_gui: Default::default(),
             previous: now,
@@ -12457,7 +12477,7 @@ impl<'a> Game<'a> {
                         .unwrap_or_default()
                         .join("assets/skins"),
                 );
-                downloads.set_resource_root(resource_source.clone());
+                downloads.set_resource_root(resource_source);
                 downloads
             }),
             skin_profiles: RefCell::new(horizon_client::skins::Resolver::new()),
@@ -13066,15 +13086,16 @@ pub(crate) fn run_with(
         loaded.pack,
         gui,
         options,
-        loaded.pack_error.or(pack_error),
         audio,
-        vanilla_root,
-        started,
-        loaded.rest_loader,
-        None,
-        None,
-        std::mem::take(&mut loaded.client_applies),
-        loaded.entity_models,
+        GameStart {
+            vanilla_root,
+            started,
+            settings: None,
+            pack_error: loaded.pack_error.or(pack_error),
+            rest_loader: loaded.rest_loader,
+            cpu: loaded.game_cpu,
+            client_applies: std::mem::take(&mut loaded.client_applies),
+        },
     )?;
     if game.is_none() {
         // A dedicated server ran and stopped in there, and its game is dropped.

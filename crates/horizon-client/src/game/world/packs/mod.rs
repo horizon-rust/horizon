@@ -303,8 +303,8 @@ impl Game<'_> {
         // until those resources exist, then apply the latest selection once.
         // A reload already under its overlay finishes first (vanilla's
         // `pendingReload`, which `runTick` starts once the overlay is gone).
-        if reload_waits(self.rest_loader.is_some(), self.pack_reload.is_some()) {
-            self.pending_pack_reload = true;
+        if reload_waits(self.rest_loader.is_some(), self.pack_load.active.is_some()) {
+            self.pack_load.pending = true;
             return;
         }
         if let Err(e) = self.spawn_pack_reload(ReloadKind::Selection) {
@@ -353,10 +353,6 @@ impl Game<'_> {
     /// progress meanwhile, and the overlay takes no input (`LoadingOverlay`),
     /// so what is held is released (`KeyMapping.releaseAll`).
     pub(super) fn spawn_pack_reload(&mut self, kind: ReloadKind) -> std::io::Result<()> {
-        // A fresh reload shows its overlay until a frame's `reload_overlay`
-        // listener hides it.
-        self.reload_overlay_hidden = false;
-        self.reload_overlay_draw = None;
         self.keys.clear();
         self.physical_keys.clear();
         self.left = false;
@@ -433,7 +429,7 @@ impl Game<'_> {
         };
         #[cfg(test)]
         let stage = mod_api::testing::inherit_mods(stage);
-        self.pack_reload = Some(PackReload::spawn(kind, stage)?);
+        self.pack_load.active = Some(PackReload::spawn(kind, stage)?);
         Ok(())
     }
     /// Whether the resource reload overlay (`LoadingOverlay`) is currently showing:
@@ -444,30 +440,26 @@ impl Game<'_> {
     /// Whether the overlay covers the frame and takes input: a reload is in
     /// flight and `reload_overlay` was not cancelled on its last frame.
     pub(in crate::game) fn reload_overlay_shown(&self) -> bool {
-        self.pack_reload.is_some() && !self.reload_overlay_hidden
+        self.pack_load.active.as_ref().is_some_and(|r| !r.hidden)
     }
     /// `LoadingOverlay.tick` once the reload is done: the staged pack is
     /// applied on the render thread, and its outcome goes to whoever asked
     /// (`reloadResourcePacks`' callback, or `PackReloadConfig.Callbacks`).
     pub(super) fn drive_pack_reload(&mut self) {
-        let Some(reload) = &mut self.pack_reload else {
+        let Some(reload) = &mut self.pack_load.active else {
             return;
         };
         let now = Instant::now();
         if reload.overlay.complete(now) {
-            self.pack_reload = None;
-            self.reload_overlay_hidden = false;
-            self.reload_overlay_draw = None;
+            self.pack_load.active = None;
             return;
         }
         // A headless client has no overlay to wait for.
         let Some((kind, staged)) = reload.finished(self.renderer.is_some().then_some(now)) else {
             return;
         };
-        let mut applied = self.pack_reload.take().unwrap();
-        let was_hidden = self.reload_overlay_hidden;
-        self.reload_overlay_hidden = false;
-        self.reload_overlay_draw = None;
+        let mut applied = self.pack_load.active.take().unwrap();
+        applied.draw = None;
         let result =
             staged.and_then(|staged| self.apply_staged_pack(staged).map_err(|e| e.to_string()));
         match kind {
@@ -485,17 +477,16 @@ impl Game<'_> {
             }
         }
         // Both failure paths may have installed a recovery reload instead.
-        if self.renderer.is_some() && self.pack_reload.is_none() {
+        if self.renderer.is_some() && self.pack_load.active.is_none() {
             applied.overlay.finish(Instant::now());
-            self.reload_overlay_hidden = was_hidden;
-            self.pack_reload = Some(applied);
+            self.pack_load.active = Some(applied);
         }
     }
     /// A pack reload still up, for a test: its worker is done at once and
     /// nothing applies it, so the `LoadingOverlay` simply stays up.
     #[cfg(test)]
     pub(in crate::game) fn test_pack_reload(&mut self) {
-        self.pack_reload =
+        self.pack_load.active =
             Some(PackReload::spawn(ReloadKind::Selection, |_| Err("staged".into())).unwrap());
     }
     /// The render-thread half: the renderer on the new pack's textures, then
@@ -586,7 +577,7 @@ impl Game<'_> {
             level.portal_sections.clear();
             level.travel_sections.clear();
         }
-        self.options.resources = root.clone();
+        self.options.resources = root;
         self.mods.root_feature_flags = root_feature_flags;
         self.falling_vertices.get_mut().clear();
         self.pack = pack;
@@ -901,6 +892,10 @@ pub(super) struct PackReload {
     kind: ReloadKind,
     handle: Option<std::thread::JoinHandle<StageResult>>,
     pub(super) overlay: horizon_client::level_loading::ReloadOverlay,
+    /// A mod hiding this overlay keeps input live, including during fade-out.
+    pub(super) hidden: bool,
+    /// Only for the current frame; consumed by the HUD or cleared on the next frame.
+    pub(super) draw: Option<super::HudBatch>,
 }
 impl PackReload {
     /// Starts `stage` on its own thread and returns at once.
@@ -918,6 +913,8 @@ impl PackReload {
             kind,
             handle: Some(handle),
             overlay: Default::default(),
+            hidden: false,
+            draw: None,
         })
     }
     pub(super) fn kind(&self) -> ReloadKind {
@@ -1019,7 +1016,7 @@ mod tests {
             game.renderer = Some(renderer);
 
             game.spawn_pack_reload(ReloadKind::Selection).unwrap();
-            let mut pending = game.pack_reload.take().unwrap();
+            let mut pending = game.pack_load.active.take().unwrap();
             let staged = pending.handle.take().unwrap().join().unwrap().unwrap();
             game.apply_staged_pack(staged).unwrap();
 
@@ -1111,7 +1108,7 @@ mod tests {
                         // applying the staged textures (which would need a window/GPU).
                         let mut reload = |expected: Option<&str>| {
                             game.spawn_pack_reload(ReloadKind::Selection).unwrap();
-                            let mut pending = game.pack_reload.take().unwrap();
+                            let mut pending = game.pack_load.active.take().unwrap();
                             let staged = pending.handle.take().unwrap().join().unwrap().unwrap();
                             let layers = &staged.pack.render.sprite_layers;
                             for id in ["reload_boundary:block/oil_0", "reload_boundary:block/oil_1"]
@@ -1345,6 +1342,30 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_overlay_frame_and_a_replaced_reload_leave_no_stale_draw() {
+        let start = || PackReload::spawn(ReloadKind::Selection, |_| Err("staged".into())).unwrap();
+        let mut load = super::super::PackLoad {
+            active: Some(start()),
+            pending: true,
+            ..Default::default()
+        };
+        let active = load.active.as_mut().unwrap();
+        active.hidden = true;
+        active.draw = Some(super::super::HudBatch::scratch([1, 1]));
+        load.begin_frame();
+        assert!(load.take_draw().is_none());
+        assert!(!load.take_pending());
+
+        let _ = load.active.take().unwrap().handle.unwrap().join().unwrap();
+        assert!(load.take_pending());
+        assert!(!load.take_pending());
+        load.active = Some(start());
+        assert!(!load.active.as_ref().unwrap().hidden);
+        assert!(load.take_draw().is_none());
+        let _ = load.active.unwrap().handle.unwrap().join().unwrap();
+    }
+
+    #[test]
     fn reload_overlay_stages_follow_the_checkpoint_order() {
         use mod_api::ReloadOverlayStage;
         assert_eq!(reload_overlay_stage(0), ReloadOverlayStage::Preparing);
@@ -1367,7 +1388,7 @@ mod tests {
             assert!(!ScreensClientHost::reload_overlay_visible(game));
 
             let (release, blocked) = mpsc::channel::<()>();
-            game.pack_reload = Some(
+            game.pack_load.active = Some(
                 PackReload::spawn(ReloadKind::Selection, move |_| {
                     blocked.recv().unwrap();
                     Err("staged".into())
@@ -1382,7 +1403,7 @@ mod tests {
             // Release the worker and wait for it to finish; on a headless game,
             // drive_pack_reload clears the overlay once staging completes.
             release.send(()).unwrap();
-            wait_for_worker(game.pack_reload.as_ref().unwrap());
+            wait_for_worker(game.pack_load.active.as_ref().unwrap());
             game.drive_pack_reload();
             assert!(
                 !ScreensClientHost::reload_overlay_visible(game),
@@ -1394,7 +1415,7 @@ mod tests {
                 PackReload::spawn(ReloadKind::Selection, |_| Err("staged".into())).unwrap();
             let _ = fading.handle.take().unwrap().join().unwrap();
             fading.overlay.finish(Instant::now());
-            game.pack_reload = Some(fading);
+            game.pack_load.active = Some(fading);
             game.drive_pack_reload();
             assert!(
                 ScreensClientHost::reload_overlay_visible(game),
@@ -1402,7 +1423,8 @@ mod tests {
             );
 
             // Once the fade completes and drive_pack_reload clears the overlay, it is gone.
-            game.pack_reload
+            game.pack_load
+                .active
                 .as_mut()
                 .unwrap()
                 .overlay

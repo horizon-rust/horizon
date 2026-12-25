@@ -4,6 +4,7 @@
 //! and the dot sprites between them) and `LocatorBar`, the contextual bar
 //! that draws a dot per waypoint within 60 degrees of the view, with an
 //! arrow when it is above or below the screen.
+pub use crate::hud_layout::ContextualBar;
 use crate::hud_layout::{Blend, GuiDraw};
 use horizon_assets::animation::{AnimationClip, AnimationMetadata};
 use horizon_assets::resource_source::ResourceSource;
@@ -529,49 +530,6 @@ impl ClientWaypoints {
             ));
         }
         out
-    }
-}
-
-/// `Hud.ContextualInfo`: which bar sits above the hotbar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContextualBar {
-    Empty,
-    Experience,
-    Locator,
-    JumpableVehicle,
-}
-impl ContextualBar {
-    /// `Hud.nextContextualInfoState`: `recent_experience` is
-    /// `willPrioritizeExperienceInfo` (experience changed in the last 100
-    /// ticks), `jumping` is `willPrioritizeJumpInfo`. `experience_pinned`
-    /// is a mod's pin (`set_experience_bar_pinned`): it makes the experience
-    /// bar win over the locator bar, but is suppressed while the player
-    /// controls a jumpable vehicle, so the vanilla choice stands then.
-    pub fn next(
-        waypoints: bool,
-        jumpable_vehicle: bool,
-        jumping: bool,
-        has_experience: bool,
-        recent_experience: bool,
-        experience_pinned: bool,
-    ) -> Self {
-        if waypoints {
-            if jumpable_vehicle && jumping {
-                Self::JumpableVehicle
-            } else if has_experience
-                && (recent_experience || (experience_pinned && !jumpable_vehicle))
-            {
-                Self::Experience
-            } else {
-                Self::Locator
-            }
-        } else if jumpable_vehicle {
-            Self::JumpableVehicle
-        } else if has_experience {
-            Self::Experience
-        } else {
-            Self::Empty
-        }
     }
 }
 

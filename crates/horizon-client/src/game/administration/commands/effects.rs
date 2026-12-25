@@ -61,7 +61,7 @@ impl Game<'_> {
             return HandEnchant::Incompatible(
                 stack
                     .custom_name()
-                    .unwrap_or_else(|| self.pack.names.item(&stack.item).to_string()),
+                    .unwrap_or_else(|| self.pack.names.item(&stack.item)),
             );
         }
         stack.enchant(id, level.max(0) as u32);

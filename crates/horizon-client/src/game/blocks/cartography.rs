@@ -8,7 +8,10 @@ use super::{
     Game,
     maps::{MapData, map_id, shown_on_frame},
 };
-use horizon_client::{hud::HudBatch, items::ItemStack, menu::Maps};
+use horizon_client::{
+    hud::HudBatch,
+    menu::{Kind, Maps},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -64,26 +67,31 @@ impl Maps for LevelMaps {
 }
 
 impl Game<'_> {
-    /// The maps of `stacks` (loaded as needed) for a menu over this level.
-    pub(super) fn level_maps<'s>(
+    /// Only cartography needs map access without a usable source map.
+    pub(super) fn level_maps(
         &mut self,
-        stacks: impl IntoIterator<Item = &'s ItemStack>,
-    ) -> LevelMaps {
-        let ids: Vec<i32> = stacks.into_iter().filter_map(map_id).collect();
+        kind: Kind,
+        ids: impl IntoIterator<Item = i32>,
+    ) -> Option<LevelMaps> {
         let mut states = HashMap::new();
         for id in ids {
-            if let Some(m) = self.map(id) {
-                states.insert(id, (m.locked, m.scale));
+            if let std::collections::hash_map::Entry::Vacant(entry) = states.entry(id)
+                && let Some(m) = self.map(id)
+            {
+                entry.insert((m.locked, m.scale));
             }
+        }
+        if states.is_empty() && kind != Kind::Cartography {
+            return None;
         }
         let next_id = self.peek_map_id();
         let pool = self.map_id_pool();
-        LevelMaps {
+        Some(LevelMaps {
             states: RefCell::new(states),
             next_id: Cell::new(next_id),
             pool,
             made: RefCell::new(Vec::new()),
-        }
+        })
     }
 
     /// The scaled and locked copies a menu made (`level.setMapData`).
@@ -372,14 +380,45 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn inventory_stages_a_carried_map_but_only_publishes_an_accepted_lock() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.inventory[0] = Some(ItemStack::new("minecraft:paper", 1));
+            assert!(game.menu_session(|_, env, _| {
+                assert!(env.maps.is_none());
+                Some(false)
+            }));
+
+            let source = game.new_map_id(MapData::fresh(4.5, 4.5, 1, "minecraft:overworld"));
+            let mut input = ItemStack::new("minecraft:filled_map", 1);
+            input.data_mut().map_id = Some(source);
+            game.carried = Some(input);
+            for accepted in [false, true] {
+                let mut derived = None;
+                assert!(game.menu_session(|_, env, _| {
+                    let maps = env.maps.unwrap();
+                    assert_eq!(maps.state(source), Some((false, 1)));
+                    derived = maps.derive(source, false);
+                    Some(accepted)
+                }));
+                assert_eq!(
+                    game.map(derived.unwrap()).map(|m| (m.locked, m.scale)),
+                    accepted.then_some((true, 1))
+                );
+                assert!(!game.map(source).unwrap().locked);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn crafting_map_takes_use_real_saved_maps() {
-        use horizon_client::menu::{Env, Input, Kind, Menu};
+        use horizon_client::menu::{Env, Input, Menu};
         super::super::native_entity_refs::tests::with_game(|game| {
             for mode in [Input::Swap, Input::Pickup, Input::QuickMove] {
                 let source = game.new_map_id(MapData::fresh(4.5, 4.5, 0, "minecraft:overworld"));
                 let mut input = ItemStack::new("minecraft:filled_map", 1);
                 input.data_mut().map_id = Some(source);
-                let maps = game.level_maps([&input]);
+                let maps = game.level_maps(Kind::Crafting, [source]).unwrap();
                 let env = Env {
                     maps: Some(&maps),
                     ..game.menu_env()
@@ -416,6 +455,7 @@ mod tests {
 
     use super::*;
     use crate::game::maps::{Decoration, Key};
+    use horizon_client::items::ItemStack;
 
     fn close(a: [[f32; 2]; 4], b: [[f32; 2]; 4]) {
         for (a, b) in a.iter().zip(&b) {

@@ -39,8 +39,7 @@ pub fn declarations(game: &Path, explicit: &[&str]) -> Result<String, String> {
             }
             continue;
         }
-        let mut roots: Vec<_> = module_files(&path)
-            .map_err(|e| e.to_string())?
+        let mut roots: Vec<_> = module_files(&path)?
             .into_iter()
             .map(|name| (name.clone(), path.join(format!("{name}.rs"))))
             .collect();

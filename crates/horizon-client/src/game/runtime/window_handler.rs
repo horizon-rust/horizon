@@ -27,7 +27,7 @@ impl Game<'_> {
         if self.loading_overlay_preview_active() {
             return true;
         }
-        let keys = &self.loading_overlay_preview_input.keys;
+        let keys = &self.pack_load.preview_input.keys;
         if keys.is_empty() {
             return false;
         }
@@ -45,7 +45,7 @@ impl Game<'_> {
         if self.pad_synthetic_input() && matches!(event, WindowEvent::MouseInput { .. }) {
             return active;
         }
-        let input = &mut self.loading_overlay_preview_input;
+        let input = &mut self.pack_load.preview_input;
         if !active && input.keys.is_empty() && input.buttons.is_empty() {
             return false;
         }
@@ -904,7 +904,7 @@ mod tests {
                 game.options.headless = false;
                 game.native_client_setup(); // No renderer yet; the preview must not start.
                 assert!(matches!(
-                    game.loading_overlay_preview.get(),
+                    game.pack_load.preview.get(),
                     Some(LoadingOverlayPreview::Queued(_))
                 ));
                 let _event_loop = frame_scene(game);
@@ -943,7 +943,8 @@ mod tests {
                 // Move the monotonic start back rather than relying on scheduler sleep.
                 let duration = Duration::from_millis(u64::from(PREVIEW_MS));
                 let [middle, full] = [duration / 2, duration].map(|elapsed| {
-                    game.loading_overlay_preview
+                    game.pack_load
+                        .preview
                         .set(Some(LoadingOverlayPreview::Showing {
                             start: Instant::now() - elapsed,
                             duration,
@@ -967,10 +968,10 @@ mod tests {
                     .unwrap()
                 );
                 assert!(game.screen == Screen::Options);
-                assert!(game.loading_overlay_preview.get().is_none());
+                assert!(game.pack_load.preview.get().is_none());
                 assert!(game.loading_overlay_preview_takes(&press(ElementState::Released)));
                 assert!(!game.loading_overlay_preview_takes(&press(ElementState::Pressed)));
-                assert!(game.pack_reload.is_none());
+                assert!(game.pack_load.active.is_none());
                 assert!(Arc::ptr_eq(&game.pack.assets, &pack));
                 assert!(Arc::ptr_eq(&game.save, &save));
                 assert_eq!(game.player.as_ref().unwrap().position, position);
@@ -987,13 +988,13 @@ mod tests {
                     renderer.render(frame)
                 })
                 .unwrap();
-                assert!(game.loading_overlay_preview.get().is_none());
+                assert!(game.pack_load.preview.get().is_none());
                 assert_eq!(
                     heard.lock().unwrap().last().unwrap().0,
                     LoadingOverlayPhase::Reload
                 );
                 let started = Instant::now();
-                while game.pack_reload.is_some() {
+                while game.pack_load.active.is_some() {
                     assert!(started.elapsed() < Duration::from_secs(300));
                     std::thread::sleep(Duration::from_millis(20));
                     game.drive_pack_reload();

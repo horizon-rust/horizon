@@ -319,9 +319,7 @@ fn a_command_block_ban_keeps_the_name_it_was_created_with() {
             },
         )),
     );
-    let block_name = crate::game::commands::execute::capture_block_name(
-        horizon_client::text::Text::literal("AdminBlock"),
-    );
+    let block_name = Arc::new(horizon_client::text::Text::literal("AdminBlock"));
     // The issuing block is gone by the time the ban runs (a function's
     // first line destroyed it): a live lookup finds nothing there.
     game.world.block_entities.remove(&(0, 100, 0));

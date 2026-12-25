@@ -14,7 +14,11 @@ impl Game<'_> {
     }
     /// The title the server gave the menu it opened.
     pub(super) fn remote_menu_title_body(&self) -> Option<horizon_client::text::Text> {
-        if let Some(title) = self.remote.as_ref().and_then(|r| r.menu_title.clone()) {
+        if let Some(title) = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.menu_state.title.clone())
+        {
             return Some(title);
         }
         self.detached_menu()
@@ -41,7 +45,8 @@ impl Game<'_> {
             .ok()?;
         Some((
             rows,
-            r.menu_title
+            r.menu_state
+                .title
                 .clone()
                 .unwrap_or_else(horizon_client::text::Text::empty),
         ))

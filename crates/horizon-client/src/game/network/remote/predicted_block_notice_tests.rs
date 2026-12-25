@@ -290,7 +290,14 @@ fn non_op_creative_predicts_no_game_master_block_break() {
             game.ui.registries.permission = 0;
             game.predict_break([1, 64, 1], command_block, 7);
             assert_eq!(game.world.block(1, 64, 1), command_block);
-            assert!(game.remote.as_ref().unwrap().predictions.is_empty());
+            assert!(
+                game.remote
+                    .as_ref()
+                    .unwrap()
+                    .prediction
+                    .predictions
+                    .is_empty()
+            );
         },
     );
 }
@@ -344,7 +351,14 @@ fn attack_prediction_lights_redstone_ore_and_refusal_reverts() {
                 assert_eq!(game.world.block(1, 64, 1), lit, "{name} previews lit");
                 ack(game);
                 assert_eq!(game.world.block(1, 64, 1), ore, "{name} refusal reverts");
-                assert!(game.remote.as_ref().unwrap().predictions.is_empty());
+                assert!(
+                    game.remote
+                        .as_ref()
+                        .unwrap()
+                        .prediction
+                        .predictions
+                        .is_empty()
+                );
                 game.predict_redstone_ore_lit([1, 64, 1], ore, 7);
                 update(game, [1, 64, 1], lit);
                 ack(game);
@@ -353,7 +367,14 @@ fn attack_prediction_lights_redstone_ore_and_refusal_reverts() {
                     lit,
                     "{name} confirmed lit stays"
                 );
-                assert!(game.remote.as_ref().unwrap().predictions.is_empty());
+                assert!(
+                    game.remote
+                        .as_ref()
+                        .unwrap()
+                        .prediction
+                        .predictions
+                        .is_empty()
+                );
             }
         },
     );
@@ -391,7 +412,7 @@ fn predicted_break_updates_neighbour_shapes_and_reconciles_with_sequence() {
                 )]
             );
             {
-                let predictions = &game.remote.as_ref().unwrap().predictions;
+                let predictions = &game.remote.as_ref().unwrap().prediction.predictions;
                 assert_eq!(predictions.get(&[1, 64, 1]).map(|p| p.sequence), Some(7));
                 assert_eq!(predictions.get(&[2, 64, 1]).map(|p| p.sequence), Some(7));
             }
@@ -402,7 +423,14 @@ fn predicted_break_updates_neighbour_shapes_and_reconciles_with_sequence() {
             ack(game);
             assert_eq!(game.world.block(1, 64, 1), stone);
             assert_eq!(game.world.block(2, 64, 1), connected);
-            assert!(game.remote.as_ref().unwrap().predictions.is_empty());
+            assert!(
+                game.remote
+                    .as_ref()
+                    .unwrap()
+                    .prediction
+                    .predictions
+                    .is_empty()
+            );
 
             // Confirmation: server confirms both writes; ack leaves both settled without extra notices.
             game.predict_break([1, 64, 1], stone, 7);

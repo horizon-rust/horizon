@@ -168,7 +168,7 @@ fn menu_title_snapshot_tracks_open_replacement_and_close() {
             remote.set_menu_title(value.map(horizon_client::text::Text::literal));
             assert_eq!(
                 remote.menu_title_snapshot(),
-                remote.menu_title.try_into_api().unwrap().as_ref()
+                remote.menu_state.title.try_into_api().unwrap().as_ref()
             );
         }
     });
@@ -1509,9 +1509,7 @@ fn a_remote_mount_screen_with_nine_columns_keeps_every_chest_slot() {
 #[ignore = "daily"]
 fn a_servers_spawn_keeps_its_dimension_for_the_compass() {
     use super::super::native_entity_refs::tests::with_game;
-    use horizon_protocol::packets::play::{
-        Clientbound as C, GlobalPos, SetDefaultSpawnPosition,
-    };
+    use horizon_protocol::packets::play::{Clientbound as C, GlobalPos, SetDefaultSpawnPosition};
     with_game(|game| {
         let (_reader, _writer) = connect_menu_test(game);
         spawn_menu_test(game);
@@ -2138,7 +2136,7 @@ fn stock_click_predictions_match_loopback_packets_with_or_without_listener() {
                     item: Some(Stack::new(dirt, 3)),
                 }))
                 .unwrap();
-                game.remote.as_mut().unwrap().inventory_state_id = 17;
+                game.remote.as_mut().unwrap().menu_state.inventory_state_id = 17;
 
                 assert!(!game.click_open_inventory(Some(999), 0, Input::Pickup));
                 assert!(game.click_open_inventory(Some(0), 0, Input::Pickup));
@@ -2325,7 +2323,7 @@ fn client_menu_reads_follow_packets_and_lifetimes() {
         game.screen = Screen::Creative;
         assert!(!menu.click(game, &[pickup(36)]));
         game.screen = screen;
-        game.remote.as_mut().unwrap().inventory_state_id = 17;
+        game.remote.as_mut().unwrap().menu_state.inventory_state_id = 17;
         assert!(menu.click(game, &[pickup(36)]));
         let (id, body) = reader.recv().unwrap();
         let play::Serverbound::ContainerClick(sent) = play::Serverbound::decode(id, &body).unwrap()
@@ -4283,6 +4281,47 @@ fn client_epochs_follow_level_replacement_and_logout() {
         assert_ne!(game.native_lifecycle.epoch(), Some(replaced));
         game.client_logging_out();
         assert!(game.native_lifecycle.epoch().is_none());
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn replay_and_memory_connections_do_not_inherit_the_replaced_session() {
+    use super::super::native_entity_refs::tests::with_client_game;
+    use horizon_protocol::connection::Pipe;
+
+    with_client_game(|game| {
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "First").unwrap();
+        let first = game.remote.as_mut().unwrap();
+        first.menu_state.inventory_state_id = 17;
+        first.menu_state.menu_state_id = 8;
+        first.prediction.sequence = 42;
+        first.prediction.last_teleport_sequence = 40;
+        first.appearance.skins.insert(1, "skins/old".into());
+        first.brand = Some("old".into());
+
+        game.init_remote_for_replay().unwrap();
+        let replay = game.remote.as_ref().unwrap();
+        assert_eq!(replay.state_id_for(0), 0);
+        assert_eq!(replay.state_id_for(1), 0);
+        assert_eq!(replay.prediction.sequence, 0);
+        assert_eq!(replay.prediction.last_teleport_sequence, -1);
+        assert!(replay.appearance.skins.is_empty());
+        assert_eq!(
+            replay.profile,
+            horizon_client::studio::recorder::RECORDER_UUID
+        );
+        assert_eq!(replay.display_brand(), "horizon-studio");
+        assert!(replay.logged_in && !replay.external_server);
+
+        let (client, _next_server) = Pipe::pair();
+        game.connect_local(client, "Next").unwrap();
+        let next = game.remote.as_ref().unwrap();
+        assert!(!next.logged_in && !next.external_server);
+        assert_eq!(next.profile, 0);
+        assert_eq!(next.brand, None);
+        assert_eq!(next.display_brand(), "unknown");
     });
 }
 
@@ -7509,14 +7548,19 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
             slim: true,
             ..Textures::default()
         };
-        game.remote.as_mut().unwrap().skin_textures.insert(
-            npc_uuid,
-            super::StoredTextures {
-                textures: tex.clone(),
-                property: None,
-                verified: true,
-            },
-        );
+        game.remote
+            .as_mut()
+            .unwrap()
+            .appearance
+            .skin_textures
+            .insert(
+                npc_uuid,
+                super::StoredTextures {
+                    textures: tex.clone(),
+                    property: None,
+                    verified: true,
+                },
+            );
 
         let player_kind = game
             .remote
@@ -7671,8 +7715,8 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
             "container 0 sync must not clear carried item while container 2 is open"
         );
         let r = game.remote.as_ref().unwrap();
-        assert_eq!(r.inventory_state_id, 42);
-        assert_eq!(r.menu_state_id, 7);
+        assert_eq!(r.menu_state.inventory_state_id, 42);
+        assert_eq!(r.menu_state.menu_state_id, 7);
         let open_menu = game
             .local_player()
             .and_then(|p| p.container_menu(game))
@@ -8020,7 +8064,7 @@ fn listed_player_skins_read_the_resolved_and_default_models() {
         // `skin_slim`. 4 and 9 are still downloading: their defaults are slim
         // and wide. 5 has a resolved skin but is not listed, so it is not read.
         remote.listed = [1, 2, 3, 4, 9].into_iter().collect();
-        remote.skins = [
+        remote.appearance.skins = [
             (1, "skins/abc123".to_owned()),
             (2, "skins/def456".to_owned()),
             (3, "horizon/offline_skin".to_owned()),
@@ -8028,8 +8072,8 @@ fn listed_player_skins_read_the_resolved_and_default_models() {
         ]
         .into_iter()
         .collect();
-        remote.skin_slim = [1, 3].into_iter().collect();
-        remote.skin_textures.clear();
+        remote.appearance.skin_slim = [1, 3].into_iter().collect();
+        remote.appearance.skin_textures.clear();
         // Hat visibility is the tab entry's own state: 1 and 4 hide theirs, 2
         // shows its, and 3 and 9 have no tab entry yet, so they read shown.
         remote.tab_players.clear();
@@ -8464,7 +8508,12 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
         // where the player was.
         let target = [start.x + 3.0, 70.0, start.z];
         game.world
-            .set(target[0].floor() as i32, 69, target[2].floor() as i32, stone)
+            .set(
+                target[0].floor() as i32,
+                69,
+                target[2].floor() as i32,
+                stone,
+            )
             .unwrap();
         {
             let p = game.player.as_mut().unwrap();
@@ -8579,7 +8628,11 @@ fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
                 event.menu.state_id(host),
                 count(3),
                 count(4),
-                event.menu.carried(host).flatten().map(|stack| stack.count()),
+                event
+                    .menu
+                    .carried(host)
+                    .flatten()
+                    .map(|stack| stack.count()),
             ));
         }
     }

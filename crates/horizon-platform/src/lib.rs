@@ -152,6 +152,10 @@ pub mod mod_build {
 #[cfg(feature = "mod-package")]
 pub use horizon_mod_package as mod_package;
 
+/// The embedded game executable signature and its format-independent check.
+#[cfg(feature = "mod-package")]
+pub use horizon_mod_package::game_identity;
+
 /// Links supplied by installed products for their built-in mod entries.
 pub mod mod_links {
     pub use horizon_hooks::mod_links::{Links, register};

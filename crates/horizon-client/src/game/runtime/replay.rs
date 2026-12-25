@@ -1151,7 +1151,7 @@ impl Game<'_> {
             || self
                 .remote
                 .as_ref()
-                .is_some_and(|remote| remote.brand == "horizon-studio");
+                .is_some_and(|remote| remote.brand.as_deref() == Some("horizon-studio"));
         if !self.end_studio_replay() {
             return false;
         }

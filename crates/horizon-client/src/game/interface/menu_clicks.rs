@@ -646,18 +646,11 @@ impl Game<'_> {
                 .iter()
                 .flatten()
                 .chain(self.inventory.iter().flatten())
-                .chain(self.carried.iter())
-                .cloned()
+                .chain(carried.iter())
+                .filter_map(maps::map_id)
                 .collect::<Vec<_>>()
         })
-        .filter(|held| {
-            kind == Kind::Cartography
-                || held
-                    .iter()
-                    .filter_map(maps::map_id)
-                    .any(|id| self.map(id).is_some())
-        })
-        .map(|held| self.level_maps(&held));
+        .and_then(|ids| self.level_maps(kind, ids));
         let next_map = if merchant_open { self.peek_map_id() } else { 0 };
         let map_pool = if merchant_open {
             self.map_id_pool()

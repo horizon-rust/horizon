@@ -23,7 +23,7 @@ impl Game<'_> {
             || self.pending_entry.is_some()
             || self.integrated_starting.is_some()
             || self.pending_save.is_some()
-            || self.pack_reload.is_some()
+            || self.pack_load.active.is_some()
             || self.remote_screen_up()
         {
             return None;

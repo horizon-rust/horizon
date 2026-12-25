@@ -360,7 +360,7 @@ pub fn interact_selected<H>(
             if layers == 0 {
                 return pass();
             }
-            let mut cleaned = held.clone();
+            let mut cleaned = held;
             cleaned.count = 1;
             cleaned.data_mut().banner_patterns.pop();
             cleaned.tidy();

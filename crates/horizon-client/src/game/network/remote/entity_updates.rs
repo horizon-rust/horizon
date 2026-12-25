@@ -348,7 +348,7 @@ impl Game<'_> {
         );
         // BlockStatePredictionHandler.onTeleport: a prior prediction keeps its block, not its remembered player position.
         if let Some(r) = self.remote.as_mut() {
-            r.last_teleport_sequence = r.sequence;
+            r.prediction.last_teleport_sequence = r.prediction.sequence;
         }
         // The server's answer to a passage crossed (`cross_passage`), or any other.
         self.passages.crossing = None;

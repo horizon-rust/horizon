@@ -45,11 +45,15 @@ impl Game<'_> {
         }
         // As `/antidupe`: a silent source gets no output, and only a guest or the console asks
         // (not rcon, a command block, a command-block cart or an entity).
-        if self.command_source.is_some_and(|source| source.silent) {
+        if self
+            .command_source
+            .as_ref()
+            .is_some_and(|source| source.silent)
+        {
             return Ok(0);
         }
         let from_console = !self.rcon_source
-            && self.command_source.is_some_and(|source| {
+            && self.command_source.as_ref().is_some_and(|source| {
                 !source.origin_player && source.block.is_none() && source.cart.is_none()
             });
         if self.lan_acting.is_none() && !from_console {

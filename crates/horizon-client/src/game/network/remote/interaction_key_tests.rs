@@ -85,7 +85,7 @@ fn interaction_key_literal_matrix_preserves_actions_and_swing_independently() {
                     game.world.set(0, 63, 0, stone).unwrap();
                     game.world.set(0, 64, 0, lever).unwrap();
                     game.forced_hit = Some(hit());
-                    let before = game.remote.as_ref().unwrap().sequence;
+                    let before = game.remote.as_ref().unwrap().prediction.sequence;
                     let before_swings = game.swings_started;
                     if key == InteractionKey::Attack && attempt == InteractionAttempt::Press {
                         game.remote_start_attack();
@@ -104,7 +104,7 @@ fn interaction_key_literal_matrix_preserves_actions_and_swing_independently() {
                         game.remote_use(attempt);
                     }
                     assert_eq!(
-                        game.remote.as_ref().unwrap().sequence - before,
+                        game.remote.as_ref().unwrap().prediction.sequence - before,
                         actions + i32::from(hand == Hand::Off),
                         "{key:?} {hand:?} {attempt:?} cancel={cancel} swing={swing}"
                     );
@@ -201,9 +201,12 @@ fn no_listener_preserves_natural_swing_and_unsuccessful_use_stays_quiet() {
             game.world.set(0, 63, 0, stone).unwrap();
             game.world.set(0, 64, 0, lever).unwrap();
             game.forced_hit = Some(hit());
-            let sequence = game.remote.as_ref().unwrap().sequence;
+            let sequence = game.remote.as_ref().unwrap().prediction.sequence;
             game.remote_use(InteractionAttempt::Press);
-            assert_eq!(game.remote.as_ref().unwrap().sequence - sequence, 1);
+            assert_eq!(
+                game.remote.as_ref().unwrap().prediction.sequence - sequence,
+                1
+            );
             assert_eq!(game.swings_started, 1);
             assert_eq!(
                 game.remote.as_ref().unwrap().interaction_swing,
@@ -303,7 +306,7 @@ fn no_interaction_listener_attack_mining_offhand_and_pick() {
                 game.world.set(0, 63, 0, stone).unwrap();
                 game.world.set(0, 64, 0, stone).unwrap();
                 game.forced_hit = Some(hit());
-                let sequence = game.remote.as_ref().unwrap().sequence;
+                let sequence = game.remote.as_ref().unwrap().prediction.sequence;
                 let swings = game.swings_started;
                 match path {
                     0 => {
@@ -321,7 +324,7 @@ fn no_interaction_listener_attack_mining_offhand_and_pick() {
                     }
                 }
                 assert_eq!(
-                    game.remote.as_ref().unwrap().sequence - sequence,
+                    game.remote.as_ref().unwrap().prediction.sequence - sequence,
                     if path == 3 {
                         0
                     } else if path == 2 {

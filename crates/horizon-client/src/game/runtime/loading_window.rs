@@ -302,6 +302,18 @@ pub(super) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
     }
 }
 
+/// Per-launch inputs that travel with one resource load. Split players supply
+/// their own settings but share the host's already-applied reload listeners.
+pub(super) struct GameStart {
+    pub(super) vanilla_root: PathBuf,
+    pub(super) started: Instant,
+    pub(super) settings: Option<Settings>,
+    pub(super) pack_error: Option<String>,
+    pub(super) rest_loader: Option<WorldRestLoader>,
+    pub(super) cpu: CpuSource,
+    pub(super) client_applies: Vec<client_reload::PreparedClientReload>,
+}
+
 /// The post-load setup once the resources are ready: `Game::new` and the
 /// options, packs, mods, control socket, benchmark and world selection the
 /// old `run` did after loading. `None` means a harness or dedicated run
@@ -311,17 +323,19 @@ pub(super) fn start_game<'a>(
     pack: PackResources,
     gui: UiResources,
     options: Options,
-    pack_error: Option<String>,
     audio: Audio,
-    vanilla_root: PathBuf,
-    started: Instant,
-    rest_loader: Option<WorldRestLoader>,
-    settings: Option<Settings>,
-    prepared: Option<GameCpuResources>,
-    client_applies: Vec<client_reload::PreparedClientReload>,
-    entity_models: Option<Arc<horizon_client::mobs::EntityModelDocument>>,
+    start: GameStart,
 ) -> Result<Option<Game<'a>>> {
-    let handoff = prepared.is_some();
+    let GameStart {
+        vanilla_root,
+        started,
+        settings,
+        pack_error,
+        rest_loader,
+        cpu,
+        client_applies,
+    } = start;
+    let handoff = matches!(cpu, CpuSource::Prepared(_));
     let mut settings = match settings {
         Some(settings) => settings,
         None => Settings::load(&Game::options_path()),
@@ -332,9 +346,9 @@ pub(super) fn start_game<'a>(
     }
     // A synchronous launch has no handoff worker: build its CPU resources
     // here, from the same entity-model document the rest worker read.
-    let prepared = match prepared {
-        Some(prepared) => Some(prepared),
-        None => Some(GameCpuResources::load_for_side(
+    let prepared = match cpu {
+        CpuSource::Prepared(prepared) => *prepared,
+        CpuSource::Synchronous(entity_models) => GameCpuResources::load_for_side(
             &horizon_assets::resource_source::ResourceRoot::new(
                 options.resources.clone(),
                 packs::cache_dir(),
@@ -342,9 +356,9 @@ pub(super) fn start_game<'a>(
             ),
             entity_models.as_deref(),
             options.execution_role.is_logical_server(),
-        )?),
+        )?,
     };
-    let mut game = Game::new(res, pack, gui, options, settings, audio, prepared)?;
+    let mut game = Game::new(res, pack, gui, options, settings, audio, Some(prepared))?;
     // `new DebugRenderer()` refreshes its list.
     game.refresh_debug_renderers();
     game.rest_loader = rest_loader;

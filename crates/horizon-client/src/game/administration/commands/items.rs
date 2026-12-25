@@ -1641,8 +1641,10 @@ impl Game<'_> {
             json: &json,
             snbt: snbt.as_ref(),
         };
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
-        let view = source.entity.map(|t| self.entity_view_asked(t, &json));
+        let pos = self.source_position();
+        let view = self
+            .source_entity()
+            .map(|t| self.entity_view_asked(t, &json));
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as i64);
@@ -1676,7 +1678,7 @@ impl Game<'_> {
                                 Some(current),
                                 &mut rng,
                                 view.as_ref(),
-                                source.pos,
+                                pos,
                                 0,
                             )
                             .map(|mut s| {
@@ -1702,7 +1704,7 @@ impl Game<'_> {
                     Some(current.clone()),
                     &mut rng,
                     view.as_ref(),
-                    source.pos,
+                    pos,
                     0,
                 );
                 // CountingModifier: every slot set counts, changed or not;
@@ -1818,8 +1820,10 @@ impl Game<'_> {
                     json: &json,
                     snbt: snbt.as_ref(),
                 };
-                let source = self.command_source.unwrap_or_else(|| self.player_source());
-                let view = source.entity.map(|t| self.entity_view_asked(t, &json));
+                let pos = self.source_position();
+                let view = self
+                    .source_entity()
+                    .map(|t| self.entity_view_asked(t, &json));
                 let mut rng = horizon_core::random::LegacyRandom::new(0);
                 found = found
                     .into_iter()
@@ -1830,7 +1834,7 @@ impl Game<'_> {
                                 Some(s),
                                 &mut rng,
                                 view.as_ref(),
-                                source.pos,
+                                pos,
                                 0,
                             )
                         })

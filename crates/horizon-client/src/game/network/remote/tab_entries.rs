@@ -30,11 +30,11 @@ impl Remote {
         // The textures live rendering draws on them (`update_remote_skins`): the server's, with
         // the account's own filling the skin or cape the server names none of. The launcher's
         // offline skin and cape are images with no URL to keep.
-        let account = match &self.own_profile {
+        let account = match &self.appearance.own_profile {
             OwnProfile::Done(Some(t)) => Some(t),
             _ => None,
         };
-        let textures = match (self.skin_textures.get(&self.profile), account) {
+        let textures = match (self.appearance.skin_textures.get(&self.profile), account) {
             (Some(server), Some(account)) => {
                 let mut textures = server.textures.clone();
                 super::skins::fill_from_account(&mut textures, account);
@@ -61,7 +61,7 @@ impl Remote {
         self.listed
             .iter()
             .map(|uuid| {
-                let skin = self.skins.get(uuid).map_or_else(
+                let skin = self.appearance.skins.get(uuid).map_or_else(
                     || horizon_client::tab_list::default_skin(*uuid).to_owned(),
                     |skin| skin.clone(),
                 );
@@ -69,8 +69,8 @@ impl Remote {
                 // kept (`skin_slim`): the textures' `slim`, plus the local
                 // player's launcher offline skin and signed-in account skin,
                 // which `skin_textures` never holds.
-                let slim = match self.skins.get(uuid) {
-                    Some(_) => self.skin_slim.contains(uuid),
+                let slim = match self.appearance.skins.get(uuid) {
+                    Some(_) => self.appearance.skin_slim.contains(uuid),
                     None => skin.contains("/slim/"),
                 };
                 // The same per-player state `face` reads in the overlay. A listed

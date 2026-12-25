@@ -20,7 +20,7 @@ impl RotateHost for Game<'_> {
         self.target_rotation(target_of(entity))
     }
     fn source_anchored_eyes(&self) -> bool {
-        self.command_source.is_some_and(|s| s.eyes)
+        self.command_source.as_ref().is_some_and(|s| s.eyes)
     }
     fn entity_eye_height(&self, entity: EntityRef) -> f64 {
         self.target_eye_height(target_of(entity))

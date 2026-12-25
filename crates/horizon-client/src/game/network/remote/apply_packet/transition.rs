@@ -76,7 +76,7 @@ impl Game<'_> {
             r.own_synced = Default::default();
             r.exhaustion = None;
             // handleLogin makes a new ClientLevel: its predictions count from 0.
-            r.sequence = 0;
+            r.prediction.sequence = 0;
             // handleLogin: the new LocalPlayer starts at tickCount 0.
             r.own_tick_count = 0;
             r.hurt_feedback_tick = None;
@@ -204,7 +204,7 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut()
             && r.level != p.spawn.dimension
         {
-            r.sequence = 0;
+            r.prediction.sequence = 0;
         }
         self.portals.respawn_attributes.respawn(p.keep & 1 != 0);
         self.enter_respawn_level(&p, reason);

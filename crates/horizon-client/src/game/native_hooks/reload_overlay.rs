@@ -99,7 +99,6 @@ mod tests {
                     !frame_has_magenta(game),
                     "a listener that does not cancel shows the stock overlay, discarding its draw"
                 );
-                assert!(!game.reload_overlay_hidden);
                 assert!(
                     ScreensClientHost::reload_overlay_visible(game),
                     "the overlay is up while the listener declines"
@@ -122,14 +121,16 @@ mod tests {
                     frame_has_magenta(game),
                     "a cancelling listener's draw reaches the normal frame"
                 );
-                assert!(game.reload_overlay_hidden);
                 assert!(
                     !ScreensClientHost::reload_overlay_visible(game),
                     "a hidden overlay does not read as showing"
                 );
-                assert!(game.pack_reload.is_some(), "the reload itself is untouched");
+                assert!(
+                    game.pack_load.active.is_some(),
+                    "the reload itself is untouched"
+                );
 
-                game.pack_reload = None;
+                game.pack_load.active = None;
                 assert!(!frame_has_magenta(game));
                 assert_eq!(heard.lock().unwrap().len(), 2, "no reload, no hook");
             });

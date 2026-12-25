@@ -1519,8 +1519,8 @@ impl Game<'_> {
         if let Some(BlockEntity::Beacon(b)) =
             self.world.block_entities.get_mut(&(pos[0], pos[1], pos[2]))
         {
-            b.primary = primary.clone();
-            b.secondary = secondary.clone();
+            b.primary = primary;
+            b.secondary = secondary;
             select_sound = !b.sections.is_empty();
         }
         self.native_player_change_beacon_effect(player, &name, pos, primary_key, secondary_key);

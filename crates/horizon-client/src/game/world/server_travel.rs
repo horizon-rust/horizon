@@ -559,16 +559,7 @@ impl Game<'_> {
                     continue;
                 }
             }
-            let Some(host) = self.lan.as_mut() else {
-                return;
-            };
-            let mut portal = host.play.entry(conn).or_default().portal;
-            std::mem::swap(&mut self.portals.player, &mut portal);
             self.handle_server_portal(conn);
-            std::mem::swap(&mut self.portals.player, &mut portal);
-            if let Some(host) = self.lan.as_mut() {
-                host.play.entry(conn).or_default().portal = portal;
-            }
         }
     }
 
@@ -844,8 +835,25 @@ impl Game<'_> {
             .is_some()
     }
 
-    /// `Entity.handlePortal` for one player, whose portal state is in place.
+    /// Trips and mod callbacks need the whole game. Advance a copy of this guest's
+    /// state, then write it back only if the connection still has a play record.
     pub(super) fn handle_server_portal(&mut self, conn: u32) {
+        let Some(host) = self.lan.as_mut() else {
+            return;
+        };
+        let mut portal = host.play.entry(conn).or_default().portal;
+        self.advance_guest_portal(conn, &mut portal);
+        if let Some(play) = self.lan.as_mut().and_then(|host| host.play.get_mut(&conn)) {
+            play.portal = portal;
+        }
+    }
+
+    /// `Entity.handlePortal` for one guest.
+    fn advance_guest_portal(
+        &mut self,
+        conn: u32,
+        portal: &mut horizon_client::nether_portal::PortalState,
+    ) {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
@@ -875,7 +883,7 @@ impl Game<'_> {
                 .as_deref()
                 .is_some_and(|p| self.can_use_portal_of(p, riding, sleeping))
         {
-            self.portals.player.set_inside(pos, PLAYER_DELAY);
+            portal.set_inside(pos, PLAYER_DELAY);
         }
         // `ServerPlayer.showEndCredits`: the player stays out of the world while the
         // poem rolls, then PERFORM_RESPAWN takes it to its respawn point.
@@ -920,7 +928,7 @@ impl Game<'_> {
                 }
                 self.start_server_trip(conn, target, None, true);
                 self.trip_respawn(conn, respawn);
-                self.portals.player.cooldown = 10;
+                portal.cooldown = PLAYER_DELAY;
             }
             return;
         }
@@ -961,7 +969,7 @@ impl Game<'_> {
                 );
                 return;
             }
-            if self.portals.player.cooldown == 0 {
+            if portal.cooldown == 0 {
                 // EndPortalBlock.getPortalDestination: into the End from
                 // anywhere else, out of it to the player's own point, in the
                 // level the config names (`findRespawnPositionAndUseSpawnBlock`,
@@ -978,7 +986,7 @@ impl Game<'_> {
                 self.trip_respawn(conn, respawn);
             }
             // Entity.setAsInsidePortal while cooling down restarts the cooldown.
-            self.portals.player.cooldown = 10;
+            portal.cooldown = PLAYER_DELAY;
             return;
         }
         // EndGatewayBlock.entityInside: a gateway that is not cooling down
@@ -988,7 +996,7 @@ impl Game<'_> {
             && let Some(g) = gateway
             && self.gateway_available(g)
         {
-            if self.portals.player.cooldown == 0 {
+            if portal.cooldown == 0 {
                 let Some(player) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) else {
                     return;
                 };
@@ -1003,11 +1011,11 @@ impl Game<'_> {
                 }
             }
             if self.gateway_enter(g) {
-                if self.portals.player.cooldown == 0 {
+                if portal.cooldown == 0 {
                     self.start_gateway_trip(conn, g);
                 }
                 // setPortalCooldown: after the trip, or again while cooling down.
-                self.portals.player.cooldown = 10;
+                portal.cooldown = PLAYER_DELAY;
                 return;
             }
         }
@@ -1017,11 +1025,7 @@ impl Game<'_> {
             horizon_client::gamerules::vanilla::PLAYERS_NETHER_PORTAL_DEFAULT_DELAY
         };
         let transition = self.ui.rules.int_at(rule).max(0);
-        let Some(entry) = self
-            .portals
-            .player
-            .handle(!sleeping, transition, PLAYER_DELAY)
-        else {
+        let Some(entry) = portal.handle(!sleeping, transition, PLAYER_DELAY) else {
             return;
         };
         let plan = self.portal_plan(entry, at, dims.width, dims.height, true);
@@ -1031,7 +1035,7 @@ impl Game<'_> {
         if !self.server_player_travel_allowed(conn, plan.dim, TravelCause::NetherPortal) {
             // The processor already reached its threshold. Forget this attempt
             // so a canceled trip must complete a fresh portal wait before retrying.
-            self.portals.player.process = None;
+            portal.process = None;
             return;
         }
         self.start_server_trip(conn, plan.dim, Some(plan), false);
@@ -2569,14 +2573,16 @@ mod tests {
                         g.motion.as_mut().unwrap().set_health(0.0, false).unwrap();
                     }
                 });
-                game.portals.player.process = Some(horizon_client::nether_portal::Process {
+                let play = game.lan.as_mut().unwrap().play.entry(12).or_default();
+                play.portal.process = Some(horizon_client::nether_portal::Process {
                     entry: BlockPos::new(3, 64, 5),
                     time: 8,
                     inside: false,
                 });
                 game.handle_server_portal(12);
+                let state = game.lan.as_ref().unwrap().play[&12].portal;
                 assert_eq!(
-                    game.portals.player.process.unwrap().time,
+                    state.process.unwrap().time,
                     expected,
                     "body={body} dead={dead} sleeping={sleeping} riding={riding}"
                 );

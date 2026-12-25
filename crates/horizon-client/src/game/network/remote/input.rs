@@ -575,9 +575,9 @@ impl Game<'_> {
         let open = self.remote_menu().0;
         if let Some(r) = self.remote.as_mut() {
             if container == 0 {
-                r.inventory_state_id = state;
+                r.menu_state.inventory_state_id = state;
             } else if container == open {
-                r.menu_state_id = state;
+                r.menu_state.menu_state_id = state;
             }
         }
     }

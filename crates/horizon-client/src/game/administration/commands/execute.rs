@@ -10,7 +10,7 @@ use horizon_world::{heightmap::HeightmapType, worldgen::terrain::TerrainBlockSta
 /// `CommandSourceStack` fields Horizon models: the executing entity (None for
 /// the server), position, rotation, anchor, whether feedback is suppressed
 /// and the chain of `store` callbacks.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::game) struct Source {
     pub entity: Option<Target>,
     pub pos: [f64; 3],
@@ -36,32 +36,9 @@ pub(in crate::game) struct Source {
     pub block: Option<(i32, i32, i32)>,
     /// The command block minecart whose output this source is.
     pub cart: Option<u32>,
-    /// The issuing command block's name, captured when the source was
-    /// created (`BaseCommandBlock`'s constant names provider), interned in
-    /// `BLOCK_NAMES` so the source stays `Copy`: a function that destroys
-    /// or renames its block before banning still records the name the
-    /// block had when it issued the command.
-    pub block_name: Option<u32>,
-}
-
-/// The names command blocks have issued commands under, interned as
-/// `Source::block_name` indices. One entry per distinct name a performing
-/// block has had; a name is looked up only by the commands it issued.
-static BLOCK_NAMES: std::sync::Mutex<Vec<Text>> = std::sync::Mutex::new(Vec::new());
-
-/// Interns `name`, the name a command block source is created with.
-pub(in crate::game) fn capture_block_name(name: Text) -> u32 {
-    let mut names = BLOCK_NAMES.lock().unwrap();
-    if let Some(id) = names.iter().position(|held| *held == name) {
-        return id as u32;
-    }
-    names.push(name);
-    (names.len() - 1) as u32
-}
-
-/// The name interned as `id` by [`capture_block_name`].
-pub(in crate::game) fn captured_block_name(id: u32) -> Option<Text> {
-    BLOCK_NAMES.lock().unwrap().get(id as usize).cloned()
+    /// Constant names provider shared by this invocation's forks and functions.
+    /// A later rename or removal of the issuing block must not change attribution.
+    pub block_name: Option<std::sync::Arc<Text>>,
 }
 
 /// Whether what a `store` writes is the server's, not a level's: the scoreboard, bossbars and storage (the global
@@ -146,6 +123,13 @@ fn java_int(v: f64) -> i32 {
 }
 
 impl Game<'_> {
+    /// An independent stack for a nested command or delayed response.
+    pub(in crate::game) fn owned_command_source(&self) -> Source {
+        self.command_source
+            .clone()
+            .unwrap_or_else(|| self.player_source())
+    }
+
     /// The source a command typed by the player starts from.
     pub(in crate::game) fn player_source(&self) -> Source {
         Source {
@@ -474,11 +458,12 @@ impl Game<'_> {
         source: Source,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        let dimension = source.dimension;
         let previous = self.command_source.replace(source);
         // Opening a level can call mods after the swap, before it returns.
         let mut back = Some(self.dim);
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            back = self.enter_command_level(source.dimension);
+            back = self.enter_command_level(dimension);
             f(self)
         }));
         if let Some(back) = back {
@@ -491,7 +476,7 @@ impl Game<'_> {
     /// which `with_source` puts in place), the console's Overworld, or the
     /// acting body's level.
     pub(super) fn source_level(&self) -> Dim {
-        match self.command_source.and_then(|s| s.level) {
+        match self.command_source.as_ref().and_then(|s| s.level) {
             Some(level) => level,
             None if self.source_entity().is_none() => Dim::Overworld,
             None => self.dim,
@@ -606,7 +591,7 @@ impl Game<'_> {
     /// Run a leaf command and report its outcome to the `store` callbacks.
     pub(in crate::game) fn run_leaf(&mut self, id: &str, ctx: &Context) -> R<i32> {
         self.exec.callback = None;
-        let store = self.command_source.and_then(|s| s.store);
+        let store = self.command_source.as_ref().and_then(|s| s.store);
         // Not through `execute_command`, whose frame a recursing function would keep at
         // every level.
         let result = if id == "function" {
@@ -767,7 +752,7 @@ impl Game<'_> {
             self.ui
                 .rules
                 .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_FORKS) as usize;
-        let mut sources = vec![self.command_source.unwrap_or_else(|| self.player_source())];
+        let mut sources = vec![self.owned_command_source()];
         let mut c = ctx;
         // A fork modifier (as, at, positioned as, rotated as, facing entity,
         // on, a non-terminal if/unless) makes later errors silent
@@ -846,10 +831,10 @@ impl Game<'_> {
                     // A test on what another game holds (another region's blocks, the server's scores): the
                     // rest of the chain runs there, from this test, with the one source it has now
                     // (region_scatter.rs).
-                    if let [s] = sources[..]
-                        && let Some(home) = self.with_source(s, |g| g.test_home(c))?
+                    if let [s] = sources.as_slice()
+                        && let Some(home) = self.with_source(s.clone(), |g| g.test_home(c))?
                     {
-                        self.with_source(s, |g| g.route_test_out(home, c));
+                        self.with_source(s.clone(), |g| g.route_test_out(home, c));
                         return Ok(0);
                     }
                     if c.child.is_none() {
@@ -862,7 +847,8 @@ impl Game<'_> {
                         // silent and drops its source (`handleError` with
                         // `forked`); one that is not a `CommandSyntaxException`
                         // still reaches `Commands.performCommand`.
-                        let (keep, _) = match self.with_source(s, |g| g.condition(c, want)) {
+                        let (keep, _) = match self.with_source(s.clone(), |g| g.condition(c, want))
+                        {
                             Ok(v) => v,
                             Err(e) if !e.unexpected => continue,
                             Err(e) => return Err(e),
@@ -891,7 +877,7 @@ impl Game<'_> {
                     };
                     let mut next = Vec::new();
                     for s in sources {
-                        let new = self.with_source(s, |g| g.modify(word, c, s))?;
+                        let new = self.with_source(s.clone(), |g| g.modify(word, c, s))?;
                         if next.len() + new.len() >= fork_limit {
                             return fork_limit_reached(forked, fork_limit);
                         }
@@ -925,7 +911,7 @@ impl Game<'_> {
         let mut failure: Option<CommandError> = None;
         for s in sources {
             self.exec.callback = None;
-            let (keep, count) = match self.with_source(s, |g| g.condition(c, want)) {
+            let (keep, count) = match self.with_source(s.clone(), |g| g.condition(c, want)) {
                 Ok(v) => v,
                 Err(e) => {
                     self.deliver(s.store, false, 0);
@@ -949,8 +935,9 @@ impl Game<'_> {
                 } else {
                     Text::translate("commands.execute.conditional.pass", &[])
                 };
+                let store = s.store;
                 self.with_source(s, |g| g.feedback(message));
-                self.deliver(s.store, true, n);
+                self.deliver(store, true, n);
                 total += n;
             } else {
                 self.deliver(s.store, false, 0);
@@ -1020,7 +1007,7 @@ impl Game<'_> {
                 .into_iter()
                 .map(|t| Source {
                     entity: Some(t),
-                    ..s
+                    ..s.clone()
                 })
                 .collect(),
             "at" => targets(self)?
@@ -1033,7 +1020,7 @@ impl Game<'_> {
                         rot: self.target_rotation(t),
                         dimension: level,
                         level: (level != self.dim).then_some(level),
-                        ..s
+                        ..s.clone()
                     })
                 })
                 .collect(),
@@ -1044,7 +1031,7 @@ impl Game<'_> {
                     // resets it to the feet).
                     Some(Source {
                         pos: self.target_position(t)?,
-                        ..s
+                        ..s.clone()
                     })
                 })
                 .collect(),
@@ -1076,7 +1063,7 @@ impl Game<'_> {
                 .into_iter()
                 .map(|t| Source {
                     rot: self.target_rotation(t),
-                    ..s
+                    ..s.clone()
                 })
                 .collect(),
             "rotated" => {
@@ -1097,7 +1084,7 @@ impl Game<'_> {
                         } else {
                             p[1]
                         };
-                        Some(self.facing(s, [p[0], y, p[2]]))
+                        Some(self.facing(s.clone(), [p[0], y, p[2]]))
                     })
                     .collect()
             }
@@ -1359,7 +1346,7 @@ impl Game<'_> {
             .filter(|t| self.target_position(*t).is_some() && !self.player_body_removed(*t))
             .map(|t| Source {
                 entity: Some(t),
-                ..s
+                ..s.clone()
             })
             .collect()
     }
@@ -1620,14 +1607,20 @@ impl Game<'_> {
             let p = self
                 .coords(c, "pos")
                 .map(|co| co.block(self.source_position(), self.source_rotation()));
-            let dimension = self.command_source.map_or(self.dim, |s| s.dimension);
+            let dimension = self
+                .command_source
+                .as_ref()
+                .map_or(self.dim, |s| s.dimension);
             return Ok(flag(
                 dimension == self.dim
                     && p.is_some_and(|p| self.command_chunk_loaded(p[0] >> 4, p[2] >> 4)),
             ));
         }
         if c.has("dimension") {
-            let dimension = self.command_source.map_or(self.dim, |s| s.dimension);
+            let dimension = self
+                .command_source
+                .as_ref()
+                .map_or(self.dim, |s| s.dimension);
             return Ok(flag(matches!(c.get("dimension"), Some(Arg::Resource(d))
                 if d.as_str() == dimension.id())));
         }

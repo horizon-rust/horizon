@@ -2662,7 +2662,7 @@ impl Game<'_> {
             if same {
                 continue;
             }
-            let edits = want.clone();
+            let edits = want;
             let removals: Vec<String> = candidate_ids
                 .iter()
                 .filter(|cid| !edits.iter().any(|m| m.id() == cid.as_str()))
@@ -2949,7 +2949,8 @@ impl Game<'_> {
             self.armor_stand_items(
                 a,
                 &|name| part_matrix(model, base, &poses, name, 0.0),
-                packed, far,
+                packed,
+                far,
                 skin.as_deref_mut(),
                 out,
             );

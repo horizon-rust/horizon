@@ -23,24 +23,7 @@ fn walk_every_guest(game: &mut Game<'_>) {
         if game.on_server_trip(conn) {
             continue;
         }
-        let mut portal = game
-            .lan
-            .as_mut()
-            .unwrap()
-            .play
-            .entry(conn)
-            .or_default()
-            .portal;
-        std::mem::swap(&mut game.portals.player, &mut portal);
         game.handle_server_portal(conn);
-        std::mem::swap(&mut game.portals.player, &mut portal);
-        game.lan
-            .as_mut()
-            .unwrap()
-            .play
-            .entry(conn)
-            .or_default()
-            .portal = portal;
     }
 }
 

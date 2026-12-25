@@ -127,7 +127,7 @@ fn console_guest_vehicle_relation_uses_the_registered_rider() {
                 })
                 .unwrap()
             } else {
-                game.execute_line(&format!("ride Alice mount {pig_uuid}"), source)
+                game.execute_line(&format!("ride Alice mount {pig_uuid}"), source.clone())
                     .unwrap()
             };
             assert_eq!(
@@ -142,8 +142,9 @@ fn console_guest_vehicle_relation_uses_the_registered_rider() {
             );
             assert_eq!(actual.vehicle, Some(pig_id));
             assert!(game.player.is_none() && game.riding.is_none());
-            let from_console =
-                game.with_source(source, |g| query(g, &format!("{phase}_console"), relation));
+            let from_console = game.with_source(source.clone(), |g| {
+                query(g, &format!("{phase}_console"), relation)
+            });
             let from_player = game
                 .for_player(Target::Guest(2), |g| {
                     assert_eq!(g.lan_acting, Some(2));
@@ -161,7 +162,8 @@ fn console_guest_vehicle_relation_uses_the_registered_rider() {
             );
             observed.push((from_console, from_player));
             let dismounted = if player_mount {
-                game.execute_line("ride Alice dismount", source).unwrap()
+                game.execute_line("ride Alice dismount", source.clone())
+                    .unwrap()
             } else {
                 game.for_player(Target::Guest(2), |g| {
                     g.execute_line("ride @s dismount", g.player_source())
@@ -172,7 +174,7 @@ fn console_guest_vehicle_relation_uses_the_registered_rider() {
             assert_eq!(dismounted, 1);
             assert_eq!(game.command_guest(2).unwrap().vehicle, None);
             assert_eq!(
-                game.with_source(source, |g| query(
+                game.with_source(source.clone(), |g| query(
                     g,
                     &format!("{phase}_console_empty"),
                     relation

@@ -231,19 +231,13 @@ impl Game<'_> {
         .then(|| {
             let g = &self.lan.as_ref().unwrap().hub.guests[gi];
             (0..menu.slot_count())
-                .filter_map(|s| menu.slot(s).cloned())
-                .chain(g.inventory.iter().flatten().cloned())
-                .chain(g.carried.clone())
+                .filter_map(|s| menu.slot(s))
+                .chain(g.inventory.iter().flatten())
+                .chain(g.carried.iter())
+                .filter_map(super::maps::map_id)
                 .collect::<Vec<_>>()
         })
-        .filter(|held| {
-            menu.kind() == Kind::Cartography
-                || held
-                    .iter()
-                    .filter_map(super::maps::map_id)
-                    .any(|id| self.map(id).is_some())
-        })
-        .map(|held| self.level_maps(&held));
+        .and_then(|ids| self.level_maps(menu.kind(), ids));
         let host = self.lan.as_ref()?;
         // `ArmorSlot.mayPlace` asks the parts with the game as `Host`: the menu is the guest's own.
         let parts = self.menu_can_equip();

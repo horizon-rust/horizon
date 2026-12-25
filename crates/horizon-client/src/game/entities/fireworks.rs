@@ -751,22 +751,26 @@ impl Game<'_> {
         let mut attack =
             attacker.map_or_else(Default::default, |who| self.attack_of_who(Some(who)));
         attack.projectile = Some(rocket as i32);
+        let mut dealt = horizon_client::mobs::DealtStats::default();
         for &(id, amount) in hits {
             if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
-                let hurt = m.damage(
+                let hurt = m.damage_with(
                     crate::game::entity::damage_level_of!(self, &attack),
                     amount,
                     Damage::fireworks(attacker, at),
+                    None,
                 );
+                dealt += hurt.dealt;
                 self.settle_creaking_hurt(id);
                 // LivingEntity.hurtServer: a player's rocket makes them the
                 // last player to hurt it (`setLastHurtByPlayer`), so its death
                 // message names them and their item.
-                if hurt && attacker == Some(Who::Player) {
+                if hurt.reported && attacker == Some(Who::Player) {
                     self.remember_mob_player_credit(id);
                 }
             }
         }
+        self.award_dealt_stats(dealt);
     }
     /// The owner as `rocket_targets` names it: a guest by their entity id.
     fn rocket_owner(&self, r: &Rocket) -> Option<Who> {

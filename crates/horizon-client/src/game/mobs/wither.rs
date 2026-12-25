@@ -226,13 +226,15 @@ impl Game<'_> {
                 let mut survived_hit = false;
                 let killed = match self.mobs.iter_mut().find(|m| m.id == id) {
                     Some(m) => {
-                        let hit = m.damage(
+                        let hit = m.damage_with(
                             crate::game::entity::damage_level_of!(self, scoped),
                             amount,
                             source,
+                            None,
                         );
-                        survived_hit = hit && m.alive();
-                        hit && !m.alive()
+                        survived_hit = hit.reported && m.alive();
+                        self.settle_dealt_stats_of(p.guest, hit.dealt);
+                        hit.reported && !survived_hit
                     }
                     None => false,
                 };

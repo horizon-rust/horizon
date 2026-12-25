@@ -774,7 +774,7 @@ mod global_mouse_tests {
                 "the press is still tracked as the drag button"
             );
 
-            game.pack_reload = None;
+            game.pack_load.active = None;
             game.handle_window_event_inner(
                 &Loop,
                 mouse(ElementState::Pressed, MouseButton::Other(6)),
@@ -786,7 +786,7 @@ mod global_mouse_tests {
         });
     }
 
-    /// A mod that hid the overlay in `reload_overlay` (`reload_overlay_hidden`,
+    /// A mod that hid the overlay in `reload_overlay` (the active reload's flag,
     /// set on the last frame it was consulted) keeps input live while the
     /// reload is still in flight: a mouse-bound global key fires as if the
     /// overlay were gone, drag/button tracking included.
@@ -796,7 +796,7 @@ mod global_mouse_tests {
         with_scratch_game(|game, _dir| {
             game.settings.keys.set("key.fullscreen", "key.mouse.7");
             game.test_pack_reload();
-            game.reload_overlay_hidden = true;
+            game.pack_load.active.as_mut().unwrap().hidden = true;
             let was = game.settings.fullscreen;
             game.handle_window_event_inner(
                 &Loop,
@@ -812,7 +812,7 @@ mod global_mouse_tests {
                 "the press is still tracked as the drag button"
             );
 
-            game.reload_overlay_hidden = false;
+            game.pack_load.active.as_mut().unwrap().hidden = false;
             assert!(game.reload_overlay_shown());
         });
     }

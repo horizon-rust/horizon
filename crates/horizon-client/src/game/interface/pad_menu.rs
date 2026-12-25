@@ -1994,7 +1994,7 @@ impl Game<'_> {
                         from,
                         generation: widgets::generation(),
                         tries: p.tries + 1,
-                        before: rects.clone(),
+                        before: rects,
                         amount: list_amount(&areas, &from),
                         ..p
                     });

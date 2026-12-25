@@ -568,16 +568,65 @@ pub(in crate::game) struct OwnSynced {
     pub inventory: bool,
 }
 
+struct BlockPrediction {
+    /// `BlockStatePredictionHandler.currentSequenceNr`: the level's, so a new level (a login,
+    /// another dimension) counts from 0 again.
+    sequence: i32,
+    /// `BlockStatePredictionHandler.lastTeleportSequence`: the sequence of the last
+    /// teleport, so a prediction made before it keeps its block but not its snap.
+    last_teleport_sequence: i32,
+    /// BlockStatePredictionHandler: blocks changed ahead of the server (a predicted break),
+    /// with what it remembers of each of them. Until the server acknowledges the
+    /// sequence its block updates only replace the remembered state; then the block
+    /// takes it.
+    predictions: HashMap<[i32; 3], Prediction>,
+}
+
+impl Default for BlockPrediction {
+    fn default() -> Self {
+        Self {
+            sequence: 0,
+            last_teleport_sequence: -1,
+            predictions: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MenuState {
+    /// The open menu's title as the server named it, with its styles.
+    title: Option<horizon_client::text::Text>,
+    title_snapshot: Option<Arc<mod_api::Text>>,
+    pub(in crate::game) inventory_state_id: i32,
+    pub(in crate::game) menu_state_id: i32,
+}
+
+#[derive(Default)]
+struct PlayerAppearance {
+    /// Each listed profile's unpacked `textures` property, with its raw
+    /// property for signature verification.
+    skin_textures: HashMap<u128, StoredTextures>,
+    /// Active skin and cape from the services profile when the server sent none.
+    own_profile: OwnProfile,
+    /// The skin texture each profile's players show, once its download is ready.
+    skins: HashMap<u128, String>,
+    /// The resolved skins that use the slim model (`PlayerSkin.model`): the
+    /// textures' `slim`, plus the local player's launcher offline skin and
+    /// signed-in account skin, which `skin_textures` never holds. Kept
+    /// alongside `skins` so `listed_player_skins` reads the model the game
+    /// draws, not the textures property.
+    skin_slim: std::collections::HashSet<u128>,
+    skins_revision: u64,
+    published_skins: Option<(usize, u128, u64, u64)>,
+}
+
 pub(super) struct Remote {
     pub(super) professions: Arc<horizon_client::mobs::villager::ResolvedProfessions>,
     pub session: Session,
     /// A network session, not the integrated server's memory connection or a replay.
     pub(super) external_server: bool,
-    pub brand: String,
-    /// A `Brand` event arrived: vanilla's `serverBrand` is non-null from then on, even when the
-    /// server sent an empty brand. The `"unknown"` placeholder in `brand` before that is internal
-    /// (the debug line, the perf link), never a received brand.
-    pub(super) brand_received: bool,
+    /// Vanilla's `serverBrand` is present even when the server sent an empty string.
+    pub(super) brand: Option<String>,
     pub(super) recipe_viewer: crate::game::recipe_book::ViewerChannels,
     /// This connection's configured feature flags, carried through reconfiguration.
     pub(super) features: std::sync::Arc<[String]>,
@@ -685,12 +734,7 @@ pub(super) struct Remote {
     /// ask this connection answers each finished batch with. One per
     /// connection, fresh with the listener.
     pub(super) chunk_batch: ChunkBatchSizeCalculator,
-    /// `BlockStatePredictionHandler.currentSequenceNr`: the level's, so a new level (a login,
-    /// another dimension) counts from 0 again.
-    sequence: i32,
-    /// `BlockStatePredictionHandler.lastTeleportSequence`: the sequence of the last
-    /// teleport, so a prediction made before it keeps its block but not its snap.
-    last_teleport_sequence: i32,
+    prediction: BlockPrediction,
     pub(super) position_sender: horizon_client::player_sync::PositionSender,
     /// Where the server still has the local player after a client mod moved it
     /// (`set_local_player_position`), until the next position report goes out: the base a
@@ -720,11 +764,6 @@ pub(super) struct Remote {
     /// The ClientInformation last sent (`Options.broadcastOptions` sends it
     /// again when a view distance, Chat, skin or Main Hand option changes).
     sent_info: horizon_protocol::packets::configuration::ClientInformation,
-    /// BlockStatePredictionHandler: blocks changed ahead of the server (a predicted break),
-    /// with what it remembers of each of them. Until the server acknowledges the
-    /// sequence its block updates only replace the remembered state; then the block
-    /// takes it.
-    predictions: HashMap<[i32; 3], Prediction>,
     /// The entities the level held when its `LocalPlayer` was added
     /// (`ClientLevel.addEntity` on login or respawn): `ClientLevel.tickEntities`
     /// ticks in the order entities were added, so these tick before the
@@ -735,11 +774,7 @@ pub(super) struct Remote {
     /// The crafting result slot of the open menu as the server last set it
     /// (`CraftingMenu.slotChangedCraftingGrid`): the client never computes it.
     pub(super) craft_result: Option<ItemStack>,
-    /// The open menu's title as the server named it, with its styles.
-    menu_title: Option<horizon_client::text::Text>,
-    menu_title_snapshot: Option<Arc<mod_api::Text>>,
-    pub(in crate::game) inventory_state_id: i32,
-    pub(in crate::game) menu_state_id: i32,
+    pub(super) menu_state: MenuState,
     use_target: Option<[i32; 3]>,
     /// A mod menu's extra data, kept for the `OpenScreen` of its window that
     /// follows (`horizon:menu_extra`).
@@ -838,21 +873,7 @@ pub(super) struct Remote {
     players: HashMap<u128, String>,
     /// `ClientPacketListener.playerInfoMap` as player-list entries, and which of them are listed.
     tab_players: HashMap<u128, horizon_client::tab_list::TabPlayer>,
-    /// Each listed profile's unpacked `textures` property, with its raw
-    /// property for signature verification.
-    skin_textures: HashMap<u128, StoredTextures>,
-    /// Active skin and cape from the services profile when the server sent none.
-    own_profile: OwnProfile,
-    /// The skin texture each profile's players show, once its download is ready.
-    skins: HashMap<u128, String>,
-    /// The resolved skins that use the slim model (`PlayerSkin.model`): the
-    /// textures' `slim`, plus the local player's launcher offline skin and
-    /// signed-in account skin, which `skin_textures` never holds. Kept
-    /// alongside `skins` so `listed_player_skins` reads the model the game
-    /// draws, not the textures property.
-    skin_slim: std::collections::HashSet<u128>,
-    skins_revision: u64,
-    published_skins: Option<(usize, u128, u64, u64)>,
+    appearance: PlayerAppearance,
     listed: std::collections::HashSet<u128>,
     /// `ClientboundLoginPacket.onlineMode`: the player list shows heads.
     pub(super) online_mode: bool,
@@ -2457,25 +2478,29 @@ pub(super) struct DetachedMenu {
 }
 
 impl Remote {
+    pub(super) fn display_brand(&self) -> &str {
+        self.brand.as_deref().unwrap_or("unknown")
+    }
+
     pub(in crate::game) fn state_id_for(&self, container: i32) -> i32 {
         if container == 0 {
-            self.inventory_state_id
+            self.menu_state.inventory_state_id
         } else {
-            self.menu_state_id
+            self.menu_state.menu_state_id
         }
     }
 
     pub(super) fn set_menu_title(&mut self, title: Option<horizon_client::text::Text>) {
-        self.menu_title_snapshot = title.try_into_api().ok().flatten().map(Arc::new);
-        self.menu_title = title;
+        self.menu_state.title_snapshot = title.try_into_api().ok().flatten().map(Arc::new);
+        self.menu_state.title = title;
     }
 
     pub(super) fn menu_title_snapshot(&self) -> Option<&mod_api::Text> {
-        self.menu_title_snapshot.as_deref()
+        self.menu_state.title_snapshot.as_deref()
     }
 
     pub(super) fn shared_menu_title_snapshot(&self) -> Option<Arc<mod_api::Text>> {
-        self.menu_title_snapshot.clone()
+        self.menu_state.title_snapshot.clone()
     }
 
     /// Resolve registry keys only when registries or the dimension change.
@@ -2585,6 +2610,7 @@ impl Remote {
             return;
         };
         for stored in self
+            .appearance
             .skin_textures
             .values_mut()
             .chain(self.level_player_textures.values_mut())

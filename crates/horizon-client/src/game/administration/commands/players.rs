@@ -69,7 +69,7 @@ impl Game<'_> {
     /// command typed by the player in place runs as them, the server
     /// console's as nobody.
     pub(in crate::game) fn source_entity(&self) -> Option<Target> {
-        match self.command_source {
+        match &self.command_source {
             Some(s) => s.entity,
             None => self.player.is_some().then_some(Target::Player),
         }
@@ -77,7 +77,7 @@ impl Game<'_> {
 
     /// [`implied_target`] for this command's source: the entity a command with no target acts on.
     pub(in crate::game) fn implied(&self, player_only: bool) -> super::R<Target> {
-        implied_target(self.command_source.map(|s| s.entity), player_only)
+        implied_target(self.command_source.as_ref().map(|s| s.entity), player_only)
             .map_err(|key| super::err(key, &[]))
     }
 
@@ -105,12 +105,12 @@ impl Game<'_> {
     /// (`origin_dimension`): `execute in` puts another level in place
     /// (`with_source`) while keeping the block and its origin, so the block
     /// at those coordinates in the level now in place is not the issuer.
-    pub(in crate::game) fn source_block_name(
+    pub(in crate::game) fn source_block_name<'a>(
         &self,
-        source: &super::execute::Source,
-    ) -> Option<Text> {
-        if let Some(id) = source.block_name {
-            return super::execute::captured_block_name(id);
+        source: &'a super::execute::Source,
+    ) -> Option<std::borrow::Cow<'a, Text>> {
+        if let Some(name) = source.block_name.as_deref() {
+            return Some(std::borrow::Cow::Borrowed(name));
         }
         let pos = source.block?;
         let world = if source.origin_dimension == self.dim {
@@ -120,7 +120,7 @@ impl Game<'_> {
         }?;
         match world.block_entities.get(&pos) {
             Some(horizon_client::containers::BlockEntity::CommandBlock(block)) => {
-                Some(block.name())
+                Some(std::borrow::Cow::Owned(block.name()))
             }
             _ => None,
         }
@@ -130,7 +130,7 @@ impl Game<'_> {
     /// command block's or minecart's own name when the source has no entity,
     /// or the server's.
     pub(in crate::game) fn source_display_name(&self) -> Text {
-        match self.command_source {
+        match &self.command_source {
             Some(source) => match source.entity {
                 Some(target) => self.target_name(target),
                 // A command another region sent is from the player who typed it there.
@@ -138,7 +138,8 @@ impl Game<'_> {
                     .remote_source_name()
                     .unwrap_or_else(|| self.server_name()),
                 None => self
-                    .source_block_name(&source)
+                    .source_block_name(source)
+                    .map(std::borrow::Cow::into_owned)
                     .or_else(|| {
                         source.cart.and_then(|id| {
                             self.carts
@@ -548,7 +549,7 @@ mod game_tests {
                 silent: false,
                 ..game.server_source()
             });
-            game.command_source = server;
+            game.command_source = server.clone();
             assert!(game.run_command("summon pig 4.5 200 4.5 {NoAI:1b}"));
             assert!(game.run_command("execute if entity @e[type=minecraft:pig]"));
             // As the pig, a bare `kill` kills the pig.

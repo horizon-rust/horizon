@@ -665,15 +665,16 @@ impl Loading {
             loaded.pack,
             gui,
             options,
-            pack_error,
             audio,
-            self.vanilla_root.clone(),
-            self.started,
-            loaded.rest_loader,
-            Some(self.settings.clone()),
-            loaded.game_cpu,
-            std::mem::take(&mut loaded.client_applies),
-            loaded.entity_models,
+            GameStart {
+                vanilla_root: self.vanilla_root.clone(),
+                started: self.started,
+                settings: Some(self.settings.clone()),
+                pack_error,
+                rest_loader: loaded.rest_loader,
+                cpu: loaded.game_cpu,
+                client_applies: std::mem::take(&mut loaded.client_applies),
+            },
         )?
         else {
             return Ok(None);

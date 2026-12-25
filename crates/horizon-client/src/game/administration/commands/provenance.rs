@@ -126,7 +126,11 @@ impl Game<'_> {
         if self.ui.registries.permission < level {
             return Err(unavailable());
         }
-        if self.command_source.is_some_and(|source| source.silent) {
+        if self
+            .command_source
+            .as_ref()
+            .is_some_and(|source| source.silent)
+        {
             return Ok(0);
         }
         let requester = if let Some(conn) = self.lan_acting {
@@ -140,7 +144,7 @@ impl Game<'_> {
                 uuid: guest.uuid,
             }
         } else if !self.rcon_source
-            && self.command_source.is_some_and(|source| {
+            && self.command_source.as_ref().is_some_and(|source| {
                 !source.origin_player && source.block.is_none() && source.cart.is_none()
             })
         {

@@ -395,7 +395,7 @@ impl Title {
             // EditWorldScreen opens the world after the backup, failed or not: through the
             // checks WorldOpenFlows still has to make.
             if let Some(stem_asked) = self.backup_then_open.take()
-                && let Action::Play { folder } = self.after_prompt(world.clone(), stem_asked)
+                && let Action::Play { folder } = self.after_prompt(world, stem_asked)
             {
                 self.open_request = Some(folder);
             }

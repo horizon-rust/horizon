@@ -39,7 +39,7 @@ impl Game<'_> {
             // snapshot right away so same-frame PlayerInfoRemove (NPCs)
             // does not drop its skin before rendering.
             if kind == "minecraft:player" {
-                match r.skin_textures.get(&p.uuid) {
+                match r.appearance.skin_textures.get(&p.uuid) {
                     Some(textures) => {
                         r.level_player_textures.insert(p.id, textures.clone());
                     }

@@ -74,26 +74,15 @@ impl Game<'_> {
         // `Registries::tags` has no `loot_tables`-style field to fall back to, so the
         // entry must carry the candidate tags (and the ids it would otherwise hide).
         let loot_table_tags = self.candidate_loot_table_tags(store);
-        let loot_table_ids = registries.loot_tables.clone();
         let entry = registries
             .by_registry
             .entry("minecraft:loot_table".into())
             .or_default();
         if entry.ids.is_empty() {
-            entry.ids = loot_table_ids;
+            entry.ids.clone_from(&registries.loot_tables);
         }
         entry.tags = loot_table_tags;
-        let entry = registries
-            .by_registry
-            .entry("minecraft:slot_source".into())
-            .or_default();
-        entry.ids = store.slot_sources.keys().cloned().collect();
-        entry.tags = store
-            .slot_source_tags
-            .keys()
-            .filter(|id| store.slot_source_tag(id).is_ok())
-            .cloned()
-            .collect();
+        super::project_slot_sources(store, &mut registries);
         registries
     }
 }

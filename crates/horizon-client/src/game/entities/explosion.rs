@@ -476,9 +476,12 @@ fn hurt_mob(
     hurtable: bool,
     cause: Option<horizon_client::mobs::Species>,
     (amount, mut source): (f32, horizon_client::mobs::Damage),
-) -> bool {
+) -> horizon_client::mobs::HurtOutcome {
+    if !hurtable {
+        return Default::default();
+    }
     source.attacker_species = cause;
-    hurtable && m.damage(level, amount, source)
+    m.damage_with(level, amount, source, None)
 }
 
 /// A blast's causing entity and its name (`Explosion.getIndirectSourceEntity`):
@@ -1385,9 +1388,10 @@ impl Game<'_> {
                 }
             }
         }
-        let recorded = self.player.as_ref().is_some_and(|p| {
-            super::combat::hit_recorded(p.events.get(events_before..), source_id)
-        });
+        let recorded = self
+            .player
+            .as_ref()
+            .is_some_and(|p| super::combat::hit_recorded(p.events.get(events_before..), source_id));
         self.combat.finish_hit(damage_type, recorded);
         // The blast's `hurtServer` attempt reached `removeEntitiesOnShoulder`
         // (offset 48) before any refusal, peaceful scaling included.
@@ -1661,6 +1665,7 @@ impl Game<'_> {
                     self.combat.attack().projectile_is_large_fireball;
             }
         }
+        let mut dealt = horizon_client::mobs::DealtStats::default();
         let mut destroyed_contents = Vec::new();
         let provenance = self.lan.as_ref().is_some_and(|lan| lan.hub.provenance_on());
         let mut gone = Vec::new();
@@ -1766,8 +1771,9 @@ impl Game<'_> {
                             cause,
                             (amount, source),
                         );
+                        dealt += hurt.dealt;
                         self.settle_creaking_hurt(victim);
-                        if hurt {
+                        if hurt.reported {
                             if source.attacker == Some(Who::Player) {
                                 let guest = damage_owner.2;
                                 if let Some(uuid) = attack.player_uuid {
@@ -1946,6 +1952,7 @@ impl Game<'_> {
                 self.blast_redirect_projectile(handle, center, diameter, &blast, &damage_owner);
             }
         }
+        self.settle_dealt_stats_of(damage_owner.2, dealt);
         // The original target walk is finished: released contents cannot be
         // hurt or pushed by the explosion that destroyed their container.
         self.spawn_destroyed_contents_observed(destroyed_contents, gone);

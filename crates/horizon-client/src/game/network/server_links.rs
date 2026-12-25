@@ -178,7 +178,7 @@ impl Game<'_> {
         if let Some(remote) = &self.remote {
             connection.push(("Is Local".into(), (!remote.external_server).to_string()));
             connection.push(("Server type".into(), server_type.into()));
-            connection.push(("Server brand".into(), remote.brand.clone()));
+            connection.push(("Server brand".into(), remote.display_brand().to_owned()));
         }
         let game_dir = std::env::current_dir().unwrap_or_default();
         let report = horizon_client::crash::save_disconnect_report(

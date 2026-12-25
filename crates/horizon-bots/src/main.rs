@@ -2278,7 +2278,7 @@ fn main() {
     );
     let launcher = {
         let (o, bots, until) = (o.clone(), bots.clone(), until.clone());
-        let bot_uuids = bot_uuids.clone();
+
         thread::spawn(move || {
             let mut handles = Vec::new();
             for (i, bot) in bots.iter().enumerate() {

@@ -151,7 +151,7 @@ impl Game<'_> {
     pub(super) fn cmd_teammsg(&mut self, ctx: &Context) -> R<i32> {
         // TeamMsgCommand.register: unlike a direct signed player command, the
         // dispatcher can have an entity source from `execute as`, or none at all.
-        let entity = match self.command_source {
+        let entity = match &self.command_source {
             Some(s) => s.entity,
             None => Some(Target::Player),
         };

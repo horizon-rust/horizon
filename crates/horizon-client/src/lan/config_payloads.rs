@@ -83,9 +83,7 @@ impl EngineChannels {
             return Ok(true);
         }
         if payload.channel == horizon_protocol::menu_extra::CHANNEL {
-            self.menu_extra_rev
-                .receive(&payload.data)
-                .map_err(|error| error.to_string())?;
+            self.menu_extra_rev.receive(&payload.data)?;
             return Ok(true);
         }
         if payload.channel == horizon_protocol::chunk_ref::CHANNEL {

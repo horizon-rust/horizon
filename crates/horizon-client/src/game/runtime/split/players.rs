@@ -1,6 +1,7 @@
 //! Players coming and going: joining (P1's world through memory, or P1's server) as a profile
 //! it picks (`split_profiles`), dropping out.
 use super::*;
+use crate::game::{CpuSource, GameStart};
 use horizon_client::{
     controller_notice::{Notice, NoticeId, Priority},
     gamepad::PadState,
@@ -529,17 +530,16 @@ impl Split<'_> {
                 pack,
                 gui,
                 options,
-                None,
                 audio,
-                vanilla_root,
-                Instant::now(),
-                None,
-                Some(settings),
-                None,
-                // The split guest shares P1's already-applied client reload
-                // listeners; it stages none of its own.
-                Vec::new(),
-                None,
+                GameStart {
+                    vanilla_root,
+                    started: Instant::now(),
+                    settings: Some(settings),
+                    pack_error: None,
+                    rest_loader: None,
+                    cpu: CpuSource::Synchronous(None),
+                    client_applies: Vec::new(),
+                },
             )
         })?;
         let renderer = build_renderer(

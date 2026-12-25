@@ -225,7 +225,8 @@ fn a_fast_fall_through_a_gateway_outside_the_end_is_caught() {
         "the fall swept through the gateway"
     );
     assert_eq!(
-        game.portals.player.cooldown, 10,
+        game.lan.as_ref().unwrap().play[&2].portal.cooldown,
+        10,
         "the gateway started the player's portal cooldown"
     );
     assert!(
@@ -245,7 +246,8 @@ fn a_fast_fall_through_a_gateway_outside_the_end_is_caught() {
         game.handle_server_portal(2);
     }
     assert_eq!(
-        game.portals.player.cooldown, 0,
+        game.lan.as_ref().unwrap().play[&2].portal.cooldown,
+        0,
         "the fall through the gateway is swept once, not every tick"
     );
     drop(game);

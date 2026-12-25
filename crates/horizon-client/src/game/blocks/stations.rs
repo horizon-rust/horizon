@@ -932,7 +932,7 @@ impl Game<'_> {
         // `BundleItem.overrideOtherStackedOnMe`: a click on a bundle in
         // the slot. `allowModification` is the slot's rules for a mount
         // slot (`mayPlace`); `mayPickup` always holds here.
-        let Some(mut bundle) = other.clone() else {
+        let Some(mut bundle) = other else {
             return false;
         };
         let Some(mut contents) = Contents::of(items, &bundle) else {

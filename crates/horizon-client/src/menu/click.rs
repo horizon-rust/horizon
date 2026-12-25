@@ -524,7 +524,7 @@ impl Menu {
                         }
                     } else if clicked.same_item_same_components(&carried) {
                         let room = Self::max_stack(env, &carried).saturating_sub(carried.count);
-                        self.state.carried = Some(carried.clone());
+                        self.state.carried = Some(carried);
                         if let Some(mut taken) = self.try_remove(env, s, clicked.count, room) {
                             if let Some(c) = self.state.carried.as_mut() {
                                 c.count += taken.count;

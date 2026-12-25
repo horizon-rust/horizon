@@ -391,12 +391,9 @@ pub fn component_tag(v: &crate::server::json::Json) -> horizon_core::nbt::Tag {
             ),
             Json::String(s) => Tag::String(JavaString::from(s.as_str())),
             Json::Array(items) => list(items),
-            Json::Object(members) => Tag::compound(
-                members
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), value(v)))
-                    .collect::<Vec<_>>(),
-            ),
+            Json::Object(members) => {
+                Tag::compound(members.iter().map(|(k, v)| (k.as_str(), value(v))))
+            }
             Json::Null => Tag::String(JavaString::from("")),
         }
     }
@@ -422,21 +419,16 @@ pub fn component_tag(v: &crate::server::json::Json) -> horizon_core::nbt::Tag {
             {
                 return Tag::String(JavaString::from(text.as_str()));
             }
-            Tag::compound(
-                members
-                    .iter()
-                    .map(|(k, v)| {
-                        let tag = match k.as_str() {
-                            "extra" | "with" => match v {
-                                Json::Array(items) => list(items),
-                                other => value(other),
-                            },
-                            _ => value(v),
-                        };
-                        (k.as_str(), tag)
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            Tag::compound(members.iter().map(|(k, v)| {
+                let tag = match k.as_str() {
+                    "extra" | "with" => match v {
+                        Json::Array(items) => list(items),
+                        other => value(other),
+                    },
+                    _ => value(v),
+                };
+                (k.as_str(), tag)
+            }))
         }
         Json::String(s) | Json::Number(s) => Tag::String(JavaString::from(s.as_str())),
         Json::Bool(b) => Tag::String(JavaString::from(b.to_string().as_str())),
@@ -2559,7 +2551,7 @@ fn configure(
                 {
                     return Err(payload_disconnect(c, error));
                 }
-                break p.packs == vec![core.clone()];
+                break p.packs == [core];
             }
             cfg::Serverbound::CookieResponse(_) => {
                 return refuse_cookie_in_configuration(c, shared, user);

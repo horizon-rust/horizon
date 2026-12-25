@@ -39,6 +39,83 @@ pub(super) struct WeaponPostAttack {
     pub(super) hook_calls: Vec<(String, String, std::sync::Arc<horizon_core::nbt::Tag>, u32)>,
 }
 
+enum BuiltinAttack<'a> {
+    Ignite(&'a Value),
+    MobEffect(&'a Value),
+}
+
+impl<'a> BuiltinAttack<'a> {
+    fn classify(kind: &str, effect: &'a Value) -> Option<Self> {
+        match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+            "ignite" => Some(Self::Ignite(&effect["duration"])),
+            "apply_mob_effect" => Some(Self::MobEffect(effect)),
+            _ => None,
+        }
+    }
+
+    fn select(self, level: u32, ignite: &mut f32, mob_effects: &mut Vec<(Value, u32)>) {
+        match self {
+            Self::Ignite(duration) => *ignite = ignite.max(level_value(duration, level)),
+            // Application mutates the game after the enchantment table borrow ends.
+            Self::MobEffect(effect) => mob_effects.push((effect.clone(), level)),
+        }
+    }
+}
+
+enum ProjectileAttack<'a> {
+    Builtin(BuiltinAttack<'a>),
+    Native(&'a str),
+}
+
+/// Only projectiles descend into `all_of`. Walk siblings in source order,
+/// keeping just the unfinished slices, not copies of their JSON subtrees.
+fn projectile_leaves(root: &Value) -> impl Iterator<Item = ProjectileAttack<'_>> {
+    let mut siblings = std::slice::from_ref(root);
+    let mut parents = Vec::new();
+    std::iter::from_fn(move || {
+        loop {
+            let Some((effect, rest)) = siblings.split_first() else {
+                siblings = parents.pop()?;
+                continue;
+            };
+            siblings = rest;
+            let Some(kind) = effect["type"].as_str() else {
+                continue;
+            };
+            if !kind.starts_with("minecraft:") && kind.contains(':') {
+                return Some(ProjectileAttack::Native(kind));
+            }
+            if kind.trim_start_matches("minecraft:") == "all_of" {
+                if let Some(children) = effect["effects"].as_array() {
+                    if !siblings.is_empty() {
+                        parents.push(siblings);
+                    }
+                    siblings = children;
+                }
+            } else if let Some(builtin) = BuiltinAttack::classify(kind, effect) {
+                return Some(ProjectileAttack::Builtin(builtin));
+            }
+        }
+    })
+}
+
+/// The first supported leaf triggers one requirements roll for the entire
+/// entry. Unsupported entries (e.g. Channeling's summon/sound) draw nothing.
+fn projectile_entry<'a>(
+    entry: &'a Value,
+    enchantments: &Enchantments,
+    level: u32,
+    ctx: &EffectContext<'_>,
+    random: &mut LegacyRandom,
+) -> Option<impl Iterator<Item = ProjectileAttack<'a>> + use<'a>> {
+    let mut leaves = projectile_leaves(&entry["effect"]).peekable();
+    leaves.peek()?;
+    entry
+        .get("requirements")
+        .is_none_or(|r| enchantments.condition(r, level, ctx, random))
+        .then_some(leaves)
+}
+
 /// Canonicalizes a bare mob kind id to `minecraft:<id>` while leaving already
 /// namespaced ids untouched.
 fn canonical_entity_id(id: &str) -> std::borrow::Cow<'_, str> {
@@ -97,11 +174,10 @@ pub(super) fn weapon_post_attack(
             } else if !include_builtin {
                 continue;
             } else {
-                match raw_type.strip_prefix("minecraft:").unwrap_or(raw_type) {
-                    "ignite" => Some(true),
-                    "apply_mob_effect" => Some(false),
-                    _ => continue,
-                }
+                let Some(builtin) = BuiltinAttack::classify(raw_type, e) else {
+                    continue;
+                };
+                Some(builtin)
             };
             let ok = effect
                 .get("requirements")
@@ -111,10 +187,8 @@ pub(super) fn weapon_post_attack(
             }
             if let Some(data) = native_data {
                 hook_calls.push((id.to_string(), raw_type.to_owned(), data.clone(), *level));
-            } else if builtin_kind == Some(true) {
-                ignite = ignite.max(level_value(&e["duration"], *level));
-            } else {
-                mob_effects.push((e.clone(), *level));
+            } else if let Some(builtin) = builtin_kind {
+                builtin.select(*level, &mut ignite, &mut mob_effects);
             }
         }
     }
@@ -945,33 +1019,32 @@ impl Game<'_> {
         let ownerless_trident_player_hit =
             matches!(victim, Who::Player) && direct == "minecraft:trident";
         let attacker_kind = match owner {
-            Some(Who::Player) => Some("minecraft:player".to_owned()),
+            Some(Who::Player) => Some("minecraft:player"),
             Some(Who::Mob(id)) => self
                 .mobs
                 .iter()
                 .find(|m| m.id == id && !m.removed)
-                .map(|m| m.kind.id.clone())
+                .map(|m| m.kind.id.as_str())
                 .or_else(|| {
                     self.dragon
                         .as_ref()
                         .filter(|d| ownerless_trident_player_hit && d.id == id)
-                        .map(|_| "minecraft:ender_dragon".to_owned())
+                        .map(|_| "minecraft:ender_dragon")
                 }),
             None => None,
         }
-        .or_else(|| ownerless_trident_player_hit.then(|| direct.to_owned()));
+        .or(ownerless_trident_player_hit.then_some(direct));
         let Some(attacker_kind) = attacker_kind else {
             return;
         };
         let (victim_index, victim_kind) = match victim {
-            Who::Mob(id) => match self.mob_index.find(&self.mobs, id) {
-                Some(i) => (Some(i), Some(self.mobs[i].kind.id.clone())),
-                None => (None, None),
-            },
-            Who::Player => (None, Some("minecraft:player".to_owned())),
-        };
-        let Some(victim_kind) = victim_kind else {
-            return;
+            Who::Mob(id) => {
+                let Some(i) = self.mob_index.find(&self.mobs, id) else {
+                    return;
+                };
+                (Some(i), self.mobs[i].kind.id.as_str())
+            }
+            Who::Player => (None, "minecraft:player"),
         };
         // `Enchantment.damageContext`: ORIGIN is the victim's position, as
         // the melee and mob loops supply it, so a `location_check` gate
@@ -987,8 +1060,8 @@ impl Game<'_> {
                 .map(|p| [p.position.x, p.position.y, p.position.z]),
         };
         let ctx = EffectContext {
-            this: Some(&victim_kind),
-            attacker: Some(&attacker_kind),
+            this: Some(victim_kind),
+            attacker: Some(attacker_kind),
             direct_attacker: Some(direct),
             is_direct: attacker_kind == direct,
             damage_type: Some(damage_type),
@@ -998,10 +1071,10 @@ impl Game<'_> {
         };
         let mut ignite = 0.0f32;
         let mut mob_effects = Vec::new();
-        let mut hook_calls: Vec<(String, String, std::sync::Arc<horizon_core::nbt::Tag>, u32)> =
-            Vec::new();
+        let mut hook_calls = Vec::new();
+        let enchantments = &world_stations!(self).enchantments;
         for (id, level) in weapon.all_enchantments().iter() {
-            let Some(def) = world_stations!(self).enchantments.get(id) else {
+            let Some(def) = enchantments.get(id) else {
                 continue;
             };
             for (effect_index, effect) in def.effects["minecraft:post_attack"]
@@ -1013,71 +1086,28 @@ impl Game<'_> {
                 if effect["enchanted"] != "attacker" || effect["affected"] != "victim" {
                     continue;
                 }
-                // An `all_of` holds its effects in order, under this entry's
-                // requirements: flatten it (depth-first) before filtering,
-                // so a wrapped ignite/apply_mob_effect still lands.
-                let mut leaves: Vec<Value> = Vec::new();
-                let mut pending = vec![effect["effect"].clone()];
-                while let Some(e) = pending.pop() {
-                    let is_all_of = e["type"].as_str().is_some_and(|t| {
-                        t.trim_start_matches("minecraft:") == "all_of"
-                            && (!t.contains(':') || t.starts_with("minecraft:"))
-                    });
-                    if is_all_of {
-                        let mut children: Vec<Value> = e["effects"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .cloned()
-                            .collect();
-                        children.reverse();
-                        pending.extend(children);
-                    } else {
-                        leaves.push(e);
-                    }
-                }
-                // Only the kinds this loop applies, in order; an entry with
-                // none (Channeling's summon/sound) draws no requirements.
-                let mut supported: Vec<(Value, String, bool)> = Vec::new();
-                for e in leaves {
-                    let kind_of = match e["type"].as_str() {
-                        Some(k) if k.contains(':') => k.to_owned(),
-                        Some(k) => format!("minecraft:{k}"),
-                        None => continue,
-                    };
-                    let own = !kind_of.starts_with("minecraft:");
-                    if !own
-                        && !matches!(&*kind_of, "minecraft:ignite" | "minecraft:apply_mob_effect")
-                    {
-                        continue;
-                    }
-                    supported.push((e, kind_of, own));
-                }
-                if supported.is_empty() {
+                let Some(leaves) =
+                    projectile_entry(effect, enchantments, *level, &ctx, &mut self.world.random)
+                else {
                     continue;
-                }
-                // The entry's requirements, once, against the world's
-                // enchantment tables (a world-only damage tag counts).
-                let mut random = self.world.random.clone();
-                let ok = effect.get("requirements").is_none_or(|r| {
-                    world_stations!(self)
-                        .enchantments
-                        .condition(r, *level, &ctx, &mut random)
-                });
-                self.world.random = random;
-                if !ok {
-                    continue;
-                }
-                for (e, kind_of, own) in supported {
-                    if own {
-                        if let Some(data) = def.native_post_attack.get(&effect_index) {
-                            hook_calls.push((id.to_string(), kind_of, data.clone(), *level));
+                };
+                for leaf in leaves {
+                    match leaf {
+                        ProjectileAttack::Builtin(builtin) => {
+                            builtin.select(*level, &mut ignite, &mut mob_effects);
                         }
-                    } else if kind_of == "minecraft:ignite" {
-                        ignite = ignite
-                            .max(horizon_client::enchant::level_value(&e["duration"], *level));
-                    } else {
-                        mob_effects.push((e, *level));
+                        ProjectileAttack::Native(kind) => {
+                            if matches!(victim, Who::Mob(_))
+                                && let Some(data) = def.native_post_attack.get(&effect_index)
+                            {
+                                hook_calls.push((
+                                    id.clone(),
+                                    kind.to_owned(),
+                                    data.clone(),
+                                    *level,
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -1789,12 +1819,11 @@ impl Game<'_> {
             return;
         };
         let (attacker_kind, held) = match self.mobs.iter().find(|m| m.id == attacker) {
-            Some(m) => (m.kind.id.clone(), f::item_stack(m, f::MAINHAND)),
+            Some(m) => (m.kind.id.as_str(), f::item_stack(m, f::MAINHAND)),
             None => return,
         };
         let Some(held) = held else { return };
         let victim_mob = &self.mobs[victim_index];
-        let kind = victim_mob.kind.id.clone();
         // `Enchantment.damageContext`: ORIGIN is the victim's position.
         let origin = [
             victim_mob.position.x,
@@ -1802,9 +1831,9 @@ impl Game<'_> {
             victim_mob.position.z,
         ];
         let ctx = EffectContext {
-            this: Some(&kind),
-            attacker: Some(&attacker_kind),
-            direct_attacker: Some(&attacker_kind),
+            this: Some(&victim_mob.kind.id),
+            attacker: Some(attacker_kind),
+            direct_attacker: Some(attacker_kind),
             damage_type: Some(damage_type),
             is_direct: true,
             items: Some(world_items!(self)),
@@ -1826,32 +1855,23 @@ impl Game<'_> {
                 if effect["enchanted"] != "attacker" || effect["affected"] != "victim" {
                     continue;
                 }
-                let kind_of = match e["type"].as_str() {
-                    Some(k) if k.contains(':') => k.to_owned(),
-                    Some(k) => format!("minecraft:{k}"),
-                    None => continue,
+                // Spear stabs only run direct built-ins. Mod-owned effects
+                // already ran in `mob_weapon_post_attack_on_mob`.
+                let Some(builtin) = e["type"]
+                    .as_str()
+                    .and_then(|kind| BuiltinAttack::classify(kind, e))
+                else {
+                    continue;
                 };
-                // Mod-owned `post_attack` effects already ran once in
-                // `mob_attacks_mob` (`mob_weapon_post_attack_on_mob`).
-                if !matches!(&*kind_of, "minecraft:ignite" | "minecraft:apply_mob_effect") {
-                    continue;
-                }
-                let mut random = self.world.random.clone();
-                let ok = effect.get("requirements").is_none_or(|r| {
-                    self.res
-                        .stations()
-                        .enchantments
-                        .condition(r, *level, &ctx, &mut random)
-                });
-                self.world.random = random;
-                if !ok {
-                    continue;
-                }
-                if kind_of == "minecraft:ignite" {
-                    ignite =
-                        ignite.max(horizon_client::enchant::level_value(&e["duration"], *level));
-                } else {
-                    mob_effects.push((e.clone(), *level));
+                if effect.get("requirements").is_none_or(|r| {
+                    self.res.stations().enchantments.condition(
+                        r,
+                        *level,
+                        &ctx,
+                        &mut self.world.random,
+                    )
+                }) {
+                    builtin.select(*level, &mut ignite, &mut mob_effects);
                 }
             }
         }
@@ -3650,6 +3670,60 @@ mod tests {
         assert_eq!(repaired_and_left(5, 2, to_repair), (2, 3));
         // `minecraft:multiply` draws nothing: the level RNG is untouched.
         assert_eq!(random.next_long(), LegacyRandom::new(7).next_long());
+    }
+
+    #[test]
+    fn projectile_entries_roll_once_for_ordered_leaves_and_skip_unsupported_trees() {
+        use super::{EffectContext, ProjectileAttack, projectile_entry};
+        use serde_json::json;
+
+        let enchantments = Enchantments::default();
+        let ctx = EffectContext::default();
+        let mut random = LegacyRandom::new(73);
+        let mut expected = LegacyRandom::new(73);
+        let mut entry = json!({
+            "requirements": {"condition": "minecraft:random_chance", "chance": 1.0},
+            "effect": {"type": "all_of", "effects": [
+                {"type": "minecraft:summon_entity"},
+                {"type": "minecraft:all_of", "effects": [{"type": "play_sound"}]}
+            ]}
+        });
+        assert!(projectile_entry(&entry, &enchantments, 1, &ctx, &mut random).is_none());
+        assert_eq!(random.next_long(), expected.next_long());
+
+        entry["effect"]["effects"] = json!([
+            {"type": "apply_mob_effect", "to_apply": "minecraft:poison"},
+            {"type": "minecraft:all_of", "effects": [
+                {"type": "ignite", "duration": 3},
+                {"type": "example:mark"},
+                {"type": "minecraft:apply_mob_effect", "to_apply": "minecraft:weakness"}
+            ]},
+            {"type": "apply_mob_effect", "to_apply": "minecraft:slowness"}
+        ]);
+        let mut ignite = 0.0;
+        let mut effects = Vec::new();
+        let mut native = Vec::new();
+        for leaf in projectile_entry(&entry, &enchantments, 1, &ctx, &mut random).unwrap() {
+            match leaf {
+                ProjectileAttack::Builtin(b) => b.select(1, &mut ignite, &mut effects),
+                ProjectileAttack::Native(kind) => native.push((kind, effects.len())),
+            }
+        }
+        assert_eq!(ignite, 3.0);
+        assert_eq!(native, [("example:mark", 1)]);
+        assert_eq!(
+            effects
+                .iter()
+                .map(|(e, _)| e["to_apply"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "minecraft:poison",
+                "minecraft:weakness",
+                "minecraft:slowness"
+            ]
+        );
+        expected.next_float();
+        assert_eq!(random.next_long(), expected.next_long());
     }
 
     #[test]

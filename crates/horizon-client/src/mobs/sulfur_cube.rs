@@ -1078,10 +1078,12 @@ mod immune_tests {
             let mut m = cube(Some("minecraft:dirt"));
             let health = m.health;
             // `SulfurCube.hurtServer` returns true for these, though no health is lost.
-            assert!(m.damage(level, 1.0, Damage::of(kind)), "{kind:?}");
+            let hit = m.damage_with(level, 1.0, Damage::of(kind), None);
+            assert!(hit.reported && !hit.tail_ran, "{kind:?}");
             assert_eq!(m.health, health, "{kind:?}");
             let mut m = cube(None);
-            assert!(m.damage(level, 1.0, Damage::of(kind)), "{kind:?}");
+            let hit = m.damage_with(level, 1.0, Damage::of(kind), None);
+            assert!(hit.reported && hit.tail_ran, "{kind:?}");
             assert_eq!(m.health, health - 1.0, "{kind:?}");
         }
     }

@@ -1300,19 +1300,24 @@ mod crack_sound_tests {
         // Absorption I: max_absorption 4, which a hit clamps the amount to.
         m.add_effect("absorption", 600, 0);
         m.absorption = 4.0;
-        assert!(m.damage(level, 1.5, Damage::player([0.0, 0.0, 1.0])));
-        assert_eq!(m.dealt_absorbed, 15);
+        let source = Damage::player([0.0, 0.0, 1.0]);
+        let first = m.damage_with(level, 1.5, source, None);
+        assert!(first.reported);
         m.invulnerable = 0;
-        assert!(m.damage(level, 10.0, Damage::player([0.0, 0.0, 1.0])));
-        assert_eq!(m.dealt_absorbed, 15 + 25);
+        let second = m.damage_with(level, 10.0, source, None);
+        assert!(second.reported);
+        assert_eq!(first.dealt.absorbed, 15);
+        assert_eq!(second.dealt.absorbed, 25);
         m.invulnerable = 0;
-        m.damage(level, 2.0, Damage::player([0.0, 0.0, 1.0]));
-        assert_eq!(m.dealt_absorbed, 40);
+        assert_eq!(m.damage_with(level, 2.0, source, None).dealt.absorbed, 0);
         let mut other = golem();
         other.add_effect("absorption", 600, 0);
         other.absorption = 4.0;
-        other.damage(level, 1.5, Damage::of(crate::mobs::DamageKind::Generic));
-        assert_eq!(other.dealt_absorbed, 0);
+        let generic = Damage::of(crate::mobs::DamageKind::Generic);
+        assert_eq!(
+            other.damage_with(level, 1.5, generic, None).dealt.absorbed,
+            0
+        );
     }
     /// `LivingEntity.getDamageAfterMagicAbsorb`: what Resistance takes off a player's hit is
     /// credited in tenths; another attacker's hit credits nothing.
@@ -1323,13 +1328,17 @@ mod crack_sound_tests {
         let mut m = golem();
         // Resistance II takes 40%: 4 of a 10 hit.
         m.add_effect("minecraft:resistance", 600, 1);
-        assert!(m.damage(level, 10.0, Damage::player([0.0, 0.0, 1.0])));
-        assert_eq!(m.dealt_resisted, 40);
+        let hit = m.damage_with(level, 10.0, Damage::player([0.0, 0.0, 1.0]), None);
+        assert!(hit.reported);
+        assert_eq!(hit.dealt.resisted, 40);
         assert_eq!(m.health, 94.0);
         let mut other = golem();
         other.add_effect("minecraft:resistance", 600, 1);
-        other.damage(level, 10.0, Damage::of(crate::mobs::DamageKind::Generic));
-        assert_eq!(other.dealt_resisted, 0);
+        let generic = Damage::of(crate::mobs::DamageKind::Generic);
+        assert_eq!(
+            other.damage_with(level, 10.0, generic, None).dealt.resisted,
+            0
+        );
     }
     /// One hit of `amount` past the golem's hurt frames: how often it played
     /// `entity.iron_golem.damage`.

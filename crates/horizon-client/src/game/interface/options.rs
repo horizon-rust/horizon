@@ -313,14 +313,15 @@ impl Game<'_> {
     /// watcher).
     fn watch_pack_folder(&mut self) {
         if !self.ui.options.resource_packs_open() {
-            self.pack_folder = None;
+            self.pack_load.folder = None;
             return;
         }
         let now = std::time::Instant::now();
         if self
-            .pack_folder
+            .pack_load
+            .folder
             .as_ref()
-            .is_some_and(|(at, _)| now.duration_since(*at).as_secs_f32() < 1.0)
+            .is_some_and(|folder| now.duration_since(folder.checked_at).as_secs() == 0)
         {
             return;
         }
@@ -339,10 +340,14 @@ impl Game<'_> {
                 })
                 .collect();
         let changed = self
-            .pack_folder
+            .pack_load
+            .folder
             .as_ref()
-            .is_some_and(|(_, seen)| *seen != signature);
-        self.pack_folder = Some((now, signature));
+            .is_some_and(|folder| folder.entries != signature);
+        self.pack_load.folder = Some(super::PackFolder {
+            checked_at: now,
+            entries: signature,
+        });
         if changed {
             let infos = self.resource_pack_infos();
             self.ui.options.update_pack_infos(infos);

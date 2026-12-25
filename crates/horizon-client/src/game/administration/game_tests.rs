@@ -448,7 +448,7 @@ struct Runner {
 
 /// The command stack and its output source are different: `execute as`
 /// changes the actor, while the player who issued the command receives it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SummarySource {
     source: Source,
     recipient: Option<Target>,
@@ -603,7 +603,7 @@ impl Game<'_> {
     /// A block or cart source is no command-response recipient, so it
     /// keeps the console path.
     fn command_summary_source(&self) -> Option<SummarySource> {
-        let mut source = self.command_source.unwrap_or_else(|| self.player_source());
+        let mut source = self.owned_command_source();
         let recipient = if self.console_broadcast.is_some() {
             None
         } else {
@@ -1434,17 +1434,17 @@ impl Game<'_> {
             .count();
         let halt = runner.halt_on_error;
         if all_done {
-            let context = runner.summary_source;
+            let context = runner.summary_source.take();
             let out = &mut self.game_tests.outbox;
             out.push(summary_line(
-                context,
+                context.clone(),
                 Text::translate("commands.test.summary", &[number(total as i32)])
                     .with_color(text::WHITE),
                 true,
             ));
             if failed_required > 0 {
                 out.push(summary_line(
-                    context,
+                    context.clone(),
                     Text::translate(
                         "commands.test.summary.failed",
                         &[number(failed_required as i32)],
@@ -1454,7 +1454,7 @@ impl Game<'_> {
                 ));
             } else {
                 out.push(summary_line(
-                    context,
+                    context.clone(),
                     Text::translate("commands.test.summary.all_required_passed", &[])
                         .with_color(text::GREEN),
                     true,
@@ -1462,7 +1462,7 @@ impl Game<'_> {
             }
             if failed_optional > 0 {
                 out.push(summary_line(
-                    context,
+                    context.clone(),
                     Text::translate(
                         "commands.test.summary.optional_failed",
                         &[number(failed_optional as i32)],
@@ -1640,7 +1640,7 @@ impl Game<'_> {
                     {
                         continue;
                     }
-                    self.with_source(context.source, |g| {
+                    self.with_source(context.source.clone(), |g| {
                         g.output_test_summary_coordinates(context, &dimensions)
                     });
                 }
@@ -1728,7 +1728,7 @@ impl Game<'_> {
         }
         if let Some((pos, dim, rotation)) = player {
             self.test_source_output(
-                context,
+                context.clone(),
                 summary_coordinates(
                     "test.player.coordinates",
                     pos.map(|v| v.floor() as i32),
@@ -1752,7 +1752,7 @@ impl Game<'_> {
                 self.enter_command_level(back);
             }
             self.test_source_output(
-                context,
+                context.clone(),
                 summary_coordinates(
                     "test.run.coordinates",
                     [pos[0], y, pos[2]],

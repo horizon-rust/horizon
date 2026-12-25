@@ -59,6 +59,7 @@ fn hit(game: &mut Game<'_>, shot: &Projectile, amount: f32) -> bool {
     let mut damage = Damage::of(DamageKind::Arrow);
     damage.from = Some([shot.position.x, shot.position.y, shot.position.z]);
     game.damage_projectile_with_weapon(shot, 70, amount, damage, None)
+        .reported
 }
 
 #[test]

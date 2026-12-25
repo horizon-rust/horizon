@@ -148,7 +148,7 @@ impl StartupMenu {
         splashes: &str,
     ) {
         horizon_client::ui::load_metadata(
-            &horizon_assets::resource_source::ResourceSource::directory(root.to_path_buf()),
+            &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
         );
         self.source = Some(source);
         horizon_client::lang::set(self.load_language(&settings.language));

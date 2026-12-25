@@ -925,7 +925,7 @@ impl Game<'_> {
     /// out at this speed.
     /// The item's `Entity.checkInsideBlocks`, run at its batch with the part's
     /// contact fired mid-walk: the shared sweep over the item's move, the staged
-    /// fire over a lent level (as `item_fall_on` lends one), and the flush of
+    /// fire over the live level, and the flush of
     /// the queued writes into this item, its own tick. Nothing runs without a
     /// listening part: one `any_inside` test is the whole cost.
     pub(in crate::game) fn sweep_item_inside(&mut self, item: &mut ItemEntity) {
@@ -1068,11 +1068,8 @@ impl Game<'_> {
     }
 
     /// An `entity_inside` part's contact for a kind the batch ticks, fired
-    /// mid-walk over a lent level, the whole callback staged: only an answering
-    /// callback's writes join the walk, and a panic there is contained, leaving
-    /// the batch's rows and the level as they were. The level is lent and given
-    /// back per contact, as `item_fall_on` lends its own (arismoko/horizon#2194's carrier
-    /// discipline).
+    /// mid-walk over the live level. Only an answering callback's staged
+    /// writes join the walk; random draws use the level's own stream.
     pub(in crate::game) fn fire_batch_inside(
         &mut self,
         contact: horizon_client::block_contact::Contact<'_>,
@@ -1083,35 +1080,32 @@ impl Game<'_> {
         let Some(dimension) = horizon_client::block_contact::current_level() else {
             return;
         };
-        if !horizon_client::block_contact::HOOKS
-            .get()
-            .is_some_and(|hooks| (hooks.inside_listens)(contact.state))
-        {
+        let Some(hooks) = horizon_client::block_contact::HOOKS.get() else {
+            return;
+        };
+        if !(hooks.inside_listens)(contact.state) {
             return;
         }
+        let swept = swept();
+        let items = world_items!(self);
         let mut staged = mod_api::InsideEffects::default();
         let mut writes = Vec::new();
-        let mut lent = horizon_client::health::LentLevel::take(&mut self.world);
-        let mut level = horizon_client::health::DamageLevel::lent(
-            &self.world,
+        let mut level = horizon_client::health::DamageLevel::of(
+            &mut self.world,
             self.pack.assets.registry,
-            &mut lent,
-            Some(world_items!(self)),
+            Some(items),
             Some(&self.pack.block_registries),
             &self.damage_hooks,
         );
-        if let Some(hooks) = horizon_client::block_contact::HOOKS.get() {
-            (hooks.inside_fire)(
-                &mut level,
-                dimension,
-                contact,
-                precise,
-                &swept(),
-                &mut staged,
-                &mut writes,
-            );
-        }
-        lent.give_back(&mut self.world);
+        (hooks.inside_fire)(
+            &mut level,
+            dimension,
+            contact,
+            precise,
+            &swept,
+            &mut staged,
+            &mut writes,
+        );
         effects.absorb_step(staged);
         horizon_client::block_contact::inside_written(contact.state, contact.position, writes);
     }

@@ -187,7 +187,10 @@ fn weapon_case(item: &str, enchantment: &str, level: u32, projectile: bool, swap
                 victim.last_damage = None;
                 game.mobs.push(victim);
                 damage.kind = game.projectile_damage_kind(&shot);
-                assert!(game.damage_projectile_with_weapon(&shot, 70, 100.0, damage, None));
+                assert!(
+                    game.damage_projectile_with_weapon(&shot, 70, 100.0, damage, None)
+                        .reported
+                );
                 victim = game.mobs.iter().find(|mob| mob.id == 70).unwrap().clone();
                 drop(shot);
             }

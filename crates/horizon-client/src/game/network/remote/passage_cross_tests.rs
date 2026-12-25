@@ -128,7 +128,7 @@ fn a_window_crosses_and_keeps_its_velocity_through_the_acceptance() {
         let r = game.remote.as_mut().unwrap();
         r.is_destroying = true;
         r.destroying = Some(([3, 64, 3], 1, 0.5));
-        r.sequence = 7;
+        r.prediction.sequence = 7;
         game.attack_ticks = 15;
         let all = relative::X
             | relative::Y
@@ -157,7 +157,7 @@ fn a_window_crosses_and_keeps_its_velocity_through_the_acceptance() {
         let r = game.remote.as_ref().unwrap();
         assert!(!r.is_destroying);
         assert_eq!(r.destroying, Some(([3, 64, 3], 1, 0.0)));
-        assert_eq!(r.last_teleport_sequence, 7);
+        assert_eq!(r.prediction.last_teleport_sequence, 7);
         assert_eq!(game.attack_ticks, 0);
         let answers = sent(&mut reader);
         assert!(answers.iter().any(|p| matches!(

@@ -398,7 +398,7 @@ mod texture_atlas_stitched_tests {
                 game.spawn_pack_reload(super::super::packs::ReloadKind::Selection)
                     .unwrap();
                 let started = std::time::Instant::now();
-                while game.pack_reload.is_some() {
+                while game.pack_load.active.is_some() {
                     assert!(
                         started.elapsed().as_secs() < 300,
                         "the reload never finished"

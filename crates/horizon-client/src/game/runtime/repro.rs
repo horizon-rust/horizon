@@ -877,7 +877,7 @@ impl Game<'_> {
             fs::create_dir_all(parent)?;
         }
         let (tx, rx) = mpsc::channel();
-        let dir_for_thread = dir.clone();
+        let dir_for_thread = dir;
         thread::spawn(move || {
             let value =
                 match write_bundle(&dir_for_thread, &dest, &status, &home, no_world, started_at) {
@@ -1349,7 +1349,7 @@ impl Game<'_> {
             "skipped": replay.skipped,
             "total": replay.events.len(),
         });
-        self.events.note(self.ticks, value.clone());
+        self.events.note(self.ticks, value);
         log::info!(
             "Horizon: replay {}: {} of {} events{}",
             replay.name,

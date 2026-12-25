@@ -893,7 +893,8 @@ fn client_startup_finishes_configs_before_the_first_runtime_callback() {
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             use crate::game::{
-                Audio, UiResources, native_entity_refs::tests::with_client_game, start_game,
+                Audio, CpuSource, GameStart, UiResources,
+                native_entity_refs::tests::with_client_game, start_game,
             };
             use mod_api::__private::{ModPhase, PhaseOwner};
             use mod_api::{
@@ -970,19 +971,20 @@ fn client_startup_finishes_configs_before_the_first_runtime_callback() {
                             game.pack.clone(),
                             gui,
                             options,
-                            pack_error.map(str::to_owned),
                             Audio::silent(
                                 &horizon_assets::resource_source::ResourceSource::directory(
                                     root.clone(),
                                 ),
                             ),
-                            root,
-                            Instant::now(),
-                            None,
-                            Some(game.settings.clone()),
-                            None,
-                            Vec::new(),
-                            None,
+                            GameStart {
+                                vanilla_root: root,
+                                started: Instant::now(),
+                                settings: Some(game.settings.clone()),
+                                pack_error: pack_error.map(str::to_owned),
+                                rest_loader: None,
+                                cpu: CpuSource::Synchronous(None),
+                                client_applies: Vec::new(),
+                            },
                         )
                         .unwrap()
                         .unwrap();

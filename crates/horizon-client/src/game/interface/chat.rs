@@ -498,7 +498,7 @@ fn overworld_timelines(root: &Path) -> (Vec<(String, Option<i64>)>, Vec<(String,
             continue;
         }
         let period = v["period_ticks"].as_i64();
-        timelines.push((name.clone(), period));
+        timelines.push((name, period));
         for (marker, def) in v["time_markers"].as_object().into_iter().flatten() {
             let (ticks, show) = match def {
                 serde_json::Value::Number(n) => (n.as_i64().unwrap_or(0), false),

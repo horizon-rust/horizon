@@ -561,8 +561,7 @@ impl<'a> Split<'a> {
                     // Elsewhere the system's borderless fullscreen (F11's): over the taskbar too.
                     #[cfg(not(target_os = "macos"))]
                     let attributes = attributes.with_fullscreen(
-                        fill.clone()
-                            .map(|m| winit::window::Fullscreen::Borderless(Some(m))),
+                        fill.map(|m| winit::window::Fullscreen::Borderless(Some(m))),
                     );
                     attributes
                 }
@@ -608,7 +607,7 @@ impl<'a> Split<'a> {
                 Ok((window, compositor)) => {
                     self.surfaces.push(Surface {
                         key: *key,
-                        placement: placement.clone().unwrap_or(Placement::Free(None)),
+                        placement: placement.unwrap_or(Placement::Free(None)),
                         size: window.inner_size(),
                         window,
                         compositor,

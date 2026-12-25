@@ -232,7 +232,9 @@ fn decor(c: &Value, atlas: &HudAtlas) -> Vec<GuiDraw> {
         bar: hud_overlays::damage_bar(int(c, "damage", 0), max_damage),
         cooldown,
     };
-    hud_overlays::item_decorations(int(c, "x", 0), int(c, "y", 0), &d, &atlas.font)
+    let mut draws = Vec::new();
+    hud_overlays::item_decorations_into(int(c, "x", 0), int(c, "y", 0), d, &atlas.font, &mut draws);
+    draws
 }
 
 /// `Hud.extractCameraOverlays` then `extractSleepOverlay`; the border is

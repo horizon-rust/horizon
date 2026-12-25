@@ -310,7 +310,7 @@ impl Game<'_> {
                     if let Some(r) = self.remote.as_mut() {
                         r.joined = true;
                         r.profile = uuid;
-                        r.profile_name = name.clone();
+                        r.profile_name = name;
                         r.status = horizon_client::lang::get_or(
                             "multiplayer.downloadingTerrain",
                             "Loading terrain...",
@@ -330,8 +330,7 @@ impl Game<'_> {
                 }
                 Event::Brand(brand) => {
                     if let Some(remote) = &mut self.remote {
-                        remote.brand = brand;
-                        remote.brand_received = true;
+                        remote.brand = Some(brand);
                     }
                 }
                 Event::QuietCommands => {
@@ -440,9 +439,9 @@ impl Game<'_> {
                         r.tab_players.clear();
                         // PlayerInfo owns the profile properties. Downloaded
                         // images stay in the client's skin cache.
-                        r.skin_textures.clear();
-                        r.skins.clear();
-                        r.skins_revision = r.skins_revision.wrapping_add(1);
+                        r.appearance.skin_textures.clear();
+                        r.appearance.skins.clear();
+                        r.appearance.skins_revision = r.appearance.skins_revision.wrapping_add(1);
                         r.listed.clear();
                         r.signatures = Default::default();
                         r.next_chat_index = 0;
@@ -820,12 +819,21 @@ mod tests {
                     Instant::now(),
                 ));
                 game.poll_remote().unwrap();
-                let registries = game.remote.as_ref().unwrap().registries.clone();
+                let remote = game.remote.as_mut().unwrap();
+                assert_eq!(remote.profile_name, "ConnectionInitProbe");
+                for brand in ["Paper", "unknown", ""] {
+                    remote.backlog.push_back((
+                        Received::Event(Event::Brand(brand.into()), None),
+                        Instant::now(),
+                    ));
+                }
+                let registries = remote.registries.clone();
                 game.remote.as_mut().unwrap().backlog.push_back((
                     Received::Event(Event::Reconfigured(1, registries), None),
                     Instant::now(),
                 ));
                 game.poll_remote().unwrap();
+                assert_eq!(game.remote.as_ref().unwrap().brand.as_deref(), Some(""));
             });
         });
         assert_eq!(

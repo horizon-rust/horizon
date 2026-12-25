@@ -414,13 +414,18 @@ fn a_closed_shell_refuses_an_arrow() {
         closed.extra.counter = 0;
         let health = closed.health;
         assert!(
-            !closed.damage_projectile(&mut level, 2.0, source, None, [0.0, 1.0]),
+            !closed
+                .damage_projectile(&mut level, 2.0, source, None, [0.0, 1.0])
+                .reported,
             "a closed shell rejects {kind:?}"
         );
         assert_eq!(closed.health, health);
         let mut open = shulker();
         open.extra.counter = 30;
-        assert!(open.damage_projectile(&mut level, 2.0, source, None, [0.0, 1.0]));
+        assert!(
+            open.damage_projectile(&mut level, 2.0, source, None, [0.0, 1.0])
+                .reported
+        );
         assert!(open.health < health);
     }
 }

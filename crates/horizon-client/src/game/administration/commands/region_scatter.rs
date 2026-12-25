@@ -363,7 +363,9 @@ impl Game<'_> {
 
     /// The level the running command's source is in.
     fn source_dim(&self) -> Dim {
-        self.command_source.map_or(self.dim, |s| s.dimension)
+        self.command_source
+            .as_ref()
+            .map_or(self.dim, |s| s.dimension)
     }
 
     /// The games that own the chunks from `a` to `b` (block corners, any order) of the level `dim`.
@@ -888,7 +890,14 @@ impl Game<'_> {
 
     /// The sender of the command running here, as another game runs it: with the source now in place.
     fn sender(&self, routed: bool) -> RemoteSource {
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
+        let player;
+        let source = match &self.command_source {
+            Some(source) => source,
+            None => {
+                player = self.player_source();
+                &player
+            }
+        };
         let hops = self.regions.remote_source.as_ref().map_or(0, |s| s.hops);
         match self.regions.remote_source.clone() {
             // A command given on keeps the name and connection of whoever typed it.

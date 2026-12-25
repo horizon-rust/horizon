@@ -1503,11 +1503,11 @@ fn pattern_error(pattern: &[Vec<char>]) -> Option<&'static str> {
     None
 }
 fn shrink(pattern: &[Vec<char>]) -> Vec<Vec<char>> {
-    let rows: Vec<&Vec<char>> = pattern
+    let mut rows: Vec<Vec<char>> = pattern
         .iter()
         .skip_while(|r| r.iter().all(|c| *c == ' '))
+        .cloned()
         .collect();
-    let mut rows: Vec<Vec<char>> = rows.into_iter().cloned().collect();
     while rows.last().is_some_and(|r| r.iter().all(|c| *c == ' ')) {
         rows.pop();
     }

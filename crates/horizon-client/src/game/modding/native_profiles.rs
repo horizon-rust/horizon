@@ -50,7 +50,7 @@ impl Game<'_> {
             return None;
         }
         let user = super::dedicated::cached_user_by_id(uuid)?;
-        Some(GameProfile::new(user.id, user.name.clone(), Vec::new()))
+        Some(GameProfile::new(user.id, user.name, Vec::new()))
     }
 
     /// An online player's profile by name (any case), else an unexpired user cache entry.
@@ -62,7 +62,7 @@ impl Game<'_> {
             return None;
         }
         let user = super::dedicated::cached_user_by_name(name)?;
-        Some(GameProfile::new(user.id, user.name.clone(), Vec::new()))
+        Some(GameProfile::new(user.id, user.name, Vec::new()))
     }
 }
 

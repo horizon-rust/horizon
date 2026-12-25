@@ -30,6 +30,29 @@ use mod_api::__private::reload::ReloadStageError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+/// Project the same names for candidate parsing and live command completion.
+/// The caller chooses the store; a failed reload must not publish the candidate.
+fn project_functions(store: &DataStore, reg: &mut horizon_client::command::args::Registries) {
+    reg.functions = store.functions.keys().cloned().collect();
+    reg.function_tags = store.function_tags.keys().cloned().collect();
+    reg.predicates = store.predicates.keys().cloned().collect();
+    reg.item_modifiers = store.item_modifiers.keys().cloned().collect();
+}
+
+fn project_slot_sources(store: &DataStore, reg: &mut horizon_client::command::args::Registries) {
+    let entry = reg
+        .by_registry
+        .entry("minecraft:slot_source".into())
+        .or_default();
+    entry.ids = store.slot_sources.keys().cloned().collect();
+    entry.tags = store
+        .slot_source_tags
+        .keys()
+        .filter(|id| store.slot_source_tag(id).is_ok())
+        .cloned()
+        .collect();
+}
+
 /// Vanilla `TimerQueue`: scheduled function/tag events ordered by `(time, seq)`
 /// with an `(id, time)` index so non-due ticks inspect only the earliest entry,
 /// due-event bursts pop in `O(log n)`, duplicate `(id, time)` scheduling is
@@ -246,8 +269,8 @@ pub(in crate::game) struct PreparedFunctionCall {
     call: std::sync::Arc<FunctionCall>,
 }
 impl PreparedFunctionCall {
-    fn matches(&self, ctx: &Context, source: Source) -> bool {
-        let s = self.source;
+    fn matches(&self, ctx: &Context, source: &Source) -> bool {
+        let s = &self.source;
         self.invocation == ctx as *const Context as usize
             && s.entity == source.entity
             && s.pos.map(f64::to_bits) == source.pos.map(f64::to_bits)
@@ -796,10 +819,7 @@ impl Game<'_> {
             return;
         }
         registries.permission = self.fns.command_level();
-        registries.functions = store.functions.keys().cloned().collect();
-        registries.function_tags = store.function_tags.keys().cloned().collect();
-        registries.predicates = store.predicates.keys().cloned().collect();
-        registries.item_modifiers = store.item_modifiers.keys().cloned().collect();
+        project_functions(&store, &mut registries);
         // A library-only load also needs the candidate's loot-table names.
         let pack_tables = store
             .files
@@ -1032,23 +1052,8 @@ impl Game<'_> {
         self.sync_advancement_registries();
         let selected = self.selected_packs();
         let reg = &mut self.ui.registries;
-        reg.functions = self.fns.store.functions.keys().cloned().collect();
-        reg.function_tags = self.fns.store.function_tags.keys().cloned().collect();
-        reg.predicates = self.fns.store.predicates.keys().cloned().collect();
-        reg.item_modifiers = self.fns.store.item_modifiers.keys().cloned().collect();
-        let sources = reg
-            .by_registry
-            .entry("minecraft:slot_source".into())
-            .or_default();
-        sources.ids = self.fns.store.slot_sources.keys().cloned().collect();
-        sources.tags = self
-            .fns
-            .store
-            .slot_source_tags
-            .keys()
-            .filter(|id| self.fns.store.slot_source_tag(id).is_ok())
-            .cloned()
-            .collect();
+        project_functions(&self.fns.store, reg);
+        project_slot_sources(&self.fns.store, reg);
 
         reg.datapacks_enabled = selected;
         reg.datapacks_disabled = self
@@ -1190,11 +1195,11 @@ impl Game<'_> {
         if self.fns.load_pending {
             self.fns.load_pending = false;
             for f in self.fns.store.tag_functions("minecraft:load") {
-                self.run_function_by_id(&f, None, source);
+                self.run_function_by_id(&f, None, &source);
             }
         }
         for f in self.fns.ticking().iter() {
-            self.run_function_by_id(f, None, source);
+            self.run_function_by_id(f, None, &source);
         }
     }
     /// `ServerLevel.tickTime`'s `getScheduledEvents().tick`: the scheduled
@@ -1214,19 +1219,19 @@ impl Game<'_> {
             match id.strip_prefix('#') {
                 Some(tag) => {
                     for f in self.fns.store.tag_functions(tag) {
-                        self.run_function_by_id(&f, None, source);
+                        self.run_function_by_id(&f, None, &source);
                     }
                 }
-                None => self.run_function_by_id(&id, None, source),
+                None => self.run_function_by_id(&id, None, &source),
             }
         }
     }
-    fn run_function_by_id(&mut self, id: &str, args: Option<&Tag>, source: Source) {
+    fn run_function_by_id(&mut self, id: &str, args: Option<&Tag>, source: &Source) {
         self.exec.commands = 0;
         if let Some(f) = self.fns.store.functions.get(id).cloned() {
             // `ServerFunctionManager.execute` logs a function that failed to
             // instantiate or run; its lines' own failures stay silent.
-            if let Err(e) = self.run_function(&f, args, source) {
+            if let Err(e) = self.run_function(&f, args, source.clone()) {
                 log::warn!(
                     "Horizon: failed to run function {id}: {}",
                     e.message.plain()
@@ -1323,7 +1328,7 @@ impl Game<'_> {
             ..source
         };
         for line in lines {
-            let _ = self.execute_line(&line, inner);
+            let _ = self.execute_line(&line, inner.clone());
             if self.exec.returned.is_some() {
                 break;
             }
@@ -1422,10 +1427,10 @@ impl Game<'_> {
         args: Option<&Tag>,
     ) -> R<Vec<Option<i32>>> {
         let functions = self.functions_named(name)?;
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
+        let source = self.owned_command_source();
         let mut out = Vec::new();
         for f in functions {
-            let result = match self.run_function(&f, args, source)? {
+            let result = match self.run_function(&f, args, source.clone())? {
                 Outcome::NoReturn => None,
                 Outcome::Value(v) => Some(v),
                 Outcome::Fail => Some(0),
@@ -1447,12 +1452,12 @@ impl Game<'_> {
     /// `FunctionCommand.decorateOutputIfNeeded`: consume only this invocation's
     /// prepared call before its body can invoke another function.
     pub(super) fn cmd_function(&mut self, ctx: &Context) -> R<i32> {
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
         let call = if self
             .exec
             .prepared_function
             .as_ref()
-            .is_some_and(|p| p.matches(ctx, source))
+            .zip(self.command_source.as_ref())
+            .is_some_and(|(p, source)| p.matches(ctx, source))
         {
             std::sync::Arc::unwrap_or_clone(self.exec.prepared_function.take().unwrap().call)
         } else {
@@ -1531,12 +1536,12 @@ impl Game<'_> {
     /// `FunctionCommand.decorateOutputIfNeeded`: retain body, result and callback delivery.
     fn execute_function_call(&mut self, call: FunctionCall) -> R<i32> {
         let FunctionCall { functions, args } = call;
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
+        let source = self.owned_command_source();
         let mut sum: i32 = 0;
         let mut any = false;
         let mut failed = false;
         for f in functions {
-            match self.run_function(&f, args.as_ref(), source)? {
+            match self.run_function(&f, args.as_ref(), source.clone())? {
                 Outcome::NoReturn => {}
                 Outcome::Value(v) => {
                     any = true;
@@ -1598,19 +1603,22 @@ impl Game<'_> {
         }
         // No start or slot is published until the existing validation succeeds.
         let call = self
-            .with_source(sources[0], |g| g.prepare_function_call(ctx))
+            .with_source(sources[0].clone(), |g| g.prepare_function_call(ctx))
             .ok()??;
         let call = std::sync::Arc::new(call);
         let tasks: Vec<_> = sources
             .iter()
-            .map(|&source| PreparedFunctionCall {
+            .cloned()
+            .map(|source| PreparedFunctionCall {
                 invocation: ctx as *const Context as usize,
                 source,
                 call: call.clone(),
             })
             .collect();
         for task in &tasks {
-            self.with_source(task.source, |g| g.start_function_call(&task.call.functions));
+            self.with_source(task.source.clone(), |g| {
+                g.start_function_call(&task.call.functions)
+            });
         }
         Some(tasks)
     }
@@ -1726,7 +1734,9 @@ impl Game<'_> {
                 break;
             }
             let (id, ctx) = self.fns.pack_changes_waiting.remove(0);
-            if let Err(error) = self.with_source(quiet, |game| game.datapack_command(&id, &ctx)) {
+            if let Err(error) =
+                self.with_source(quiet.clone(), |game| game.datapack_command(&id, &ctx))
+            {
                 log::warn!(
                     "Horizon: the datapack change asked inside a permission answer failed: {}",
                     error.message.plain()
@@ -1964,10 +1974,13 @@ impl Game<'_> {
         let waiting = std::mem::take(&mut self.fns.pack_changes_waiting);
         let quiet = Source {
             silent: true,
-            ..self.command_source.unwrap_or_else(|| self.server_source())
+            ..self
+                .command_source
+                .clone()
+                .unwrap_or_else(|| self.server_source())
         };
         for (id, ctx) in &waiting {
-            let _ = self.with_source(quiet, |game| game.datapack_command(id, ctx));
+            let _ = self.with_source(quiet.clone(), |game| game.datapack_command(id, ctx));
         }
         let answer = self.datapack_command(id, ctx);
         self.fns.pack_changes_waiting = waiting;
@@ -2082,7 +2095,7 @@ impl Game<'_> {
                 {
                     return Err(err("horizon.datapack.required", &[&name]));
                 }
-                let mut list = selected.clone();
+                let mut list = selected;
                 list.retain(|p| p != &name);
                 self.feedback(Text::translate(
                     "commands.datapack.modify.disable",
@@ -2281,8 +2294,8 @@ impl Game<'_> {
                 )
             })?
         };
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
-        let view = source.entity.map(|t| {
+        let pos = self.source_position();
+        let view = self.source_entity().map(|t| {
             let scores = self.holder_name(t).map(|holder| {
                 self.score
                     .board
@@ -2295,7 +2308,7 @@ impl Game<'_> {
             view.scores = scores;
             view
         });
-        Ok(self.command_conditions_hold(&json, view.as_ref(), source.pos))
+        Ok(self.command_conditions_hold(&json, view.as_ref(), pos))
     }
 }
 
@@ -3067,7 +3080,7 @@ mod tests {
             };
             game.exec.functions.push("test:outer".into());
             let source = game.server_source();
-            game.run_function(&inner, None, source).unwrap();
+            game.run_function(&inner, None, source.clone()).unwrap();
             assert_eq!(game.exec.functions, ["test:outer"]);
             game.exec.functions.clear();
             game.run_function(&inner, None, source).unwrap();
@@ -4434,7 +4447,7 @@ mod required_tag_tests {
                     }
                 }
             }
-            let previous = game.command_source;
+            let previous = game.command_source.take();
             let server = game.server_source();
             assert!(server.entity.is_none());
             game.command_source = Some(server);
@@ -4442,7 +4455,7 @@ mod required_tag_tests {
             assert!(!game.check_predicate("h121:reference").unwrap());
             assert!(game.check_predicate("h121:inverted").unwrap());
             assert!(game.check_predicate("h121:absent").is_err());
-            game.command_source = previous;
+            game.command_source = previous.clone();
             // Defensive evaluator controls only. Java rejects these graphs at
             // world load, so this does not establish startup/availability parity.
             write(

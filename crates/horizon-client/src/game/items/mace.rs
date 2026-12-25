@@ -8,7 +8,7 @@ use horizon_client::{
     enchant::EffectContext,
     health::ArmorWeapon,
     items::ItemStack,
-    mobs::{Damage, Mob, MobEvent, Species, Who},
+    mobs::{Damage, DealtStats, Mob, MobEvent, Species, Who},
     particles::{ParticleOptions, ParticleType},
 };
 use horizon_core::{
@@ -383,17 +383,16 @@ impl Game<'_> {
         // (`SulfurCube.knockback`).
         self.mobs[index].creative_attacker = self.creative;
         self.mobs[index].attacker_aim = aim;
-        self.mobs[index].dealt_absorbed = 0;
-        self.mobs[index].dealt_resisted = 0;
         let id = self.mobs[index].id;
-        let hurt = self.mobs[index].damage_with(
+        let outcome = self.mobs[index].damage_with(
             crate::game::entity::damage_level_of!(self, &attack),
             amount,
             source,
             Some(&mut breach),
         );
-        // Captured now: the outbox handed back below can hurt this mob again.
-        let tail_ran = self.mobs[index].hurt_tail_ran;
+        // Retaliation can hurt the same mob again before we award this hit.
+        let hurt = outcome.reported;
+        let health_changed = self.mobs[index].health != old_health;
         self.mobs[index].attacker_aim = None;
         self.mobs[index].creative_attacker = false;
         self.settle_creaking_hurt(id);
@@ -415,19 +414,17 @@ impl Game<'_> {
         // Stats.DAMAGE_DEALT_RESISTED and DAMAGE_DEALT_ABSORBED for the attacking player,
         // awarded here, during that player's own attack (a server's guest has its own
         // statistics only inside `as_guest`).
-        let resisted = std::mem::take(&mut self.mobs[index].dealt_resisted);
-        let absorbed = std::mem::take(&mut self.mobs[index].dealt_absorbed);
-        self.award_dealt_stats(resisted, absorbed);
-        if hurt && self.mobs[index].health != old_health {
-            self.mob_damage_event(self.mobs[index].id);
+        self.award_dealt_stats(outcome.dealt);
+        if hurt && health_changed {
+            self.mob_damage_event(id);
         }
-        if hurt && tail_ran {
+        if hurt && outcome.tail_ran {
             // `LivingEntity.hurtServer`: PLAYER_HURT_ENTITY whenever the
             // causing entity is a ServerPlayer, here at the tail of the one
             // entry every player-caused mob hurt comes through (melee, mace
             // smash and sweep, spear, thorns), so none of them can miss it
             // and none can fire it twice. A hit the mob shrugged off before
-            // the tail (a sulfur cube with a block, `damage_with` still true)
+            // the tail (a sulfur cube with a block still reports success)
             // never reached it and must not fire: the tail ran or it did
             // not, whatever the health did.
             let victim = self.mob_entity(&self.mobs[index]);
@@ -436,10 +433,8 @@ impl Game<'_> {
         }
         hurt
     }
-    /// Awards the player in place the tenths a hit's victims resisted and absorbed (the mobs'
-    /// `dealt_resisted` and `dealt_absorbed`), as `damage_dealt_resisted` and
-    /// `damage_dealt_absorbed`.
-    pub(super) fn award_dealt_stats(&mut self, resisted: i32, absorbed: i32) {
+    /// Award the acting player the tenths resisted and absorbed during this attack.
+    pub(super) fn award_dealt_stats(&mut self, DealtStats { resisted, absorbed }: DealtStats) {
         if resisted > 0 {
             self.award_custom_stat("damage_dealt_resisted", resisted);
         }
@@ -447,39 +442,16 @@ impl Game<'_> {
             self.award_custom_stat("damage_dealt_absorbed", absorbed);
         }
     }
-    /// Takes the resisted and absorbed tenths a projectile's hit left on the mobs; the
-    /// player in place gets them when `by_player` (see [`Game::award_dealt_stats`]).
-    pub(super) fn settle_dealt_stats(&mut self, by_player: bool) {
-        let (resisted, absorbed) = self.mobs.iter_mut().fold((0, 0), |(r, a), m| {
-            (
-                i32::saturating_add(r, std::mem::take(&mut m.dealt_resisted)),
-                i32::saturating_add(a, std::mem::take(&mut m.dealt_absorbed)),
-            )
-        });
-        if by_player {
-            self.award_dealt_stats(resisted, absorbed);
+    /// Credit the shooter, not the player acting on impact. The host's own
+    /// instance handles host shots; a departed guest has no stats to award.
+    pub(super) fn settle_dealt_stats_of(&mut self, guest: Option<u32>, dealt: DealtStats) {
+        if dealt == DealtStats::default() {
+            return;
         }
-    }
-    /// [`Game::settle_dealt_stats`] for the player who shot or threw a projectile, `guest`
-    /// (none: this game's own player): a LAN guest's own statistics are only reachable
-    /// inside `as_guest`, so neither the host nor the guest acting now is credited, and
-    /// nobody is once the shooter has left.
-    pub(super) fn settle_dealt_stats_of(&mut self, guest: Option<u32>) {
-        match guest {
-            // The host threw it: credited here only when the host itself is
-            // acting; inside a guest's turn the host's own instance settles
-            // its copy, and crediting the acting guest would name the victim.
-            None if self.lan_acting.is_some() => self.settle_dealt_stats(false),
-            None => self.settle_dealt_stats(true),
-            Some(conn) if self.lan_acting == Some(conn) => self.settle_dealt_stats(true),
-            Some(conn) => {
-                if self
-                    .as_guest(conn, |g| g.settle_dealt_stats(true))
-                    .is_none()
-                {
-                    self.settle_dealt_stats(false);
-                }
-            }
+        if guest == self.lan_acting {
+            self.award_dealt_stats(dealt);
+        } else if let Some(conn) = guest {
+            self.as_guest(conn, |g| g.award_dealt_stats(dealt));
         }
     }
     /// `Player.itemAttackInteraction` after the player's hit landed on the mob

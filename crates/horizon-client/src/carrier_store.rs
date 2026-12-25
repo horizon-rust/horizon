@@ -620,8 +620,7 @@ impl Store {
             .entry_no
             .checked_add(1)
             .ok_or_else(|| StoreIoError("journal entry counter exhausted".into()))?;
-        let bytes = encode_slot(next_entry, &self.journal, self.capacity)
-            .map_err(|e| StoreIoError(e.to_string()))?;
+        let bytes = encode_slot(next_entry, &self.journal, self.capacity).map_err(StoreIoError)?;
         let slot = 1 - self.last_slot;
         durable::write(&self.data.join(SLOTS[slot]), &bytes)
             .map_err(|e| StoreIoError(e.to_string()))?;
@@ -2197,15 +2196,9 @@ fn operation_tag(operation: &Operation) -> Tag {
                         .chain((!image.properties.is_empty()).then(|| {
                             (
                                 "properties",
-                                Tag::compound(
-                                    image
-                                        .properties
-                                        .iter()
-                                        .map(|(key, value)| {
-                                            (key.as_str(), Tag::String(value.as_str().into()))
-                                        })
-                                        .collect::<Vec<_>>(),
-                                ),
+                                Tag::compound(image.properties.iter().map(|(key, value)| {
+                                    (key.as_str(), Tag::String(value.as_str().into()))
+                                })),
                             )
                         }))
                         .chain(image.entity.clone().map(|entity| ("entity", entity))),

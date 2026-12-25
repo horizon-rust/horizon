@@ -261,7 +261,8 @@ impl Game<'_> {
             let before = self.world.block(p.x, p.y, p.z);
             let here = self.player_position();
             if let Some(r) = self.remote.as_mut() {
-                r.predictions
+                r.prediction
+                    .predictions
                     .entry(pos)
                     .and_modify(|e| e.sequence = seq)
                     .or_insert(Prediction {

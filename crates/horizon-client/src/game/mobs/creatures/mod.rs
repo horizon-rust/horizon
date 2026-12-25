@@ -11,9 +11,9 @@ mod breeding;
 mod combat_adaptations;
 mod conversion_identity;
 mod death_tail;
+pub(in crate::game) mod distant_mobs;
 mod hoglin_target;
 mod invisible_pass;
-pub(in crate::game) mod distant_mobs;
 mod mob_bodies;
 #[path = "../../creatures/mob_conversion.rs"]
 mod mob_conversion;
@@ -66,8 +66,8 @@ use horizon_client::{
     items::{ItemStack, Items},
     mesher::Vertex,
     mobs::{
-        Damage, DamageKind, HurtWho, Mob, MobEvent, MobWorld, PlayerView, Seen, SpawnSetup,
-        Species, Who,
+        Damage, DamageKind, DealtStats, HurtOutcome, HurtWho, Mob, MobEvent, MobWorld, PlayerView,
+        Seen, SpawnSetup, Species, Who,
         ai::{eating_sound, eating_sound_is_bound, feed_animal_with_love_decision, takes_food},
         entity_sounds::full_id,
         finalize::Group,
@@ -2476,13 +2476,14 @@ impl Game<'_> {
                     )
                 }
             };
+            self.award_dealt_stats(hit.dealt);
             let t = &mut self.mobs[target_idx];
-            hurt = hit;
-            if hit && catch_up && t.invulnerable > previous_invulnerable {
+            hurt = hit.reported;
+            if hurt && catch_up && t.invulnerable > previous_invulnerable {
                 t.hurt_time = (t.hurt_time - 1).max(0);
                 t.invulnerable = (t.invulnerable - 1).max(0);
             }
-            if hit {
+            if hurt {
                 killed = !t.alive();
                 // The hurt or death sound the mob raised.
                 let center = t.center();
@@ -5224,9 +5225,10 @@ impl Game<'_> {
         // record_combat consumes the attacker on RecordedDamage or, for a
         // fully absorbed or blocked hit, the criterion alone. A hit ignored
         // during cooldown emits neither.
-        let recorded = self.player.as_ref().is_some_and(|p| {
-            super::combat::hit_recorded(p.events.get(events_before..), source_id)
-        });
+        let recorded = self
+            .player
+            .as_ref()
+            .is_some_and(|p| super::combat::hit_recorded(p.events.get(events_before..), source_id));
         self.combat.finish_hit(damage_type, !refused && recorded);
         if let Ok(o) = damage_outcome
             && let Some(player) = self.player.as_mut()
@@ -5304,8 +5306,7 @@ impl Game<'_> {
             // `/damage ... by` a projectile alone makes it the causing entity too.
             // `AbstractArrow.onHitEntity`: so is an arrow or a trident whose owner is
             // none or gone (`getOwner() != null ? owner : this`).
-            let ownerless =
-                source.is_none() && (attacker.or(owner).is_some() || causing == 0);
+            let ownerless = source.is_none() && (attacker.or(owner).is_some() || causing == 0);
             let own_cause = struck_by.is_some()
                 && (attack.projectile == Some(causing)
                     || (attack.projectile_is_arrow && attack.direct.is_none() && ownerless));
@@ -5404,9 +5405,10 @@ impl Game<'_> {
         {
             let _ = self.hurt_player_equipment(id, amount, None, false, 0, false, &attack, None);
         }
-        let recorded = self.player.as_ref().is_some_and(|p| {
-            super::combat::hit_recorded(p.events.get(events_before..), source)
-        });
+        let recorded = self
+            .player
+            .as_ref()
+            .is_some_and(|p| super::combat::hit_recorded(p.events.get(events_before..), source));
         self.combat.finish_hit(damage_type, recorded);
     }
     /// `Player.aiStep` touching arrows in its box grown by (1, 0.5, 1):
@@ -6219,9 +6221,17 @@ impl Game<'_> {
     }
     /// `LivingEntity.hurtServer` for a snowball, egg or pearl (`kind`) that hurt the mob `id`,
     /// 0 damage included: the hit is its owner's, and a player's fires PLAYER_HURT_ENTITY.
-    fn thrown_hurt_mob(&mut self, p: &Projectile, id: u32, kind: &str, amount: f32) {
+    fn thrown_hurt_mob(
+        &mut self,
+        p: &Projectile,
+        id: u32,
+        kind: &str,
+        amount: f32,
+        tail_ran: bool,
+    ) {
         self.player_hurt_mob(p, id);
-        if p.owner == Some(Who::Player)
+        if tail_ran
+            && p.owner == Some(Who::Player)
             && let Some(m) = self.mobs.iter().find(|m| m.id == id)
         {
             let victim = self.mob_entity(m);
@@ -6241,6 +6251,7 @@ impl Game<'_> {
         amount: f32,
         source: Damage,
         aim: Option<horizon_client::mobs::Aim>,
+        dealt: &mut DealtStats,
     ) {
         match hit {
             Hit::Entity {
@@ -6248,8 +6259,12 @@ impl Game<'_> {
             } => {
                 if !self.mobs.iter().any(|m| m.id == id) {
                     self.hurt_vehicle(p, id, amount);
-                } else if self.damage_projectile_with_weapon(p, id, amount, source, aim) {
-                    self.thrown_hurt_mob(p, id, kind, amount);
+                    return;
+                }
+                let hit = self.damage_projectile_with_weapon(p, id, amount, source, aim);
+                *dealt += hit.dealt;
+                if hit.reported {
+                    self.thrown_hurt_mob(p, id, kind, amount, hit.tail_ran);
                     if amount > 0.0 {
                         self.shot_post_attack(p, Who::Mob(id), kind, "minecraft:thrown");
                     }
@@ -6929,19 +6944,21 @@ impl Game<'_> {
         if matches!(hit, Hit::Entity { .. }) {
             attack.direct_nbt = self.projectile_attack_nbt(p);
         }
-        let result = self.with_attack(attack, |g| g.projectile_hit_landed(p, hit));
-        // The resisted and absorbed damage go to the shooter: a guest's arrow credits
-        // that guest, not the player whose turn it is.
-        if p.owner == Some(Who::Player) {
-            self.settle_dealt_stats_of(p.guest);
-        } else {
-            self.settle_dealt_stats(false);
-        }
+        // Keep credit local across nested reactions. Award after post-attack
+        // effects and outside the attack, even if an impact effect failed.
+        let mut dealt = DealtStats::default();
+        let result = self.with_attack(attack, |g| g.projectile_hit_landed(p, hit, &mut dealt));
+        self.settle_dealt_stats_of(p.guest, dealt);
         result?;
         // The hit's hurt teleports an enderman or a shulker now (`hurtServer`).
         self.settle_hurt_teleports()
     }
-    fn projectile_hit_landed(&mut self, p: &Projectile, hit: Hit) -> Result<()> {
+    fn projectile_hit_landed(
+        &mut self,
+        p: &Projectile,
+        hit: Hit,
+        dealt: &mut DealtStats,
+    ) -> Result<()> {
         // Projectile.onHitBlock: BlockState.onProjectileHit, for every
         // projectile (a wind charge out of the world's top has no face).
         if let Hit::Block { pos, at, face } = hit
@@ -7236,7 +7253,11 @@ impl Game<'_> {
                         [p.previous.x, p.previous.y, p.previous.z],
                         "minecraft:trident",
                     ),
-                    Who::Mob(id) => self.damage_projectile_with_weapon(p, id, amount, source, aim),
+                    Who::Mob(id) => {
+                        let hit = self.damage_projectile_with_weapon(p, id, amount, source, aim);
+                        *dealt += hit.dealt;
+                        hit.reported
+                    }
                 };
                 let outcome = if hurt {
                     self.shot_post_attack(p, who, "minecraft:trident", "minecraft:trident");
@@ -7314,7 +7335,10 @@ impl Game<'_> {
                         hurt
                     }
                     Who::Mob(id) => {
-                        let hurt = self.damage_projectile_with_weapon(p, id, amount, source, aim);
+                        let outcome =
+                            self.damage_projectile_with_weapon(p, id, amount, source, aim);
+                        *dealt += outcome.dealt;
+                        let hurt = outcome.reported;
                         // AbstractArrow.onHitEntity: a hit that hurt leaves a
                         // non-piercing arrow stuck in the body, as it does a
                         // player's.
@@ -7331,7 +7355,10 @@ impl Game<'_> {
                             });
                         if p.owner == Some(Who::Player) {
                             self.remember_mob_player_credit(id);
-                            if hurt && let Some(m) = self.mobs.iter().find(|m| m.id == id) {
+                            if hurt
+                                && outcome.tail_ran
+                                && let Some(m) = self.mobs.iter().find(|m| m.id == id)
+                            {
                                 // LivingEntity.hurtServer: PLAYER_HURT_ENTITY.
                                 let victim = self.mob_entity(m);
                                 let spectral = p.arrow.as_ref().is_some_and(|a| {
@@ -7511,14 +7538,14 @@ impl Game<'_> {
                 let blaze = matches!(hit, Hit::Entity { who: Who::Mob(id), .. }
                     if self.mobs.iter().any(|m| m.id == id && m.species() == Species::Blaze));
                 let amount = if blaze { 3.0 } else { 0.0 };
-                self.ball_hit_entity(p, hit, "minecraft:snowball", amount, source, aim);
+                self.ball_hit_entity(p, hit, "minecraft:snowball", amount, source, aim, dealt);
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
             }
             // IceBall.getDamage: ceil(speed * 1.3).
             (ProjectileKind::IceBall, hit) => {
                 let amount = p.ice_ball_damage();
-                self.ball_hit_entity(p, hit, "minecraft:ice_ball", amount, source, aim);
+                self.ball_hit_entity(p, hit, "minecraft:ice_ball", amount, source, aim, dealt);
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
                 // ThrowableBallProjectile.onHit after onHitEntity: the break sound.
@@ -7528,7 +7555,7 @@ impl Game<'_> {
             }
             // a mod's copy of Snowball: its damage to anything it hits.
             (ProjectileKind::Thrown(t), hit) => {
-                self.ball_hit_entity(p, hit, t.id, t.damage, source, aim);
+                self.ball_hit_entity(p, hit, t.id, t.damage, source, aim, dealt);
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, p);
             }
@@ -7555,8 +7582,9 @@ impl Game<'_> {
                         [p.velocity.x, p.velocity.z],
                     );
                     self.settle_creaking_hurt(id);
-                    if hurt {
-                        self.thrown_hurt_mob(p, id, "minecraft:egg", 0.0);
+                    *dealt += hurt.dealt;
+                    if hurt.reported {
+                        self.thrown_hurt_mob(p, id, "minecraft:egg", 0.0, hurt.tail_ran);
                     }
                 } else if let Hit::Entity {
                     who: Who::Mob(id), ..
@@ -7656,8 +7684,9 @@ impl Game<'_> {
                         [p.velocity.x, p.velocity.z],
                     );
                     self.settle_creaking_hurt(id);
-                    if hurt {
-                        self.thrown_hurt_mob(p, id, "minecraft:ender_pearl", 0.0);
+                    *dealt += hurt.dealt;
+                    if hurt.reported {
+                        self.thrown_hurt_mob(p, id, "minecraft:ender_pearl", 0.0, hurt.tail_ran);
                     }
                 } else if let Hit::Entity {
                     who: Who::Mob(id), ..
@@ -7784,7 +7813,7 @@ impl Game<'_> {
                         }
                     }
                     Who::Mob(id) => {
-                        let hurt = self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
+                        let hurt = if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
                             let remaining = m.fire_ticks;
                             if !m.kind.flags.fire_immune {
                                 m.ignite_for_ticks(100);
@@ -7796,13 +7825,16 @@ impl Game<'_> {
                                 aim,
                                 [p.velocity.x, p.velocity.z],
                             );
-                            if !hurt {
+                            if !hurt.reported {
                                 m.fire_ticks = remaining;
                             }
                             hurt
-                        });
+                        } else {
+                            HurtOutcome::default()
+                        };
                         self.settle_creaking_hurt(id);
-                        if hurt {
+                        *dealt += hurt.dealt;
+                        if hurt.reported {
                             self.player_hurt_mob(p, id);
                             self.shot_post_attack(
                                 p,
@@ -7859,7 +7891,7 @@ impl Game<'_> {
                             );
                         }
                         Who::Mob(id) => {
-                            let hurt = self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
+                            let hurt = if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
                                 m.damage_projectile(
                                     crate::game::entity::damage_level_of!(self, scoped),
                                     6.0,
@@ -7867,9 +7899,12 @@ impl Game<'_> {
                                     aim,
                                     [p.velocity.x, p.velocity.z],
                                 )
-                            });
+                            } else {
+                                HurtOutcome::default()
+                            };
                             self.settle_creaking_hurt(id);
-                            if hurt {
+                            *dealt += hurt.dealt;
+                            if hurt.reported {
                                 self.player_hurt_mob(p, id);
                             }
                             self.shot_post_attack(
@@ -7980,7 +8015,8 @@ impl Game<'_> {
                             [p.velocity.x, p.velocity.z],
                         );
                         self.settle_creaking_hurt(id);
-                        if hurt {
+                        *dealt += hurt.dealt;
+                        if hurt.reported {
                             self.shot_post_attack(p, who, "minecraft:llama_spit", "minecraft:spit");
                         }
                     }
@@ -8007,16 +8043,17 @@ impl Game<'_> {
                             aim,
                             [p.velocity.x, p.velocity.z],
                         );
-                        if hurt {
+                        if hurt.reported {
                             // Shulker.hurtServer: a shulker hit by a bullet.
                             horizon_client::mobs::shulker::hit_by_bullet(m);
                         }
                         hurt
                     } else {
-                        false
+                        HurtOutcome::default()
                     };
                     self.settle_creaking_hurt(id);
-                    if hurt {
+                    *dealt += hurt.dealt;
+                    if hurt.reported {
                         // The hurt's teleport (`teleportSomewhere`,
                         // `hitByShulkerBullet`) comes before the levitation.
                         self.settle_hurt_teleports()?;
@@ -8839,13 +8876,15 @@ impl Game<'_> {
                 consume = true;
                 m.add_effect("minecraft:poison", 900, 0);
                 let id = m.id;
-                let hurt = m.damage(
+                let hurt = m.damage_with(
                     crate::game::entity::damage_level_of!(self),
                     f32::MAX,
                     horizon_client::mobs::Damage::player(player_at.unwrap_or(center)),
+                    None,
                 );
+                self.award_dealt_stats(hurt.dealt);
                 // The feeder gets the kill, as for a normal player attack.
-                if hurt {
+                if hurt.reported {
                     self.remember_mob_player_credit(id);
                 }
             }
@@ -10053,7 +10092,8 @@ impl Game<'_> {
             // A far mob's hands are left empty.
             let mut held_drawn = distant && horizon_client::mobs::held::only_hands(mob);
             // Between the frames a far mob is posed in, its last pose again.
-            let reuses = distant && mob_bodies::reuses_pose(mob) && !want_parts && !mob_packs.has_cem();
+            let reuses =
+                distant && mob_bodies::reuses_pose(mob) && !want_parts && !mob_packs.has_cem();
             let dynamic_skin = mob
                 .skin
                 .as_deref()
@@ -10195,7 +10235,10 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible && !distant && let Some(name) = self.remote_player_name(mob.id) {
+                if !invisible
+                    && !distant
+                    && let Some(name) = self.remote_player_name(mob.id)
+                {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);

@@ -550,9 +550,11 @@ impl Game<'_> {
                         self.world.random.next_float() < chance
                     }
                     _ => {
-                        let source = self.command_source.unwrap_or_else(|| self.player_source());
-                        let view = source.entity.map(|t| self.entity_view_asked(t, cond));
-                        self.conditions_hold(cond, view.as_ref(), source.pos)
+                        let pos = self.source_position();
+                        let view = self
+                            .source_entity()
+                            .map(|t| self.entity_view_asked(t, cond));
+                        self.conditions_hold(cond, view.as_ref(), pos)
                     }
                 }
             }

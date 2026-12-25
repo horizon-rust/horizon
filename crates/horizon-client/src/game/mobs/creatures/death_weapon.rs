@@ -79,7 +79,7 @@ impl Game<'_> {
         amount: f32,
         source: Damage,
         aim: Option<horizon_client::mobs::Aim>,
-    ) -> bool {
+    ) -> HurtOutcome {
         if self.combat.attack().projectile != Some(projectile.id as i32) {
             let mut attack = self.projectile_attack(projectile);
             attack.direct_nbt = self.projectile_attack_nbt(projectile);
@@ -87,29 +87,24 @@ impl Game<'_> {
                 game.damage_projectile_with_weapon(projectile, id, amount, source, aim)
             });
         }
-        let hurt = self
-            .mobs
-            .iter_mut()
-            .find(|mob| mob.id == id)
-            .is_some_and(|mob| {
-                mob.damage_projectile(
-                    crate::game::entity::damage_level_of!(self, scoped),
-                    amount,
-                    source,
-                    aim,
-                    [projectile.velocity.x, projectile.velocity.z],
-                )
-            });
+        let Some(mob) = self.mobs.iter_mut().find(|mob| mob.id == id) else {
+            return HurtOutcome::default();
+        };
+        let hurt = mob.damage_projectile(
+            crate::game::entity::damage_level_of!(self, scoped),
+            amount,
+            source,
+            aim,
+            [projectile.velocity.x, projectile.velocity.z],
+        );
         // The hurt's own sounds and events (a primed sulfur cube's
         // `entity.tnt.primed` and `PRIME_FUSE`) go out now, inside the
         // hurt, before the caller's post-hurt effects and the projectile's
         // hit sound — not at the mob tick's deferred outbox drain. This is
         // unconditional on `hurt`: a cube with a block primes and is only
-        // knocked about, so its hurt answers false with the priming queued.
-        if let Some(index) = self.mobs.iter().position(|mob| mob.id == id)
-            && !self.mobs[index].outbox.is_empty()
-        {
-            let events = std::mem::take(&mut self.mobs[index].outbox);
+        // knocked about, reporting success without running the living hurt tail.
+        if !mob.outbox.is_empty() {
+            let events = std::mem::take(&mut mob.outbox);
             let _ = self.handle_mob_events(events);
         }
         self.settle_creaking_hurt(id);

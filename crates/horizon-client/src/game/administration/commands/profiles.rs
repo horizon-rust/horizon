@@ -163,20 +163,20 @@ impl Game<'_> {
     /// A command minecart's stack is the entity one (`MinecartCommandBase`
     /// passes the cart itself), so it names the cart as an entity does.
     fn source_text_name(&self) -> String {
-        match self.command_source {
+        match &self.command_source {
             Some(source) => match source.entity {
                 Some(entity) => self.target_plain_name(entity),
                 None => self
-                    .source_block_name(&source)
+                    .source_block_name(source)
+                    .map(|name| name.plain())
                     .or_else(|| {
                         source.cart.and_then(|id| {
                             self.carts
                                 .iter()
                                 .find(|cart| cart.id == id)
-                                .map(|cart| cart.command.name())
+                                .map(|cart| cart.command.name().plain())
                         })
                     })
-                    .map(|name| name.plain())
                     .unwrap_or_else(|| self.server_name().plain()),
             },
             None if self.console_broadcast.is_some() => self.server_name().plain(),
@@ -249,7 +249,7 @@ impl Game<'_> {
                 let reason = match ctx.get("reason") {
                     Some(Arg::Str(raw)) => {
                         let raw = raw.clone();
-                        Some(self.expand_selectors(&raw).plain().to_string())
+                        Some(self.expand_selectors(&raw).plain())
                     }
                     _ => None,
                 };
@@ -340,7 +340,7 @@ impl Game<'_> {
         let reason = match ctx.get("reason") {
             Some(Arg::Str(raw)) => {
                 let raw = raw.clone();
-                Some(self.expand_selectors(&raw).plain().to_string())
+                Some(self.expand_selectors(&raw).plain())
             }
             _ => None,
         };

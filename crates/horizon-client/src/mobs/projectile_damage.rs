@@ -1,4 +1,4 @@
-use super::{Aim, Damage, DamageLevel, Mob};
+use super::{Aim, Damage, DamageLevel, HurtOutcome, Mob};
 
 impl Mob {
     /// `damage` of a blow dealt by a projectile (`motion`: its horizontal movement) whose owner
@@ -10,7 +10,7 @@ impl Mob {
         source: Damage,
         aim: Option<Aim>,
         motion: [f64; 2],
-    ) -> bool {
+    ) -> HurtOutcome {
         self.projectile_motion = Some(motion);
         let hurt = self.damage_aimed(level, amount, source, aim);
         self.projectile_motion = None;

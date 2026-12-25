@@ -189,11 +189,14 @@ impl Game<'_> {
                             use horizon_client::skins::{self, Signature};
                             let textures =
                                 skins::unpack(&t.value, Signature::Unsigned, skins::texture_uris());
-                            r.skin_textures.entry(e.uuid).or_insert(StoredTextures {
-                                textures,
-                                property: Some((t.value.clone(), t.signature.clone())),
-                                verified: false,
-                            });
+                            r.appearance
+                                .skin_textures
+                                .entry(e.uuid)
+                                .or_insert(StoredTextures {
+                                    textures,
+                                    property: Some((t.value.clone(), t.signature.clone())),
+                                    verified: false,
+                                });
                         }
                     }
                 }
@@ -261,7 +264,7 @@ impl Game<'_> {
                 r.tab_players.remove(&u);
                 r.chat_sessions.remove(&u);
                 r.chat_validators.remove(&u);
-                r.skin_textures.remove(&u);
+                r.appearance.skin_textures.remove(&u);
                 r.listed.remove(&u);
                 r.attachments.remove(&Holder::Player(u));
             }

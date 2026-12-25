@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 pub(super) const KEPT_SOURCES: usize = 64;
 
 /// What a kept handle answers to.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Kept {
     /// A silenced source: it takes the line and drops it, as vanilla's does.
     Silent,
@@ -42,7 +42,7 @@ impl ReplyBook {
         self.kept
             .iter()
             .find(|(kept, _)| *kept == id)
-            .map(|(_, source)| *source)
+            .map(|(_, source)| source.clone())
     }
 }
 
@@ -95,7 +95,7 @@ impl Game<'_> {
     pub(in crate::game) fn native_detach_reply(&mut self) -> Option<CommandReplyHandle> {
         mod_api::content::crash::current_native_call()
             .filter(|call| call.hook == "run_mod_command")?;
-        let source = self.command_source.unwrap_or_else(|| self.player_source());
+        let source = self.owned_command_source();
         let kept = if source.silent {
             Kept::Silent
         } else if source.block.is_some() || source.cart.is_some() {

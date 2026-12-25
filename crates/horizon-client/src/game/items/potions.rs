@@ -27,7 +27,7 @@ use horizon_client::{
     hud_layout, hud_overlays, inventory_effects,
     items::ItemStack,
     mesher::Vertex,
-    mobs::{Damage, DamageKind, Mob, NamedDamage, Who},
+    mobs::{Damage, DamageKind, DealtStats, Mob, NamedDamage, Who},
     particles::{ParticleOptions, ParticleType},
     projectiles::{Projectile, ProjectileKind},
     text::Text,
@@ -2661,7 +2661,7 @@ impl Game<'_> {
                                     source,
                                     "minecraft:area_effect_cloud",
                                 );
-                                if hurt
+                                if hurt.reported
                                     && owner == Some(Who::Player)
                                     && let Some(uuid) = credit_uuid
                                 {
@@ -2673,7 +2673,7 @@ impl Game<'_> {
                                     m.ai.last_hurt_by_player_ref = Some(uuid);
                                 }
                                 self.settle_creaking_hurt(mob);
-                                if hurt
+                                if hurt.reported
                                     && owner == Some(Who::Player)
                                     && let Some(uuid) = credit_uuid
                                 {
@@ -2682,11 +2682,7 @@ impl Game<'_> {
                                 }
                                 // What the mob's Resistance and absorption took goes to the
                                 // cloud's owner, as a projectile's does.
-                                if owner == Some(Who::Player) {
-                                    self.settle_dealt_stats_of(guest);
-                                } else {
-                                    self.settle_dealt_stats(false);
-                                }
+                                self.settle_dealt_stats_of(guest, hurt.dealt);
                             } else {
                                 m.heal(&self.loop_context, amount(4));
                             }
@@ -3063,7 +3059,8 @@ impl Game<'_> {
             };
             self.potion_hit_block(stack, cell, face, who);
         }
-        self.affect_entities_around(stack, at, owner.player);
+        let water = self.affect_entities_around(stack, at, owner.player);
+        self.settle_dealt_stats_of(owner.guest, water);
         let lingering = &*stack.item == "minecraft:lingering_potion";
         // AbstractThrownPotion.onHit: level event 2007 and sound 1054 for a
         // potion with instant effects, 2002 and 1053 otherwise.
@@ -3198,6 +3195,7 @@ impl Game<'_> {
             }),
             None => g.splash_on_player(&effects, at, age, owner, duration_scale),
         });
+        let mut dealt = DealtStats::default();
         for (i, intensity, inverted) in hits {
             for e in &effects {
                 let amp = e.amplifier;
@@ -3265,8 +3263,9 @@ impl Game<'_> {
                         source,
                         "minecraft:splash_potion",
                     );
+                    dealt += hurt.dealt;
                     self.settle_creaking_hurt(id);
-                    if hurt
+                    if hurt.reported
                         && owner.player
                         && let Some(uuid) = self.player_uuid_of(owner.guest)
                     {
@@ -3284,12 +3283,6 @@ impl Game<'_> {
                             m.ai.last_hurt_by_player_ref = Some(uuid);
                         }
                     }
-                    // What the mob's Resistance and absorption took goes to the thrower.
-                    if owner.player {
-                        self.settle_dealt_stats_of(owner.guest);
-                    } else {
-                        self.settle_dealt_stats(false);
-                    }
                 } else {
                     let heal = 4i32.wrapping_shl(amp as u32);
                     m.heal(
@@ -3299,6 +3292,7 @@ impl Game<'_> {
                 }
             }
         }
+        self.settle_dealt_stats_of(owner.guest, dealt);
     }
     /// `Screen.showsActiveEffects`: the survival and creative inventories
     /// draw their own effect list when `EffectsInInventory.canSeeEffects`

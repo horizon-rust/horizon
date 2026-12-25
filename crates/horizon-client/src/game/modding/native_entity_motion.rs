@@ -45,6 +45,12 @@ fn corners(b: Aabb) -> [[f64; 3]; 2] {
     [axes.map(|a| b.min(a)), axes.map(|a| b.max(a))]
 }
 
+struct EntityCollision {
+    horizontal: bool,
+    vertical: bool,
+    below: bool,
+}
+
 impl Game<'_> {
     /// The simulated entity (one of the shared entity walk's lists) with `id`.
     /// The resident table already knows which list holds the id and the entity's join number, so the
@@ -340,71 +346,50 @@ impl Game<'_> {
                 .is_some_and(|h| with_entity!(self, h, e => e.on_ground())),
         )
     }
+    fn entity_collision(&self, entity: EntityRef) -> Option<EntityCollision> {
+        match self.native_entity_target(entity)? {
+            // During a guest turn the live motion is swapped into `self.player`.
+            Target::Player => {
+                let flags = self.player.as_ref()?.collision;
+                Some(EntityCollision {
+                    horizontal: flags.horizontal,
+                    vertical: flags.vertical,
+                    below: flags.below,
+                })
+            }
+            Target::Guest(conn) => {
+                let g = self.command_guest(conn)?;
+                Some(EntityCollision {
+                    horizontal: g.horizontal_collision,
+                    vertical: g.vertical_collision,
+                    below: g.vertical_collision_below,
+                })
+            }
+            Target::Mob(id) => {
+                let m = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
+                Some(EntityCollision {
+                    horizontal: m.horizontal_collision,
+                    vertical: m.vertical_collision,
+                    below: m.vertical_collision_below,
+                })
+            }
+            _ => None,
+        }
+    }
     /// Whether the living entity collided horizontally on its last move
     /// (`Entity.horizontalCollision`).
     pub(super) fn entity_horizontal_collision(&self, entity: EntityRef) -> Option<bool> {
-        let t = self.native_entity_target(entity)?;
-        if let Some(g) = self.native_target_guest(t) {
-            return Some(if t == Target::Player {
-                self.player.as_ref()?.collision.horizontal
-            } else {
-                g.horizontal_collision
-            });
-        }
-        match t {
-            Target::Player => Some(self.player.as_ref()?.collision.horizontal),
-            Target::Mob(id) => Some(
-                self.mobs
-                    .iter()
-                    .find(|m| m.id == id && !m.removed)?
-                    .horizontal_collision,
-            ),
-            _ => None,
-        }
+        Some(self.entity_collision(entity)?.horizontal)
     }
     /// Whether the living entity collided vertically on its last move
     /// (`Entity.verticalCollision`).
     pub(super) fn entity_vertical_collision(&self, entity: EntityRef) -> Option<bool> {
-        let t = self.native_entity_target(entity)?;
-        if let Some(g) = self.native_target_guest(t) {
-            return Some(if t == Target::Player {
-                self.player.as_ref()?.collision.vertical
-            } else {
-                g.vertical_collision
-            });
-        }
-        match t {
-            Target::Player => Some(self.player.as_ref()?.collision.vertical),
-            Target::Mob(id) => Some(
-                self.mobs
-                    .iter()
-                    .find(|m| m.id == id && !m.removed)?
-                    .vertical_collision,
-            ),
-            _ => None,
-        }
+        Some(self.entity_collision(entity)?.vertical)
     }
     /// Whether the living entity collided vertically from above a surface on
     /// its last move (`Entity.verticalCollisionBelow`).
     pub(super) fn entity_vertical_collision_below(&self, entity: EntityRef) -> Option<bool> {
-        let t = self.native_entity_target(entity)?;
-        if let Some(g) = self.native_target_guest(t) {
-            return Some(if t == Target::Player {
-                self.player.as_ref()?.collision.below
-            } else {
-                g.vertical_collision_below
-            });
-        }
-        match t {
-            Target::Player => Some(self.player.as_ref()?.collision.below),
-            Target::Mob(id) => Some(
-                self.mobs
-                    .iter()
-                    .find(|m| m.id == id && !m.removed)?
-                    .vertical_collision_below,
-            ),
-            _ => None,
-        }
+        Some(self.entity_collision(entity)?.below)
     }
     /// How many blocks the living entity has fallen (`Entity.fallDistance`).
     pub(super) fn entity_fall_distance(&self, entity: EntityRef) -> Option<f64> {
@@ -1414,6 +1399,10 @@ mod tests {
             game.mobs.push(Mob::new(40, kind, Vec3::ZERO, 0.0));
             let zombie = game.entity(40).unwrap();
             assert_eq!(zombie.horizontal_collision(game), Some(false));
+            game.mobs.last_mut().unwrap().removed = true;
+            assert_eq!(zombie.horizontal_collision(game), None);
+            assert_eq!(zombie.vertical_collision(game), None);
+            assert_eq!(zombie.vertical_collision_below(game), None);
             game.mobs.clear();
             assert_eq!(zombie.horizontal_collision(game), None);
             assert_eq!(zombie.vertical_collision(game), None);

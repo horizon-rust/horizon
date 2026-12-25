@@ -149,9 +149,8 @@ impl MobWorld<'_> {
 
     /// Whether any player of the level passes `test` (run as that player).
     pub fn any_player(&self, m: &mut Mob, mut test: impl FnMut(&mut Mob, &Self) -> bool) -> bool {
-        let keys: Vec<PlayerKey> = self.level_players().map(|(key, _)| key).collect();
-        keys.into_iter()
-            .any(|key| self.as_player(m, key, &mut test))
+        self.level_players()
+            .any(|(key, _)| self.as_player(m, key, &mut test))
     }
 
     /// Make `key`'s player the tick's player, when the mob is free

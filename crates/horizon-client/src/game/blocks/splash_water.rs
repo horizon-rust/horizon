@@ -143,7 +143,13 @@ impl Game<'_> {
     /// (`Enderman.hurtServer`); one in `#extinguishes_entities` puts out
     /// those that burn; one in `#rehydrates_axolotls` refills the air of
     /// the axolotls in the box.
-    pub(super) fn affect_entities_around(&mut self, stack: &ItemStack, at: Vec3, by_player: bool) {
+    pub(super) fn affect_entities_around(
+        &mut self,
+        stack: &ItemStack,
+        at: Vec3,
+        by_player: bool,
+    ) -> horizon_client::mobs::DealtStats {
+        let mut dealt = horizon_client::mobs::DealtStats::default();
         let hurts = self.potion_in_tag(stack, "minecraft:hurts_water_sensitive_entities");
         let extinguishes = self.potion_in_tag(stack, "minecraft:extinguishes_entities");
         // The potion's box is 0.25 wide and high.
@@ -170,11 +176,13 @@ impl Game<'_> {
                 }
                 if hurts && sensitive {
                     let invulnerable = m.invulnerable_flag;
-                    m.damage(
+                    let hit = m.damage_with(
                         crate::game::entity::damage_level_of!(self, scoped),
                         1.0,
                         source,
+                        None,
                     );
+                    dealt += hit.dealt;
                     // `Enderman.hurtServer` for a thrown potion: the hit is
                     // `Enderman.hurtWithCleanWater`, then
                     // `Enderman.repeatedlyTryToTeleport`, which does nothing
@@ -236,6 +244,7 @@ impl Game<'_> {
                 }
             }
         }
+        dealt
     }
 
     /// `Entity.extinguishFire` for the player in place (the host's or a

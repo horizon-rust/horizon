@@ -347,7 +347,7 @@ fn persistent_groups_match_batch() {
         game.spawn_pack_reload(super::super::packs::ReloadKind::Selection)
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while game.pack_reload.is_some() && std::time::Instant::now() < deadline {
+        while game.pack_load.active.is_some() && std::time::Instant::now() < deadline {
             game.drive_pack_reload();
             std::thread::sleep(std::time::Duration::from_millis(1));
         }

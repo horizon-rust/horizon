@@ -871,7 +871,8 @@ pub fn equipment_modifiers(
         if max_damage > 0 && stack.damage >= max_damage {
             continue;
         }
-        let own = crate::item_attributes::attribute_modifiers(&stack, items)
+        let modifiers = crate::item_attributes::attribute_modifiers(&stack, items);
+        let own = modifiers
             .iter()
             .filter(|row| {
                 let named = NamedSlotGroup::new(row.slot.clone(), row.coverage.clone()).ok();
@@ -884,8 +885,7 @@ pub fn equipment_modifiers(
                     row.amount,
                     row.operation.clone(),
                 )
-            })
-            .collect::<Vec<_>>();
+            });
         // `EnchantmentHelper.forEachModifier`: `matchingSlot`, one modifier
         // per slot, its id suffixed with the slot (`idForSlot`).
         let enchanted = enchantments
@@ -903,7 +903,7 @@ pub fn equipment_modifiers(
                     row.operation,
                 )
             });
-        for (kind, id, amount, operation) in own.into_iter().chain(enchanted) {
+        for (kind, id, amount, operation) in own.chain(enchanted) {
             if kind != attribute {
                 continue;
             }

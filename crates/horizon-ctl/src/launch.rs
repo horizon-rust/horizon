@@ -272,11 +272,12 @@ fn launch_from(cwd: &Path, socket: &Path, args: &[String]) -> Result<Value, Valu
         }
         if let Ok(Some(status)) = child.try_wait() {
             let tail = std::fs::read_to_string(&log).unwrap_or_default();
-            let tail: Vec<&str> = tail.lines().rev().take(15).collect();
+            let mut tail: Vec<&str> = tail.lines().rev().take(15).collect();
+            tail.reverse();
             return Err(json!({
                 "error": format!("the game exited ({status}) before opening the control socket"),
                 "kind": "launch",
-                "log_tail": tail.into_iter().rev().collect::<Vec<_>>(),
+                "log_tail": tail,
                 "log": log,
             }));
         }

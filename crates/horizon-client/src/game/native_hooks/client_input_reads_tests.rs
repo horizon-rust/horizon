@@ -106,10 +106,9 @@ mod tests {
             game.rejected_keys.insert(KeyCode::KeyW);
             assert!(ScreensClientHost::is_key_down(game, "key.keyboard.w"));
             game.rejected_keys.clear();
-            game.loading_overlay_preview_input
-                .keys
-                .insert(KeyCode::KeyW);
-            game.loading_overlay_preview_input
+            game.pack_load.preview_input.keys.insert(KeyCode::KeyW);
+            game.pack_load
+                .preview_input
                 .buttons
                 .insert(MouseButton::Right);
             assert!(ScreensClientHost::is_key_down(game, "key.keyboard.w"));

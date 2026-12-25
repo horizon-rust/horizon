@@ -590,7 +590,7 @@ impl MobTypes {
                         .get("minecraft:spawn_reinforcements")
                         .copied()
                         .unwrap_or(0.0),
-                    attributes: Arc::new(defaults.clone().into_iter().collect()),
+                    attributes: Arc::new(defaults.into_iter().collect()),
                     gravity: fields.gravity,
                     safe_fall_distance: fields.safe_fall_distance,
                     fall_damage_multiplier: fields.fall_damage_multiplier,
@@ -899,6 +899,43 @@ pub struct Aim {
     pub eye: [f64; 3],
     pub look: [f64; 3],
     pub feet: [f64; 3],
+}
+/// Player stat credit in tenths, rounded per hit before combining a splash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DealtStats {
+    pub resisted: i32,
+    pub absorbed: i32,
+}
+impl DealtStats {
+    fn tenths(source: &Damage, taken: f32) -> i32 {
+        if source.attacker == Some(Who::Player) && taken > 0.0 && taken < 3.402_823_5e37 {
+            (taken * 10.0).round() as i32
+        } else {
+            0
+        }
+    }
+}
+impl std::ops::AddAssign for DealtStats {
+    fn add_assign(&mut self, hit: Self) {
+        self.resisted = self.resisted.saturating_add(hit.resisted);
+        self.absorbed = self.absorbed.saturating_add(hit.absorbed);
+    }
+}
+/// The subclass's answer can differ from reaching the living hurt tail in
+/// either direction (an immune sulfur cube or an environmentally hurt squid).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HurtOutcome {
+    pub reported: bool,
+    pub tail_ran: bool,
+    pub dealt: DealtStats,
+}
+impl HurtOutcome {
+    fn early(reported: bool) -> Self {
+        Self {
+            reported,
+            ..Self::default()
+        }
+    }
 }
 /// A damage source: its type, the attacking entity and where it came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1906,16 +1943,6 @@ pub struct Mob {
     pub last_hurt_mob: Option<(u32, i32)>,
     /// `LivingEntity.getAbsorptionAmount`: golden hearts that soak damage before health.
     pub absorption: f32,
-    /// Tenths of absorbed damage a player's hit dealt, which the attack awards as
-    /// `Stats.DAMAGE_DEALT_ABSORBED` to the player whose turn it is (see [`Mob::soak_hit`]).
-    pub dealt_absorbed: i32,
-    /// Tenths of damage this mob's Resistance took off a player's hit, which the attack
-    /// awards as `Stats.DAMAGE_DEALT_RESISTED` the same way (`getDamageAfterMagicAbsorb`).
-    pub dealt_resisted: i32,
-    /// Whether the last `hurt_server` reached the `LivingEntity.hurtServer`
-    /// tail (past every early return, the sulfur cube's included): the one
-    /// place `PLAYER_HURT_ENTITY` may fire for a player's hit.
-    pub hurt_tail_ran: bool,
     pub last_damage: Option<(Damage, i64)>,
     pub accepted_hit: Option<std::sync::Arc<crate::health::AcceptedHit>>,
     pub death_canceled: bool,
@@ -3869,7 +3896,7 @@ pub fn apply_brain_events_slots<L: mob_slot::MobSlots + ?Sized>(
                     .unwrap_or((None, None, true));
                 let mut hit_level = level.reborrow().attacked_by(&attack);
                 if let Some(t) = mobs.mob_by_id_mut(target)
-                    && t.damage_aimed(&mut hit_level, amount, source, aim)
+                    && t.damage_aimed(&mut hit_level, amount, source, aim).reported
                 {
                     t.add_effect("minecraft:poison", poison_ticks, 0);
                     raised = std::mem::take(&mut t.outbox);
@@ -4579,9 +4606,6 @@ impl Mob {
             last_hurt: 0.0,
             last_hurt_mob: None,
             absorption: 0.0,
-            dealt_absorbed: 0,
-            dealt_resisted: 0,
-            hurt_tail_ran: false,
             last_damage: None,
             accepted_hit: None,
             death_canceled: false,
@@ -4811,15 +4835,15 @@ impl Mob {
         amount: f32,
         source: Damage,
         aim: Option<Aim>,
-    ) -> bool {
+    ) -> HurtOutcome {
         self.attacker_aim = aim;
-        let hurt = self.damage(level, amount, source);
+        let hurt = self.damage_with(level, amount, source, None);
         self.attacker_aim = None;
         hurt
     }
-    /// `hurtServer` of `amount` from `source` in `level`.
+    /// `hurtServer` where only the subclass's answer matters (e.g. environmental damage).
     pub fn damage(&mut self, level: &mut DamageLevel<'_>, amount: f32, source: Damage) -> bool {
-        self.damage_with(level, amount, source, None)
+        self.damage_with(level, amount, source, None).reported
     }
     /// `LivingEntity.hurtServer`'s partial mob adapter, with health reductions inline.
     /// `damage` by a source with a weapon: `armor_effectiveness` runs the
@@ -4831,7 +4855,7 @@ impl Mob {
         amount: f32,
         source: Damage,
         armor_effectiveness: Option<&mut dyn FnMut(f32, &mut LegacyRandom) -> f32>,
-    ) -> bool {
+    ) -> HurtOutcome {
         // `Guardian.hurtServer`'s spikes answer its attacker before
         // `super.hurtServer`'s guards.
         hurt_by::before_hurt(self, &source);
@@ -4863,8 +4887,7 @@ impl Mob {
         source: Damage,
         armor_effectiveness: Option<&mut dyn FnMut(f32, &mut LegacyRandom) -> f32>,
         passed_invulnerability: &mut bool,
-    ) -> bool {
-        self.hurt_tail_ran = false;
+    ) -> HurtOutcome {
         axolotl::before_damage(self, amount, &source);
         raider::note_hurt(self);
         // SulfurCube.hurtServer: the priming and a block's immune knockback
@@ -4875,31 +4898,29 @@ impl Mob {
         {
             // `SulfurCube.hurtServer` returns true for the blows it shrugs off and only knocks
             // about, so `Player.attack` goes on with its extra knockback and its aftermath.
-            return sulfur_cube::immune_to(&source);
+            return HurtOutcome::early(sulfur_cube::immune_to(&source));
         }
         // `Entity.hurt` on a client level does nothing: a client copy refuses before
         // any invulnerability observation or hook, as `refuses_damage` does for the rest.
         if self.extra.client_side {
-            return false;
+            return HurtOutcome::early(false);
         }
         let reflected = self.reflected_fireball(&source, level.attack());
         if self.invulnerable_to_attempt(level, &source, reflected) {
-            return reflected;
+            return HurtOutcome::early(reflected);
         }
         *passed_invulnerability = true;
-        if !self.alive() {
-            return false;
-        }
-        if !self.attacker_allows_damage(level, &source)
+        if !self.alive()
+            || !self.attacker_allows_damage(level, &source)
             || !ai::accepts_damage(self, &source, amount, level.attack())
         {
-            return false;
+            return HurtOutcome::early(false);
         }
         // LivingEntity.hurtServer refuses fire before hooks and damage processing.
         if source.is_fire() && self.has_effect("minecraft:fire_resistance") {
             // Ghast.hurtServer reports success for a reflected fireball even
             // when LivingEntity refuses its health damage.
-            return reflected;
+            return HurtOutcome::early(reflected);
         }
         // IronGolem.hurtServer: the crack level before the damage, compared after.
         let crackiness = (self.species() == Species::IronGolem).then(|| golem::crackiness(self));
@@ -4921,7 +4942,7 @@ impl Mob {
         if canceled {
             // Ghast.hurtServer: true for a reflected fireball whatever
             // super.hurtServer did.
-            return reflected;
+            return HurtOutcome::early(reflected);
         }
         amount = container.new_damage();
         if amount < 0.0 {
@@ -4970,7 +4991,7 @@ impl Mob {
         let cooldown = self.invulnerable as f32 > 10.0;
         if cooldown {
             if incoming <= self.last_hurt {
-                return false;
+                return HurtOutcome::early(false);
             }
             amount = incoming - self.last_hurt;
         }
@@ -5004,6 +5025,7 @@ impl Mob {
         let after_armor = amount;
         // LivingEntity.getDamageAfterMagicAbsorb: Resistance takes 20% per level off
         // (`#bypasses_resistance` and `#bypasses_effects` skip it) ...
+        let mut stats = DealtStats::default();
         let mut resisted = false;
         if !source.kind.bypasses_effects()
             && !source.kind.bypasses_resistance()
@@ -5019,13 +5041,7 @@ impl Mob {
             resisted = true;
             // ... and a `ServerPlayer` causing entity is credited with what it took, in
             // tenths (`Stats.DAMAGE_DEALT_RESISTED`).
-            let taken = before - amount;
-            if taken > 0.0 && taken < 3.402_823_5e37 && matches!(source.attacker, Some(Who::Player))
-            {
-                self.dealt_resisted = self
-                    .dealt_resisted
-                    .saturating_add((taken * 10.0).round() as i32);
-            }
+            stats.resisted = DealtStats::tenths(&source, before - amount);
             // actuallyHurt is void: zero health damage still lets hurtServer set hurt state.
         }
         amount = container.reduce(
@@ -5103,8 +5119,10 @@ impl Mob {
         if absorbed {
             wolf::hurt_armor(self, dealt);
         } else {
-            through = self.soak_hit(dealt, &source, &container);
-            container.record_reduction(Reduction::Absorption, dealt - through);
+            through = self.soak_absorption(dealt, &container);
+            let taken = dealt - through;
+            stats.absorbed = DealtStats::tenths(&source, taken);
+            container.record_reduction(Reduction::Absorption, taken);
             self.health -= through;
         }
         // `lastHurt` takes what Pre left: vanilla's value plus what Pre
@@ -5264,12 +5282,13 @@ impl Mob {
         }
         // Squid.hurtServer (also GlowSquid's result): parent health damage has
         // happened, but without a last living attacker the subclass returns false.
-        // The `LivingEntity.hurtServer` tail ran: past this point every early
-        // return above is behind us, so `PLAYER_HURT_ENTITY` may fire.
-        self.hurt_tail_ran = true;
-        success
-            && (!matches!(self.species(), Species::Squid | Species::GlowSquid)
-                || self.ai.last_hurt_by.is_some())
+        HurtOutcome {
+            reported: success
+                && (!matches!(self.species(), Species::Squid | Species::GlowSquid)
+                    || self.ai.last_hurt_by.is_some()),
+            tail_ran: true,
+            dealt: stats,
+        }
     }
     /// `damage` by a source whose direct entity is `direct` (an entity type id), which `source`
     /// cannot carry: `DamageSources.indirectMagic(potion or cloud, owner)`.
@@ -5279,19 +5298,19 @@ impl Mob {
         amount: f32,
         source: Damage,
         direct: &'static str,
-    ) -> bool {
+    ) -> HurtOutcome {
         // Enderman.hurtServer: only a thrown potion skips the teleport draw;
         // a lingering cloud's `indirect_magic` goes through it.
         let cloud = self.species() == Species::Enderman
             && direct == "minecraft:area_effect_cloud"
             && !self.removed
             && !self.is_invulnerable_to(&source);
-        let hurt = self.damage(level, amount, source);
+        let hurt = self.damage_with(level, amount, source, None);
         if cloud {
             enderman::teleport_chance(self, &source);
         }
 
-        if hurt {
+        if hurt.reported {
             self.last_direct = Some(Some(direct.to_owned()));
         }
         hurt
@@ -5578,21 +5597,6 @@ impl Mob {
         }
         self.effects_dirty |= changed;
         changed
-    }
-    /// [`Mob::soak_absorption`] for a hit from `source`: `LivingEntity.actuallyHurt`
-    /// credits a `ServerPlayer` attacker with the absorbed damage in tenths.
-    fn soak_hit(&mut self, damage: f32, source: &Damage, container: &DamageContainer) -> f32 {
-        let through = self.soak_absorption(damage, container);
-        let absorbed = damage - through;
-        if absorbed > 0.0
-            && absorbed < 3.402_823_5e37
-            && matches!(source.attacker, Some(Who::Player))
-        {
-            self.dealt_absorbed = self
-                .dealt_absorbed
-                .saturating_add((absorbed * 10.0).round() as i32);
-        }
-        through
     }
     /// `LivingEntity.actuallyHurt`: the absorption amount takes the damage first;
     /// what is left reaches the health.
@@ -6962,13 +6966,15 @@ mod fire_resistance_damage_tests {
             projectile_is_large_fireball: true,
             ..Default::default()
         };
-        assert!(mob.damage_projectile(
+        let hit = mob.damage_projectile(
             &mut level.reborrow().attacked_by(&attack),
             1.0,
             source,
             None,
-            [0.0, 0.0]
-        ));
+            [0.0, 0.0],
+        );
+        assert!(hit.reported);
+        assert!(!hit.tail_ran);
         assert_eq!(mob.health, 10.0);
         assert_eq!(mob.invulnerable, 0);
     }
@@ -7032,23 +7038,26 @@ mod fire_resistance_damage_tests {
             projectile: Some(12),
             ..Default::default()
         };
-        assert!(!mob.damage_projectile(
+        let hit = mob.damage_projectile(
             &mut level.reborrow().attacked_by(&attack),
             5.0,
             source,
             None,
-            [0.0, 0.0]
-        ));
+            [0.0, 0.0],
+        );
+        assert!(!hit.reported);
+        assert!(!hit.tail_ran);
         assert!(mob.alive());
         assert_eq!(mob.health, 10.0);
         attack.projectile_is_large_fireball = true;
-        assert!(mob.damage_projectile(
+        let hit = mob.damage_projectile(
             &mut level.reborrow().attacked_by(&attack),
             5.0,
             source,
             None,
-            [0.0, 0.0]
-        ));
+            [0.0, 0.0],
+        );
+        assert!(hit.reported && hit.tail_ran);
         assert!(!mob.alive(), "the reflected large fireball deals 1000");
     }
 }
@@ -7400,7 +7409,10 @@ mod magic_absorb_tests {
         let level = &mut test_level.level();
         let mut m = Mob::new(1, kind(), Vec3::ZERO, 0.0);
         let thrown = Damage::indirect_magic(Some(Who::Player), [0.0, 1.0, 0.0]);
-        assert!(m.damage_by(level, 1.0, thrown, "minecraft:splash_potion"));
+        assert!(
+            m.damage_by(level, 1.0, thrown, "minecraft:splash_potion")
+                .reported
+        );
         assert_eq!(
             m.last_direct.as_ref().and_then(|d| d.as_deref()),
             Some("minecraft:splash_potion")
@@ -7415,7 +7427,10 @@ mod magic_absorb_tests {
 
         let mut m = Mob::new(1, kind(), Vec3::ZERO, 0.0);
         let dispensed = Damage::indirect_magic(None, [0.0, 1.0, 0.0]);
-        assert!(m.damage_by(level, 1.0, dispensed, "minecraft:area_effect_cloud"));
+        assert!(
+            m.damage_by(level, 1.0, dispensed, "minecraft:area_effect_cloud")
+                .reported
+        );
         assert_eq!(
             m.last_direct.as_ref().and_then(|d| d.as_deref()),
             Some("minecraft:area_effect_cloud")
@@ -7431,7 +7446,10 @@ mod magic_absorb_tests {
         let level = &mut test_level.level();
         let mut m = witch();
         let thrown = Damage::indirect_magic(Some(Who::Player), [0.0, 1.0, 0.0]);
-        assert!(m.damage_by(level, 20.0, thrown, "minecraft:splash_potion"));
+        assert!(
+            m.damage_by(level, 20.0, thrown, "minecraft:splash_potion")
+                .reported
+        );
         assert_eq!(m.health, 7.0);
     }
 }
@@ -7494,7 +7512,10 @@ mod allay_damage_identity_tests {
                 kind: DamageKind::Arrow,
                 ..Damage::player([0.0; 3])
             };
-            assert!(m.damage_projectile(&mut level, 2.0, arrow, None, [1.0, 0.0]));
+            assert!(
+                m.damage_projectile(&mut level, 2.0, arrow, None, [1.0, 0.0])
+                    .reported
+            );
             assert_eq!(m.health, 18.0);
             assert!(m.projectile_motion.is_none());
         }
@@ -8280,24 +8301,19 @@ mod hurt_cooldown_incoming_tests {
             calls += 1;
             f
         };
-        assert!(m.damage_with(
-            level,
-            4.0,
-            Damage::of(DamageKind::Cactus),
-            Some(&mut breach)
-        ));
-        assert!(!m.damage_with(
-            level,
-            4.0,
-            Damage::of(DamageKind::Cactus),
-            Some(&mut breach)
-        ));
-        assert!(m.damage_with(
-            level,
-            8.0,
-            Damage::of(DamageKind::Cactus),
-            Some(&mut breach)
-        ));
+        let source = Damage::of(DamageKind::Cactus);
+        assert!(
+            m.damage_with(level, 4.0, source, Some(&mut breach))
+                .reported
+        );
+        assert!(
+            !m.damage_with(level, 4.0, source, Some(&mut breach))
+                .reported
+        );
+        assert!(
+            m.damage_with(level, 8.0, source, Some(&mut breach))
+                .reported
+        );
         assert_eq!(calls, 2);
         assert_eq!(m.last_hurt, 8.0);
     }

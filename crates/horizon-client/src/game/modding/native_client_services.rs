@@ -225,12 +225,12 @@ impl Game<'_> {
             // aside; both are still physically held until released.
             self.physical_keys.contains(&code)
                 || self.rejected_keys.contains(&code)
-                || self.loading_overlay_preview_input.keys.contains(&code)
+                || self.pack_load.preview_input.keys.contains(&code)
         } else if let Some(button) = horizon_client::keybinds::mouse_button(key) {
             // Raw (pre-emulation) buttons, as for keys: a cancelled press
             // leaves `physical_buttons`, and the preview sets buttons aside.
             self.raw_physical_buttons.contains(&button)
-                || self.loading_overlay_preview_input.buttons.contains(&button)
+                || self.pack_load.preview_input.buttons.contains(&button)
         } else {
             false
         }

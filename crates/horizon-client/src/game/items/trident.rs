@@ -1292,9 +1292,10 @@ impl Game<'_> {
                             })
                             .map(std::sync::Arc::new);
                         let mut hurt_events = Vec::new();
+                        let mut hurt = horizon_client::mobs::HurtOutcome::default();
                         if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
                             let from = Some([t.position.x, t.position.y, t.position.z]);
-                            let hurt = m.damage_projectile(
+                            hurt = m.damage_projectile(
                                 crate::game::entity::damage_level_of!(self, &attack),
                                 damage,
                                 Damage {
@@ -1311,7 +1312,7 @@ impl Game<'_> {
                                 aim,
                                 [t.velocity.x, t.velocity.z],
                             );
-                            if hurt {
+                            if hurt.reported {
                                 hurt_at = Some([m.position.x, m.position.y, m.position.z]);
                             }
                             // The hurt's own sounds and events (a primed
@@ -1324,7 +1325,10 @@ impl Game<'_> {
                         }
                         let _ = self.handle_mob_events(hurt_events);
                         self.settle_creaking_hurt(id);
-                        self.settle_dealt_stats_of(t.guest);
+                        let by_player = owner.is_some() || owner_who == Some(Who::Player);
+                        if by_player {
+                            self.settle_dealt_stats_of(t.guest, hurt.dealt);
+                        }
                         // ThrownTrident.onHitEntity on a boat or minecart:
                         // VehicleEntity.hurtServer takes the damage; an item
                         // frame's ItemFrame.hurtServer.
@@ -1459,7 +1463,9 @@ impl Game<'_> {
                                 None => post(self),
                             }
                         }
-                        if hurt_at.is_some()
+                        if by_player
+                            && hurt.reported
+                            && hurt.tail_ran
                             && let Some(m) = self.mobs.iter().find(|m| m.id == id)
                         {
                             // LivingEntity.hurtServer: PLAYER_HURT_ENTITY.

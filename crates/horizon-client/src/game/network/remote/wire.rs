@@ -60,8 +60,8 @@ impl Game<'_> {
     }
     pub(super) fn next_sequence_body(&mut self) -> i32 {
         let r = self.remote.as_mut().expect("remote");
-        r.sequence += 1;
-        r.sequence
+        r.prediction.sequence += 1;
+        r.prediction.sequence
     }
     pub(super) fn item_name_body(&self, id: i32) -> Arc<str> {
         let r = self.remote.as_ref().expect("remote");

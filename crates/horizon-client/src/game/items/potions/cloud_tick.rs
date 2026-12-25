@@ -19,7 +19,7 @@ use crate::game::combat::PlayerCredit;
 use horizon_client::health::DamageLevel;
 use horizon_client::join_seq::{JoinList, JoinSeq, ResidentList, RestoreOrder};
 use horizon_client::lan::playerdata::ints_uuid;
-use horizon_client::mobs::{Damage, Mob, Seen, Who, seen_grid::SeenGrid};
+use horizon_client::mobs::{Damage, DealtStats, HurtOutcome, Mob, Seen, Who, seen_grid::SeenGrid};
 use horizon_core::geometry::Aabb;
 use std::collections::{HashMap, HashSet};
 
@@ -40,6 +40,8 @@ pub(in crate::game) struct CloudDoses {
     /// The effects the doses in the loop added (`onEffectAdded`), told after it:
     /// no mod can change the mob list while it ticks.
     added: Vec<(&'static str, u32, i32, bool)>,
+    /// Stat awards cannot swap in a guest until the loop releases the mobs.
+    dealt: Vec<(Option<u32>, DealtStats)>,
     /// The clouds a dose used up: `finish_cloud_doses` forgets their entity
     /// state, as the tick that expires a cloud does (`forget_entity`).
     removed: Vec<u32>,
@@ -99,7 +101,7 @@ fn inverted(tags: &EntityTags, m: &Mob) -> bool {
 /// One of a cloud's effects on a mob: an instant one at half strength
 /// (`HealOrHarmMobEffect.applyInstantaneousEffect`, `indirectMagic(cloud,
 /// owner)`), any other at the cloud's duration scale (`LivingEntity.addEffect`).
-/// Returns whether the cloud hurt it, and the effect it added (and whether it
+/// Returns the hit outcome and the effect it added (and whether it
 /// was new) for the notice told after the loop.
 fn affect_mob(
     m: &mut Mob,
@@ -109,7 +111,7 @@ fn affect_mob(
     &(id, duration, amp): &Effect,
     (hidden, ambient, duration_scale): (&[&'static str], &[&'static str], f32),
     (at, owner, inverted): ([f64; 3], Option<Who>, bool),
-) -> (bool, Option<(&'static str, bool)>) {
+) -> (HurtOutcome, Option<(&'static str, bool)>) {
     match id {
         "instant_damage" | "instant_health" => {
             let amount =
@@ -120,7 +122,7 @@ fn affect_mob(
                 (hurt, None)
             } else {
                 m.heal(context, amount(4));
-                (false, None)
+                (HurtOutcome::default(), None)
             }
         }
         // `AreaEffectCloud.serverTick` branches on
@@ -128,7 +130,9 @@ fn affect_mob(
         // outside the loop): saturation and custom instantaneous effects
         // apply once instead of landing as timed effects, and neither does
         // anything to a mob here.
-        _ if horizon_client::brewing::effect(id).is_some_and(|d| d.instant) => (false, None),
+        _ if horizon_client::brewing::effect(id).is_some_and(|d| d.instant) => {
+            (HurtOutcome::default(), None)
+        }
         // `LivingEntity.addEffect` refuses what the mob cannot be affected by.
         _ => match mob_effect_id(id) {
             Some(name) if mob_can_be_affected(tags, &m.kind.id, id) => {
@@ -141,9 +145,9 @@ fn affect_mob(
                     ambient.contains(&id),
                     !hidden.contains(&id),
                 );
-                (false, Some((name, new)))
+                (HurtOutcome::default(), Some((name, new)))
             }
-            _ => (false, None),
+            _ => (HurtOutcome::default(), None),
         },
     }
 }
@@ -246,6 +250,7 @@ impl Game<'_> {
             due,
             clouds,
             added,
+            dealt,
             removed,
             ..
         } = doses;
@@ -295,7 +300,15 @@ impl Game<'_> {
                             looks,
                             (cloud_at, owner, flip),
                         );
-                        if hurt
+                        if hurt.dealt != DealtStats::default() {
+                            if let Some((_, total)) = dealt.last_mut().filter(|(g, _)| *g == guest)
+                            {
+                                *total += hurt.dealt;
+                            } else {
+                                dealt.push((guest, hurt.dealt));
+                            }
+                        }
+                        if hurt.reported
                             && owner == Some(Who::Player)
                             && let Some(uuid) = self.player_uuid_of(guest)
                         {
@@ -410,6 +423,9 @@ impl Game<'_> {
         // A cloud a dose used up takes its `noPhysics` write with it.
         for id in std::mem::take(&mut doses.removed) {
             self.forget_entity(id);
+        }
+        for (guest, dealt) in doses.dealt.drain(..) {
+            self.settle_dealt_stats_of(guest, dealt);
         }
         for (name, mob, amp, new) in std::mem::take(&mut doses.added) {
             self.mod_effect_added(name, Some(mob as i32), amp, new);
