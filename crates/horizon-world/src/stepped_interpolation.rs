@@ -72,6 +72,7 @@ pub struct SteppedInterpolation {
     /// `AbstractInterpolationHandler.interpolationSteps`: the type's
     /// `updateInterval`.
     steps: i32,
+    update_interval: i32,
     /// The data's own position and rotation: where the last packet said.
     target: PosRot,
     /// `currentStepPosRot`: the point reached after the last advance.
@@ -114,6 +115,7 @@ impl SteppedInterpolation {
     pub fn paced(steps: i32, pace: Pace) -> Self {
         Self {
             steps: if pace == Pace::Linear { 3 } else { steps },
+            update_interval: steps,
             target: PosRot::default(),
             last: PosRot::default(),
             remaining: VecDeque::new(),
@@ -123,6 +125,12 @@ impl SteppedInterpolation {
             step_ticks: 0.0,
             speed: 1.0,
         }
+    }
+    pub fn over(mut self, steps: i32) -> Self {
+        if self.pace == Pace::Weighted {
+            self.steps = steps;
+        }
+        self
     }
     /// `hasActiveInterpolation`.
     pub fn active(&self) -> bool {
@@ -179,7 +187,7 @@ impl SteppedInterpolation {
                     yaw,
                     pitch,
                 },
-                self.steps,
+                self.update_interval,
             );
         } else {
             self.add_steps(&path, yaw, pitch);
@@ -264,7 +272,7 @@ impl SteppedInterpolation {
                     yaw,
                     pitch,
                 },
-                self.steps,
+                self.update_interval,
             ),
             Path::Stepped(steps, _) => {
                 if yaw == self.target.yaw && pitch == self.target.pitch {
@@ -440,8 +448,7 @@ mod tests {
         assert_eq!(entity.position[0], 0.3);
     }
 
-    fn walk(pace: Pace, packets: &[Option<f64>]) -> Vec<f64> {
-        let mut h = SteppedInterpolation::paced(2, pace);
+    fn walk(mut h: SteppedInterpolation, packets: &[Option<f64>]) -> Vec<f64> {
         let mut entity = at(0.0);
         packets
             .iter()
@@ -462,15 +469,25 @@ mod tests {
     fn older_versions_walk_a_step_at_their_own_pace() {
         let packets = [Some(3.0), None, Some(6.0), None, None, None];
         assert_eq!(
-            walk(Pace::Weighted, &packets),
+            walk(SteppedInterpolation::new(2), &packets),
             [1.5, 3.0, 4.5, 6.0, 6.0, 6.0]
         );
         assert_eq!(
-            walk(Pace::Eased, &packets),
+            walk(SteppedInterpolation::new(2).over(3), &packets),
+            [1.0, 2.0, 3.333, 4.667, 6.0, 6.0]
+        );
+        assert_eq!(
+            walk(
+                SteppedInterpolation::paced(2, Pace::Eased).over(3),
+                &packets
+            ),
             [1.0, 2.25, 3.375, 4.844, 6.0, 6.0]
         );
         assert_eq!(
-            walk(Pace::Linear, &packets),
+            walk(
+                SteppedInterpolation::paced(2, Pace::Linear).over(3),
+                &packets
+            ),
             [1.0, 2.0, 3.333, 4.667, 6.0, 6.0]
         );
     }
