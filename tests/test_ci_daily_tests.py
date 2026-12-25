@@ -83,9 +83,8 @@ class DailyTestsWorkflowTests(unittest.TestCase):
         name = "HORIZON_SKIP_DAILY_TESTS"
         verify = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))["jobs"]["verify-test"]
         self.assertEqual(verify["env"][name], "1")
-        # A testbox runs any command, those that need the daily tests too.
-        testbox = (workflows / "testbox.yml").read_text(encoding="utf-8")
-        self.assertNotIn(name, re.sub(r"(?m)(^|\s)#.*", "", testbox))  # only comments may name it
+        # A testbox runs any command, those that need the daily tests too. Not even a comment there names the variable.
+        self.assertNotIn(name, (workflows / "testbox.yml").read_text(encoding="utf-8"))
         self.assertNotIn(name, self.text)
         with mock.patch.dict("os.environ", {name: "1"}), \
                 mock.patch.object(daily_each.subprocess, "run") as run:
