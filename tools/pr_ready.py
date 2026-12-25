@@ -509,6 +509,7 @@ class Step:
         self.status, self.detail, self.seconds, self.output = ("skip", skip, None, "") if skip else (None, "", None, "")
         # --timings (main): set by mark_timings on cargo steps; timings_lines is the summarised report.
         self.timings, self.timings_slug, self.timings_dir, self.timings_lines = False, "", "target/cargo-timings", []
+        self.machine = None  # --merge: machine_facts() of the machine that ran it; None: this one
 
 
 def tests_passed(output):
@@ -816,6 +817,7 @@ def save_results(directory, part, base, revision, changed_during_run, seconds, s
     path.with_suffix(".tmp").write_text(json.dumps({
         "part": part, "commit": revision[0], "base": base, "clean": not revision[1],
         "changed_during_run": changed_during_run, "seconds": seconds,
+        "machine": machine_facts(),
         "steps": {step.name: {"check": check_of(step), "status": step.status, "detail": step.detail,
                               "seconds": step.seconds, "timings": step.timings_lines} for step in steps}}), encoding="utf-8")
     path.with_suffix(".tmp").replace(path)
@@ -834,7 +836,7 @@ def merge_results(directory, base, revision, steps):
             if found["changed_during_run"]:
                 changed.add(found["part"])
                 continue
-            results.update(found["steps"])
+            results.update({name: {**result, "machine": found["machine"]} for name, result in found["steps"].items()})
             slowest = max(slowest, found["seconds"])
         except (ValueError, KeyError, TypeError) as error:
             print(f"pr_ready: {path} is no part's result: {error!r}", file=sys.stderr)
@@ -844,9 +846,10 @@ def merge_results(directory, base, revision, steps):
         found, part = results.get(step.name), part_of(step)
         if found and found["check"] == check_of(step):
             step.status, step.detail, step.seconds = found["status"], found["detail"], found["seconds"]
-            step.timings_lines = found["timings"]
+            step.timings_lines, step.machine = found["timings"], found["machine"]
         else:
             step.status = "fail"
+            step.machine = {"gpu_tests_skipped": False, "prepared_data": True}  # ran nowhere: the failure says it all
             step.detail = (f"the checkout changed while the {part} part ran" if part in changed else
                            f"no result from the {part} part for this commit, base and selection")
     return slowest
@@ -1505,6 +1508,16 @@ def gpu_backend():
     return value.get("value") if isinstance(value, dict) else value
 
 
+def machine_facts():
+    """What this machine's tests leave out though Cargo counts them: the block says so, also for a part run elsewhere."""
+    resource_override = os.environ.get("HORIZON_TEST_RESOURCES")
+    resources = lab.RESOURCES.relative_to(lab.ROOT)
+    resource_roots = [Path(resource_override)] if resource_override is not None else [
+        ROOT / resources, ROOT.parent.parent / resources]
+    return {"gpu_tests_skipped": sys.platform != "win32" and gpu_backend() == "dx12",
+            "prepared_data": any((root / "gameplay-facts.json").is_file() for root in resource_roots)}
+
+
 def block(args, base, merge_base, changed, counts, steps, label, elapsed, revision, changed_during_run=False,
           skipped=(0, 0)):
     where = "parts side by side" if getattr(args, "merge", None) else \
@@ -1533,15 +1546,13 @@ def block(args, base, merge_base, changed, counts, steps, label, elapsed, revisi
         detail = f" {step.detail}" if step.detail else ""
         lines.append(f"| {step.name} | {MARK[step.status]}{detail}{took} |")
     # A GPU test without an adapter returns early, and Cargo counts it as passed.
-    if (args.host == "local" and sys.platform != "win32" and gpu_backend() == "dx12"
-            and any((step.name.startswith("tests") or step.name in SPLIT_TESTS) and step.status != "skip" for step in steps)):
+    here = machine_facts()
+    if args.host == "local" and any(
+            (step.name.startswith("tests") or step.name in SPLIT_TESTS) and step.status != "skip"
+            and (step.machine or here)["gpu_tests_skipped"] for step in steps):
         lines.append("| GPU tests | skipped, though counted as passed above: WGPU_BACKEND=dx12 has no adapter here |")
     content = next((step for step in steps if step.name == "content root tests"), None)
-    resource_override = os.environ.get("HORIZON_TEST_RESOURCES")
-    resources = lab.RESOURCES.relative_to(lab.ROOT)
-    resource_roots = [Path(resource_override)] if resource_override is not None else [
-        ROOT / resources, ROOT.parent.parent / resources]
-    if args.host == "local" and not any((root / "gameplay-facts.json").is_file() for root in resource_roots):
+    if args.host == "local" and not ((content and content.machine) or here)["prepared_data"]:
         data_tests = "data-backed tests not run: no prepared data here"
     elif content and content.status in {"pass", "fail"}:
         data_tests = f"data-backed tests: horizon-client-lib mod_content::tests:: (--ignored): {content.detail or content.status}"

@@ -505,6 +505,28 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(steps["other tests"].status, "fail")
         self.assertEqual(steps["Python tests"].status, "pass")
 
+    def test_the_merged_block_describes_the_machines_that_ran_the_parts(self):
+        gpu, no_data = "| GPU tests | skipped", "data-backed tests not run: no prepared data here"
+
+        @contextlib.contextmanager
+        def machine(backend, prepared):
+            with tempfile.TemporaryDirectory() as resources, \
+                    mock.patch.dict(os.environ, {"WGPU_BACKEND": backend, "HORIZON_TEST_RESOURCES": resources}), \
+                    mock.patch.object(pr_ready.sys, "platform", "linux"):
+                if prepared:
+                    (Path(resources) / "gameplay-facts.json").write_text("{}", encoding="utf-8")
+                yield
+        bare, full = ("dx12", False), ("vulkan", True)
+        for worker, merger, shown in ((bare, full, True), (full, bare, False)):
+            with self.subTest(worker=worker), tempfile.TemporaryDirectory() as folder:
+                with machine(*worker):
+                    self.saved_parts(Path(folder), {"Cargo.lock"})
+                with machine(*merger):
+                    _, steps = self.merged(Path(folder), {"Cargo.lock"})
+                    block = pr_ready.block(args(), "origin/main", "abcdef123", [], {}, list(steps.values()), "skip-release", 0,
+                                           ("head", "", ""))
+                self.assertEqual((gpu in block, no_data in block), (shown, shown), block)
+
     def test_a_part_keeps_results_only_for_the_commit_it_checked(self):
         clean, dirty, other = ("head", "", ""), ("head", " M a", "diff"), ("other", "", "")
 
