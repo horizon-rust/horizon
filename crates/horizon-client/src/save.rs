@@ -6691,8 +6691,7 @@ fn write_durable_at(
         options.mode(old.as_ref().map_or(0o666, |old| old.mode() & 0o777));
         options
     };
-    let mut file =
-        horizon_core::no_follow::create_with(options, temporary, folder_of(temporary))?;
+    let mut file = horizon_core::no_follow::create_with(options, temporary, folder_of(temporary))?;
     // The mode above, without what the umask took from it.
     let written = old
         .map_or(Ok(()), |old| file.set_permissions(old))
