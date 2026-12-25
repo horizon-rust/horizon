@@ -1805,11 +1805,13 @@ mod open_limit {
     // A panic in Drop during unwinding aborts the process. Keep that failure isolated.
     #[cfg(panic = "unwind")]
     #[test]
+    #[ignore = "daily"]
     fn poisoned_writer_leaves_the_last_flush_recoverable() {
         const CHILD: &str = "HORIZON_TEST_SECTOR_WRITER_PANIC_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
+                    "--ignored",
                     "--exact",
                     "sector::tests::open_limit::poisoned_writer_leaves_the_last_flush_recoverable",
                 ])

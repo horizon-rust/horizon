@@ -49,6 +49,11 @@
     "category": "crash owner",
     "reason": "The one addition to #2587: call and frame ownership stay local to avoid indirect callbacks on every subscribed dispatch."
   },
+  "content/crash.rs::RETIRED": {
+    "type": "RefCell<Vec<(u64,Predecessor)>>",
+    "category": "crash owner",
+    "reason": "Keeps predecessor links on the dispatch thread only for native guards dropped out of order. Unwinding the inner frames consumes those links so an expired owner is never restored."
+  },
   "content/registry_keys.rs::ENCHANTMENTS": {
     "type": "std::sync::LazyLock<std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>,>",
     "category": "Parts lookup table",
