@@ -7665,22 +7665,28 @@ impl Level {
         if let Some(respawn) = respawn::read(p) {
             self.respawn_elsewhere = Some(respawn);
         }
-        let mut inventory = Vec::new();
+        let mut inventory: Vec<(u8, String, u32, u32)> = Vec::new();
         let mut inventory_components = HashMap::new();
         let mut ids = horizon_core::provenance::in_disk_codec().then(HashMap::new);
+        // Inventory.load replaces the whole stack, including an absent component patch.
+        let mut set_slot = |slot: u8, stack: &crate::items::ItemStack| {
+            inventory.retain(|(s, ..)| *s != slot);
+            inventory.push((slot, stack.item.to_string(), stack.count, stack.damage));
+            if let Some(extra) = &stack.extra {
+                inventory_components.insert(slot, extra.clone());
+            } else {
+                inventory_components.remove(&slot);
+            }
+            if let Some(ids) = &mut ids {
+                ids.insert(slot, stack.stack_id);
+            }
+        };
         if let Some(Tag::List(items)) = p.get("Inventory") {
             for it in items {
+                // Legacy armor slots 100..103 and offhand -106 (150).
                 let slot = number(it.get("Slot")).unwrap_or(0) as i8 as u8;
                 if let Some(stack) = item_from_nbt(it) {
-                    let slot = if slot as i8 == -106 { 150 } else { slot };
-                    if let Some(extra) = &stack.extra {
-                        inventory_components.insert(slot, extra.clone());
-                    }
-                    if let Some(ids) = &mut ids {
-                        ids.insert(slot, stack.stack_id);
-                    }
-                    // Legacy armor slots 100..103 and offhand -106 (150).
-                    inventory.push((slot, stack.item.to_string(), stack.count, stack.damage));
+                    set_slot(slot, &stack);
                 }
             }
         }
@@ -7688,14 +7694,7 @@ impl Level {
             let eq = horizon_items::equipment::Equipment::read(eq);
             for (ordinal, slot) in PLAYER_EQUIPMENT_SLOTS {
                 if let Some(stack) = eq.get(ordinal) {
-                    inventory.retain(|(s, ..)| *s != slot);
-                    if let Some(extra) = &stack.extra {
-                        inventory_components.insert(slot, extra.clone());
-                    }
-                    if let Some(ids) = &mut ids {
-                        ids.insert(slot, stack.stack_id);
-                    }
-                    inventory.push((slot, stack.item.to_string(), stack.count, stack.damage));
+                    set_slot(slot, stack);
                 }
             }
         }
