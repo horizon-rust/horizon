@@ -1706,12 +1706,15 @@ fn older_client(
     shared: &Shared,
     protocol: i32,
 ) -> Option<horizon_protocol::adapter::ServerVersion> {
+    translatable_client(protocol).filter(|_| shared.config.accept_older_clients)
+}
+
+/// The older release of `protocol`, when a client of it can be translated for.
+fn translatable_client(protocol: i32) -> Option<horizon_protocol::adapter::ServerVersion> {
     use horizon_protocol::adapter::ServerVersion;
-    let version = ServerVersion::from_protocol(protocol)?;
-    (shared.config.accept_older_clients
-        && version.at_most(ServerVersion::V26_4)
-        && !version.at_most(ServerVersion::V1_20_3))
-    .then_some(version)
+    ServerVersion::from_protocol(protocol).filter(|version| {
+        version.at_most(ServerVersion::V26_4) && !version.at_most(ServerVersion::V1_20_3)
+    })
 }
 
 fn serve_status(
@@ -2172,9 +2175,9 @@ fn serve_login(
                     std::net::SocketAddr::new(forwarded.address, address.port()),
                 );
                 user = user_of(&name, address);
-                behind_proxy = forwarded
-                    .client_protocol
-                    .and_then(|protocol| older_client(shared, protocol));
+                // Whatever this game's own `accept_older_clients` says: the proxy read its setting when it
+                // started, and has let the client in and translates for it already.
+                behind_proxy = forwarded.client_protocol.and_then(translatable_client);
                 (forwarded.uuid, forwarded.properties)
             }
             Ok(Err(reason)) => {
@@ -5036,8 +5039,8 @@ mod tests {
         let config = crate::lan::NetConfig {
             announce: false,
             listen: false,
-            accept_older_clients: true,
-            older_clients_play: true,
+            // Off here and on in the proxy, which reads it only when it starts: the release still counts.
+            accept_older_clients: false,
             compression_threshold: -1,
             forwarding_secret: Some(SECRET.to_vec()),
             code_of_conducts: vec![("en_us".into(), "Be kind".into())],

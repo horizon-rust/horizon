@@ -442,8 +442,8 @@ fn the_server_list_is_the_games_and_says_restarting_while_it_is_down() {
     assert!(ask(772).contains("fake game"));
     let seen = game.seen.lock().unwrap();
     assert_eq!(seen.hosts, ["127.0.0.1?_id=panel"]);
-    // The game answers by the asking client's protocol.
-    assert_eq!(seen.protocols, [772]);
+    // This proxy lets no older client in, so the game, whatever its own setting, isn't told of one.
+    assert_eq!(seen.protocols, [wire::PROTOCOL_VERSION]);
     drop(seen);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1062,5 +1062,22 @@ fn older_login_through_proxy_uses_the_clients_compression_boundary_and_profile()
             seen.properties,
             [[("horizon:client_protocol".to_owned(), "777".to_owned())]]
         );
+        drop(seen);
+        // The game answers a client the proxy lets in by that client's protocol.
+        let mut ping = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        ping.send(
+            &handshake::Serverbound::Intention(handshake::Intention {
+                protocol: 772,
+                host: "localhost".into(),
+                port,
+                intent: handshake::STATUS,
+            })
+            .encode(),
+        )
+        .unwrap();
+        ping.send(&status::Serverbound::StatusRequest(wire::Empty).encode())
+            .unwrap();
+        ping.recv().unwrap();
+        assert_eq!(game.seen.lock().unwrap().protocols.last(), Some(&772));
     }
 }
