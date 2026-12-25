@@ -63,8 +63,9 @@ pub struct Rules {
     first: bool,
     /// The other way must be this much faster to be taken.
     gain: f32,
-    /// The longest wait between two trials.
+    /// The longest wait between two trials while `first` holds, and while the other way does.
     longest: Duration,
+    longest_other: Duration,
     /// Whether a change that starts over also goes back to `first` until measured there.
     revert: bool,
 }
@@ -74,17 +75,20 @@ const PREPASS: Rules = Rules {
     first: true,
     gain: 0.02,
     longest: Duration::from_secs(600),
+    longest_other: Duration::from_secs(600),
     revert: false,
 };
 
 /// Per-quad culling also costs CPU time, which the GPU's timestamps don't see: it has to win by
-/// more. Where it loses, it loses more than a pre-pass chosen wrong, and how many quads it can
-/// reject changes with the view: it is timed again within a minute.
+/// more. How many quads it can reject changes with the view, so while it is on it is timed
+/// again within a minute. While it is off nothing is lost against not having it, and trials,
+/// whose turns with it may be the slower ones, grow rare.
 pub const QUADS: Rules = Rules {
     what: "per-quad culling",
     first: false,
     gain: 0.05,
-    longest: Duration::from_secs(60),
+    longest: Duration::from_secs(600),
+    longest_other: Duration::from_secs(60),
     revert: true,
 };
 
@@ -227,7 +231,12 @@ impl Tune {
             self.wait = SOON;
         }
         self.next = Some(now + self.wait);
-        self.wait = (self.wait * 2).min(self.rules.longest);
+        let longest = if self.chosen == self.rules.first {
+            self.rules.longest
+        } else {
+            self.rules.longest_other
+        };
+        self.wait = (self.wait * 2).min(longest);
     }
 }
 
