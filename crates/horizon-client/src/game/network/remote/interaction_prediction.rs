@@ -563,6 +563,16 @@ impl Game<'_> {
                 }
                 return true;
             } else if let Some(stack) = held.as_ref().filter(|_| item_used).filter(|s| {
+                crate::game::minecarts::CartKind::from_id(&s.item).is_some()
+                    && self.rail(None, hit.pos[0], hit.pos[1], hit.pos[2]).is_some()
+            }) {
+                // MinecartItem.useOn on a client level's rail: SUCCESS (swing), or FAIL for
+                // an item that makes no cart. Either ends the click.
+                if self.cart_item_kind(stack).is_some() {
+                    self.with_hand(hand, Game::swing_arm);
+                }
+                return true;
+            } else if let Some(stack) = held.as_ref().filter(|_| item_used).filter(|s| {
                 matches!(
                     &*s.item,
                     "minecraft:flint_and_steel" | "minecraft:fire_charge"
@@ -630,10 +640,9 @@ impl Game<'_> {
                 return true;
             }
             if item_used && held_block {
-                let consumable = held
+                let info = held
                     .as_ref()
-                    .and_then(|stack| self.items().get(&stack.item).cloned())
-                    .filter(|info| info.consumable.is_some());
+                    .and_then(|stack| self.items().get(&stack.item).cloned());
                 let placed = if reacts {
                     None
                 } else {
@@ -643,11 +652,12 @@ impl Game<'_> {
                 // BlockItem.useOn: a consumable that could not be placed is used
                 // (Item.use), which the server does for this same packet. CONSUME
                 // does not swing, and a full player's FAIL still ends the click.
-                // Adventure's can_place_on leaves the placing to the server.
+                // `start_eating` asks the stack, so a head the server made edible is
+                // eaten too. Adventure's can_place_on leaves the placing to the server.
                 if !reacts
                     && placed.is_none()
                     && self.may_build()
-                    && let Some(info) = &consumable
+                    && let Some(info) = &info
                 {
                     self.with_hand(hand, |g| g.start_eating(info));
                 }

@@ -1135,6 +1135,9 @@ impl Game<'_> {
                         self.dismount_cart_mob_at(rider, c);
                     }
                 }
+                for stand in self.stands_riding(c.id) {
+                    self.dismount_stand(stand, Some(c), None);
+                }
                 if c.hurt_time == 0 {
                     c.hurt_dir = -c.hurt_dir;
                     c.hurt_time = 10;
@@ -2044,13 +2047,25 @@ impl Game<'_> {
         });
         (Vec3::new(c.position.x, top, c.position.z), fit)
     }
-    /// `MinecartItem.useOn`: a cart on the clicked rail.
+    /// The cart type `AbstractMinecart.createMinecart` makes from a minecart item: the one
+    /// its entity data names (`TypedEntityData.getType`), None for no type or one that is
+    /// no `AbstractMinecart`.
+    pub(super) fn cart_item_kind(&self, stack: &ItemStack) -> Option<CartKind> {
+        CartKind::from_id(&stack.item)?;
+        CartKind::from_id(&self.vehicle_item_type(stack)?)
+    }
+    /// `MinecartItem.useOn`: a cart on the clicked rail. An item that makes no cart is its
+    /// FAIL there, which ends the click, so the off hand gets no turn.
     pub(super) fn place_minecart(&mut self, hit: &Hit, stack: &ItemStack) -> bool {
-        let Some(kind) = CartKind::from_id(&stack.item) else {
+        if CartKind::from_id(&stack.item).is_none() {
             return false;
-        };
+        }
         let Some(rail) = self.rail(None, hit.pos[0], hit.pos[1], hit.pos[2]) else {
             return false;
+        };
+        let Some(kind) = self.cart_item_kind(stack) else {
+            self.use_failed = true;
+            return true;
         };
         let offset = if rail.shape.is_slope() { 0.5 } else { 0.0 };
         let at = Vec3::new(
@@ -2132,12 +2147,14 @@ impl Game<'_> {
     ) -> Option<R> {
         let i = self.carts.iter().position(|c| c.id == id)?;
         self.unpack_loot(super::container_loot::LootTarget::Cart(id), None);
-        match self
-            .world
-            .block_entities
-            .get_mut(&(i32::MAX - 15, CART_KEY_Y, id as i32))
-        {
-            Some(BlockEntity::Chest(open)) => Some(edit(open)),
+        let key = (i32::MAX - 15, CART_KEY_Y, id as i32);
+        match self.world.block_entities.get_mut(&key) {
+            // The menu's copy: the cart takes it at once, so a save has it.
+            Some(BlockEntity::Chest(open)) => {
+                let result = edit(open);
+                self.store_cart_items(key);
+                Some(result)
+            }
             _ => Some(self.carts.update(i, |c| edit(&mut c.items))),
         }
     }

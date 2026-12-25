@@ -11,7 +11,7 @@ use super::{
     data::SyncData,
     entity::{Entities, EntityState},
     equipment_cache,
-    guest::{Guest, InboxItem, SentEffect, TickMovement, stack_to_network},
+    guest::{Guest, InboxItem, SentEffect, TickMovement, stack_with_blocks},
     pullback::Cause,
 };
 use crate::{
@@ -1557,7 +1557,12 @@ impl Hub {
                 .and_then(|i| i.id(name))
                 .unwrap_or(0)
         };
-        let mut stack = stack_to_network(item_id, |registry, name| sync.id(registry, name), s)?;
+        let mut stack = stack_with_blocks(
+            item_id,
+            |registry, name| sync.id(registry, name),
+            s,
+            self.encoder.blocks,
+        )?;
         // `ResolvableProfile` resolution: a head of a player who is on shows their skin.
         super::guest::resolve_profile(&mut stack, |id, name| {
             let g = match id {
@@ -1691,6 +1696,7 @@ impl Hub {
                 health: g.health,
                 game_mode: g.game_mode,
                 won_game: g.won_game,
+                seen_credits: g.seen_credits,
             }),
         });
     }
@@ -2099,15 +2105,29 @@ impl Hub {
     /// `DedicatedServer.sendLowDiskSpaceWarning`: the players with
     /// `PermissionLevel.ADMINS` (3) or more get `ClientboundLowDiskSpaceWarningPacket`.
     pub fn send_low_disk_space_warning(&self) {
-        let body =
-            super::Body::shared(C::LowDiskSpaceWarning(horizon_protocol::packets::Empty).encode());
-        for g in self
-            .guests
+        self.send_to_players(
+            &C::LowDiskSpaceWarning(horizon_protocol::packets::Empty),
+            |_, _, permission| permission >= 3,
+        );
+    }
+    /// Sends `packet` to the placed players of the whole server that `hears` picks by connection, UUID and
+    /// permission level: this hub's own and those of the other hubs (a region holds them), as
+    /// `PlayerList.getPlayers()` is every player.
+    pub(super) fn send_to_players(&self, packet: &C, hears: impl Fn(u32, u128, u8) -> bool) {
+        let mut body = None;
+        let mut send = |sender: &super::PlayerSender| {
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+            sender.send_many([body.clone()]);
+        };
+        self.guests
             .iter()
-            .filter(|g| g.placed && g.participates_online() && g.permission >= 3)
-        {
-            g.sender.send_many([body.clone()]);
-        }
+            .filter(|g| g.placed && g.participates_online())
+            .filter(|g| hears(g.conn, g.uuid, g.permission))
+            .for_each(|g| send(&g.sender));
+        self.roster_others_list()
+            .iter()
+            .filter(|e| hears(e.conn, e.uuid, e.permission))
+            .for_each(|e| send(&e.sender));
     }
     pub fn broadcast_except(&self, conn: u32, packet: &C) {
         let mut body = None;
@@ -2403,6 +2423,7 @@ impl Hub {
             &C::Transfer(horizon_protocol::packets::configuration::Transfer {
                 host: host.to_owned(),
                 port,
+                properties: Vec::new(),
             }),
         );
     }
@@ -3812,6 +3833,9 @@ impl Hub {
             // ChunkMap.addEntity pairs a joining entity with the players there are; with none,
             // a later viewer pairs it from its state then, so nothing is kept for one.
             self.fresh_joined.remove(&self.config.dimension);
+            if let Some(level) = self.entities.get_mut(&self.config.dimension) {
+                level.trim();
+            }
             if !self
                 .guests
                 .iter()
@@ -3874,6 +3898,7 @@ impl Hub {
                         health: g.health,
                         game_mode: g.game_mode,
                         won_game: g.won_game,
+                        seen_credits: g.seen_credits,
                     },
                 )
             })
@@ -3908,6 +3933,12 @@ impl Hub {
             .iter()
             .filter(|g| g.participates_online())
             .map(|g| (g.uuid, g.latency.load(Ordering::Relaxed)))
+            // And of the players a region holds: no region's hub ends a server tick.
+            .chain(
+                self.roster_others_list()
+                    .iter()
+                    .map(|e| (e.uuid, e.latency.load(Ordering::Relaxed))),
+            )
             .collect();
         if !latencies.is_empty() {
             let entries = latencies
@@ -5642,7 +5673,8 @@ impl Hub {
                     .then_some((mobs, severe))
             });
             if let Some((mobs, severe)) = pressure {
-                mob_flow::pace(&mut g.tracker, out, mobs, ticks, severe);
+                let older = g.sender.client_release();
+                mob_flow::pace(&mut g.tracker, out, mobs, ticks, severe, older);
             } else {
                 mob_flow::flush(&mut g.tracker, out);
             }
@@ -8161,8 +8193,24 @@ impl Hub {
     }
     /// A stack a client sent (`SetCreativeModeSlot`), read with this
     /// server's registries.
-    pub fn stack_from_network(&self, s: &horizon_protocol::item::Stack) -> crate::items::ItemStack {
-        crate::item_sync::from_network(s, &self.sync.builtin, &self.sync.dynamic)
+    pub fn stack_from_network(
+        &mut self,
+        gi: usize,
+        s: &horizon_protocol::item::Stack,
+    ) -> Option<crate::items::ItemStack> {
+        let stack = crate::item_sync::creative_stack(
+            s,
+            &self.sync.builtin,
+            &self.sync.dynamic,
+            self.encoder.blocks,
+        );
+        // Vanilla fails in validatedStreamCodec before the handler. Our
+        // decoder can reject more, so undo the client's prediction without
+        // disconnecting it or treating a failed decode as an empty slot.
+        if stack.is_none() && self.guests[gi].creative() {
+            self.send_inventory(gi);
+        }
+        stack
     }
 
     /// ServerLevel.removePlayerImmediately, then addRespawnedPlayer: the other players

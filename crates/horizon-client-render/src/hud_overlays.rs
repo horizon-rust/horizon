@@ -817,7 +817,19 @@ pub fn sidebar(
     background: u32,
     header: u32,
 ) -> Vec<GuiDraw> {
-    let (title, lines) = sidebar_contents(board, objective);
+    let contents = sidebar_contents(board, objective);
+    sidebar_draws(w, h, contents, font, background, header)
+}
+
+/// [`sidebar`] with the title and lines already taken from [`sidebar_contents`].
+pub fn sidebar_draws(
+    w: i32,
+    h: i32,
+    (title, lines): (Text, Vec<SidebarLine>),
+    font: &Font,
+    background: u32,
+    header: u32,
+) -> Vec<GuiDraw> {
     let rows: Vec<(Text, Text, i32)> = lines
         .into_iter()
         .map(|line| {
@@ -871,6 +883,9 @@ pub struct ItemDecorations {
     pub count_text: Option<String>,
     /// The count's ARGB colour, if not vanilla's white.
     pub count_color: Option<u32>,
+    /// Draw a count of three digits and more smaller, to fit the slot: for a Horizon server's menu icons
+    /// ([`item_decorations`]).
+    pub shrink_wide_count: bool,
     /// `isBarVisible`: `getBarWidth` and `getBarColor` (RGB).
     pub bar: Option<(i32, u32)>,
     /// `ItemCooldowns.getCooldownPercent` of the stack.
@@ -900,9 +915,9 @@ pub fn item_decorations(x: i32, y: i32, d: &ItemDecorations, font: &Font) -> Vec
         let amount = d.count_text.clone().unwrap_or_else(|| d.count.to_string());
         let w = font.width(&amount) as i32;
         let color = d.count_color.unwrap_or(crate::hud_layout::WHITE);
-        // Three digits and more (a menu's shown count) shrink into the slot, towards its
-        // corner; vanilla's counts stop at two.
-        let shrink = d.count_text.is_none() && d.count >= 100 && w > 16;
+        // Three digits and more (a Horizon mod menu's shown count) shrink into the slot, towards its
+        // corner. Vanilla draws such a count full size, so other servers' counts stay that way.
+        let shrink = d.shrink_wide_count && d.count_text.is_none() && d.count >= 100 && w > 16;
         let (mut left, mut top) = (x + 19 - 2 - w, y + 6 + 3);
         if shrink {
             let scale = 16.0 / w as f32;
@@ -1131,7 +1146,7 @@ pub fn camera_overlays(w: i32, h: i32, i: &CameraOverlays, scope_scale: &mut f32
 }
 
 /// [`camera_overlays`], asking `ask` about each overlay. The spyglass is left to whoever draws
-/// it on the HUD, and the nausea swirl is not asked about.
+/// it on the HUD, and the nausea swirl is not one `ask` hears of (`nausea_distortion_pre` is its).
 pub fn camera_overlays_asked(
     w: i32,
     h: i32,
@@ -1198,14 +1213,18 @@ pub fn camera_overlays_asked(
         ) {
             out.push(portal_blit(w, h, alpha, &i.portal_sprite));
         }
-    } else if i.nausea > 0.0 && i.screen_effect_scale < 1.0 {
-        out.extend(confusion_overlay(
-            w,
-            h,
-            i.nausea * (1.0 - i.screen_effect_scale),
-        ));
+    } else if let Some(strength) = confusion_strength(i) {
+        out.extend(confusion_overlay(w, h, strength));
     }
     out
+}
+
+/// The strength of the Nausea swirl [`camera_overlays`] draws: `None` when it draws none, a
+/// portal's overlay showing or Distortion Effects at 100% included.
+pub fn confusion_strength(i: &CameraOverlays) -> Option<f32> {
+    let portal = i.portal[0] + i.partial * (i.portal[1] - i.portal[0]);
+    (portal <= 0.0 && i.nausea > 0.0 && i.screen_effect_scale < 1.0)
+        .then_some(i.nausea * (1.0 - i.screen_effect_scale))
 }
 
 /// `Hud.extractSleepOverlay`.

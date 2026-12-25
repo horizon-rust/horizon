@@ -1198,7 +1198,7 @@ macro_rules! entity_lists {
             Cart(Minecart) carts: carts,
             ArmorStand(ArmorStand) armor_stands: armor_stands,
             Tnt(PrimedTnt) tnts: tnts,
-            Falling(FallingBlock) falling: falling,
+            Falling(Box<FallingBlock>) falling: falling,
             Orb(ExperienceOrb) orbs: orbs,
             Projectile(Projectile) projectiles: creatures.projectiles,
             Rocket(Rocket) rockets: rockets,
@@ -1345,8 +1345,14 @@ macro_rules! define_entity_handles {
                     let (next, hint, remaining) = &mut cursor.$field;
                     if *remaining > 0 {
                         if let Some((id, join)) = *next {
-                            let index = if self$(.$list)+.get(*hint).is_some_and(|e| e.id() == id && e.join_seq() == join) {
+                            // The next one is where it was, or one place down once the
+                            // caller has removed the one just visited (an item a blast
+                            // destroys): asked before the list is searched.
+                            let at = |i: usize| self$(.$list)+.get(i).is_some_and(|e| e.id() == id && e.join_seq() == join);
+                            let index = if at(*hint) {
                                 Some(*hint)
+                            } else if *hint > 0 && at(*hint - 1) {
+                                Some(*hint - 1)
                             } else {
                                 self$(.$list)+.iter().position(|e| e.id() == id && e.join_seq() == join).or_else(|| {
                                     self$(.$list)+.iter().position(|e| e.join_seq() > join && e.join_seq() < cursor.before)
@@ -2942,7 +2948,8 @@ impl Entity for PrimedTnt {
     }
 }
 
-impl Entity for FallingBlock {
+/// The listed row is boxed (`Game::falling`), so the row is the entity.
+impl Entity for Box<FallingBlock> {
     nonliving_ground!();
     fn reset_fall_distance(&mut self) {
         self.fall_distance = 0.0;
@@ -3349,6 +3356,15 @@ impl Entity for ThrownTrident {
     /// `GameLevel::tick_blocks` sweeps tridents itself.
     fn sweeps_blocks_inside(&self) -> bool {
         false
+    }
+}
+
+impl EntityRules for Box<FallingBlock> {
+    fn is_no_gravity(&self) -> bool {
+        (**self).is_no_gravity()
+    }
+    fn get_default_gravity(&self) -> f64 {
+        (**self).get_default_gravity()
     }
 }
 

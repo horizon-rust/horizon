@@ -499,8 +499,12 @@ impl Game<'_> {
                     let started = Instant::now();
                     for _ in 0..SNAPSHOTS_PER_FRAME {
                         let Some(&key) = keys.front() else { break };
-                        let chunks = self.entity_chunks(&HashSet::from([key]), false);
-                        self.save.save_entities_later(chunks)?;
+                        if self.world.chunks.get(&key).is_some_and(|c| {
+                            c.entity_read != horizon_client::chunk::EntityRead::Unreadable
+                        }) {
+                            let chunks = self.entity_chunks(&HashSet::from([key]), false);
+                            self.save.save_entities_later(chunks)?;
+                        }
                         keys.pop_front();
                         if started.elapsed() >= SNAPSHOT_BUDGET {
                             break;
@@ -870,6 +874,7 @@ impl Game<'_> {
         }
         self.sync_dirty_tick_chunks();
         self.restore_failed_chunks();
+        self.save_moved_items(|_, _, _| true);
         let owed = if drain {
             self.mark_owed_light()
         } else {
@@ -920,6 +925,9 @@ impl Game<'_> {
         }
         if !region {
             self.save_raids();
+        }
+        if terminal_shutdown && !region {
+            self.save.write_refused(durable)?;
         }
         if durable || census.is_some() {
             if !self.region_write_allowed() {

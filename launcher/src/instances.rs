@@ -454,10 +454,9 @@ impl Instance {
     fn horizon(&self) -> Result<(), String> {
         match &self.java {
             None => Ok(()),
-            Some(java) => Err(format!(
-                "{} plays Minecraft {} (Java Edition), not Horizon: Play starts it, without a \
-                 Horizon version.",
-                self.name, java.minecraft
+            Some(java) => Err(crate::i18n::trf(
+                "Horizon options require a Horizon instance. {name} plays Minecraft {version} (Java Edition).",
+                &[("name", &self.name), ("version", &java.minecraft)],
             )),
         }
     }
@@ -514,7 +513,16 @@ impl Instance {
     pub fn resolve_version(&self, requested: Option<&str>) -> Result<String, String> {
         self.horizon()?;
         if let Some(tag) = requested {
-            return backend::resolve_version(Some(tag));
+            let tag = backend::resolve_version(Some(tag))?;
+            if crate::native_mods::checked_about(&tag)?.is_some()
+                && !crate::native_status::build_still_enabled(&self.home, &tag)
+            {
+                return Err(crate::i18n::trf(
+                    "Native build {version} contains a missing or disabled mod. Rebuild it before playing.",
+                    &[("version", &tag)],
+                ));
+            }
+            return Ok(tag);
         }
         let installed = backend::installed();
         if let Some(pinned) = self.missing_pin(&installed) {
@@ -527,16 +535,17 @@ impl Instance {
         let mut tag = self
             .installed_version(&installed, settings.selected.as_deref())
             .ok_or_else(backend::no_version_installed)?;
-        // No native mod turned on any more: the resolved native build still contains the
-        // mods deleted or turned off since it was made, and there is no build to make of
-        // nothing, so play the base it was built from instead.
-        while let Some(base) = crate::native_mods::about(&tag).map(|about| about.base) {
-            if !crate::native_status::enabled(&self.home).is_empty() {
+        // A missing or disabled project still has executable hooks in its old build.
+        while let Some(base) = crate::native_mods::checked_about(&tag)?.map(|about| about.base) {
+            if crate::native_status::build_still_enabled(&self.home, &tag) {
                 break;
             }
             let next = crate::native_status::unmodded_base(&tag, Some(&base), &installed);
             if next == tag {
-                break;
+                return Err(crate::i18n::trf(
+                    "{version} is not installed",
+                    &[("version", &base)],
+                ));
             }
             tag = next.to_owned();
         }
@@ -1614,7 +1623,7 @@ fn use_version_in(
 }
 
 /// Instances' pins and resolved builds that must survive cleanup. A failed read must veto removal.
-fn used_versions(
+pub(crate) fn used_versions(
     installed: &[String],
     settings: &backend::Settings,
 ) -> Result<impl Iterator<Item = (String, String)>, String> {
@@ -2065,7 +2074,7 @@ pub fn edit(query: &str, change: impl FnOnce(&mut Meta)) -> Result<Instance, Str
 /// [`edit`] for the instance with exactly this id ([`find_id`]).
 pub fn edit_id(id: &str, change: impl FnOnce(&mut Meta)) -> Result<Instance, String> {
     let (game_home, data) = (backend::game_home(), backend::data_dir());
-    edit_checked_in(&game_home, &data, id, position_of_id, |meta| {
+    edit_checked_in(&game_home, &data, id, position_of_id, |_, meta| {
         change(meta);
         Ok(())
     })
@@ -2077,22 +2086,25 @@ fn edit_in(
     query: &str,
     change: impl FnOnce(&mut Meta),
 ) -> Result<Instance, String> {
-    edit_checked_in(game_home, data, query, position_in, |meta| {
+    edit_checked_in(game_home, data, query, position_in, |_, meta| {
         change(meta);
         Ok(())
     })
 }
 
-/// Sets a CLI instance pin, validating the requested install under the same lock as deletion.
+/// Sets a CLI instance pin, checking the instance's edition and the install under the store lock.
 pub fn pin_installed_version(query: &str, pin: Option<&str>) -> Result<Instance, String> {
     edit_checked_in(
         &backend::game_home(),
         &backend::data_dir(),
         query,
         position_in,
-        |meta| {
+        |instance, meta| {
             meta.version = pin
-                .map(|tag| backend::resolve_version(Some(tag)))
+                .map(|tag| {
+                    instance.horizon()?;
+                    backend::resolve_version(Some(tag))
+                })
                 .transpose()?;
             Ok(())
         },
@@ -2153,7 +2165,7 @@ pub fn edit_installation(
         &backend::data_dir(),
         id,
         position_of_id,
-        |meta| {
+        |_, meta| {
             let before = meta.version.clone();
             change(meta);
             if meta.version != before {
@@ -2181,7 +2193,7 @@ fn edit_checked_in(
     data: &Path,
     query: &str,
     position: impl Fn(&[Instance], &str) -> Result<usize, String>,
-    change: impl FnOnce(&mut Meta) -> Result<(), String>,
+    change: impl FnOnce(&Instance, &mut Meta) -> Result<(), String>,
 ) -> Result<Instance, String> {
     let _lock = lock_store(data)?;
     let mut store = Store::load(data)?;
@@ -2193,7 +2205,7 @@ fn edit_checked_in(
     let meta = store.instances.entry(instance.id.clone()).or_default();
     let before = (meta.version.clone(), meta.channel.unwrap_or_default());
     let held = meta.held.on.clone();
-    change(meta)?;
+    change(&instance, meta)?;
     // Choosing what it plays ends a hold on what it played, unless the change sets its own.
     if (&meta.version, meta.channel.unwrap_or_default()) != (&before.0, before.1)
         && meta.held.on == held

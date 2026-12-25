@@ -17,6 +17,7 @@ const EMOTE_KEY: &str = "emoteKey";
 const FULLBRIGHT_KEY: &str = "fullbrightKey";
 const BETTER_GRASS_KEY: &str = "betterGrass";
 const OLD_EMOTE_LINE: &str = "key_key.emote";
+const OLD_BETTER_GRASS_LINE: &str = "horizonBetterGrass";
 
 /// The minimap's sizes in GUI pixels, and its zooms in blocks per pixel.
 pub const MINIMAP_SIZES: [(u8, &str); 3] = [(64, "Small"), (96, "Medium"), (128, "Large")];
@@ -589,7 +590,7 @@ impl Extras {
             self.emote_key = value.to_owned();
         }
         if line(own, BETTER_GRASS_KEY).is_none()
-            && let Some(value) = line(options_txt, "horizonBetterGrass")
+            && let Some(value) = line(options_txt, OLD_BETTER_GRASS_LINE)
         {
             let value = value.trim();
             let value = value
@@ -603,6 +604,12 @@ impl Extras {
                 _ => BetterGrassMode::Auto,
             };
         }
+    }
+    /// Whether `options.txt` has a line [`Self::read_old_options`] reads: saving the options drops it.
+    pub fn in_old_options(options_txt: &str) -> bool {
+        const OLD: [&str; 3] = [SKIN_LAYERS_KEY, OLD_EMOTE_LINE, OLD_BETTER_GRASS_LINE];
+        let mut lines = options_txt.lines().filter_map(|l| l.split_once(':'));
+        lines.any(|(key, _)| OLD.contains(&key.trim()))
     }
     /// Binds an extra key `name` (`SHADER_PACK_KEY`, `HUD_EDITOR_KEY`); false for
     /// another name (a vanilla mapping).
@@ -624,7 +631,7 @@ impl Extras {
         if *self == Self::default() && stores_default && !path.exists() {
             return Ok(());
         }
-        fs::write(path, text)
+        horizon_core::settings_file::write(&path, &text)
     }
 }
 
@@ -771,12 +778,17 @@ pub enum Item {
 }
 /// The Extras page: headers (language keys) and items.
 pub fn rows() -> Vec<Result<Item, &'static str>> {
-    use Item::*;
     // Fullbright, Dynamic lights and Hide block-break particles change the picture: they
     // are on the graphics screen's Quality page (`graphics_ui::rows`), not here. The Cosmetics
     // group comes last, from the cosmetics' own section (`pages::Place::Extras`) while they are
     // offered.
-    vec![
+    rows_for(crate::pack_browser::available())
+}
+
+/// [`rows`] parameterized by whether a pack browser provider is registered.
+pub(crate) fn rows_for(pack_browser_available: bool) -> Vec<Result<Item, &'static str>> {
+    use Item::*;
+    let mut out = vec![
         Err("horizon.extras.header.look"),
         Ok(SpyglassPolarLook),
         // The own name tag's row (horizon-name-tag, a section: `horizon_hooks::pages`).
@@ -795,9 +807,12 @@ pub fn rows() -> Vec<Result<Item, &'static str>> {
         Ok(MusicPage),
         Err("horizon.extras.header.menus"),
         Ok(WheelCyclesSettings),
-        Ok(PackBrowser),
-        Ok(TitleBannerMode),
-    ]
+    ];
+    if pack_browser_available {
+        out.push(Ok(PackBrowser));
+    }
+    out.push(Ok(TitleBannerMode));
+    out
 }
 impl Item {
     /// The language key of the caption (`horizon.*`, assets/horizon/lang).
@@ -1554,5 +1569,11 @@ mod tests {
             );
         }
         println!("{table}{forwards_table}");
+    }
+
+    #[test]
+    fn pack_browser_row_follows_provider_availability() {
+        assert!(!rows_for(false).contains(&Ok(Item::PackBrowser)));
+        assert!(rows_for(true).contains(&Ok(Item::PackBrowser)));
     }
 }
