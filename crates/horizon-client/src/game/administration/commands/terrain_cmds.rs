@@ -370,7 +370,7 @@ impl Game<'_> {
     pub(super) fn cmd_loot(&mut self, id: &str, ctx: &Context) -> R<i32> {
         let keep_empty = ctx.literals.iter().any(|literal| literal == "replace");
         // The drops.
-        let (drops, table): (Vec<ItemStack>, Option<String>) = match id {
+        let (mut drops, table): (Vec<ItemStack>, Option<String>) = match id {
             "loot.loot" | "loot.fish" => {
                 let Some(Arg::Resource(table)) = ctx.get("loot_table") else {
                     return Ok(0);
@@ -543,6 +543,14 @@ impl Game<'_> {
                 (items.split_stacks(drops), Some(table))
             }
         };
+        if drops.iter().any(horizon_client::items::holds_pending_map) {
+            // ORIGIN: `dropFishingLoot`'s block, else the source; a mined block's are searched.
+            let origin = match id {
+                "loot.fish" => self.block_pos_arg(ctx, "pos")?.map(|v| f64::from(v) + 0.5),
+                _ => self.source_position(),
+            };
+            self.search_drop_maps(&mut drops, Some(origin), keep_empty);
+        }
         let drops: Vec<ItemStack> = drops
             .into_iter()
             .filter(|d| keep_empty || (d.count > 0 && &*d.item != "minecraft:air"))
