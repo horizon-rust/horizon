@@ -1701,6 +1701,18 @@ fn stop_with_unloaded_column(key: (i32, i32), worker_owned: bool, lent: bool) {
             a.persist.uuids.insert(931, [9, 3, 1, 0]);
             server.mobs.push(Mob::new(932, cow, pos, 0.));
             server.persist.uuids.insert(932, [9, 3, 2, 0]);
+            if !worker_owned && !lent {
+                let home = (-1, 0);
+                a.world
+                    .chunks
+                    .insert(home, server.world.chunks.remove(&home).unwrap());
+                let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+                a.mobs
+                    .push(Mob::new(933, cow.clone(), Vec3::new(-4., 64., 4.), 0.));
+                a.persist.uuids.insert(933, old);
+                b.mobs.push(Mob::new(934, cow, pos, 0.));
+                b.persist.uuids.insert(934, [9, 3, 4, 0]);
+            }
             let games = [a, b]
                 .into_iter()
                 .map(|w| {
@@ -1708,6 +1720,7 @@ fn stop_with_unloaded_column(key: (i32, i32), worker_owned: bool, lent: bool) {
                     super::regions::Slot::new(w, uid)
                 })
                 .collect();
+            let on_server_ground = !worker_owned && !lent;
             let lent = std::sync::Arc::new(lent.then_some(key).into_iter().collect());
             server.streaming.lent = Some(std::sync::Arc::clone(&lent));
             server.regions.resident.insert(
@@ -1720,7 +1733,14 @@ fn stop_with_unloaded_column(key: (i32, i32), worker_owned: bool, lent: bool) {
             );
             server.stop_regions();
             server.save_entities_with(true, true).unwrap();
-            for uuid in [old, [9, 3, 1, 0], [9, 3, 2, 0]] {
+            if on_server_ground {
+                assert_eq!(saved_copies_in(server, [9, 3, 4, 0], &[key]), 1);
+                assert_eq!(saved_copies_in(server, old, &[(-1, 0)]), 1);
+                assert_eq!(saved_copies_in(server, old, &[key]), 0);
+            } else {
+                assert_eq!(saved_copies_in(server, old, &[key]), 1);
+            }
+            for uuid in [[9, 3, 1, 0], [9, 3, 2, 0]] {
                 assert_eq!(saved_copies_in(server, uuid, &[key]), 1, "{uuid:?}");
             }
         });
@@ -2005,6 +2025,298 @@ fn terminal_handoff_keeps_leash_uuids_on_both_sides() {
                     Some(&Tag::IntArray(lead.to_vec()))
                 );
             }
+        });
+    });
+}
+/// Stop a server with one worker holding (301, 0), then read both saves afresh.
+fn stop_at_border(
+    setup: impl FnOnce(&mut Game<'_>, &mut Game<'_>) + Send + 'static,
+) -> (Vec<horizon_core::nbt::Tag>, Vec<horizon_core::nbt::Tag>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::game::region_teleport_tests::on_server_stack(move || {
+        region_of_two_far_players(|server, spare, shared, spares| {
+            spares.give(spare);
+            let mut worker = server
+                .region_topology()
+                .born
+                .into_iter()
+                .next()
+                .unwrap()
+                .game;
+            worker.regions.worker = true;
+            worker.save = server.save.clone();
+            worker.world_root = server.world_root.clone();
+            server.regions.worker = false;
+            shared
+                .map
+                .release_all(server.regions.link.take().unwrap().id);
+            setup(server, &mut worker);
+            let uid = worker.queue_id();
+            server.regions.resident.insert(
+                server.dim,
+                super::regions::ResidentSet {
+                    games: vec![super::regions::Slot::new(worker, uid)],
+                    lent: Default::default(),
+                    shared,
+                },
+            );
+            server.stop_regions();
+            server.save_entities_with(true, true).unwrap();
+            let open = horizon_client::save::SaveDir::new(
+                server.save.root.clone(),
+                horizon_client::save::LevelShape::OVERWORLD,
+            );
+            tx.send((open.load_entities(0, 0), open.load_entities(301, 0)))
+                .unwrap();
+        });
+    });
+    rx.recv().unwrap()
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_carries_a_retained_passenger() {
+    use horizon_core::nbt::Tag;
+    let (_, saved) = stop_at_border(|server, _| {
+        let pos = Vec3::new(FAR + 18., 64., 4.);
+        server
+            .boats
+            .push(super::boats::Boat::new(941, "oak".into(), pos, 0.));
+        server.persist.uuids.insert(941, [9, 4, 1, 0]);
+        let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+        let mut rider = Mob::new(942, cow, pos, 0.);
+        rider.extra.mount = Some(941);
+        server
+            .persist
+            .off_level
+            .insert(942, super::persist::OffLevel::Mob(rider));
+        server.persist.uuids.insert(942, [9, 4, 2, 0]);
+        server
+            .persist
+            .raw
+            .insert(942, Tag::compound([("Kept", Tag::Int(44))]));
+    });
+    let boat = saved
+        .iter()
+        .find(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 4, 1, 0])))
+        .unwrap();
+    let Some(Tag::List(riders)) = boat.get("Passengers") else {
+        panic!("missing retained passenger")
+    };
+    assert_eq!(riders.len(), 1);
+    assert_eq!(
+        riders[0].get("UUID"),
+        Some(&Tag::IntArray(vec![9, 4, 2, 0]))
+    );
+    assert_eq!(riders[0].get("Kept"), Some(&Tag::Int(44)));
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_preserves_the_crystals_loaded_fields() {
+    use horizon_core::nbt::{Tag, parse_snbt};
+    let (_, saved) = stop_at_border(|server, _| {
+        let (tag, _) = parse_snbt(
+            r#"{id:"minecraft:end_crystal",Pos:[4818d,64d,4d],UUID:[I;9,4,3,0],PortalCooldown:77}"#,
+        )
+        .unwrap();
+        server.spawn_loaded_entity((301, 0), tag, None);
+    });
+    let crystal = saved
+        .iter()
+        .find(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 4, 3, 0])))
+        .unwrap();
+    assert_eq!(crystal.get("PortalCooldown"), Some(&Tag::Int(77)));
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_reads_a_repaired_destination_before_saving() {
+    use horizon_core::nbt::{Tag, parse_snbt};
+    let (_, saved) = stop_at_border(|server, worker| {
+        let (tag, _) =
+            parse_snbt(r#"{id:"minecraft:cow",Pos:[4818d,64d,4d],UUID:[I;9,4,4,0]}"#).unwrap();
+        let (other, _) =
+            parse_snbt(r#"{id:"minecraft:cow",Pos:[4819d,64d,4d],UUID:[I;9,4,5,0]}"#).unwrap();
+        server
+            .save
+            .save_entities(vec![((301, 0), vec![tag.clone(), other])])
+            .unwrap();
+        std::sync::Arc::make_mut(worker.world.chunks.get_mut(&(301, 0)).unwrap()).entity_read =
+            horizon_client::chunk::EntityRead::Unreadable;
+        server.spawn_loaded_entity((301, 0), tag, None);
+        let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+        server
+            .mobs
+            .push(Mob::new(946, cow, Vec3::new(FAR + 20., 64., 4.), 0.));
+        server.persist.uuids.insert(946, [9, 4, 6, 0]);
+    });
+    for n in 4..=6 {
+        assert_eq!(
+            saved
+                .iter()
+                .filter(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 4, n, 0])))
+                .count(),
+            1,
+            "cow {n}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_keeps_the_shooter_of_a_projectile_that_stays() {
+    use horizon_client::projectiles::{Projectile, ProjectileKind};
+    use horizon_core::nbt::Tag;
+    let (saved, _) = stop_at_border(|server, _| {
+        let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+        server
+            .mobs
+            .push(Mob::new(947, cow, Vec3::new(FAR + 20., 64., 4.), 0.));
+        server.persist.uuids.insert(947, [9, 4, 7, 0]);
+        let mut shot = Projectile::new(
+            ProjectileKind::Snowball,
+            Vec3::new(2., 64., 4.),
+            Some(Who::Mob(947)),
+        );
+        shot.id = 948;
+        server.creatures.projectiles.push(shot);
+        server.persist.uuids.insert(948, [9, 4, 8, 0]);
+    });
+    let ball = saved
+        .iter()
+        .find(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 4, 8, 0])))
+        .unwrap();
+    assert_eq!(ball.get("Owner"), Some(&Tag::IntArray(vec![9, 4, 7, 0])));
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_keeps_the_primer_of_tnt_that_stays() {
+    use horizon_core::{nbt::Tag, position::BlockPos};
+    let (saved, _) = stop_at_border(|server, _| {
+        let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+        server
+            .mobs
+            .push(Mob::new(947, cow, Vec3::new(FAR + 20., 64., 4.), 0.));
+        server.persist.uuids.insert(947, [9, 4, 7, 0]);
+        server.add_primed_tnt(BlockPos::new(2, 64, 4), 0., 80, Some(Who::Mob(947)), None);
+    });
+    let tnt = saved
+        .iter()
+        .find(|t| t.get("id") == Some(&Tag::String("minecraft:tnt".into())))
+        .unwrap();
+    assert_eq!(tnt.get("owner"), Some(&Tag::IntArray(vec![9, 4, 7, 0])));
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_keeps_the_attacker_of_a_mob_that_stays() {
+    use horizon_core::nbt::Tag;
+    let (saved, _) = stop_at_border(|server, _| {
+        let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+        server.mobs.push(Mob::new(
+            947,
+            cow.clone(),
+            Vec3::new(FAR + 20., 64., 4.),
+            0.,
+        ));
+        server.persist.uuids.insert(947, [9, 4, 7, 0]);
+        let mut hurt = Mob::new(948, cow, Vec3::new(2., 64., 4.), 0.);
+        hurt.ai.last_hurt_by = Some(Who::Mob(947));
+        hurt.ai.last_hurt_by_time = hurt.age as i32;
+        server.mobs.push(hurt);
+        server.persist.uuids.insert(948, [9, 4, 8, 0]);
+    });
+    let mob = saved
+        .iter()
+        .find(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 4, 8, 0])))
+        .unwrap();
+    assert_eq!(
+        mob.get("last_hurt_by_mob"),
+        Some(&Tag::IntArray(vec![9, 4, 7, 0]))
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_keeps_anger_at_a_mob_in_another_game() {
+    use horizon_core::nbt::Tag;
+    let (saved, _) = stop_at_border(|server, _| {
+        let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+        server
+            .mobs
+            .push(Mob::new(947, cow, Vec3::new(FAR + 20., 64., 4.), 0.));
+        server.persist.uuids.insert(947, [9, 4, 7, 0]);
+        let pos = Vec3::new(2., 64., 4.);
+        let wolf = server
+            .res
+            .mob_types()
+            .get("minecraft:wolf")
+            .unwrap()
+            .clone();
+        let mut wolf = Mob::new(948, wolf, pos, 0.);
+        wolf.extra.anger = 80;
+        wolf.extra.angry_at = Some(Who::Mob(947));
+        server.mobs.push(wolf);
+        let warden = server
+            .res
+            .mob_types()
+            .get("minecraft:warden")
+            .unwrap()
+            .clone();
+        let mut warden = Mob::new(949, warden, pos, 0.);
+        warden
+            .extra
+            .warden
+            .get_or_insert_with(Default::default)
+            .anger
+            .increase(Who::Mob(947), 70);
+        server.mobs.push(warden);
+    });
+    let entity = |kind: &str| {
+        saved
+            .iter()
+            .find(|t| t.get("id") == Some(&Tag::String(kind.into())))
+            .unwrap()
+    };
+    let target = Tag::IntArray(vec![9, 4, 7, 0]);
+    assert_eq!(entity("minecraft:wolf").get("angry_at"), Some(&target));
+    let Some(Tag::List(suspects)) = entity("minecraft:warden")
+        .get("anger")
+        .and_then(|a| a.get("suspects"))
+    else {
+        panic!("missing suspects")
+    };
+    assert_eq!(suspects[0].get("uuid"), Some(&target));
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_crossed_crystal_keeps_its_progress_when_its_region_absorbs_the_sender() {
+    use horizon_core::nbt::{Tag, parse_snbt};
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.regions.worker = true;
+            b.save = a.save.clone();
+            let (tag,_) = parse_snbt(r#"{id:"minecraft:end_crystal",Pos:[4818d,64d,4d],UUID:[I;9,4,3,0],PortalCooldown:77}"#).unwrap();
+            a.spawn_loaded_entity((301, 0), tag, None);
+            a.hand_off_strays(None);
+            b.run_region_tasks();
+            b.tickets.add_player_spawn((301, 0));
+            b.update_chunk_tickets();
+            assert!(b.entity_ticking_area()(4818, 4));
+            b.count_down_crystal_portal_cooldowns();
+            b.absorb_region(a);
+            b.save_entities(true).unwrap();
+            let saved = b.save.load_entities(301, 0);
+            let crystal = saved
+                .iter()
+                .find(|t| t.get("UUID") == Some(&Tag::IntArray(vec![9, 4, 3, 0])))
+                .unwrap();
+            assert_eq!(crystal.get("PortalCooldown"), Some(&Tag::Int(76)));
         });
     });
 }

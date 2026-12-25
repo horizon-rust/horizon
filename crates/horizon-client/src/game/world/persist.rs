@@ -481,7 +481,7 @@ fn take_fresh(tag: &mut Tag) -> bool {
     }
 }
 
-fn anon_key(kind: &str, p: Vec3) -> (String, [u64; 3]) {
+pub(super) fn anon_key(kind: &str, p: Vec3) -> (String, [u64; 3]) {
     (
         kind.to_owned(),
         [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],

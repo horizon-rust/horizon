@@ -135,6 +135,8 @@ pub(super) struct Parcel {
 /// What a game remembers of entities by id, outside their own structs.
 #[derive(Default)]
 struct Memory {
+    off_level: Vec<(u32, super::persist::OffLevel)>,
+    anon: Vec<(&'static str, Vec3, horizon_core::nbt::Tag)>,
     stored_items: super::save_together::StoredItems,
     attachments: Vec<(u32, horizon_mod_runtime::attachments::Attachments)>,
     uuids: Vec<(u32, [i32; 4])>,
@@ -829,9 +831,23 @@ impl Game<'_> {
         let mut columns = FxHashMap::default();
         let mut prepare = |game: &mut Game<'_>, index: usize| {
             game.adopt_parcels_for_terminal_write();
+            // The file may have become readable since admission. Give the
+            // usual loader first say on UUIDs before planning any handoff.
+            for chunk in game.world.chunks.values_mut() {
+                if chunk.entity_read == horizon_client::chunk::EntityRead::Unreadable
+                    && let Ok(trees) = game.save.try_load_entities(chunk.x, chunk.z)
+                {
+                    let key = (chunk.x, chunk.z);
+                    std::sync::Arc::make_mut(chunk).entity_read =
+                        horizon_client::chunk::EntityRead::Ready;
+                    game.world
+                        .loaded_entities
+                        .push((key, trees.into_iter().map(Into::into).collect()));
+                }
+            }
             game.spawn_loaded_entities();
             game.sweep_removals_before_save();
-            game.keep_terminal_leashes();
+            game.keep_terminal_references();
             for &key in game.world.chunks.keys() {
                 columns.insert(key, (index, game.world.chunks[&key].entity_read));
             }
@@ -841,8 +857,9 @@ impl Game<'_> {
             prepare(w, index + 1);
         }
 
-        // A terminal write can also merge into an unloaded column. Pick one
-        // writer for it, respecting the same fence as chunk_owned_by_other_region.
+        // Unclaimed columns stay with each source. Terminal writes flush in
+        // order, so each merge sees the preceding writer's stored record.
+        // Respect the same fence as chunk_owned_by_other_region.
         // The resident set is out of the server while the workers are parked.
         let owners: FxHashMap<_, _> = workers
             .iter()
@@ -890,9 +907,7 @@ impl Game<'_> {
                     let (to, read) = if let Some(&held) = columns.get(&key) {
                         held
                     } else if let Some(to) = writer(key, index) {
-                        let target = (to, horizon_client::chunk::EntityRead::Ready);
-                        columns.insert(key, target);
-                        target
+                        (to, horizon_client::chunk::EntityRead::Ready)
                     } else {
                         log::error!(
                             "regions: no writer at stop for {} {} in unloaded chunk {:?} of {}",
@@ -992,7 +1007,38 @@ impl Game<'_> {
 
     /// Either end can move. Resolve both while the original game still
     /// knows the UUIDs, including those of holders that will be rejected.
-    fn keep_terminal_leashes(&mut self) {
+    fn keep_terminal_references(&mut self) {
+        self.keep_terminal_mob_references();
+        for i in 0..self.creatures.projectiles.len() {
+            let owner = self.projectile_owner_uuid(i);
+            let p = &self.creatures.projectiles[i];
+            let mut target = p.target_uuid;
+            if target.is_none()
+                && let horizon_client::projectiles::ProjectileKind::ShulkerBullet {
+                    target: Some(who),
+                    ..
+                } = &p.kind
+            {
+                target = self.save_who_uuid(*who);
+            }
+            self.creatures.projectiles.update(i, |p| {
+                p.owner_uuid = owner;
+                p.target_uuid = target;
+            });
+        }
+        for i in 0..self.tnts.len() {
+            let t = &self.tnts[i];
+            if t.primer.is_none()
+                && let Some(uuid) = self.tnt_owner_uuid(t.owner, t.guest)
+            {
+                self.tnts.update(i, |t| {
+                    t.primer = Some(horizon_client::lan::playerdata::ints_uuid(uuid))
+                });
+            }
+        }
+        self.fangs.list.for_each_mut(|f| {
+            f.owner_uuid = self.persist.uuid_of(f.owner).or(f.owner_uuid);
+        });
         for i in 0..self.mobs.len() {
             if let Some(Holder::Mob(id) | Holder::Boat(id)) = self.mobs[i].extra.leash {
                 let uuid = self.uuid_for(id);
@@ -1019,6 +1065,31 @@ impl Game<'_> {
     ) -> usize {
         let mut rejected = FxHashSet::default();
         let mut parcels: FxHashMap<usize, Parcel> = FxHashMap::default();
+        // A passenger refused level residency still belongs to the saved
+        // tree. Keep it out of the resident lists in the receiving game too.
+        if moving.is_some() && !self.persist.off_level.is_empty() {
+            let indexed = self.begin_save_index();
+            let riders: Vec<_> = self
+                .persist
+                .off_level
+                .keys()
+                .filter_map(|&id| {
+                    let root =
+                        super::persist::root_vehicle(id, |v| self.passenger_object_vehicle(v));
+                    dest.get(&root).map(|&to| (id, to))
+                })
+                .collect();
+            self.end_save_index(indexed);
+            for (id, to) in riders {
+                let object = self.persist.off_level.remove(&id).unwrap();
+                parcels
+                    .entry(to)
+                    .or_default()
+                    .memory
+                    .off_level
+                    .push((id, object));
+            }
+        }
         macro_rules! take {
             ($list:ident) => {
                 take!($list, self.$list)
@@ -1276,7 +1347,39 @@ impl Game<'_> {
     /// What this game remembers of the parcel's entities, moved into it; references to entities that stay become
     /// UUIDs.
     fn pack_memory(&mut self, parcel: &mut Parcel) {
-        let ids = parcel.ids();
+        let mut ids = parcel.ids();
+        ids.extend(parcel.memory.off_level.iter().map(|(id, _)| *id));
+        // Save overlays keyed by kind and position travel once even when
+        // several rows share one. Leaving one here would let a later merge
+        // replace the receiver's current fields with those of the old game.
+        if !self.persist.anon.is_empty() {
+            let mut take = |kind: &'static str, at: Vec3| {
+                if let Some((_, raw)) = self
+                    .persist
+                    .anon
+                    .remove(&super::persist::anon_key(kind, at))
+                {
+                    parcel.memory.anon.push((kind, at, raw));
+                }
+            };
+            for c in &parcel.crystals {
+                take("minecraft:end_crystal", c.position);
+            }
+            for d in &parcel.dragons {
+                take("minecraft:ender_dragon", d.position);
+            }
+            for orb in &parcel.orbs {
+                take("minecraft:experience_orb", orb.position);
+            }
+            for p in &parcel.projectiles {
+                take(p.kind.id(), p.position);
+            }
+            for f in &parcel.falling {
+                if f.saved.is_none() {
+                    take("minecraft:falling_block", f.position);
+                }
+            }
+        }
         let going: FxHashSet<u32> = ids.iter().copied().collect();
         // References out of the parcel: by UUID from here on.
         for i in 0..parcel.mobs.len() {
@@ -1477,6 +1580,8 @@ impl Game<'_> {
         self.item_frames.extend(item_frames);
         self.fangs.list.append(&mut fangs.into_iter().collect());
         let Memory {
+            off_level,
+            anon,
             mut stored_items,
             attachments,
             uuids,
@@ -1497,6 +1602,12 @@ impl Game<'_> {
             mob_players,
             mob_state,
         } = memory;
+        self.persist.off_level.extend(off_level);
+        for (kind, at, tag) in anon {
+            self.persist
+                .anon
+                .insert(super::persist::anon_key(kind, at), (at, tag));
+        }
         self.entity_attachments.extend(attachments);
         if !general.is_empty() {
             for row in &mut general {
