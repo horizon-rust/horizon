@@ -16,6 +16,7 @@ horizon_client_render::font::Font::take_patches
 horizon_client_render::gfx::Renderer::draw_outline
 horizon_client_render::gfx::Renderer::release_surface
 horizon_client_render::gfx::Renderer::render
+horizon_client_render::gfx::frame::Renderer
 horizon_client_render::gfx::pack_loading::Renderer
 horizon_client_render::gfx::section_store::Renderer
 horizon_client_render::gfx::setup::Renderer
@@ -63,6 +64,7 @@ horizon_client_render::chunk::Chunk
 horizon_client_render::font::Font
 horizon_client_render::gfx::Frame
 horizon_client_render::gfx::Renderer
+horizon_client_render::gfx::frustum::Frusta
 horizon_client_render::gfx::pack_timing::PassTiming
 horizon_client_render::hud::HudAtlas
 horizon_client_render::hud::Rect
