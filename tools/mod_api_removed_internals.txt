@@ -989,3 +989,5 @@ horizon_client::game::combat::CombatTracker::pending_direct  #28736
 horizon_client_lib::multiplayer::Held::moved  kind=field  #28779
 # Prepared instances are written directly to the upload buffer, without a CPU mirror.
 horizon_client_render::gfx::Renderer::prepared_uploaded  kind=field  #28779
+# Each arrival snapshot now takes its failure flag from the locked State, not the shared ArrivalList.
+horizon_client::game::region_arrivals::ArrivalList::failed  kind=field  #28779
