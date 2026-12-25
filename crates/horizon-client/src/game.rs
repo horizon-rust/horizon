@@ -6275,7 +6275,7 @@ impl Game<'_> {
         self.transient_block_geometry(camera, &mut out);
         // Beams: `gbuffers_beaconbeam`, not a block entity's program (5.4 has no stage for them).
         self.mark_stage(out.len(), "NONE");
-        self.beacon_geometry(camera, alpha, &mut out);
+        self.beacon_geometry(camera, alpha, billboard_frustum, &mut out);
         // Breaking progress overlays (destroy_stage_0..9): ours and the other players'.
         self.mark_stage(out.len(), "DESTROY");
         for &(pos, stage) in &cracks {

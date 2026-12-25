@@ -684,11 +684,13 @@ impl Game<'_> {
             self.draw_mod_browser_tooltip(batch, tooltip);
         }
     }
-    /// `BeaconRenderer`: each section's rotating solid beam and its glow.
+    /// `BeaconRenderer`: each section's rotating solid beam and its glow. `frustum` is the
+    /// camera's, widened by the frame's jitter.
     pub(super) fn beacon_geometry(
         &mut self,
         camera: glam::DVec3,
         alpha: f64,
+        frustum: Option<horizon_client::gfx::JoinedFrusta>,
         out: &mut Vec<Vertex>,
     ) {
         let Some(s) = self
@@ -708,8 +710,7 @@ impl Game<'_> {
         let world = &self.world;
         // What the camera cannot see is not built. A shader pack may move vertices or draw
         // from another view (its shadow pass), so it gets every beam.
-        let frustum = self
-            .view_frustum
+        let frustum = frustum
             .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
         let mut draw = |k: &(i32, i32, i32), sections: &[(u32, i32)]| {
             let base = glam::DVec3::new(f64::from(k.0) + 0.5, f64::from(k.1), f64::from(k.2) + 0.5);
