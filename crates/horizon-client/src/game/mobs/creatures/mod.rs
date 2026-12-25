@@ -6146,10 +6146,13 @@ impl Game<'_> {
                 }
                 Some(conn)
                     if p.owner == Some(Who::Player)
-                        && matches!(p.kind, ProjectileKind::Arrow { .. })
+                        && matches!(
+                            p.kind,
+                            ProjectileKind::Arrow { .. } | ProjectileKind::IceBall
+                        )
                         && !self.secondary_hit_on_host_allowed(conn) =>
                 {
-                    // Let the usual refused-hit path handle the arrow's bounce.
+                    // Refuse damage while the arrow bounces or the ice ball breaks.
                     let saved = std::mem::replace(&mut self.combat.refuse_player_hit, true);
                     let result = self.projectile_hit(&p, hit);
                     self.combat.refuse_player_hit = saved;
