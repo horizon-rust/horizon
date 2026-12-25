@@ -69,12 +69,14 @@ impl IdIndex {
         items.iter().position(|item| id_of(item) == id)
     }
 }
+#[derive(Default)]
+struct SpatialIndexes { dropped: IdIndex, falling: IdIndex, tnt: IdIndex, orbs: IdIndex }
 #[derive(Clone, Copy, PartialEq)]
 enum TrackedKind { Item, FallingBlock, Tnt, ExperienceOrb, Other, #[allow(dead_code)] Discarded }
 #[derive(Default)]
 struct Game {
     mobs: Vec<Entity>, mob_index: MobIndex, dropped: Vec<Entity>, falling: Vec<Entity>, tnts: Vec<Entity>, orbs: Vec<Entity>,
-    dropped_index: IdIndex, falling_index: IdIndex, tnt_index: IdIndex, orb_index: IdIndex,
+    spatial: SpatialIndexes,
     creatures: Creatures, dragon_fireballs: Vec<Entity>, tridents: Vec<Entity>,
     rockets: Vec<Entity>, carts: Vec<Entity>, boats: Vec<Entity>, remote: Option<Remote>,
     potions: Potions, end: End, resident_entities: ResidentEntities,
