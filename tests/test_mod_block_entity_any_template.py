@@ -76,7 +76,9 @@ impl GameLevel {
     fn adjust_piston_carries_block_entity(&self, _pos: BlockPos, _state: BlockStateId) -> Option<bool> { self.carries }
 }
 struct ViewDistances { furthest: f64 }
-struct Game { world: World, res: Res, kept_block_entities: std::cell::RefCell<Kept> }
+#[derive(Default)]
+struct SceneCache { kept_block_entities: std::cell::RefCell<Kept> }
+struct Game { world: World, res: Res, render_cache: SceneCache }
 impl Game {
     // The parts' view distances are their own test (`view_distances_are_asked_once_per_mod_block`).
     fn view_distances(&self) -> ViewDistances { ViewDistances { furthest: VIEW_DISTANCE } }
@@ -146,7 +148,7 @@ fn the_render_list_holds_mod_entities_of_templates_without_one() {
     let game = |entities: Vec<((i32, i32, i32), BlockEntity)>| Game {
         world: World { block_entities: Entities(entities.into_iter().collect()) },
         res: Res,
-        kept_block_entities: std::cell::RefCell::new(Kept::default()),
+        render_cache: SceneCache::default(),
     };
     // x == 0 gives state 0 (template without an entity, a part draws test:casing);
     // x == 1 state 1 (has one: the mesher lists it); x == 2 state 2 (test:other, no template
@@ -157,7 +159,7 @@ fn the_render_list_holds_mod_entities_of_templates_without_one() {
     listed.sort();
     assert_eq!(listed, vec![([0, 64, 0], 0)]);
     // Kept geometry at the unhandled block still draws, so it is collected
-    game.kept_block_entities.borrow_mut().entries.push([2, 64, 0]);
+    game.render_cache.kept_block_entities.borrow_mut().entries.push([2, 64, 0]);
     let mut listed = game.untemplated_mod_block_entities(DVec3 { x: 0.0, z: 0.0 });
     listed.sort();
     assert_eq!(listed, vec![([0, 64, 0], 0), ([2, 64, 0], 2)]);
