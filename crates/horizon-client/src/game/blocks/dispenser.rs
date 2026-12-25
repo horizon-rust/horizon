@@ -2724,6 +2724,11 @@ impl Game<'_> {
                 count: 1,
                 ..stack.clone()
             }));
+            // SulfurCube.equipItem: setItemSlotAndDropWhenKilled.
+            horizon_client::mobs::finalize::guarantee_equipped_drop(
+                m,
+                horizon_items::equipment::BODY,
+            );
             m.persistent = true;
             let (at, id) = (m.position, m.id);
             // setItemSlot(BODY, stack): a body item without `equippable`
