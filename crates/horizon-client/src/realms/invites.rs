@@ -338,7 +338,9 @@ impl Screen {
                     && let Some(client) = client()
                 {
                     let id = server.id;
-                    *job = Some(spawn(move || client.create_invite_code(id, true, None)));
+                    *job = Some(spawn_request(move || {
+                        client.create_invite_code(id, true, None)
+                    }));
                 }
                 Outcome::None
             }
@@ -371,7 +373,7 @@ impl Screen {
                     && let Some(client) = client()
                 {
                     let code = code.code.clone();
-                    *job = Some(spawn(move || client.delete_invite_code(&code)));
+                    *job = Some(spawn_request(move || client.delete_invite_code(&code)));
                 }
                 Outcome::None
             }
@@ -612,7 +614,7 @@ impl Screen {
                     && let Some(client) = client()
                 {
                     let code = code.code.clone();
-                    *job = Some(spawn(move || client.delete_invite_code(&code)));
+                    *job = Some(spawn_request(move || client.delete_invite_code(&code)));
                 }
                 Outcome::None
             }
@@ -656,7 +658,7 @@ impl Screen {
                         != stored
                             .map(closest_expiration)
                             .unwrap_or(EXPIRATIONS.len() - 1);
-                    *job = Some(spawn(move || {
+                    *job = Some(spawn_request(move || {
                         // `resolveExpirationDate`: a changed choice becomes now + its
                         // duration (epoch millis, `Instant.toEpochMilli`); otherwise the
                         // code keeps the date it had.

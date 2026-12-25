@@ -1093,17 +1093,17 @@ impl Screen {
                 if self.players_ready()
                     && let SubScreen::Configure { server, .. } = &self.subscreen
                 {
-                    let id = server.id;
                     let codes = SubScreen::InviteCodes {
                         server: server.clone(),
                         codes: None,
-                        list_job: client().map(|client| spawn(move || client.invite_codes(id))),
+                        list_job: None,
                         job: None,
                         error: None,
                         selected: None,
                     };
                     self.players_parent =
                         Some(Box::new(std::mem::replace(&mut self.subscreen, codes)));
+                    self.start_invite_codes();
                 }
                 Outcome::None
             }

@@ -330,10 +330,9 @@ impl Launcher {
                                     },
                                 ) {
                                     Ok(saved) => {
-                                        // Leave unsaved preferences and their retry notice alone.
-                                        if self.settings_save_error.is_none() {
-                                            self.settings.selection_from(&saved);
-                                        }
+                                        // Retry writes the whole snapshot. Keep pending preferences
+                                        // and their notice, but never undo the committed selection.
+                                        self.settings.selection_from(&saved);
                                         true
                                     }
                                     Err(e) => {

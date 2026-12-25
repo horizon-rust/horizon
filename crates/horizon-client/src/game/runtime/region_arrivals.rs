@@ -76,6 +76,8 @@ struct State {
     landed: FxHashMap<[i32; 4], Ticket>,
     /// A part of the world could not be saved: what has landed stays in the file.
     kept: bool,
+    /// Only the newest snapshot's quarantine or write failure calls for a retry.
+    failed: Arc<AtomicBool>,
 }
 
 impl State {
@@ -132,8 +134,6 @@ pub(super) struct ArrivalList {
     queued: AtomicUsize,
     /// The list is not what the file holds.
     changed: AtomicBool,
-    /// The last write of the file failed.
-    failed: Arc<AtomicBool>,
 }
 
 impl ArrivalList {
@@ -367,23 +367,29 @@ impl ArrivalList {
 
     /// Everything the file has to hold, when that has changed since the last call or was not written.
     pub(super) fn to_save(&self) -> Option<Vec<Tag>> {
-        let changed = self.changed.swap(false, Ordering::AcqRel);
-        if !self.failed.swap(false, Ordering::AcqRel) && !changed {
+        let mut state = self.lock();
+        if !self.changed.swap(false, Ordering::AcqRel) && !state.failed.load(Ordering::Acquire) {
             return None;
         }
-        let state = self.lock();
+        // An older write may still fail while its replacement is queued. Reuse its
+        // flag only once the writer has let go of it.
+        if let Some(failed) = Arc::get_mut(&mut state.failed) {
+            *failed.get_mut() = false;
+        } else {
+            state.failed = Arc::default();
+        }
         let entries = state.entries.values().filter_map(|e| e.saved.as_ref());
         Some(entries.chain(&state.unknown).cloned().collect())
     }
 
     /// To be set by a write of the file that fails. The next save tries again.
     pub(super) fn failed(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.failed)
+        Arc::clone(&self.lock().failed)
     }
 
     /// Whether the last write of the file failed.
     pub(super) fn write_failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+        self.lock().failed.load(Ordering::Acquire)
     }
 
     /// The world starts over: nobody is on their way any more.
@@ -392,6 +398,7 @@ impl ArrivalList {
         *state = State {
             last: state.last,
             saves: state.saves,
+            failed: Arc::clone(&state.failed),
             ..State::default()
         };
         self.queued.store(0, Ordering::Release);
@@ -434,6 +441,44 @@ mod tests {
         assert_eq!(list.to_save(), Some(vec![saved]));
         assert!(list.claim(*new, None));
         assert!(!list.claim(*new, None), "it landed twice");
+    }
+
+    #[test]
+    fn a_late_arrivals_failure_does_not_reject_its_successful_replacement() {
+        use horizon_client::save::{DatWrites, LevelDat, read_dat};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("arrivals.dat");
+        let list = ArrivalList::default();
+        let snapshot = || {
+            let root = Tag::compound([("arrivals", Tag::List(list.to_save().unwrap()))]);
+            LevelDat::durable(path.clone(), root).set_on_failure(list.failed())
+        };
+        // Build both snapshots before allowing the writer to fail the first.
+        list.leave(7, Some(Tag::Int(1)), None);
+        let first = snapshot();
+        list.leave(7, Some(Tag::Int(2)), None);
+        let replacement = snapshot();
+        let mut writes = DatWrites::default();
+        let blocker = path.with_extension("dat_new");
+        std::fs::create_dir(&blocker).unwrap();
+        writes.write(first).unwrap();
+        writes.flush().unwrap_err();
+        assert!(!list.write_failed(), "the replacement is still pending");
+        std::fs::remove_dir(&blocker).unwrap();
+        writes.write(replacement).unwrap();
+        writes.flush().unwrap();
+        assert!(!list.write_failed());
+        assert_eq!(list.to_save(), None);
+        let both = Tag::List(vec![Tag::Int(1), Tag::Int(2)]);
+        assert_eq!(read_dat(&path).unwrap().get("arrivals"), Some(&both));
+
+        list.change();
+        std::fs::create_dir(blocker).unwrap();
+        writes.write(snapshot()).unwrap();
+        writes.flush().unwrap_err();
+        assert!(list.write_failed());
+        assert_eq!(list.to_save(), Some(vec![Tag::Int(1), Tag::Int(2)]));
     }
 
     fn trip(entity: i32, riders: &[i32]) -> Tag {

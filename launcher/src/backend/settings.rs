@@ -788,6 +788,13 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved, latest);
 
+        // Retrying the pending preferences must not roll back either selection field.
+        Settings::write_locked(dir.path(), &window).unwrap();
+        let (retried, _) = Settings::read_checked(&path).unwrap();
+        assert_eq!(retried.game_args, "--unsaved");
+        assert_eq!(retried.selected.as_ref(), Some(&installed[0]));
+        assert_eq!(retried.following.as_ref(), Some(&installed[0]));
+
         fs::write(&path, "{").unwrap();
         assert!(finish(None).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{");
