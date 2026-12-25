@@ -924,7 +924,11 @@ mod tests {
                 panic!("the beacon left the map");
             };
             assert_eq!(b.levels, 1, "client {client}");
-            assert_eq!(b.sections, vec![(DYE[0], 2), (DYE[14], 2)], "client {client}");
+            assert_eq!(
+                b.sections,
+                vec![(DYE[0], 2), (DYE[14], 2)],
+                "client {client}"
+            );
         }
     }
     #[test]
