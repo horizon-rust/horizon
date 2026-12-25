@@ -10,7 +10,12 @@ impl Game<'_> {
         id: u32,
         partial: f32,
     ) -> Option<([f64; 3], f32, f32)> {
-        let lerp = self.remote.as_ref()?.cart_lerps.get(&(id as i32))?;
+        let lerp = self
+            .remote
+            .as_ref()?
+            .interpolation
+            .carts
+            .get(&(id as i32))?;
         if lerp.current.is_empty() {
             return None;
         }
@@ -28,7 +33,8 @@ impl Game<'_> {
             return;
         };
         let at = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
-        r.cart_lerps
+        r.interpolation
+            .carts
             .entry(p.id)
             .or_insert_with(CartLerp::new)
             .pending
@@ -107,14 +113,14 @@ impl Game<'_> {
             return;
         };
         let mut out = paddles;
-        if input != r.last_input {
-            r.last_input = input;
+        if input != r.sent.input {
+            r.sent.input = input;
             out.push(S::PlayerInput(play::PlayerInput { flags: input }));
         }
         // LocalPlayer.sendIsSprintingIfNeeded.
         let sprint = |r: &mut Remote, out: &mut Vec<S>| {
-            if sprinting != r.was_sprinting {
-                r.was_sprinting = sprinting;
+            if sprinting != r.sent.sprinting {
+                r.sent.sprinting = sprinting;
                 out.push(S::PlayerCommand(play::PlayerCommand {
                     id: r.entity_id,
                     action: if sprinting { 1 } else { 2 },
@@ -139,13 +145,14 @@ impl Game<'_> {
         } else {
             sprint(r, &mut out);
             if export && controls_camera {
-                r.position_sender.request_position_for_chunk_change(pos);
+                r.sent.position.request_position_for_chunk_change(pos);
             }
             // LocalPlayer.sendPosition: no move while the view is another
             // entity's (the server keeps the player on it).
             if controls_camera
                 && let Some(packet) =
-                    r.position_sender
+                    r.sent
+                        .position
                         .update(pos, (yaw, pitch), on_ground, collision)
             {
                 out.push(packet);
@@ -186,13 +193,13 @@ impl Game<'_> {
             if p.fall_flying {
                 shared |= 0x80;
             }
-            if shared != r.was_shared_flags
-                || living_flags != r.was_living_flags
-                || r.last_recorded_pose != Some(p.pose)
+            if shared != r.sent.shared_flags
+                || living_flags != r.sent.living_flags
+                || r.sent.pose != Some(p.pose)
             {
-                r.was_shared_flags = shared;
-                r.was_living_flags = living_flags;
-                r.last_recorded_pose = Some(p.pose);
+                r.sent.shared_flags = shared;
+                r.sent.living_flags = living_flags;
+                r.sent.pose = Some(p.pose);
                 use horizon_protocol::entity_data::{Value, serializer};
                 let pkt = horizon_protocol::packets::play::Clientbound::SetEntityData(
                     horizon_protocol::packets::play::SetEntityData {
@@ -239,11 +246,11 @@ impl Game<'_> {
         }
         if let Some(r) = self.remote.as_mut() {
             if position_sent {
-                r.local_position_base = None;
-            } else if position_canceled && r.local_position_base.is_some() {
+                r.sent.local_base = None;
+            } else if position_canceled && r.sent.local_base.is_some() {
                 // The server has not heard of a client mod's move: keep what it still has
                 // and report again next tick. Other cancelled reports stay dropped.
-                r.position_sender.request_position();
+                r.sent.position.request_position();
             }
         }
         for (slot, stack) in creative_slots {

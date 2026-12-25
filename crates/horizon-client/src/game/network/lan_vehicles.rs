@@ -244,9 +244,9 @@ impl Game<'_> {
 
     /// Returns the live vehicle for guest `conn`, checking suspended outer turns in `lan_outer_ridings`.
     pub(super) fn guest_current_vehicle(&self, conn: u32) -> Option<u32> {
-        if let Some(pos) = self.lan_guest_swaps.iter().position(|&c| c == conn) {
-            if pos + 1 < self.lan_outer_ridings.len() {
-                return self.lan_outer_ridings[pos + 1];
+        if let Some(pos) = self.guest_turns.swaps.iter().position(|&c| c == conn) {
+            if pos + 1 < self.guest_turns.outer_ridings.len() {
+                return self.guest_turns.outer_ridings[pos + 1];
             } else if Some(conn) == self.lan_acting {
                 return self.riding;
             }
@@ -257,7 +257,7 @@ impl Game<'_> {
     /// Returns the live vehicle for the host.
     pub(super) fn host_current_vehicle(&self) -> Option<u32> {
         if self.lan_acting.is_some() {
-            self.lan_outer_ridings.first().copied().flatten()
+            self.guest_turns.outer_ridings.first().copied().flatten()
         } else {
             self.riding
         }

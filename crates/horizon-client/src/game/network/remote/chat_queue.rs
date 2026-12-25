@@ -13,7 +13,9 @@ impl Game<'_> {
     /// `ChatListener.queueSize`: the messages Chat Delay holds, for the chat's
     /// `chat.queue` row.
     pub(in crate::game) fn chat_queue_len(&self) -> usize {
-        self.remote.as_ref().map_or(0, |r| r.chat_queue.len())
+        self.remote
+            .as_ref()
+            .map_or(0, |r| r.chat_stream.queue.len())
     }
 
     /// `ChatListener.tick`: while paused the wait does not run down; with no
@@ -26,7 +28,10 @@ impl Game<'_> {
             if delay > 0
                 && let Some(r) = self.remote.as_mut()
             {
-                r.chat_previous = r.chat_previous.map(|t| t + Duration::from_millis(50));
+                r.chat_stream.previous = r
+                    .chat_stream
+                    .previous
+                    .map(|t| t + Duration::from_millis(50));
             }
             return;
         }
@@ -34,14 +39,15 @@ impl Game<'_> {
             if self
                 .remote
                 .as_ref()
-                .is_some_and(|r| !r.chat_queue.is_empty())
+                .is_some_and(|r| !r.chat_stream.queue.is_empty())
             {
                 self.flush_chat_queue();
             }
             return;
         }
         let ready = self.remote.as_ref().is_some_and(|r| {
-            r.chat_previous
+            r.chat_stream
+                .previous
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(delay as u64))
         });
         if !ready {
@@ -49,7 +55,11 @@ impl Game<'_> {
         }
         // A message the Chat option hides is dropped and the next one is tried,
         // until one shows.
-        while let Some(chat) = self.remote.as_mut().and_then(|r| r.chat_queue.pop_front()) {
+        while let Some(chat) = self
+            .remote
+            .as_mut()
+            .and_then(|r| r.chat_stream.queue.pop_front())
+        {
             if self.accept_chat(chat) {
                 break;
             }
@@ -62,7 +72,7 @@ impl Game<'_> {
         let Some(queue) = self
             .remote
             .as_mut()
-            .map(|r| std::mem::take(&mut r.chat_queue))
+            .map(|r| std::mem::take(&mut r.chat_stream.queue))
         else {
             return;
         };
@@ -70,14 +80,18 @@ impl Game<'_> {
             self.accept_chat(chat);
         }
         if let Some(r) = self.remote.as_mut() {
-            r.chat_previous = None;
+            r.chat_stream.previous = None;
         }
     }
 
     /// `ChatListener.acceptNextDelayedMessage`: the queue row's click shows the
     /// next held-back message now, without moving the delay timer.
     pub(in crate::game) fn accept_next_delayed_message(&mut self) {
-        if let Some(chat) = self.remote.as_mut().and_then(|r| r.chat_queue.pop_front()) {
+        if let Some(chat) = self
+            .remote
+            .as_mut()
+            .and_then(|r| r.chat_stream.queue.pop_front())
+        {
             self.accept_chat(chat);
         }
     }

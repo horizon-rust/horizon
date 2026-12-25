@@ -288,7 +288,7 @@ impl Game<'_> {
         // VaultSharedData.getConnectedPlayers, each through
         // ClientLevel.getPlayerByUUID: this client's player, or another
         // player's entity it tracks, with their position and box height.
-        let others = self.remote.as_ref().map(|r| &r.level_players);
+        let others = self.remote.as_ref().map(|r| &r.roster.players);
         let mut players = Vec::new();
         for uuid in &vault.connected_players {
             if *uuid == me {

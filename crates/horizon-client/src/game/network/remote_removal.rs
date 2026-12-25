@@ -71,8 +71,8 @@ impl Game<'_> {
                 r.entities.remove(&id);
                 r.passenger_vehicles.remove(&(id as u32));
                 r.forget_interpolation(id);
-                r.cart_lerps.remove(&id);
-                r.head_lerps.remove(&id);
+                r.interpolation.carts.remove(&id);
+                r.interpolation.heads.remove(&id);
                 r.pending_items.remove(&id);
                 r.discarded.remove(&id);
             }

@@ -71,7 +71,7 @@ impl Game<'_> {
             "remaining": remote.entities[&2].vehicle,
             "unrelated": remote.entities[&4].vehicle,
             "ghast_timeout": ghast.extra.counter,
-            "dismount": remote.ghast_dismount.is_some(),
+            "dismount": remote.mount_view.ghast_dismount.is_some(),
         });
         std::fs::write(
             directory.join("rust-packets.json"),
@@ -139,7 +139,7 @@ impl Game<'_> {
                 }
                 let boat = &self.boats[0];
                 steps.push(json!({
-                    "controlled": self.remote.as_ref().unwrap().first_passenger,
+                    "controlled": self.remote.as_ref().unwrap().mount_view.first_passenger,
                     "accepts_server_moves": accepts_server_moves,
                     "hands_busy": self.hands_busy(),
                     "moves": packets.iter().filter(|p| matches!(p, Serverbound::MoveVehicle(_))).count(),

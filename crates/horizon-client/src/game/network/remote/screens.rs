@@ -333,7 +333,7 @@ impl Game<'_> {
         if self.player_model.as_ref().is_some_and(|m| m.id == id) {
             Some(remote.profile)
         } else {
-            remote.level_players.get(&(id as i32)).copied()
+            remote.roster.players.get(&(id as i32)).copied()
         }
     }
     /// Status for `horizon-ctl status`.
@@ -343,7 +343,8 @@ impl Game<'_> {
         let Some(r) = self.remote.as_ref() else {
             return Vec::new();
         };
-        r.level_players
+        r.roster
+            .players
             .iter()
             .filter(|(_, uuid)| **uuid != r.profile)
             .filter_map(|(id, uuid)| Some((*id as u32, r.level_player_name(*id, uuid)?)))
@@ -357,12 +358,12 @@ impl Game<'_> {
             return;
         };
         self.sky_darken_memo.set(None);
-        let delta = self.world.game_time - r.clock_game_time;
-        r.clock_game_time = self.world.game_time;
-        for clock in r.clocks.values_mut() {
+        let delta = self.world.game_time - r.time.game_time;
+        r.time.game_time = self.world.game_time;
+        for clock in r.time.clocks.values_mut() {
             let _ = client_level_tick::advance_clock(clock, delta);
         }
-        self.world.day_time = r.clock_time(r.default_clock);
+        self.world.day_time = r.clock_time(r.time.default_clock);
     }
     pub(super) fn remote_status_body(&self) -> Option<serde_json::Value> {
         let r = self.remote.as_ref()?;
@@ -389,7 +390,7 @@ impl Game<'_> {
             "player_equipment": self
                 .mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)))
+                .filter(|m| r.roster.players.contains_key(&(m.id as i32)))
                 .map(|m| {
                     let e = &m.extra;
                     let armor = horizon_items::equipment::ARMOR.map(|slot| e.slot_id(slot));
@@ -413,14 +414,14 @@ impl Game<'_> {
             "dead_players": self
                 .mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)) && !m.alive())
+                .filter(|m| r.roster.players.contains_key(&(m.id as i32)) && !m.alive())
                 .map(|m| m.id)
                 .collect::<Vec<_>>(),
             // The other players this client draws lying in a bed (SLEEPING_POS).
             "lying_players": self
                 .mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)) && m.extra.ints[1] != 0)
+                .filter(|m| r.roster.players.contains_key(&(m.id as i32)) && m.extra.ints[1] != 0)
                 .map(|m| m.id)
                 .collect::<Vec<_>>(),
             // The player's own model exists (third person and the inventory draw it).

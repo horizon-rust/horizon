@@ -400,7 +400,7 @@ impl Game<'_> {
         dimension: Option<&str>,
         position: Option<[f64; 3]>,
     ) -> Result<(u32, Arc<CaptureSink>, bool), String> {
-        if !self.lan_guest_swaps.is_empty() {
+        if !self.guest_turns.swaps.is_empty() {
             return Err("cannot spawn virtual operator inside an active player turn".into());
         }
         let existing_state = self

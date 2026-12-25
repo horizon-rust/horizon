@@ -98,7 +98,7 @@ fn a_panicking_turn_leaves_play_state_and_menus_restored() {
         let host = game.lan.as_ref().unwrap();
         // The swap is undone: the guest's play state is back, and the menu is as the turn left it.
         assert_eq!(host.play[&12].chat_spam, 5);
-        assert!(game.lan_guest_swaps.is_empty());
+        assert!(game.guest_turns.swaps.is_empty());
         assert_eq!(carried(game, 12), None);
         let after = Target::admit(game, 12, Owner::Inventory).unwrap();
         assert_eq!(after.owner_id(), before.owner_id());

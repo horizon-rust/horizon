@@ -233,8 +233,8 @@ impl Game<'_> {
         let interrupted: Vec<u32> = self
             .lan_acting
             .into_iter()
-            .chain(self.lan_guest_swaps.iter().copied())
-            .chain(self.lan_interrupted_turns.drain(..))
+            .chain(self.guest_turns.swaps.iter().copied())
+            .chain(self.guest_turns.interrupted.drain(..))
             .collect();
         if self.lan.is_none() {
             self.keep_owner_files = true;

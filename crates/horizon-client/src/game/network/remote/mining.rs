@@ -9,12 +9,12 @@ impl Game<'_> {
     /// the same block sends no START and the server's clock runs on (arismoko/horizon#4124).
     pub(super) fn stop_remote_mining_body(&mut self) -> bool {
         let kept = self.remote.as_mut().and_then(|r| {
-            if !std::mem::take(&mut r.is_destroying) {
+            if !std::mem::take(&mut r.mining.active) {
                 return None;
             }
-            let (pos, face, _) = r.destroying?;
-            r.destroying = Some((pos, face, 0.0));
-            r.destroying
+            let (pos, face, _) = r.mining.target?;
+            r.mining.target = Some((pos, face, 0.0));
+            r.mining.target
         });
         let Some((pos, _, _)) = kept else {
             return false;
@@ -49,8 +49,8 @@ impl Game<'_> {
         let Some(r) = self.remote.as_mut() else {
             return true;
         };
-        if !start && r.destroy_delay > 0 {
-            r.destroy_delay -= 1;
+        if !start && r.mining.delay > 0 {
+            r.mining.delay -= 1;
             return true;
         }
         let Some(hit) = self.pick() else {
@@ -92,20 +92,20 @@ impl Game<'_> {
                 sequence: seq,
             }));
             if let Some(r) = self.remote.as_mut() {
-                r.destroy_delay = 5;
+                r.mining.delay = 5;
             }
             return true;
         }
         // sameDestroyTarget: the same block and still the item the break began with.
         let same = self.remote.as_ref().is_some_and(|r| {
-            r.destroying.is_some_and(|(p, _, _)| p == hit.pos)
-                && self.same_destroying_item(&r.destroying_item)
+            r.mining.target.is_some_and(|(p, _, _)| p == hit.pos)
+                && self.same_destroying_item(&r.mining.item)
         });
         // startDestroyBlock leaves only a break that is still running alone (`isDestroying &&
         // sameDestroyTarget`); a click on the block a stopped break still names starts it again,
         // so the server re-anchors its clock. A held button carries the same target on, and that
         // one keeps the clock (arismoko/horizon#4124).
-        let running = self.remote.as_ref().is_some_and(|r| r.is_destroying);
+        let running = self.remote.as_ref().is_some_and(|r| r.mining.active);
         if start && same && running {
             return true;
         }
@@ -127,7 +127,8 @@ impl Game<'_> {
             // startDestroyBlock sends ABORT but only replaces the old target
             // when the new break takes time. After an instant break a release
             // still calls stopDestroyBlock on the running target.
-            if running && let Some((old, _, _)) = self.remote.as_ref().and_then(|r| r.destroying) {
+            if running && let Some((old, _, _)) = self.remote.as_ref().and_then(|r| r.mining.target)
+            {
                 let old_state = self.world.block(old[0], old[1], old[2]);
                 self.tutorial_destroy(old_state, -1.0);
                 self.send(S::PlayerAction(play::PlayerAction {
@@ -163,8 +164,8 @@ impl Game<'_> {
             }
             let held = self.main_hand_key();
             if let Some(r) = self.remote.as_mut() {
-                (r.destroying, r.destroying_item) = (Some((hit.pos, face, 0.0)), held);
-                r.is_destroying = true;
+                (r.mining.target, r.mining.item) = (Some((hit.pos, face, 0.0)), held);
+                r.mining.active = true;
             }
             // startDestroyBlock plays the first hit and crack itself; the
             // server's level events 2019 and 2020 do the rest.
@@ -178,7 +179,8 @@ impl Game<'_> {
             self.local_client_break_progress(hit.pos, -1);
             return true;
         }
-        let Some((pos, last_face, done)) = self.remote.as_ref().and_then(|r| r.destroying) else {
+        let Some((pos, last_face, done)) = self.remote.as_ref().and_then(|r| r.mining.target)
+        else {
             return true;
         };
         let done = done + progress;
@@ -204,9 +206,9 @@ impl Game<'_> {
                 // `destroyBlockPos` remains the last target after the break;
                 // if that position is filled again before the next pick, a
                 // held attack resumes it without sending a second START.
-                r.destroying = Some((pos, face, 0.0));
-                r.is_destroying = false;
-                r.destroy_delay = 5;
+                r.mining.target = Some((pos, face, 0.0));
+                r.mining.active = false;
+                r.mining.delay = 5;
             }
             self.mining = None;
             self.local_client_break_progress(pos, -1);
@@ -220,7 +222,7 @@ impl Game<'_> {
                 }));
             }
             if let Some(r) = self.remote.as_mut() {
-                r.destroying = Some((pos, face, done));
+                r.mining.target = Some((pos, face, done));
             }
             let mining = Mining {
                 pos,

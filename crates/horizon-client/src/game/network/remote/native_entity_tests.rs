@@ -396,7 +396,10 @@ fn a_client_reads_the_entities_and_menu_the_server_shows_it() {
     assert_eq!(game.entity_vehicle(stand), Some(ghast));
     assert_eq!(game.entity_vehicle(display), None);
     assert_eq!(game.entity_is_passenger(display), Some(false));
-    assert_eq!(game.remote.as_ref().unwrap().ghast_dismount, None);
+    assert_eq!(
+        game.remote.as_ref().unwrap().mount_view.ghast_dismount,
+        None
+    );
     assert_eq!(
         game.mobs.iter().find(|m| m.id == 60).unwrap().extra.counter,
         0

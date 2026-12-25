@@ -110,7 +110,7 @@ impl Game<'_> {
         let extra = self.inventory_extra_slot(slot?)?;
         Some((
             extra.id.clone(),
-            self.remote.as_ref()?.inventory_extra_generation,
+            self.remote.as_ref()?.extra_inventory.generation,
         ))
     }
     /// Remembers the mod slot a press landed on, for its release.
@@ -120,7 +120,7 @@ impl Game<'_> {
         }
         let pressed = self.extra_slot_identity(slot);
         if let Some(remote) = self.remote.as_mut() {
-            remote.inventory_extra_press = pressed;
+            remote.extra_inventory.press = pressed;
         }
     }
     /// Whether a release over `slot` must click nothing: the mod slot under the pointer, or
@@ -135,7 +135,7 @@ impl Game<'_> {
         let pressed = self
             .remote
             .as_mut()
-            .and_then(|remote| remote.inventory_extra_press.take());
+            .and_then(|remote| remote.extra_inventory.press.take());
         !dragged && pressed != released
     }
     /// The plain inventory mouse press: starts a quick craft drag when a

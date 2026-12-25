@@ -143,7 +143,7 @@ impl Game<'_> {
         open: impl FnOnce(&mut LanHost) -> Option<i32>,
     ) -> Option<i32> {
         let acting = self.lan_acting == Some(conn);
-        if !acting && self.lan_guest_swaps.contains(&conn) {
+        if !acting && self.guest_turns.swaps.contains(&conn) {
             return None;
         }
         self.close_for_open(conn, replace);

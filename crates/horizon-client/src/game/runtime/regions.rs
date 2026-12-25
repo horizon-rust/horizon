@@ -28,11 +28,11 @@
 //! ticks, and takes home only the games that are between two ticks. A region whose tick panics or hangs is let go
 //! alone by the watchdog ([`Game::let_region_go`]).
 #[cfg(test)]
-#[path = "regions/portal_ticket_tests.rs"]
-mod portal_ticket_tests;
-#[cfg(test)]
 #[path = "regions/legacy_combat_tests.rs"]
 mod legacy_combat_tests;
+#[cfg(test)]
+#[path = "regions/portal_ticket_tests.rs"]
+mod portal_ticket_tests;
 #[path = "regions/transfer.rs"]
 mod transfer;
 
@@ -2014,14 +2014,26 @@ impl Game<'_> {
         self.creatures
             .lan_particles
             .append(&mut w.creatures.lan_particles);
-        self.lan_events.append(&mut w.lan_events);
-        self.lan_block_events.append(&mut w.lan_block_events);
-        self.lan_entity_events.append(&mut w.lan_entity_events);
-        self.lan_critical_hits.append(&mut w.lan_critical_hits);
-        self.lan_cushion_breaks.append(&mut w.lan_cushion_breaks);
-        self.lan_songs.append(&mut w.lan_songs);
-        self.lan_kinetic_hits.append(&mut w.lan_kinetic_hits);
-        self.lan_global_events.append(&mut w.lan_global_events);
+        self.level_outbox.events.append(&mut w.level_outbox.events);
+        self.level_outbox
+            .block_events
+            .append(&mut w.level_outbox.block_events);
+        self.level_outbox
+            .entity_events
+            .append(&mut w.level_outbox.entity_events);
+        self.level_outbox
+            .critical_hits
+            .append(&mut w.level_outbox.critical_hits);
+        self.level_outbox
+            .cushion_breaks
+            .append(&mut w.level_outbox.cushion_breaks);
+        self.level_outbox.songs.append(&mut w.level_outbox.songs);
+        self.level_outbox
+            .kinetic_hits
+            .append(&mut w.level_outbox.kinetic_hits);
+        self.level_outbox
+            .global_events
+            .append(&mut w.level_outbox.global_events);
         self.level_teleports.append(&mut w.level_teleports);
         self.server_trips.append(&mut w.server_trips);
         std::mem::take(&mut w.rand_sequences)
@@ -2653,7 +2665,9 @@ impl Game<'_> {
         let by = *(self.regions.last_writes_by).get_or_insert(now + LAST_WRITES);
         if !(self.save).wait_for_saves_together(by.saturating_duration_since(now)) {
             // Whoever reads what it queued gets it from the queue.
-            log::warn!("regions: region {uid}'s last writes are not on the disk yet: they are still queued");
+            log::warn!(
+                "regions: region {uid}'s last writes are not on the disk yet: they are still queued"
+            );
         }
         // The regions it split off before it failed are whole: they stay.
         for b in std::mem::take(&mut slot.born) {

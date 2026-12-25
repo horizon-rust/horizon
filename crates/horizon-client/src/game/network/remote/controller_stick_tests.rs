@@ -316,7 +316,7 @@ fn native_controller_sticks_shape_real_movement_and_camera() {
                     let player = game.player.as_ref().unwrap();
                     assert_eq!(player.move_vector, expected);
                     close(player.applied_input, expected.map(|v| v * 0.98));
-                    assert_eq!(game.remote.as_ref().unwrap().last_input, flags);
+                    assert_eq!(game.remote.as_ref().unwrap().sent.input, flags);
                     assert_eq!(sent_inputs(game, &mut server), [flags]);
                     assert!(samples.lock().unwrap().movement.last().unwrap().3);
                 }

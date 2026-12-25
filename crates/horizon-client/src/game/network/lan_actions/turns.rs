@@ -304,11 +304,12 @@ impl Game<'_> {
         }
         // An active guest's record holds an outer player's state, not theirs; an interrupted
         // one's (`leave_guest`) another player's.
-        if self.lan_guest_swaps.contains(&conn) || self.lan_interrupted_turns.contains(&conn) {
+        if self.guest_turns.swaps.contains(&conn) || self.guest_turns.interrupted.contains(&conn) {
             return Err(TurnRefused::Nested);
         }
         let other_boxes =
-            self.lan_building_boxes
+            self.guest_turns
+                .building_boxes
                 .for_turn(conn, Some(outer), building_players(host));
         let fresh = host.hub.guests[i].motion.is_none();
         if fresh {
@@ -325,7 +326,7 @@ impl Game<'_> {
             return Err(TurnRefused::Gone);
         };
         host.hub.guests[i].residency.extract();
-        self.lan_guest_swaps.push(conn);
+        self.guest_turns.swaps.push(conn);
         // `ServerPlayer.permissions()`: the guest's own command level for its
         // turn, so game-master checks see it (not the host's).
         let permission = std::mem::replace(
@@ -487,7 +488,7 @@ impl Game<'_> {
         self.right = play.using.is_some() || self.using.is_some();
         // The guest's vehicle (Entity.vehicle) for its turn.
         let riding = std::mem::replace(&mut self.riding, g.vehicle);
-        self.lan_outer_ridings.push(riding);
+        self.guest_turns.outer_ridings.push(riding);
         // `Entity.isPassenger()` for that turn, from the same vehicle: the
         // guest's body keeps no swim (`Entity.updateSwimming` needs it false).
         // Taken from `g.vehicle` each turn, so boarding and getting out land.
@@ -637,11 +638,11 @@ impl Game<'_> {
             self.apply_effect_status();
         }
         self.update_totem_ready();
-        let building_boxes = std::mem::replace(&mut self.lan_building_boxes, other_boxes);
+        let building_boxes = std::mem::replace(&mut self.guest_turns.building_boxes, other_boxes);
         #[cfg(test)]
         LOCAL_SWAPS.with(|n| n.set(n.get() + 1));
-        let outer = self.lan_outer_players.len();
-        self.lan_outer_players.push(OuterPlayer {
+        let outer = self.guest_turns.outer_players.len();
+        self.guest_turns.outer_players.push(OuterPlayer {
             conn,
             uuid: acting.2,
             player,
@@ -739,10 +740,11 @@ impl Game<'_> {
         // A turn opened inside this one is still open (see below): the state in place is that
         // turn's player's, so the callbacks would tell it as this player's.
         let displaced = self
-            .lan_guest_swaps
+            .guest_turns
+            .swaps
             .iter()
             .rposition(|&c| c == swap.conn)
-            .is_some_and(|at| at + 1 < self.lan_guest_swaps.len());
+            .is_some_and(|at| at + 1 < self.guest_turns.swaps.len());
         // The callbacks a turn ends with (combat, armor, the totem, the food hook) can reach a
         // mod and panic. The swap is still restored below and the guest's progress written
         // back; the panic resumes at the end (arismoko/horizon#2240). `as_guest_at` calls this after catching a
@@ -801,13 +803,13 @@ impl Game<'_> {
         // stop; `enter_guest_at` refuses their turns. A panic in the restore below leaves this
         // turn in `lan_guest_swaps`.
         let mut thrower = Some(swap.conn);
-        if let Some(at) = self.lan_guest_swaps.iter().rposition(|&c| c == swap.conn) {
-            let mut left_play = self.lan_guest_swaps.split_off(at + 1);
+        if let Some(at) = self.guest_turns.swaps.iter().rposition(|&c| c == swap.conn) {
+            let mut left_play = self.guest_turns.swaps.split_off(at + 1);
             if let Some((&first, rest)) = left_play.split_first() {
                 thrower = rest.is_empty().then_some(first);
                 left_play.push(swap.conn);
                 self.unplace_displaced(&left_play);
-                self.lan_interrupted_turns.extend(left_play);
+                self.guest_turns.interrupted.extend(left_play);
             }
         }
         let GuestSwap {
@@ -885,7 +887,7 @@ impl Game<'_> {
             level_sounds,
         } = swap;
         // A turn left open inside this one (above) left its entry behind this one's.
-        self.lan_outer_players.truncate(outer + 1);
+        self.guest_turns.outer_players.truncate(outer + 1);
         // `ServerPlayer.permissions()` back to the host's after the turn.
         self.ui.registries.permission = permission;
         self.sculk.swap_player(&mut play.sculk);
@@ -947,7 +949,7 @@ impl Game<'_> {
             selected,
             attachments,
             ..
-        }) = self.lan_outer_players.pop()
+        }) = self.guest_turns.outer_players.pop()
         else {
             unreachable!("a guest turn ends once, after the turns inside it");
         };
@@ -1027,7 +1029,7 @@ impl Game<'_> {
         self.lan_acting_fake = acting_fake;
         self.lan_acting_virtual_operator = acting_virtual_operator;
         self.known_movement = known_movement;
-        self.lan_building_boxes = building_boxes;
+        self.guest_turns.building_boxes = building_boxes;
         play.death_cause = std::mem::replace(&mut self.ui.death_cause, death_cause);
         // An ender chest the guest opened: the menu shows their inventory
         // itself (lan_open_container), not a stand-in block entity.
@@ -1048,7 +1050,7 @@ impl Game<'_> {
         self.level.spawn = respawn.1;
         // ServerPlayer.displayClientMessage(_, true): the guest's action bar.
         let guest_message = std::mem::replace(&mut self.message, message);
-        self.lan_outer_ridings.pop();
+        self.guest_turns.outer_ridings.pop();
         let guest_vehicle = std::mem::replace(&mut self.riding, riding);
         self.left = left;
         self.right = right;
@@ -1313,7 +1315,7 @@ impl Game<'_> {
             unreachable!("LanHost dropped inside a guest turn; closes are deferred");
         };
         host.play.insert(conn, play);
-        let finished = self.lan_guest_swaps.pop();
+        let finished = self.guest_turns.swaps.pop();
         debug_assert_eq!(finished, Some(conn));
         host.hub.guests[i].residency.put_back();
         host.play[&conn].hook.finish_loan();
@@ -1335,7 +1337,7 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|host| host.hub.provenance_on())
         {
-            if self.lan_guest_swaps.is_empty() {
+            if self.guest_turns.swaps.is_empty() {
                 self.observe_finished_guest(i);
                 while let Some(conn) = self.provenance_finished_guests.pop() {
                     if let Some(index) = self.guest_index(conn) {
@@ -1392,8 +1394,9 @@ impl Game<'_> {
         }
         // An inner turn can move, kill, or change the mode of a hub-owned body.
         if let (Some(actor), Some(host)) = (self.lan_acting, self.lan.as_ref()) {
-            self.lan_building_boxes =
-                self.lan_building_boxes
+            self.guest_turns.building_boxes =
+                self.guest_turns
+                    .building_boxes
                     .for_turn(actor, None, building_players(host));
         }
         if let Some(payload) = panic {

@@ -741,7 +741,7 @@ impl Game<'_> {
         if let Some(own) = self
             .remote
             .as_ref()
-            .and_then(|r| r.level_environment.as_ref())
+            .and_then(|r| r.level_data.environment.as_ref())
         {
             return own.view();
         }

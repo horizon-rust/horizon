@@ -201,9 +201,10 @@ impl Tests {
         }
         for (id, json) in files.entries("test_instance") {
             let def = if json["environment"].is_object() {
-                let env =
-                    super::test_environments::parse(&json["environment"], &mut resolver, 0)
-                        .ok_or_else(|| Refused::new("test_instance", id, "invalid inline environment"))?;
+                let env = super::test_environments::parse(&json["environment"], &mut resolver, 0)
+                    .ok_or_else(|| {
+                    Refused::new("test_instance", id, "invalid inline environment")
+                })?;
                 let mut inline = json.clone();
                 inline["environment"] = id.into();
                 parse_test_def(&inline).map(|mut def| {
@@ -266,7 +267,7 @@ fn a_test_cannot_register_with_a_broken_batch_or_invalid_attempt_limits() {
 impl Game<'_> {
     pub(super) fn active_tests(&self) -> Option<&Tests> {
         match &self.remote {
-            Some(remote) => remote.tests.as_ref(),
+            Some(remote) => remote.level_data.tests.as_ref(),
             None => self.test_defs_snapshot.then_some(&self.test_defs),
         }
     }

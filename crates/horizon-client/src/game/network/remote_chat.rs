@@ -177,7 +177,7 @@ impl Game<'_> {
     pub(super) fn remote_chat_login(&mut self) {
         if let Some(r) = self.remote.as_mut() {
             r.secure_chat = SecureChat::default();
-            r.signatures = Default::default();
+            r.chat_stream.signatures = Default::default();
         }
         // Only when the server says it is in online mode (handleLogin).
         if self.remote.as_ref().is_some_and(|r| r.online_mode) {

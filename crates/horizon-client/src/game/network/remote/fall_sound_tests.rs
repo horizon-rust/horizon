@@ -11,7 +11,7 @@ fn heard_stone_fall(silent: bool) -> Vec<(f32, f32)> {
         with_client_game(|game| {
             let _server = logged_client(game);
             game.remote.as_mut().unwrap().loaded_sent = true;
-            game.remote.as_mut().unwrap().local_entity_silent = silent;
+            game.remote.as_mut().unwrap().own_state.silent = silent;
             game.streaming
                 .insert_remote(&mut game.world, Chunk::empty(0, 0));
             let stone = game

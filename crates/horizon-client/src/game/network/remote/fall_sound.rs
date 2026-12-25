@@ -24,7 +24,7 @@ impl Game<'_> {
         };
         // `LivingEntity.playBlockFallSound` returns early for a silent entity; the
         // server syncs the local player's Silent flag (entity data index 4).
-        if self.remote.as_ref().is_some_and(|r| r.local_entity_silent) {
+        if self.remote.as_ref().is_some_and(|r| r.own_state.silent) {
             return;
         }
         let sound = self.own_sound_type(

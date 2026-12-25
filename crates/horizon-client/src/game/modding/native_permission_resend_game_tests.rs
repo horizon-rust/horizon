@@ -110,7 +110,10 @@ fn a_handler_that_resends_from_its_answer_keeps_its_grant() {
         game.as_guest(12, |game| game.perform_native_command(12, 0, "jail steve"))
             .unwrap();
         assert_eq!(*runs.lock().unwrap(), ["jail"]);
-        assert_eq!(game.node_answers.get(12, "staff.jail"), Some(true));
+        assert_eq!(
+            game.permissions.node_answers.get(12, "staff.jail"),
+            Some(true)
+        );
         let hidden = &game
             .lan
             .as_ref()
@@ -251,7 +254,7 @@ fn a_changed_answer_and_a_sight_change_in_a_deferred_batch_both_survive() {
             game.forget_node_answers(None);
             game.native_refresh_node_paths(12);
             assert_eq!(
-                game.node_answers.get(12, "staff.jail"),
+                game.permissions.node_answers.get(12, "staff.jail"),
                 Some(false),
                 "the resend's newer answer is kept"
             );

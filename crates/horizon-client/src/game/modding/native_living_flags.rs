@@ -1092,7 +1092,7 @@ pub(in crate::game) mod tests {
                     assert_eq!(SleepState::guest(game, 13), foreign_before);
                     assert_eq!(game.world.block(5, 64, 5), foreign_bed);
                     assert_eq!(game.world.block(7, 64, 7), outer_bed);
-                    assert!(game.lan_guest_swaps.is_empty());
+                    assert!(game.guest_turns.swaps.is_empty());
                     assert_eq!(game.dim, super::super::Dim::Overworld);
                 });
             }
@@ -1288,7 +1288,7 @@ pub(in crate::game) mod tests {
             assert!(!game.command_guest(14).unwrap().fall_flying);
             assert_eq!(game.living_sleeping_pos(inner), Some([5, 64, 5]));
             assert_eq!(game.living_is_sleeping(fake), Some(false));
-            assert!(game.lan_guest_swaps.is_empty());
+            assert!(game.guest_turns.swaps.is_empty());
         });
     }
 

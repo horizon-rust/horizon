@@ -2442,20 +2442,7 @@ struct Game<'a> {
     /// does not consume the action (handleUseItemOn's ANY_BLOCK_USE).
     use_failed: bool,
     block_use_original: Vec<(Hand, Option<ItemStack>)>,
-    /// Level events of this tick for the guests, with their excluded source.
-    lan_events: Vec<QueuedLevelEvent>,
-    /// Jukebox level events 1010 (song name) and 1011 (`None`) for the guests;
-    /// the song's network id is only known once the hub is in hand.
-    lan_songs: Vec<([i32; 3], Option<String>)>,
-    lan_cushion_breaks: Vec<(horizon_world::registry::BlockStateId, [f64; 3])>,
-    /// Block events (position, b0, b1, state) and entity events (id, event) for the guests.
-    lan_block_events: Vec<([i32; 3], i32, i32, u32)>,
-    lan_entity_events: Vec<QueuedEntityEvent>,
-    /// Successful crits (attacking guest, hit entity), queued while the hub is taken.
-    lan_critical_hits: Vec<(Option<u32>, i32, bool)>,
-    /// Spear stabs that landed (the stabbing guest), queued while the hub is
-    /// taken: `broadcastEntityEvent(player, 2)`.
-    lan_kinetic_hits: Vec<Option<u32>>,
+    level_outbox: turn_state::LevelOutbox,
     /// `LivingEntity.recentKineticEnemies`: when each player (a guest, or the
     /// window's own) last stabbed each entity this use.
     stabbed: HashMap<(Option<u32>, u32), i64>,
@@ -2476,8 +2463,6 @@ struct Game<'a> {
     /// `LivingEntity.lastKineticHitFeedbackTime` of the entities that felt a
     /// spear's hit (`spear::OWN` is this window's player), in game time.
     kinetic_feedback: HashMap<i32, i64>,
-    /// Global level events for every guest (`ServerLevel.globalLevelEvent`), with their level.
-    lan_global_events: Vec<(&'static str, i32, [i32; 3], i32)>,
     /// `ContainerOpenersCounter`: how many players (the host and the guests)
     /// have each chest open.
     lid_openers: HashMap<(i32, i32, i32), i32>,
@@ -2488,26 +2473,9 @@ struct Game<'a> {
     /// The abilities of the server player whose turn it is (`as_guest`): their record's
     /// copy, which the turn reads and writes and `leave_guest` stores. None outside a turn.
     acting_abilities: Option<horizon_client::lan::abilities::PlayerAbilities>,
-    /// Other players in the current guest turn, including borrowed ancestor bodies.
-    lan_building_boxes: building_players::BuildingPlayers,
-    /// A guest's `/save-all`: one entry per execution that asked for a save,
-    /// with the feedback it decided while its source was current, saved once
-    /// their turn ends (`run_guest_command`), their state back in their record.
-    save_after_guest_turn: Vec<commands::DeferredSaveAll>,
-    /// Guests whose records are displaced by nested player swaps, outer first.
-    lan_guest_swaps: Vec<u32>,
+    guest_turns: turn_state::GuestTurns,
     provenance_gone: Vec<lan_actions::Gone>,
     provenance_finished_guests: Vec<u32>,
-    /// Outer vehicle(s) displaced by nested guest turns, outer first.
-    lan_outer_ridings: Vec<Option<u32>>,
-    /// The players whose place a guest took for a turn, outer first: a hit in that turn can
-    /// still lend the body of the one who caused it (`outer_body_of!`).
-    lan_outer_players: Vec<lan_actions::OuterPlayer>,
-    /// Guests whose turn a panic inside its swap left open inside another turn: that turn's
-    /// restore forgets them while their record is still displaced (`leave_guest`), and crash
-    /// teardown keeps their last saved file (`keep_interrupted_players`).
-    /// Cleared as each server tick starts: a panic something caught leaves a game that carried on.
-    lan_interrupted_turns: Vec<u32>,
     /// Crash teardown left the integrated server's owner unplaced, or lost the hub: the save keeps
     /// the owner's player file, stats and advancements as last saved (`save_game_metadata`).
     keep_owner_files: bool,
@@ -2598,17 +2566,7 @@ struct Game<'a> {
     /// A dedicated server's operator, whitelist and ban lists, for `/op`,
     /// `/ban` and friends (`DedicatedPlayerList`).
     server_lists: Option<std::sync::Arc<std::sync::Mutex<dedicated::Lists>>>,
-    /// The permission nodes and handler of the open server: gathered when it starts, dropped when it stops.
-    permission_service: permission_service::PermissionService,
-    /// The operator levels the built-in permission handler reads for the player a query asks
-    /// about, and whether a query is being answered, so one asked again is refused as recursive.
-    permission_query_state: native_permissions::QueryState,
-    /// Boolean node answers kept per player for their command tree and what they see of players
-    /// hidden by a node, until a resend or an operator change drops them.
-    node_answers: node_answers::NodeAnswerCache,
-    /// Players `player_hide_node` hid, by UUID, and the node that lets a viewer see them. Mirrored
-    /// from `Hub::node_hidden` (shared across hubs via `SharedNames`).
-    node_hidden: std::collections::HashMap<u128, mod_api::PermissionNode>,
+    permissions: turn_state::PermissionQueries,
     /// State of `/spectate`, `/posteffect`, `/debug`, `/waypoint` and friends.
     cmds: commands::extra::CommandExtras,
     /// The retained server reload listeners of the last successful reload.
@@ -2761,7 +2719,11 @@ impl Game<'_> {
     fn dimension_type(&self) -> &horizon_world::dimension_type::DimensionFacts {
         // A client of a server has the facts its server sent for the level, which are its own,
         // not the table the server's levels (in this process, for an integrated server) read.
-        if let Some(facts) = self.remote.as_ref().and_then(|r| r.level_facts.as_deref()) {
+        if let Some(facts) = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.level_data.facts.as_deref())
+        {
             return facts;
         }
         // Else the level the server named, whether or not the client has the mod that
@@ -2784,7 +2746,7 @@ impl Game<'_> {
         use horizon_world::dimension_type::DimensionFacts;
         if let Some(remote) = &self.remote {
             if horizon_core::LevelKey::parse(&remote.level).ok() == Some(key)
-                && let Some(facts) = remote.level_facts.as_deref()
+                && let Some(facts) = remote.level_data.facts.as_deref()
             {
                 return facts;
             }
@@ -3511,8 +3473,11 @@ impl Game<'_> {
         } else {
             Default::default()
         };
-        let building_player_boxes = (players && self.lan_acting.is_some())
-            .then(|| self.lan_building_boxes.boxes(self.dim, self.lan.as_ref()));
+        let building_player_boxes = (players && self.lan_acting.is_some()).then(|| {
+            self.guest_turns
+                .building_boxes
+                .boxes(self.dim, self.lan.as_ref())
+        });
         let fire_players: Vec<[f64; 3]> = self
             .player
             .iter()
@@ -3599,7 +3564,7 @@ impl Game<'_> {
         // environment for this dimension's type, else the built-in environment.
         let type_id = &self.dimension_type_of(self.dim).id;
         let environment = match &self.remote {
-            Some(remote) => remote.level_environment.as_ref().map(|own| &own.base),
+            Some(remote) => remote.level_data.environment.as_ref().map(|own| &own.base),
             None => self
                 .test_timelines
                 .get(&self.dim)
@@ -12259,6 +12224,7 @@ impl Game<'_> {
             event_loop.exit();
         }
     }
+
     /// Dispatch a window key left by the screen-specific handlers. Return true
     /// when the title needs the full event for text and edit shortcuts. A release
     /// over the title is consumed without reaching the mappings.
@@ -13058,13 +13024,7 @@ impl<'a> Game<'a> {
             guest_use: None,
             use_failed: false,
             block_use_original: Vec::new(),
-            lan_events: Vec::new(),
-            lan_songs: Vec::new(),
-            lan_cushion_breaks: Vec::new(),
-            lan_block_events: Vec::new(),
-            lan_entity_events: Vec::new(),
-            lan_critical_hits: Vec::new(),
-            lan_kinetic_hits: Vec::new(),
+            level_outbox: Default::default(),
             stabbed: HashMap::new(),
             stabbed_projectiles: HashSet::new(),
             stabbed_crystals: HashSet::new(),
@@ -13072,19 +13032,13 @@ impl<'a> Game<'a> {
             player_stabs: Vec::new(),
             known_movement: Vec3::ZERO,
             kinetic_feedback: HashMap::new(),
-            lan_global_events: Vec::new(),
             lid_openers: HashMap::new(),
             lan_acting: None,
             acting_abilities: None,
             native_commands: Default::default(),
-            lan_building_boxes: Default::default(),
-            save_after_guest_turn: Vec::new(),
-            lan_guest_swaps: Vec::new(),
+            guest_turns: Default::default(),
             provenance_gone: Vec::new(),
             provenance_finished_guests: Vec::new(),
-            lan_outer_ridings: Vec::new(),
-            lan_outer_players: Vec::new(),
-            lan_interrupted_turns: Vec::new(),
             keep_owner_files: false,
             tick_loop_crashed: false,
             stop_players: None,
@@ -13115,10 +13069,7 @@ impl<'a> Game<'a> {
             console_broadcast: None,
             rcon_source: false,
             server_lists: None,
-            permission_service: Default::default(),
-            permission_query_state: Default::default(),
-            node_answers: Default::default(),
-            node_hidden: Default::default(),
+            permissions: Default::default(),
             world_tables: None,
             server_loot: Default::default(),
             server_items: None,

@@ -1251,7 +1251,7 @@ impl Game<'_> {
             // Every clock the connection holds (`ClientClockManager`), each as the tick loop has
             // advanced it; by id, so a snapshot of the same state is the same bytes.
             clocks: {
-                let mut clocks: Vec<_> = r.clocks.values().cloned().collect();
+                let mut clocks: Vec<_> = r.time.clocks.values().cloned().collect();
                 clocks.sort_by_key(|clock| clock.clock);
                 clocks
             },

@@ -839,8 +839,8 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
         assert_eq!(hovered.as_ref().map(|s| &*s.item), Some("minecraft:stone"));
 
         // A visible extra slot overlapping a vanilla slot must receive the click.
-        game.remote.as_mut().unwrap().inventory_extra_slots[0].x = 8;
-        game.remote.as_mut().unwrap().inventory_extra_slots[0].y = 84;
+        game.remote.as_mut().unwrap().extra_inventory.slots[0].x = 8;
+        game.remote.as_mut().unwrap().extra_inventory.slots[0].y = 84;
         assert_eq!(
             game.slot_at(&extra_batch, ox + 16.0, oy + 92.0),
             Some(INVENTORY_EXTRA_SLOT_BASE)
@@ -960,7 +960,8 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
                 .remote
                 .as_ref()
                 .unwrap()
-                .inventory_extra_slots
+                .extra_inventory
+                .slots
                 .is_empty()
             {
                 break;

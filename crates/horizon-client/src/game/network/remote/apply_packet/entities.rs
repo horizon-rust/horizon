@@ -34,34 +34,34 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             // ClientLevel.addEntity: an id it holds already is removed
             // and added again, after the player.
-            r.ticked_before_player.remove(&(p.id as u32));
+            r.tick_scratch.before_player.remove(&(p.id as u32));
             // A new entity looks its PlayerInfo up afresh, taking a
             // snapshot right away so same-frame PlayerInfoRemove (NPCs)
             // does not drop its skin before rendering.
             if kind == "minecraft:player" {
                 match r.appearance.skin_textures.get(&p.uuid) {
                     Some(textures) => {
-                        r.level_player_textures.insert(p.id, textures.clone());
+                        r.roster.textures.insert(p.id, textures.clone());
                     }
                     None => {
-                        r.level_player_textures.remove(&p.id);
+                        r.roster.textures.remove(&p.id);
                     }
                 }
-                r.level_players.insert(p.id, p.uuid);
+                r.roster.players.insert(p.id, p.uuid);
                 // ClientLevel.addEntity: a player entity whose
                 // PlayerInfo the client holds is a seen player.
                 if r.tab_players.contains_key(&p.uuid) {
-                    r.seen_players.insert(p.uuid);
+                    r.roster.seen.insert(p.uuid);
                 }
                 // createEntityFromPacket: the player takes the profile of its list entry.
                 match r.players.get(&p.uuid) {
-                    Some(name) => r.level_player_names.insert(p.id, name.clone()),
-                    None => r.level_player_names.remove(&p.id),
+                    Some(name) => r.roster.names.insert(p.id, name.clone()),
+                    None => r.roster.names.remove(&p.id),
                 };
             } else {
-                r.level_players.remove(&p.id);
-                r.level_player_names.remove(&p.id);
-                r.level_player_textures.remove(&p.id);
+                r.roster.players.remove(&p.id);
+                r.roster.names.remove(&p.id);
+                r.roster.textures.remove(&p.id);
             }
         }
         // Entity.getTeam: a mob is on a team by its UUID, a player by
@@ -95,8 +95,8 @@ impl Game<'_> {
             if let Some(tracked) = r.entities.get_mut(&p.id) {
                 tracked.spawn_data = p.data;
             }
-            r.cart_lerps.remove(&p.id);
-            r.lerps.remove(&p.id);
+            r.interpolation.carts.remove(&p.id);
+            r.interpolation.entities.remove(&p.id);
         }
         if !self.spawn_remote_object(
             p.id,
@@ -114,7 +114,7 @@ impl Game<'_> {
             && self.carts.iter().any(|c| c.id == p.id as u32)
             && let Some(r) = self.remote.as_mut()
         {
-            r.cart_lerps.insert(p.id, CartLerp::new());
+            r.interpolation.carts.insert(p.id, CartLerp::new());
         }
         self.move_remote_text_display(p.id, p.position, Some((rotation[0], rotation[1])));
         self.move_remote_interaction(p.id, p.position);
@@ -127,11 +127,11 @@ impl Game<'_> {
             self.debug_subscriber.drop_entity(id);
             self.forget_remote_entity_construction(id);
             if let Some(r) = self.remote.as_mut() {
-                if let Some(uuid) = r.level_players.remove(&id) {
+                if let Some(uuid) = r.roster.players.remove(&id) {
                     r.attachments.remove(&Holder::Player(uuid));
                 }
-                r.level_player_names.remove(&id);
-                r.level_player_textures.remove(&id);
+                r.roster.names.remove(&id);
+                r.roster.textures.remove(&id);
                 r.attachments.remove(&Holder::Entity(id as u32));
                 r.general_entities.remove(id);
             }
@@ -190,7 +190,7 @@ impl Game<'_> {
             t.codec_base = path.end();
         }
         if let Some(r) = self.remote.as_mut() {
-            r.head_lerps.insert(p.id, (p.head_yaw, 3));
+            r.interpolation.heads.insert(p.id, (p.head_yaw, 3));
         }
         self.remote_position_sync_and_file(p.id, path, p.yaw, p.pitch, p.on_ground);
     }

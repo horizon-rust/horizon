@@ -35,7 +35,9 @@ impl Game<'_> {
         // their next tick or visibility sync and refresh their local viewers' `sees_hidden`).
         let _ = host.hub.set_node_hidden(uuid, node.cloned());
         let _ = host.hub.take_node_sight_dirty();
-        self.node_hidden.clone_from(&host.hub.node_hidden);
+        self.permissions
+            .node_hidden
+            .clone_from(&host.hub.node_hidden);
         self.refresh_node_sight();
         true
     }
@@ -46,7 +48,9 @@ impl Game<'_> {
         let dirty = if let Some(host) = self.lan.as_mut() {
             let dirty = host.hub.take_node_sight_dirty();
             if dirty {
-                self.node_hidden.clone_from(&host.hub.node_hidden);
+                self.permissions
+                    .node_hidden
+                    .clone_from(&host.hub.node_hidden);
             }
             dirty
         } else {
@@ -73,7 +77,7 @@ impl Game<'_> {
     pub(in crate::game) fn refresh_node_sight(&mut self) {
         // Inside a permission answer (a handler hiding a player) the viewers' nodes cannot be
         // asked: the sight is refreshed once the query ends (`run_deferred_tree_resends`).
-        if self.permission_query_state.is_active() {
+        if self.permissions.state.is_active() {
             self.native_commands.deferred_sight = true;
             return;
         }

@@ -622,7 +622,7 @@ fn a_held_arrival_gets_its_first_tree_after_the_last_gate_goes() {
         });
         // The placement left the tree out, as the tree was deferred.
         game.send_or_hold_initial_tree(12, true);
-        game.permission_service = crate::game::permission_service::PermissionService::failed();
+        game.permissions.service = crate::game::permission_service::PermissionService::failed();
         game.native_commands.refresh = true;
         game.register_native_commands();
         assert!(!game.defers_command_tree(), "no gate is left");
@@ -641,12 +641,17 @@ fn a_held_arrival_gets_its_first_tree_after_the_last_gate_goes() {
 fn a_leaving_player_drops_their_kept_node_answers() {
     with_staff(false, Vec::new(), "", |game, _| {
         game.kept_node_answer(&jail(), 12);
-        assert!(game.node_answers.get(12, "staff.jail").is_some());
+        assert!(
+            game.permissions
+                .node_answers
+                .get(12, "staff.jail")
+                .is_some()
+        );
         let host = game.lan.as_mut().unwrap();
         let i = host.hub.guests.iter().position(|g| g.conn == 12).unwrap();
         let guest = host.hub.guests.remove(i);
         game.native_guest_left(&guest);
-        assert_eq!(game.node_answers.get(12, "staff.jail"), None);
+        assert_eq!(game.permissions.node_answers.get(12, "staff.jail"), None);
     });
 }
 

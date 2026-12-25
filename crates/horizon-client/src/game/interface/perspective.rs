@@ -584,7 +584,7 @@ impl Game<'_> {
         let own_pose = self
             .remote
             .as_ref()
-            .and_then(|r| r.own_pose)
+            .and_then(|r| r.own_state.pose)
             .filter(|&(_, local)| local == pose)
             .map(|(shown, _)| shown);
         let crouching = pose == Pose::Crouching;
@@ -756,11 +756,11 @@ impl Game<'_> {
         // LivingEntity.DATA_ARROW_COUNT_ID and DATA_STINGER_COUNT_ID: as the
         // server synced them, else the local body's own.
         (m.extra.stuck.arrows, m.extra.stuck.stingers) = match &self.remote {
-            Some(r) => (r.own_arrows, r.own_stingers),
+            Some(r) => (r.own_state.arrows, r.own_state.stingers),
             None => (self.combat.stuck.arrows, self.combat.stuck.stingers),
         };
         m.extra.shoulder_parrots = match &self.remote {
-            Some(r) => r.own_shoulders,
+            Some(r) => r.own_state.shoulders,
             None => shoulder_variants(self.level.player_extra.as_ref()),
         };
         m.extra.main_hand_left = self.settings.main_hand_left;
@@ -885,14 +885,14 @@ impl Game<'_> {
     pub(super) fn own_invisible(&self) -> bool {
         own_invisible(
             &self.potions.effects,
-            self.remote.as_ref().is_some_and(|r| r.own_invisible),
+            self.remote.as_ref().is_some_and(|r| r.own_state.invisible),
         )
     }
     /// `Entity.isCurrentlyGlowing` for the player itself (`own_glowing`).
     fn own_glowing(&self) -> bool {
         own_glowing(
             &self.potions.effects,
-            self.remote.as_ref().is_some_and(|r| r.own_glowing),
+            self.remote.as_ref().is_some_and(|r| r.own_state.glowing),
         )
     }
     /// Whether the player's own body is drawn (`body_visible`).

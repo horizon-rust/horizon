@@ -48,16 +48,7 @@ impl Game<'_> {
         let Some(r) = self.remote.as_mut() else {
             return;
         };
-        let geometry_changed = r.inventory_extra_slots.len() != converted.len()
-            || r.inventory_extra_slots
-                .iter()
-                .zip(&converted)
-                .any(|(a, b)| a.id != b.id || a.x != b.x || a.y != b.y);
-        r.inventory_extra_slots = converted;
-        r.inventory_extra_generation = generation;
-        if geometry_changed {
-            r.inventory_extra_geometry_rev = r.inventory_extra_geometry_rev.wrapping_add(1);
-        }
+        r.extra_inventory.replace(converted, generation);
     }
 
     /// Send a pickup click on a mod inventory slot over `horizon:menu_extra` (never a window-0 index).
@@ -71,7 +62,7 @@ impl Game<'_> {
                 generation: self
                     .remote
                     .as_ref()
-                    .map_or(0, |remote| remote.inventory_extra_generation),
+                    .map_or(0, |remote| remote.extra_inventory.generation),
                 right,
             },
         ) else {
@@ -101,7 +92,7 @@ impl Game<'_> {
                 generation: self
                     .remote
                     .as_ref()
-                    .map_or(0, |remote| remote.inventory_extra_generation),
+                    .map_or(0, |remote| remote.extra_inventory.generation),
             },
         ) else {
             return;

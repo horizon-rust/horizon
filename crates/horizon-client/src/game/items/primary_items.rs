@@ -129,7 +129,10 @@ impl Game<'_> {
     /// The support answer tables of the enchantment snapshots this side reads with.
     fn support_answer_tables(&self) -> Vec<&horizon_items::primary_items::EnchantmentAnswerTable> {
         if !self.is_logical_server()
-            && let Some(remote) = self.remote.as_ref().and_then(|r| r.enchantments.as_ref())
+            && let Some(remote) = self
+                .remote
+                .as_ref()
+                .and_then(|r| r.pack_data.enchantments.as_ref())
         {
             return vec![remote.support_answers()];
         }

@@ -114,7 +114,8 @@ impl Game<'_> {
             .iter()
             .copied()
             .chain(
-                self.lan_events
+                self.level_outbox
+                    .events
                     .iter()
                     .filter(|event| event.kind == 2001)
                     .map(|event| event.pos.map(f64::from)),

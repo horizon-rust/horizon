@@ -73,7 +73,7 @@ impl Game<'_> {
             && !self.mount_active()
             && self.station.is_none()
             && self.remote.as_ref().is_some_and(|r| {
-                r.registries.menu_extra_revision >= 2 && !r.inventory_extra_slots.is_empty()
+                r.registries.menu_extra_revision >= 2 && !r.extra_inventory.slots.is_empty()
             })
     }
 
@@ -89,7 +89,7 @@ impl Game<'_> {
         }
         self.remote
             .as_ref()
-            .map_or(0, |r| r.inventory_extra_slots.len())
+            .map_or(0, |r| r.extra_inventory.slots.len())
     }
 
     pub(in crate::game) fn inventory_extra_slot(
@@ -100,14 +100,14 @@ impl Game<'_> {
             return None;
         }
         let idx = internal.checked_sub(INVENTORY_EXTRA_SLOT_BASE)?;
-        self.remote.as_ref()?.inventory_extra_slots.get(idx)
+        self.remote.as_ref()?.extra_inventory.slots.get(idx)
     }
 
     pub(in crate::game) fn inventory_extra_geometry_rev(&self) -> Option<u64> {
         self.shows_inventory_extra_slots().then(|| {
             self.remote
                 .as_ref()
-                .map_or(0, |r| r.inventory_extra_geometry_rev)
+                .map_or(0, |r| r.extra_inventory.geometry_rev)
         })
     }
     /// Send the current inventory mod-slot snapshot to `conn` if it negotiated revision 2 and

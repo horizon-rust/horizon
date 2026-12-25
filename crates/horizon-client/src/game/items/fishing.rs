@@ -1890,7 +1890,7 @@ impl Game<'_> {
                 .filter(|g| {
                     host.hub.here(g)
                         && self.lan_acting != Some(g.conn)
-                        && !self.lan_guest_swaps.contains(&g.conn)
+                        && !self.guest_turns.swaps.contains(&g.conn)
                 })
                 .filter_map(|g| Some((host.play.get(&g.conn)?.hook.as_ref()?, g.conn)))
                 .map(|(hook, conn)| (hook, Target::Guest(conn)))

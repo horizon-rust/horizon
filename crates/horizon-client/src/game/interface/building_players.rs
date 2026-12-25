@@ -345,12 +345,15 @@ mod tests {
             // for_player already switched the level before entering the guest.
             // The host's body must not become a phantom blocker in the Nether.
             assert!(
-                g.lan_building_boxes
+                g.guest_turns
+                    .building_boxes
                     .boxes(Dim::Nether, g.lan.as_ref())
                     .is_empty()
             );
             assert_eq!(
-                g.lan_building_boxes.boxes(Dim::Overworld, g.lan.as_ref()),
+                g.guest_turns
+                    .building_boxes
+                    .boxes(Dim::Overworld, g.lan.as_ref()),
                 vec![(
                     original.min_position().components(),
                     original.max_position().components()

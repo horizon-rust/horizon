@@ -749,11 +749,13 @@ impl Game<'_> {
         let mut data_maps = DataMaps::from_synced(SyncedDataMaps::decode(bytes)?);
         data_maps.bind_synced_transformables(
             self.pack.assets.registry,
-            self.remote.as_ref().and_then(|r| r.definitions.as_deref()),
+            self.remote
+                .as_ref()
+                .and_then(|r| r.level_data.definitions.as_deref()),
         );
         let remote = self.remote.as_mut().expect("a remote data map packet");
         let mut registries = data_maps.registries();
-        if let Some(old) = remote.data_maps.replace(data_maps) {
+        if let Some(old) = remote.pack_data.data_maps.replace(data_maps) {
             registries.extend(old.maps.into_keys());
             registries.sort_unstable();
             registries.dedup();
@@ -776,7 +778,7 @@ impl Game<'_> {
         }
         self.remote
             .as_ref()
-            .and_then(|r| r.data_maps.as_ref())
+            .and_then(|r| r.pack_data.data_maps.as_ref())
             .ok_or(mod_api::DataMapError::Unavailable)
     }
     /// Entry `entry` of `registry`: its value in data map `map`, before the map decodes it:

@@ -352,7 +352,7 @@ fn a_panic_in_a_players_command_puts_their_record_back() {
                 game.run_guest_command_told(command)
             }));
             assert!(panic.is_err(), "the command panicked");
-            assert!(game.lan_guest_swaps.is_empty(), "the swap is back");
+            assert!(game.guest_turns.swaps.is_empty(), "the swap is back");
             assert_eq!(live(game), (64, 0));
             crash(game, |_| panic!("a bug in the tick"));
             assert_eq!(on_disk(game), (64, 0, 0));

@@ -2204,7 +2204,7 @@ impl Game<'_> {
         if let Some(host) = self.lan.as_ref() {
             for (i, g) in host.hub.guests.iter().enumerate() {
                 // A record whose turn is running holds another player's tracker.
-                if self.lan_guest_swaps.contains(&g.conn) {
+                if self.guest_turns.swaps.contains(&g.conn) {
                     continue;
                 }
                 let triggered = trigger == ShriekPlayer::Guest(g.conn);

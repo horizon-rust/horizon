@@ -5,7 +5,7 @@ use super::*;
 impl Game<'_> {
     pub(super) fn request_remote_mining_stop_body(&mut self) {
         if let Some(r) = self.remote.as_mut() {
-            r.stop_mining = true;
+            r.mining.stop = true;
         }
     }
 
@@ -14,7 +14,7 @@ impl Game<'_> {
             return;
         };
         let mut input = r.input.take_queued();
-        let stop = std::mem::take(&mut r.stop_mining);
+        let stop = std::mem::take(&mut r.mining.stop);
         // Minecraft.tick runs handleKeybinds only while `gui.screen() == null`: a
         // book, a sign editor, a dialog or a prompt over the world (each a
         // `Screen` in vanilla) stops the attack and use mappings from acting,
@@ -155,9 +155,9 @@ impl Game<'_> {
     /// new selected slot before anything the slot acts with.
     pub(super) fn remote_send_carried_body(&self) {
         if let Some(r) = &self.remote
-            && r.carried.get() != Some(self.selected)
+            && r.sent.carried.get() != Some(self.selected)
         {
-            r.carried.set(Some(self.selected));
+            r.sent.carried.set(Some(self.selected));
             self.send_play(S::SetCarriedItem(play::SetCarriedItem {
                 slot: self.selected as i16,
             }));

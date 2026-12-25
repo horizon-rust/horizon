@@ -26,7 +26,7 @@ impl Game<'_> {
         self.remote.as_ref().is_some_and(|remote| match holder {
             Holder::Entity(id) => remote.entities.contains_key(&(id as i32)),
             Holder::Player(uuid) => {
-                remote.profile == uuid || remote.level_players.values().any(|p| *p == uuid)
+                remote.profile == uuid || remote.roster.players.values().any(|p| *p == uuid)
             }
             _ => false,
         })
@@ -219,7 +219,7 @@ impl Game<'_> {
                 // is setPos at once. The 6-tick slide starts from the block
                 // the shulker occupied before this packet.
                 if m.species() == horizon_client::mobs::Species::Shulker {
-                    r.stepped.remove(&id);
+                    r.interpolation.stepped.remove(&id);
                     if path.is_some() {
                         horizon_client::mobs::shulker::client_set_pos(
                             m,
@@ -242,7 +242,7 @@ impl Game<'_> {
                     yaw: m.yaw,
                     pitch: m.head_pitch,
                 };
-                let handler = r.stepped.entry(id).or_insert_with(|| {
+                let handler = r.interpolation.stepped.entry(id).or_insert_with(|| {
                     let interval = horizon_client::lan::tracking::settings(&m.kind.id).1;
                     SteppedInterpolation::new(interval as i32)
                 });
@@ -264,7 +264,7 @@ impl Game<'_> {
                     yaw: a.yaw,
                     pitch: 0.0,
                 };
-                let handler = r.stepped.entry(id).or_insert_with(|| {
+                let handler = r.interpolation.stepped.entry(id).or_insert_with(|| {
                     let interval =
                         horizon_client::lan::tracking::settings("minecraft:armor_stand").1;
                     SteppedInterpolation::new(interval as i32)
@@ -325,7 +325,7 @@ impl Game<'_> {
                         if let Some(i) = self.orb_index.find(&self.orbs, |o| o.id, id as u32) {
                             self.orbs
                                 .update(i, |o| o.set_ground_with_support(&mut scene, on_ground));
-                            r.lerps.insert(
+                            r.interpolation.entities.insert(
                                 id,
                                 Lerp {
                                     target: position,
@@ -433,7 +433,7 @@ impl Game<'_> {
             // moving it.
             if let Some(o) = self.orbs.iter_mut().find(|o| o.id == id as u32) {
                 o.set_ground_with_support(&mut scene, on_ground);
-                r.lerps.insert(
+                r.interpolation.entities.insert(
                     id,
                     Lerp {
                         target: position,
@@ -457,7 +457,7 @@ impl Game<'_> {
                 });
                 return;
             }
-            if r.cart_lerps.contains_key(&id) {
+            if r.interpolation.carts.contains_key(&id) {
                 // A minecart on NewMinecartBehavior keeps Entity's NO_OP
                 // InterpolationHandler: a teleport puts it there at once.
                 if let Some(i) = self.carts.iter().position(|c| c.id == id as u32) {
@@ -474,9 +474,10 @@ impl Game<'_> {
             } else {
                 // AbstractInterpolationHandler.interpolateTo: without a
                 // rotation, the one it was heading for.
-                let rotation = rotation.or_else(|| r.lerps.get(&id).and_then(|l| l.rotation));
+                let rotation =
+                    rotation.or_else(|| r.interpolation.entities.get(&id).and_then(|l| l.rotation));
                 r.general_entities.set_on_ground(id, on_ground);
-                r.lerps.insert(
+                r.interpolation.entities.insert(
                     id,
                     Lerp {
                         target: position,

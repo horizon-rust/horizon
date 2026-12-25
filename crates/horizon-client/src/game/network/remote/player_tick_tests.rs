@@ -276,7 +276,7 @@ fn client_player_ticks_on_the_death_screen_too() {
                 horizon_core::geometry::Vec3::ZERO,
             )
             .ok();
-            game.remote.as_mut().unwrap().level_players.insert(66, 789);
+            game.remote.as_mut().unwrap().roster.players.insert(66, 789);
             let kind = game
                 .remote
                 .as_ref()
@@ -375,8 +375,8 @@ fn tags_over_steve(mods: mod_api::Mods) -> Vec<String> {
             remote.logged_in = true;
             remote.profile = 456;
             remote.entity_id = 42;
-            remote.level_players.insert(66, 789);
-            remote.level_player_names.insert(66, "Steve".into());
+            remote.roster.players.insert(66, 789);
+            remote.roster.names.insert(66, "Steve".into());
             let kind = remote.player_type.as_ref().unwrap().clone();
             game.mobs.push(horizon_client::mobs::Mob::new(
                 66,

@@ -69,7 +69,7 @@ impl Game<'_> {
     pub(super) fn handle_player_chat_body(&mut self, chat: QueuedChat) {
         if self.chat_delay_ms() > 0 {
             if let Some(r) = self.remote.as_mut() {
-                r.chat_queue.push_back(chat);
+                r.chat_stream.queue.push_back(chat);
             }
         } else {
             self.accept_chat(chat);
@@ -170,15 +170,16 @@ impl Game<'_> {
         let Some(r) = self.remote.as_mut() else {
             return Ok(());
         };
-        let Some(signature) = r.signatures.unpack(packed) else {
+        let Some(signature) = r.chat_stream.signatures.unpack(packed) else {
             let reason = Text::translate("multiplayer.disconnect.invalid_packet", &[]);
             return self.leave_server(Some(reason));
         };
         r.secure_chat.ignore_pending(&signature);
-        let queued = r.chat_queue.len();
-        r.chat_queue
+        let queued = r.chat_stream.queue.len();
+        r.chat_stream
+            .queue
             .retain(|chat| chat.signature.as_ref() != Some(&signature));
-        if r.chat_queue.len() == queued {
+        if r.chat_stream.queue.len() == queued {
             let ticks = self.visual_ticks();
             self.ui
                 .chat
@@ -196,7 +197,7 @@ impl Game<'_> {
             self.mark_message_processed(signature, shown);
         }
         if shown && let Some(r) = self.remote.as_mut() {
-            r.chat_previous = Some(Instant::now());
+            r.chat_stream.previous = Some(Instant::now());
         }
         shown
     }

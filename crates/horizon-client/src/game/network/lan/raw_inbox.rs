@@ -116,7 +116,7 @@ impl Game<'_> {
     /// The sender's level only when they are placed and not already acting.
     fn payload_turn(&self, conn: u32) -> Option<horizon_core::LevelName> {
         let guest = self.lan.as_ref()?.hub.guest(conn)?;
-        (guest.placed && !self.lan_guest_swaps.contains(&conn)).then_some(guest.dimension)
+        (guest.placed && !self.guest_turns.swaps.contains(&conn)).then_some(guest.dimension)
     }
 }
 

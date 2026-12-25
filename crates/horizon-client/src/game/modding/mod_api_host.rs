@@ -331,7 +331,7 @@ impl Game<'_> {
                 })
                 .map(|guest| guest.conn)
                 .ok_or(AttachmentError::MissingHolder)?;
-            if self.lan_guest_swaps.contains(&conn) {
+            if self.guest_turns.swaps.contains(&conn) {
                 return Err(AttachmentError::MissingHolder);
             }
             if access == AttachmentAccess::Store {

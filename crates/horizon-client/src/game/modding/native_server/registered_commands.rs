@@ -145,7 +145,7 @@ impl Game<'_> {
         // Inside a permission answer (a handler that reloads) the handler's service is out of the
         // game and reads as not gathered: a rebuild would leave every gated usage out. It is
         // asked again for the next tick instead.
-        if self.permission_query_state.is_active() {
+        if self.permissions.state.is_active() {
             log::warn!(
                 "Horizon: the mods' commands are not rebuilt inside a permission answer; they are rebuilt at the next tick"
             );
@@ -163,7 +163,7 @@ impl Game<'_> {
         let mut with_nodes = Vec::new();
         self.native_register_node_commands(&mut with_nodes);
         let node_owners = mod_api::__private::take_usage_owners();
-        let policy = self.permission_service.node_policy();
+        let policy = self.permissions.service.node_policy();
         let arguments = command_arguments();
         let mut vanilla = horizon_client::command::vanilla::session_dispatcher(
             &self.level.rule_registry,

@@ -143,7 +143,7 @@ fn a_riding_player_double_jump_toggles_creative_flight() {
     game.mobs.clear();
     game.mobs.push(horse);
     game.riding = Some(7);
-    game.remote.as_mut().unwrap().first_passenger = true;
+    game.remote.as_mut().unwrap().mount_view.first_passenger = true;
     let player = game.player.as_mut().unwrap();
     player.may_fly = true;
     player.flying = false;
@@ -194,7 +194,7 @@ fn a_camel_second_passenger_cannot_toggle_creative_flight() {
     let (client, _server) = Pipe::pair();
     game.connect_local(client, "FlightTest").unwrap();
     game.remote.as_mut().unwrap().joined = true;
-    game.remote.as_mut().unwrap().first_passenger = true;
+    game.remote.as_mut().unwrap().mount_view.first_passenger = true;
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
     game.player.as_mut().unwrap().may_fly = true;
     let kind = game.res.mob_types().get("minecraft:camel").unwrap().clone();
@@ -204,7 +204,7 @@ fn a_camel_second_passenger_cannot_toggle_creative_flight() {
     game.mobs.push(camel);
     game.riding = Some(7);
     assert!(game.jumpable_mount(), "the saddled camel must be jumpable");
-    game.remote.as_mut().unwrap().first_passenger = false;
+    game.remote.as_mut().unwrap().mount_view.first_passenger = false;
     for jump in [true, false, true] {
         game.remote_ride(
             Keys {
@@ -352,7 +352,7 @@ fn a_sitting_camel_first_passenger_cannot_toggle_creative_flight() {
     let (client, _server) = Pipe::pair();
     game.connect_local(client, "FlightTest").unwrap();
     game.remote.as_mut().unwrap().joined = true;
-    game.remote.as_mut().unwrap().first_passenger = true;
+    game.remote.as_mut().unwrap().mount_view.first_passenger = true;
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
     game.player.as_mut().unwrap().may_fly = true;
     let kind = game.res.mob_types().get("minecraft:camel").unwrap().clone();
@@ -396,7 +396,7 @@ fn a_pending_auto_jump_from_walking_does_not_block_the_riders_toggle() {
     let (client, _server) = Pipe::pair();
     game.connect_local(client, "FlightTest").unwrap();
     game.remote.as_mut().unwrap().joined = true;
-    game.remote.as_mut().unwrap().first_passenger = true;
+    game.remote.as_mut().unwrap().mount_view.first_passenger = true;
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
     let kind = game.res.mob_types().get("minecraft:horse").unwrap().clone();
     let mut horse = Mob::new(7, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
@@ -517,7 +517,7 @@ fn a_rider_flight_toggle_sends_one_ability_packet_from_the_client_tick() {
         game.mobs.clear();
         game.mobs.push(horse);
         game.riding = Some(7);
-        game.remote.as_mut().unwrap().first_passenger = true;
+        game.remote.as_mut().unwrap().mount_view.first_passenger = true;
         game.keys.clear();
 
         let tick = |game: &mut Game<'_>, reader: &mut ConnReader, jump: bool| -> Vec<i8> {

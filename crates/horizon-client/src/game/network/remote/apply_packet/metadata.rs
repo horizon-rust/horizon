@@ -46,7 +46,7 @@ impl Game<'_> {
             for (index, _, value) in &p.values {
                 if let (4, Value::Bool(silent)) = (index, value) {
                     if p.id == r.entity_id {
-                        r.local_entity_silent = *silent;
+                        r.own_state.silent = *silent;
                     }
                     if let Some(t) = r.entities.get_mut(&p.id) {
                         t.silent = *silent;
@@ -176,9 +176,9 @@ impl Game<'_> {
                     }
                     let on_fire = flags & 0x01 != 0;
                     if let Some(r) = self.remote.as_mut() {
-                        r.own_invisible = flags & 0x20 != 0;
-                        r.own_glowing = flags & 0x40 != 0;
-                        let was_on_fire = std::mem::replace(&mut r.own_on_fire, on_fire);
+                        r.own_state.invisible = flags & 0x20 != 0;
+                        r.own_state.glowing = flags & 0x40 != 0;
+                        let was_on_fire = std::mem::replace(&mut r.own_state.on_fire, on_fire);
                         // The server put the fire out: the
                         // window's countdown ends with it.
                         if was_on_fire
@@ -209,12 +209,12 @@ impl Game<'_> {
                 // LivingEntity.DATA_ARROW_COUNT_ID and DATA_STINGER_COUNT_ID.
                 (12, Value::Int(count)) => {
                     if let Some(r) = self.remote.as_mut() {
-                        r.own_arrows = *count;
+                        r.own_state.arrows = *count;
                     }
                 }
                 (13, Value::Int(count)) => {
                     if let Some(r) = self.remote.as_mut() {
-                        r.own_stingers = *count;
+                        r.own_state.stingers = *count;
                     }
                 }
                 // Entity.DATA_POSE: kept for the third-person body until the next
@@ -222,12 +222,12 @@ impl Game<'_> {
                 (6, Value::Id(pose)) => {
                     let local = self.player.as_ref().map(|p| p.pose);
                     if let (Some(r), Some(local)) = (self.remote.as_mut(), local) {
-                        r.own_pose = Some((crate::pose::Pose::from_id(*pose), local));
+                        r.own_state.pose = Some((crate::pose::Pose::from_id(*pose), local));
                     }
                 }
                 (19 | 20, Value::Id(v)) => {
                     if let Some(r) = self.remote.as_mut() {
-                        r.own_shoulders[usize::from(*index == 20)] =
+                        r.own_state.shoulders[usize::from(*index == 20)] =
                             (*v > 0).then(|| (*v - 1).clamp(0, 4));
                     }
                 }
@@ -279,7 +279,7 @@ impl Game<'_> {
             || self
                 .remote
                 .as_ref()
-                .is_some_and(|r| r.level_players.contains_key(&p.id) && r.entity_id != p.id);
+                .is_some_and(|r| r.roster.players.contains_key(&p.id) && r.entity_id != p.id);
         // LivingEntity.onSyncedDataUpdated(SLEEPING_POS_ID): another
         // player lies down in their bed (drawn lying in it), or gets up.
         if other {
@@ -330,7 +330,7 @@ impl Game<'_> {
             || self
                 .remote
                 .as_ref()
-                .is_some_and(|r| r.level_players.contains_key(&p.id)))
+                .is_some_and(|r| r.roster.players.contains_key(&p.id)))
             && let Some(m) = self.mob_index.get_mut(&mut self.mobs, p.id as u32)
         {
             for (index, _, value) in &p.values {

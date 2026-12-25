@@ -1547,7 +1547,7 @@ pub(super) use guest_body_of;
 /// host's or an outer guest's, who is not in the hub's records meanwhile.
 macro_rules! outer_body_of {
     ($game:ident, $id:expr) => {
-        $game.lan_outer_players.iter().find_map(|outer| {
+        $game.guest_turns.outer_players.iter().find_map(|outer| {
             let player = outer.player.as_ref().filter(|p| p.entity_id == $id)?;
             // `enter_guest` swapped the rest of them into the record of the turn's guest.
             let record = $game.lan.as_ref()?.hub.guest(outer.conn)?;

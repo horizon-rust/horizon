@@ -265,7 +265,7 @@ fn matrix(mods: mod_api::Mods) {
                             game.keys.insert(winit::keyboard::KeyCode::ShiftLeft);
                         }
                         if let Some(remote) = game.remote.as_mut() {
-                            remote.last_input = if case.sneak {
+                            remote.sent.input = if case.sneak {
                                 super::super::SHIFT_INPUT
                             } else {
                                 0

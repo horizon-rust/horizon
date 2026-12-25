@@ -522,8 +522,8 @@ fn empty_reconfiguration_then_login() {
             },
         );
         r.appearance.skins.insert(42, "skins/test".into());
-        r.is_destroying = true;
-        r.destroying = Some(([1, 64, 1], 1, 0.5));
+        r.mining.active = true;
+        r.mining.target = Some(([1, 64, 1], 1, 0.5));
         game.mining = Some(Mining {
             pos: [1, 64, 1],
             progress: 0.5,
@@ -598,7 +598,7 @@ fn empty_reconfiguration_then_login() {
             r.registries.tag("minecraft:item", "test:transfer"),
             Some(&[1][..])
         );
-        assert!(game.mining.is_none() && !r.is_destroying && r.destroying.is_none());
+        assert!(game.mining.is_none() && !r.mining.active && r.mining.target.is_none());
         assert_eq!(game.player.as_ref().unwrap().health.hurt.hurt_time, 0);
         assert!(game.cooldowns.is_empty());
         assert_eq!(game.stats.get("custom", "minecraft:jump"), 0);

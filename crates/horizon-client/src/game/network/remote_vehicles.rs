@@ -483,8 +483,8 @@ impl Game<'_> {
             r.passenger_vehicles.remove(&old_u32);
             if local || self.riding == Some(old_u32) {
                 self.riding = None;
-                r.first_passenger = false;
-                r.passenger_index = 0;
+                r.mount_view.first_passenger = false;
+                r.mount_view.passenger_index = 0;
             }
             if let Some(vehicle_id) = old_vehicle {
                 remaining_first = r
@@ -566,7 +566,11 @@ impl Game<'_> {
     /// AbstractBoat.getControllingPassenger: only the first player steers a boat.
     /// A non-remote world retains its existing local movement ownership.
     pub(super) fn controls_boat(&self, id: u32) -> bool {
-        self.riding == Some(id) && self.remote.as_ref().is_none_or(|r| r.first_passenger)
+        self.riding == Some(id)
+            && self
+                .remote
+                .as_ref()
+                .is_none_or(|r| r.mount_view.first_passenger)
     }
 
     /// `LocalPlayer.rideTick`: the vehicle moves on the last tick's input;
@@ -1061,7 +1065,9 @@ impl Game<'_> {
         self.riding == Some(m.id)
             && client_moves(
                 m,
-                self.remote.as_ref().is_some_and(|r| r.first_passenger),
+                self.remote
+                    .as_ref()
+                    .is_some_and(|r| r.mount_view.first_passenger),
                 self.steers_mount(m),
             )
     }
@@ -1404,7 +1410,8 @@ mod tests {
             game.mobs.clear();
             game.mobs.push(m);
             game.riding = Some(7);
-            game.remote.as_mut().unwrap().first_passenger = row["first"].as_bool().unwrap();
+            game.remote.as_mut().unwrap().mount_view.first_passenger =
+                row["first"].as_bool().unwrap();
             let controlled = row["controlled"].as_bool().unwrap();
             assert_eq!(game.driven_mount().is_some(), controlled, "{row}");
             let packets = game.remote_vehicle_packets();
@@ -1580,7 +1587,7 @@ mod tests {
         let (client, _server) = Pipe::pair();
         game.connect_local(client, "RiderTest").unwrap();
         game.remote.as_mut().unwrap().joined = true;
-        game.remote.as_mut().unwrap().first_passenger = true;
+        game.remote.as_mut().unwrap().mount_view.first_passenger = true;
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 300.0, 0.5)).unwrap());
         let types = MobTypes::load(&root).unwrap();
         let t = std::sync::Arc::new(types.types["minecraft:horse"].clone());
@@ -1651,7 +1658,7 @@ mod tests {
         let (client, _server) = Pipe::pair();
         game.connect_local(client, "StepTest").unwrap();
         game.remote.as_mut().unwrap().joined = true;
-        game.remote.as_mut().unwrap().first_passenger = true;
+        game.remote.as_mut().unwrap().mount_view.first_passenger = true;
         let stone = game
             .pack
             .assets

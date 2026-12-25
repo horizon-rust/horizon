@@ -24,7 +24,7 @@ fn another_player_near_a_far_spawner_spins_its_mob() {
         remote.logged_in = true;
         remote.profile = 456;
         remote.entity_id = 42;
-        remote.level_players.insert(66, 789);
+        remote.roster.players.insert(66, 789);
         let kind = game.res.player_type().clone().unwrap();
         game.mobs
             .push(Mob::new(66, kind, Vec3::new(100.5, 64.0, 0.5), 0.0));

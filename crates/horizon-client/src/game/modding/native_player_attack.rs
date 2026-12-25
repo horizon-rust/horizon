@@ -110,7 +110,7 @@ impl Game<'_> {
         if player.entity().epoch() != epoch || target.epoch() != epoch {
             return Err(AttackRefused::Stale);
         }
-        if !self.lan_guest_swaps.is_empty()
+        if !self.guest_turns.swaps.is_empty()
             || !self.transactions.is_empty()
             || self.fake_action.acting()
             || self.held_out.contains(&target.id())

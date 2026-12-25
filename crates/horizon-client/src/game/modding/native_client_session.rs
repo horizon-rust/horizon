@@ -2534,7 +2534,7 @@ pub(super) mod tests {
             game.mount.reset_jump();
 
             let _server = logged_client(game);
-            game.remote.as_mut().unwrap().first_passenger = true;
+            game.remote.as_mut().unwrap().mount_view.first_passenger = true;
             game.player = Some(
                 horizon_client::motion::PlayerMotion::new(
                     game.motion,
@@ -2586,12 +2586,12 @@ pub(super) mod tests {
             }
 
             // Second passenger on a mount does not control it: 0.0.
-            game.remote.as_mut().unwrap().first_passenger = false;
+            game.remote.as_mut().unwrap().mount_view.first_passenger = false;
             assert_eq!(
                 mod_api::prelude::ClientViewClientHost::jump_riding_scale(game),
                 0.0
             );
-            game.remote.as_mut().unwrap().first_passenger = true;
+            game.remote.as_mut().unwrap().mount_view.first_passenger = true;
 
             // After dismounting, the scale is 0.0 again.
             game.riding = None;

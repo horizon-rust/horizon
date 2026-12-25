@@ -12,7 +12,7 @@ impl Game<'_> {
         if let Some(bytes) = self
             .remote
             .as_mut()
-            .and_then(|r| r.initial_data_maps.take())
+            .and_then(|r| r.pack_data.initial_maps.take())
         {
             self.install_remote_data_maps(&bytes)?;
         }
@@ -29,24 +29,20 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             r.reconfiguring = None;
             r.abilities = None;
-            r.last_input = 0;
-            r.was_sprinting = false;
+            r.sent.input = 0;
+            r.sent.sprinting = false;
             r.attachments.clear();
             r.general_entities.clear();
             r.viewed.clear();
-            r.inventory_extra_slots.clear();
-            r.inventory_extra_geometry_rev = r.inventory_extra_geometry_rev.wrapping_add(1);
+            r.extra_inventory.clear();
             // A new ClientPacketListener owns a fresh clock manager.
-            r.clocks.clear();
-            r.clock_game_time = 0;
+            r.time.clocks.clear();
+            r.time.game_time = 0;
             self.world.game_time = 0;
             // ...and fresh chat state: its nextChatIndex is 0, so a
             // backend switch that logs in again without reconfiguring
             // counts its chat from 0 too.
-            r.next_chat_index = 0;
-            r.signatures = Default::default();
-            r.chat_validators.clear();
-            r.chat_sessions.clear();
+            r.chat_stream.reset_session();
         }
         // handleLogin makes a new MultiPlayerGameMode (carried index 0) and a
         // new LocalPlayer (slot 0, no effects, riding nothing: the server
@@ -64,12 +60,8 @@ impl Game<'_> {
             player.entity_id = p.player_id;
         }
         if let Some(r) = self.remote.as_mut() {
-            r.carried.set(Some(0));
-            r.destroying = None;
-            r.destroying_item = None;
-            r.is_destroying = false;
-            r.destroy_delay = 0;
-            r.stop_mining = false;
+            r.sent.carried.set(Some(0));
+            r.mining = MiningState::default();
             r.input = Default::default();
             r.pending_keys.clear();
             r.flash_on_set_health = false;
@@ -80,15 +72,15 @@ impl Game<'_> {
             // handleLogin: the new LocalPlayer starts at tickCount 0.
             r.own_tick_count = 0;
             r.hurt_feedback_tick = None;
-            r.own_invisible = false;
-            r.own_glowing = false;
-            r.own_on_fire = false;
-            r.own_pose = None;
+            r.own_state.invisible = false;
+            r.own_state.glowing = false;
+            r.own_state.on_fire = false;
+            r.own_state.pose = None;
             r.online_mode = p.online_mode;
             r.levels.clone_from(&p.levels);
-            r.enforces_secure_chat = p.enforces_secure_chat;
+            r.chat_stream.enforces_secure = p.enforces_secure_chat;
             r.entity_id = p.player_id;
-            r.local_entity_silent = false;
+            r.own_state.silent = false;
             // handleLogin: the new LocalPlayer is the camera.
             r.camera = None;
             self.spectated_camera_last.set(None);
@@ -171,13 +163,13 @@ impl Game<'_> {
             // (its shared flags, its score) to the new one; without it they reset.
             self.experience.score = 0;
             if let Some(r) = self.remote.as_mut() {
-                r.own_invisible = false;
-                r.own_glowing = false;
-                r.own_on_fire = false;
-                r.own_pose = None;
-                r.local_entity_silent = false;
-                r.last_input = 0;
-                r.was_sprinting = false;
+                r.own_state.invisible = false;
+                r.own_state.glowing = false;
+                r.own_state.on_fire = false;
+                r.own_state.pose = None;
+                r.own_state.silent = false;
+                r.sent.input = 0;
+                r.sent.sprinting = false;
             }
         }
         // handleRespawn compares the levels' keys: a mod's level is
@@ -223,7 +215,7 @@ impl Game<'_> {
                 DimensionTransitionCause::Travel
             };
             r.level_load.set_transition_cause(cause);
-            r.ticked_before_player = before;
+            r.tick_scratch.before_player = before;
         }
         if dimension_changed {
             // LevelExtractor.setLevel: a new level drops the highlights.
