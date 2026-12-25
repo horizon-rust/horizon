@@ -3055,6 +3055,9 @@ impl Game<'_> {
             .iter()
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
+        // Retire every holder removed from memory, even if its record is
+        // protected or a neighbour fails. Unloading is not a deletion.
+        self.note_entities_stored(&keys);
         Self::select_unload(unloaded, &mut keys, &mut chunks, &mut written);
         let fence = self.regions.abandoned.as_deref();
         let saved = if census.is_some() {
@@ -3073,9 +3076,6 @@ impl Game<'_> {
                 self.publish_provenance_census(Pass::Save, &written);
             }
             self.publish_provenance_census(Pass::Unload, &census);
-        }
-        if saved.is_ok() {
-            self.note_entities_stored(&keys);
         }
         for (chunk, count) in counts {
             self.native_entities_unload(self.dim.id(), [chunk.0, chunk.1], count);
