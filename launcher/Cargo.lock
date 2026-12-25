@@ -3230,6 +3230,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs 0.7.3",
  "rustls-pemfile",
+ "same-file",
  "security-framework 3.7.0",
  "semver",
  "serde",

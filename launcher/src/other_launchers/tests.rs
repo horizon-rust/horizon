@@ -322,6 +322,44 @@ fn import_refuses_an_open_world_and_leaves_the_source_alone() {
 }
 
 #[test]
+fn import_locks_the_saves_folder_even_when_its_case_differs() {
+    let root = scratch("saves-case");
+    let found = source(&root.join("game"));
+    let world = found.game.join("Saves/World");
+    write(&world.join("level.dat"), "level");
+    if found.game.join("saves").is_dir() {
+        let _lock = crate::worlds::lock_world(&world).unwrap();
+        let error = copy_game(&found, &root.join("to")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn import_reads_a_closed_world_with_a_read_only_lock() {
+    let root = scratch("readonly-lock");
+    let found = source(&root.join("game"));
+    let world = found.game.join("saves/World");
+    let file = world.join("session.lock");
+    write(&world.join("level.dat"), "level");
+    write(&file, "lock");
+    let original = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only).unwrap();
+    let to = root.join("to");
+    let copied = copy_game(&found, &to);
+    fs::set_permissions(&file, original).unwrap();
+    copied.unwrap();
+    assert_eq!(
+        fs::read_to_string(to.join("saves/World/level.dat")).unwrap(),
+        "level"
+    );
+    assert!(!to.join("saves/World/session.lock").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn only_a_missing_game_folder_counts_as_an_empty_import() {
     let root = scratch("missing-game");
     let found = source(&root.join("game"));

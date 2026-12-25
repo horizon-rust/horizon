@@ -62,7 +62,7 @@ pub(crate) fn try_lock_world(path: &Path) -> Result<Option<WorldLock>, String> {
         .truncate(false)
         .open(path.join(LOCK))
         .map_err(|e| format!("{}: {e}", path.join(LOCK).display()))?;
-    try_lock_file(lock)
+    try_lock_file(lock, true)
 }
 
 /// An import must leave the other launcher's world untouched, even when
@@ -76,8 +76,9 @@ pub(crate) fn lock_existing_world(path: &Path) -> std::io::Result<Option<WorldLo
         Ok(meta) if !meta.is_file() => return Err(ErrorKind::InvalidInput.into()),
         Ok(_) => {}
     }
-    let lock = fs::File::options().write(true).open(file)?;
-    match try_lock_file(lock).map_err(Error::other)? {
+    // A shared lock excludes the game's writer even on a read-only source.
+    let lock = fs::File::open(file)?;
+    match try_lock_file(lock, false).map_err(Error::other)? {
         Some(lock) => Ok(Some(lock)),
         None => Err(Error::new(
             ErrorKind::WouldBlock,
@@ -86,16 +87,27 @@ pub(crate) fn lock_existing_world(path: &Path) -> std::io::Result<Option<WorldLo
     }
 }
 
-fn try_lock_file(lock: fs::File) -> Result<Option<WorldLock>, String> {
+fn try_lock_file(lock: fs::File, exclusive: bool) -> Result<Option<WorldLock>, String> {
     // Java's lock first, then the `flock`; a refusal releases the one just taken.
     #[cfg(target_os = "linux")]
-    if let Err(e) = whole_file_lock(&lock, libc::F_WRLCK) {
+    let kind = if exclusive {
+        libc::F_WRLCK
+    } else {
+        libc::F_RDLCK
+    };
+    #[cfg(target_os = "linux")]
+    if let Err(e) = whole_file_lock(&lock, kind) {
         return match e.kind() {
             std::io::ErrorKind::WouldBlock => Ok(None),
             _ => Err(e.to_string()),
         };
     }
-    if let Err(e) = lock.try_lock() {
+    let result = if exclusive {
+        lock.try_lock()
+    } else {
+        lock.try_lock_shared()
+    };
+    if let Err(e) = result {
         #[cfg(target_os = "linux")]
         let _ = whole_file_lock(&lock, libc::F_UNLCK);
         return match e {

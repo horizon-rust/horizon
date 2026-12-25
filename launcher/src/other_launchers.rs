@@ -615,28 +615,46 @@ pub fn copy_game(found: &Found, to: &Path) -> std::io::Result<()> {
         Err(e) => return Err(e),
     };
     let target = fs::canonicalize(to)?;
-    let saves = found.game.join("saves");
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        let saves = named(&entry, "saves")?;
         let wanted = if found.shared {
-            SHARED.contains(&name.as_ref())
+            saves || SHARED.contains(&name.as_ref())
         } else {
             !SKIPPED.contains(&name.as_ref())
         };
         if !wanted {
             continue;
         }
+        let path = entry.path();
         copy_entry(
-            &entry.path(),
+            &path,
             &to.join(name.as_ref()),
             entry.file_type()?,
             &target,
-            &saves,
+            saves.then_some(path.as_path()),
         )?;
     }
     Ok(())
+}
+
+/// A case-insensitive volume can list `saves` as `Saves`. On a case-sensitive
+/// volume both may exist, so check that the lookup finds this very entry.
+fn named(entry: &fs::DirEntry, name: &str) -> std::io::Result<bool> {
+    let actual = entry.file_name();
+    if actual == name {
+        return Ok(true);
+    }
+    if !actual.eq_ignore_ascii_case(std::ffi::OsStr::new(name)) || entry.file_type()?.is_symlink() {
+        return Ok(false);
+    }
+    let path = entry.path();
+    match same_file::is_same_file(&path, path.with_file_name(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        result => result,
+    }
 }
 
 /// Copies one file or folder of another launcher's instance. A link is left out: the folder may
@@ -648,7 +666,7 @@ fn copy_entry(
     to: &Path,
     kind: fs::FileType,
     target: &Path,
-    saves: &Path,
+    saves: Option<&Path>,
 ) -> std::io::Result<()> {
     if kind.is_symlink() {
         return Ok(());
@@ -657,7 +675,7 @@ fn copy_entry(
         if fs::canonicalize(from).is_ok_and(|from| target.starts_with(from)) {
             return Ok(());
         }
-        let world = from.parent() == Some(saves);
+        let world = saves.is_some_and(|dir| from.parent() == Some(dir));
         let _lock = if world {
             crate::worlds::lock_existing_world(from)
                 .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", from.display())))?
@@ -667,7 +685,7 @@ fn copy_entry(
         fs::create_dir_all(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            if world && entry.file_name() == crate::worlds::LOCK {
+            if world && named(&entry, crate::worlds::LOCK)? {
                 continue;
             }
             copy_entry(
