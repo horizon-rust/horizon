@@ -402,7 +402,7 @@ impl<'a> Split<'a> {
         };
         self.host.renderer = Some(renderer);
         self.host.forget_atlas_slots();
-        self.host.split_window = !self.offscreen;
+        self.host.split_view.window = !self.offscreen;
         self.host.options.offscreen = true;
         self.host.options.paced_by_split = true;
         // The new renderer takes the old one's present mode, settings and all: P1's again.
@@ -431,7 +431,7 @@ impl<'a> Split<'a> {
         self.applied.clear();
         self.order.clear();
         self.setup_seats.clear();
-        self.host.split_hud.alone();
+        self.host.split_view.hud.alone();
         if !watching {
             self.stop_routing();
         }
@@ -483,12 +483,12 @@ impl<'a> Split<'a> {
         self.host.renderer = Some(renderer);
         self.host.forget_atlas_slots();
         self.host.options.offscreen = self.offscreen;
-        self.host.split_window = false;
+        self.host.split_view.window = false;
         self.host.options.paced_by_split = false;
         // Alone again: the pointer is P1's, its view the whole window.
         self.focus = 0;
         self.host.keyboard_mouse = true;
-        self.host.view_at = [0, 0];
+        self.host.split_view.origin = [0, 0];
         // From the offscreen renderer it took no vsync: P1's settings again.
         self.host.apply_settings();
         self.host.clear_lod();
@@ -758,7 +758,7 @@ impl ApplicationHandler for Split<'_> {
                         && (*vx..vx + size.width).contains(&x)
                         && (*vy..vy + size.height).contains(&y)
                 });
-                let holding = self.game(self.focus).is_some_and(|g| g.captured);
+                let holding = self.game(self.focus).is_some_and(|g| g.pointer.captured);
                 if let Some(clicked) = clicked
                     && clicked != self.focus
                     && !holding
@@ -839,7 +839,7 @@ impl ApplicationHandler for Split<'_> {
             self.screens_read = Some(Instant::now());
             self.refresh_monitors();
         }
-        self.host.split_hud.menu = self.guests.iter().any(|g| g.name.is_some());
+        self.host.split_view.hud.menu = self.guests.iter().any(|g| g.name.is_some());
         // Off, or the last other player gone: P1 draws on its window again.
         if !self.surfaces.is_empty()
             && (!on || self.guests.is_empty())
@@ -893,11 +893,11 @@ impl ApplicationHandler for Split<'_> {
         // Each player's badge: who it is, always with Names on (P1's Setup), else a moment when
         // something changes for it.
         let names = self.host.settings.extras.splitscreen_names;
-        self.host.split_hud.badge = Some("P1".into());
-        self.host.split_hud.names = names;
+        self.host.split_view.hud.badge = Some("P1".into());
+        self.host.split_view.hud.names = names;
         for g in &mut self.guests {
-            g.game.split_hud.badge = Some(g.name.clone().unwrap_or_else(new_player));
-            g.game.split_hud.names = names;
+            g.game.split_view.hud.badge = Some(g.name.clone().unwrap_or_else(new_player));
+            g.game.split_view.hud.names = names;
         }
         let master = self.host.audio.master;
         for i in 0..self.guests.len() {
@@ -1014,7 +1014,7 @@ impl Game<'_> {
     /// Keyboard and mouse go to another player: release everything they held here.
     pub(super) fn release_keyboard_mouse(&mut self) {
         // A routing handoff is not a real window key event (`InputEvent.Key`).
-        self.physical_keys.clear();
+        self.physical.keys.clear();
         // Only what the keyboard held, and a script acting as it: this player's pad keeps its
         // presses.
         let mut released = self
@@ -1035,10 +1035,10 @@ impl Game<'_> {
                 log::warn!("Horizon: splitscreen: releasing input: {e}");
             }
         }
-        for button in std::mem::take(&mut self.physical_buttons) {
+        for button in std::mem::take(&mut self.physical.buttons) {
             self.extras_mouse(button, false);
         }
-        self.drag_button = None;
+        self.physical.drag_button = None;
         self.modifiers = Default::default();
         // A press this player's pad holds goes on, as for its keys.
         self.left = self.pad.holds_action("key.attack");

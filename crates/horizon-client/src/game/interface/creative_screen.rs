@@ -713,7 +713,7 @@ impl Game<'_> {
         {
             // Page buttons are outside the inventory panel; their release must
             // not throw a carried stack, including when the button is disabled.
-            self.inv_clicks.skip_release();
+            self.inventory_clicks.clicks.skip_release();
             let page = self.creative_screen.page as i64 + step;
             if (0..self.creative_screen.pages() as i64).contains(&page) {
                 self.audio.play_button_click();
@@ -734,11 +734,15 @@ impl Game<'_> {
                 && cy < oy + ty + 32.0
         });
         if let Some(i) = clicked {
-            select_creative_tab(&mut self.creative_screen, &mut self.inv_clicks, i);
+            select_creative_tab(
+                &mut self.creative_screen,
+                &mut self.inventory_clicks.clicks,
+                i,
+            );
             self.build_screen();
             self.refresh_saved_hotbars();
-            self.inv_drag = None;
-            self.last_inv_click = None;
+            self.inventory_clicks.drag = None;
+            self.inventory_clicks.last = None;
             return;
         }
         if self.creative_inventory_open() {
@@ -755,8 +759,8 @@ impl Game<'_> {
                 } else {
                     self.carried = None;
                 }
-                self.inv_drag = None;
-                self.inv_clicks = Default::default();
+                self.inventory_clicks.drag = None;
+                self.inventory_clicks.clicks = Default::default();
             } else if self.slot_at(&batch, cx, cy).is_some() || self.clicked_outside(&batch) {
                 self.inventory_press(right);
             }

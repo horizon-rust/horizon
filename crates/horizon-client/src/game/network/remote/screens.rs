@@ -86,9 +86,9 @@ impl Game<'_> {
             || self.dialog_open()
             || self.book.is_some()
             || self.sign_edit.is_some()
-            || self.command_prompt.is_some()
-            || self.link_prompt.is_some()
-            || self.code_of_conduct.is_some()
+            || self.links.command.is_some()
+            || self.links.link.is_some()
+            || self.links.code_of_conduct.is_some()
             || self.server_packs.prompt.is_some();
         if !dead || screen_open || self.replay.playing() {
             return Ok(());

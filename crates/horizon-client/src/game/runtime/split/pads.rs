@@ -56,7 +56,7 @@ impl Split<'_> {
     pub(super) fn stop_routing(&mut self) {
         if self.host.pad.feed.take().is_some() {
             self.host.pad.release_hardware();
-            self.host.split_hud = Default::default();
+            self.host.split_view.hud = Default::default();
             self.fresh.clear();
             let owners = std::mem::take(&mut self.owners);
             self.pads.hand_back(&mut self.host.pad, owners.pad_of(P1));
@@ -236,7 +236,7 @@ impl Split<'_> {
     /// The controller of the player in `seat` disconnected (P1 keeps the keyboard and mouse).
     fn pad_waits(&mut self, seat: usize) {
         if seat == P1 {
-            self.host.split_hud.notice.raise(Notice::new(
+            self.host.split_view.hud.notice.raise(Notice::new(
                 NoticeId::Connection,
                 Priority::Attention,
                 tr("controller_disconnected", &[]),
@@ -245,7 +245,7 @@ impl Split<'_> {
         } else if let Some(g) = self.guests.iter_mut().find(|g| g.seat == seat)
             && let Some(name) = &g.name
         {
-            g.game.split_hud.prompt = Some(lost_prompt(name));
+            g.game.split_view.hud.prompt = Some(lost_prompt(name));
         }
     }
 
@@ -253,12 +253,12 @@ impl Split<'_> {
     fn pad_found(&mut self, seat: usize, id: PadId) {
         self.fresh.push(id);
         let hud = if seat == P1 {
-            &mut self.host.split_hud
+            &mut self.host.split_view.hud
         } else {
             let Some(g) = self.guests.iter_mut().find(|g| g.seat == seat) else {
                 return;
             };
-            &mut g.game.split_hud
+            &mut g.game.split_view.hud
         };
         if hud.prompt.as_ref().is_some_and(|p| p.ask == Ask::Lost) {
             hud.prompt = None;
@@ -276,7 +276,7 @@ impl Split<'_> {
         let Some(turn) = guest_turn(self.guests.iter().map(|g| g.seat), seat) else {
             return;
         };
-        self.guests[turn - 1].game.split_hud.prompt = None;
+        self.guests[turn - 1].game.split_view.hud.prompt = None;
         // The leave hooks see the guest's seat, as `switch` and `close_window` do: P2 leaving
         // must not run them as P1. `turn` takes the guest's index plus one, not its seat.
         self.turn(turn);
@@ -299,12 +299,12 @@ impl Split<'_> {
         // Unchanged, unless a view lost the prompt (a guest that disconnected and came back,
         // its Lost prompt cleared): an eligible view with none gets the question again, while
         // a Lost prompt stays until that guest recovers (`prompt_join` never replaces one).
-        let missing = self.host.split_hud.prompt.is_none()
+        let missing = self.host.split_view.hud.prompt.is_none()
             || self
                 .guests
                 .iter()
                 .filter(|g| g.name.is_some())
-                .any(|g| g.game.split_hud.prompt.is_none());
+                .any(|g| g.game.split_view.hud.prompt.is_none());
         if ask == self.owners.asked && !missing {
             return;
         }

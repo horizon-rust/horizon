@@ -257,13 +257,13 @@ impl Game<'_> {
     ) -> T {
         let held = horizon_client_input::modifiers::hold(
             &mut self.modifiers,
-            &mut self.physical_keys,
+            &mut self.physical.keys,
             key,
         );
         let result = f(self);
         horizon_client_input::modifiers::restore(
             &mut self.modifiers,
-            &mut self.physical_keys,
+            &mut self.physical.keys,
             held,
         );
         result

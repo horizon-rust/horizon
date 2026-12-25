@@ -2789,9 +2789,9 @@ mod quirk_tests {
     fn hold_edit_modifier(game: &mut Game<'_>) {
         game.modifiers = winit::keyboard::ModifiersState::empty();
         if cfg!(target_os = "macos") {
-            game.physical_keys.insert(KeyCode::SuperLeft);
+            game.physical.keys.insert(KeyCode::SuperLeft);
         } else {
-            game.physical_keys.insert(KeyCode::ControlLeft);
+            game.physical.keys.insert(KeyCode::ControlLeft);
         }
     }
 

@@ -290,7 +290,7 @@ fn a_spectator_holding_highlight_players_outlines_players() {
     game.settings
         .keys
         .set("key.spectatorOutlines", "key.keyboard.r");
-    game.physical_keys.insert(winit::keyboard::KeyCode::KeyR);
+    game.physical.keys.insert(winit::keyboard::KeyCode::KeyR);
 
     // Held, but not a spectator: nothing glows.
     assert_eq!(game.mob_outline(&other), None);
@@ -298,7 +298,7 @@ fn a_spectator_holding_highlight_players_outlines_players() {
     assert_eq!(game.mob_outline(&other), Some(0xFF_FFFF));
     assert_eq!(game.mob_outline(&pig), None, "only players are highlighted");
     // Released: the outline goes with it.
-    game.physical_keys.clear();
+    game.physical.keys.clear();
     assert_eq!(game.mob_outline(&other), None);
 }
 

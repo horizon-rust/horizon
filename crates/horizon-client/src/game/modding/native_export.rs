@@ -128,8 +128,8 @@ impl Game<'_> {
             && self.integrated_starting.is_none()
             && self.native_lifecycle.epoch().is_some()
             && self.client_quit.get() == ClientQuit::Running;
-        let capture_busy = self.screenshot_sequence.is_some()
-            || self.pending_screenshot.is_some()
+        let capture_busy = self.capture.screenshot_sequence.is_some()
+            || self.capture.screenshot.is_some()
             || self.repro.replaying()
             || self.tick_script.playing()
             || !self.ui.screenshot_writes.is_empty()

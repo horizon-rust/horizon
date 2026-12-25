@@ -56,7 +56,7 @@ impl Game<'_> {
         // The pack prompt replaces the connecting screen (setScreen), but
         // in game it opens over the world.
         if (self.server_packs.prompt.is_some()
-            || self.code_of_conduct.is_some()
+            || self.links.code_of_conduct.is_some()
             || self.dialog_open())
             && self.player.is_none()
         {
@@ -65,7 +65,7 @@ impl Game<'_> {
             self.hud_layers_into(size, batch);
         }
         // Vanilla's confirmation replaces the dialog as the screen.
-        if self.command_prompt.is_none() {
+        if self.links.command.is_none() {
             self.draw_dialog(batch);
         }
         self.draw_pack_prompt(batch);

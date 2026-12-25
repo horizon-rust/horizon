@@ -423,7 +423,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
                 .unwrap();
             // The mod's own screen shows over the chest menu.
             game.screen = super::super::Screen::Mod;
-            game.native_mod_screen = Some("keeper".into());
+            game.native_screen.screen = Some("keeper".into());
 
             // The server closes the container; the hook vetoes taking
             // the mod screen down to the world.
@@ -446,7 +446,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
                 &game.test_observed_title().unwrap(),
                 &title_before
             ));
-            assert!(game.mod_screen_detached_menu.is_some());
+            assert!(game.native_screen.detached_menu.is_some());
             // Its submits against the closed menu are refused.
             assert!(!game.remote_button_click(0));
             assert!(!game.remote_menu_ops(&[(Some(0), 0, Input::Pickup)]));
@@ -466,10 +466,10 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
             // resurrects nothing.
             open_chest(game, "Second");
             assert_eq!(game.screen, super::super::Screen::Mod);
-            assert!(game.mod_screen_detached_menu.is_none());
+            assert!(game.native_screen.detached_menu.is_none());
             assert_eq!(game.screen_title().as_deref(), Some("Second"));
             game.remote_close_container();
-            assert!(game.mod_screen_detached_menu.is_none());
+            assert!(game.native_screen.detached_menu.is_none());
             assert_eq!(game.screen_title(), None);
             assert_eq!(game.remote_menu_type(), None);
 
@@ -477,7 +477,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
             *armed.lock().unwrap() = false;
             game.close_mod_screen();
             assert_eq!(game.screen, super::super::Screen::Playing);
-            assert!(game.mod_screen_detached_menu.is_none());
+            assert!(game.native_screen.detached_menu.is_none());
             assert_eq!(game.remote_menu_type(), None);
             assert_eq!(game.screen_title(), None);
             assert!(game.test_observed_title().is_none());
@@ -487,7 +487,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
             // title during the close.
             open_chest(game, "Again");
             game.screen = super::super::Screen::Mod;
-            game.native_mod_screen = Some("keeper".into());
+            game.native_screen.screen = Some("keeper".into());
             titles.lock().unwrap().clear();
             close_chest(game);
             assert_eq!(game.screen, super::super::Screen::Playing);
@@ -496,7 +496,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
                 titles.lock().unwrap().last().cloned(),
                 Some(Some("Again".to_owned()))
             );
-            assert!(game.mod_screen_detached_menu.is_none());
+            assert!(game.native_screen.detached_menu.is_none());
             assert_eq!(game.screen_title(), None);
             assert_eq!(game.remote_menu_type(), None);
         });
@@ -2724,11 +2724,11 @@ fn client_menu_destroy_carried_only_clears_creative_cursor() {
 
         // Creative inventory screen: destroys local carried stack and resets drag state, no packets.
         game.screen = Screen::Creative;
-        game.inv_drag = Some((0, vec![0]));
+        game.inventory_clicks.drag = Some((0, vec![0]));
         assert_eq!(inventory.destroy_carried(game), Some(true));
         assert_eq!(inventory.carried(game), Some(None));
         assert!(game.carried.is_none());
-        assert!(game.inv_drag.is_none());
+        assert!(game.inventory_clicks.drag.is_none());
         assert_eq!(drain_packets(&mut reader), 0);
 
         // Calling again when cursor is already empty returns Some(false) and sends nothing.

@@ -185,9 +185,9 @@ impl Game<'_> {
             return false;
         }
         let crash_down = keybinds::key_code(self.settings.keys.get("key.debug.crash"))
-            .is_some_and(|k| self.physical_keys.contains(&k));
-        let shift = self.physical_keys.contains(&KeyCode::ShiftLeft)
-            || self.physical_keys.contains(&KeyCode::ShiftRight);
+            .is_some_and(|k| self.physical.keys.contains(&k));
+        let shift = self.physical.keys.contains(&KeyCode::ShiftLeft)
+            || self.physical.keys.contains(&KeyCode::ShiftRight);
         let now = self.debug_millis();
         let binds = self.settings.keys.clone();
         let mut keys = std::mem::take(&mut self.debug_keys);
@@ -480,12 +480,12 @@ impl Game<'_> {
             .map_or(String::new(), |share| {
                 format!(
                     " ({} fps FSR 3.1)",
-                    (self.fps * (1.0 + share)).round() as i32
+                    (self.performance.fps * (1.0 + share)).round() as i32
                 )
             });
         d.priority(format!(
             "{} fps{generated} T: {limit}{present} @{refresh}Hz",
-            self.fps.round() as i32,
+            self.performance.fps.round() as i32,
         ));
     }
     /// `DebugEntrySimplePerformanceImpactors`.

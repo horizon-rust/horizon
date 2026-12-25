@@ -4989,13 +4989,13 @@ impl Game<'_> {
         if let Some(open) = mod_screen_opens(self.screen, blocked, owner, mod_id) {
             return open;
         }
-        self.native_mod_screen = Some(mod_id.to_owned());
-        self.native_replaced_screen = None;
+        self.native_screen.screen = Some(mod_id.to_owned());
+        self.native_screen.replaced = None;
         self.set_screen(Screen::Mod);
         if self.screen != Screen::Mod {
             // `screen_opening` kept the world.
-            self.native_mod_screen = None;
-            self.native_replaced_screen = None;
+            self.native_screen.screen = None;
+            self.native_screen.replaced = None;
             return false;
         }
         self.mod_screen() == Some(mod_id)
@@ -5024,7 +5024,7 @@ impl Game<'_> {
         if self.screen != Screen::Mod {
             return None;
         }
-        let key = self.native_mod_screen_menu?;
+        let key = self.native_screen.menu?;
         (self.open_menu_key() == Some(key)).then_some(key)
     }
     /// Opens a mod sub-screen over the currently shown server menu container
@@ -5073,13 +5073,13 @@ impl Game<'_> {
             }
         }
         self.pad_clear_focus();
-        self.native_mod_screen_menu = Some(menu_key);
+        self.native_screen.menu = Some(menu_key);
         if replacing_sub {
             self.screen_state.observed = None;
         }
         self.apply_screen_with_mod_book(Screen::Mod, Some(owner));
         if !replacing_sub && self.mod_screen().is_some() {
-            self.native_replaced_screen = Some(ReplacedScreen::Stock(Screen::Inventory));
+            self.native_screen.replaced = Some(ReplacedScreen::Stock(Screen::Inventory));
         }
         self.mod_screen() == Some(mod_id)
     }
@@ -5092,7 +5092,8 @@ impl Game<'_> {
     /// The mod whose own screen is open, if one is (Escape, or another screen
     /// replacing it, closes it).
     pub(in crate::game) fn mod_screen(&self) -> Option<&str> {
-        self.native_mod_screen
+        self.native_screen
+            .screen
             .as_deref()
             .filter(|_| self.screen == Screen::Mod)
     }
@@ -5109,22 +5110,22 @@ impl Game<'_> {
         if self.mod_screen() != Some(mod_id) {
             return false;
         }
-        self.native_screen_pointer.grab = grab;
-        if grab != self.captured {
+        self.native_screen.pointer.grab = grab;
+        if grab != self.pointer.captured {
             self.capture(grab);
         }
-        if grab && !self.captured {
+        if grab && !self.pointer.captured {
             // Refused: the window keeps the wish for its focus.
-            self.regrab_on_refocus = true;
+            self.pointer.regrab_on_refocus = true;
         }
-        grab && self.captured
+        grab && self.pointer.captured
     }
     /// The motion of the grabbed pointer over mod `mod_id`'s own screen since
     /// it opened, summed, in the raw device units the world's mouse look turns
     /// by; it doesn't change while the pointer is free (read `cursor` then).
     /// None when `mod_id`'s screen is not open.
     pub(in crate::game) fn mod_screen_mouse_motion(&self, mod_id: &str) -> Option<[f64; 2]> {
-        (self.mod_screen() == Some(mod_id)).then(|| self.native_screen_pointer.motion())
+        (self.mod_screen() == Some(mod_id)).then(|| self.native_screen.pointer.motion())
     }
     /// Active Options page name (`"key_binds"`, `"controls"`, `"main"`, ...) when
     /// `Screen::Options` is open, or `None` otherwise.
@@ -5183,7 +5184,8 @@ impl Game<'_> {
     /// Where the mouse is, in GUI pixels: where a mod moves it (`set_pointer`) from the call on.
     pub(in crate::game) fn cursor(&self) -> [f32; 2] {
         let (x, y) = self
-            .pointer_request
+            .pointer
+            .request
             .get()
             .unwrap_or_else(|| self.cursor.input());
         [x, y]

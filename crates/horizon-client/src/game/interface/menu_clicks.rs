@@ -1124,15 +1124,14 @@ impl Game<'_> {
 
     /// A screen closed or lost its pointer: discard the unfinished click gesture.
     pub(super) fn reset_inventory_clicks(&mut self) {
-        self.inv_clicks.cancel_drag();
-        self.inv_drag = None;
-        self.last_inv_click = None;
+        self.inventory_clicks.clicks.cancel_drag();
+        self.inventory_clicks.drag = None;
+        self.inventory_clicks.last = None;
         // A fresh `AbstractContainerScreen` starts with no pending double
         // click and an empty `lastQuickMoved`.
-        self.inv_double_click = false;
-        self.last_quick_moved = None;
+        self.inventory_clicks.double_click = false;
+        self.inventory_clicks.last_quick_moved = None;
     }
-
     /// A sound a menu click made the player play (a bundle's insert or
     /// remove): `Entity.playSound` at the player.
     pub(super) fn player_menu_sound(&mut self, sound: &str) {

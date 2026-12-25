@@ -307,8 +307,8 @@ fn a_word_modifier_backspace_deletes_the_word_on_a_sign() {
     game.sign_input(None, Some("hello world"));
     // The quirk modifier on either platform, held physically only: Cmd
     // (Super) on macOS, Control elsewhere.
-    game.physical_keys.insert(KeyCode::SuperLeft);
-    game.physical_keys.insert(KeyCode::ControlLeft);
+    game.physical.keys.insert(KeyCode::SuperLeft);
+    game.physical.keys.insert(KeyCode::ControlLeft);
     game.sign_input(Some(KeyCode::Backspace), None);
     game.close_sign_editor();
 

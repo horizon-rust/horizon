@@ -1226,16 +1226,7 @@ struct Game<'a> {
     server_packs: server_packs::ServerPackState,
     /// `seenInsecureChatWarning` and its toast (game/network/insecure_chat.rs).
     insecure_chat: insecure_chat::InsecureChatWarning,
-    /// The link a chat click or client mod asks to open (`ConfirmLinkScreen`).
-    link_prompt: Option<String>,
-    /// A link queued by `ClientHost::open_url` from a read-only hook, opened as
-    /// `link_prompt` as soon as `&mut self` is available.
-    pending_mod_link: std::cell::RefCell<Option<String>>,
-    /// A command the player didn't type, waiting for their answer
-    /// (game/network/remote_chat.rs).
-    command_prompt: Option<remote_chat::CommandPrompt>,
-    /// A server's Code of Conduct to accept (game/interface/code_of_conduct.rs).
-    code_of_conduct: Option<code_of_conduct::Prompt>,
+    links: client_state::PendingPrompts,
     dialogs: dialogs::DialogState,
     /// Single player's server while it loads its world (`Minecraft.doWorldLoad`).
     integrated_starting: Option<integrated::Starting>,
@@ -1294,23 +1285,7 @@ struct Game<'a> {
     craft_size: usize,
     /// The crafting table the 3x3 grid belongs to (`CraftingMenu.access`).
     craft_table: Option<[i32; 3]>,
-    /// A quick craft drag over inventory slots: (button, game slots so far).
-    inv_drag: Option<(i32, Vec<usize>)>,
-    /// `AbstractContainerScreen`'s quick craft and skip-release state.
-    inv_clicks: horizon_client::container_screen::Clicks,
-    /// The Mouse Tweaks extra's drag and wheel (`tweaks`).
-    /// The wheel and hovered slot of `BundleMouseActions`.
-    bundle_mouse: bundles::BundleMouse,
-    /// The last inventory click, for the double click that gathers a stack.
-    last_inv_click: Option<(std::time::Instant, Option<usize>, bool)>,
-    /// The pending double click (`doubleclick`): its release gathers or
-    /// quick-moves (`mouseReleased`).
-    inv_double_click: bool,
-    /// `lastQuickMoved`: what the last Shift click moved, which a Shift
-    /// double click moves every stack of.
-    last_quick_moved: Option<ItemStack>,
-    /// The slot and tick of a shift-click the mods declined, so one physical click asks `menu_quick_move` once.
-    mod_quick_move_declined: Option<(usize, u64)>,
+    inventory_clicks: client_state::InventoryClicks,
     /// Open container block entity, if any.
     container: Option<(i32, i32, i32)>,
     /// The open container and the slots it had when it opened:
@@ -1333,59 +1308,17 @@ struct Game<'a> {
     /// The game mode; `creative` mirrors `mode == Creative`.
     mode: horizon_client::command::args::GameMode,
     keys: horizon_client::held::HeldKeys,
-    // Physical input is separate from remapped and toggled movement keys.
-    physical_keys: HashSet<KeyCode>,
-    /// Keys whose first press a mod cancelled (`key_mapping_pre`): their repeats are never held.
-    rejected_keys: HashSet<KeyCode>,
-    physical_buttons: HashSet<MouseButton>,
-    /// Buttons as the window reported them, before Ctrl-click right-click
-    /// emulation swaps Left for Right: what the physical-input queries read,
-    /// so a held Ctrl+Left reports Left (a cancelled press keeps its entry
-    /// until its release, unlike `physical_buttons`).
-    raw_physical_buttons: HashSet<MouseButton>,
-    agent_mouse_holds: [bool; 2],
-    drag_button: Option<MouseButton>,
-    /// Control + left click as a right click (macOS).
-    right_click_emulation: horizon_client_input::mouse::RightClickEmulation,
+    physical: client_state::PhysicalInput,
     left: bool,
     right: bool,
-    /// Hotbar slot whose current `key.use` hold was consumed by a block, entity, or
-    /// non-shield item interaction, suppressing the Legacy 1.8.9 sword-blocking pose
-    /// until `key.use` is released, a new press starts, the slot changes, or play ends.
-    legacy_block_suppressed: Option<usize>,
     cursor: GuiPointer,
     /// The cursor icon the window shows (`widgets::take_cursor` each frame).
     cursor_icon: horizon_client::widgets::Cursor,
-    captured: bool,
-    /// Native grab mode used by winit. Linux window managers can drop the
-    /// grab without a focus event, leaving `captured` true but stale.
-    capture_mode: Option<CursorGrabMode>,
-    /// The window held the pointer when it lost focus: the system lets a
-    /// grabbed pointer go with the focus, and a window that comes back still
-    /// wanting it takes it again (`MouseHandler.grabMouse`, whose grab
-    /// outlives the window's focus).
-    regrab_on_refocus: bool,
-    /// The `mouse_grab_pre` hook is firing for a grab in progress: a listener
-    /// that asks for the grab again does not fire it a second time.
-    mouse_grab_hook_active: bool,
+    pointer: client_state::PointerGrab,
     /// Only the local player owning keyboard and mouse changes the native pointer.
     keyboard_mouse: bool,
-    /// Offscreen rendering into a visible splitscreen window still accepts native input.
-    split_window: bool,
-    /// This view's corner in its shared window; cursor warps include the offset.
-    view_at: [u32; 2],
-    /// Splitscreen: what it draws over this player's view (its badge, questions, notices).
-    split_hud: split::Hud,
-    /// Splitscreen: this player's own Microsoft account session (one of the launcher's other
-    /// accounts), in place of the process's (P1's) for its connections and skin.
-    split_auth: Option<std::sync::Arc<horizon_client::auth::AuthSession>>,
+    split_view: client_state::SplitView,
     focused: bool,
-    /// The visible window of a game an agent started, until a person clicks into it: its
-    /// pointer grab stays inside the game as `--offscreen`'s does, so the person's pointer is
-    /// never taken, hidden or moved, and their keys and mouse don't reach the game.
-    unclaimed_window: bool,
-    /// The modifiers the person last held at it, applied at the claim (`held_modifiers`).
-    unclaimed_modifiers: Option<winit::event::Modifiers>,
     /// The window's last focus change during a scripted run, applied once the run ends.
     focus_after_run: Option<bool>,
     /// Whether the window currently accepts input method events.
@@ -1531,9 +1464,7 @@ struct Game<'a> {
     /// The last frame `render_with` presented was the startup loading overlay shown while a
     /// shader pack compiles, not the world: it doesn't count as a world frame.
     shader_overlay_frame: bool,
-    fps: f32,
-    fps_frames: u64,
-    fps_at: Instant,
+    performance: client_state::FrameCounters,
     ticks: u64,
     /// The sprite animation clock (`TextureManager.tick`): counts only the ticks the level
     /// runs normally, so `/tick freeze` holds it and `/tick step` moves it on.
@@ -2064,28 +1995,10 @@ struct Game<'a> {
     agent_control_on: bool,
     /// When an agent's last command came.
     agent_last: Option<Instant>,
-    frame_stats: horizon_client::control::FrameStats,
-    /// This thread's and all threads' allocation counts at the last rendered frame.
-    alloc_mark: Option<(
-        horizon_threads::alloc_count::Counts,
-        horizon_threads::alloc_count::Counts,
-    )>,
-    /// This play session's frame and tick times, for opt-in performance statistics.
-    perf: horizon_client::telemetry::Session,
-    /// Control replies waiting for a rendered frame or a benchmark deadline.
-    pending_screenshot: Option<pending_screenshot::Pending>,
-    /// `screenshot-sequence` while it runs.
-    screenshot_sequence: Option<screenshot_sequence::Sequence>,
-    /// `panorama`: the capture whose faces the renderer is drawing, those being written, and the
-    /// tickets mods ask about (`runtime/panorama.rs`).
-    panorama: Option<panorama::Capture>,
-    panorama_writing: Vec<panorama::Writing>,
-    panorama_tickets: panorama::Tickets,
+    capture: client_state::FrameCapture,
     export: Option<export::Session>,
     native_export: native_export::NativeExport,
     visual_offset: i64,
-    /// `render-capture DIR`: replied once the renderer wrote the scene.
-    pending_render_capture: Option<std::sync::mpsc::Sender<String>>,
     /// A remote `signedit` whose `OpenSignEditor` has not arrived yet: the
     /// sign position, the control reply to send when it opens, and when the
     /// click was sent (the reply times out rather than hanging).
@@ -2131,20 +2044,7 @@ struct Game<'a> {
     mod_phase: mod_api::__private::PhaseOwner,
     /// Private custom-book connection and placement state.
     native_net: native_net::NativeNet,
-    /// The stock screen a mod screen replaced or covers, or `None` over the world.
-    native_replaced_screen: Option<ReplacedScreen>,
-    /// The mod whose own screen is open (`Screen::Mod`).
-    native_mod_screen: Option<String>,
-    /// The server menu `(window_id, generation)` a mod's sub-screen opened over
-    /// (`mod_screen_open_over_menu`), so closing the sub-screen returns to its
-    /// container screen without closing the menu.
-    native_mod_screen_menu: Option<(i32, u64)>,
-    /// The menu that screen was over when the server closed it, detached
-    /// for its reads and title until the screen is removed
-    /// (`remote::DetachedMenu`).
-    mod_screen_detached_menu: Option<remote::DetachedMenu>,
-    /// The pointer grab a mod asked for on its own screen, and the motion since.
-    native_screen_pointer: native_hooks::ModScreenPointer,
+    native_screen: client_state::NativeScreen,
     /// Meshed sections waiting for an upload budget (Horizon settings).
     pending_uploads: horizon_client::streaming::PendingUploads,
     upload_pace: upload_pace::UploadPace,
@@ -2245,9 +2145,6 @@ struct Game<'a> {
     debug_paint: RefCell<horizon_client::debug_overlay::PaintCache>,
     /// The F3 overlay's last reading of the refresh rate, and when it was taken.
     debug_refresh: std::cell::Cell<Option<(Instant, Option<u32>)>>,
-    /// `Minecraft.gpuUtilization`: the last timed frame's GPU time over its
-    /// CPU time, in percent.
-    gpu_utilization: f64,
     /// GPU Culling's Auto mode: what it has decided from the frames' CPU and GPU times.
     gpu_culling_auto: horizon_client::autotune::GpuCullingAuto,
     /// Dynamic Resolution: the scale it has the world at (`frame_autotune`).
@@ -2291,8 +2188,6 @@ struct Game<'a> {
     saved_for_exit: bool,
     /// A mod's read-only screen hook can queue the primary client's quit.
     client_quit: std::cell::Cell<ClientQuit>,
-    /// Where a mod's screen hook moves the pointer next (`set_pointer`), in GUI pixels.
-    pointer_request: std::cell::Cell<Option<(f32, f32)>>,
     pending_save: Option<saving::ClosingSave>,
     /// File paths dropped onto the window during the current event-loop pass,
     /// flushed once in `idle` (`about_to_wait`) to `screen_files_dropped`.
@@ -2315,18 +2210,7 @@ struct Game<'a> {
     /// (`LocalPlayer.raycastHitResult`: a spear's `attack_range`), before the
     /// tick's number keys change it.
     tick_mob: Option<Option<(usize, f64, [f64; 3])>>,
-    /// Number keys queued by mods via `ClientHost::click_mapping`: FIFO, 64 per drain, 1,024 max.
-    hotbar_presses: horizon_client::input_queue::InputQueue<(u64, usize)>,
-    /// Physical keyboard/gamepad hotbar number keys (`keyHotbarSlots[i].consumeClick`):
-    /// `Minecraft.handleKeybinds` visits slots `0..9` in ascending order, at most once per slot
-    /// per tick.
-    physical_hotbar_presses: horizon_client::input_queue::HotbarQueue,
-    /// Shared arrival order for physical and mod clicks.
-    hotbar_seq: u64,
-    physical_hotbar_stamps: [std::collections::VecDeque<u64>; 9],
-    /// Set while a mod's `ClientHost::click_mapping` runs `key_pressed`: its number keys
-    /// queue into `hotbar_presses` instead of `physical_hotbar_presses`.
-    mod_hotbar_click: bool,
+    hotbar: hand::HotbarInput,
     /// Temporary override during `pick_tick_targets`' extended entity occlusion ray.
     entity_reach_override: std::cell::Cell<Option<f64>>,
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
@@ -8561,16 +8445,16 @@ impl Game<'_> {
             return;
         }
         let input = &mut self.pack_load.preview_input;
-        input.keys.extend(self.physical_keys.drain());
-        input.buttons.extend(self.physical_buttons.drain());
+        input.keys.extend(self.physical.keys.drain());
+        input.buttons.extend(self.physical.buttons.drain());
         self.keys.clear();
         self.native_input.mappings.release_all();
         self.debug_keys.reset();
         self.left = false;
         self.right = false;
-        self.drag_button = None;
+        self.physical.drag_button = None;
         self.dragging = false;
-        self.inv_clicks.cancel_drag();
+        self.inventory_clicks.clicks.cancel_drag();
         self.mouse = Default::default();
     }
 
@@ -8606,7 +8490,7 @@ impl Game<'_> {
     }
 
     fn render(&mut self) -> Result<bool> {
-        if self.screenshot_sequence.is_some() {
+        if self.capture.screenshot_sequence.is_some() {
             return self.render_sequence_frame();
         }
         self.render_frame()
@@ -8966,7 +8850,7 @@ impl Game<'_> {
                 // The stock overlay takes input again: let go of what was pressed
                 // while it was hidden (`KeyMapping.releaseAll`).
                 self.keys.clear();
-                self.physical_keys.clear();
+                self.physical.keys.clear();
                 self.left = false;
                 self.right = false;
             }
@@ -10252,7 +10136,8 @@ impl Game<'_> {
     }
 
     fn frame_timing(&self) -> Option<horizon_client::gfx::pack_uniforms::FrameTiming> {
-        self.screenshot_sequence
+        self.capture
+            .screenshot_sequence
             .as_ref()
             .map(screenshot_sequence::Sequence::timing)
             .or_else(|| self.export.as_ref().map(export::Session::timing))
@@ -10417,10 +10302,10 @@ impl Game<'_> {
         }
         if let WindowEvent::Focused(false) = event {
             self.modifiers = winit::keyboard::ModifiersState::empty();
-            self.physical_keys.clear();
-            self.physical_buttons.clear();
-            self.raw_physical_buttons.clear();
-            self.drag_button = None;
+            self.physical.keys.clear();
+            self.physical.buttons.clear();
+            self.physical.raw_buttons.clear();
+            self.physical.drag_button = None;
             if let Some(title) = &mut self.title {
                 title.release();
             }
@@ -10614,7 +10499,7 @@ impl Game<'_> {
         {
             self.displace_pending_replay(mod_api::ReplayError::Unavailable);
             self.pending_entry = None;
-            self.perf.cancel_world_opening();
+            self.performance.perf.cancel_world_opening();
             return true;
         }
         if (entering || self.integrated_starting.is_some())
@@ -10650,7 +10535,7 @@ impl Game<'_> {
                 if !self.settings.quit_shortcuts
                     && horizon_client::input::is_quit_shortcut_down(
                         self.modifiers,
-                        &self.physical_keys,
+                        &self.physical.keys,
                     )
                 {
                     return;
@@ -10881,7 +10766,7 @@ impl Game<'_> {
                 if !self.settings.quit_shortcuts
                     && horizon_client::input::is_quit_shortcut_down(
                         self.modifiers,
-                        &self.physical_keys,
+                        &self.physical.keys,
                     )
                 {
                     return Ok(None);
@@ -10929,7 +10814,7 @@ impl Game<'_> {
             // A held pointer goes with the focus, wherever the
             // system keeps the grab: the window asks for it back
             // when the focus returns (`regrab_on_refocus`).
-            let held = self.captured;
+            let held = self.pointer.captured;
             if self.control.is_none() {
                 self.keys.clear();
                 // Latched sneak/sprint live in `toggles`, not in the
@@ -10956,7 +10841,7 @@ impl Game<'_> {
                 self.right = false;
                 self.capture(false);
             }
-            self.regrab_on_refocus |= held;
+            self.pointer.regrab_on_refocus |= held;
         }
     }
 
@@ -11091,8 +10976,8 @@ impl Game<'_> {
         // tells: the top one hears the wheel, as the click arms below pick it, and
         // nothing behind it does.
         if self.prompt_open() {
-            if self.command_prompt.is_some() || self.link_prompt.is_some() {
-            } else if self.code_of_conduct.is_some() {
+            if self.links.command.is_some() || self.links.link.is_some() {
+            } else if self.links.code_of_conduct.is_some() {
                 self.code_of_conduct_scroll(d);
             } else if self.server_packs.prompt.is_none() {
                 self.dialog_scroll(d);
@@ -11209,15 +11094,15 @@ impl Game<'_> {
         button: MouseButton,
     ) -> Result<()> {
         let left_press = state == ElementState::Pressed && button == MouseButton::Left;
-        if self.command_prompt.is_some() {
+        if self.links.command.is_some() {
             if left_press {
                 self.command_prompt_click();
             }
-        } else if self.link_prompt.is_some() {
+        } else if self.links.link.is_some() {
             if left_press {
                 self.link_prompt_click();
             }
-        } else if self.code_of_conduct.is_some() {
+        } else if self.links.code_of_conduct.is_some() {
             if left_press {
                 self.code_of_conduct_click()?;
             }
@@ -11469,7 +11354,7 @@ impl Game<'_> {
     }
 
     fn dispatch_play_button(&mut self, button: MouseButton, pressed: bool) -> Result<()> {
-        if pressed && !self.captured {
+        if pressed && !self.pointer.captured {
             // `MouseHandler.onButton`: a press with no
             // screen open grabs the mouse.
             self.capture_vanilla_grab();
@@ -11477,7 +11362,7 @@ impl Game<'_> {
         }
         let input = horizon_client::keybinds::mouse_name(button);
         if self.key_mapping_canceled(Some(input.as_str()), pressed) {
-            self.physical_buttons.remove(&button);
+            self.physical.buttons.remove(&button);
             return Ok(());
         }
         // MouseHandler.onButton: `KeyMapping.set(mouseKey, pressed)`
@@ -11534,20 +11419,20 @@ impl Game<'_> {
             {
                 self.death_confirm_answer(false)?;
             }
-        } else if self.command_prompt.is_some() {
+        } else if self.links.command.is_some() {
             if event.state == ElementState::Pressed
                 && let PhysicalKey::Code(key) = event.physical_key
             {
                 self.command_prompt_key(key);
             }
-        } else if self.link_prompt.is_some() {
+        } else if self.links.link.is_some() {
             // ConfirmScreen.keyPressed: Escape answers no.
             if event.state == ElementState::Pressed
                 && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
             {
                 self.answer_link_prompt(false);
             }
-        } else if self.code_of_conduct.is_some() {
+        } else if self.links.code_of_conduct.is_some() {
             // CodeOfConductScreen.shouldCloseOnEsc is false: no key leaves the screen.
             return Ok(());
         } else if self.server_packs.prompt.is_some() {
@@ -11909,7 +11794,7 @@ impl Game<'_> {
         self.poll_panorama();
         self.complete_screenshot_result();
         if let Some(result) = self.renderer.as_mut().and_then(|r| r.capture_result.take())
-            && let Some(reply) = self.pending_render_capture.take()
+            && let Some(reply) = self.capture.render.take()
         {
             let value = result.unwrap_or_else(|e| serde_json::json!({ "error": e }));
             let _ = reply.send(value.to_string());
@@ -11966,7 +11851,8 @@ impl Game<'_> {
                     );
                 }
                 if let Some(&gpu) = r.gpu_times.last() {
-                    self.gpu_utilization = f64::from(gpu) * 100.0 / f64::from(ms(cpu).max(0.001));
+                    self.performance.gpu_utilization =
+                        f64::from(gpu) * 100.0 / f64::from(ms(cpu).max(0.001));
                 }
                 let settled = self.screen == Screen::Playing && !self.streaming.terrain_loading();
                 if !exporting && let Some(presented) = presented_elapsed {
@@ -12007,19 +11893,20 @@ impl Game<'_> {
                 // frame time below, so they are recorded with it — all skipped
                 // together for the first frame after a Suspended/Occluded gap.
                 if presented_elapsed.is_some() {
-                    self.frame_stats.record_cpu(ms(cpu));
+                    self.performance.frame_stats.record_cpu(ms(cpu));
                     let render = r.last_encode;
-                    self.frame_stats.record_phases([
+                    self.performance.frame_stats.record_phases([
                         ms(updated - now),
                         ms(ticked - updated),
                         ms(ticked.elapsed().saturating_sub(r.last_wait + render)),
                         ms(render),
                     ]);
-                    self.frame_stats
+                    self.performance
+                        .frame_stats
                         .record_block_entities(r.static_block_entity_frame_stats());
                 }
             }
-            self.frame_stats.record_gpu(&r.gpu_times);
+            self.performance.frame_stats.record_gpu(&r.gpu_times);
             r.gpu_times.clear();
         }
         perf_times
@@ -12033,7 +11920,9 @@ impl Game<'_> {
         frame_spans: &[spans::Span],
     ) {
         if let Some(presented) = presented_elapsed {
-            self.frame_stats.record(presented.as_secs_f32() * 1000.0);
+            self.performance
+                .frame_stats
+                .record(presented.as_secs_f32() * 1000.0);
             if let Some((cpu, gpu)) = perf_times {
                 self.record_perf_frame(presented.as_secs_f32() * 1000.0, cpu, gpu, frame_spans);
             }
@@ -12054,7 +11943,7 @@ impl Game<'_> {
             );
         }
         if self.title.is_some() {
-            self.perf.title_shown();
+            self.performance.perf.title_shown();
         }
         if self.title.is_none()
             && self.screen == Screen::Playing
@@ -12062,7 +11951,8 @@ impl Game<'_> {
             && !self.shader_overlay_frame
         {
             if let Some(presented) = presented_elapsed {
-                self.perf
+                self.performance
+                    .perf
                     .frame(presented.as_secs_f32() * 1000.0, frame_spans);
             }
             if startup::filling() {
@@ -12082,12 +11972,13 @@ impl Game<'_> {
             self.world_frames += 1;
         }
         self.frames += 1;
-        self.fps_frames += 1;
+        self.performance.sample_frames += 1;
         horizon_client::crash::debug_crash_tick();
-        if self.fps_at.elapsed() >= Duration::from_secs(1) {
-            self.fps = self.fps_frames as f32 / self.fps_at.elapsed().as_secs_f32();
-            self.fps_frames = 0;
-            self.fps_at = Instant::now();
+        if self.performance.sample_at.elapsed() >= Duration::from_secs(1) {
+            self.performance.fps = self.performance.sample_frames as f32
+                / self.performance.sample_at.elapsed().as_secs_f32();
+            self.performance.sample_frames = 0;
+            self.performance.sample_at = Instant::now();
         }
         if self.options.frames.is_some_and(|f| self.frames >= f)
             || self
@@ -12271,10 +12162,7 @@ impl<'a> Game<'a> {
             frame_attempted: render_settings::FrameAttempt::default(),
             server_packs: Default::default(),
             insecure_chat: Default::default(),
-            link_prompt: None,
-            pending_mod_link: std::cell::RefCell::new(None),
-            command_prompt: None,
-            code_of_conduct: None,
+            links: Default::default(),
             dialogs: Default::default(),
             integrated_starting: None,
             world_renderer_ready: false,
@@ -12314,13 +12202,7 @@ impl<'a> Game<'a> {
             craft_grid: vec![None; 9],
             craft_size: 2,
             craft_table: None,
-            inv_drag: None,
-            bundle_mouse: Default::default(),
-            inv_clicks: Default::default(),
-            last_inv_click: None,
-            inv_double_click: false,
-            last_quick_moved: None,
-            mod_quick_move_declined: None,
+            inventory_clicks: Default::default(),
             container: None,
             open_container_slots: None,
             station: None,
@@ -12337,30 +12219,15 @@ impl<'a> Game<'a> {
                 horizon_client::command::args::GameMode::Survival
             },
             keys: Default::default(),
-            physical_keys: HashSet::new(),
-            rejected_keys: HashSet::new(),
-            physical_buttons: HashSet::new(),
-            raw_physical_buttons: HashSet::new(),
-            agent_mouse_holds: [false; 2],
-            drag_button: None,
-            right_click_emulation: Default::default(),
+            physical: Default::default(),
             left: false,
             right: false,
-            legacy_block_suppressed: None,
             cursor: GuiPointer::default(),
             cursor_icon: horizon_client::widgets::Cursor::Arrow,
-            captured: false,
-            capture_mode: None,
-            regrab_on_refocus: false,
-            mouse_grab_hook_active: false,
+            pointer: Default::default(),
             keyboard_mouse: true,
-            split_window: false,
-            view_at: [0, 0],
-            split_hud: Default::default(),
-            split_auth: None,
+            split_view: Default::default(),
             focused: true,
-            unclaimed_window: false,
-            unclaimed_modifiers: None,
             focus_after_run: None,
             ime_allowed: false,
             ime_area: None,
@@ -12437,9 +12304,7 @@ impl<'a> Game<'a> {
             item_level_cache: Default::default(),
             world_frames: 0,
             shader_overlay_frame: false,
-            fps: 0.0,
-            fps_frames: 0,
-            fps_at: now,
+            performance: client_state::FrameCounters::new(now),
             ticks: 0,
             texture_ticks: 0,
             error: None,
@@ -12722,18 +12587,10 @@ impl<'a> Game<'a> {
             control: None,
             agent_control_on: false,
             agent_last: None,
-            frame_stats: Default::default(),
-            alloc_mark: None,
-            perf: Default::default(),
-            pending_screenshot: None,
-            screenshot_sequence: None,
-            panorama: None,
-            panorama_writing: Vec::new(),
-            panorama_tickets: Default::default(),
+            capture: Default::default(),
             export: None,
             native_export: native_export::NativeExport::default(),
             visual_offset: 0,
-            pending_render_capture: None,
             pending_sign_edit: None,
             pending_bench: None,
             flight: None,
@@ -12769,11 +12626,7 @@ impl<'a> Game<'a> {
             native_configs: Default::default(),
             mod_phase,
             native_net: Default::default(),
-            native_replaced_screen: None,
-            native_mod_screen: None,
-            native_mod_screen_menu: None,
-            mod_screen_detached_menu: None,
-            native_screen_pointer: Default::default(),
+            native_screen: Default::default(),
             sky_darken_memo: Default::default(),
             water_plane_memo: Default::default(),
             water_plane_scan: Default::default(),
@@ -12812,7 +12665,6 @@ impl<'a> Game<'a> {
             debug_columns: Default::default(),
             debug_paint: Default::default(),
             debug_refresh: Default::default(),
-            gpu_utilization: 0.0,
             gpu_culling_auto: horizon_client::autotune::GpuCullingAuto::with_integrated(
                 horizon_client::gfx::adapter().is_some_and(|a| a.kind == "integrated"),
             ),
@@ -12836,7 +12688,6 @@ impl<'a> Game<'a> {
             text_selection: Default::default(),
             saved_for_exit: false,
             client_quit: std::cell::Cell::new(ClientQuit::Running),
-            pointer_request: std::cell::Cell::new(None),
             pending_save: None,
             pending_dropped_files: Vec::new(),
             server_tick_deadline: None,
@@ -12845,13 +12696,7 @@ impl<'a> Game<'a> {
             forced_hit: None,
             tick_hit: Default::default(),
             tick_mob: None,
-            hotbar_presses: horizon_client::input_queue::InputQueue::new(hand::HOTBAR_PRESSES),
-            physical_hotbar_presses: horizon_client::input_queue::HotbarQueue::new(
-                hand::PHYSICAL_HOTBAR_PRESSES,
-            ),
-            hotbar_seq: 0,
-            physical_hotbar_stamps: std::array::from_fn(|_| Default::default()),
-            mod_hotbar_click: false,
+            hotbar: Default::default(),
             entity_reach_override: std::cell::Cell::new(None),
             client_targeting: Default::default(),
             guest_use: None,

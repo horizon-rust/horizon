@@ -590,8 +590,8 @@ impl Game<'_> {
         self.reset_replay_difficulty();
         self.remote_close_local();
         self.close_dialogs();
-        self.link_prompt = None;
-        self.command_prompt = None;
+        self.links.link = None;
+        self.links.command = None;
         self.server_packs.prompt = None;
         self.book = None;
         self.sign_edit = None;
@@ -1160,7 +1160,7 @@ impl Game<'_> {
         if standalone {
             // The replay's synthetic connection goes: no detached menu
             // from it may outlive it.
-            self.mod_screen_detached_menu = None;
+            self.native_screen.detached_menu = None;
             if let Some(mut remote) = self.remote.take() {
                 remote.session.disconnect();
             }

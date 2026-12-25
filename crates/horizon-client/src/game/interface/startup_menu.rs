@@ -193,11 +193,11 @@ impl StartupMenu {
             None => game.title = None,
         }
         game.pending_entry = self.pending.take();
-        game.perf = std::mem::take(&mut self.perf);
+        game.performance.perf = std::mem::take(&mut self.perf);
         game.mod_jobs = std::mem::take(&mut self.mod_jobs);
         game.cursor = self.cursor;
         game.modifiers = self.modifiers;
-        game.physical_keys = std::mem::take(&mut self.physical_keys);
+        game.physical.keys = std::mem::take(&mut self.physical_keys);
         game.clipboard = std::mem::take(&mut self.clipboard);
         game.text_selection = std::mem::take(&mut self.selection);
         game.narrator_toast = self

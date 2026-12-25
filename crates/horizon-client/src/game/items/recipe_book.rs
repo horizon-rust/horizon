@@ -2919,9 +2919,9 @@ mod quirk_tests {
         game.recipe_ui.search = Some(search);
         game.modifiers = winit::keyboard::ModifiersState::empty();
         if cfg!(target_os = "macos") {
-            game.physical_keys.insert(KeyCode::SuperLeft);
+            game.physical.keys.insert(KeyCode::SuperLeft);
         } else {
-            game.physical_keys.insert(KeyCode::ControlLeft);
+            game.physical.keys.insert(KeyCode::ControlLeft);
         }
         game.recipe_key_code(PhysicalKey::Code(KeyCode::Backspace), None);
         assert_eq!(game.recipe_ui.search.as_ref().unwrap().value, "hello ");

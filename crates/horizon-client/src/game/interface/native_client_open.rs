@@ -29,10 +29,10 @@ impl Game<'_> {
         if !self.can_open_desktop() || !horizon_client::desktop::valid_web_url(url) {
             return false;
         }
-        if self.link_prompt.is_some() || self.screen == Screen::ConfirmLink {
+        if self.links.link.is_some() || self.screen == Screen::ConfirmLink {
             return false;
         }
-        let mut pending = self.pending_mod_link.borrow_mut();
+        let mut pending = self.links.mod_link.borrow_mut();
         if pending.is_some() {
             return false;
         }
@@ -43,16 +43,16 @@ impl Game<'_> {
     /// Opens a link prompt queued by `ClientHost::open_url`, releasing pointer grab
     /// so the player can click Yes, Copy to Clipboard, or No.
     pub(in crate::game) fn apply_pending_mod_link(&mut self) {
-        let Some(url) = self.pending_mod_link.borrow_mut().take() else {
+        let Some(url) = self.links.mod_link.borrow_mut().take() else {
             return;
         };
-        if self.link_prompt.is_some() || self.screen == Screen::ConfirmLink {
+        if self.links.link.is_some() || self.screen == Screen::ConfirmLink {
             return;
         }
         if self.open_screen_overlay("link_prompt", |game| {
             // Gui.setScreen: KeyMapping.releaseAll, so held movement keys don't keep moving the player.
             game.keys.clear();
-            game.link_prompt = Some(url);
+            game.links.link = Some(url);
         }) {
             self.capture(false);
         }
@@ -154,8 +154,8 @@ mod tests {
     fn open_url_shows_confirm_link_for_http_and_https_and_refuses_other_urls_and_servers() {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
             game.options.headless = false;
-            game.link_prompt = None;
-            game.pending_mod_link.borrow_mut().take();
+            game.links.link = None;
+            game.links.mod_link.borrow_mut().take();
             let host: &dyn ClientHost = game;
 
             // Non-http(s) and malformed URLs are refused without queueing a prompt.
@@ -170,7 +170,7 @@ mod tests {
             ] {
                 assert!(!host.open_url(bad), "{bad}");
             }
-            assert!(game.pending_mod_link.borrow().is_none());
+            assert!(game.links.mod_link.borrow().is_none());
 
             // Valid https URL queues the confirmation prompt even if chat links are disabled.
             game.settings.chat_links = false;
@@ -180,16 +180,13 @@ mod tests {
             assert!(!(game as &dyn ClientHost).open_url("https://example.com/other"));
 
             game.apply_pending_mod_link();
-            assert_eq!(
-                game.link_prompt.as_deref(),
-                Some("https://example.com/wiki")
-            );
+            assert_eq!(game.links.link.as_deref(), Some("https://example.com/wiki"));
             // A second request while the confirmation screen is open is refused.
             assert!(!(game as &dyn ClientHost).open_url("http://example.com/third"));
 
             // Dismissing via No clears the prompt and allows another request.
             game.answer_link_prompt(false);
-            assert!(game.link_prompt.is_none());
+            assert!(game.links.link.is_none());
 
             // The server-link confirmation screen (`Screen::ConfirmLink`) also blocks stacking.
             let prev_screen = game.screen;
@@ -205,7 +202,7 @@ mod tests {
             assert!((game as &dyn ClientHost).open_url("http://example.com/donate"));
             game.apply_pending_mod_link();
             assert_eq!(
-                game.link_prompt.as_deref(),
+                game.links.link.as_deref(),
                 Some("http://example.com/donate")
             );
             assert!(!game.keys.raw(&winit::keyboard::KeyCode::KeyW));

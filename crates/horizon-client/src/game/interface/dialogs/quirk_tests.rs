@@ -48,9 +48,9 @@ fn a_word_modifier_backspace_deletes_the_word_on_a_dialog_input() {
     });
     game.modifiers = winit::keyboard::ModifiersState::empty();
     if cfg!(target_os = "macos") {
-        game.physical_keys.insert(KeyCode::SuperLeft);
+        game.physical.keys.insert(KeyCode::SuperLeft);
     } else {
-        game.physical_keys.insert(KeyCode::ControlLeft);
+        game.physical.keys.insert(KeyCode::ControlLeft);
     }
     let open = game.dialogs.open.as_mut().expect("the dialog opened");
     open.focus = Some(0);

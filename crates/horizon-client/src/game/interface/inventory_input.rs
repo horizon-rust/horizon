@@ -115,7 +115,7 @@ impl Game<'_> {
     }
     /// Remembers the mod slot a press landed on, for its release.
     pub(in crate::game) fn note_extra_press(&mut self, slot: Option<usize>) {
-        if self.inv_clicks.quick_crafting().is_some() {
+        if self.inventory_clicks.clicks.quick_crafting().is_some() {
             return;
         }
         let pressed = self.extra_slot_identity(slot);
@@ -147,7 +147,7 @@ impl Game<'_> {
         self.direct_craft_stop();
         // A new press is a new physical click: the mods may be asked again (the guard only
         // stops the fallbacks of one press from asking twice).
-        self.mod_quick_move_declined = None;
+        self.inventory_clicks.mod_quick_move_declined = None;
         if self.mod_browser_press(right) {
             return;
         }
@@ -155,11 +155,11 @@ impl Game<'_> {
         // AbstractContainerScreen starts a drag or chooses an outside slot.
         // Toggling it can move the inventory under the pointer before release.
         if self.recipe_book_click(right) {
-            self.inv_clicks.skip_release();
+            self.inventory_clicks.clicks.skip_release();
             return;
         }
         if self.native_screen_press(right) {
-            self.inv_clicks.skip_release();
+            self.inventory_clicks.clicks.skip_release();
             return;
         }
         let (slot, outside) = self.inventory_target();
@@ -168,20 +168,20 @@ impl Game<'_> {
         // the container, and the double click is the same slot and button
         // within 250 ms. A click outside records no slot, ending the chain.
         let double = horizon_client::container_screen::double_click(
-            &mut self.last_inv_click,
+            &mut self.inventory_clicks.last,
             slot,
             right,
             std::time::Instant::now(),
         );
         // mouseClicked: `doubleclick` is the same slot and button again; it
         // sticks until the release decides what the chain does.
-        self.inv_double_click = double
+        self.inventory_clicks.double_click = double
             && !slot.is_some_and(|slot| {
                 self.shows_inventory_extra_slots() && Self::is_inventory_extra_slot(slot)
             });
         let shift = self.has_shift_down();
         let target = Target::of(slot, outside);
-        let input = self.inv_clicks.press(
+        let input = self.inventory_clicks.clicks.press(
             &target,
             Self::screen_button(right),
             self.carried.is_none(),
@@ -193,8 +193,8 @@ impl Game<'_> {
             // starts a drag whose release drops it.
             match input {
                 Some(input) => self.throw_click(right, input),
-                None if self.inv_clicks.quick_crafting().is_some() => {
-                    self.inv_drag = Some((i32::from(right), Vec::new()));
+                None if self.inventory_clicks.clicks.quick_crafting().is_some() => {
+                    self.inventory_clicks.drag = Some((i32::from(right), Vec::new()));
                 }
                 None => {}
             }
@@ -209,7 +209,7 @@ impl Game<'_> {
             // stack it moves. The hotkeyless sequence's second press has no
             // Shift and leaves `lastQuickMoved` for the release.
             if input == Some(Input::QuickMove) || (self.carried.is_some() && !double) {
-                self.last_quick_moved = self.slot_view(slot);
+                self.inventory_clicks.last_quick_moved = self.slot_view(slot);
             }
         }
         if let Some(slot) = slot
@@ -225,9 +225,9 @@ impl Game<'_> {
                 // empty on a Shift press: a release with nothing spread is `mouseReleased`'s
                 // click on the hovered slot (Pickup, or QuickMove under Shift).
                 if !shift && !display && self.quick_craft_accepts(slot, ty, 0) {
-                    self.inv_drag = Some((ty, vec![slot]));
+                    self.inventory_clicks.drag = Some((ty, vec![slot]));
                 } else {
-                    self.inv_drag = Some((ty, Vec::new()));
+                    self.inventory_clicks.drag = Some((ty, Vec::new()));
                 }
                 return;
             }
@@ -239,8 +239,8 @@ impl Game<'_> {
                 Some(input) => {
                     self.click_open_inventory(slot, i32::from(right), input);
                 }
-                None if self.inv_clicks.quick_crafting().is_some() => {
-                    self.inv_drag = Some((i32::from(right), Vec::new()));
+                None if self.inventory_clicks.clicks.quick_crafting().is_some() => {
+                    self.inventory_clicks.drag = Some((i32::from(right), Vec::new()));
                 }
                 None => {}
             }
@@ -263,7 +263,7 @@ impl Game<'_> {
     }
     /// Mouse movement while a quick craft drag is running.
     pub(super) fn inventory_drag_move(&mut self) {
-        let Some((ty, slots)) = self.inv_drag.clone() else {
+        let Some((ty, slots)) = self.inventory_clicks.drag.clone() else {
             return;
         };
         let Some(r) = self.renderer.as_ref() else {
@@ -278,7 +278,7 @@ impl Game<'_> {
             && slot < Creative::DISPLAY
             && !slots.contains(&slot)
             && self.quick_craft_accepts(slot, ty, slots.len())
-            && let Some((_, slots)) = self.inv_drag.as_mut()
+            && let Some((_, slots)) = self.inventory_clicks.drag.as_mut()
         {
             slots.push(slot);
         }
@@ -337,7 +337,7 @@ impl Game<'_> {
     pub(super) fn press_modifier_key(&mut self, key: KeyCode, down: bool) {
         horizon_client_input::modifiers::set_key(
             &mut self.modifiers,
-            &mut self.physical_keys,
+            &mut self.physical.keys,
             key,
             down,
         );
@@ -455,11 +455,15 @@ impl Game<'_> {
         use horizon_client::container_screen::{Release, Target};
         use horizon_client::menu::Input;
         let (slot, outside) = self.inventory_target();
-        let dragged = self.inv_drag.as_ref().is_some_and(|(_, s)| !s.is_empty());
+        let dragged = self
+            .inventory_clicks
+            .drag
+            .as_ref()
+            .is_some_and(|(_, s)| !s.is_empty());
         if self.extra_release_refused(slot, dragged) {
-            self.inv_drag = None;
-            self.inv_double_click = false;
-            self.inv_clicks.skip_release();
+            self.inventory_clicks.drag = None;
+            self.inventory_clicks.double_click = false;
+            self.inventory_clicks.clicks.skip_release();
             return;
         }
         // mouseReleased's double click: on the release ending the chain, a
@@ -467,18 +471,18 @@ impl Game<'_> {
         // item in this container (the hotkeyless sequence's second press
         // has no Shift and left `lastQuickMoved`), without Shift the click
         // gathers the hovered stack (#20651).
-        if self.inv_double_click
+        if self.inventory_clicks.double_click
             && !right
             && !outside
             && let Some(slot) = slot
             && !(self.shows_inventory_extra_slots() && Self::is_inventory_extra_slot(slot))
             && self.pick_all_allowed(slot)
         {
-            self.inv_double_click = false;
-            self.inv_drag = None;
-            self.inv_clicks.skip_release();
+            self.inventory_clicks.double_click = false;
+            self.inventory_clicks.drag = None;
+            self.inventory_clicks.clicks.skip_release();
             if self.has_shift_down() {
-                if let Some(moved) = self.last_quick_moved.clone() {
+                if let Some(moved) = self.inventory_clicks.last_quick_moved.clone() {
                     // The creative screen clicks its own menu, on a server too.
                     if self.remote.is_some() && self.screen != Screen::Creative {
                         self.remote_quick_move_all(slot, &moved);
@@ -497,7 +501,7 @@ impl Game<'_> {
             }
             return;
         }
-        let release = self.inv_clicks.release(
+        let release = self.inventory_clicks.clicks.release(
             &Target::of(slot, outside),
             Self::screen_button(right),
             self.carried.is_none(),
@@ -508,12 +512,12 @@ impl Game<'_> {
         match (release, Target::of(slot, outside)) {
             (Release::QuickCraft, _) => self.inventory_release(),
             (Release::Click(input), Target::Outside) => {
-                self.inv_drag = None;
+                self.inventory_clicks.drag = None;
                 self.throw_click(right, input);
             }
-            (Release::Click(input), Target::Slot(slot)) if self.inv_drag.is_some() => {
+            (Release::Click(input), Target::Slot(slot)) if self.inventory_clicks.drag.is_some() => {
                 // The drag never reached a slot: a plain click where it ends.
-                self.inv_drag = None;
+                self.inventory_clicks.drag = None;
                 if !self.click_open_inventory(Some(slot), i32::from(right), input) {
                     self.click_inventory(right);
                 }
@@ -521,7 +525,7 @@ impl Game<'_> {
                     self.container_changed(key);
                 }
             }
-            _ => self.inv_drag = None,
+            _ => self.inventory_clicks.drag = None,
         }
     }
     /// A press of the pick block button (`keyPickItem`, the middle button by
@@ -533,8 +537,8 @@ impl Game<'_> {
     pub(super) fn inventory_pick_press(&mut self) {
         use horizon_client::container_screen::{Button, Target};
         let (slot, outside) = self.inventory_target();
-        let was_crafting = self.inv_clicks.quick_crafting().is_some();
-        let input = self.inv_clicks.press(
+        let was_crafting = self.inventory_clicks.clicks.quick_crafting().is_some();
+        let input = self.inventory_clicks.clicks.press(
             &Target::of(slot, outside),
             Button::Middle,
             self.carried.is_none(),
@@ -546,12 +550,14 @@ impl Game<'_> {
             (Some(input), Some(slot)) if !outside => {
                 self.click_open_inventory(Some(slot), 2, input);
             }
-            (None, _) if !was_crafting && self.inv_clicks.quick_crafting().is_some() => {
+            (None, _)
+                if !was_crafting && self.inventory_clicks.clicks.quick_crafting().is_some() =>
+            {
                 // Item tab display slots take no drags.
                 let first = slot.filter(|&s| {
                     s != 200 && s < Creative::DISPLAY && self.quick_craft_accepts(s, 2, 0)
                 });
-                self.inv_drag = Some((2, first.into_iter().collect()));
+                self.inventory_clicks.drag = Some((2, first.into_iter().collect()));
             }
             _ => {}
         }
@@ -562,8 +568,12 @@ impl Game<'_> {
     pub(super) fn inventory_pick_release(&mut self) {
         use horizon_client::container_screen::{Button, Release, Target};
         let (slot, outside) = self.inventory_target();
-        let dragged = self.inv_drag.as_ref().is_some_and(|(_, s)| !s.is_empty());
-        let release = self.inv_clicks.release(
+        let dragged = self
+            .inventory_clicks
+            .drag
+            .as_ref()
+            .is_some_and(|(_, s)| !s.is_empty());
+        let release = self.inventory_clicks.clicks.release(
             &Target::of(slot, outside),
             Button::Middle,
             self.carried.is_none(),
@@ -574,16 +584,16 @@ impl Game<'_> {
         match (release, slot) {
             (Release::QuickCraft, _) => self.inventory_release(),
             (Release::Click(input), Some(slot)) if !outside => {
-                self.inv_drag = None;
+                self.inventory_clicks.drag = None;
                 self.click_open_inventory(Some(slot), 2, input);
             }
-            _ => self.inv_drag = None,
+            _ => self.inventory_clicks.drag = None,
         }
     }
     /// Mouse release: finishes a quick craft drag (one slot is a plain click).
     pub(super) fn inventory_release(&mut self) {
         use horizon_client::menu::Input;
-        let Some((ty, slots)) = self.inv_drag.take() else {
+        let Some((ty, slots)) = self.inventory_clicks.drag.take() else {
             return;
         };
         if slots.len() == 1 {

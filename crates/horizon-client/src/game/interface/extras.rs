@@ -47,7 +47,7 @@ impl Game<'_> {
     pub(super) fn reconcile_export_mouse_buttons(&mut self, held_elsewhere: [bool; 2]) {
         release_raw_mouse_buttons(
             &mut self.extras.mouse,
-            &self.physical_buttons,
+            &self.physical.buttons,
             held_elsewhere,
         );
     }

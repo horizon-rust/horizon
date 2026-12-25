@@ -374,7 +374,7 @@ impl Game<'_> {
             ),
         };
         self.open_screen_overlay("command_prompt", |game| {
-            game.command_prompt = Some(CommandPrompt {
+            game.links.command = Some(CommandPrompt {
                 command: command.to_owned(),
                 message,
                 accept,
@@ -388,7 +388,7 @@ impl Game<'_> {
 
     /// The command just clicked left this screen: if it asks, no returns there.
     pub(super) fn command_prompt_returns_to(&mut self, behind: Behind) {
-        if let Some(prompt) = self.command_prompt.as_mut() {
+        if let Some(prompt) = self.links.command.as_mut() {
             prompt.behind = Some(behind);
             prompt.over_screen = true;
         }
@@ -396,7 +396,7 @@ impl Game<'_> {
 
     /// The translation key of the open confirmation's message.
     pub(super) fn command_prompt_message(&self) -> Option<&'static str> {
-        self.command_prompt.as_ref().map(|p| p.message)
+        self.links.command.as_ref().map(|p| p.message)
     }
 
     /// The confirmation's title, the command in yellow in its message, and
@@ -416,7 +416,7 @@ impl Game<'_> {
     }
 
     pub(super) fn draw_command_prompt(&self, batch: &mut HudBatch) {
-        let Some(prompt) = &self.command_prompt else {
+        let Some(prompt) = &self.links.command else {
             return;
         };
         horizon_client::widgets::cover_frame();
@@ -455,7 +455,7 @@ impl Game<'_> {
 
     /// The confirmation's answer; on no, what was behind it is back.
     pub(super) fn answer_command_prompt(&mut self, yes: bool) {
-        let Some(prompt) = self.command_prompt.take() else {
+        let Some(prompt) = self.links.command.take() else {
             return;
         };
         match (yes, prompt.accept, prompt.behind) {
@@ -487,7 +487,7 @@ impl Game<'_> {
     /// (Screen's focus navigation, AbstractButton's Enter and Space).
     pub(super) fn command_prompt_key(&mut self, key: KeyCode) {
         let (size, shift) = (self.gui_size(), self.has_shift_down());
-        let Some(prompt) = &self.command_prompt else {
+        let Some(prompt) = &self.links.command else {
             return;
         };
         let mut choice = self.command_prompt_layout(prompt, size);
@@ -505,13 +505,13 @@ impl Game<'_> {
             _ => return,
         }
         let focus = choice.focus;
-        if let Some(prompt) = self.command_prompt.as_mut() {
+        if let Some(prompt) = self.links.command.as_mut() {
             prompt.focus = focus;
         }
     }
 
     pub(super) fn command_prompt_click(&mut self) {
-        let Some(prompt) = &self.command_prompt else {
+        let Some(prompt) = &self.links.command else {
             return;
         };
         let pressed = self

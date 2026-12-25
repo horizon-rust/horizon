@@ -423,7 +423,7 @@ impl Game<'_> {
         if t >= 1.0
             && let Some(flight) = self.flight.take()
         {
-            let mut summary = self.frame_stats.summary();
+            let mut summary = self.performance.frame_stats.summary();
             self.add_async_occlusion_stats(&mut summary);
             let n = flight.tick_ms.len().max(1) as f32;
             summary["tick_ms"] = (flight.tick_ms.iter().sum::<f32>() / n).into();
@@ -475,7 +475,7 @@ impl Game<'_> {
     /// The frame summary, with the median GPU times of Horizon's own passes and of the shader
     /// pack's while they are timed.
     fn summary_with_passes(&self) -> Value {
-        let mut summary = self.frame_stats.summary();
+        let mut summary = self.performance.frame_stats.summary();
         if let Some(r) = self.renderer.as_ref() {
             add_pass_times(&mut summary, r.own_pass_times(), r.shader_pass_times());
         }
@@ -501,21 +501,24 @@ impl Game<'_> {
     pub(super) fn record_frame_allocs(&mut self) {
         use horizon_threads::alloc_count::{here, process};
         let now = (here(), process());
-        if let Some((window, all)) = self.alloc_mark.replace(now) {
-            self.frame_stats
-                .record_allocs(now.0.since(window), now.1.since(all), Instant::now());
+        if let Some((window, all)) = self.performance.alloc_mark.replace(now) {
+            self.performance.frame_stats.record_allocs(
+                now.0.since(window),
+                now.1.since(all),
+                Instant::now(),
+            );
         }
     }
     /// Every frame's times, and its allocations in builds that count (`raw`).
     fn add_raw_series(&self, summary: &mut Value) {
-        self.frame_stats.add_series(summary);
+        self.performance.frame_stats.add_series(summary);
         if horizon_threads::alloc_count::ON {
-            summary["alloc_count"] = self.frame_stats.alloc_counts().into();
-            summary["alloc_bytes"] = self.frame_stats.alloc_bytes().into();
+            summary["alloc_count"] = self.performance.frame_stats.alloc_counts().into();
+            summary["alloc_bytes"] = self.performance.frame_stats.alloc_bytes().into();
         }
     }
     fn reset_frame_stats(&mut self) {
-        self.frame_stats.reset();
+        self.performance.frame_stats.reset();
         if let Some(r) = self.renderer.as_mut() {
             r.reset_pass_times();
         }
@@ -562,7 +565,7 @@ impl Game<'_> {
         {
             let not_drawn = renderer.as_ref().and_then(|r| r.not_drawn());
             super::pending_screenshot::expire(
-                &mut self.pending_screenshot,
+                &mut self.capture.screenshot,
                 renderer.map(|r| &mut r.screenshot),
                 not_drawn,
                 Instant::now(),
@@ -947,7 +950,7 @@ impl Game<'_> {
                 // The rest of the line: a path may hold spaces.
                 let path = line.trim_start().strip_prefix("screenshot").unwrap_or("");
                 super::pending_screenshot::begin(
-                    &mut self.pending_screenshot,
+                    &mut self.capture.screenshot,
                     &mut renderer.screenshot,
                     path.trim().into(),
                     reply,
@@ -1354,7 +1357,7 @@ impl Game<'_> {
             }
             "release" => {
                 self.keys.clear();
-                self.physical_keys.clear();
+                self.physical.keys.clear();
                 self.native_input.mappings.set_all_up();
                 self.modifiers = winit::keyboard::ModifiersState::empty();
                 // Sneak and sprint pressed through `key` live in the toggle
@@ -1375,7 +1378,7 @@ impl Game<'_> {
                 }
                 self.left = false;
                 self.right = false;
-                self.agent_mouse_holds = [false; 2];
+                self.physical.agent_mouse_holds = [false; 2];
                 Ok(Some(control_ack()))
             }
             "mouse" => {
@@ -1677,7 +1680,7 @@ impl Game<'_> {
             self.pad_radial_cancel();
         }
         // The command confirmation takes the keys; none go past it.
-        if self.command_prompt.is_some() {
+        if self.links.command.is_some() {
             if action != "up" {
                 self.command_prompt_key(key);
             }
@@ -1699,17 +1702,17 @@ impl Game<'_> {
             use horizon_client::debug_keys::KeyAction;
             self.press_modifier_key(key, action != "up");
             if action != "up" {
-                self.physical_keys.insert(key);
+                self.physical.keys.insert(key);
                 if self.debug_key(key, KeyAction::Press) {
                     if action == "tap" {
-                        self.physical_keys.remove(&key);
+                        self.physical.keys.remove(&key);
                         self.debug_key(key, KeyAction::Release);
                     }
                     return Ok(());
                 }
             }
             if action == "up" {
-                self.physical_keys.remove(&key);
+                self.physical.keys.remove(&key);
                 self.debug_key(key, KeyAction::Release);
             }
         }
@@ -1735,7 +1738,7 @@ impl Game<'_> {
                 }
             }
             if action == "tap" {
-                self.physical_keys.remove(&key);
+                self.physical.keys.remove(&key);
                 self.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
                 if self.active_editor_overlay().is_some() {
                     self.screen_key_released(key);
@@ -1747,7 +1750,7 @@ impl Game<'_> {
         // press before it acts on it. A cancelled press goes no further.
         if action != "up" && self.screen_key_pressed(physical, action == "repeat") {
             if action == "tap" {
-                self.physical_keys.remove(&physical);
+                self.physical.keys.remove(&physical);
             }
             return Ok(());
         }
@@ -1769,7 +1772,7 @@ impl Game<'_> {
         // cancel keeps it from the key bindings.
         if !typing && action != "up" && self.screen_key_post(physical, true, action == "repeat") {
             if action == "tap" {
-                self.physical_keys.remove(&physical);
+                self.physical.keys.remove(&physical);
             }
             return Ok(());
         }
@@ -1794,7 +1797,7 @@ impl Game<'_> {
                         }
                     }
                     if action == "tap" {
-                        self.physical_keys.remove(&physical);
+                        self.physical.keys.remove(&physical);
                     }
                     return Ok(());
                 }
@@ -1805,17 +1808,17 @@ impl Game<'_> {
             "down" => self.control_key_down(key, physical)?,
             "up" => {
                 self.control_key_up(key);
-                self.physical_keys.remove(&key);
+                self.physical.keys.remove(&key);
             }
             // The system's auto-repeat while the key is held.
             "repeat" => {
-                self.physical_keys.insert(physical);
+                self.physical.keys.insert(physical);
                 self.mapped_key(key, true, true, key, Source::Agent)?;
             }
             "tap" => {
                 self.control_key_down(key, physical)?;
                 self.control_key_up(key);
-                self.physical_keys.remove(&physical);
+                self.physical.keys.remove(&physical);
                 self.debug_key(physical, horizon_client::debug_keys::KeyAction::Release);
             }
             _ => unreachable!("checked above"),
@@ -1881,7 +1884,7 @@ impl Game<'_> {
                 Ok(Some(json!({ "ok": true, "keeping": false })))
             }
             Some(_) => {
-                if self.pending_render_capture.is_some() {
+                if self.capture.render.is_some() {
                     return Err("a render capture is already pending".into());
                 }
                 // The rest of the line: a path may hold spaces.
@@ -1900,7 +1903,7 @@ impl Game<'_> {
                     dir: dir.trim().into(),
                     settings,
                 });
-                self.pending_render_capture = Some(reply.clone());
+                self.capture.render = Some(reply.clone());
                 Ok(None)
             }
         }
@@ -2053,7 +2056,7 @@ impl Game<'_> {
     }
 
     fn control_key_down(&mut self, key: KeyCode, raw: KeyCode) -> Result<()> {
-        self.physical_keys.insert(key);
+        self.physical.keys.insert(key);
         // The window's shortcuts come before any screen, here too.
         if self.screenshot_shortcut(key, false) {
             return Ok(());
@@ -2239,7 +2242,8 @@ impl Game<'_> {
         });
         // The keyboard as the OS reports it (screens read Shift and Ctrl here).
         let mut physical_keys: Vec<_> = self
-            .physical_keys
+            .physical
+            .keys
             .iter()
             .map(|k| format!("{k:?}"))
             .collect();
@@ -2303,7 +2307,7 @@ impl Game<'_> {
             "offhand": self.offhand.as_ref().map(|s| json!({ "item": &*s.item, "count": s.count, "damage": s.damage })),
             "keys": self.keys.iter().map(|k| format!("{k:?}")).collect::<Vec<_>>(),
             // The keyboard as the OS reports it (Shift and Ctrl in screens).
-            "fps": self.fps,
+            "fps": self.performance.fps,
             "frames": self.frames,
             "ticks": self.ticks,
             "day_time": self.world.day_time,

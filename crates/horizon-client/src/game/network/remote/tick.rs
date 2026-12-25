@@ -716,7 +716,7 @@ mod tests {
             with_client_game(|game| {
                 let server = logged_client(game);
                 game.options.split_guest = true;
-                game.split_auth = Some(Arc::new(AuthSession::new("Tester", uuid, "tok")));
+                game.split_view.auth = Some(Arc::new(AuthSession::new("Tester", uuid, "tok")));
                 {
                     let remote = game.remote.as_mut().unwrap();
                     remote.logged_in = true;

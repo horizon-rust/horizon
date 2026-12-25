@@ -323,7 +323,7 @@ impl Game<'_> {
     fn binding_held(&self, mapping: &str) -> bool {
         let bound = self.settings.keys.get(mapping);
         if let Some(button) = horizon_client::keybinds::mouse_button(bound) {
-            return self.physical_buttons.contains(&button);
+            return self.physical.buttons.contains(&button);
         }
         self.mapped_key_down(mapping)
     }
@@ -370,7 +370,7 @@ impl Game<'_> {
         let server = (hud.server && self.pvp.server.next.as_deref() != server)
             .then(|| server.map(str::to_owned));
         let now = self.started.elapsed().as_secs_f64();
-        let fps = self.fps.round() as u32;
+        let fps = self.performance.fps.round() as u32;
         let position = self.player.as_ref().map(|p| (p.position.x, p.position.z));
         if hud.keys {
             let held = Key::ALL.map(|k| self.binding_held(k.mapping()));

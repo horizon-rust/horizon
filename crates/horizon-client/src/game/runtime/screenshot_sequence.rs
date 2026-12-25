@@ -194,19 +194,19 @@ impl Game<'_> {
             .strip_prefix("screenshot-sequence")
             .unwrap_or("");
         if args.trim() == "cancel" {
-            let running = self.screenshot_sequence.is_some();
+            let running = self.capture.screenshot_sequence.is_some();
             self.end_screenshot_sequence(Err("cancelled".into()));
             return Ok(Some(json!({ "ok": true, "cancelled": running })));
         }
         let (frames, step_ms, path) = parse(args)?;
-        if self.screenshot_sequence.is_some() || self.export.is_some() {
+        if self.capture.screenshot_sequence.is_some() || self.export.is_some() {
             return Err("a capture is already running".into());
         }
         // Reconcile any newly picked pack, saved options, or in-flight async native build before
         // snapshotting the scene so the sequence never captures a stale or half-applied pack.
         self.settle_native_shader_pack();
         let renderer = self.renderer.as_ref().ok_or("no renderer yet")?;
-        if self.pending_screenshot.is_some() || renderer.screenshot.is_some() {
+        if self.capture.screenshot.is_some() || renderer.screenshot.is_some() {
             return Err("a screenshot is already pending".into());
         }
         if let Some(refusal) = self.sequence_refusal() {
@@ -220,7 +220,7 @@ impl Game<'_> {
         let scene = self.sequence_scene()?;
         let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
         renderer.reset_shader_pack_history();
-        self.screenshot_sequence = Some(Sequence {
+        self.capture.screenshot_sequence = Some(Sequence {
             frames,
             step_ms,
             next: 1,
@@ -238,7 +238,9 @@ impl Game<'_> {
     /// While a sequence runs, the control commands that would change what it draws are
     /// refused; `quit` ends it first.
     pub(super) fn screenshot_sequence_gate(&mut self, command: Option<&str>) -> Result<()> {
-        if self.screenshot_sequence.is_none() || command.is_none_or(|c| READ_ONLY.contains(&c)) {
+        if self.capture.screenshot_sequence.is_none()
+            || command.is_none_or(|c| READ_ONLY.contains(&c))
+        {
             return Ok(());
         }
         if command == Some("quit") {
@@ -253,7 +255,7 @@ impl Game<'_> {
 
     /// Ends the running sequence, if any, and sends its reply.
     pub(super) fn end_screenshot_sequence(&mut self, outcome: Result<Value>) {
-        let Some(sequence) = self.screenshot_sequence.take() else {
+        let Some(sequence) = self.capture.screenshot_sequence.take() else {
             return;
         };
         if let Some(renderer) = &mut self.renderer
@@ -274,6 +276,7 @@ impl Game<'_> {
     /// refused is drawn again; the last is saved, and the reply sent.
     pub(super) fn render_sequence_frame(&mut self) -> Result<bool> {
         let sequence = self
+            .capture
             .screenshot_sequence
             .as_ref()
             .expect("a running sequence");
@@ -325,6 +328,7 @@ impl Game<'_> {
             return Ok(!failed);
         }
         let sequence = self
+            .capture
             .screenshot_sequence
             .as_mut()
             .expect("a running sequence");

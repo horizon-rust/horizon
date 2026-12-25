@@ -89,9 +89,9 @@ pub(in crate::game) fn client_command_withheld_in(
 impl Game<'_> {
     fn modal_screen_id(&self) -> Option<&'static str> {
         observed_overlay_id(&[
-            (self.command_prompt.is_some(), "command_prompt"),
-            (self.link_prompt.is_some(), "link_prompt"),
-            (self.code_of_conduct.is_some(), "code_of_conduct"),
+            (self.links.command.is_some(), "command_prompt"),
+            (self.links.link.is_some(), "link_prompt"),
+            (self.links.code_of_conduct.is_some(), "code_of_conduct"),
             (self.server_packs.prompt.is_some(), "server_pack_prompt"),
             (self.dialog_open(), "dialog"),
         ])
@@ -215,7 +215,7 @@ impl Game<'_> {
             self.ui.options.discard_draw();
         }
         if self.screen == Screen::Mod
-            && self.native_replaced_screen == Some(ReplacedScreen::Stock(Screen::Inventory))
+            && self.native_screen.replaced == Some(ReplacedScreen::Stock(Screen::Inventory))
             && requested != Screen::Inventory
         {
             // Leaving an inventory replacement (Escape, `mod_screen_close`, or
@@ -224,7 +224,7 @@ impl Game<'_> {
         }
         self.apply_screen_with_mod_book(screen, owner);
         if owner.is_some() {
-            self.native_replaced_screen = replaced;
+            self.native_screen.replaced = replaced;
         }
         // Returning to the title already ran Opening too. Announce its init
         // without letting the overlay observer repeat the transition.
@@ -411,12 +411,12 @@ impl Game<'_> {
             leaving_mod_screen && screen != Screen::Inventory && self.mod_screen_menu().is_some();
         self.screen = screen;
         if leaving_mod_screen {
-            self.native_mod_screen = None;
-            self.native_mod_screen_menu = None;
-            self.native_replaced_screen = None;
+            self.native_screen.screen = None;
+            self.native_screen.menu = None;
+            self.native_screen.replaced = None;
         }
         if screen != Screen::Mod && owner.is_none() {
-            self.native_replaced_screen = None;
+            self.native_screen.replaced = None;
         }
         if leaving_mod_screen || owner.is_some() {
             // The mod screen is removed, or a new mod screen takes
@@ -424,7 +424,7 @@ impl Game<'_> {
             // detached for the old screen at a server close drops with
             // it, so the new screen cannot inherit it. The hooks already
             // ran, with the snapshot still serving their views.
-            self.mod_screen_detached_menu = None;
+            self.native_screen.detached_menu = None;
         }
         if abandoning_menu {
             self.close_container();
@@ -442,21 +442,21 @@ impl Game<'_> {
             self.sound_paused = self.pause;
         }
         if let Some(owner) = owner {
-            self.native_mod_screen = Some(owner.to_owned());
+            self.native_screen.screen = Some(owner.to_owned());
         }
-        let had_grab = self.native_screen_pointer.grab;
-        self.native_screen_pointer.screen_changed(screen);
+        let had_grab = self.native_screen.pointer.grab;
+        self.native_screen.pointer.screen_changed(screen);
         if screen == Screen::Playing {
             // Back to the world, which grabs the pointer (`MouseHandler.grabMouse`): a move a
             // mod asked for and not yet made is gone, as the grab leaves vanilla's pointer.
-            self.pointer_request.set(None);
+            self.pointer.request.set(None);
         }
         if had_grab && !matches!(screen, Screen::Mod | Screen::Playing) {
             // Another screen replaced a grabbing mod screen: it takes a free pointer.
             self.capture(false);
         } else if had_grab
             && screen == Screen::Playing
-            && self.captured
+            && self.pointer.captured
             && !cfg!(target_os = "macos")
         {
             // Back to the world with the pointer still grabbed: `capture(true)` sees it held
@@ -543,7 +543,7 @@ impl Game<'_> {
     /// (`native_replaced_screen` is `Title`) and the title is still there.
     pub(in crate::game) fn title_replacement_up(&self) -> bool {
         self.screen == Screen::Mod
-            && matches!(self.native_replaced_screen, Some(ReplacedScreen::Title(_)))
+            && matches!(self.native_screen.replaced, Some(ReplacedScreen::Title(_)))
             && self.title.is_some()
     }
     /// A mod's own screen cannot open now: over a book, a sign editor, a
@@ -596,11 +596,11 @@ impl Game<'_> {
             ScreenDecision::Keep => return false,
             ScreenDecision::ModScreen(mod_id) => {
                 if self.screen == Screen::Mod
-                    && self.native_replaced_screen == Some(ReplacedScreen::Stock(Screen::Inventory))
+                    && self.native_screen.replaced == Some(ReplacedScreen::Stock(Screen::Inventory))
                 {
                     self.close_container();
                 }
-                self.native_replaced_screen = None;
+                self.native_screen.replaced = None;
                 self.apply_screen(Screen::Mod, Some(mod_id));
                 self.screen_state.observed = self.observed_now();
                 return false;
@@ -726,7 +726,7 @@ impl Game<'_> {
                     title.reject_requested(pending);
                 }
                 self.apply_screen_with_mod_book(Screen::Mod, Some(mod_id));
-                self.native_replaced_screen = Some(ReplacedScreen::Title(covered));
+                self.native_screen.replaced = Some(ReplacedScreen::Title(covered));
                 self.screen_state.observed = self.observed_now();
                 let observed = self
                     .observed_now()
@@ -1432,7 +1432,7 @@ impl Game<'_> {
     pub(super) fn track_drag_button(&mut self, button: MouseButton, pressed: bool) {
         // Any release ends the drag, as vanilla's `MouseHandler.onButton` clears `activeButton`:
         // left down, right down, left up sends no drag while right is still held.
-        self.drag_button = pressed.then_some(button);
+        self.physical.drag_button = pressed.then_some(button);
     }
     pub(super) fn screen_mouse_dragged(
         &self,
@@ -1449,8 +1449,9 @@ impl Game<'_> {
                 self.pad.menu.held[0].then_some(MouseButton::Left)
             }
         } else {
-            self.drag_button
-                .filter(|b| self.physical_buttons.contains(b))
+            self.physical
+                .drag_button
+                .filter(|b| self.physical.buttons.contains(b))
         };
         let Some(button) = button else {
             return ScreenMousePre::NotFired;
@@ -1495,7 +1496,7 @@ impl Game<'_> {
             // Any held button, not only the active drag button: a release
             // clears `drag_button` while another button stays held, and
             // that movement is not hover.
-            !self.physical_buttons.is_empty()
+            !self.physical.buttons.is_empty()
         };
         if held {
             return false;
@@ -3057,14 +3058,14 @@ impl Game<'_> {
                     return;
                 }
                 self.pad_clear_focus();
-                self.native_mod_screen = None;
-                self.native_mod_screen_menu = None;
-                self.native_replaced_screen = None;
-                self.mod_screen_detached_menu = None;
+                self.native_screen.screen = None;
+                self.native_screen.menu = None;
+                self.native_screen.replaced = None;
+                self.native_screen.detached_menu = None;
                 return;
             }
             let creative =
-                self.native_replaced_screen == Some(ReplacedScreen::Stock(Screen::Creative));
+                self.native_screen.replaced == Some(ReplacedScreen::Stock(Screen::Creative));
             self.set_screen(Screen::Playing);
             if self.screen == Screen::Mod {
                 // `screen_opening` kept it open.
@@ -3080,13 +3081,13 @@ impl Game<'_> {
                 self.capture(true);
             }
         }
-        self.native_mod_screen = None;
-        self.native_mod_screen_menu = None;
-        self.native_replaced_screen = None;
+        self.native_screen.screen = None;
+        self.native_screen.menu = None;
+        self.native_screen.replaced = None;
         // Removed now (or never up): the detached menu drops with the
         // screen. Kept by a veto, the early return above leaves it up
         // until a later close removes the screen.
-        self.mod_screen_detached_menu = None;
+        self.native_screen.detached_menu = None;
     }
     /// A data file of the game's resources, content mods' included
     /// (`data/mymod/machines.json`), when there is one: what a mod's content

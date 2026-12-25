@@ -40,14 +40,14 @@ impl Drop for DestroyProgressHookGuard {
 /// (`CLICK_QUEUES`).
 pub(super) const ATTACK_CLICKS: ClickQueue = click_queue(Button::Attack);
 pub(super) const USE_CLICKS: ClickQueue = click_queue(Button::Use);
-/// The bounds of `Game::hotbar_presses` (mod `ClientHost::click_mapping`): each drain takes 64
+/// The bounds of `HotbarInput::presses` (mod `ClientHost::click_mapping`): each drain takes 64
 /// number keys, FIFO, and 1024 wait at most.
 pub(super) const HOTBAR_PRESSES: QueueLimits = QueueLimits {
     name: "number keys",
     max_len: 1024,
     per_tick: 64,
 };
-/// The bounds of each slot in `Game::physical_hotbar_presses`: each tick consumes at most one
+/// The bounds of each slot in `HotbarInput::physical`: each tick consumes at most one
 /// click per key in ascending slot order (`0..9`), and each slot holds 1024 clicks at most.
 pub(super) const PHYSICAL_HOTBAR_PRESSES: QueueLimits = QueueLimits {
     name: "number keys",
@@ -56,22 +56,69 @@ pub(super) const PHYSICAL_HOTBAR_PRESSES: QueueLimits = QueueLimits {
 };
 use horizon_core::geometry::{Aabb, Vec3};
 
-/// Keep physical arrival positions among FIFO mod presses, but assign the physical
-/// slots in ascending order. Only the last selection is observable.
-fn queued_hotbar_slot(
-    physical: &mut HotbarQueue,
-    stamps: &mut [std::collections::VecDeque<u64>; HOTBAR_SLOTS],
-    mods: &mut InputQueue<(u64, usize)>,
-) -> Option<usize> {
-    let mut last_slot = None;
-    let mut latest = None;
-    for slot in physical.take_tick() {
-        last_slot = Some(slot);
-        latest = latest.max(stamps[slot].pop_front());
+pub(super) struct HotbarInput {
+    /// Number keys queued by mods via `ClientHost::click_mapping`: FIFO, 64 per drain, 1,024 max.
+    pub(super) presses: InputQueue<(u64, usize)>,
+    /// Physical keyboard/gamepad hotbar number keys (`keyHotbarSlots[i].consumeClick`):
+    /// `Minecraft.handleKeybinds` visits slots `0..9` in ascending order, at most once per slot
+    /// per tick.
+    pub(super) physical: HotbarQueue,
+    /// Shared arrival order for physical and mod clicks.
+    seq: u64,
+    stamps: [std::collections::VecDeque<u64>; HOTBAR_SLOTS],
+    /// Set while a mod's `ClientHost::click_mapping` runs `key_pressed`: its number keys
+    /// queue into `presses` instead of `physical`.
+    pub(super) mod_click: bool,
+}
+
+impl Default for HotbarInput {
+    fn default() -> Self {
+        Self {
+            presses: InputQueue::new(HOTBAR_PRESSES),
+            physical: HotbarQueue::new(PHYSICAL_HOTBAR_PRESSES),
+            seq: 0,
+            stamps: Default::default(),
+            mod_click: false,
+        }
     }
-    match mods.drain_tick().next_back() {
-        Some((stamp, slot)) if Some(stamp) > latest => Some(slot),
-        _ => last_slot,
+}
+
+impl HotbarInput {
+    pub(super) fn press(&mut self, slot: usize) {
+        if self.mod_click {
+            self.presses.push((self.seq, slot));
+        } else {
+            let before = self.physical.count(slot);
+            self.physical.push(slot);
+            if self.physical.count(slot) <= before {
+                return;
+            }
+            self.stamps[slot].push_back(self.seq);
+        }
+        self.seq += 1;
+    }
+
+    /// Keep physical arrival positions among FIFO mod presses, but assign the physical
+    /// slots in ascending order. Only the last selection is observable.
+    fn take_slot(&mut self) -> Option<usize> {
+        let mut last_slot = None;
+        let mut latest = None;
+        for slot in self.physical.take_tick() {
+            last_slot = Some(slot);
+            latest = latest.max(self.stamps[slot].pop_front());
+        }
+        match self.presses.drain_tick().next_back() {
+            Some((stamp, slot)) if Some(stamp) > latest => Some(slot),
+            _ => last_slot,
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.presses.clear();
+        self.physical.clear();
+        self.stamps
+            .iter_mut()
+            .for_each(std::collections::VecDeque::clear);
     }
 }
 
@@ -440,23 +487,19 @@ impl Game<'_> {
     }
     /// `handleKeybinds`' number keys (`keyHotbarSlots[i].consumeClick`).
     pub(super) fn select_queued_hotbar(&mut self) {
-        let next = queued_hotbar_slot(
-            &mut self.physical_hotbar_presses,
-            &mut self.physical_hotbar_stamps,
-            &mut self.hotbar_presses,
-        );
+        let next = self.hotbar.take_slot();
         if let Some(slot) = next
             && slot != self.selected
         {
             self.selected = slot;
-            self.legacy_block_suppressed = None;
+            self.physical.legacy_block_suppressed = None;
         }
     }
     /// The tick's clicks are done: later picks follow the crosshair again.
     pub(super) fn release_tick_targets(&mut self) {
         self.tick_hit.set(None);
         self.tick_mob = None;
-        self.physical_hotbar_presses.end_tick();
+        self.hotbar.physical.end_tick();
     }
     /// `Minecraft.startAttack` on an entity: a main-hand item with an
     /// `attack_range` attacks only a hit inside it.
@@ -618,7 +661,7 @@ impl Game<'_> {
             // Use clicks follow the attack clicks within the tick, against
             // the block the attack may just have broken.
             if !self.right {
-                self.legacy_block_suppressed = None;
+                self.physical.legacy_block_suppressed = None;
             }
             let mut used = Ok(());
             for _ in 0..use_clicks {
@@ -653,11 +696,7 @@ impl Game<'_> {
             self.clicks.miss_time = 10000;
             self.attack_clicks.clear();
             self.use_clicks.clear();
-            self.hotbar_presses.clear();
-            self.physical_hotbar_presses.clear();
-            self.physical_hotbar_stamps
-                .iter_mut()
-                .for_each(std::collections::VecDeque::clear);
+            self.hotbar.clear();
         }
         let d = &self.clicks.destroying;
         self.mining = d.active.then_some(Mining {
@@ -997,10 +1036,11 @@ impl Game<'_> {
         self.swing.tick();
         self.sync_swing_mirror();
         if self
+            .physical
             .legacy_block_suppressed
             .is_some_and(|slot| slot != self.selected)
         {
-            self.legacy_block_suppressed = None;
+            self.physical.legacy_block_suppressed = None;
         }
         let main = self.inventory[self.selected].clone();
         // Player.tick: a different item resets the attack strength; any change
@@ -1637,43 +1677,28 @@ mod tests {
 
     #[test]
     fn hotbar_orders_physical_slots_at_their_arrival_positions_among_mod_clicks() {
-        let mut keys = HotbarQueue::new(PHYSICAL_HOTBAR_PRESSES);
-        let mut stamps = std::array::from_fn(|_| std::collections::VecDeque::new());
-        let mut mods = InputQueue::new(HOTBAR_PRESSES);
-        keys.push(5);
-        stamps[5].push_back(0);
-        mods.push((1, 8));
-        keys.push(1);
-        stamps[1].push_back(2);
+        let mut input = HotbarInput::default();
+        input.press(5);
+        input.mod_click = true;
+        input.press(8);
+        input.mod_click = false;
+        input.press(1);
         // The last press was physical, but the highest physical slot wins.
-        assert_eq!(
-            queued_hotbar_slot(&mut keys, &mut stamps, &mut mods),
-            Some(5)
-        );
+        assert_eq!(input.take_slot(), Some(5));
 
-        keys.push(2);
-        stamps[2].push_back(3);
-        keys.push(6);
-        stamps[6].push_back(4);
-        for stamp in 5..68 {
-            mods.push((stamp, 1));
+        input.press(2);
+        input.press(6);
+        input.mod_click = true;
+        for _ in 5..68 {
+            input.press(1);
         }
-        mods.push((68, 4));
-        mods.push((69, 7));
-        assert_eq!(
-            queued_hotbar_slot(&mut keys, &mut stamps, &mut mods),
-            Some(4)
-        );
-        assert_eq!(
-            queued_hotbar_slot(&mut keys, &mut stamps, &mut mods),
-            Some(7)
-        );
-        assert_eq!(queued_hotbar_slot(&mut keys, &mut stamps, &mut mods), None);
-        keys.end_tick();
-        assert_eq!(
-            queued_hotbar_slot(&mut keys, &mut stamps, &mut mods),
-            Some(2)
-        );
+        input.press(4);
+        input.press(7);
+        assert_eq!(input.take_slot(), Some(4));
+        assert_eq!(input.take_slot(), Some(7));
+        assert_eq!(input.take_slot(), None);
+        input.physical.end_tick();
+        assert_eq!(input.take_slot(), Some(2));
     }
 
     /// A zombie-sized box whose near face is `distance` blocks ahead of an

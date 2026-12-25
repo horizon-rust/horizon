@@ -355,7 +355,7 @@ impl Game<'_> {
     /// Returns `true` if a finished build was discarded as stale (renderer state changed
     /// mid-compile) and needs a rebuild.
     pub(in crate::game) fn poll_native_shader_pack(&mut self) -> bool {
-        if self.screenshot_sequence.is_some() {
+        if self.capture.screenshot_sequence.is_some() {
             return false;
         }
         let outcome = self
@@ -447,7 +447,7 @@ impl Game<'_> {
     /// build was discarded as stale and needs a rebuild.
     pub(in crate::game) fn tick_native_shader_pack(&mut self, path: &Path) -> bool {
         // A reload would replace the pack a `screenshot-sequence` draws: it waits for the reply.
-        if self.screenshot_sequence.is_some() {
+        if self.capture.screenshot_sequence.is_some() {
             return false;
         }
         let now = Instant::now();

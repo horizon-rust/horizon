@@ -74,7 +74,7 @@ impl Game<'_> {
                 }
             });
         if let Some(result) = &finished
-            && let Some(pending) = self.pending_screenshot.take()
+            && let Some(pending) = self.capture.screenshot.take()
         {
             let _ = pending.reply.send(
                 match result {

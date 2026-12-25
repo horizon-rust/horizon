@@ -802,7 +802,7 @@ mod tests {
             let auth = Arc::new(AuthSession::new("PreviewFixture", 42, ""));
             let (send, receive) = std::sync::mpsc::channel();
             game.options.split_guest = true;
-            game.split_auth = Some(auth.clone());
+            game.split_view.auth = Some(auth.clone());
             *game.player_preview_account.borrow_mut() = PlayerPreviewAccount {
                 session: Arc::downgrade(&auth),
                 lookup: OwnProfile::Fetching(receive),

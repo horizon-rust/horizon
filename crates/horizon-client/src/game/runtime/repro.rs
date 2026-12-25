@@ -1320,9 +1320,9 @@ impl Game<'_> {
     /// Let go of everything a replay (or a person) held.
     fn release_replay_inputs(&mut self) {
         self.keys.clear();
-        self.physical_keys.clear();
-        self.physical_buttons.clear();
-        self.raw_physical_buttons.clear();
+        self.physical.keys.clear();
+        self.physical.buttons.clear();
+        self.physical.raw_buttons.clear();
         self.left = false;
         self.right = false;
         self.modifiers = winit::keyboard::ModifiersState::empty();

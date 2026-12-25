@@ -84,7 +84,7 @@ impl Game<'_> {
                 Screen::Overlay(_) => self.overlay_escape(),
                 Screen::Options => self.options_key(KeyCode::Escape, None)?,
                 Screen::Playing => {
-                    if self.replay.playing() && self.captured {
+                    if self.replay.playing() && self.pointer.captured {
                         self.capture(false);
                         return Ok(false);
                     }
@@ -192,7 +192,11 @@ impl Game<'_> {
                 if self.screen == Screen::Creative && !self.creative_screen.tab().search =>
             {
                 if let Some(tab) = self.creative_screen.search_tab() {
-                    select_creative_tab(&mut self.creative_screen, &mut self.inv_clicks, tab);
+                    select_creative_tab(
+                        &mut self.creative_screen,
+                        &mut self.inventory_clicks.clicks,
+                        tab,
+                    );
                     self.build_screen();
                     self.creative_ignore_text = true;
                 }
@@ -359,16 +363,8 @@ impl Game<'_> {
             self.spectator_hotbar_key(slot as i32);
         } else if self.creative && (load || self.mapped_key_down("key.saveToolbarActivator")) {
             self.hotbar_load_or_save(slot, load);
-        } else if self.mod_hotbar_click {
-            self.hotbar_presses.push((self.hotbar_seq, slot));
-            self.hotbar_seq += 1;
         } else {
-            let before = self.physical_hotbar_presses.count(slot);
-            self.physical_hotbar_presses.push(slot);
-            if self.physical_hotbar_presses.count(slot) > before {
-                self.physical_hotbar_stamps[slot].push_back(self.hotbar_seq);
-                self.hotbar_seq += 1;
-            }
+            self.hotbar.press(slot);
         }
     }
     /// handlePlayerAction SWAP_ITEM_WITH_OFFHAND for the window's own player
@@ -599,7 +595,7 @@ mod global_mouse_tests {
         let mut resources = None;
         let mut game = server_game(&mut resources);
         game.screen = Screen::Playing;
-        game.captured = true;
+        game.pointer.captured = true;
         test(&mut game, &horizon_client::logging::player_dir());
         // The scratch folder is left: the player folder is set once for the
         // process, and removing it here could take it from a parallel test.
@@ -627,7 +623,7 @@ mod global_mouse_tests {
                 "a taken press sets no mapping"
             );
             assert_eq!(
-                game.drag_button,
+                game.physical.drag_button,
                 Some(MouseButton::Other(6)),
                 "a taken press is still the drag button, as in vanilla"
             );
@@ -720,7 +716,7 @@ mod global_mouse_tests {
                 game.settings.fullscreen, was,
                 "the press toggles fullscreen while an entry is pending"
             );
-            assert_eq!(game.drag_button, Some(MouseButton::Other(6)));
+            assert_eq!(game.physical.drag_button, Some(MouseButton::Other(6)));
 
             game.handle_window_event_inner(
                 &Loop,
@@ -731,7 +727,7 @@ mod global_mouse_tests {
                 "the screenshot press toggles nothing"
             );
             assert_eq!(
-                game.drag_button,
+                game.physical.drag_button,
                 Some(MouseButton::Other(7)),
                 "the screenshot press is taken while an entry is pending"
             );
@@ -741,7 +737,7 @@ mod global_mouse_tests {
                 mouse(ElementState::Released, MouseButton::Other(7)),
             );
             assert_eq!(
-                game.drag_button, None,
+                game.physical.drag_button, None,
                 "a release while an entry is pending still ends the drag"
             );
         });
@@ -769,7 +765,7 @@ mod global_mouse_tests {
                 "no fullscreen while the overlay is up"
             );
             assert_eq!(
-                game.drag_button,
+                game.physical.drag_button,
                 Some(MouseButton::Other(6)),
                 "the press is still tracked as the drag button"
             );
@@ -807,7 +803,7 @@ mod global_mouse_tests {
                 "the press fires while a mod hid the overlay"
             );
             assert_eq!(
-                game.drag_button,
+                game.physical.drag_button,
                 Some(MouseButton::Other(6)),
                 "the press is still tracked as the drag button"
             );

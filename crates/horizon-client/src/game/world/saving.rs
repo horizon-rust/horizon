@@ -384,7 +384,7 @@ impl Game<'_> {
                 .extend(self.world.chunks.keys().copied());
         }
         self.keys.clear();
-        self.physical_keys.clear();
+        self.physical.keys.clear();
         self.left = false;
         self.right = false;
         self.pending_save = Some(ClosingSave {
@@ -705,7 +705,7 @@ impl Game<'_> {
     /// the save has one. The Select World list shows it as the world's preview.
     pub(super) fn tick_world_icon(&mut self) {
         // Its grab would take a sequence's frame.
-        if self.screenshot_sequence.is_some() || self.export.is_some() {
+        if self.capture.screenshot_sequence.is_some() || self.export.is_some() {
             return;
         }
         let Some(icon) = self.world_icon.as_ref() else {

@@ -95,7 +95,7 @@ impl Game<'_> {
             .screen_view_now()
             .is_some_and(|screen| self.click_screen_widget(&screen, 0));
         if handled && matches!(self.screen, Screen::Inventory | Screen::Creative) {
-            self.inv_clicks.skip_release();
+            self.inventory_clicks.clicks.skip_release();
         }
         handled
     }

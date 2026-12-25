@@ -50,7 +50,7 @@ impl Game<'_> {
         self.left = self.toggles.is_down(2);
         self.right = self.toggles.is_down(3);
         if !self.right {
-            self.legacy_block_suppressed = None;
+            self.physical.legacy_block_suppressed = None;
         }
     }
     /// `KeyMapping.click` for the mapping on `button`: on a server, the queued click
@@ -59,7 +59,7 @@ impl Game<'_> {
     pub(super) fn mouse_mapping_click(&mut self, button: MouseButton) {
         use horizon_client::interaction_input::Button;
         if button == MouseButton::Right {
-            self.legacy_block_suppressed = None;
+            self.physical.legacy_block_suppressed = None;
         }
         if let Some(slot) = match button {
             MouseButton::Left => Some(2),
@@ -205,9 +205,9 @@ impl Game<'_> {
                 None => {
                     // A number key goes through `key_pressed` like any other, with its guards;
                     // `press_hotbar_slot` reads the flag to queue it FIFO.
-                    self.mod_hotbar_click = true;
+                    self.hotbar.mod_click = true;
                     let pressed = self.key_pressed(code, code);
-                    self.mod_hotbar_click = false;
+                    self.hotbar.mod_click = false;
                     if let Err(error) = pressed {
                         log::warn!("click_mapping {key}: {error:#}");
                     }

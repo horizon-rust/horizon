@@ -24,9 +24,9 @@ fn test_game<'a>(
 fn hold_edit_modifier(game: &mut crate::game::Game<'_>) {
     game.modifiers = winit::keyboard::ModifiersState::empty();
     if cfg!(target_os = "macos") {
-        game.physical_keys.insert(KeyCode::SuperLeft);
+        game.physical.keys.insert(KeyCode::SuperLeft);
     } else {
-        game.physical_keys.insert(KeyCode::ControlLeft);
+        game.physical.keys.insert(KeyCode::ControlLeft);
     }
 }
 
@@ -35,9 +35,9 @@ fn hold_edit_modifier(game: &mut crate::game::Game<'_>) {
 fn hold_other_modifier(game: &mut crate::game::Game<'_>) {
     game.modifiers = winit::keyboard::ModifiersState::empty();
     if cfg!(target_os = "macos") {
-        game.physical_keys.insert(KeyCode::ControlLeft);
+        game.physical.keys.insert(KeyCode::ControlLeft);
     } else {
-        game.physical_keys.insert(KeyCode::SuperLeft);
+        game.physical.keys.insert(KeyCode::SuperLeft);
     }
 }
 
@@ -63,7 +63,7 @@ fn a_word_modifier_backspace_deletes_the_word_on_the_creative_search() {
         "the non-platform modifier word-deleted; the quirk mask excludes it"
     );
     game.creative_screen.search.set_value("hello world");
-    game.physical_keys.clear();
+    game.physical.keys.clear();
     hold_edit_modifier(&mut game);
     assert!(game.creative_search_key(KeyCode::Backspace));
     assert_eq!(game.creative_screen.search.value, "hello ");

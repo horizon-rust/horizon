@@ -223,8 +223,8 @@ impl Game<'_> {
         let (w, h) = (batch.width, batch.height);
         let width = |text: &str| HudBatch::text_width(atlas, text).ceil();
         // The badge, top left: who, and a moment where. F1 hides it with the rest of the HUD.
-        if let (false, Some(badge)) = (hidden, &self.split_hud.badge) {
-            let place = self.split_hud.place.as_ref();
+        if let (false, Some(badge)) = (hidden, &self.split_view.hud.badge) {
+            let place = self.split_view.hud.place.as_ref();
             let place = place.filter(|place| Instant::now() < place.until);
             match place {
                 Some(place) if place.bumpers => {
@@ -235,16 +235,16 @@ impl Game<'_> {
                     let text = format!("{badge} · {}", place.text);
                     batch.text(atlas, &text, BADGE_AT, BADGE_AT, BADGE.color, true);
                 }
-                None if self.split_hud.names => {
+                None if self.split_view.hud.names => {
                     batch.text(atlas, badge, BADGE_AT, BADGE_AT, BADGE.color, true);
                 }
                 None => {}
             }
         }
-        let below_strip = matches!(&self.split_hud.prompt, Some(p) if p.ask == Ask::Join);
+        let below_strip = matches!(&self.split_view.hud.prompt, Some(p) if p.ask == Ask::Join);
         let (top, notice_top) = tops(&self.ui.room, below_strip);
         // A question: centred over the view dimmed, or a strip at the top (a controller joining).
-        if let Some(prompt) = &self.split_hud.prompt {
+        if let Some(prompt) = &self.split_view.hud.prompt {
             // Join and lost-controller questions are answered by a controller nobody holds yet,
             // whose letters aren't read yet: by places (docs/controllers.md, Nintendo pads).
             let family = prompt.family.unwrap_or(self.pad.style);
@@ -281,7 +281,8 @@ impl Game<'_> {
         // as a toast shows (5 s, times the setting).
         let shown_for =
             Duration::from_secs_f64(5.0 * f64::from(self.settings.notification_display_time));
-        self.split_hud
+        self.split_view
+            .hud
             .notice
             .draw(batch, atlas, notice_top, shown_for);
     }
@@ -291,11 +292,11 @@ impl<'a> Split<'a> {
     /// What splitscreen draws over the view of every player in the world: P1's, and the others'
     /// once they have picked a profile.
     fn huds_in_world(&mut self) -> impl Iterator<Item = &mut Hud> {
-        std::iter::once(&mut self.host.split_hud).chain(
+        std::iter::once(&mut self.host.split_view.hud).chain(
             self.guests
                 .iter_mut()
                 .filter(|g| g.name.is_some())
-                .map(|g| &mut g.game.split_hud),
+                .map(|g| &mut g.game.split_view.hud),
         )
     }
 
@@ -344,7 +345,7 @@ impl<'a> Split<'a> {
     pub(super) fn tag(&mut self, i: usize, note: &str) {
         let place = Some(Place::now(note.to_owned(), false));
         if let Some(game) = self.game_mut(i) {
-            game.split_hud.place = place;
+            game.split_view.hud.place = place;
         }
     }
 }
