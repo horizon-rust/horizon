@@ -6553,8 +6553,8 @@ mod tests {
     /// colour and custom effect. 26.3 also gets the custom name, which 1.21.1 has no field for.
     #[test]
     fn a_freezing_potion_in_a_slot_keeps_its_colour_effect_and_name() {
-        use crate::adapter::pinned_ids::item::SPLASH_POTION;
         use crate::item::{Component, Slot, Stack, component::POTION_CONTENTS};
+        const SPLASH_POTION: i32 = 1467;
         let contents = |potion: Option<i32>, name: Option<&str>| {
             let mut rest = Writer::new();
             // One effect (5), level 1 for 100 ticks: not ambient, with particles and an icon, hiding none.
