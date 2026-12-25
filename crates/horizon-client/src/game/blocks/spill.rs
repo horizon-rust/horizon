@@ -1382,10 +1382,15 @@ impl Game<'_> {
         entity: Option<u32>,
         roll: BlockLootRoll<'_>,
     ) -> Vec<ItemStack> {
+        let origin = Some(pos.map(|v| f64::from(v) + 0.5));
+        let keep_empty = roll.keep_empty;
         if mod_api::__private::listened(mod_api::HookId::EnchantedBlockLoot) {
             let at = BlockPos::new(pos[0], pos[1], pos[2]);
             let entity = self.loot_entity_ref(entity);
-            return self.with_level(|_, level, _| level.roll_block_loot(at, state, entity, roll));
+            let mut drops =
+                self.with_level(|_, level, _| level.roll_block_loot(at, state, entity, roll));
+            self.search_drop_maps(&mut drops, origin, keep_empty);
+            return drops;
         }
         let (items, registry) = (world_items!(self), self.pack.assets.registry);
         let chunks = &self.world.chunks;
@@ -1396,13 +1401,15 @@ impl Game<'_> {
             location: Some(&location),
             ..roll
         };
-        items.block_drops(
+        let mut drops = items.block_drops(
             registry,
             state,
             roll,
             &mut self.world.random,
             Some((&mut self.rand_sequences, self.level.seed)),
-        )
+        );
+        self.search_drop_maps(&mut drops, origin, keep_empty);
+        drops
     }
     /// The handle of `LootContextParams.THIS_ENTITY`, by its id.
     pub(in crate::game) fn loot_entity_ref(&self, id: Option<u32>) -> Option<EntityRef> {
@@ -1603,7 +1610,15 @@ impl Game<'_> {
         });
         let existing_dropped = before.as_ref().map(|_| self.provenance_dropped_snapshot());
         let actor = self.provenance_on().then(|| self.block_drop_actor());
+        let mut searched = None;
         for mut s in spill.spawns {
+            // A broken block's ORIGIN, while its drops are still together.
+            if let Some(pos) = s.mint_at {
+                let origin = Some(pos.map(|v| f64::from(v) + 0.5));
+                if !self.search_map_piece(&mut s.stack, origin, &mut searched) {
+                    continue;
+                }
+            }
             if let (Some(actor), Some(pos)) = (actor, s.mint_at) {
                 self.provenance_minted(
                     [&mut s.stack],

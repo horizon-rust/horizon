@@ -3,6 +3,8 @@
 //! for the condition, entry and modifier types used by block drops).
 #[path = "ingredient_defaults.rs"]
 mod ingredient_defaults;
+#[path = "loot_functions.rs"]
+mod loot_functions;
 #[path = "loot_query.rs"]
 mod loot_query;
 use crate::{Result, blocks::BlockFacts};
@@ -12,6 +14,9 @@ use horizon_world::{
     item_defaults::ItemDefaults,
     loot::{MAX_LOOT_LEVEL, PackOverlay},
     worldgen::tags::TagDefinitions,
+};
+pub use loot_functions::{
+    has_pending_map, holds_pending_map, put_pending_map, take_pending_map, take_shared_map,
 };
 use serde_json::Value;
 use std::{
@@ -613,6 +618,7 @@ pub struct Items {
     /// Whether the block entity type tag table is authoritative.
     pub block_entity_type_tags_available: bool,
     loot: Arc<horizon_world::loot::LootTables>,
+    shared_loot: loot_functions::SharedLoot,
     /// NeoForge global loot modifiers, in the order they apply.
     global_loot_modifiers: horizon_world::loot::GlobalLootModifiers,
     /// `Registries.PREDICATE`: what a table's string condition names, which a
@@ -1434,6 +1440,7 @@ impl Items {
             biome_tag_order: load_tag_lists(root, "worldgen/biome", overlay)?,
             structure_tag_order: load_tag_lists(root, "worldgen/structure", overlay)?,
             potion_tag_order: load_tag_lists(root, "potion", overlay)?,
+            shared_loot: Default::default(),
             entity_type_tags: Arc::new(entity_tags),
             entity_type_tag_order: entity_tag_order,
             entity_type_tags_available: true,
@@ -1539,6 +1546,7 @@ impl Items {
             biome_tag_order: HashMap::new(),
             structure_tag_order: HashMap::new(),
             potion_tag_order: HashMap::new(),
+            shared_loot: Default::default(),
             entity_type_tags: Default::default(),
             entity_type_tag_order: HashMap::new(),
             entity_type_tags_available: true,
@@ -2439,8 +2447,8 @@ impl<R: RandomSource> LootContext<'_, R> {
                 // A throw in this pool's or the table's functions unwinds
                 // before the stack is accepted: discard it, roll no more.
                 let mut pool_sink = |random: &mut R, mut stack: ItemStack, emitted: bool| -> bool {
-                    if ctx.modifiers(&pool["modifier"], &mut stack, random)
-                        || ctx.modifiers(&table["modifier"], &mut stack, random)
+                    if ctx.modify(&pool["modifier"], &mut stack, random)
+                        || ctx.modify(&table["modifier"], &mut stack, random)
                     {
                         return true;
                     }
@@ -2487,6 +2495,9 @@ fn split_stack(items: &Items, stack: ItemStack, out: &mut Vec<ItemStack>) {
     while count > 0 {
         let mut copy = stack.clone();
         copy.count = max.min(count);
+        if count < stack.count {
+            loot_functions::share_pending_map(&mut copy);
+        }
         count -= copy.count;
         out.push(copy);
     }
@@ -2926,7 +2937,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                     return Ok(false);
                 };
                 let mut stack = ItemStack::new(name, 1);
-                if self.modifiers(&e["modifier"], &mut stack, random) {
+                if self.modify(&e["modifier"], &mut stack, random) {
                     return Err(());
                 }
                 split_stack(self.items, stack, out);
@@ -2944,7 +2955,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 }
                 for item in &items {
                     let mut stack = ItemStack::new(item, 1);
-                    if self.modifiers(&e["modifier"], &mut stack, random) {
+                    if self.modify(&e["modifier"], &mut stack, random) {
                         return Err(());
                     }
                     split_stack(self.items, stack, out);
@@ -3165,7 +3176,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         if &*stack.item == TAG {
             for item in self.tag_items(&modifiers["items"]) {
                 let mut stack = ItemStack::new_arc(Arc::from(item), 1);
-                if self.modifiers(&modifiers["modifier"], &mut stack, random) {
+                if self.modify(&modifiers["modifier"], &mut stack, random) {
                     return true;
                 }
                 if sink(random, stack, true) {
@@ -3174,7 +3185,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             }
             return false;
         }
-        if self.modifiers(&modifiers, &mut stack, random) {
+        if self.modify(&modifiers, &mut stack, random) {
             return true;
         }
         sink(random, stack, emitted)
@@ -3215,7 +3226,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         // was created, as in vanilla and the world engine); a throw from
         // any of them unwinds the inner roll and aborts the outer one.
         let mut entry_sink = |random: &mut R, mut stack: ItemStack, _emitted: bool| -> bool {
-            if self.modifiers(&entry["modifier"], &mut stack, random) {
+            if self.modify(&entry["modifier"], &mut stack, random) {
                 return true;
             }
             sink(random, stack, true)
@@ -3242,13 +3253,29 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// further draws, the throwing stack is discarded by the caller (it
     /// was never accepted), and the roll aborts. A legitimately empty
     /// selection (`Ok(None)` from `weighted`) does not abort.
-    fn modifiers(&self, m: &Value, stack: &mut ItemStack, random: &mut R) -> bool {
+    /// `map` is the exploration map the stack waits for ([`Self::modify`]).
+    fn modifiers(
+        &self,
+        m: &Value,
+        stack: &mut ItemStack,
+        map: &mut Option<horizon_world::loot::ExplorationMap>,
+        random: &mut R,
+    ) -> bool {
+        let Some(_level) = horizon_world::loot::nesting::enter() else {
+            return false;
+        };
         let list: Vec<&Value> = match m {
             Value::Array(a) => a.iter().collect(),
-            Value::Object(_) => vec![m],
+            Value::Object(_) | Value::String(_) => vec![m],
             _ => return false,
         };
         for f in list {
+            if f.is_string() {
+                if self.run_named(f, stack, map, random) {
+                    return true;
+                }
+                continue;
+            }
             if !self.conditions(f, random) {
                 continue;
             }
@@ -3261,7 +3288,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                         0
                     };
                     let total = base.saturating_add(n).max(0);
-                    stack.count = total as u32;
+                    // `ItemStack.getCount` of a discarded stack stays 0.
+                    if &*stack.item != "minecraft:air" {
+                        stack.count = total as u32;
+                    }
                 }
                 // SetItemDamageFunction.run: check damageability before the
                 // float provider, so ineligible stacks do not draw randomness.
@@ -3656,7 +3686,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                             if inner.count == 0 || &*inner.item == "minecraft:air" {
                                 continue;
                             }
-                            if self.modifiers(&f["modifier"], &mut inner, random) {
+                            if self.modify(&f["modifier"], &mut inner, random) {
                                 return true;
                             }
                             if inner.count == 0 || &*inner.item == "minecraft:air" {
@@ -3911,7 +3941,40 @@ impl<R: RandomSource> LootContext<'_, R> {
                         stack.data_mut().potion = Some(Arc::from(id.as_str()));
                     }
                 }
-                "minecraft:set_components" => apply_components(stack, &f["components"], self.items),
+                "minecraft:set_components" => {
+                    let applied = apply_components(stack, &f["components"], self.items);
+                    // The patch replaces or removes the `map_id` the search would set.
+                    if applied
+                        && f["components"]
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .any(|(key, _)| {
+                                loot_namespaced(key.trim_start_matches('!')) == "minecraft:map_id"
+                            })
+                    {
+                        *map = None;
+                    }
+                }
+                "minecraft:sequence" => {
+                    if self.modifiers(&f["functions"], stack, map, random) {
+                        return true;
+                    }
+                }
+                "minecraft:filtered" => {
+                    if self.filtered(f, stack, map, random) {
+                        return true;
+                    }
+                }
+                "minecraft:discard" => {
+                    *stack = ItemStack::new("minecraft:air", 0);
+                    *map = None;
+                }
+                "minecraft:exploration_map" => {
+                    if !stack.is_empty() {
+                        *map = Some(horizon_world::loot::ExplorationMap::from_json(f));
+                    }
+                }
                 // A mod's own kind: the function hook changes the stack, as it
                 // does in the main loot engine.
                 k if k.contains(':') && !k.starts_with("minecraft:") => {
@@ -3922,7 +3985,8 @@ impl<R: RandomSource> LootContext<'_, R> {
                         );
                     });
                 }
-                _ => {}
+                // Every other vanilla function is the world's loot engine's.
+                _ => self.shared_function(f, stack, map, random),
             }
         }
         false
@@ -3942,7 +4006,7 @@ fn loot_namespaced(id: &str) -> String {
 /// pre-patch stack whole, as vanilla's `restorePatch` does. The validating
 /// port is the one `/item modify` uses; modelled components (a potion's
 /// contents, a book's pages) land in their fields through it too.
-fn apply_components(stack: &mut ItemStack, patch: &Value, items: &Items) {
+fn apply_components(stack: &mut ItemStack, patch: &Value, items: &Items) -> bool {
     use horizon_core::nbt::Tag;
     let mut compound = horizon_core::nbt::Compound::new();
     for (key, value) in patch.as_object().into_iter().flatten() {
@@ -3962,7 +4026,7 @@ fn apply_components(stack: &mut ItemStack, patch: &Value, items: &Items) {
         };
         compound.insert(key.as_str().into(), value);
     }
-    crate::item_data::apply_components_and_validate(stack, &compound, items);
+    crate::item_data::apply_components_and_validate(stack, &compound, items)
 }
 
 /// The items engine's stack as the loot engine's (`LootStack`), for a mod's

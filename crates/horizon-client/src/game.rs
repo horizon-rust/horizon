@@ -880,13 +880,15 @@ use condition_reload_state::PreparedWorldReload;
 
 impl WorldTables {
     /// The registries [`WorldTables::pack_tags`] holds.
-    const PACK_TAG_REGISTRIES: [&'static str; 5] = [
+    const PACK_TAG_REGISTRIES: [&'static str; 6] = [
         "entity_type",
         "worldgen/biome",
         "worldgen/structure",
         "damage_type",
         // What a `minecraft:villager/variant` predicate's holder set names.
         "villager_type",
+        // What a `minecraft:jukebox_playable` predicate's `song` names.
+        "jukebox_song",
     ];
 }
 
@@ -1220,6 +1222,9 @@ struct Game<'a> {
     dialogs: dialogs::DialogState,
     /// Single player's server while it loads its world (`Minecraft.doWorldLoad`).
     integrated_starting: Option<integrated::Starting>,
+    /// Why the last world asked for did not open (`open_failed`), for the control
+    /// socket's `open`; the title may show it later, or not at all, if a mod answers so.
+    world_refused: Option<String>,
     world_renderer_ready: bool,
     collision: &'a BlockCollisionRegistry<'a>,
     motion: &'a MotionResources,
@@ -3063,12 +3068,17 @@ impl Game<'_> {
     /// Joins an item only after drop hooks have seen its constructor's motion.
     fn add_item_entity_prepared(
         &mut self,
-        stack: ItemStack,
+        mut stack: ItemStack,
         position: [f64; 3],
         velocity: Option<[f64; 3]>,
         pickup_delay: u32,
         random: Option<spill::ItemRandom>,
     ) -> Option<(u32, [f64; 3])> {
+        // `ExplorationMapFunction.run` searches from the roll's ORIGIN: the broken block or
+        // the entity, which is where its drop appears.
+        if !self.search_loot_maps(&mut stack, Some(position)) {
+            return None;
+        }
         let (id, velocity) =
             self.try_push_item_entity(stack, position, velocity, pickup_delay, random)?;
         self.join_item_entity(id, position);
@@ -5596,6 +5606,8 @@ impl Game<'_> {
             horizon_client::spans::time("tick_item_frames", || self.tick_item_frames());
             self.tick_explicit_knots();
             self.tick_summoned_eyes();
+            // Each vehicle, stand, rocket, TNT and orb handles its portal as its own tick opens.
+            span("vehicle_portals", || self.handle_vehicle_portals());
             self.ordered_before(ordered_tick::Batch::ArmorStands)?;
             // Stands an earlier-joined shulker can reach wait for the mobs
             // below, so its lid push lands before they travel, as in
@@ -5607,8 +5619,6 @@ impl Game<'_> {
                 self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))
             })?;
             horizon_client::spans::time("tick_cushions", || self.tick_cushions());
-            // Each vehicle handles its portal as its own tick opens.
-            span("vehicle_portals", || self.handle_vehicle_portals());
             self.ordered_before(ordered_tick::Batch::Boats)?;
             horizon_client::spans::time("tick_boats", || self.tick_boats());
             self.ordered_before(ordered_tick::Batch::Carts)?;
@@ -12052,6 +12062,7 @@ impl<'a> Game<'a> {
             code_of_conduct: None,
             dialogs: Default::default(),
             integrated_starting: None,
+            world_refused: None,
             world_renderer_ready: false,
             collision: res.collision(),
             motion: res.motion(),
