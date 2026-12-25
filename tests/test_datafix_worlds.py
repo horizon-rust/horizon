@@ -13,7 +13,9 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from tests.environment import patched_environment
+ROOT = Path(__file__).resolve().parents[1]
+with mock.patch.object(sys, 'path', [str(ROOT), *sys.path]):
+    from tests.environment import patched_environment
 
 
 def setUpModule():
@@ -22,8 +24,7 @@ def setUpModule():
     # imports datafix_worlds by its bare name when running a shard.
     root = unittest.enterModuleContext(tempfile.TemporaryDirectory())
     unittest.enterModuleContext(patched_environment(HORIZON_DATAFIX_ROOT=root))
-    tools = Path(__file__).resolve().parents[1] / 'tools'
-    unittest.enterModuleContext(mock.patch.object(sys, 'path', [str(tools), *sys.path]))
+    unittest.enterModuleContext(mock.patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]))
     unittest.enterModuleContext(mock.patch.dict(sys.modules))
     sys.modules.pop('datafix_worlds', None)
     sys.modules.pop('test_datafix_parity', None)

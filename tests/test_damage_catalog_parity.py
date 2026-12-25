@@ -7,11 +7,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tools import parity
-
-TOOLS = Path(__file__).resolve().parents[1] / "tools"
-with mock.patch.object(sys, "path", [*sys.path, str(TOOLS)]):
-    from tools import test_damage_catalog_parity as harness
+ROOT = Path(__file__).resolve().parents[1]
+with mock.patch.object(sys, "path", [str(ROOT), *sys.path, str(ROOT / "tools")]):
+    from tools import parity, test_damage_catalog_parity as harness
 
 
 CLIENT_TESTS = [

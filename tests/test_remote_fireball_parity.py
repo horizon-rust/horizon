@@ -3,8 +3,8 @@ import sys
 import unittest
 from unittest import mock
 
-TOOLS = Path(__file__).resolve().parents[1] / "tools"
-with mock.patch.object(sys, "path", [*sys.path, str(TOOLS)]):
+ROOT = Path(__file__).resolve().parents[1]
+with mock.patch.object(sys, "path", [str(ROOT), *sys.path, str(ROOT / "tools")]):
     from tools import test_remote_fireball_parity as harness
 
 
