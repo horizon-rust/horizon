@@ -136,6 +136,8 @@ struct Mouse { ignore_first: bool }
 impl Mouse { fn set_ignore_first_move(&mut self) { self.ignore_first = true; } }
 struct Remote;
 #[derive(Default)]
+struct ActingGuest { connection: Option<u32> }
+#[derive(Default)]
 struct Replay { driver: Option<()> }
 impl Replay { fn playing(&self) -> bool { self.driver.is_some() } }
 #[derive(Default)]
@@ -159,7 +161,7 @@ struct Game {
     keyboard_mouse: bool, split_view: SplitView, pointer: PointerGrab, title: Option<()>, screen: Screen,
     remote: Option<Remote>,
     replay: Replay,
-    mining: bool, lan_acting: Option<u32>, renderer: Option<Renderer>, cursor: GuiPointer,
+    mining: bool, actor: ActingGuest, renderer: Option<Renderer>, cursor: GuiPointer,
     server_packs: ServerPacks, links: PendingPrompts, options: Options, settings: Settings,
     scripted: bool, focus_after_run: Option<bool>, applied_focus: Vec<bool>,
     applied_modifiers: Vec<u8>, native_screen: NativeScreen,
@@ -173,7 +175,7 @@ impl Default for Game {
             keyboard_mouse: true, split_view: SplitView::default(),
             mouse: Mouse::default(), pointer: PointerGrab::default(), title: None,
             screen: Screen::Playing, remote: None, replay: Replay::default(),
-            mining: false, lan_acting: None,
+            mining: false, actor: ActingGuest::default(),
             renderer: None, cursor: GuiPointer::default(), server_packs: ServerPacks::default(),
             links: PendingPrompts::default(), options: Options::default(), settings: Settings,
             scripted: false, focus_after_run: None, applied_focus: Vec::new(),
