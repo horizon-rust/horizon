@@ -153,6 +153,16 @@ impl Args<'_> {
             self.i32(from + 2, "Z")?,
         ])
     }
+    fn block_box(&self) -> Result<([i32; 3], [i32; 3])> {
+        let (p, q) = (self.block_pos(0)?, self.block_pos(3)?);
+        let lo = [0, 1, 2].map(|i| p[i].min(q[i]));
+        let hi = [0, 1, 2].map(|i| p[i].max(q[i]));
+        let volume: i64 = (0..3).map(|i| i64::from(hi[i] - lo[i] + 1)).product();
+        if volume > 32768 {
+            return Err(format!("{volume} blocks; at most 32768 per request").into());
+        }
+        Ok((lo, hi))
+    }
 }
 
 fn namespaced(name: &str) -> String {
@@ -1184,78 +1194,16 @@ impl Game<'_> {
                 self.need_world()?;
                 ok(self.block_json(a.block_pos(0)?))
             }
-            "blocks" => {
+            "blocks" | "light" => {
                 self.need_world()?;
-                let (p, q) = (a.block_pos(0)?, a.block_pos(3)?);
-                let lo = [0, 1, 2].map(|i| p[i].min(q[i]));
-                let hi = [0, 1, 2].map(|i| p[i].max(q[i]));
-                let volume: i64 = (0..3).map(|i| i64::from(hi[i] - lo[i] + 1)).product();
-                if volume > 32768 {
-                    return Err(format!("{volume} blocks; at most 32768 per request").into());
-                }
-                ok(self.blocks_json(lo, hi))
+                let (lo, hi) = a.block_box()?;
+                ok(if name == "blocks" {
+                    self.blocks_json(lo, hi)
+                } else {
+                    self.agent_light_value(lo, hi)
+                })
             }
-            "light" => {
-                self.need_world()?;
-                let (p, q) = (a.block_pos(0)?, a.block_pos(3)?);
-                let lo = [0, 1, 2].map(|i| p[i].min(q[i]));
-                let hi = [0, 1, 2].map(|i| p[i].max(q[i]));
-                let volume: i64 = (0..3).map(|i| i64::from(hi[i] - lo[i] + 1)).product();
-                if volume > 32768 {
-                    return Err(format!("{volume} blocks; at most 32768 per request").into());
-                }
-                // One hex digit per block, x fastest, then z, then y; `.`
-                // outside the loaded chunks.
-                let (mut sky, mut block) = (String::new(), String::new());
-                for y in lo[1]..=hi[1] {
-                    for z in lo[2]..=hi[2] {
-                        for x in lo[0]..=hi[0] {
-                            let packed = self
-                                .world
-                                .chunks
-                                .get(&(x >> 4, z >> 4))
-                                .filter(|_| {
-                                    (self.world.bottom_y()..self.world.top_y()).contains(&y)
-                                })
-                                .map(|c| c.light(x & 15, y, z & 15));
-                            let digit = |v: u8| char::from_digit(u32::from(v), 16).unwrap_or('.');
-                            sky.push(packed.map_or('.', |v| digit(v >> 4)));
-                            block.push(packed.map_or('.', |v| digit(v & 15)));
-                        }
-                    }
-                }
-                ok(json!({ "from": lo, "to": hi, "sky": sky, "block": block }))
-            }
-            "find-block" => {
-                self.need_world()?;
-                let want = namespaced(a.get(0, "BLOCK")?);
-                let radius = a
-                    .pos
-                    .get(1)
-                    .map_or(Ok(32), |r| r.parse::<i32>())?
-                    .clamp(1, 64);
-                let eye = self.eye_position().ok_or("no player")?;
-                let c = eye.map(|v| v.floor() as i32);
-                let mut found = Vec::new();
-                for y in (c[1] - radius).max(-64)..=(c[1] + radius).min(319) {
-                    for z in c[2] - radius..=c[2] + radius {
-                        for x in c[0] - radius..=c[0] + radius {
-                            let state = self.world.block(x, y, z);
-                            if *self.res.facts().get(state).name == *want {
-                                let d = dist(eye, [x, y, z].map(|v| f64::from(v) + 0.5));
-                                found.push((d, [x, y, z]));
-                            }
-                        }
-                    }
-                }
-                found.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let total = found.len();
-                ok(json!({
-                    "block": want,
-                    "count": total,
-                    "nearest": found.iter().take(16).map(|(d, p)| json!({ "pos": p, "distance": d })).collect::<Vec<_>>(),
-                }))
-            }
+            "find-block" => ok(self.agent_find_block(&a)?),
             "inventory" => {
                 self.need_world()?;
                 ok(self.inventory_value())
@@ -1265,42 +1213,7 @@ impl Game<'_> {
                 let n = a.pos.first().map_or(Ok(20), |n| n.parse::<usize>())?;
                 ok(self.messages_value(n))
             }
-            "move" => {
-                self.require_playing_screen()?;
-                let key = match a.get(0, "DIR")? {
-                    "forward" | "w" => KeyCode::KeyW,
-                    "back" | "backward" | "s" => KeyCode::KeyS,
-                    "left" | "a" => KeyCode::KeyA,
-                    "right" | "d" => KeyCode::KeyD,
-                    other => {
-                        return Err(
-                            format!("DIR is forward, back, left or right, not {other}").into()
-                        );
-                    }
-                };
-                let seconds = a.f64(1, "SECONDS")?.clamp(0.0, 600.0);
-                let mut keys = vec![key];
-                if a.has("sprint") {
-                    keys.push(KeyCode::ControlLeft);
-                }
-                if a.has("sneak") {
-                    keys.push(KeyCode::ShiftLeft);
-                }
-                if a.has("jump") {
-                    keys.push(KeyCode::Space);
-                }
-                for &k in &keys {
-                    self.keys.press(k, Source::Agent);
-                }
-                let from = self.player.as_ref().map_or(Vec3::ZERO, |p| p.position);
-                let until = Instant::now() + Duration::from_secs_f64(seconds);
-                self.start_task(
-                    "move",
-                    TaskKind::Move { keys, until, from },
-                    reply,
-                    seconds + 5.0,
-                )
-            }
+            "move" => self.agent_move_command(&a, reply),
             "jump" => {
                 self.require_playing_screen()?;
                 self.keys.press(KeyCode::Space, Source::Agent);
@@ -1316,47 +1229,7 @@ impl Game<'_> {
                     5.0,
                 )
             }
-            "goto" => {
-                self.require_playing_screen()?;
-                let target = [a.column(0, "X")?, a.f64(1, "Y")?, a.column(2, "Z")?];
-                let near = a.num("near", 0.6)?.max(0.3);
-                let timeout = a.num("timeout", 60.0)?;
-                let p = self.player.as_ref().ok_or("no player")?.position;
-                let from = [p.x.floor() as i32, p.y.round() as i32, p.z.floor() as i32];
-                let (path, warning) = match self.find_path(from, target, near, &[]) {
-                    Some(path) => (path, None),
-                    None if a.has("direct") => (
-                        Plan {
-                            nodes: Vec::new(),
-                            complete: true,
-                        },
-                        Some("no path found through loaded terrain; walking straight".to_owned()),
-                    ),
-                    None => {
-                        return Err(format!(
-                            "no walking path to {target:?} through loaded terrain (climbs of more than one block, drops of more than three, lava and unloaded chunks are avoided); pick a nearer or lower spot, raise --near, or use --direct to walk straight at it"
-                        )
-                        .into());
-                    }
-                };
-                let position = [p.x, p.y, p.z];
-                let mut next = 1;
-                let aim = path.aim(position, &mut next, target).unwrap_or(target);
-                let goto = Goto {
-                    target,
-                    near,
-                    sprint: a.has("sprint"),
-                    path,
-                    blocked: Vec::new(),
-                    progress: Progress::new(position, aim),
-                    next,
-                    progress_tick: self.ticks,
-                    replans: 0,
-                    jump_until: 0,
-                    warning,
-                };
-                self.start_task("goto", TaskKind::Goto(Box::new(goto)), reply, timeout)
-            }
+            "goto" => self.agent_goto_command(&a, reply),
             "mouse-move" => {
                 self.turning()?;
                 let motion = (a.f64(0, "DX")?, a.f64(1, "DY")?);
@@ -1369,229 +1242,11 @@ impl Game<'_> {
                     horizon_client::mouse::motion_for_turn(dyaw, dpitch, self.look_options());
                 self.start_glide(motion, a.num("over", 0.0)?, None, reply)
             }
-            "look-at" => {
-                self.need_world()?;
-                let over = a.has("over").then(|| a.num("over", 0.0)).transpose()?;
-                if over.is_some() {
-                    self.turning()?;
-                }
-                let before = (self.yaw, self.pitch);
-                let (aim, value) = match a.pos.first().copied() {
-                    Some("block") => {
-                        let pos = a.block_pos(1)?;
-                        let face = a.pos.get(4).map(|f| face_dir(f)).transpose()?;
-                        let hit = self.aim_block(pos, face)?;
-                        (
-                            "block",
-                            json!({ "ok": true, "yaw": self.yaw, "pitch": self.pitch, "face": face_name(hit) }),
-                        )
-                    }
-                    Some("entity") => {
-                        let id: u32 = a.get(1, "ID")?.parse()?;
-                        let m = self
-                            .mobs
-                            .iter()
-                            .find(|m| m.id == id)
-                            .ok_or_else(|| format!("no entity {id}"))?;
-                        let c = m.center();
-                        self.face_point(c)?;
-                        (
-                            "entity",
-                            json!({ "ok": true, "yaw": self.yaw, "pitch": self.pitch, "target": self.looking_at() }),
-                        )
-                    }
-                    _ => {
-                        let at = [a.f64(0, "X")?, a.f64(1, "Y")?, a.f64(2, "Z")?];
-                        self.face_point(at)?;
-                        (
-                            "point",
-                            json!({ "ok": true, "yaw": self.yaw, "pitch": self.pitch }),
-                        )
-                    }
-                };
-                let Some(over) = over else {
-                    return ok(value);
-                };
-                // Turn there with the mouse instead: the shorter way round.
-                let target = (self.yaw, self.pitch);
-                (self.yaw, self.pitch) = before;
-                let dyaw = f64::from(target.0 - before.0 + 180.0).rem_euclid(360.0) - 180.0;
-                let dpitch = f64::from(target.1 - before.1);
-                let motion =
-                    horizon_client::mouse::motion_for_turn(dyaw, dpitch, self.look_options());
-                self.start_glide(motion, over, Some(aim), reply)
-            }
-            "attack" => {
-                self.require_playing_screen()?;
-                let id = a.pos.first().map(|i| i.parse::<u32>()).transpose()?;
-                if let Some(id) = id {
-                    let m = self
-                        .mobs
-                        .iter()
-                        .find(|m| m.id == id)
-                        .ok_or_else(|| format!("no entity {id}"))?;
-                    let c = m.center();
-                    self.face_point(c)?;
-                }
-                let target = self
-                    .mob_hit()
-                    .map(|(i, _, _)| (self.mobs[i].id, self.mobs[i].health));
-                if id.is_some() && target.map(|t| t.0) != id {
-                    return Err("that entity is out of reach or hidden; get closer".into());
-                }
-                self.agent_mouse(MouseButton::Left, true)?;
-                self.agent_mouse(MouseButton::Left, false)?;
-                let report_tick = self.ticks + 4;
-                self.start_task(
-                    "attack",
-                    TaskKind::Attack {
-                        id: target.map(|t| t.0),
-                        health: target.map(|t| t.1),
-                        report_tick,
-                    },
-                    reply,
-                    5.0,
-                )
-            }
-            "break" => {
-                self.require_playing_screen()?;
-                let pos = a.block_pos(0)?;
-                let before = self.world.block(pos[0], pos[1], pos[2]);
-                if self.res.facts().is_air(before) {
-                    return Err(format!("there is no block at {pos:?}").into());
-                }
-                self.aim_block(pos, None)?;
-                let timeout = a.num("timeout", 30.0)?;
-                let task = Break {
-                    pos,
-                    before,
-                    items_before: self.dropped.iter().map(|i| i.id).collect(),
-                    inventory: self.inventory_counts(),
-                    started_tick: self.ticks,
-                    collect_until: None,
-                    broke_tick: 0,
-                    drops: BTreeMap::new(),
-                };
-                self.agent_mouse(MouseButton::Left, true)?;
-                self.start_task("break", TaskKind::Break(Box::new(task)), reply, timeout)
-            }
-            "place" => {
-                self.require_playing_screen()?;
-                let pos = a.block_pos(0)?;
-                if let Some(Some(item)) = a.flags.get("item") {
-                    self.select_item(&namespaced(item))?;
-                }
-                let held = self
-                    .held()
-                    .ok_or("nothing in hand to place; select an item")?;
-                let held = held.item.clone();
-                let before = self.world.block(pos[0], pos[1], pos[2]);
-                if !self.res.facts().get(before).replaceable && !self.res.facts().is_air(before) {
-                    return Err(format!(
-                        "{pos:?} holds {}; break it first",
-                        self.res.facts().get(before).name
-                    )
-                    .into());
-                }
-                // A replaceable block there (grass, snow) is clicked itself, as
-                // a player would; otherwise the face of a neighbour touching it.
-                let mut aimed = !self.res.facts().is_air(before)
-                    && !self.res.facts().get(before).outline.is_empty()
-                    && self.aim_block(pos, None).is_ok();
-                let mut aim_at = aimed.then_some((pos, None));
-                for (_, d) in FACES.iter().filter(|_| !aimed) {
-                    let d = *d;
-                    let support = add(pos, d);
-                    let state = self.world.block(support[0], support[1], support[2]);
-                    let f = self.res.facts().get(state);
-                    if self.res.facts().is_air(state)
-                        || f.replaceable
-                        || f.fluid != horizon_client::blocks::Fluid::None && !f.waterlogged
-                    {
-                        continue;
-                    }
-                    let face = d.map(|v| -v);
-                    if self.aim_block(support, Some(face)).is_ok() {
-                        aimed = true;
-                        aim_at = Some((support, Some(face)));
-                        break;
-                    }
-                }
-                if !aimed {
-                    return Err(format!(
-                        "no visible face to place {held} against at {pos:?}; it needs a solid neighbour in reach"
-                    )
-                    .into());
-                }
-                let inventory = self.inventory_counts();
-                let sneak = self.sneak_click(&a, aim_at, 0.0);
-                if sneak.is_none() {
-                    self.agent_mouse(MouseButton::Right, true)?;
-                    self.agent_mouse(MouseButton::Right, false)?;
-                }
-                let report_tick = self.ticks + 2;
-                self.start_task(
-                    "place",
-                    TaskKind::Click {
-                        pos: Some(pos),
-                        before: Some(before),
-                        inventory,
-                        report_tick,
-                        release: None,
-                        place: true,
-                        sneak,
-                    },
-                    reply,
-                    5.0,
-                )
-            }
-            "interact" | "use-item" => {
-                self.require_playing_screen()?;
-                let hold = a.num("hold", 0.0)?;
-                let mut aim_at = None;
-                let pos = if name == "interact" {
-                    let pos = a.block_pos(0)?;
-                    let face = a.pos.get(3).map(|f| face_dir(f)).transpose()?;
-                    self.aim_block(pos, face)?;
-                    aim_at = Some((pos, face));
-                    Some(pos)
-                } else {
-                    None
-                };
-                let before = pos.map(|p| self.world.block(p[0], p[1], p[2]));
-                let inventory = self.inventory_counts();
-                let sneak = self.sneak_click(&a, aim_at, hold);
-                let release = if sneak.is_some() {
-                    None
-                } else {
-                    self.agent_mouse(MouseButton::Right, true)?;
-                    if hold > 0.0 {
-                        Some(Instant::now() + Duration::from_secs_f64(hold))
-                    } else {
-                        self.agent_mouse(MouseButton::Right, false)?;
-                        None
-                    }
-                };
-                let report_tick = self.ticks + 2;
-                self.start_task(
-                    if name == "interact" {
-                        "interact"
-                    } else {
-                        "use-item"
-                    },
-                    TaskKind::Click {
-                        pos,
-                        before,
-                        inventory,
-                        report_tick,
-                        release,
-                        place: false,
-                        sneak,
-                    },
-                    reply,
-                    hold + 5.0,
-                )
-            }
+            "look-at" => self.agent_look_at_command(&a, reply),
+            "attack" => self.agent_attack_command(&a, reply),
+            "break" => self.agent_break_command(&a, reply),
+            "place" => self.agent_place_command(&a, reply),
+            "interact" | "use-item" => self.agent_use_command(name, &a, reply),
             "select" => {
                 self.need_world()?;
                 let what = a.get(0, "SLOT or ITEM")?;
@@ -1621,6 +1276,406 @@ impl Game<'_> {
                     json!({ "ok": true, "dropped_from": before, "held": self.held().map(|s| self.stack_value(s)) }),
                 )
             }
+            "command" => ok(self.agent_console_command(line)?),
+            "wait" => {
+                self.need_world()?;
+                let ticks: u64 = a.get(0, "TICKS")?.parse()?;
+                let until_tick = self.ticks + ticks;
+                let timeout = ticks as f64 / 20.0 * 4.0 + 10.0;
+                self.start_task("wait", TaskKind::Wait { until_tick }, reply, timeout)
+            }
+            "stop" => {
+                let cancelled = self.agent.task.take().map(|t| {
+                    let _ = t.reply.send(
+                        json!({ "error": "cancelled by stop", "cancelled": true }).to_string(),
+                    );
+                    t.name
+                });
+                let turning = self.agent.glide.take().map(|g| {
+                    let _ = g.reply.send(
+                        json!({ "error": "cancelled by stop", "cancelled": true }).to_string(),
+                    );
+                    "turn"
+                });
+                let cancelled = cancelled.or(turning);
+                self.release_agent_keys();
+                ok(json!({ "ok": true, "cancelled": cancelled }))
+            }
+            _ => self.agent_screen_command(name, &a, line, event_loop),
+        }
+    }
+
+    fn agent_light_value(&self, lo: [i32; 3], hi: [i32; 3]) -> Value {
+        // One hex digit per block, x fastest, then z, then y; `.`
+        // outside the loaded chunks.
+        let (mut sky, mut block) = (String::new(), String::new());
+        for y in lo[1]..=hi[1] {
+            for z in lo[2]..=hi[2] {
+                for x in lo[0]..=hi[0] {
+                    let packed = self
+                        .world
+                        .chunks
+                        .get(&(x >> 4, z >> 4))
+                        .filter(|_| (self.world.bottom_y()..self.world.top_y()).contains(&y))
+                        .map(|c| c.light(x & 15, y, z & 15));
+                    let digit = |v: u8| char::from_digit(u32::from(v), 16).unwrap_or('.');
+                    sky.push(packed.map_or('.', |v| digit(v >> 4)));
+                    block.push(packed.map_or('.', |v| digit(v & 15)));
+                }
+            }
+        }
+        json!({ "from": lo, "to": hi, "sky": sky, "block": block })
+    }
+
+    fn agent_find_block(&self, a: &Args) -> Result<Value> {
+        self.need_world()?;
+        let want = namespaced(a.get(0, "BLOCK")?);
+        let radius = a
+            .pos
+            .get(1)
+            .map_or(Ok(32), |r| r.parse::<i32>())?
+            .clamp(1, 64);
+        let eye = self.eye_position().ok_or("no player")?;
+        let c = eye.map(|v| v.floor() as i32);
+        let mut found = Vec::new();
+        for y in (c[1] - radius).max(-64)..=(c[1] + radius).min(319) {
+            for z in c[2] - radius..=c[2] + radius {
+                for x in c[0] - radius..=c[0] + radius {
+                    let state = self.world.block(x, y, z);
+                    if *self.res.facts().get(state).name == *want {
+                        let d = dist(eye, [x, y, z].map(|v| f64::from(v) + 0.5));
+                        found.push((d, [x, y, z]));
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total = found.len();
+        Ok(json!({
+            "block": want,
+            "count": total,
+            "nearest": found.iter().take(16).map(|(d, p)| json!({ "pos": p, "distance": d })).collect::<Vec<_>>(),
+        }))
+    }
+
+    fn agent_move_command(&mut self, a: &Args, reply: &Sender<String>) -> Result<Handled> {
+        self.require_playing_screen()?;
+        let key = match a.get(0, "DIR")? {
+            "forward" | "w" => KeyCode::KeyW,
+            "back" | "backward" | "s" => KeyCode::KeyS,
+            "left" | "a" => KeyCode::KeyA,
+            "right" | "d" => KeyCode::KeyD,
+            other => {
+                return Err(format!("DIR is forward, back, left or right, not {other}").into());
+            }
+        };
+        let seconds = a.f64(1, "SECONDS")?.clamp(0.0, 600.0);
+        let mut keys = vec![key];
+        if a.has("sprint") {
+            keys.push(KeyCode::ControlLeft);
+        }
+        if a.has("sneak") {
+            keys.push(KeyCode::ShiftLeft);
+        }
+        if a.has("jump") {
+            keys.push(KeyCode::Space);
+        }
+        for &k in &keys {
+            self.keys.press(k, Source::Agent);
+        }
+        let from = self.player.as_ref().map_or(Vec3::ZERO, |p| p.position);
+        let until = Instant::now() + Duration::from_secs_f64(seconds);
+        self.start_task(
+            "move",
+            TaskKind::Move { keys, until, from },
+            reply,
+            seconds + 5.0,
+        )
+    }
+
+    fn agent_goto_command(&mut self, a: &Args, reply: &Sender<String>) -> Result<Handled> {
+        self.require_playing_screen()?;
+        let target = [a.column(0, "X")?, a.f64(1, "Y")?, a.column(2, "Z")?];
+        let near = a.num("near", 0.6)?.max(0.3);
+        let timeout = a.num("timeout", 60.0)?;
+        let p = self.player.as_ref().ok_or("no player")?.position;
+        let from = [p.x.floor() as i32, p.y.round() as i32, p.z.floor() as i32];
+        let (path, warning) = match self.find_path(from, target, near, &[]) {
+            Some(path) => (path, None),
+            None if a.has("direct") => (
+                Plan {
+                    nodes: Vec::new(),
+                    complete: true,
+                },
+                Some("no path found through loaded terrain; walking straight".to_owned()),
+            ),
+            None => {
+                return Err(format!(
+                    "no walking path to {target:?} through loaded terrain (climbs of more than one block, drops of more than three, lava and unloaded chunks are avoided); pick a nearer or lower spot, raise --near, or use --direct to walk straight at it"
+                )
+                .into());
+            }
+        };
+        let position = [p.x, p.y, p.z];
+        let mut next = 1;
+        let aim = path.aim(position, &mut next, target).unwrap_or(target);
+        let goto = Goto {
+            target,
+            near,
+            sprint: a.has("sprint"),
+            path,
+            blocked: Vec::new(),
+            progress: Progress::new(position, aim),
+            next,
+            progress_tick: self.ticks,
+            replans: 0,
+            jump_until: 0,
+            warning,
+        };
+        self.start_task("goto", TaskKind::Goto(Box::new(goto)), reply, timeout)
+    }
+
+    fn agent_look_at_command(&mut self, a: &Args, reply: &Sender<String>) -> Result<Handled> {
+        self.need_world()?;
+        let over = a.has("over").then(|| a.num("over", 0.0)).transpose()?;
+        if over.is_some() {
+            self.turning()?;
+        }
+        let before = (self.yaw, self.pitch);
+        let (aim, value) = match a.pos.first().copied() {
+            Some("block") => {
+                let pos = a.block_pos(1)?;
+                let face = a.pos.get(4).map(|f| face_dir(f)).transpose()?;
+                let hit = self.aim_block(pos, face)?;
+                (
+                    "block",
+                    json!({ "ok": true, "yaw": self.yaw, "pitch": self.pitch, "face": face_name(hit) }),
+                )
+            }
+            Some("entity") => {
+                let id: u32 = a.get(1, "ID")?.parse()?;
+                let m = self
+                    .mobs
+                    .iter()
+                    .find(|m| m.id == id)
+                    .ok_or_else(|| format!("no entity {id}"))?;
+                let c = m.center();
+                self.face_point(c)?;
+                (
+                    "entity",
+                    json!({ "ok": true, "yaw": self.yaw, "pitch": self.pitch, "target": self.looking_at() }),
+                )
+            }
+            _ => {
+                let at = [a.f64(0, "X")?, a.f64(1, "Y")?, a.f64(2, "Z")?];
+                self.face_point(at)?;
+                (
+                    "point",
+                    json!({ "ok": true, "yaw": self.yaw, "pitch": self.pitch }),
+                )
+            }
+        };
+        let Some(over) = over else {
+            return Ok(Handled::Reply(value));
+        };
+        // Turn there with the mouse instead: the shorter way round.
+        let target = (self.yaw, self.pitch);
+        (self.yaw, self.pitch) = before;
+        let dyaw = f64::from(target.0 - before.0 + 180.0).rem_euclid(360.0) - 180.0;
+        let dpitch = f64::from(target.1 - before.1);
+        let motion = horizon_client::mouse::motion_for_turn(dyaw, dpitch, self.look_options());
+        self.start_glide(motion, over, Some(aim), reply)
+    }
+
+    fn agent_attack_command(&mut self, a: &Args, reply: &Sender<String>) -> Result<Handled> {
+        self.require_playing_screen()?;
+        let id = a.pos.first().map(|i| i.parse::<u32>()).transpose()?;
+        if let Some(id) = id {
+            let m = self
+                .mobs
+                .iter()
+                .find(|m| m.id == id)
+                .ok_or_else(|| format!("no entity {id}"))?;
+            let c = m.center();
+            self.face_point(c)?;
+        }
+        let target = self
+            .mob_hit()
+            .map(|(i, _, _)| (self.mobs[i].id, self.mobs[i].health));
+        if id.is_some() && target.map(|t| t.0) != id {
+            return Err("that entity is out of reach or hidden; get closer".into());
+        }
+        self.agent_mouse(MouseButton::Left, true)?;
+        self.agent_mouse(MouseButton::Left, false)?;
+        let report_tick = self.ticks + 4;
+        self.start_task(
+            "attack",
+            TaskKind::Attack {
+                id: target.map(|t| t.0),
+                health: target.map(|t| t.1),
+                report_tick,
+            },
+            reply,
+            5.0,
+        )
+    }
+
+    fn agent_break_command(&mut self, a: &Args, reply: &Sender<String>) -> Result<Handled> {
+        self.require_playing_screen()?;
+        let pos = a.block_pos(0)?;
+        let before = self.world.block(pos[0], pos[1], pos[2]);
+        if self.res.facts().is_air(before) {
+            return Err(format!("there is no block at {pos:?}").into());
+        }
+        self.aim_block(pos, None)?;
+        let timeout = a.num("timeout", 30.0)?;
+        let task = Break {
+            pos,
+            before,
+            items_before: self.dropped.iter().map(|i| i.id).collect(),
+            inventory: self.inventory_counts(),
+            started_tick: self.ticks,
+            collect_until: None,
+            broke_tick: 0,
+            drops: BTreeMap::new(),
+        };
+        self.agent_mouse(MouseButton::Left, true)?;
+        self.start_task("break", TaskKind::Break(Box::new(task)), reply, timeout)
+    }
+
+    fn agent_place_command(&mut self, a: &Args, reply: &Sender<String>) -> Result<Handled> {
+        self.require_playing_screen()?;
+        let pos = a.block_pos(0)?;
+        if let Some(Some(item)) = a.flags.get("item") {
+            self.select_item(&namespaced(item))?;
+        }
+        let held = self
+            .held()
+            .ok_or("nothing in hand to place; select an item")?;
+        let held = held.item.clone();
+        let before = self.world.block(pos[0], pos[1], pos[2]);
+        if !self.res.facts().get(before).replaceable && !self.res.facts().is_air(before) {
+            return Err(format!(
+                "{pos:?} holds {}; break it first",
+                self.res.facts().get(before).name
+            )
+            .into());
+        }
+        // A replaceable block there (grass, snow) is clicked itself, as
+        // a player would; otherwise the face of a neighbour touching it.
+        let mut aimed = !self.res.facts().is_air(before)
+            && !self.res.facts().get(before).outline.is_empty()
+            && self.aim_block(pos, None).is_ok();
+        let mut aim_at = aimed.then_some((pos, None));
+        for (_, d) in FACES.iter().filter(|_| !aimed) {
+            let d = *d;
+            let support = add(pos, d);
+            let state = self.world.block(support[0], support[1], support[2]);
+            let f = self.res.facts().get(state);
+            if self.res.facts().is_air(state)
+                || f.replaceable
+                || f.fluid != horizon_client::blocks::Fluid::None && !f.waterlogged
+            {
+                continue;
+            }
+            let face = d.map(|v| -v);
+            if self.aim_block(support, Some(face)).is_ok() {
+                aimed = true;
+                aim_at = Some((support, Some(face)));
+                break;
+            }
+        }
+        if !aimed {
+            return Err(format!(
+                "no visible face to place {held} against at {pos:?}; it needs a solid neighbour in reach"
+            )
+            .into());
+        }
+        let inventory = self.inventory_counts();
+        let sneak = self.sneak_click(a, aim_at, 0.0);
+        if sneak.is_none() {
+            self.agent_mouse(MouseButton::Right, true)?;
+            self.agent_mouse(MouseButton::Right, false)?;
+        }
+        let report_tick = self.ticks + 2;
+        self.start_task(
+            "place",
+            TaskKind::Click {
+                pos: Some(pos),
+                before: Some(before),
+                inventory,
+                report_tick,
+                release: None,
+                place: true,
+                sneak,
+            },
+            reply,
+            5.0,
+        )
+    }
+
+    fn agent_use_command(
+        &mut self,
+        name: &str,
+        a: &Args,
+        reply: &Sender<String>,
+    ) -> Result<Handled> {
+        self.require_playing_screen()?;
+        let hold = a.num("hold", 0.0)?;
+        let mut aim_at = None;
+        let pos = if name == "interact" {
+            let pos = a.block_pos(0)?;
+            let face = a.pos.get(3).map(|f| face_dir(f)).transpose()?;
+            self.aim_block(pos, face)?;
+            aim_at = Some((pos, face));
+            Some(pos)
+        } else {
+            None
+        };
+        let before = pos.map(|p| self.world.block(p[0], p[1], p[2]));
+        let inventory = self.inventory_counts();
+        let sneak = self.sneak_click(a, aim_at, hold);
+        let release = if sneak.is_some() {
+            None
+        } else {
+            self.agent_mouse(MouseButton::Right, true)?;
+            if hold > 0.0 {
+                Some(Instant::now() + Duration::from_secs_f64(hold))
+            } else {
+                self.agent_mouse(MouseButton::Right, false)?;
+                None
+            }
+        };
+        let report_tick = self.ticks + 2;
+        self.start_task(
+            if name == "interact" {
+                "interact"
+            } else {
+                "use-item"
+            },
+            TaskKind::Click {
+                pos,
+                before,
+                inventory,
+                report_tick,
+                release,
+                place: false,
+                sneak,
+            },
+            reply,
+            hold + 5.0,
+        )
+    }
+
+    fn agent_screen_command(
+        &mut self,
+        name: &str,
+        a: &Args,
+        line: &str,
+        event_loop: &dyn EventLoopCtl,
+    ) -> Result<Handled> {
+        let ok = |v: Value| Ok(Handled::Reply(v));
+        match name {
             "open-inventory" => {
                 self.require_playing_screen()?;
                 self.key_pressed(KeyCode::KeyE, KeyCode::KeyE)?;
@@ -1701,7 +1756,7 @@ impl Game<'_> {
             }
             "click-at" => {
                 let (x, y) = (a.f64(0, "X")? as f32, a.f64(1, "Y")? as f32);
-                let button = click_at_button(&a)?;
+                let button = click_at_button(a)?;
                 self.synth_click(event_loop, x, y, button)?;
                 ok(json!({ "ok": true, "screen": self.screen_label() }))
             }
@@ -1721,104 +1776,7 @@ impl Game<'_> {
                 }
                 ok(json!({ "ok": true, "menu": self.title_value() }))
             }
-            "type" if self.title.is_some() => {
-                // type [--field name|seed] [--replace] TEXT on the title screens.
-                let mut text = line
-                    .trim_start()
-                    .strip_prefix("type")
-                    .unwrap_or("")
-                    .strip_prefix(' ')
-                    .unwrap_or("");
-                let mut field = None;
-                let mut replace = false;
-                loop {
-                    if let Some(rest) = text.strip_prefix("--replace") {
-                        replace = true;
-                        text = rest.trim_start();
-                    } else if let Some(rest) = text.strip_prefix("--field") {
-                        let rest = rest.trim_start();
-                        let (name, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-                        field = Some(name.to_owned());
-                        text = rest;
-                    } else {
-                        break;
-                    }
-                }
-                let title = self.title.as_mut().ok_or("no title screen")?;
-                if let Some(field) = &field {
-                    match &mut title.mode {
-                        horizon_client::title::Mode::Create { focus, options, .. } => {
-                            // Each box is on its own tab.
-                            *focus = match field.as_str() {
-                                "name" => {
-                                    options.tab = 0;
-                                    0
-                                }
-                                "seed" => {
-                                    options.tab = 1;
-                                    1
-                                }
-                                other => {
-                                    return Err(format!(
-                                        "the create-world fields are name and seed, not {other}"
-                                    )
-                                    .into());
-                                }
-                            }
-                        }
-                        horizon_client::title::Mode::Edit { focused, .. } if field == "name" => {
-                            *focused = true
-                        }
-                        _ => {
-                            return Err(
-                                "--field works on the create-world or edit-world screen".into()
-                            );
-                        }
-                    }
-                }
-                if replace {
-                    for _ in 0..64 {
-                        title.backspace();
-                    }
-                }
-                if text == "\\b" {
-                    title.backspace();
-                } else {
-                    self.screen_text_each(text, |game, c| game.title_edit(Some(c), false));
-                }
-                ok(json!({ "ok": true, "menu": self.title_value() }))
-            }
-            "command" => {
-                self.need_world()?;
-                let text = line
-                    .trim_start()
-                    .strip_prefix("command")
-                    .unwrap_or("")
-                    .trim();
-                let text = text.strip_prefix('/').unwrap_or(text);
-                if text.is_empty() {
-                    return Err("command TEXT".into());
-                }
-                // A native mod's command first, as typed chat does; the
-                // server's console cannot run a client mod's command.
-                if self.client_mod_command(text) {
-                    return ok(json!({ "ok": true, "chat": self.ui.chat.recent_lines(5) }));
-                }
-                let command = format!("/{text}");
-                // Single player's console is its server thread's.
-                if let Some(server) = &self.integrated {
-                    let chat = server
-                        .call(move |g| g.owner_console_command(&command))
-                        .ok_or(super::integrated::NO_ANSWER)?;
-                    return ok(json!({ "ok": true, "chat": chat }));
-                }
-                if self.remote.is_some() {
-                    self.send_signed_chat_input(&command);
-                    return ok(json!({ "ok": true }));
-                }
-                self.as_console(|g| g.handle_chat_input(&command));
-                ok(json!({ "ok": true, "chat": self.ui.chat.recent_lines(5) }))
-            }
+            "type" if self.title.is_some() => ok(self.agent_type_title(line)?),
             "respawn" if self.remote.is_none() => {
                 if self.screen != Screen::Dead {
                     return Err("respawn needs the death screen".into());
@@ -1850,32 +1808,106 @@ impl Game<'_> {
                 self.key_pressed(KeyCode::Escape, KeyCode::Escape)?;
                 ok(json!({ "ok": true, "screen": self.screen_label() }))
             }
-            "wait" => {
-                self.need_world()?;
-                let ticks: u64 = a.get(0, "TICKS")?.parse()?;
-                let until_tick = self.ticks + ticks;
-                let timeout = ticks as f64 / 20.0 * 4.0 + 10.0;
-                self.start_task("wait", TaskKind::Wait { until_tick }, reply, timeout)
-            }
-            "stop" => {
-                let cancelled = self.agent.task.take().map(|t| {
-                    let _ = t.reply.send(
-                        json!({ "error": "cancelled by stop", "cancelled": true }).to_string(),
-                    );
-                    t.name
-                });
-                let turning = self.agent.glide.take().map(|g| {
-                    let _ = g.reply.send(
-                        json!({ "error": "cancelled by stop", "cancelled": true }).to_string(),
-                    );
-                    "turn"
-                });
-                let cancelled = cancelled.or(turning);
-                self.release_agent_keys();
-                ok(json!({ "ok": true, "cancelled": cancelled }))
-            }
             _ => Ok(Handled::No),
         }
+    }
+
+    fn agent_type_title(&mut self, line: &str) -> Result<Value> {
+        // type [--field name|seed] [--replace] TEXT on the title screens.
+        let mut text = line
+            .trim_start()
+            .strip_prefix("type")
+            .unwrap_or("")
+            .strip_prefix(' ')
+            .unwrap_or("");
+        let mut field = None;
+        let mut replace = false;
+        loop {
+            if let Some(rest) = text.strip_prefix("--replace") {
+                replace = true;
+                text = rest.trim_start();
+            } else if let Some(rest) = text.strip_prefix("--field") {
+                let rest = rest.trim_start();
+                let (name, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+                field = Some(name.to_owned());
+                text = rest;
+            } else {
+                break;
+            }
+        }
+        let title = self.title.as_mut().ok_or("no title screen")?;
+        if let Some(field) = &field {
+            match &mut title.mode {
+                horizon_client::title::Mode::Create { focus, options, .. } => {
+                    // Each box is on its own tab.
+                    *focus = match field.as_str() {
+                        "name" => {
+                            options.tab = 0;
+                            0
+                        }
+                        "seed" => {
+                            options.tab = 1;
+                            1
+                        }
+                        other => {
+                            return Err(format!(
+                                "the create-world fields are name and seed, not {other}"
+                            )
+                            .into());
+                        }
+                    }
+                }
+                horizon_client::title::Mode::Edit { focused, .. } if field == "name" => {
+                    *focused = true
+                }
+                _ => {
+                    return Err("--field works on the create-world or edit-world screen".into());
+                }
+            }
+        }
+        if replace {
+            for _ in 0..64 {
+                title.backspace();
+            }
+        }
+        if text == "\\b" {
+            title.backspace();
+        } else {
+            self.screen_text_each(text, |game, c| game.title_edit(Some(c), false));
+        }
+        Ok(json!({ "ok": true, "menu": self.title_value() }))
+    }
+
+    fn agent_console_command(&mut self, line: &str) -> Result<Value> {
+        self.need_world()?;
+        let text = line
+            .trim_start()
+            .strip_prefix("command")
+            .unwrap_or("")
+            .trim();
+        let text = text.strip_prefix('/').unwrap_or(text);
+        if text.is_empty() {
+            return Err("command TEXT".into());
+        }
+        // A native mod's command first, as typed chat does; the
+        // server's console cannot run a client mod's command.
+        if self.client_mod_command(text) {
+            return Ok(json!({ "ok": true, "chat": self.ui.chat.recent_lines(5) }));
+        }
+        let command = format!("/{text}");
+        // Single player's console is its server thread's.
+        if let Some(server) = &self.integrated {
+            let chat = server
+                .call(move |g| g.owner_console_command(&command))
+                .ok_or(super::integrated::NO_ANSWER)?;
+            return Ok(json!({ "ok": true, "chat": chat }));
+        }
+        if self.remote.is_some() {
+            self.send_signed_chat_input(&command);
+            return Ok(json!({ "ok": true }));
+        }
+        self.as_console(|g| g.handle_chat_input(&command));
+        Ok(json!({ "ok": true, "chat": self.ui.chat.recent_lines(5) }))
     }
 
     /// Select the hotbar slot holding `item`.

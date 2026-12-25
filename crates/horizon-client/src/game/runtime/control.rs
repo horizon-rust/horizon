@@ -336,6 +336,17 @@ pub struct Flight {
     tick_ms: Vec<f32>,
 }
 
+fn control_arg<'a>(words: &[&'a str], i: usize) -> Result<&'a str> {
+    words
+        .get(i)
+        .copied()
+        .ok_or_else(|| format!("missing argument {i} for {}", words[0]).into())
+}
+
+fn control_ack() -> Value {
+    json!({ "ok": true })
+}
+
 impl Game<'_> {
     /// Move the view-only camera along its control path; reply when playback ends.
     pub(super) fn advance_control_camera_path(&mut self) {
@@ -820,13 +831,6 @@ impl Game<'_> {
                     .map_err(Into::into);
             }
         }
-        let arg = |i: usize| {
-            words
-                .get(i)
-                .copied()
-                .ok_or_else(|| format!("missing argument {i} for {}", words[0]))
-        };
-        let ok = || Ok(Some(json!({ "ok": true })));
         if let Some(value) = self.block_command(&words)? {
             return Ok(Some(value));
         }
@@ -876,6 +880,23 @@ impl Game<'_> {
             super::agent::Handled::Deferred => return Ok(None),
             super::agent::Handled::No => {}
         }
+        // These families always reply synchronously. None means unrecognized,
+        // unlike the deferred replies in the final dispatch below.
+        if let Some(value) = self.performance_switch_control(&words)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.simulation_control(&words)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.device_input_control(&words, event_loop)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.screen_input_control(&words, line)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.world_session_control(&words)? {
+            return Ok(Some(value));
+        }
         match words[0] {
             "help" => Ok(Some(json!({ "commands": HELP
                 .iter()
@@ -902,30 +923,84 @@ impl Game<'_> {
                     Some("autotune-quick" | "autotune-thorough")
                 ) =>
             {
-                match words.get(1).copied() {
-                    Some("weather") => Ok(Some(
-                        json!({ "rain_level": self.world.weather.rain_level.1 }),
-                    )),
-                    Some("particle") if words.get(2) == Some(&"campfire_signal_smoke") => {
-                        // The render command's live count excludes the pending queue until
-                        // the next particle tick. For campfire smoke every successful
-                        // creation enters that queue, so count just this burst.
-                        let made = |game: &Self| {
-                            game.particles
-                                .made()
-                                .get("campfire_signal_smoke")
-                                .copied()
-                                .unwrap_or(0)
-                        };
-                        let before = made(self);
-                        let _ = self.render_command(&words[1..], reply)?;
-                        Ok(Some(json!({ "queued": made(self) - before })))
-                    }
-                    _ => {
-                        Err("benchmark-fixture weather|particle campfire_signal_smoke".into())
-                    }
-                }
+                self.control_benchmark_fixture(&words, reply)
             }
+            "render-capture" => self.control_render_capture(&words, line, reply),
+            "sculk" => Ok(Some(self.sculk_command(&words)?)),
+            "hello" => Ok(Some(hello())),
+            "status" => Ok(Some(self.control_status())),
+            "memory" => Ok(Some(self.memory_value())),
+            "stall" => {
+                let millis: u64 = control_arg(&words, 1)?.parse()?;
+                if millis > 5000 {
+                    return Err("stall is limited to 5000 milliseconds".into());
+                }
+                std::thread::sleep(Duration::from_millis(millis));
+                Ok(Some(control_ack()))
+            }
+            "screenshot" => {
+                // Reconcile any newly picked pack, saved options, or in-flight async native build
+                // before arming the screenshot so the captured frame uses the requested pack.
+                self.settle_native_shader_pack();
+                let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
+                control_arg(&words, 1)?;
+                // The rest of the line: a path may hold spaces.
+                let path = line.trim_start().strip_prefix("screenshot").unwrap_or("");
+                super::pending_screenshot::begin(
+                    &mut self.pending_screenshot,
+                    &mut renderer.screenshot,
+                    path.trim().into(),
+                    reply,
+                    Instant::now(),
+                )?;
+                Ok(None)
+            }
+            "panorama" => {
+                let args = line.trim_start().strip_prefix("panorama").unwrap_or("");
+                self.panorama_command(args, reply)?;
+                Ok(None)
+            }
+            "stats" => {
+                let mut summary = self.summary_with_passes();
+                if words[1..].contains(&"raw") {
+                    self.add_raw_series(&mut summary);
+                }
+                if words[1..].contains(&"reset") {
+                    self.reset_frame_stats();
+                }
+                Ok(Some(summary))
+            }
+            "bench" => self.start_control_bench(&words, reply, cancelled),
+            "camera" => self.control_camera_command(&words, reply),
+            "fly" => self.start_control_flight(&words, reply, cancelled),
+            "save" | "save-all" => {
+                self.require_world()?;
+                // `save-all` is like `save-all flush`: it also rewrites chunks
+                // that were not modified (the save round-trip harness compares
+                // them with vanilla's files).
+                let all = words[0] == "save-all";
+                // Single player's world is its server thread's.
+                if let Some(server) = &self.integrated {
+                    server
+                        .call(move |g| g.control_save(all).map_err(|e| e.to_string()))
+                        .ok_or(super::integrated::NO_ANSWER)??;
+                } else if self.remote.is_none() {
+                    self.begin_control_save(all, reply.clone())?;
+                    return Ok(None);
+                } else {
+                    self.control_save(all)?;
+                }
+                Ok(Some(control_ack()))
+            }
+            other => match self.station_command(&words)? {
+                Some(value) => Ok(Some(value)),
+                None => Err(format!("unknown command {other}; try help").into()),
+            },
+        }
+    }
+
+    fn performance_switch_control(&mut self, words: &[&str]) -> Result<Option<Value>> {
+        match words[0] {
             "section-draws" => {
                 let r = self.renderer.as_mut().ok_or("no renderer")?;
                 match words.get(1).copied() {
@@ -967,53 +1042,6 @@ impl Game<'_> {
                     support,
                 )))
             }
-            "render-capture" => match words.get(1).copied() {
-                None => {
-                    let r = self.renderer.as_ref().ok_or("no renderer")?;
-                    Ok(Some(
-                        json!({ "ok": true, "keeping": r.keeps_capture_copies() }),
-                    ))
-                }
-                Some("on") => {
-                    let r = self.renderer.as_mut().ok_or("no renderer")?;
-                    if !r.keeps_capture_copies() {
-                        r.keep_capture_copies(true);
-                        // The copies start empty: every section and far tile is meshed
-                        // again, as after a relayout.
-                        self.clear_lod();
-                        self.all_sections_changed();
-                    }
-                    Ok(Some(json!({ "ok": true, "keeping": true })))
-                }
-                Some("off") => {
-                    let r = self.renderer.as_mut().ok_or("no renderer")?;
-                    r.keep_capture_copies(false);
-                    Ok(Some(json!({ "ok": true, "keeping": false })))
-                }
-                Some(_) => {
-                    if self.pending_render_capture.is_some() {
-                        return Err("a render capture is already pending".into());
-                    }
-                    // The rest of the line: a path may hold spaces.
-                    let dir = line
-                        .trim_start()
-                        .strip_prefix("render-capture")
-                        .unwrap_or("");
-                    let settings = self.render_capture_settings();
-                    let r = self.renderer.as_mut().ok_or("no renderer")?;
-                    if !r.keeps_capture_copies() {
-                        return Err("no mesh copies kept: run render-capture on (or start with \
-                            HORIZON_RENDER_CAPTURE=1) and let the terrain settle first"
-                            .into());
-                    }
-                    r.capture = Some(horizon_client::gfx::capture::Request {
-                        dir: dir.trim().into(),
-                        settings,
-                    });
-                    self.pending_render_capture = Some(reply.clone());
-                    Ok(None)
-                }
-            },
             "section-sides" => {
                 let r = self.renderer.as_mut().ok_or("no renderer")?;
                 match words.get(1).copied() {
@@ -1073,18 +1101,35 @@ impl Game<'_> {
                     "auto": self.gpu_culling_auto.state(),
                 })))
             }
-            "sculk" => Ok(Some(self.sculk_command(&words)?)),
-            "hello" => Ok(Some(hello())),
-            "status" => Ok(Some(self.control_status())),
-            "memory" => Ok(Some(self.memory_value())),
-            "stall" => {
-                let millis: u64 = arg(1)?.parse()?;
-                if millis > 5000 {
-                    return Err("stall is limited to 5000 milliseconds".into());
+            "render-distance" => {
+                let n: i32 = control_arg(words, 1)?.parse()?;
+                let max = horizon_client::options_file::MAX_RENDER_DISTANCE;
+                if !(2..=max).contains(&n) {
+                    return Err(format!("render distance must be 2..{max}").into());
                 }
-                std::thread::sleep(Duration::from_millis(millis));
-                ok()
+                self.settings.render_distance = n;
+                self.apply_settings();
+                Ok(Some(control_ack()))
             }
+            "lod-distance" => {
+                let n: u32 = control_arg(words, 1)?.parse()?;
+                if n > horizon_client::lod::MAX_CHUNKS {
+                    return Err(format!(
+                        "LOD distance must be 0..{}",
+                        horizon_client::lod::MAX_CHUNKS
+                    )
+                    .into());
+                }
+                self.settings.horizon.lod_distance = n;
+                self.apply_settings();
+                Ok(Some(control_ack()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn simulation_control(&mut self, words: &[&str]) -> Result<Option<Value>> {
+        match words[0] {
             "simulation" => {
                 self.require_world()?;
                 // `simulation blocks X1 Y1 Z1 X2 Y2 Z2`: the server's own blocks in a box. `blocks` reads this
@@ -1092,7 +1137,7 @@ impl Game<'_> {
                 if words.get(1) == Some(&"blocks") {
                     let mut c = [0i32; 6];
                     for (i, v) in c.iter_mut().enumerate() {
-                        *v = arg(i + 2)?.parse()?;
+                        *v = control_arg(words, i + 2)?.parse()?;
                     }
                     let lo = [0, 1, 2].map(|i| c[i].min(c[i + 3]));
                     let hi = [0, 1, 2].map(|i| c[i].max(c[i + 3]));
@@ -1123,7 +1168,7 @@ impl Game<'_> {
             }
             "server-hold" => {
                 self.require_world()?;
-                let held = match arg(1)? {
+                let held = match control_arg(words, 1)? {
                     "on" => true,
                     "off" => false,
                     _ => return Err("server-hold on|off".into()),
@@ -1148,321 +1193,25 @@ impl Game<'_> {
                 } else {
                     self.agent.hold_server = held;
                 }
-                ok()
-            }
-            // The real event, so focus loss reaches all that a window's does (the radial menu
-            // cancels, held keys go).
-            "pad" if words.get(1) == Some(&"focus") => {
-                let focused = match arg(2)? {
-                    "true" => true,
-                    "false" => false,
-                    _ => return Err("pad focus true|false".into()),
-                };
-                let id = self
-                    .window
-                    .as_ref()
-                    .map_or_else(winit::window::WindowId::dummy, |w| w.id());
-                self.handle_window_event(
-                    event_loop,
-                    id,
-                    winit::event::WindowEvent::Focused(focused),
-                    super::input_trace::InputOrigin::Agent,
-                );
-                ok()
-            }
-            "pad" => Ok(Some(self.pad_command(&words)?)),
-            "key" => {
-                let key = key_code(arg(1)?).ok_or_else(|| format!("unknown key {}", words[1]))?;
-                let action = arg(2)?;
-                if !matches!(action, "down" | "up" | "tap" | "repeat") {
-                    return Err(format!(
-                        "key action must be down, up, tap or repeat, not {action}"
-                    )
-                    .into());
-                }
-                if arg(2)? != "up" {
-                    self.input_keyboard_used();
-                    // As a window's key press: the radial menu closes, and the key goes on.
-                    self.pad_radial_cancel();
-                }
-                // The command confirmation takes the keys; none go past it.
-                if self.command_prompt.is_some() {
-                    if arg(2)? != "up" {
-                        self.command_prompt_key(key);
-                    }
-                    return ok();
-                }
-                // A server's dialog takes the keys, in configuration too.
-                if self.dialog_open() {
-                    if arg(2)? != "up" {
-                        self.dialog_key(key, None, None)?;
-                    }
-                    return ok();
-                }
-                self.require_world()?;
-                // KeyboardHandler.keyPress: the open screen's narration hears it.
-                super::narrator::narrate_key(&mut self.narration, key, arg(2)? != "up");
-                // KeyboardHandler.keyPress: the debug keys see the physical key first.
-                let physical = key;
-                {
-                    use horizon_client::debug_keys::KeyAction;
-                    let action = arg(2)?;
-                    self.press_modifier_key(key, action != "up");
-                    if action != "up" {
-                        self.physical_keys.insert(key);
-                        if self.debug_key(key, KeyAction::Press) {
-                            if action == "tap" {
-                                self.physical_keys.remove(&key);
-                                self.debug_key(key, KeyAction::Release);
-                            }
-                            return ok();
-                        }
-                    }
-                    if action == "up" {
-                        self.physical_keys.remove(&key);
-                        self.debug_key(key, KeyAction::Release);
-                    }
-                }
-                let action = arg(2)?;
-                if let Some(editor) = self.active_editor_overlay() {
-                    if action == "up" {
-                        self.screen_key_released(key);
-                        return ok();
-                    }
-                    let screenshot = action != "repeat" && self.screenshot_shortcut(key, false);
-                    if !screenshot && !self.screen_key_pressed(key, action == "repeat") {
-                        // A held edit modifier and A/C/V/X on a book.
-                        let name = arg(1)?;
-                        let letter = name.chars().next().filter(|_| name.len() == 1);
-                        let shortcut = horizon_client::clipboard::edit_shortcut(
-                            letter,
-                            self.has_control_down_with_quirk(),
-                            self.has_shift_down(),
-                            false,
-                        );
-                        if let (EditorOverlay::Book, Some(shortcut)) = (editor, shortcut) {
-                            self.book_shortcut(shortcut);
-                        } else {
-                            self.editor_input(editor, Some(key), None);
-                        }
-                    }
-                    if action == "tap" {
-                        self.physical_keys.remove(&key);
-                        self.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
-                        if self.active_editor_overlay().is_some() {
-                            self.screen_key_released(key);
-                        }
-                    }
-                    return ok();
-                }
-                // ScreenEvent.KeyPressed.Pre: the open screen hears of the
-                // press before it acts on it. A cancelled press goes no further.
-                if action != "up" && self.screen_key_pressed(physical, action == "repeat") {
-                    if action == "tap" {
-                        self.physical_keys.remove(&physical);
-                    }
-                    return ok();
-                }
-                self.native_panel_key_event(physical, action != "up", action == "repeat");
-                // The merchant's focused offer and the recipe book's last
-                // recipe take Enter and Space, as the window's.
-                if action != "up"
-                    && self.screen == Screen::Inventory
-                    && (self.merchant_key(physical) || self.recipe_book_key(physical))
-                {
-                    return ok();
-                }
-                // Text screens consume raw presses; releases follow key binds.
-                let typing = matches!(
-                    self.screen,
-                    Screen::Chat | Screen::Options | Screen::CommandBlock | Screen::BlockEditor
-                );
-                // ScreenEvent.KeyPressed.Post: no screen arm took the press; a
-                // cancel keeps it from the key bindings.
-                if !typing
-                    && arg(2)? != "up"
-                    && self.screen_key_post(physical, true, arg(2)? == "repeat")
-                {
-                    if arg(2)? == "tap" {
-                        self.physical_keys.remove(&physical);
-                    }
-                    return ok();
-                }
-                let key = if typing && arg(2)? != "up" {
-                    key
-                } else {
-                    match self.settings.keys.translate(key) {
-                        Some(Ok(k)) => k,
-                        Some(Err(button)) => {
-                            let action = arg(2)?;
-                            if self.screen == Screen::Playing
-                                && self.shared_default_acts(
-                                    button,
-                                    horizon_client::keybinds::key_name(physical),
-                                )
-                            {
-                                if action != "up" {
-                                    self.mouse_mapping(button, true, Source::Agent)?;
-                                }
-                                // A repeat keeps the key held, as the window's.
-                                if action == "up" || action == "tap" {
-                                    self.mouse_mapping(button, false, Source::Agent)?;
-                                }
-                            }
-                            if action == "tap" {
-                                self.physical_keys.remove(&physical);
-                            }
-                            return ok();
-                        }
-                        None => return ok(),
-                    }
-                };
-                match arg(2)? {
-                    "down" => self.control_key_down(key, physical)?,
-                    "up" => {
-                        self.control_key_up(key);
-                        self.physical_keys.remove(&key);
-                    }
-                    // The system's auto-repeat while the key is held.
-                    "repeat" => {
-                        self.physical_keys.insert(physical);
-                        self.mapped_key(key, true, true, key, Source::Agent)?;
-                    }
-                    "tap" => {
-                        self.control_key_down(key, physical)?;
-                        self.control_key_up(key);
-                        self.physical_keys.remove(&physical);
-                        self.debug_key(physical, horizon_client::debug_keys::KeyAction::Release);
-                    }
-                    _ => unreachable!("checked above"),
-                }
-                ok()
-            }
-            "release" => {
-                self.keys.clear();
-                self.physical_keys.clear();
-                self.native_input.mappings.set_all_up();
-                self.modifiers = winit::keyboard::ModifiersState::empty();
-                // Sneak and sprint pressed through `key` live in the toggle
-                // mappings: release them as their key's release would (a
-                // toggled one stays on), or the next sync puts them back. A
-                // controller still holding one keeps it.
-                let options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
-                for (slot, name) in [(0, "key.sneak"), (1, "key.sprint")] {
-                    if !self.input_holds(name) {
-                        self.toggles.key(
-                            slot,
-                            horizon_client::keymapping::KeyAction::Release,
-                            false,
-                            options[slot],
-                        );
-                    }
-                    self.sync_toggle(slot);
-                }
-                self.left = false;
-                self.right = false;
-                self.agent_mouse_holds = [false; 2];
-                ok()
-            }
-            "mouse" => {
-                let button = match arg(1)? {
-                    "left" => MouseButton::Left,
-                    "right" => MouseButton::Right,
-                    "middle" => MouseButton::Middle,
-                    other => return Err(format!("unknown mouse button {other}").into()),
-                };
-                self.require_world()?;
-                if self.screen != Screen::Playing {
-                    return Err(format!(
-                        "mouse needs the playing screen, not {}",
-                        self.screen_name()
-                    )
-                    .into());
-                }
-                // As a window's click: the radial menu closes, and the click goes on.
-                if arg(2)? != "up" {
-                    self.pad_radial_cancel();
-                }
-                let action = arg(2)?;
-                if matches!(action, "down" | "click") {
-                    self.mod_mappings_button(button, true);
-                }
-                if matches!(action, "up" | "click") {
-                    self.mod_mappings_button(button, false);
-                }
-                match action {
-                    "down" => {
-                        self.extras_mouse(button, true);
-                        self.mouse_mapping(button, true, Source::Agent)?
-                    }
-                    "up" => {
-                        self.extras_mouse(button, false);
-                        self.mouse_mapping(button, false, Source::Agent)?
-                    }
-                    "click" => {
-                        self.extras_mouse(button, true);
-                        self.extras_mouse(button, false);
-                        self.mouse_mapping(button, true, Source::Agent)?;
-                        self.mouse_mapping(button, false, Source::Agent)?;
-                    }
-                    other => {
-                        return Err(
-                            format!("mouse action must be down, up or click, not {other}").into(),
-                        );
-                    }
-                }
-                ok()
-            }
-            "look" => {
-                self.yaw = arg(1)?.parse()?;
-                self.pitch = arg(2)?.parse::<f32>()?.clamp(-90.0, 90.0);
-                ok()
-            }
-            "turn" => {
-                let yaw = arg(1)?.parse::<f32>()?;
-                let pitch = arg(2)?.parse::<f32>()?;
-                // Degrees, as `Entity.turn` degrees.
-                self.turn_player(f64::from(yaw / 0.15), f64::from(pitch / 0.15));
-                ok()
+                Ok(Some(control_ack()))
             }
             "tp" => {
-                let to = Vec3::new(arg(1)?.parse()?, arg(2)?.parse()?, arg(3)?.parse()?);
+                let to = Vec3::new(
+                    control_arg(words, 1)?.parse()?,
+                    control_arg(words, 2)?.parse()?,
+                    control_arg(words, 3)?.parse()?,
+                );
                 let player = self.player.as_mut().ok_or("no player yet")?;
                 player.position = to;
                 player.velocity = Vec3::new(0.0, 0.0, 0.0);
                 player.fall_distance = 0.0;
                 self.previous_position = to;
                 self.notify_export_view_move(to);
-                ok()
-            }
-            "emote" => match words.get(1).copied() {
-                None => {
-                    let owned: Vec<String> =
-                        self.owned_emotes().iter().map(|i| i.id.clone()).collect();
-                    Ok(Some(
-                        json!({ "owned": owned, "playing": self.emote_playing() }),
-                    ))
-                }
-                Some("stop") => {
-                    self.stop_emote();
-                    ok()
-                }
-                Some(id) if self.play_emote(id) => ok(),
-                Some(id) => {
-                    Err(format!("can't play emote {id} now (not owned, or not standing)").into())
-                }
-            },
-            "hotbar" => {
-                let slot: usize = arg(1)?.parse()?;
-                if !(1..=9).contains(&slot) {
-                    return Err("hotbar slot must be 1..9".into());
-                }
-                self.selected = slot - 1;
-                ok()
+                Ok(Some(control_ack()))
             }
             "give" => {
                 self.require_world()?;
-                let name = arg(1)?;
+                let name = control_arg(words, 1)?;
                 let item = if name.contains(':') {
                     name.to_owned()
                 } else {
@@ -1497,31 +1246,8 @@ impl Game<'_> {
                 }
                 Ok(Some(json!({ "ok": true, "given": given })))
             }
-            "render-distance" => {
-                let n: i32 = arg(1)?.parse()?;
-                let max = horizon_client::options_file::MAX_RENDER_DISTANCE;
-                if !(2..=max).contains(&n) {
-                    return Err(format!("render distance must be 2..{max}").into());
-                }
-                self.settings.render_distance = n;
-                self.apply_settings();
-                ok()
-            }
-            "lod-distance" => {
-                let n: u32 = arg(1)?.parse()?;
-                if n > horizon_client::lod::MAX_CHUNKS {
-                    return Err(format!(
-                        "LOD distance must be 0..{}",
-                        horizon_client::lod::MAX_CHUNKS
-                    )
-                    .into());
-                }
-                self.settings.horizon.lod_distance = n;
-                self.apply_settings();
-                ok()
-            }
             "time" => {
-                let time: i64 = arg(1)?.parse()?;
+                let time: i64 = control_arg(words, 1)?.parse()?;
                 self.world.day_time = time;
                 // Single player's clock is its server thread's.
                 if let Some(server) = &self.integrated {
@@ -1529,14 +1255,14 @@ impl Game<'_> {
                         .call(move |g| g.world.day_time = time)
                         .ok_or(super::integrated::NO_ANSWER)?;
                 }
-                ok()
+                Ok(Some(control_ack()))
             }
             "summon" => {
                 self.require_world()?;
                 let baby = words.contains(&"baby");
                 let nums: Vec<f64> = words[2..].iter().filter_map(|w| w.parse().ok()).collect();
                 let at = (nums.len() >= 3).then(|| [nums[0], nums[1], nums[2]]);
-                let kind = arg(1)?.to_owned();
+                let kind = control_arg(words, 1)?.to_owned();
                 // Single player on its server thread: spawn in the owner's level
                 // so the mob enters the server tick loop and is tracked to clients.
                 if let Some(server) = &self.integrated {
@@ -1579,40 +1305,183 @@ impl Game<'_> {
                 }
                 Ok(Some(self.control_hurt_log()))
             }
+            "dragon-hurt" => {
+                // Test hook: damage the dragon's head as the player would.
+                let amount: f32 = control_arg(words, 1)?.parse()?;
+                self.hit_special(
+                    super::dragon::SPECIAL,
+                    amount,
+                    true,
+                    horizon_client::mobs::DamageKind::PlayerAttack,
+                    None,
+                );
+                Ok(Some(control_ack()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn device_input_control(
+        &mut self,
+        words: &[&str],
+        event_loop: &dyn EventLoopCtl,
+    ) -> Result<Option<Value>> {
+        match words[0] {
+            // The real event, so focus loss reaches all that a window's does (the radial menu
+            // cancels, held keys go).
+            "pad" if words.get(1) == Some(&"focus") => {
+                let focused = match control_arg(words, 2)? {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("pad focus true|false".into()),
+                };
+                let id = self
+                    .window
+                    .as_ref()
+                    .map_or_else(winit::window::WindowId::dummy, |w| w.id());
+                self.handle_window_event(
+                    event_loop,
+                    id,
+                    winit::event::WindowEvent::Focused(focused),
+                    super::input_trace::InputOrigin::Agent,
+                );
+                Ok(Some(control_ack()))
+            }
+            "pad" => Ok(Some(self.pad_command(words)?)),
+            "key" => {
+                self.dispatch_control_key(words)?;
+                Ok(Some(control_ack()))
+            }
+            "release" => {
+                self.keys.clear();
+                self.physical_keys.clear();
+                self.native_input.mappings.set_all_up();
+                self.modifiers = winit::keyboard::ModifiersState::empty();
+                // Sneak and sprint pressed through `key` live in the toggle
+                // mappings: release them as their key's release would (a
+                // toggled one stays on), or the next sync puts them back. A
+                // controller still holding one keeps it.
+                let options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
+                for (slot, name) in [(0, "key.sneak"), (1, "key.sprint")] {
+                    if !self.input_holds(name) {
+                        self.toggles.key(
+                            slot,
+                            horizon_client::keymapping::KeyAction::Release,
+                            false,
+                            options[slot],
+                        );
+                    }
+                    self.sync_toggle(slot);
+                }
+                self.left = false;
+                self.right = false;
+                self.agent_mouse_holds = [false; 2];
+                Ok(Some(control_ack()))
+            }
+            "mouse" => {
+                let button = match control_arg(words, 1)? {
+                    "left" => MouseButton::Left,
+                    "right" => MouseButton::Right,
+                    "middle" => MouseButton::Middle,
+                    other => return Err(format!("unknown mouse button {other}").into()),
+                };
+                self.require_world()?;
+                if self.screen != Screen::Playing {
+                    return Err(format!(
+                        "mouse needs the playing screen, not {}",
+                        self.screen_name()
+                    )
+                    .into());
+                }
+                // As a window's click: the radial menu closes, and the click goes on.
+                if control_arg(words, 2)? != "up" {
+                    self.pad_radial_cancel();
+                }
+                let action = control_arg(words, 2)?;
+                if matches!(action, "down" | "click") {
+                    self.mod_mappings_button(button, true);
+                }
+                if matches!(action, "up" | "click") {
+                    self.mod_mappings_button(button, false);
+                }
+                match action {
+                    "down" => {
+                        self.extras_mouse(button, true);
+                        self.mouse_mapping(button, true, Source::Agent)?
+                    }
+                    "up" => {
+                        self.extras_mouse(button, false);
+                        self.mouse_mapping(button, false, Source::Agent)?
+                    }
+                    "click" => {
+                        self.extras_mouse(button, true);
+                        self.extras_mouse(button, false);
+                        self.mouse_mapping(button, true, Source::Agent)?;
+                        self.mouse_mapping(button, false, Source::Agent)?;
+                    }
+                    other => {
+                        return Err(
+                            format!("mouse action must be down, up or click, not {other}").into(),
+                        );
+                    }
+                }
+                Ok(Some(control_ack()))
+            }
+            "look" => {
+                self.yaw = control_arg(words, 1)?.parse()?;
+                self.pitch = control_arg(words, 2)?.parse::<f32>()?.clamp(-90.0, 90.0);
+                Ok(Some(control_ack()))
+            }
+            "turn" => {
+                let yaw = control_arg(words, 1)?.parse::<f32>()?;
+                let pitch = control_arg(words, 2)?.parse::<f32>()?;
+                // Degrees, as `Entity.turn` degrees.
+                self.turn_player(f64::from(yaw / 0.15), f64::from(pitch / 0.15));
+                Ok(Some(control_ack()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn screen_input_control(&mut self, words: &[&str], line: &str) -> Result<Option<Value>> {
+        match words[0] {
+            "emote" => match words.get(1).copied() {
+                None => {
+                    let owned: Vec<String> =
+                        self.owned_emotes().iter().map(|i| i.id.clone()).collect();
+                    Ok(Some(
+                        json!({ "owned": owned, "playing": self.emote_playing() }),
+                    ))
+                }
+                Some("stop") => {
+                    self.stop_emote();
+                    Ok(Some(control_ack()))
+                }
+                Some(id) if self.play_emote(id) => Ok(Some(control_ack())),
+                Some(id) => {
+                    Err(format!("can't play emote {id} now (not owned, or not standing)").into())
+                }
+            },
+            "hotbar" => {
+                let slot: usize = control_arg(words, 1)?.parse()?;
+                if !(1..=9).contains(&slot) {
+                    return Err("hotbar slot must be 1..9".into());
+                }
+                self.selected = slot - 1;
+                Ok(Some(control_ack()))
+            }
             "resume" => {
                 if self.screen == Screen::Paused {
                     self.set_screen(Screen::Playing);
                 }
-                ok()
-            }
-            "screenshot" => {
-                // Reconcile any newly picked pack, saved options, or in-flight async native build
-                // before arming the screenshot so the captured frame uses the requested pack.
-                self.settle_native_shader_pack();
-                let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
-                arg(1)?;
-                // The rest of the line: a path may hold spaces.
-                let path = line.trim_start().strip_prefix("screenshot").unwrap_or("");
-                super::pending_screenshot::begin(
-                    &mut self.pending_screenshot,
-                    &mut renderer.screenshot,
-                    path.trim().into(),
-                    reply,
-                    Instant::now(),
-                )?;
-                Ok(None)
-            }
-            "panorama" => {
-                let args = line.trim_start().strip_prefix("panorama").unwrap_or("");
-                self.panorama_command(args, reply)?;
-                Ok(None)
+                Ok(Some(control_ack()))
             }
             "chat" => {
                 let text = line.trim_start().strip_prefix("chat").unwrap_or("").trim();
                 if self.remote.is_some() {
                     // As typed into the chat screen: history, then the client chat event.
                     self.handle_chat_input(text);
-                    return ok();
+                    return Ok(Some(control_ack()));
                 }
                 self.require_world()?;
                 // As if typed: a client mod's command runs before the line
@@ -1632,7 +1501,7 @@ impl Game<'_> {
                     .unwrap_or("");
                 // A server's dialog, in configuration too.
                 if self.dialog_type(text) {
-                    return ok();
+                    return Ok(Some(control_ack()));
                 }
                 self.require_world()?;
                 // Typed keys: the open screen's narration hears them.
@@ -1644,7 +1513,7 @@ impl Game<'_> {
                 // `\b` is the socket's backspace sentinel, not two characters.
                 if text == "\\b" {
                     self.type_into_screen(text)?;
-                    return ok();
+                    return Ok(Some(control_ack()));
                 }
                 let mut typed = Ok(());
                 self.screen_text_each(text, |game, c| {
@@ -1653,7 +1522,7 @@ impl Game<'_> {
                     }
                 });
                 typed?;
-                ok()
+                Ok(Some(control_ack()))
             }
             "options" => {
                 use horizon_client::options_ui::Page;
@@ -1696,7 +1565,7 @@ impl Game<'_> {
                         horizon_client::shader_pack_list::scan(&Self::shader_packs_dir());
                     self.open_shader_options();
                 }
-                ok()
+                Ok(Some(control_ack()))
             }
             "chat-log" => {
                 let n = words.get(1).map_or(Ok(10), |n| n.parse())?;
@@ -1714,130 +1583,17 @@ impl Game<'_> {
                     "recent": horizon_narrator::recent(),
                 })))
             }
-            "stats" => {
-                let mut summary = self.summary_with_passes();
-                if words[1..].contains(&"raw") {
-                    self.add_raw_series(&mut summary);
-                }
-                if words[1..].contains(&"reset") {
-                    self.reset_frame_stats();
-                }
-                Ok(Some(summary))
-            }
-            "bench" => {
-                let seconds: f64 = arg(1)?.parse()?;
-                // `Duration::from_secs_f64` panics on a negative, NaN or huge number.
-                if !(seconds.is_finite() && (0.0..=86_400.0).contains(&seconds)) {
-                    return Err("bench takes 0 to 86400 seconds".into());
-                }
-                self.drop_cancelled_benchmarks();
-                if self.pending_bench.is_some() || self.flight.is_some() {
-                    return Err("a benchmark is already running".into());
-                }
-                self.reset_frame_stats();
-                self.pending_bench = Some(PendingBench {
-                    deadline: Instant::now() + Duration::from_secs_f64(seconds),
-                    reply: reply.clone(),
-                    raw: words[2..].contains(&"raw"),
-                    cancelled: cancelled.clone(),
-                });
-                Ok(None)
-            }
-            "camera" => match words.get(1).copied() {
-                Some("pose") => {
-                    let pose = parse_control_camera(&words)?;
-                    self.control_camera_path.stop();
-                    self.control_camera = Some(pose);
-                    ok()
-                }
-                Some("path") => match words.get(2).copied() {
-                    Some("add") => {
-                        if self.control_camera_path.started.is_some() {
-                            return Err("a camera path is already playing".into());
-                        }
-                        let (default_roll, default_fov) = self
-                            .control_camera_path
-                            .track
-                            .keyframes
-                            .last()
-                            .map_or((0.0, self.settings.fov.clamp(1.0, 179.0)), |last| {
-                                (last.roll, last.fov)
-                            });
-                        let keyframe =
-                            parse_control_camera_keyframe(&words, default_roll, default_fov)?;
-                        self.control_camera_path.track.insert(keyframe);
-                        ok()
-                    }
-                    Some("play") if words.len() == 3 => {
-                        if self.control_camera_path.started.is_some() {
-                            return Err("a camera path is already playing".into());
-                        }
-                        if self.control_camera_path.track.len() < 2 {
-                            return Err("camera path play needs at least two keyframes".into());
-                        }
-                        let pose = self
-                            .control_camera_path
-                            .track
-                            .evaluate(0)
-                            .expect("a two-keyframe camera path evaluates");
-                        self.control_camera = Some(control_camera_from_pose(pose));
-                        self.control_camera_path.started = Some(Instant::now());
-                        self.control_camera_path.elapsed = Duration::ZERO;
-                        self.control_camera_path.reply = Some(reply.clone());
-                        Ok(None)
-                    }
-                    Some("clear") if words.len() == 3 => {
-                        self.control_camera_path.stop();
-                        self.control_camera_path.track.clear();
-                        ok()
-                    }
-                    _ => Err(
-                        "usage: camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path play | camera path clear"
-                            .into(),
-                    ),
-                },
-                Some("off") if words.len() == 2 => {
-                    self.control_camera_path.stop();
-                    self.control_camera = None;
-                    ok()
-                }
-                Some("status") if words.len() == 2 => Ok(Some(control_camera_json(
-                    self.control_camera,
-                    &self.control_camera_path,
-                ))),
-                _ => Err(
-                    "usage: camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path play | camera path clear | camera off | camera status"
-                        .into(),
-                ),
-            },
-            "fly" => {
-                self.require_world()?;
-                self.drop_cancelled_benchmarks();
-                if self.flight.is_some() || self.pending_bench.is_some() {
-                    return Err("a benchmark is already running".into());
-                }
-                let n = |i: usize| -> Result<f64> { Ok(arg(i)?.parse()?) };
-                let pitch = words.get(8).map_or(Ok(10.0), |p| p.parse::<f32>())?;
-                self.reset_frame_stats();
-                self.flight = Some(Flight {
-                    from: Vec3::new(n(1)?, n(2)?, n(3)?),
-                    to: Vec3::new(n(4)?, n(5)?, n(6)?),
-                    pitch,
-                    started: Instant::now(),
-                    elapsed: Duration::ZERO,
-                    seconds: n(7)?.max(0.1),
-                    raw: words.get(9) == Some(&"raw"),
-                    reply: reply.clone(),
-                    cancelled: cancelled.clone(),
-                    tick_ms: Vec::new(),
-                });
-                Ok(None)
-            }
+            _ => Ok(None),
+        }
+    }
+
+    fn world_session_control(&mut self, words: &[&str]) -> Result<Option<Value>> {
+        match words[0] {
             "open" => {
                 if self.title.is_none() {
                     return Err("a world is already open".into());
                 }
-                let folder = arg(1)?;
+                let folder = control_arg(words, 1)?;
                 let seed = words.get(2).map(|s| s.parse::<i64>()).transpose()?;
                 let creative = words.get(3) == Some(&"creative");
                 let refusal = self.title.as_ref().and_then(|t| t.open_refusal(folder));
@@ -1845,7 +1601,7 @@ impl Game<'_> {
                 self.open_world(folder, Some(folder), seed, creative, None)?;
                 match refusal {
                     Some(why) => Err(why.into()),
-                    None => ok(),
+                    None => Ok(Some(control_ack())),
                 }
             }
             "connect" => {
@@ -1855,8 +1611,8 @@ impl Game<'_> {
                 let name = words
                     .get(2)
                     .map_or_else(|| self.options.player_name(), |n| (*n).to_owned());
-                self.connect_server(arg(1)?, &name)?;
-                ok()
+                self.connect_server(control_arg(words, 1)?, &name)?;
+                Ok(Some(control_ack()))
             }
             "credits" => {
                 let poem = words.get(1) == Some(&"poem");
@@ -1875,52 +1631,21 @@ impl Game<'_> {
                 if let Some(scroll) = hold {
                     self.hold_win_screen(scroll);
                 }
-                ok()
+                Ok(Some(control_ack()))
             }
             "respawn" => {
                 if self.remote.is_none() || self.screen != Screen::Dead {
                     return Err("respawn needs the death screen on a server".into());
                 }
                 self.remote_respawn();
-                ok()
+                Ok(Some(control_ack()))
             }
             "disconnect" => {
                 if self.remote.is_none() {
                     return Err("not connected to a server".into());
                 }
                 self.leave_server(None)?;
-                ok()
-            }
-            "save" | "save-all" => {
-                self.require_world()?;
-                // `save-all` is like `save-all flush`: it also rewrites chunks
-                // that were not modified (the save round-trip harness compares
-                // them with vanilla's files).
-                let all = words[0] == "save-all";
-                // Single player's world is its server thread's.
-                if let Some(server) = &self.integrated {
-                    server
-                        .call(move |g| g.control_save(all).map_err(|e| e.to_string()))
-                        .ok_or(super::integrated::NO_ANSWER)??;
-                } else if self.remote.is_none() {
-                    self.begin_control_save(all, reply.clone())?;
-                    return Ok(None);
-                } else {
-                    self.control_save(all)?;
-                }
-                ok()
-            }
-            "dragon-hurt" => {
-                // Test hook: damage the dragon's head as the player would.
-                let amount: f32 = arg(1)?.parse()?;
-                self.hit_special(
-                    super::dragon::SPECIAL,
-                    amount,
-                    true,
-                    horizon_client::mobs::DamageKind::PlayerAttack,
-                    None,
-                );
-                ok()
+                Ok(Some(control_ack()))
             }
             // A splitscreen player leaves splitscreen; only P1's game ends the process.
             "quit" if self.options.split_guest => {
@@ -1929,17 +1654,384 @@ impl Game<'_> {
                 } else if let Some(title) = self.title.as_mut() {
                     title.escape();
                 }
-                ok()
+                Ok(Some(control_ack()))
             }
             "quit" => {
                 self.begin_closing_save(true)?;
-                ok()
+                Ok(Some(control_ack()))
             }
-            other => match self.station_command(&words)? {
-                Some(value) => Ok(Some(value)),
-                None => Err(format!("unknown command {other}; try help").into()),
-            },
+            _ => Ok(None),
         }
+    }
+
+    fn dispatch_control_key(&mut self, words: &[&str]) -> Result<()> {
+        let name = control_arg(words, 1)?;
+        let key = key_code(name).ok_or_else(|| format!("unknown key {name}"))?;
+        let action = control_arg(words, 2)?;
+        if !matches!(action, "down" | "up" | "tap" | "repeat") {
+            return Err(format!("key action must be down, up, tap or repeat, not {action}").into());
+        }
+        if action != "up" {
+            self.input_keyboard_used();
+            // As a window's key press: the radial menu closes, and the key goes on.
+            self.pad_radial_cancel();
+        }
+        // The command confirmation takes the keys; none go past it.
+        if self.command_prompt.is_some() {
+            if action != "up" {
+                self.command_prompt_key(key);
+            }
+            return Ok(());
+        }
+        // A server's dialog takes the keys, in configuration too.
+        if self.dialog_open() {
+            if action != "up" {
+                self.dialog_key(key, None, None)?;
+            }
+            return Ok(());
+        }
+        self.require_world()?;
+        // KeyboardHandler.keyPress: the open screen's narration hears it.
+        super::narrator::narrate_key(&mut self.narration, key, action != "up");
+        // KeyboardHandler.keyPress: the debug keys see the physical key first.
+        let physical = key;
+        {
+            use horizon_client::debug_keys::KeyAction;
+            self.press_modifier_key(key, action != "up");
+            if action != "up" {
+                self.physical_keys.insert(key);
+                if self.debug_key(key, KeyAction::Press) {
+                    if action == "tap" {
+                        self.physical_keys.remove(&key);
+                        self.debug_key(key, KeyAction::Release);
+                    }
+                    return Ok(());
+                }
+            }
+            if action == "up" {
+                self.physical_keys.remove(&key);
+                self.debug_key(key, KeyAction::Release);
+            }
+        }
+        if let Some(editor) = self.active_editor_overlay() {
+            if action == "up" {
+                self.screen_key_released(key);
+                return Ok(());
+            }
+            let screenshot = action != "repeat" && self.screenshot_shortcut(key, false);
+            if !screenshot && !self.screen_key_pressed(key, action == "repeat") {
+                // A held edit modifier and A/C/V/X on a book.
+                let letter = name.chars().next().filter(|_| name.len() == 1);
+                let shortcut = horizon_client::clipboard::edit_shortcut(
+                    letter,
+                    self.has_control_down_with_quirk(),
+                    self.has_shift_down(),
+                    false,
+                );
+                if let (EditorOverlay::Book, Some(shortcut)) = (editor, shortcut) {
+                    self.book_shortcut(shortcut);
+                } else {
+                    self.editor_input(editor, Some(key), None);
+                }
+            }
+            if action == "tap" {
+                self.physical_keys.remove(&key);
+                self.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
+                if self.active_editor_overlay().is_some() {
+                    self.screen_key_released(key);
+                }
+            }
+            return Ok(());
+        }
+        // ScreenEvent.KeyPressed.Pre: the open screen hears of the
+        // press before it acts on it. A cancelled press goes no further.
+        if action != "up" && self.screen_key_pressed(physical, action == "repeat") {
+            if action == "tap" {
+                self.physical_keys.remove(&physical);
+            }
+            return Ok(());
+        }
+        self.native_panel_key_event(physical, action != "up", action == "repeat");
+        // The merchant's focused offer and the recipe book's last
+        // recipe take Enter and Space, as the window's.
+        if action != "up"
+            && self.screen == Screen::Inventory
+            && (self.merchant_key(physical) || self.recipe_book_key(physical))
+        {
+            return Ok(());
+        }
+        // Text screens consume raw presses; releases follow key binds.
+        let typing = matches!(
+            self.screen,
+            Screen::Chat | Screen::Options | Screen::CommandBlock | Screen::BlockEditor
+        );
+        // ScreenEvent.KeyPressed.Post: no screen arm took the press; a
+        // cancel keeps it from the key bindings.
+        if !typing && action != "up" && self.screen_key_post(physical, true, action == "repeat") {
+            if action == "tap" {
+                self.physical_keys.remove(&physical);
+            }
+            return Ok(());
+        }
+        let key = if typing && action != "up" {
+            key
+        } else {
+            match self.settings.keys.translate(key) {
+                Some(Ok(k)) => k,
+                Some(Err(button)) => {
+                    if self.screen == Screen::Playing
+                        && self.shared_default_acts(
+                            button,
+                            horizon_client::keybinds::key_name(physical),
+                        )
+                    {
+                        if action != "up" {
+                            self.mouse_mapping(button, true, Source::Agent)?;
+                        }
+                        // A repeat keeps the key held, as the window's.
+                        if action == "up" || action == "tap" {
+                            self.mouse_mapping(button, false, Source::Agent)?;
+                        }
+                    }
+                    if action == "tap" {
+                        self.physical_keys.remove(&physical);
+                    }
+                    return Ok(());
+                }
+                None => return Ok(()),
+            }
+        };
+        match action {
+            "down" => self.control_key_down(key, physical)?,
+            "up" => {
+                self.control_key_up(key);
+                self.physical_keys.remove(&key);
+            }
+            // The system's auto-repeat while the key is held.
+            "repeat" => {
+                self.physical_keys.insert(physical);
+                self.mapped_key(key, true, true, key, Source::Agent)?;
+            }
+            "tap" => {
+                self.control_key_down(key, physical)?;
+                self.control_key_up(key);
+                self.physical_keys.remove(&physical);
+                self.debug_key(physical, horizon_client::debug_keys::KeyAction::Release);
+            }
+            _ => unreachable!("checked above"),
+        }
+        Ok(())
+    }
+
+    fn control_benchmark_fixture(
+        &mut self,
+        words: &[&str],
+        reply: &Sender<String>,
+    ) -> Result<Option<Value>> {
+        match words.get(1).copied() {
+            Some("weather") => Ok(Some(
+                json!({ "rain_level": self.world.weather.rain_level.1 }),
+            )),
+            Some("particle") if words.get(2) == Some(&"campfire_signal_smoke") => {
+                // The render command's live count excludes the pending queue until
+                // the next particle tick. For campfire smoke every successful
+                // creation enters that queue, so count just this burst.
+                let made = |game: &Self| {
+                    game.particles
+                        .made()
+                        .get("campfire_signal_smoke")
+                        .copied()
+                        .unwrap_or(0)
+                };
+                let before = made(self);
+                let _ = self.render_command(&words[1..], reply)?;
+                Ok(Some(json!({ "queued": made(self) - before })))
+            }
+            _ => Err("benchmark-fixture weather|particle campfire_signal_smoke".into()),
+        }
+    }
+
+    fn control_render_capture(
+        &mut self,
+        words: &[&str],
+        line: &str,
+        reply: &Sender<String>,
+    ) -> Result<Option<Value>> {
+        match words.get(1).copied() {
+            None => {
+                let r = self.renderer.as_ref().ok_or("no renderer")?;
+                Ok(Some(
+                    json!({ "ok": true, "keeping": r.keeps_capture_copies() }),
+                ))
+            }
+            Some("on") => {
+                let r = self.renderer.as_mut().ok_or("no renderer")?;
+                if !r.keeps_capture_copies() {
+                    r.keep_capture_copies(true);
+                    // The copies start empty: every section and far tile is meshed
+                    // again, as after a relayout.
+                    self.clear_lod();
+                    self.all_sections_changed();
+                }
+                Ok(Some(json!({ "ok": true, "keeping": true })))
+            }
+            Some("off") => {
+                let r = self.renderer.as_mut().ok_or("no renderer")?;
+                r.keep_capture_copies(false);
+                Ok(Some(json!({ "ok": true, "keeping": false })))
+            }
+            Some(_) => {
+                if self.pending_render_capture.is_some() {
+                    return Err("a render capture is already pending".into());
+                }
+                // The rest of the line: a path may hold spaces.
+                let dir = line
+                    .trim_start()
+                    .strip_prefix("render-capture")
+                    .unwrap_or("");
+                let settings = self.render_capture_settings();
+                let r = self.renderer.as_mut().ok_or("no renderer")?;
+                if !r.keeps_capture_copies() {
+                    return Err("no mesh copies kept: run render-capture on (or start with \
+                        HORIZON_RENDER_CAPTURE=1) and let the terrain settle first"
+                        .into());
+                }
+                r.capture = Some(horizon_client::gfx::capture::Request {
+                    dir: dir.trim().into(),
+                    settings,
+                });
+                self.pending_render_capture = Some(reply.clone());
+                Ok(None)
+            }
+        }
+    }
+
+    fn control_camera_command(
+        &mut self,
+        words: &[&str],
+        reply: &Sender<String>,
+    ) -> Result<Option<Value>> {
+        match words.get(1).copied() {
+            Some("pose") => {
+                let pose = parse_control_camera(words)?;
+                self.control_camera_path.stop();
+                self.control_camera = Some(pose);
+                Ok(Some(control_ack()))
+            }
+            Some("path") => match words.get(2).copied() {
+                Some("add") => {
+                    if self.control_camera_path.started.is_some() {
+                        return Err("a camera path is already playing".into());
+                    }
+                    let (default_roll, default_fov) = self
+                        .control_camera_path
+                        .track
+                        .keyframes
+                        .last()
+                        .map_or((0.0, self.settings.fov.clamp(1.0, 179.0)), |last| {
+                            (last.roll, last.fov)
+                        });
+                    let keyframe =
+                        parse_control_camera_keyframe(words, default_roll, default_fov)?;
+                    self.control_camera_path.track.insert(keyframe);
+                    Ok(Some(control_ack()))
+                }
+                Some("play") if words.len() == 3 => {
+                    if self.control_camera_path.started.is_some() {
+                        return Err("a camera path is already playing".into());
+                    }
+                    if self.control_camera_path.track.len() < 2 {
+                        return Err("camera path play needs at least two keyframes".into());
+                    }
+                    let pose = self
+                        .control_camera_path
+                        .track
+                        .evaluate(0)
+                        .expect("a two-keyframe camera path evaluates");
+                    self.control_camera = Some(control_camera_from_pose(pose));
+                    self.control_camera_path.started = Some(Instant::now());
+                    self.control_camera_path.elapsed = Duration::ZERO;
+                    self.control_camera_path.reply = Some(reply.clone());
+                    Ok(None)
+                }
+                Some("clear") if words.len() == 3 => {
+                    self.control_camera_path.stop();
+                    self.control_camera_path.track.clear();
+                    Ok(Some(control_ack()))
+                }
+                _ => Err(
+                    "usage: camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path play | camera path clear"
+                        .into(),
+                ),
+            },
+            Some("off") if words.len() == 2 => {
+                self.control_camera_path.stop();
+                self.control_camera = None;
+                Ok(Some(control_ack()))
+            }
+            Some("status") if words.len() == 2 => Ok(Some(control_camera_json(
+                self.control_camera,
+                &self.control_camera_path,
+            ))),
+            _ => Err(
+                "usage: camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV] | camera path play | camera path clear | camera off | camera status"
+                    .into(),
+            ),
+        }
+    }
+
+    fn start_control_bench(
+        &mut self,
+        words: &[&str],
+        reply: &Sender<String>,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Option<Value>> {
+        let seconds: f64 = control_arg(words, 1)?.parse()?;
+        // `Duration::from_secs_f64` panics on a negative, NaN or huge number.
+        if !(seconds.is_finite() && (0.0..=86_400.0).contains(&seconds)) {
+            return Err("bench takes 0 to 86400 seconds".into());
+        }
+        self.drop_cancelled_benchmarks();
+        if self.pending_bench.is_some() || self.flight.is_some() {
+            return Err("a benchmark is already running".into());
+        }
+        self.reset_frame_stats();
+        self.pending_bench = Some(PendingBench {
+            deadline: Instant::now() + Duration::from_secs_f64(seconds),
+            reply: reply.clone(),
+            raw: words[2..].contains(&"raw"),
+            cancelled: cancelled.clone(),
+        });
+        Ok(None)
+    }
+
+    fn start_control_flight(
+        &mut self,
+        words: &[&str],
+        reply: &Sender<String>,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Option<Value>> {
+        self.require_world()?;
+        self.drop_cancelled_benchmarks();
+        if self.flight.is_some() || self.pending_bench.is_some() {
+            return Err("a benchmark is already running".into());
+        }
+        let n = |i: usize| -> Result<f64> { Ok(control_arg(words, i)?.parse()?) };
+        let pitch = words.get(8).map_or(Ok(10.0), |p| p.parse::<f32>())?;
+        self.reset_frame_stats();
+        self.flight = Some(Flight {
+            from: Vec3::new(n(1)?, n(2)?, n(3)?),
+            to: Vec3::new(n(4)?, n(5)?, n(6)?),
+            pitch,
+            started: Instant::now(),
+            elapsed: Duration::ZERO,
+            seconds: n(7)?.max(0.1),
+            raw: words.get(9) == Some(&"raw"),
+            reply: reply.clone(),
+            cancelled: cancelled.clone(),
+            tick_ms: Vec::new(),
+        });
+        Ok(None)
     }
 
     /// `horizon-ctl save` and `save-all`.
