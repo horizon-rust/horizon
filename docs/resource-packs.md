@@ -128,8 +128,9 @@ and glyph selection are unchanged.
 
 The background of a name tag or a text display and the lines of underlined and struck text
 are the font's white glyph, drawn by the same program with vanilla's corner order in
-`gl_VertexIndex` and in the UV. As in vanilla, the opaque lines of every text display draw before
-any background or translucent line, so a background spread over the screen doesn't hide them.
+`gl_VertexIndex` and in the UV. As in vanilla, the opaque lines of all depth-tested text displays
+draw before any background or translucent line, so a background spread over the screen doesn't
+hide them. A see-through display draws its background and its lines together.
 
 Sign outlines use the ordinary text program and the letters use polygon offset. When a
 shader pack draws the sign with `gbuffers_block`, it also draws the lettering.

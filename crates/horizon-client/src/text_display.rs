@@ -450,6 +450,7 @@ impl CachedQuads {
         let lines = Lines::split(&atlas.font, &d.text, d.line_width);
         let mut batch = crate::hud::HudBatch::scratch([1, 1]);
         let behind = draw(&mut batch, atlas, d, &lines, background);
+        // `canRenderAsSolid` looks at the text's colour alone: a translucent shadow stays with it.
         let opaque = d.opacity as u8 == u8::MAX;
         let solid = if opaque { behind } else { batch.vertices.len() };
         let mut lo = glam::Vec3::splat(f32::INFINITY);
@@ -486,8 +487,8 @@ impl CachedQuads {
     }
 
     /// `SubmitNodeCollection.submitTextPart`: what blends (the background, and the lines of a
-    /// translucent display), then the opaque lines. Vanilla draws the opaque lines of every
-    /// display before anything that blends.
+    /// translucent display), then the opaque lines, which vanilla draws before anything that
+    /// blends. Only depth-tested text is split: see-through text has a phase of its own.
     pub fn blended_and_solid(&self) -> (&[crate::hud::HudVertex], &[crate::hud::HudVertex]) {
         self.batch.vertices.split_at(self.solid)
     }
