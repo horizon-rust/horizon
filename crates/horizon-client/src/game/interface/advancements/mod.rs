@@ -424,6 +424,10 @@ impl adv::World for View<'_, '_> {
     fn block_entity_nbt(&self, p: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
         self.0.block_entity_nbt(p)
     }
+    fn item_prototype(&self, item: &str) -> Option<horizon_core::nbt::Tag> {
+        let prototype = self.0.items().component_defaults.get(item)?;
+        Some(horizon_core::nbt::Tag::Compound(prototype.clone()))
+    }
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         // The world's packs' tags over the game's own, as the server's
         // registries bind them (`TagLoader.loadTagsForExistingRegistries`).
@@ -450,7 +454,13 @@ impl adv::World for View<'_, '_> {
                 .damage
                 .id(id)
                 .is_some_and(|source| self.0.health_resources.damage.in_tag(source, tag)),
-            _ => false,
+            // The registries only a predicate names (trims, attributes, enchantments):
+            // read from the packs' files, as the commands do.
+            _ => self
+                .0
+                .tag_entries(registry, tag)
+                .iter()
+                .any(|member| adv::full(member) == id),
         }
     }
 }
@@ -557,6 +567,9 @@ impl adv::World for CachedView<'_, '_> {
     fn block_entity_nbt(&self, p: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
         View(self.game).block_entity_nbt(p)
     }
+    fn item_prototype(&self, item: &str) -> Option<horizon_core::nbt::Tag> {
+        View(self.game).item_prototype(item)
+    }
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         View(self.game).in_tag(registry, tag, id)
     }
@@ -625,30 +638,8 @@ pub(super) fn item_view(
     s: &ItemStack,
     defaults: &std::collections::HashMap<String, horizon_core::nbt::Compound>,
 ) -> ItemView {
-    ItemView {
-        id: s.item.to_string(),
-        count: s.count,
-        damage: s.damage,
-        enchantments: s
-            .enchantments()
-            .iter()
-            .map(|(id, l)| (id.to_string(), *l))
-            .collect(),
-        stored_enchantments: s
-            .stored_enchantments()
-            .iter()
-            .map(|(id, l)| (id.to_string(), *l))
-            .collect(),
-        potion: s.potion().map(str::to_owned),
-        custom_name: s.custom_name().is_some(),
-        custom_data: Some(horizon_core::nbt::Tag::Compound(
-            s.custom_data().cloned().unwrap_or_default(),
-        )),
-        components: horizon_client::item_data::components_tag(s.damage, s.data()),
-        prototype: defaults
-            .get(&*s.item)
-            .map(|c| horizon_core::nbt::Tag::Compound(c.clone())),
-    }
+    let prototype = defaults.get(&*s.item);
+    ItemView::of(s, prototype.map(|c| horizon_core::nbt::Tag::Compound(c.clone())))
 }
 /// An item in a numbered slot, with the stack's custom data so
 /// `ItemPredicate`'s `custom_data` tests as it does on mob equipment.
