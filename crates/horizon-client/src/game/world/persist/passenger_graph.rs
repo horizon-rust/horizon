@@ -105,6 +105,14 @@ impl Game<'_> {
             })
     }
 
+    /// Whether a server's boat or cart rides something: such a vehicle rides through its slot only.
+    pub(in crate::game) fn vehicle_rides(&self, id: u32) -> bool {
+        self.remote.is_none()
+            && self
+                .slot_passenger_vehicle(id)
+                .is_some_and(|vehicle| self.passenger_object_present(vehicle))
+    }
+
     /// Merge fresh riders by boarding order only on mixed vehicles. The
     /// normal mob-only save keeps its indexed object walk.
     fn linked_passenger_ids(&self, vehicle: u32) -> Vec<u32> {
@@ -455,8 +463,11 @@ impl Game<'_> {
             with_entity_mut!(self, handle, entity => {
                 if entity.id() == id {
                     entity.set_position(at);
-                    // A riding stand's tick starts from rest and leaves its motion.
-                    if !matches!(target, Target::Stand(_)) {
+                    // These start their riding tick from rest and keep the motion it leaves.
+                    if !matches!(
+                        target,
+                        Target::Stand(_) | Target::Boat(_) | Target::Cart(_)
+                    ) {
                         *entity.velocity_mut() = horizon_core::geometry::Vec3::ZERO;
                     }
                 }

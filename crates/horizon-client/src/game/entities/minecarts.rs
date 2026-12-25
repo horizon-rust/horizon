@@ -1722,6 +1722,12 @@ impl Game<'_> {
         self.tick_carts_now();
         self.vehicles_ticking(false);
     }
+    /// `Entity.rideTick`: a cart that rides something ticks from rest, then its vehicle seats it.
+    fn rest_riding_cart(&mut self, i: usize) {
+        if self.carts[i].velocity != Vec3::ZERO && self.vehicle_rides(self.carts[i].id) {
+            self.carts.update(i, |c| c.velocity = Vec3::ZERO);
+        }
+    }
     fn tick_carts_now(&mut self) {
         self.push_carts();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
@@ -1754,6 +1760,8 @@ impl Game<'_> {
             if Some(id) == self.riding || ridden.contains(&id) || !ticking(bx, bz) {
                 continue;
             }
+            // Before the mods hear of the tick: a velocity they set in it counts.
+            self.rest_riding_cart(i);
             let kind = self.carts[i].kind.id();
             horizon_threads::work::set_chunk(bx >> 4, bz >> 4);
             horizon_threads::work::set_entity(horizon_threads::work::entity_id(kind));
@@ -1922,6 +1930,7 @@ impl Game<'_> {
         // ServerPlayer.getLastClientMoveIntent: getInputVector((left, 0, forward), 1, yRot).
         let intent = cart_rider_intent(keys, self.yaw);
         let id = self.carts[i].id;
+        self.rest_riding_cart(i);
         let result =
             self.with_entity_held_out(id, |game| section_steps::tick_riding(game, id, i, intent));
         let Some((_, alive, cart_step, player_step)) = result else {
