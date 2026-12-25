@@ -635,6 +635,21 @@ impl Game<'_> {
     }
 }
 
+/// The spawn to keep from a packet received in `level`. This level's border and
+/// terrain say nothing about another level's, so a spawn there stays as sent; the
+/// server sends it again when the player enters its level.
+fn received_spawn(
+    border: &horizon_core::geometry::border::BorderGeometry,
+    level: &str,
+    spawn: &play::GlobalPos,
+    motion_blocking: impl Fn(i32, i32) -> i32,
+) -> [i32; 3] {
+    if spawn.dimension != level {
+        return spawn.pos;
+    }
+    border_adjusted_spawn(border, spawn.pos, motion_blocking)
+}
+
 /// `Level.getWorldBorderAdjustedRespawnData` for a block position: inside the border it
 /// stands; outside, it becomes the border-centre column --
 /// `BlockPos.containing(centerX, 0, centerZ)`, each centre floored -- at its
@@ -656,8 +671,25 @@ fn border_adjusted_spawn(
 
 #[cfg(test)]
 mod tests {
-    use super::border_adjusted_spawn;
+    use super::{border_adjusted_spawn, received_spawn};
     use horizon_client::worldborder::WorldBorder;
+
+    /// A small border here moves this level's spawn, never another level's.
+    #[test]
+    fn a_spawn_in_another_level_ignores_this_levels_border() {
+        let mut border = WorldBorder::default();
+        border.set_center([0.5, 0.5]);
+        border.set_size(20.0);
+        let kept = |dimension: &str| {
+            let spawn = horizon_protocol::packets::play::GlobalPos {
+                dimension: dimension.into(),
+                pos: [500, 70, -900],
+            };
+            received_spawn(border.geometry(), "minecraft:overworld", &spawn, |_, _| 64)
+        };
+        assert_eq!(kept("minecraft:the_nether"), [500, 70, -900]);
+        assert_eq!(kept("minecraft:overworld"), [0, 64, 0]);
+    }
 
     /// `ClientLevel.setRespawnData`: a default spawn inside the border is stored as sent;
     /// outside it, the border-centre column at its MOTION_BLOCKING height -- the loaded
