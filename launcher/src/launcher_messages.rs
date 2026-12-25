@@ -363,7 +363,11 @@ impl Launcher {
                     }
                     self.start_next_install();
                 }
-                Msg::DiskUse(disk, total) => (self.disk, self.disk_total) = (disk, total),
+                // A measurement of an earlier installed list can arrive after the newer one.
+                Msg::DiskUse(disk, total) if measures(&disk, &self.disk_for) => {
+                    (self.disk, self.disk_total) = (disk, total);
+                }
+                Msg::DiskUse(..) => {}
                 Msg::Storage(result) => self.storage_arrived(result),
                 Msg::Imported(result) => {
                     let dropped_route = self.active_build_import_route.take();
@@ -1070,8 +1074,23 @@ fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path
     }
 }
 
+/// Whether `disk` measured exactly the versions `installed`.
+fn measures(disk: &[(String, u64)], installed: &[String]) -> bool {
+    disk.iter().map(|(tag, _)| tag).eq(installed)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_disk_measurement_of_an_earlier_installed_list_is_dropped() {
+        let of = |tags: &[&str]| tags.iter().map(|t| (t.to_string(), 7)).collect::<Vec<_>>();
+        let installed = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        assert!(super::measures(&of(&["a", "b"]), &installed(&["a", "b"])));
+        assert!(!super::measures(&of(&["a", "b"]), &installed(&["a"])));
+        assert!(!super::measures(&of(&["a"]), &installed(&[])));
+        assert!(super::measures(&of(&[]), &installed(&[])));
+    }
+
     use super::*;
 
     #[test]
