@@ -7564,7 +7564,7 @@ fn saved_chunk_positions_reads_anvil_region_headers_across_positive_and_negative
 #[test]
 fn dropping_an_accepted_terrain_batch_reports_a_stopped_writer() {
     let dir = tempfile::tempdir().unwrap();
-    let save = SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
+    let save = Arc::new(SaveDir::new(dir.path().into(), LevelShape::OVERWORLD));
     let (send, receive) = std::sync::mpsc::channel();
     *save.writer.lock().unwrap() = Some(writes::Writer {
         send,
@@ -7573,7 +7573,25 @@ fn dropping_an_accepted_terrain_batch_reports_a_stopped_writer() {
     save.queue(Folder::Region, vec![((3, 5), Record::Delete)], false)
         .unwrap();
     assert!(!save.writes_finished().unwrap());
+    assert_eq!(save.active_chunk_writes(), 1);
+    let (waiting, started) = mpsc::channel();
+    save.outstanding.before_flush_wait.set(waiting).unwrap();
+    let (done, result) = mpsc::channel();
+    let reader = save.clone();
+    let waiter = std::thread::spawn(move || {
+        done.send(reader.flush().map_err(|e| e.to_string()))
+            .unwrap();
+    });
+    let limit = std::time::Duration::from_secs(5);
+    // The signal is sent with the count locked. Dropping the receipt
+    // cannot take that lock until the waiter enters the condition wait.
+    started.recv_timeout(limit).unwrap();
     drop(receive);
+    assert_eq!(
+        result.recv_timeout(limit).unwrap().unwrap_err(),
+        "the region writer stopped"
+    );
+    waiter.join().unwrap();
+    assert_eq!(save.active_chunk_writes(), 0);
     assert!(save.writes_finished().is_err());
-    assert!(save.flush().is_err());
 }

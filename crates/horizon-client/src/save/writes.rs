@@ -71,6 +71,8 @@ pub(super) struct Outstanding {
     /// to the writer. A successful replacement clears only its own error.
     rejected: Mutex<HashMap<(Folder, i32, i32), Rejection>>,
     done: Condvar,
+    #[cfg(test)]
+    pub(super) before_flush_wait: OnceLock<mpsc::Sender<()>>,
     /// What the folder's writes make stale: the portal blocks a search read from saved chunks.
     portals: saved_portals::SavedPortals,
     /// And far terrain made from saved chunks (`far_lod`).
@@ -92,6 +94,8 @@ impl Default for Outstanding {
             error: Mutex::new(None),
             rejected: Mutex::default(),
             done: Condvar::new(),
+            #[cfg(test)]
+            before_flush_wait: OnceLock::new(),
             portals: saved_portals::SavedPortals::default(),
             far: Default::default(),
             summaries: OnceLock::new(),
@@ -743,6 +747,10 @@ impl SaveDir {
             .lock()
             .map_err(|_| "writer poisoned")?;
         while *count > 0 {
+            #[cfg(test)]
+            if let Some(waiting) = self.outstanding.before_flush_wait.get() {
+                let _ = waiting.send(());
+            }
             count = self
                 .outstanding
                 .done
