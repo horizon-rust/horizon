@@ -414,6 +414,19 @@ fn a_locations_fluid_tests_tags_state_and_the_empty_fluid() {
             [false, true, false, false],
         ),
         (json!({"state": {"depth": {"min": "1"}}}), [false; 4]),
+        // A dry block has no level, so no value is its level.
+        (json!({"state": {"level": ""}}), [false; 4]),
+        // `Integer.parseInt` reads the wanted number.
+        (
+            json!({"state": {"level": "05"}}),
+            [false, true, false, false],
+        ),
+        (
+            json!({"state": {"level": "+5"}}),
+            [false, true, false, false],
+        ),
+        (json!({"state": {"level": " 5"}}), [false; 4]),
+        (json!({"state": {"level": "9"}}), [false; 4]),
     ] {
         let at = |x: i32| {
             location(

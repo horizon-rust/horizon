@@ -1313,19 +1313,25 @@ pub fn block(v: &Value, pos: [i32; 3], w: &dyn World) -> bool {
     }
     true
 }
-/// `StatePropertiesPredicate.matches`: each listed property has the value, or
-/// one in the bounds, compared over the property's own values (`domain`).
+/// `StatePropertiesPredicate.matches`: the state has each listed property, with
+/// the value, or one in the bounds, compared over the property's own values
+/// (`domain`). `ExactMatcher` reads a number as `Integer.parseInt`: `05` is 5.
 fn state_properties(
     state: &Value,
     props: &BTreeMap<String, String>,
     domain: &dyn Fn(&str) -> Option<Vec<String>>,
 ) -> bool {
     state.as_object().into_iter().flatten().all(|(k, want)| {
-        let have = props.get(k).map_or("", String::as_str);
+        let Some(have) = props.get(k) else {
+            return false;
+        };
+        let number = horizon_core::text::parse_java_integer;
         match want {
-            Value::String(s) => have == s,
-            Value::Bool(b) => have == b.to_string(),
-            Value::Number(n) => have == n.to_string(),
+            Value::String(s) => {
+                have == s || number(have).is_some_and(|have| number(s) == Some(have))
+            }
+            Value::Bool(b) => *have == b.to_string(),
+            Value::Number(n) => *have == n.to_string(),
             Value::Object(bounds) => {
                 domain(k).is_some_and(|domain| state_ranges::matches(bounds, have, &domain))
             }
