@@ -34,7 +34,9 @@ impl Mining {
     }
 }
 #[derive(Default)]
-struct Remote { destroy_delay: u32, destroying: Option<([i32; 3], u8, f32)>, destroying_item: String, is_destroying: bool }
+struct MiningState { delay: u32, target: Option<([i32; 3], u8, f32)>, item: String, active: bool }
+#[derive(Default)]
+struct Remote { mining: MiningState }
 struct Ground { on_ground: bool }
 struct Player { ground: Ground }
 #[derive(Clone)]
@@ -159,11 +161,11 @@ fn main() {
     assert!(game.remote_mining(true));
     // state.attack previews the ore lit under the START sequence.
     assert_eq!(game.lit_predictions, [([0, 64, 0], 1, 1)]);
-    let before = game.remote.as_ref().unwrap().destroying;
+    let before = game.remote.as_ref().unwrap().mining.target;
     game.veto = true;
     assert!(!game.remote_mining(false));
-    assert_eq!(game.remote.as_ref().unwrap().destroying, before);
-    assert!(game.remote.as_ref().unwrap().is_destroying);
+    assert_eq!(game.remote.as_ref().unwrap().mining.target, before);
+    assert!(game.remote.as_ref().unwrap().mining.active);
     assert!(game.stop_remote_mining());
     assert!(!game.stop_remote_mining());
     assert_eq!(game.packets.iter().map(|p| p.action).collect::<Vec<_>>(), [0, 2]);
@@ -178,8 +180,8 @@ fn main() {
             assert_eq!(game.world.broken.len(), tick as usize + 1,
                 "instant break must happen every held tick");
             let remote = game.remote.as_ref().unwrap();
-            assert_eq!(remote.destroy_delay, 0);
-            assert!(remote.destroying.is_none());
+            assert_eq!(remote.mining.delay, 0);
+            assert!(remote.mining.target.is_none());
             assert!(game.mining.is_none());
             assert_eq!(game.packets[tick as usize], play::PlayerAction {
                 action: 0, pos: [tick, 64, 0], direction: 1, sequence: tick + 1,
@@ -207,7 +209,7 @@ fn main() {
         game.break_progress,
         [([0, 64, 0], -1), ([0, 64, 0], 5), ([0, 64, 0], -1)]
     );
-    assert_eq!(game.remote.as_ref().unwrap().destroy_delay, 5);
+    assert_eq!(game.remote.as_ref().unwrap().mining.delay, 5);
     game.hit.pos[0] = 1;
     for _ in 0..5 {
         game.remote_mining(false);
@@ -220,14 +222,14 @@ fn main() {
     let mut game = Game::new(0.0, 1.0, true);
     game.remote_mining(true);
     game.hit.pos[0] = 1;
-    assert_eq!(game.remote.as_ref().unwrap().destroy_delay, 5);
+    assert_eq!(game.remote.as_ref().unwrap().mining.delay, 5);
     for _ in 0..5 {
         game.remote_mining(false);
         assert_eq!(game.world.broken.len(), 1);
     }
     game.remote_mining(false);
     assert_eq!(game.world.broken.len(), 2);
-    assert_eq!(game.remote.as_ref().unwrap().destroy_delay, 5);
+    assert_eq!(game.remote.as_ref().unwrap().mining.delay, 5);
     // A restricted tool must neither predict a break nor send START in Creative.
     let mut game = Game::new(1.0, 1.0, true);
     game.res.tool_allows_creative = false;
@@ -246,10 +248,10 @@ fn main() {
     // resumed dig on the same block sends no new START (#4124).
     let stopped = game.remote.as_ref().unwrap();
     assert_eq!(
-        stopped.destroying.map(|(p, _, progress)| (p, progress)),
+        stopped.mining.target.map(|(p, _, progress)| (p, progress)),
         Some((game.hit.pos, 0.0))
     );
-    assert!(!stopped.is_destroying);
+    assert!(!stopped.mining.active);
     assert!(game.mining.is_none());
     assert!(game.world.broken.is_empty());
     // An adventure player without can_break (#3027): startDestroyBlock
@@ -265,7 +267,7 @@ fn main() {
         assert!(game.packets.is_empty());
         assert!(game.audio.played.is_empty());
         assert!(game.mining.is_none());
-        assert!(game.remote.as_ref().unwrap().destroying.is_none());
+        assert!(game.remote.as_ref().unwrap().mining.target.is_none());
     }
     // A block outside the world border: startDestroyBlock returns false before
     // its creative branch, so neither mode predicts, sends or swings (#19898).
