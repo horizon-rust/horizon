@@ -2556,10 +2556,15 @@ impl Accounts {
         self.save_to(&Self::path())
     }
     pub(crate) fn load_from(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        Self::read_from(path).unwrap_or_default()
+    }
+    /// The list in `path` (none yet is an empty one), or why it can't be read.
+    fn read_from(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
     }
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
@@ -2709,7 +2714,8 @@ impl Accounts {
         path: &Path,
     ) -> Result<Self, String> {
         let _operation = session::lock(store)?;
-        let mut accounts = Self::load_from(path);
+        // Not `load_from`: a list that can't be read would be saved back as an empty one.
+        let mut accounts = Self::read_from(path)?;
         accounts.remove(store, uuid)?;
         accounts.save_to(path)?;
         Ok(accounts)
