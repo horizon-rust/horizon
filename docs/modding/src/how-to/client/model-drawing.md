@@ -472,6 +472,9 @@ fn render_entity_flames_pre(&self, _: &dyn ClientHost, event: &mut RenderEntityF
 }
 ```
 
+The inventory's preview of your own player asks separately from the world, so in third person with the inventory open
+the same player is asked twice in a frame: answer both the same way.
+
 Only the flames go: the entity and its shadow are drawn as before and it keeps burning. The fire over the screen in
 first person is `extract_block_screen_effect`'s.
 

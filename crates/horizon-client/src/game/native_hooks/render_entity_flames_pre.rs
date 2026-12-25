@@ -1,8 +1,8 @@
 use super::*;
 
 impl Game<'_> {
-    /// Before the flames on the burning entity `id` of type `kind` are drawn, once a frame.
-    /// `canceled` leaves them out.
+    /// Before the flames on the burning entity `id` of type `kind` are drawn, once for each place
+    /// that draws them. `canceled` leaves them out there.
     pub(in crate::game) fn native_render_entity_flames_pre(
         &self,
         id: u32,
