@@ -1844,3 +1844,85 @@ fn a_client_does_not_run_the_entity_sensing_blocks_entity_inside() {
         assert_eq!(w.ticks.blocks.count(), 0, "{name} schedules no client tick");
     }
 }
+
+/// `wire_signal` asks only which way a wire points; the answer has to be the one
+/// `RedstoneWireBlock.getConnectionState` gives, for every wire in any surroundings.
+#[test]
+fn a_wire_points_where_its_connection_state_says() {
+    let mut w = world!();
+    let wire = |sides: [&str; 4], power: &str, w: &World| {
+        w.id(
+            "redstone_wire",
+            &[
+                ("north", sides[0]),
+                ("east", sides[1]),
+                ("south", sides[2]),
+                ("west", sides[3]),
+                ("power", power),
+            ],
+        )
+    };
+    let dot = wire(["none"; 4], "9", &w);
+    let cross = wire(["side"; 4], "9", &w);
+    let line = wire(["side", "none", "side", "none"], "4", &w);
+    let palette = [
+        w.id("air", &[]),
+        w.id("air", &[]),
+        w.id("stone", &[]),
+        w.id("glass", &[]),
+        dot,
+        cross,
+        line,
+        w.id("observer", &[("facing", "east")]),
+        w.id("observer", &[("facing", "north")]),
+        w.id("repeater", &[("facing", "west")]),
+        w.id("comparator", &[("facing", "south")]),
+        w.id("redstone_torch", &[]),
+        w.id("lever", &[]),
+        w.id("oak_trapdoor", &[("half", "top")]),
+        w.id("hopper", &[]),
+        w.id("oak_slab", &[("type", "top")]),
+        w.id("redstone_lamp", &[]),
+    ];
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut pick = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) as usize % n
+    };
+    let at = BlockPos::new(0, 5, 0);
+    let mut pointing = [0; 2];
+    for round in 0..20_000 {
+        for y in 4..=6 {
+            for (x, z) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                w.put(BlockPos::new(x, y, z), palette[pick(palette.len())]);
+            }
+        }
+        let state = [dot, cross, line][pick(3)];
+        w.put(at, state);
+        let b = w.b();
+        let sim = b.sim(&mut w.level, &mut w.ticks);
+        let signals = sim.signals();
+        let whole = signals.wire_connection_state(state, at);
+        for (direction, name) in [
+            (Direction::North, "north"),
+            (Direction::East, "east"),
+            (Direction::South, "south"),
+            (Direction::West, "west"),
+        ] {
+            let key = b.table.key_of(name).unwrap();
+            let expected = b.table.text(whole, key) != "none";
+            pointing[usize::from(expected)] += 1;
+            assert_eq!(
+                signals.wire_reaches(state, at, direction),
+                expected,
+                "round {round}, {name}"
+            );
+        }
+    }
+    assert!(
+        pointing.iter().all(|&n| n > 5_000),
+        "both answers came up: {pointing:?}"
+    );
+}
