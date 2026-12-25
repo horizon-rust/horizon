@@ -570,7 +570,7 @@ impl super::Renderer {
                 &mut self.uploads,
                 encoder,
                 picture.texture(),
-                self.own_timing.as_mut(),
+                self.pass_times.own.as_mut(),
             );
         } else if taa.is_some() {
             // No video memory for the pack's targets: the history skips this frame, so it starts again.
@@ -615,7 +615,7 @@ impl super::Renderer {
                     &self.queue,
                     &mut self.uploads,
                     encoder,
-                    self.own_timing.as_mut(),
+                    self.pass_times.own.as_mut(),
                 )
             })
             .flatten()
@@ -629,12 +629,12 @@ impl super::Renderer {
                     &mut self.uploads,
                     encoder,
                     &fxaa,
-                    self.own_timing.as_mut(),
+                    self.pass_times.own.as_mut(),
                 );
                 Some(fxaa)
             });
         if !native_tonemap {
-            let timing = self.own_timing.as_mut();
+            let timing = self.pass_times.own.as_mut();
             self.world_post.finish(
                 &self.device,
                 &self.queue,
