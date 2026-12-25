@@ -556,7 +556,14 @@ impl Team {
         self.apply_color(bracketed(inner))
     }
     /// `PlayerTeam.getFormattedName`: prefix, name and suffix in the team colour.
+    ///
+    /// Name tags ask this of every entity on a team every frame, and reading the prefix and the
+    /// suffix costs more than the rest of the tag, so the last answers are kept
+    /// ([`kept_names`]).
     pub fn formatted_name(&self, member: Text) -> Text {
+        kept_names::formatted(self, member)
+    }
+    fn format_name(&self, member: Text) -> Text {
         let mut t = Text::empty();
         t.push(comp_text(&self.prefix));
         t.push(member);
@@ -574,6 +581,78 @@ impl Team {
             c["color"] = Value::String(color.clone());
         }
         c
+    }
+}
+
+/// Team names formatted before. An answer is kept only when the prefix and the suffix are plain
+/// literal text, so it depends on nothing but what it is kept with: no language, key binding or
+/// other state that could change under it.
+mod kept_names {
+    use super::{Comp, Team, Text};
+    use serde_json::Value;
+    use std::cell::RefCell;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    const SLOTS: usize = 1024;
+
+    struct Kept {
+        prefix: Comp,
+        suffix: Comp,
+        color: Option<String>,
+        member: Text,
+        formatted: Text,
+    }
+
+    thread_local! {
+        static KEPT: RefCell<Vec<Option<Kept>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Whether `c` draws the same whenever it is read.
+    fn literal(c: &Comp) -> bool {
+        match c {
+            Value::String(_) => true,
+            Value::Array(parts) => parts.iter().all(literal),
+            Value::Object(o) => o.iter().all(|(key, value)| match key.as_str() {
+                "extra" => literal(value),
+                "text" | "color" | "bold" | "italic" | "underlined" | "strikethrough"
+                | "obfuscated" | "shadow_color" | "insertion" | "font" => true,
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
+    pub(super) fn formatted(team: &Team, member: Text) -> Text {
+        let mut hasher = DefaultHasher::new();
+        team.name.hash(&mut hasher);
+        for span in &member.spans {
+            span.text.hash(&mut hasher);
+        }
+        let slot = hasher.finish() as usize % SLOTS;
+        KEPT.with_borrow_mut(|kept| {
+            if let Some(Some(k)) = kept.get(slot)
+                && k.color == team.color
+                && k.prefix == team.prefix
+                && k.suffix == team.suffix
+                && k.member.same_tree(&member)
+            {
+                return k.formatted.clone();
+            }
+            let formatted = team.format_name(member.clone());
+            if literal(&team.prefix) && literal(&team.suffix) {
+                if kept.is_empty() {
+                    kept.resize_with(SLOTS, || None);
+                }
+                kept[slot] = Some(Kept {
+                    prefix: team.prefix.clone(),
+                    suffix: team.suffix.clone(),
+                    color: team.color.clone(),
+                    member,
+                    formatted: formatted.clone(),
+                });
+            }
+            formatted
+        })
     }
 }
 
@@ -1742,6 +1821,30 @@ mod tests {
         // removeObjective keeps the holder, now without scores.
         assert_eq!(sb.tracked(), vec!["Steve".to_owned()]);
         assert!(sb.holder_scores("Steve").is_empty());
+    }
+
+    #[test]
+    fn a_kept_team_name_follows_the_team_and_the_member() {
+        let mut sb = Scoreboard::default();
+        let team = sb.add_team("kept");
+        team.prefix = literal("[A] ");
+        let shown = |team: &Team, name: &str| {
+            let text = team.formatted_name(Text::untrusted(name));
+            text.spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(shown(team, "Steve"), "[A] Steve");
+        assert_eq!(shown(team, "Steve"), "[A] Steve");
+        assert_eq!(shown(team, "Alex"), "[A] Alex");
+        team.prefix = literal("[B] ");
+        assert_eq!(shown(team, "Steve"), "[B] Steve");
+        team.suffix = serde_json::json!({"text": "!"});
+        assert_eq!(shown(team, "Steve"), "[B] Steve!");
+        let plain = team.formatted_name(Text::untrusted("Steve"));
+        team.color = Some("red".into());
+        assert_ne!(team.formatted_name(Text::untrusted("Steve")), plain);
     }
 
     #[test]

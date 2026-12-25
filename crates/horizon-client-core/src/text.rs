@@ -323,6 +323,18 @@ impl std::ops::Deref for Text {
         &self.rendered
     }
 }
+impl Text {
+    /// Equal as drawn and as a component: the same spans from the same source tree and the same
+    /// provenance. `==` compares only what is drawn.
+    pub(crate) fn same_tree(&self, other: &Self) -> bool {
+        self.rendered.spans == other.rendered.spans
+            && std::sync::Arc::ptr_eq(&self.origins, &other.origins)
+            && match (&self.source, &other.source) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
+}
 impl PartialEq for Text {
     fn eq(&self, other: &Self) -> bool {
         self.rendered.spans == other.rendered.spans
