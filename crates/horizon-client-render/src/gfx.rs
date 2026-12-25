@@ -6637,6 +6637,12 @@ impl Renderer {
         if let Some(quads) = &mut self.quad_cull {
             quads.remake();
         }
+        if let Some(skin) = &mut self.entity_skin {
+            skin.forget_uploads();
+        }
+        if let Some(rt) = &mut self.ray_scene {
+            rt.forget(&self.device);
+        }
         for section in self.sections.values_mut() {
             section.sort.forget();
         }

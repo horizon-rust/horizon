@@ -340,6 +340,8 @@ impl ShadowMap {
     /// map may not hold what `cached` says): the next frame draws it again.
     pub fn forget(&mut self) {
         self.cached = None;
+        // The 1×1 map's one clear may have been among them.
+        self.blank_uncleared = self.depth.width() == 1;
     }
 
     /// Copies the map from `from` into `to`, both of its size.

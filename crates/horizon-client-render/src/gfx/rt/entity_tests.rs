@@ -788,3 +788,98 @@ fn an_entity_hit_has_vanilla_s_shade_and_says_when_the_ray_met_its_back() {
     assert!(light(normal(normals[1], 1.0), true) < 0.9);
     assert!(light(normal(normals[2], -1.0), false) < light(normal(normals[2], 1.0), false) - 0.3);
 }
+
+/// Rays at a solid terrain quad, a translucent one and a retained block entity's.
+const LOST_PROBE: &str = "
+@group(0) @binding(0) var<storage, read_write> probe_out: array<vec4<f32>, 1>;
+@compute @workgroup_size(1) fn probe() {
+    let z = vec3<f32>(0.0, 0.0, 1.0);
+    probe_out[0] = vec4<f32>(trace_layers(vec3<f32>(0.3, 0.6, 0.0), z, 100.0, RAY_SOLID).distance,
+        trace_layers(vec3<f32>(5.3, 0.6, 0.0), z, 100.0, RAY_TRANSLUCENT).distance,
+        trace_layers(vec3<f32>(10.3, 0.6, 0.0), z, 100.0, RAY_ENTITY).distance, 1.0);
+}
+";
+
+/// The scene's builds go with a frame given up (its encoder dropped): nothing traces it then,
+/// and the next frame builds all of it again, terrain and retained block entities.
+#[test]
+fn a_frame_given_up_builds_the_scene_again() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = ray_device() else {
+        eprintln!("no GPU with ray queries: skipped");
+        return;
+    };
+    let camera = DVec3::ZERO;
+    let mut rt = RayScene::new(&device).expect("a first store and TLAS");
+    // A section at the anchor's corner, up from the world's y 0: a solid quad at x 0, depth 4,
+    // and a translucent one at x 5, depth 3.
+    let mut sections = Resident::default();
+    let key = (0, -sections.min_y() / 16, 0);
+    sections.insert(key, crate::gfx::tests::section(1, 1, None));
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut arena = Arena::new(&device, STRIDE, 1024, true);
+    assert_eq!(arena.alloc(&device, &mut encoder, 8), Some((0, 0)));
+    queue.submit([encoder.finish()]);
+    let terrain = [quad(0.0, 4.0, 0, 0), quad(5.0, 3.0, 0, 0)].concat();
+    let terrain: Vec<TerrainVertex> = (terrain.iter())
+        .map(|v| TerrainVertex {
+            pos: v.pos,
+            color: u32::MAX,
+            ..bytemuck::Zeroable::zeroed()
+        })
+        .collect();
+    queue.write_buffer(arena.buffer(0), 0, bytemuck::cast_slice(&terrain));
+    // A retained block entity's quad at x 10, depth 2, and an empty stream.
+    let retained = [StaticSectionSnapshot {
+        section: [0, 4, 0],
+        origin: [0, 0, 0],
+        revision: 1,
+        blended: false,
+        entities: 1,
+        vertices: quad(10.0, 2.0, 0, u32::MAX).as_slice().into(),
+    }];
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4 * ENTITY_STRIDE,
+        usage: wgpu::BufferUsages::VERTEX | ENTITY_INPUT,
+        mapped_at_creation: false,
+    });
+    let (atlas, sprites) = white(&device, &queue);
+    let indices = crate::gfx::rt::query::quad_indices(&device, 4).expect("quad indices");
+    let prepare = |rt: &mut RayScene| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let stream = Stream {
+            buffer: &buffer,
+            atlas: &atlas,
+            ranges: [(0, 0); GEOMETRIES],
+            retained: &retained,
+        };
+        rt.prepare(
+            &device,
+            &queue,
+            &mut encoder,
+            (&sections, &arena),
+            &arena,
+            &indices,
+            camera,
+            Some(stream),
+        );
+        encoder
+    };
+    drop(prepare(&mut rt));
+    rt.forget(&device);
+    assert!(rt.traced(camera).is_none(), "an unbuilt TLAS is offered");
+
+    let encoder = prepare(&mut rt);
+    let traced = rt.traced(camera).expect("built this frame");
+    let layers = empty(&device, 8);
+    let got = run_probe(
+        (&device, &queue),
+        encoder,
+        &traced,
+        (traced.store, &layers, &sprites),
+        LOST_PROBE,
+        1,
+    );
+    assert_eq!(got, [[4.0, 3.0, 2.0, 1.0]]);
+}

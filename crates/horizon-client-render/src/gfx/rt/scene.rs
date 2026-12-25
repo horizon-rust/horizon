@@ -702,6 +702,17 @@ impl RayScene {
         self.anchor = None;
     }
 
+    /// After a frame given up whose commands never ran (`Renderer::upload_again`): its BLAS and
+    /// TLAS were never built, nor its slots of the stores written. The next `prepare` queues
+    /// every section in reach again, and nothing traces the scene before (`traced`).
+    pub(in crate::gfx) fn forget(&mut self, device: &wgpu::Device) {
+        // The dropped encoder let go of the last TLAS's BLAS (`prepare`'s `traced`), which wgpu
+        // itself keeps only until that TLAS is built again: frames that trace them end first.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        self.clear();
+        self.entities = None;
+    }
+
     /// Compacts BLAS built on earlier frames: built with room to spare, a compacted copy (made
     /// once the GPU has measured it) takes about a quarter. Whether a BLAS was replaced.
     fn compact(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
