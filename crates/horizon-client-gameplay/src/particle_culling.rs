@@ -82,15 +82,13 @@ impl OcclusionSnapshot {
         })
     }
 
-    fn opaque(&self, pos: [i32; 3], last_chunk: &mut LastChunk) -> bool {
+    fn opaque<const GHOSTS: bool>(&self, pos: [i32; 3], last_chunk: &mut LastChunk) -> bool {
         let key = (pos[0] >> 4, pos[2] >> 4);
         let Some(chunk) = last_chunk.get(self, key) else {
             return false;
         };
-        let state = self
-            .ghosts
-            .at(pos)
-            .unwrap_or_else(|| chunk.block(pos[0] & 15, pos[1], pos[2] & 15));
+        let ghost = if GHOSTS { self.ghosts.at(pos) } else { None };
+        let state = ghost.unwrap_or_else(|| chunk.block(pos[0] & 15, pos[1], pos[2] & 15));
         self.opaque_states
             .get(state.0 as usize)
             .copied()
@@ -388,7 +386,17 @@ fn snapshot_bounds(camera: [f64; 3], queries: &[CullKey]) -> Option<ChunkBounds>
     (width > 0 && depth > 0 && width * depth <= MAX_SNAPSHOT_CHUNKS).then_some(bounds)
 }
 
-fn cull_job(mut job: CullJob) -> CullResults {
+fn cull_job(job: CullJob) -> CullResults {
+    if job.snapshot.ghosts.is_empty() {
+        cull_job_over::<false>(job)
+    } else {
+        cull_job_over::<true>(job)
+    }
+}
+
+/// `GHOSTS`: the snapshot has ghost blocks. Asked once a job, so that rays in a level without any
+/// (nearly always) read the chunks alone.
+fn cull_job_over<const GHOSTS: bool>(mut job: CullJob) -> CullResults {
     let camera = job.queries[0].camera.map(f64::from_bits);
     let culler = Culler::new(camera, 8_192);
     let mut last_chunk = LastChunk::default();
@@ -399,7 +407,7 @@ fn cull_job(mut job: CullJob) -> CullResults {
         let min = key.min.map(f64::from_bits);
         let max = key.max.map(f64::from_bits);
         let proof = if culler.occluded(min, max, |pos| {
-            let opaque = job.snapshot.opaque(pos, &mut last_chunk);
+            let opaque = job.snapshot.opaque::<GHOSTS>(pos, &mut last_chunk);
             if opaque {
                 covered.push(pos);
             }
@@ -596,7 +604,11 @@ fn particle_occluded_sync(
     min: [f64; 3],
     max: [f64; 3],
 ) -> bool {
-    culler.occluded(min, max, |pos| scene.occluder_ready(pos))
+    if scene.world.ghosts.is_empty() {
+        culler.occluded(min, max, |pos| scene.occluder_ready::<false>(pos))
+    } else {
+        culler.occluded(min, max, |pos| scene.occluder_ready::<true>(pos))
+    }
 }
 
 fn async_particle_hidden(

@@ -284,7 +284,7 @@ fn entity_ray_walks_negative_axes_without_skipping_an_opaque_cell() {
     let (snapshot, live) = ray_wall();
     let mut last_chunk = LastChunk::default();
     let mut opacity_grid = OpacityGrid::default();
-    assert!(!ray_reaches_without_opaque(
+    assert!(!ray_reaches_without_opaque::<true>(
         [8.0, 0.0, 0.0],
         [0.0, 0.0, 0.0],
         &snapshot,
@@ -315,7 +315,7 @@ fn entity_rays_meet_the_drawn_blocks() {
             max_z: 0,
         };
         snapshot.refresh_chunks(world, column);
-        ray_reaches_without_opaque(
+        ray_reaches_without_opaque::<true>(
             [8.5, y, 0.5],
             [0.5, y, 0.5],
             &snapshot,
@@ -341,7 +341,7 @@ fn entity_ray_fails_open_when_the_traversal_budget_is_exhausted() {
     let snapshot = Arc::new(snapshot);
     let mut last_chunk = LastChunk::default();
     let mut opacity_grid = OpacityGrid::default();
-    assert!(ray_reaches_without_opaque(
+    assert!(ray_reaches_without_opaque::<true>(
         [0.5, 0.5, 0.5],
         [f64::from(MAX_OCCLUSION_RAY_STEPS as u32) + 1.5, 0.5, 0.5],
         &snapshot,

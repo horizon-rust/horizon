@@ -72,13 +72,14 @@ impl Game<'_> {
     /// predicted state until the server acknowledges the action; the server's state is
     /// remembered for then.
     pub(super) fn server_block_body(&mut self, pos: [i32; 3], state: i32) {
-        self.world.end_ghost(pos);
         if let Some(p) = self
             .remote
             .as_mut()
             .and_then(|r| r.predictions.get_mut(&pos))
         {
             p.state = state;
+            // The write that would end a client mod's ghost waits for the acknowledgement.
+            self.world.end_ghost(pos);
             return;
         }
         self.set_block(pos, state, false);

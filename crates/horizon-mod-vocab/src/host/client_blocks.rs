@@ -22,8 +22,9 @@ pub trait ClientBlocksClientHost {
     /// extras the block entity draws itself, such as a campfire's food or a beacon's beam.
     ///
     /// The ghost ends with the next change at `pos` by the server (a block or section update,
-    /// even to the same block) or by the player (a predicted place or break), when the column
-    /// is sent again or unloaded, and with a login, respawn or change of level.
+    /// even to the same block, or a piston it moves) or by the player (a predicted place or
+    /// break), when the column is sent again or unloaded, and with a login, respawn or change of
+    /// level.
     /// [`Self::client_reset_block`] ends it sooner.
     ///
     /// Returns true when `state` is what is drawn at `pos` from now on; giving the server's own

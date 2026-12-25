@@ -225,7 +225,12 @@ impl EntityOcclusion {
     ) -> bool {
         self.sync.as_ref().is_some_and(|culler| {
             let mut occluder = sync_occluder(scene);
-            culler.hidden_camera_bounds(lo.to_array(), hi.to_array(), |pos| occluder.ready(pos))
+            let (lo, hi) = (lo.to_array(), hi.to_array());
+            if scene.world.ghosts.is_empty() {
+                culler.hidden_camera_bounds(lo, hi, |pos| occluder.ready::<false>(pos))
+            } else {
+                culler.hidden_camera_bounds(lo, hi, |pos| occluder.ready::<true>(pos))
+            }
         })
     }
 
@@ -370,11 +375,21 @@ impl EntityOcclusion {
     ) -> bool {
         self.sync.as_ref().is_some_and(|culler| {
             let mut occluder = sync_occluder(scene);
-            match bounds {
-                Some(bounds) => culler.hidden_bounds(bounds, |pos| occluder.ready(pos)),
-                None => vertices.is_some_and(|vertices| {
-                    culler.hidden(vertices, start, |pos| occluder.ready(pos))
-                }),
+            let ghosts = !scene.world.ghosts.is_empty();
+            match (bounds, vertices) {
+                (Some(bounds), _) if ghosts => {
+                    culler.hidden_bounds(bounds, |pos| occluder.ready::<true>(pos))
+                }
+                (Some(bounds), _) => {
+                    culler.hidden_bounds(bounds, |pos| occluder.ready::<false>(pos))
+                }
+                (None, Some(vertices)) if ghosts => {
+                    culler.hidden(vertices, start, |pos| occluder.ready::<true>(pos))
+                }
+                (None, Some(vertices)) => {
+                    culler.hidden(vertices, start, |pos| occluder.ready::<false>(pos))
+                }
+                (None, None) => false,
             }
         })
     }

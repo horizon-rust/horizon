@@ -268,7 +268,7 @@ block does not (air over stone) is drawn with the light around the hole falling 
 uncovers are not black.
 
 The server has the last word: its next update at the position ends the ghost, even one that repeats the
-block, and so do the player's own place or break there, the column being sent again or unloaded, and a
+block or a piston it moves there, and so do the player's own place or break there, the column being sent again or unloaded, and a
 login, respawn or change of level. Set it again from `client_block_changed` or `client_chunk_load` to
 keep it. Both calls return `false` when nothing was done: `client_set_block` without a server
 connection, for a position that is not loaded or a state the client does not know, `client_reset_block`

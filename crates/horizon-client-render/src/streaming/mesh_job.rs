@@ -320,7 +320,7 @@ mod tests {
             &settings(true, false),
             &mut None,
             &mut MeshScratch::default(),
-            &Streaming::region(&world, 0, 0).unwrap(),
+            Streaming::region(&world, 0, 0).unwrap().drawn(),
             &[],
             0,
             SectionMesh::default(),

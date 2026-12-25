@@ -130,3 +130,84 @@ fn a_ghost_needs_a_loaded_position_a_known_state_and_a_server() {
         assert!(!game.client_set_block([1, 64, 1], stone));
     });
 }
+
+/// A server's block event moves blocks on this client by itself, before any block update: a
+/// piston's push ends the ghosts where it writes and leaves the one beside them.
+#[test]
+#[ignore = "daily"]
+fn a_piston_the_server_moves_ends_the_ghosts_it_writes_over() {
+    with_player(|game| {
+        let registry = game.pack.assets.registry;
+        let piston = registry
+            .resolve(&horizon_world::chunk::BlockState {
+                name: "minecraft:piston".into(),
+                properties: [("facing".to_owned(), "east".to_owned())].into(),
+            })
+            .unwrap();
+        let [stone, glass, moving] = ["stone", "glass", "moving_piston"]
+            .map(|name| state(game, &format!("minecraft:{name}")));
+        let (base, pushed, end, beside) = ([2, 64, 9], [3, 64, 9], [4, 64, 9], [4, 65, 9]);
+        server_sends(game, base, piston);
+        server_sends(game, pushed, stone);
+        for pos in [pushed, end, beside] {
+            assert!(game.client_set_block(pos, glass));
+        }
+        let builtin = &game.remote.as_ref().unwrap().builtin;
+        let blocks = builtin.get("minecraft:block").unwrap();
+        let moved = blocks.id("minecraft:piston").unwrap();
+        game.handle_packet(C::BlockEvent(play::BlockEvent {
+            pos: base,
+            b0: 0,
+            b1: 5,
+            block: moved,
+        }))
+        .unwrap();
+        let name = |id| game.res.facts().get(id).name.clone();
+        for pos in [pushed, end] {
+            assert_eq!(
+                name(block(game, pos)),
+                name(moving),
+                "the push moved {pos:?}"
+            );
+            assert_eq!(drawn(game, pos), block(game, pos), "no ghost at {pos:?}");
+        }
+        assert_eq!(drawn(game, beside), glass);
+    });
+}
+
+/// A ghost sign or banner over a real one says nothing and has no pattern, as the docs promise;
+/// the real one's are back with it.
+#[test]
+#[ignore = "daily"]
+fn a_ghost_sign_or_banner_over_a_real_one_is_blank() {
+    use horizon_client::chunk::block_entity::{Banner, BlockEntity, SignData};
+    with_player(|game| {
+        let (sign, banner) = ([3, 64, 3], [5, 64, 3]);
+        let real = state(game, "minecraft:oak_sign");
+        server_sends(game, sign, real);
+        let real = state(game, "minecraft:white_banner");
+        server_sends(game, banner, real);
+        let layer = horizon_client::banner::BannerLayer::new("minecraft:creeper", "red");
+        let entities = &mut game.world.block_entities;
+        entities.replace((3, 64, 3), BlockEntity::Sign(SignData::default()));
+        entities.replace(
+            (5, 64, 3),
+            BlockEntity::Banner(Banner {
+                layers: vec![layer],
+                ..Default::default()
+            }),
+        );
+        let shown = |game: &Game<'_>| {
+            let mut layers = 0;
+            game.visit_banner_layers_at(banner, &mut |_, _| layers += 1);
+            (game.drawn_sign(sign).is_some(), layers)
+        };
+        assert_eq!(shown(game), (true, 1));
+        let ghosts = ["minecraft:spruce_sign", "minecraft:red_banner"].map(|n| state(game, n));
+        assert!(game.client_set_block(sign, ghosts[0]));
+        assert!(game.client_set_block(banner, ghosts[1]));
+        assert_eq!(shown(game), (false, 0));
+        assert!(game.client_reset_block(sign) && game.client_reset_block(banner));
+        assert_eq!(shown(game), (true, 1));
+    });
+}
