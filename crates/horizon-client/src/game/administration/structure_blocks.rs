@@ -14,7 +14,7 @@ use horizon_client::{
 };
 use horizon_core::position::BlockPos;
 use horizon_protocol::packets::play;
-use std::collections::HashSet;
+use std::{collections::HashSet, path::Path, sync::atomic::AtomicBool};
 use {
     horizon_core::nbt::{Compound, NamedTag, Tag},
     horizon_world::{
@@ -53,6 +53,36 @@ pub(super) fn template_size(tag: &Tag) -> [i32; 3] {
 fn portable_path(path: &str) -> bool {
     path.split('/')
         .all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+/// Writes `template` as `name`'s file in the world at `world_root`, whole or not at all: a crash or
+/// a full disk leaves the structure that was saved there before. A region's game that is
+/// `abandoned` by then writes nothing.
+fn write_template_file(
+    world_root: &Path,
+    name: &str,
+    template: &TemplateFile,
+    abandoned: Option<&AtomicBool>,
+) -> bool {
+    let (ns, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    if !portable_path(path) || !portable_path(ns) {
+        return false;
+    }
+    let file = world_root
+        .join("generated")
+        .join(ns)
+        .join("structures")
+        .join(format!("{path}.nbt"));
+    let written = template
+        .stored()
+        .and_then(|bytes| save::write_durable_fenced(&file, &bytes, abandoned));
+    written.unwrap_or_else(|e| {
+        log::warn!(
+            "Horizon: structure template {name} was not saved: {}: {e}",
+            file.display()
+        );
+        false
+    })
 }
 
 /// Clamps a `SetStructureBlock`'s `offset` to `[-limit, limit]` and its `size`
@@ -272,23 +302,12 @@ impl Game<'_> {
     /// `StructureTemplateManager.save`: the file under the world's
     /// `generated` folder.
     fn write_template(&self, name: &str, template: &TemplateFile) -> bool {
-        let (ns, path) = name.split_once(':').unwrap_or(("minecraft", name));
-        if !portable_path(path) || !portable_path(ns) {
-            return false;
-        }
-        let file = self
-            .world_root
-            .join("generated")
-            .join(ns)
-            .join("structures")
-            .join(format!("{path}.nbt"));
-        let Some(parent) = file.parent() else {
-            return false;
-        };
-        let Ok(bytes) = template.stored() else {
-            return false;
-        };
-        std::fs::create_dir_all(parent).is_ok() && std::fs::write(file, bytes).is_ok()
+        write_template_file(
+            &self.world_root,
+            name,
+            template,
+            self.regions.abandoned.as_deref(),
+        )
     }
 
     /// `StructureTemplate.fillFromWorld` for a box at `origin`: every block
@@ -875,6 +894,37 @@ mod tests {
         assert!(!portable_path("a//b"));
         assert!(!portable_path("a/./b"));
         assert!(!portable_path(""));
+    }
+
+    /// The file saved before is replaced by a finished new one, never truncated and written over:
+    /// its other name still reads the old structure whole. A save that fails leaves it alone.
+    #[test]
+    fn saving_a_structure_again_never_writes_into_the_saved_file() {
+        let template = |width: i32| {
+            let size = Tag::List(vec![Tag::Int(width), Tag::Int(1), Tag::Int(1)]);
+            TemplateFile::save(&NamedTag {
+                name: "".into(),
+                tag: Tag::compound([("size", size)]),
+            })
+            .unwrap()
+        };
+        let width = |file: &Path| template_size(&TemplateFile::read(file).unwrap().tag().unwrap());
+        let world = tempfile::tempdir().unwrap();
+        let folder = world.path().join("generated/demo/structures/house");
+        let (file, before) = (folder.join("small.nbt"), folder.join("before.nbt"));
+        let save =
+            |t: &TemplateFile| write_template_file(world.path(), "demo:house/small", t, None);
+
+        assert!(save(&template(1)));
+        std::fs::hard_link(&file, &before).unwrap();
+        assert!(save(&template(2)));
+        assert_eq!(width(&file), [2, 1, 1]);
+        assert_eq!(width(&before), [1, 1, 1]);
+
+        // A folder where the new file is prepared: the save fails.
+        std::fs::create_dir(folder.join("small.nbt_new")).unwrap();
+        assert!(!save(&template(3)));
+        assert_eq!(width(&file), [2, 1, 1]);
     }
 
     #[test]
