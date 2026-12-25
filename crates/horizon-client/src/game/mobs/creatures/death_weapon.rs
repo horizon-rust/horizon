@@ -260,8 +260,14 @@ impl Game<'_> {
             };
             let (direct, is_direct) = match &m.last_direct {
                 // A command or mod's explicit direct entity, which the damage type cannot name.
+                // Only its type is kept, so another entity of the attacker's type may have
+                // dealt the hit: the attacker's scores are not claimed for it.
                 Some(Some(kind)) if source.as_ref().is_some_and(|s| s.kind == *kind) => {
-                    (source.clone(), None)
+                    let direct = source.clone().map(|attacker| LootEntity {
+                        scores: Default::default(),
+                        ..attacker
+                    });
+                    (direct, None)
                 }
                 Some(Some(kind)) => (
                     Some(LootEntity {

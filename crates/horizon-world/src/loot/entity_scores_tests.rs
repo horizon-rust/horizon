@@ -47,6 +47,23 @@ fn a_drop_can_ask_for_an_entitys_scores() {
         ("attacking_player", json!({"kills": {}}), true),
         ("this", json!({"wave": 3}), true),
         ("this", json!({"kills": 7}), false),
+        (
+            "this",
+            json!({"wave": {"min": {"type": "minecraft:sub", "left": 5, "right": 2}}}),
+            true,
+        ),
+        // A bound this engine cannot read is not a bound of 0.
+        ("this", json!({"wave": {"min": "test:registered"}}), false),
+        (
+            "this",
+            json!({"wave": {"min": {"type": "minecraft:storage"}}}),
+            false,
+        ),
+        (
+            "this",
+            json!({"wave": {"min": {"type": "minecraft:add", "inputs": [1, {"type": "minecraft:score"}]}}}),
+            false,
+        ),
         // Nothing dealt the damage.
         ("attacker", json!({}), false),
     ] {

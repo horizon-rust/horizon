@@ -121,6 +121,55 @@ pub fn float(v: &Value, mut draw: impl FnMut(&Value) -> f32) -> Option<f32> {
     Some(if result.is_finite() { result } else { 0.0 })
 }
 
+/// Whether a loot table's evaluator can read `range`: one int provider, or a
+/// `min` and `max` of them. It reads a provider it does not know as 0, which a
+/// check must not take for a bound.
+pub fn readable_range(range: &Value) -> bool {
+    if range.is_number() || range.get("type").is_some() {
+        return readable(range, true);
+    }
+    range.is_object()
+        && ["min", "max"]
+            .iter()
+            .all(|key| range[*key].is_null() || readable(&range[*key], true))
+}
+
+/// Whether the provider `v`, an int or a float one, and all it draws from are
+/// of types the evaluator knows. A name of a registered provider is not.
+fn readable(v: &Value, int: bool) -> bool {
+    if v.is_number() {
+        return true;
+    }
+    let fields = |keys: &[&str], int: bool| keys.iter().all(|key| readable(&v[*key], int));
+    let each = |list: &str, key: &str| {
+        let mut entries = v[list].as_array().into_iter().flatten();
+        entries.all(|entry| readable(&entry[key], int))
+    };
+    match v["type"].as_str().unwrap_or("") {
+        "minecraft:constant" => fields(&["value"], int),
+        "minecraft:uniform" => fields(&["min", "max"], int),
+        "minecraft:binomial" => int && fields(&["n"], true) && fields(&["p"], false),
+        "minecraft:enchantment_level" => true,
+        "minecraft:from_float" => int && fields(&["input"], false),
+        "minecraft:from_int" => !int && fields(&["input"], true),
+        "minecraft:conditional" => fields(&["on_true", "on_false"], int),
+        "minecraft:number_dispatcher" => fields(&["default"], int) && each("cases", "value"),
+        "minecraft:weighted_list" => each("distribution", "data"),
+        _ => match kind(v) {
+            "add" | "mul" | "avg" | "min" | "max" => inputs(v).iter().all(|x| readable(x, int)),
+            "length" => !int && inputs(v).iter().all(|x| readable(x, int)),
+            "sub" | "div" | "mod" => fields(&["left", "right"], int),
+            "floor_div" | "floor_mod" => int && fields(&["left", "right"], int),
+            "pow" => fields(&["base", "exponent"], int),
+            "abs" | "negate" => fields(&["input"], int),
+            "floor" | "ceil" | "round" | "truncate" | "sqrt" | "sin" | "cos" => {
+                !int && fields(&["input"], int)
+            }
+            _ => false,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
