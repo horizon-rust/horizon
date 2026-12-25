@@ -715,7 +715,8 @@ def mod_features(crates):
 CONTENT_ROOT = ("crates/horizon-client/src/mod_content", "crates/horizon-client-render/src/assets.rs", "crates/horizon-items/",
                 "crates/horizon-mod-package/", "crates/horizon-assets/")
 # As ci.yml's verify-test: horizon-client's daily tests, which no step here runs, are type-checked but not built
-# (crates/horizon-test-macros). The parity harnesses run some of them, so that step does without.
+# (crates/horizon-test-macros). The parity harnesses run some of them, so that step builds them: 0, not
+# unset, which a testbox's Cargo config would turn back into 1.
 SKIP_DAILY = "HORIZON_SKIP_DAILY_TESTS"
 CONTENT_ROOT_TESTS = "cargo test --locked -p horizon-client-lib --lib mod_content::tests:: -- --ignored"
 
@@ -1104,7 +1105,7 @@ def run_script(steps, host, verbose, processes=None):
         clear = summary = ""
         command = step.command
         if step.name == "Parity":
-            command = f"unset {SKIP_DAILY}\n{command}"
+            command = f"export {SKIP_DAILY}=0\n{command}"
         if getattr(step, "timings", False):
             # Clear Cargo's report first so only this step's own report is summarised (tools/parity.py does the
             # same), then keep a per-step copy and report its slowest units back between the step's markers.
@@ -1201,7 +1202,7 @@ def run_windows(steps, verbose, environment=None, processes=None):
         env = (os.environ if environment is None else environment).copy()
         env["PYTHONUTF8"] = "1"
         if step.name == "Parity":
-            env.pop(SKIP_DAILY, None)
+            env[SKIP_DAILY] = "0"
         else:
             env[SKIP_DAILY] = "1"
         if command and command[0].startswith("CARGO_BUILD_JOBS="):  # the shell form, with no shell to read it

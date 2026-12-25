@@ -9,6 +9,39 @@
 use proc_macro::{Delimiter, TokenStream, TokenTree};
 
 /// The standard `#[test]`, or a stand-in for a daily one when the build leaves those out.
+///
+/// Either way a daily test needs a test's signature:
+///
+/// ```compile_fail,test_harness
+/// #[horizon_test_macros::test]
+/// #[ignore = "daily"]
+/// fn takes_an_argument(_: i32) {}
+/// ```
+///
+/// ```compile_fail,test_harness
+/// #[horizon_test_macros::test]
+/// #[ignore = "daily"]
+/// fn returns_a_number() -> u32 {
+///     0
+/// }
+/// ```
+///
+/// ```compile_fail,test_harness
+/// #[horizon_test_macros::test]
+/// #[ignore = "daily"]
+/// #[should_panic]
+/// fn panics_with_a_result() -> Result<(), String> {
+///     panic!()
+/// }
+/// ```
+///
+/// ```test_harness
+/// #[horizon_test_macros::test]
+/// #[ignore = "daily"]
+/// fn returns_a_result() -> Result<(), String> {
+///     Ok(())
+/// }
+/// ```
 #[proc_macro_attribute]
 pub fn test(_: TokenStream, item: TokenStream) -> TokenStream {
     if cfg!(skip_daily_tests)
@@ -25,9 +58,15 @@ fn parsed(source: &str) -> TokenStream {
     source.parse().expect("valid tokens")
 }
 
+fn group(delimiter: Delimiter, tokens: TokenStream) -> TokenTree {
+    TokenTree::Group(proc_macro::Group::new(delimiter, tokens))
+}
+
 /// For an `item` with `#[ignore = "daily"]`: an ignored test of its name that holds it as an unused function, and fails.
+/// A second unused function calls it as the test harness would, so its signature is still a test's.
 fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
     let mut daily = false;
+    let mut should_panic = false;
     // A `#[cfg]` decides about the stand-in too.
     let mut conditions = Vec::new();
     let mut function = Vec::new();
@@ -48,7 +87,7 @@ fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
         match words.first().map(String::as_str) {
             Some("ignore") => daily |= words[1..] == ["=", "\"daily\""],
             // Only a test may have it, and the stand-in's panic must not pass.
-            Some("should_panic") => {}
+            Some("should_panic") => should_panic = true,
             Some("cfg") => conditions.extend(attribute),
             _ => function.extend(attribute),
         }
@@ -69,6 +108,17 @@ fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
 
     let mut body = parsed("#[allow(dead_code)]");
     body.extend(function);
+    // As for the standard `#[test]`: a `#[should_panic]` test returns nothing, any other what a `main` may.
+    body.extend(parsed(if should_panic {
+        "#[allow(dead_code)] fn __called_as_a_test()"
+    } else {
+        "#[allow(dead_code)] fn __called_as_a_test() -> impl ::std::process::Termination"
+    }));
+    let call = [
+        name.clone()?,
+        group(Delimiter::Parenthesis, TokenStream::new()),
+    ];
+    body.extend([group(Delimiter::Brace, call.into_iter().collect())]);
     body.extend(parsed(
         "::core::panic!(\"this build left the daily tests out: set HORIZON_SKIP_DAILY_TESTS=0 to build and run them\")",
     ));
@@ -78,9 +128,6 @@ fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
     ));
     out.extend([name?]);
     out.extend(parsed("()"));
-    out.extend([TokenTree::Group(proc_macro::Group::new(
-        Delimiter::Brace,
-        body,
-    ))]);
+    out.extend([group(Delimiter::Brace, body)]);
     Some(out)
 }

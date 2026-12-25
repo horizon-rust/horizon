@@ -265,7 +265,7 @@ class PrReadyTests(unittest.TestCase):
             steps = [pr_ready.Step(name, shlex.join([sys.executable, "-c", probe]))
                      for name in ("tests: horizon-client", "Parity")]
             run(steps)
-            self.assertEqual([step.output.strip() for step in steps], ["1", "None"])
+            self.assertEqual([step.output.strip() for step in steps], ["1", "0"])
 
     def test_windows_cargo_tests_default_to_the_fixture_stack_size(self):
         probe = "import os; print(os.getenv('RUST_MIN_STACK'), os.getenv('HORIZON_TEST_RESOURCES'))"
