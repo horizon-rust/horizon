@@ -508,7 +508,7 @@ impl Game<'_> {
 
     /// What a boat, minecart or frame takes (`remote_use_entity`): a cart whose interact passes
     /// leaves the click to the item, and so does a painting.
-    fn pad_guide_object(&self, id: i32, distance: f64) -> Option<Verb> {
+    fn pad_guide_object(&mut self, id: i32, distance: f64) -> Option<Verb> {
         // Primed TNT inherits Entity.interact's default PASS. The held item
         // can still offer its own action.
         if self.tnts.iter().any(|tnt| tnt.id as i32 == id) {
@@ -544,9 +544,13 @@ impl Game<'_> {
             return None;
         }
         // ItemFrame.interact: a fixed frame, or an empty one with nothing to put in it, passes.
-        if let Some(frame) = self.item_frames.iter().find(|f| f.id as i32 == id) {
-            let held = self.held().is_some() || self.offhand.is_some();
-            if frame.fixed || (frame.item.is_none() && !held) {
+        // A hand on cooldown passes before that, so its stack is nothing to put in.
+        let frame = self.item_frames.iter().find(|f| f.id as i32 == id);
+        if let Some((fixed, empty)) = frame.map(|f| (f.fixed, f.item.is_none())) {
+            let mut puts = Hand::BOTH
+                .into_iter()
+                .map(|hand| self.with_hand(hand, |g| g.held().is_some() && !g.held_on_cooldown()));
+            if fixed || (empty && !puts.any(|puts| puts)) {
                 return None;
             }
         }
@@ -729,7 +733,8 @@ impl Game<'_> {
 mod target_tests {
     use super::{Target, Verb};
     use crate::game::native_entity_refs::tests::with_client_game;
-    use horizon_client::{items::ItemStack, mobs::Mob, motion::PlayerMotion};
+    use horizon_client::{entities::ItemFrame, items::ItemStack, mobs::Mob, motion::PlayerMotion};
+    use horizon_core::random::{EntityRandom, LegacyRandom};
     use horizon_core::{geometry::Vec3, position::BlockPos};
 
     #[test]
@@ -796,6 +801,61 @@ mod target_tests {
                         "boat={boat} cooling={cooling} both_hands={both_hands}"
                     );
                 }
+            }
+        });
+    }
+
+    /// An empty frame takes a stack from a hand off cooldown; a filled one turns for any such hand.
+    #[test]
+    #[ignore = "daily"]
+    fn an_empty_frame_prompts_only_for_a_stack_off_cooldown() {
+        with_client_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            game.yaw = 0.0;
+            game.pitch = 0.0;
+            game.item_frames.push(ItemFrame {
+                attachment_lifetime: Default::default(),
+                join: Default::default(),
+                id: 44,
+                pos: [0, 65, 2],
+                facing: 2,
+                glow: false,
+                item: None,
+                rotation: 0,
+                drop_chance: 1.0,
+                fixed: false,
+                invisible: false,
+                custom_name: None,
+                random: EntityRandom::own(LegacyRandom::new(0)),
+                check_interval: 0,
+                size_answer: None,
+            });
+            game.inventory[game.selected] = Some(ItemStack::new("minecraft:wheat", 2));
+            for (filled, cooling, offhand, prompts) in [
+                (false, false, None, true),
+                (false, true, None, false),
+                (false, true, Some("minecraft:wheat"), false),
+                (false, true, Some("minecraft:stone"), true),
+                (true, true, None, true),
+                (true, true, Some("minecraft:wheat"), false),
+            ] {
+                game.tick_mob = None;
+                game.forced_hit = None;
+                game.tick_hit.set(None);
+                game.item_frames[0].item = filled.then(|| ItemStack::new("minecraft:stone", 1));
+                game.offhand = offhand.map(|item| ItemStack::new(item, 1));
+                game.cooldowns = Default::default();
+                if cooling {
+                    game.cooldowns.add("minecraft:wheat".into(), 100);
+                }
+                let Target::Entity { takes, .. } = game.pad_guide_target(false).0 else {
+                    panic!("no frame");
+                };
+                assert_eq!(
+                    matches!(takes, Some(Verb::Use)),
+                    prompts,
+                    "filled={filled} cooling={cooling} offhand={offhand:?}"
+                );
             }
         });
     }

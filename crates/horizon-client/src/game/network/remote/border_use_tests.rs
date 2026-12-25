@@ -23,7 +23,7 @@ pub(super) fn sent(reader: &mut ConnReader) -> Vec<S> {
 }
 
 /// The use packets among `packets`: (UseItemOn, UseItem, Interact).
-pub(super) fn uses(packets: &[S]) -> [usize; 3] {
+fn uses(packets: &[S]) -> [usize; 3] {
     let count = |f: fn(&S) -> bool| packets.iter().filter(|p| f(p)).count();
     [
         count(|p| matches!(p, S::UseItemOn(_))),

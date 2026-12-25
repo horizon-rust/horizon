@@ -1,12 +1,13 @@
 //! A click on an entity with an item on cooldown: `Player.interactOn` passes on the server, and
 //! `MultiPlayerGameMode.interact` passes on the client once it has sent Interact, so the item's
 //! own use and the other hand follow.
-use super::border_use_tests::{scene, sent, uses};
+use super::border_use_tests::{scene, sent};
 use crate::game::Game;
 use crate::game::native_entity_refs::tests::with_client_game;
 use crate::game::native_guest_turn_tests::with_guests;
 use horizon_client::{first_person::Hand, items::ItemStack, mobs::Mob};
 use horizon_core::geometry::Vec3;
+use horizon_protocol::packets::play::Serverbound as S;
 use std::sync::Arc;
 
 /// Wheat on cooldown, or off it.
@@ -22,6 +23,17 @@ fn cow(game: &Game<'_>, id: u32, position: Vec3) -> Mob {
     let mut cow = Mob::new(id, kind, position, 0.0);
     cow.health = cow.attrs.max_health;
     cow
+}
+
+/// The use packets among `packets`, in the order sent: the packet, its hand and its entity.
+fn clicks(packets: &[S]) -> Vec<(&'static str, i32, Option<i32>)> {
+    let click = |p: &S| match p {
+        S::Interact(p) => Some(("Interact", p.hand, Some(p.id))),
+        S::UseItem(p) => Some(("UseItem", p.hand, None)),
+        S::UseItemOn(p) => Some(("UseItemOn", p.hand, None)),
+        _ => None,
+    };
+    packets.iter().filter_map(click).collect()
 }
 
 #[test]
@@ -74,9 +86,13 @@ fn a_click_with_an_item_on_cooldown_goes_on_to_the_off_hand() {
                 game.offhand = None;
                 cool(game, cooling);
                 game.remote_use(mod_api::InteractionAttempt::Press);
-                let expected = if cooling { [0, 1, 2] } else { [0, 0, 1] };
+                let id = if boat { 43 } else { 42 };
+                let mut expected = vec![("Interact", 0, Some(id))];
+                if cooling {
+                    expected.extend([("UseItem", 0, None), ("Interact", 1, Some(id))]);
+                }
                 assert_eq!(
-                    uses(&sent(&mut reader)),
+                    clicks(&sent(&mut reader)),
                     expected,
                     "boat={boat} cooling={cooling}"
                 );
