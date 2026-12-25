@@ -175,11 +175,6 @@ impl Game<'_> {
         // of thousands of falling blocks first (#13007). A miss still falls
         // through to the searches below, as before.
         use crate::game::entity::Entity as _;
-        let mut scene = horizon_client::collisions::SceneCollisions {
-            world: &self.world,
-            binding: self.collision,
-            subject: None,
-        };
         let own_kind = self.tracked_entity_kind(id);
         if own_kind == TrackedKind::Discarded {
             return;
@@ -192,10 +187,13 @@ impl Game<'_> {
         {
             return;
         }
-        let mob = self
-            .mob_index
-            .get_mut(&mut self.mobs, id as u32)
-            .filter(|_| !dragon);
+        let mob_at = self.remote_mob_slot(id).filter(|_| !dragon);
+        let mut scene = horizon_client::collisions::SceneCollisions {
+            world: &self.world,
+            binding: self.collision,
+            subject: None,
+        };
+        let mob = mob_at.map(|i| &mut self.mobs[i]);
         let tracked = self
             .remote
             .as_ref()
