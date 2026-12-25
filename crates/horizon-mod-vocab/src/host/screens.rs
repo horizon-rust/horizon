@@ -233,9 +233,9 @@ pub trait ScreensClientHost {
     /// cursor stays the same, with the cursor at its end and nothing selected.
     /// Nothing is sent until the editor closes, which sends the lines as usual.
     /// The `screen_char_typed_pre` hook does not fire for these characters.
-    /// False, with nothing changed, when no sign editor is open, or when
-    /// something covers it (a modal prompt, a book, a loading screen): that is,
-    /// whenever `editor_overlay` is not the sign's.
+    /// False, with nothing changed, when no sign editor is open, when something
+    /// covers it (a modal prompt, a book, a loading screen or its preview), or
+    /// when a line is longer than 384 UTF-16 units, the most the server takes.
     #[access(WorldOnly)]
     fn set_sign_editor_lines(&mut self, lines: [String; 4]) -> bool;
     /// Side: client.

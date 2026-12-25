@@ -52,8 +52,9 @@ character a sign does not take (a control character or `§`) is skipped, and so 
 the line wider than the sign allows (90 pixels, 60 on a hanging sign), while a later, narrower one may
 still fit. Read `editor_overlay` to see what stayed. The line with the cursor stays the same, with the
 cursor at its end and nothing selected. The call sends nothing and does not fire
-`screen_char_typed_pre`. It returns `false`, changing nothing, with no sign editor open or with
-something over it (a modal prompt, a book, a loading screen).
+`screen_char_typed_pre`. It returns `false`, changing nothing, with no sign editor open, with
+something over it (a modal prompt, a book, a loading screen or its preview), or with a line longer
+than 384 UTF-16 units, the most the server takes.
 
 ## Adding buttons to vanilla and title screens
 

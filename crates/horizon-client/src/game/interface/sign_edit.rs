@@ -19,6 +19,9 @@ use winit::{
     keyboard::{KeyCode, PhysicalKey},
 };
 
+/// The most a sign line holds, in UTF-16 units: the sign update packet's limit.
+const LINE_LIMIT: usize = 384;
+
 pub(super) struct SignEditor {
     pub pos: (i32, i32, i32),
     pub front: bool,
@@ -33,7 +36,7 @@ pub(super) struct SignEditor {
 fn sign_box() -> EditBox {
     let mut edit = EditBox::new(0.0, 0.0, 90.0, 9.0);
     edit.bordered = false;
-    edit.max_length = 384;
+    edit.max_length = LINE_LIMIT;
     edit.focused = true;
     edit
 }
@@ -818,11 +821,15 @@ impl Game<'_> {
     /// `ClientHost::set_sign_editor_lines`: each line is emptied and then typed
     /// a character at a time, so `AbstractSignEditScreen`'s character filter and
     /// line width decide what stays. False unless the sign editor is the one
-    /// the player's keys reach.
+    /// the player's keys reach, or with a line no packet could carry.
     pub(in crate::game) fn set_sign_editor_lines(&mut self, lines: [String; 4]) -> bool {
         if self.player.is_none()
             || self.active_editor_overlay() != Some(EditorOverlay::Sign)
+            || self.loading_overlay_preview_active()
             || self.edited_sign().is_none()
+            || lines
+                .iter()
+                .any(|text| text.encode_utf16().count() > LINE_LIMIT)
         {
             return false;
         }
