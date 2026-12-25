@@ -74,7 +74,8 @@ fn an_exit_portal_in_an_unloaded_chunk_waits_for_it() {
     // nothing (`ensureLoadedAndValid`).
     assert_eq!(game.resolve_exit_portal(&plan), Exit::Waiting);
     assert!(
-        game.tickets
+        game.chunk_activity
+            .tickets
             .portal_tickets()
             .iter()
             .any(|t| t.chunk == (2, 0)),
@@ -140,7 +141,8 @@ fn an_exit_portal_spanning_two_chunks_waits_for_both() {
     assert_eq!(game.resolve_exit_portal(&plan), Exit::Waiting);
     for chunk in [(1, 0), (2, 0)] {
         assert!(
-            game.tickets
+            game.chunk_activity
+                .tickets
                 .portal_tickets()
                 .iter()
                 .any(|t| t.chunk == chunk),

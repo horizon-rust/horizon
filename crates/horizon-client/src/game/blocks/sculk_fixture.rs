@@ -369,7 +369,7 @@ impl Game<'_> {
             }
         }
         self.block_ticks = Ticks::new(0);
-        self.tick_chunks.clear();
+        self.chunk_activity.ticking.clear();
         self.sync_tick_chunks();
         self.mobs.clear();
         if s.trace_events {

@@ -1740,9 +1740,9 @@ impl Game<'_> {
         self.audio.capture = None;
         self.bound_sounds.clear();
         self.level_outbox.events.clear();
-        self.level_outbox.songs.clear();
+        self.hub_outbox.songs.clear();
         self.level_outbox.critical_hits.clear();
-        self.level_outbox.cushion_breaks.clear();
+        self.hub_outbox.cushion_breaks.clear();
         self.streaming.extra.clear();
         if announce {
             self.system_message(Text::translate(
@@ -2406,7 +2406,7 @@ impl Game<'_> {
         }
         // ChunkMap.tick sends the changes of an entity outside the
         // entity-ticking range only when it changed section or needs sync.
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let idle_at = |p: horizon_core::geometry::Vec3| {
             !levels.in_entity_ticking_range((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4)
         };
@@ -4419,8 +4419,8 @@ impl Game<'_> {
             return;
         };
         let critical_hits = std::mem::take(&mut self.level_outbox.critical_hits);
-        let kinetic_hits = std::mem::take(&mut self.level_outbox.kinetic_hits);
-        for (state, at) in std::mem::take(&mut self.level_outbox.cushion_breaks) {
+        let kinetic_hits = std::mem::take(&mut self.hub_outbox.kinetic_hits);
+        for (state, at) in std::mem::take(&mut self.hub_outbox.cushion_breaks) {
             if let Some(id) = host
                 .hub
                 .registry_id("minecraft:particle_type", "minecraft:block")
@@ -4468,7 +4468,7 @@ impl Game<'_> {
             host.hub.level_event(kind, pos, data, except);
         }
         // Level events 1010 and 1011: the guests' parrots dance or stop.
-        for (pos, song) in std::mem::take(&mut self.level_outbox.songs) {
+        for (pos, song) in std::mem::take(&mut self.hub_outbox.songs) {
             match song {
                 Some(name) => {
                     let id = host.hub.registry_id("minecraft:jukebox_song", &name);
@@ -4485,7 +4485,7 @@ impl Game<'_> {
             host.hub
                 .queued_entity_event(id, event, queued.viewers.as_ref());
         }
-        for (level, kind, pos, data) in std::mem::take(&mut self.level_outbox.global_events) {
+        for (level, kind, pos, data) in std::mem::take(&mut self.hub_outbox.global_events) {
             host.hub.global_level_event(level, kind, pos, data);
         }
         self.lan_broadcast_effects();

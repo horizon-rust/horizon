@@ -15,7 +15,7 @@ impl Game<'_> {
     pub(super) fn postprocess_chunks(&mut self) -> Result<()> {
         // The lit chunks with marks left whose 3×3 columns are resident, kept
         // between ticks instead of scanned (#11755); `ready` comes back sorted.
-        let mut ready = self.postprocess_ready.ready(&self.world.chunks);
+        let mut ready = self.chunk_activity.postprocess.ready(&self.world.chunks);
         if ready.is_empty() {
             return Ok(());
         }

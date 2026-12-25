@@ -215,23 +215,23 @@ pub fn main() -> Result<()> {
                 gamers = players(&step["players"]);
             }
             if name.ends_with("chest") {
-                let lid = anims.chests.entry(pos).or_default();
+                let lid = anims.region.chests.entry(pos).or_default();
                 if let Some((a, b)) = event {
                     let handled = lid.trigger_event(a, b);
                     let _ = write!(log, " event {handled}");
                 }
                 if let Some(other) = partner {
-                    let lid = anims.chests.entry(other).or_default();
+                    let lid = anims.region.chests.entry(other).or_default();
                     if let Some(e) = step["partnerEvent"].as_array() {
                         let handled = lid.trigger_event(int(&e[0]), int(&e[1]));
                         let _ = write!(log, " partner event {handled}");
                     }
                 }
                 // lidAnimateTick: this chest, then the other half.
-                if let Some(l) = anims.chests.get_mut(&pos) {
+                if let Some(l) = anims.region.chests.get_mut(&pos) {
                     l.tick();
                 }
-                if let Some(l) = partner.and_then(|p| anims.chests.get_mut(&p)) {
+                if let Some(l) = partner.and_then(|p| anims.region.chests.get_mut(&p)) {
                     l.tick();
                 }
                 let state_at = |p: [i32; 3]| {
@@ -246,8 +246,8 @@ pub fn main() -> Result<()> {
                 let _ = write!(
                     text,
                     "{} partner {} render {} {}",
-                    lid_text(anims.chests.get(&pos)),
-                    partner.map_or("none".to_owned(), |p| lid_text(anims.chests.get(&p))),
+                    lid_text(anims.region.chests.get(&pos)),
+                    partner.map_or("none".to_owned(), |p| lid_text(anims.region.chests.get(&p))),
                     f(open),
                     f(chest_lid_x_rot(open))
                 );
@@ -257,11 +257,13 @@ pub fn main() -> Result<()> {
                     .filter(|(_, spectator)| !spectator)
                     .map(|(p, _)| *p)
                     .collect();
-                let BlockEntityAnims {
-                    books, book_random, ..
-                } = &mut anims;
-                books.entry(pos).or_default().tick(pos, &feet, book_random);
-                let b = anims.books[&pos];
+                anims
+                    .region
+                    .books
+                    .entry(pos)
+                    .or_default()
+                    .tick(pos, &feet, &mut anims.book_random);
+                let b = anims.region.books[&pos];
                 let r = anims
                     .block_anim(pos, time, partial, Default::default())
                     .book
@@ -288,7 +290,11 @@ pub fn main() -> Result<()> {
                     f(r.page_flip2)
                 );
             } else if horizon_client::containers::is_shulker_box_block(&name) {
-                let s = anims.shulkers.entry(pos).or_insert_with(Shulker::default);
+                let s = anims
+                    .region
+                    .shulkers
+                    .entry(pos)
+                    .or_insert_with(Shulker::default);
                 if let Some((a, b)) = event {
                     let handled = s.trigger_event(a, b);
                     let _ = write!(log, " event {handled}");
@@ -305,7 +311,7 @@ pub fn main() -> Result<()> {
                 // ShulkerBoxRenderer: getProgress(partial).
                 let (progress, old) = a.shulker;
                 let render = old + partial * (progress - old);
-                let s = &anims.shulkers[&pos];
+                let s = &anims.region.shulkers[&pos];
                 let _ = write!(
                     text,
                     "{} {} {} {} render {}",
@@ -316,7 +322,7 @@ pub fn main() -> Result<()> {
                     f(render)
                 );
             } else if name == "minecraft:bell" {
-                let b = anims.bells.entry(pos).or_insert_with(Bell::default);
+                let b = anims.region.bells.entry(pos).or_insert_with(Bell::default);
                 if let Some((e0, e1)) = event {
                     let handled = b.trigger_event(e0, e1, time, || {
                         let inflated = [
@@ -357,7 +363,7 @@ pub fn main() -> Result<()> {
                         }
                     }
                 }
-                let b = &anims.bells[&pos];
+                let b = &anims.region.bells[&pos];
                 let a = anims.block_anim(pos, time, partial, Default::default());
                 let dir = |d: Option<&str>| d.map_or("null".to_owned(), str::to_owned);
                 let _ = write!(
@@ -373,7 +379,11 @@ pub fn main() -> Result<()> {
                     dir(a.bell_shake)
                 );
             } else if name == "minecraft:conduit" {
-                let c = anims.conduits.entry(pos).or_insert_with(Conduit::default);
+                let c = anims
+                    .region
+                    .conduits
+                    .entry(pos)
+                    .or_insert_with(Conduit::default);
                 let state_of = |p: [i32; 3]| -> Option<u32> {
                     find_state(
                         registry,
@@ -400,7 +410,7 @@ pub fn main() -> Result<()> {
                         d(v[2])
                     );
                 }
-                let c = &anims.conduits[&pos];
+                let c = &anims.region.conduits[&pos];
                 let a = anims.block_anim(pos, time, partial, Default::default());
                 // ConduitRenderer.extractRenderState as block_entity_render derives it.
                 let (ticks, active, hunting, raw) = a.conduit;
@@ -421,9 +431,13 @@ pub fn main() -> Result<()> {
                 );
             } else if name.ends_with("_head") || name.ends_with("_skull") {
                 let now = step["state"].as_str().unwrap_or(&block);
-                let s = anims.skulls.entry(pos).or_insert_with(Skull::default);
+                let s = anims
+                    .region
+                    .skulls
+                    .entry(pos)
+                    .or_insert_with(Skull::default);
                 s.tick(prop(now, "powered") == Some("true"));
-                let s = anims.skulls[&pos];
+                let s = anims.region.skulls[&pos];
                 let a = anims.block_anim(pos, time, partial, Default::default());
                 // block_entity_render: count + partial while animating.
                 let (animating, count) = a.skull;
@@ -436,12 +450,16 @@ pub fn main() -> Result<()> {
                     f(render)
                 );
             } else if name == "minecraft:decorated_pot" {
-                let w = anims.pots.entry(pos).or_insert_with(PotWobble::default);
+                let w = anims
+                    .region
+                    .pots
+                    .entry(pos)
+                    .or_insert_with(PotWobble::default);
                 if let Some((e0, e1)) = event {
                     let handled = w.trigger_event(e0, e1, time);
                     let _ = write!(log, " event {handled}");
                 }
-                let w = anims.pots[&pos];
+                let w = anims.region.pots[&pos];
                 let a = anims.block_anim(pos, time, partial, Default::default());
                 let (style, progress) = match a.wobble {
                     Some((true, p)) => ("POSITIVE", p),

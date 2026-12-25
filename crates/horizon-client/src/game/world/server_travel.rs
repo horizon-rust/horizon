@@ -1178,7 +1178,7 @@ impl Game<'_> {
     /// (`portal_sections`, read again only for the chunks written since the last ask): without one,
     /// `portal_blocks_near` finds nothing for any guest.
     pub(in crate::game) fn level_may_hold_travel_portal(&mut self) -> bool {
-        let mut sections = std::mem::take(&mut self.portals.travel_sections);
+        let mut sections = std::mem::take(&mut self.portals.level.travel_sections);
         let facts = self.res.facts();
         let may = sections.any(&self.world.chunks, |v| {
             matches!(
@@ -1186,7 +1186,7 @@ impl Game<'_> {
                 "minecraft:nether_portal" | "minecraft:end_portal" | "minecraft:end_gateway"
             )
         });
-        self.portals.travel_sections = sections;
+        self.portals.level.travel_sections = sections;
         may
     }
 
@@ -1780,9 +1780,9 @@ impl Game<'_> {
         ) {
             if let Some(c) = note.job.source_chunk()
                 && self.foreign_chunk_owner(dim, c).is_none()
-                && !self.end.areas.contains(&c)
+                && !self.end.travel.areas.contains(&c)
             {
-                self.end.areas.push(c);
+                self.end.travel.areas.push(c);
                 self.streaming.extra.push((c, 1));
             }
             // The arrival's own hold for the chunks gives way to this trip.
@@ -2203,7 +2203,8 @@ impl Game<'_> {
             return;
         };
         let left = parked
-            .portal_states
+            .portals
+            .entities
             .remove(&id)
             .map_or(0, |state| state.cooldown);
         // All object-owned metadata moves, including rejected intermediate bodies;
@@ -2226,7 +2227,7 @@ impl Game<'_> {
         }
         self.admit_transferred_object(vehicle);
         // The source may have ticked while the player's destination was loading.
-        self.portals.entities.entry(id).or_default().cooldown = carried.unwrap_or(left);
+        self.portals.level.entities.entry(id).or_default().cooldown = carried.unwrap_or(left);
     }
 
     /// Tells the mods of the teleports a command made inside a level, with
@@ -2642,7 +2643,12 @@ mod tests {
                     .off_level
                     .insert(base + 10, super::super::persist::OffLevel::Mob(child));
                 // It left with 7; the source level has run it down to 3 since.
-                game.portals.entities.entry(base + 1).or_default().cooldown = 3;
+                game.portals
+                    .level
+                    .entities
+                    .entry(base + 1)
+                    .or_default()
+                    .cooldown = 3;
                 game.portals.carried_cooldown.insert(base + 1, 7);
                 let source = game.dim;
                 game.enter_level(Dim::Nether).unwrap();
@@ -2657,13 +2663,14 @@ mod tests {
                     game.mob_object(base + 10).is_some(),
                     "natural carrier arrival must transfer retained passenger"
                 );
-                assert_eq!(game.portals.entities[&(base + 1)].cooldown, 7);
+                assert_eq!(game.portals.level.entities[&(base + 1)].cooldown, 7);
                 assert!(
                     !game
                         .levels
                         .parked_mut(source)
                         .unwrap()
-                        .portal_states
+                        .portals
+                        .entities
                         .contains_key(&(base + 1))
                 );
                 game.native_joins_flush(false, 0);
@@ -2723,7 +2730,12 @@ mod tests {
                     assert!(game.persist.off_level.contains_key(&sibling));
                     STATE.set(game, Holder::Entity(leaf), 77).unwrap();
                     game.persist.forced_meta.insert(leaf, [5, 6, 7, 8]);
-                    game.portals.entities.entry(leaf).or_default().cooldown = 19;
+                    game.portals
+                        .level
+                        .entities
+                        .entry(leaf)
+                        .or_default()
+                        .cooldown = 19;
                     let source = game.dim;
                     game.enter_level(Dim::Nether).unwrap();
                     let owner = conflict.then(|| {
@@ -2763,7 +2775,7 @@ mod tests {
                         Vec3::new(32.0, 91.0, 48.0)
                     );
                     assert_eq!(game.persist.forced_meta.get(&leaf), Some(&[5, 6, 7, 8]));
-                    assert_eq!(game.portals.entities[&leaf].cooldown, 19);
+                    assert_eq!(game.portals.level.entities[&leaf].cooldown, 19);
                     assert_eq!(STATE.get(game, Holder::Entity(leaf)), Ok(77));
                     if !conflict {
                         assert_eq!(STATE.get(game, Holder::Entity(held)), Ok(41));
@@ -2871,13 +2883,14 @@ mod tests {
                 game,
                 horizon_core::position::ChunkPos::new(0, 0),
             );
-            game.tickets.add_portal((0, 0));
+            game.chunk_activity.tickets.add_portal((0, 0));
             game.update_chunk_tickets();
             assert!(game.entity_ticking_area()(1, 2));
             // Supply the block's real inside notification, then exercise the actual
             // entity portal processor, carrier routing and server trip scheduler.
             let delay = horizon_client::nether_portal::ENTITY_DELAY;
             game.portals
+                .level
                 .entities
                 .entry(root)
                 .or_default()
@@ -2948,13 +2961,14 @@ mod tests {
                 game.set_state_named([1, 80, 2], "minecraft:end_portal", &[])
                     .unwrap()
             );
-            game.tickets.add_portal((0, 0));
+            game.chunk_activity.tickets.add_portal((0, 0));
             game.update_chunk_tickets();
             assert!(game.entity_ticking_area()(1, 2));
             // Supply the block's real inside notification, then exercise
             // the entity portal processor and the carrier path.
             let delay = horizon_client::nether_portal::ENTITY_DELAY;
             game.portals
+                .level
                 .entities
                 .entry(root)
                 .or_default()
@@ -3147,7 +3161,7 @@ mod transfer_lifetime_tests {
         for kind in ["minecraft:minecart", "minecraft:oak_boat", "minecraft:pig"] {
             for bound in [true, false] {
                 super::super::native_entity_refs::tests::with_game(|game| {
-                    game.tickets.update(None);
+                    game.chunk_activity.tickets.update(None);
                     let target = game
                         .summon_with_nbt(kind, [0.5, 70.0, 0.5], "{}")
                         .unwrap()

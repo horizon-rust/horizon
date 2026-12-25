@@ -434,7 +434,7 @@ impl Game<'_> {
         this.wake_hoppers_near_items();
         // The game's own loop reads the pending-entity set in place; a mod's slot may change it
         // mid-pass, so it keeps the start-of-pass copy.
-        let levels = this.tickets.levels();
+        let levels = this.chunk_activity.tickets.levels();
         let snapshot = S::RECHECK.then(|| this.block_ticking_area());
         // With a chunk alias each block entity ticks at the alias its players are at: kept at its
         // stored position, a spawner or beacon beside a player at an alias looked for players at
@@ -688,10 +688,10 @@ impl Game<'_> {
     /// block event 1) before it has one, exactly as vanilla's block entity is
     /// there from the start.
     fn tick_shulkers(&mut self) -> Vec<super::piston_push::ShulkerPush> {
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let mut pushes = Vec::new();
         let mut gone = Vec::new();
-        let positions: Vec<[i32; 3]> = self.be_anims.shulkers.keys().copied().collect();
+        let positions: Vec<[i32; 3]> = self.be_anims.region.shulkers.keys().copied().collect();
         let viewers = self.alias_viewers();
         for pos in positions {
             let state = self.world.block(pos[0], pos[1], pos[2]);
@@ -704,7 +704,7 @@ impl Game<'_> {
             {
                 continue;
             }
-            let Some(shulker) = self.be_anims.shulkers.get_mut(&pos) else {
+            let Some(shulker) = self.be_anims.region.shulkers.get_mut(&pos) else {
                 continue;
             };
             let before = shulker.clone();
@@ -734,7 +734,7 @@ impl Game<'_> {
             }
         }
         for pos in gone {
-            self.be_anims.shulkers.remove(&pos);
+            self.be_anims.region.shulkers.remove(&pos);
         }
         pushes
     }
@@ -743,9 +743,13 @@ impl Game<'_> {
     /// `sync_moving_pistons` does for pistons.
     pub(super) fn sync_shulkers(&mut self) {
         self.world.shulkers.clear();
-        self.world
-            .shulkers
-            .extend(self.be_anims.shulkers.iter().map(|(p, s)| (*p, s.clone())));
+        self.world.shulkers.extend(
+            self.be_anims
+                .region
+                .shulkers
+                .iter()
+                .map(|(p, s)| (*p, s.clone())),
+        );
     }
     /// `BlockState.getTicker` of every state, for the block entities ticked
     /// here. A creaking heart keeps its slot while uprooted (see
@@ -795,13 +799,18 @@ impl Game<'_> {
     /// every player's tickets (`update_chunk_tickets`), its entities loaded
     /// (`ServerLevel.areEntitiesLoaded`).
     pub(super) fn block_ticking_area(&self) -> impl Fn(i32, i32) -> bool + use<> {
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let pending = self.world.entities_pending.clone();
         move |x, z| block_ticking_at(&levels, &pending, x, z)
     }
     /// Single-position read without copying the pending-entity set.
     pub(super) fn block_ticking_at(&self, x: i32, z: i32) -> bool {
-        block_ticking_at(&self.tickets.levels(), &self.world.entities_pending, x, z)
+        block_ticking_at(
+            &self.chunk_activity.tickets.levels(),
+            &self.world.entities_pending,
+            x,
+            z,
+        )
     }
     /// `DaylightDetectorBlock.tickEntity` of the detector at `pos`.
     fn tick_daylight_detector(&mut self, pos: Pos) {

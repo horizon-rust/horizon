@@ -340,10 +340,10 @@ impl Game<'_> {
         if self.dim == dim {
             if self.world.chunks.contains_key(&chunk) {
                 if self.spawn_saved_ender_pearl(owner, chunk, tag, id) {
-                    self.tickets.add_ender_pearl(chunk);
+                    self.chunk_activity.tickets.add_ender_pearl(chunk);
                 }
             } else {
-                self.tickets.add_ender_pearl(chunk);
+                self.chunk_activity.tickets.add_ender_pearl(chunk);
                 if let Some(host) = self.lan.as_mut() {
                     host.ender_pearls.push(WaitingPearl {
                         owner,
@@ -428,7 +428,7 @@ impl Game<'_> {
 
     /// A pearl another game waited with, handed over: it waits here for its chunk, with its ticket.
     fn wait_for_ender_pearl(&mut self, pearl: WaitingPearl) {
-        self.tickets.add_ender_pearl(pearl.chunk);
+        self.chunk_activity.tickets.add_ender_pearl(pearl.chunk);
         if let Some(host) = self.lan.as_mut() {
             host.ender_pearls.push(pearl);
         }

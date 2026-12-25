@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// A level's loaded and ticking columns. Each dimension keeps its own tickets,
+/// membership changes, warm-tier sweep and palette filters while parked.
+#[derive(Default)]
+pub(super) struct ChunkActivity {
+    pub(super) tickets: horizon_client::ticket_levels::ChunkTickets,
+    pub(super) ticking: horizon_client::tick_chunk_membership::TickChunkMembership,
+    pub(super) tiers: horizon_client::terrain_tiers::TerrainTiers,
+    pub(super) random_sections: horizon_client::random_tick_sections::RandomTickSections,
+    /// Chunks ready for the marks generation left for `postprocess_chunks`.
+    pub(super) postprocess: horizon_client::postprocess_ready::PostprocessReady,
+}
 #[derive(Default)]
 pub(super) struct FarTerrain {
     pub(super) tiles: Option<horizon_client::lod::Lod>,
@@ -76,6 +87,23 @@ impl ViewStatus {
     }
 }
 
+/// Block-entity work that follows both a parked level and a worker's chunks.
+#[derive(Default)]
+pub(super) struct BlockActivity {
+    pub(super) hoppers:
+        horizon_client::fast_hash::FxHashMap<(i32, i32, i32), machines::HopperState>,
+    /// `ContainerOpenersCounter`, including both the host and guests.
+    pub(super) lid_openers: HashMap<(i32, i32, i32), i32>,
+    pub(super) lectern_pulses: Vec<((i32, i32, i32), i32)>,
+}
+
+impl BlockActivity {
+    pub(super) fn absorb(&mut self, region: &mut Self) {
+        self.hoppers.extend(region.hoppers.drain());
+        self.lid_openers.extend(region.lid_openers.drain());
+        self.lectern_pulses.append(&mut region.lectern_pulses);
+    }
+}
 pub(super) struct Autosave {
     pub(super) players: horizon_client::lan::playerdata::Autosaves,
     pub(super) notify: bool,

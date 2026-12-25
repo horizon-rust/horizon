@@ -2995,7 +2995,7 @@ mod tnt_impact_tests {
         // nothing; closed, it conducts like any full block.
         let shulker = registry.default_state("minecraft:shulker_box").unwrap();
         game.world.set(4, 64, 8, shulker).unwrap();
-        game.be_anims.shulkers.insert(
+        game.be_anims.region.shulkers.insert(
             [4, 64, 8],
             horizon_client::block_entity_anim::Shulker {
                 progress: 0.5,
@@ -3005,6 +3005,7 @@ mod tnt_impact_tests {
         let push = game.redstone_direction([5, 64, 8], super::Shape::EastWest);
         assert_eq!(push.x, 0.0, "an opening shulker box pushes nothing");
         game.be_anims
+            .region
             .shulkers
             .get_mut(&[4, 64, 8])
             .unwrap()

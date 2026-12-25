@@ -5244,10 +5244,12 @@ mod postbaseline_lodestone_controls {
         let (all, mixed, inactive) = (id(100), id(101), id(102));
         // Direct class ticks do not refresh the headless fixture's tickets.
         // Use the existing ticket model: only chunk zero is forced to tick.
-        game.tickets.update(Some(crate::ticket_levels::Sources {
-            forced: vec![(0, 0)],
-            ..Default::default()
-        }));
+        game.chunk_activity
+            .tickets
+            .update(Some(crate::ticket_levels::Sources {
+                forced: vec![(0, 0)],
+                ..Default::default()
+            }));
         assert!(game.entity_ticking_area()(4, 4));
         assert!(!game.entity_ticking_area()(65, 65));
         assert!(game.world.loaded(65, 65));

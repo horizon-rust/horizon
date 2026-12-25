@@ -122,7 +122,7 @@ mod tests {
             let empty = horizon_client::chunk::Chunk::empty(0, 0);
             game.world.chunks.insert((0, 0), std::sync::Arc::new(empty));
             // The forced chunk ticks entities once its ticket is applied.
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             let registry = game.pack.assets.registry;
             let lights = |game: &mut Game<'_>, name: &str, hit: &dyn Fn(&mut Game<'_>)| {
                 let state = registry.default_state(name).unwrap();

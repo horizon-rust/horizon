@@ -750,7 +750,7 @@ impl Game<'_> {
         // HopperBlockEntity.saveAdditional: its inventory is modelled, but its
         // transfer phase lives in Game. The snapshot's source overlay preserves
         // the remaining NBT without changing the live source compound.
-        for (p, state) in &self.hoppers {
+        for (p, state) in &self.block_activity.hoppers {
             if (p.0 >> 4, p.2 >> 4) != (chunk.x, chunk.z)
                 || self
                     .res
@@ -817,7 +817,7 @@ impl Game<'_> {
         for tag in &mut extras.block_entities {
             let pos = [tag.get("x"), tag.get("y"), tag.get("z")]
                 .map(|v| horizon_client::save::number(v).unwrap_or(0) as i32);
-            if let Some(g) = self.be_anims.gateway_servers.get(&pos)
+            if let Some(g) = self.be_anims.region.gateway_servers.get(&pos)
                 && let Some(age) = tag.get_mut("Age")
             {
                 *age = horizon_core::nbt::Tag::Long(g.age);
@@ -852,7 +852,7 @@ impl Game<'_> {
                 if text(tag.get("id")).as_deref() == Some("minecraft:hopper")
                     && self.data_block_name([p.0, p.1, p.2]) == "minecraft:hopper"
                 {
-                    self.hoppers.insert(
+                    self.block_activity.hoppers.insert(
                         self.world.block_entities.stored(*p),
                         super::machines::HopperState::load(tag),
                     );
@@ -874,7 +874,7 @@ impl Game<'_> {
             )
             .is_ok();
         if (added && loaded) || self.block_ticks.has_pending(pos) {
-            self.tick_chunks.wait(key);
+            self.chunk_activity.ticking.wait(key);
         }
         // The saved list is consumed: later saves take the scheduler's ticks.
         if loaded {
@@ -935,7 +935,7 @@ impl Game<'_> {
             }
         }
         if self.block_ticks.has_pending(pos) {
-            self.tick_chunks.wait(key);
+            self.chunk_activity.ticking.wait(key);
         }
     }
     /// `PistonMovingBlockEntity.loadAdditional`, for a `minecraft:piston`
@@ -3007,7 +3007,10 @@ impl Game<'_> {
         self.mob_credit
             .lead_killers
             .retain(|id, (_, dim)| *dim != self.dim || alive.contains(id));
-        self.portals.entities.retain(|id, _| alive.contains(id));
+        self.portals
+            .level
+            .entities
+            .retain(|id, _| alive.contains(id));
     }
 
     /// A loaded projectile's `Owner`: living hit credit and vehicle collision identity.

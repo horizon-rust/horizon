@@ -87,7 +87,7 @@ fn a_lingering_cloud_skips_spectators() {
     let mut game = player_game(&mut resources);
     assert!(game.run_command("forceload add 0 0"));
     game.update_chunk_tickets();
-    assert!(game.tickets.levels().entity_ticking_at(0, 0));
+    assert!(game.chunk_activity.tickets.levels().entity_ticking_at(0, 0));
     splash_at_feet(&mut game, &night_vision("minecraft:lingering_potion"));
     assert_eq!(game.breath_clouds.len(), 1, "the potion leaves its cloud");
 

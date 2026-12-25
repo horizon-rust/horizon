@@ -394,15 +394,18 @@ fn removing_a_block_entity_keeps_its_block() {
             age: 150,
             teleport_cooldown: 7,
         };
-        game.be_anims.gateway_servers.insert(gateway, beam);
+        game.be_anims.region.gateway_servers.insert(gateway, beam);
         let _: Result<(), ()> = game.transaction(|game, _| {
             assert!(game.level_remove_block_entity(level, gateway));
-            assert!(!game.be_anims.gateway_servers.contains_key(&gateway));
+            assert!(!game.be_anims.region.gateway_servers.contains_key(&gateway));
             Err(())
         });
-        assert_eq!(game.be_anims.gateway_servers.get(&gateway), Some(&beam));
+        assert_eq!(
+            game.be_anims.region.gateway_servers.get(&gateway),
+            Some(&beam)
+        );
         assert!(game.level_remove_block_entity(level, gateway));
-        assert!(!game.be_anims.gateway_servers.contains_key(&gateway));
+        assert!(!game.be_anims.region.gateway_servers.contains_key(&gateway));
     });
 }
 

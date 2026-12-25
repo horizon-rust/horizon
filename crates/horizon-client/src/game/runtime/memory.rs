@@ -779,7 +779,7 @@ impl Game<'_> {
                 size_mb: mb(generation.1),
             },
             queue_bytes: generation.1 + light.1,
-            sweep: self.terrain_tiers.stats,
+            sweep: self.chunk_activity.tiers.stats,
         }
     }
 

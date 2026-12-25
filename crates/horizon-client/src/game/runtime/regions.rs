@@ -611,7 +611,7 @@ impl Spares {
         game.mob_credit.last_hurt_by_player.clear();
         game.mob_credit.lead_killers.clear();
         game.guest_combat.clear();
-        game.portals.entities.clear();
+        game.portals.level.entities.clear();
         game.stand_states.clear();
         game.world = super::World::new(game.world.air, 0);
         game.resident_entities.table.get_mut().reset();
@@ -621,8 +621,8 @@ impl Spares {
         let _ = game.resident_entities.table.get_mut().end_tick();
         game.regions.link = None;
         game.regions.area.clear();
-        game.tickets.set_paused(None);
-        game.tickets.take_portal_tickets(|_| true);
+        game.chunk_activity.tickets.set_paused(None);
+        game.chunk_activity.tickets.take_portal_tickets(|_| true);
         game.regions
             .leaving
             .write()
@@ -646,7 +646,7 @@ impl Spares {
         game.persist.no_physics.clear();
         game.persist.forced_meta.clear();
         game.persist.restored.clear();
-        game.postprocess_ready = Default::default();
+        game.chunk_activity.postprocess = Default::default();
         game.end.clear_region_state();
         game.bosses.clear_transient();
         game.streaming.extra.clear();
@@ -667,17 +667,8 @@ impl Spares {
         game.persist.leaves_full_at = None;
         game.persist.score_destroyed.clear();
         game.persist.removals.clear();
-        let a = &mut game.be_anims;
-        a.chests.clear();
-        a.books.clear();
-        a.shulkers.clear();
-        a.bells.clear();
-        a.conduits.clear();
-        a.skulls.clear();
-        a.pots.clear();
-        a.gateways.clear();
-        a.gateway_servers.clear();
-        a.conduit_servers.clear();
+        game.be_anims.region.clear();
+        game.be_anims.gateways.clear();
         let excess = {
             let mut games = self.lock();
             if games.len() < self.cap() {
@@ -1092,7 +1083,7 @@ impl Slot {
     /// The `PORTAL` tickets of its ground.
     pub(in crate::game) fn portal_tickets(&self) -> &[PortalTicket] {
         match self.game.as_deref() {
-            Some(w) => w.tickets.portal_tickets(),
+            Some(w) => w.chunk_activity.tickets.portal_tickets(),
             None => &self.portal,
         }
     }
@@ -1192,7 +1183,7 @@ impl Slot {
         let Some(game) = self.game.take() else {
             return Ok(());
         };
-        self.portal = game.tickets.portal_tickets().to_vec();
+        self.portal = game.chunk_activity.tickets.portal_tickets().to_vec();
         if let Err(game) = self.cell.put(game) {
             self.game = Some(game);
             return Err("a region thread could not start".to_owned());
@@ -1465,13 +1456,14 @@ impl Game<'_> {
         self.copy_clock_from(from);
         // A portal's ticket is of the game that owns its ground, which alone counts it down: this one keeps its
         // own and gets no copy of `from`'s (`hand_portal_tickets`).
-        let portal = self.tickets.take_portal_tickets(|_| true);
-        self.tickets = from.tickets.clone();
-        self.tickets.take_portal_tickets(|_| true);
-        self.tickets.give_portal_tickets(portal);
+        let portal = self.chunk_activity.tickets.take_portal_tickets(|_| true);
+        self.chunk_activity.tickets = from.chunk_activity.tickets.clone();
+        self.chunk_activity.tickets.take_portal_tickets(|_| true);
+        self.chunk_activity.tickets.give_portal_tickets(portal);
         // The pearls' tickets are of the game that ticks each pearl: this one's own, not `from`'s.
-        self.tickets.retain_ender_pearls(|_| false);
-        self.tickets
+        self.chunk_activity.tickets.retain_ender_pearls(|_| false);
+        self.chunk_activity
+            .tickets
             .adopt_ender_pearls(self.creatures.projectiles.iter());
     }
 
@@ -1622,13 +1614,13 @@ impl Game<'_> {
         part.world.dirty_light.extend(unlit);
         w.world = part.world;
         w.block_ticks = part.ticks;
-        w.tick_chunks.clear();
+        w.chunk_activity.ticking.clear();
         for &key in w.world.chunks.keys() {
             if w.block_ticks.has_pending(ChunkPos::new(key.0, key.1)) {
-                w.tick_chunks.wait(key);
+                w.chunk_activity.ticking.wait(key);
             }
         }
-        w.random_tick_sections = part.sections;
+        w.chunk_activity.random_sections = part.sections;
         w.rand_sequences = part.sequences;
         w.mobs.extend(part.mobs);
         w.creaking.lend_scanned(part.scanned);
@@ -1656,21 +1648,10 @@ impl Game<'_> {
         w.ominous_spawners
             .append(&mut part.ominous_spawners.into_iter().collect());
         w.tnts.extend(part.tnts);
-        w.hoppers = part.hoppers;
+        w.block_activity = part.block_activity;
         w.sound_loops.jukeboxes = part.jukebox_sounds;
-        w.lid_openers = part.lid_openers;
         w.knot_ids = part.knot_ids;
-        w.lectern_pulses = part.lectern_pulses;
-        let a = &mut w.be_anims;
-        a.chests = std::mem::take(&mut part.anims.chests);
-        a.books = std::mem::take(&mut part.anims.books);
-        a.shulkers = std::mem::take(&mut part.anims.shulkers);
-        a.bells = std::mem::take(&mut part.anims.bells);
-        a.conduits = std::mem::take(&mut part.anims.conduits);
-        a.skulls = std::mem::take(&mut part.anims.skulls);
-        a.pots = std::mem::take(&mut part.anims.pots);
-        a.gateway_servers = std::mem::take(&mut part.anims.gateway_servers);
-        a.conduit_servers = std::mem::take(&mut part.anims.conduit_servers);
+        w.be_anims.region = part.anims;
         // The ids of the region's entities: what is remembered of each goes with them.
         let mut ids: Vec<u32> = w.mobs.iter().map(|m| m.id).collect();
         ids.extend(w.dropped.iter().map(|d| d.id));
@@ -1740,8 +1721,8 @@ impl Game<'_> {
                 w.mob_credit.lead_killers.insert(id, v);
             }
             // In a portal or cooling down from one: it goes on where it ticks now.
-            if let Some(v) = self.portals.entities.remove(&id) {
-                w.portals.entities.insert(id, v);
+            if let Some(v) = self.portals.level.entities.remove(&id) {
+                w.portals.level.entities.insert(id, v);
             }
         }
         // Unsimulated entities (`persist.unknown`) and anonymous entity NBT (`persist.anon`)
@@ -1831,8 +1812,9 @@ impl Game<'_> {
 
     /// Region game `w`'s `PORTAL` tickets, this game's again with its ground.
     fn take_portal_tickets_back(&mut self, w: &mut Game<'_>) {
-        self.tickets
-            .give_portal_tickets(w.tickets.take_portal_tickets(|_| true));
+        self.chunk_activity
+            .tickets
+            .give_portal_tickets(w.chunk_activity.tickets.take_portal_tickets(|_| true));
     }
 
     /// Region game `w`'s part of the level back in place (after the level's own data, in region order), with
@@ -1848,7 +1830,9 @@ impl Game<'_> {
         // Its game is recycled: what its commands still owe an answer for comes here.
         self.take_pending_answers(w);
         // Live pearls moved here keep their ticking ticket across the merge or landing.
-        self.tickets.absorb_ender_pearls(&mut w.tickets);
+        self.chunk_activity
+            .tickets
+            .absorb_ender_pearls(&mut w.chunk_activity.tickets);
         self.take_portal_tickets_back(w);
         self.merge_region_scores(w);
         self.take_maps_back(w);
@@ -1861,20 +1845,22 @@ impl Game<'_> {
         let waiting = std::mem::take(&mut region_world.loaded_entities);
         self.world.loaded_entities.extend(waiting);
         let region_ticks = std::mem::take(&mut w.block_ticks);
-        let region_sections = std::mem::take(&mut w.random_tick_sections);
+        let region_sections = std::mem::take(&mut w.chunk_activity.random_sections);
         let world = &mut self.world;
         std::thread::scope(|scope| {
             let back = Transfer::start(scope, move || world.take_back(region_world));
             self.block_ticks.take_back(region_ticks, chunks);
-            self.random_tick_sections.take_back(region_sections);
+            self.chunk_activity
+                .random_sections
+                .take_back(region_sections);
             if let Err(e) = back.join() {
                 std::panic::resume_unwind(e);
             }
         });
-        w.tick_chunks.clear();
+        w.chunk_activity.ticking.clear();
         for &pos in chunks {
             if self.block_ticks.has_pending(pos) {
-                self.tick_chunks.wait((pos.x, pos.z));
+                self.chunk_activity.ticking.wait((pos.x, pos.z));
             }
         }
         // The chunks are this game's streamer's now, as they were its lender's before.
@@ -1915,23 +1901,12 @@ impl Game<'_> {
         self.rockets.append(&mut w.rockets);
         self.ominous_spawners.append(&mut w.ominous_spawners);
         self.tnts.append(&mut w.tnts);
-        self.hoppers.extend(w.hoppers.drain());
+        self.block_activity.absorb(&mut w.block_activity);
         self.sound_loops
             .jukeboxes
             .extend(w.sound_loops.jukeboxes.drain());
-        self.lid_openers.extend(w.lid_openers.drain());
         self.knot_ids.extend(w.knot_ids.drain());
-        self.lectern_pulses.append(&mut w.lectern_pulses);
-        let (a, b) = (&mut self.be_anims, &mut w.be_anims);
-        a.chests.extend(b.chests.drain());
-        a.books.extend(b.books.drain());
-        a.shulkers.extend(b.shulkers.drain());
-        a.bells.extend(b.bells.drain());
-        a.conduits.extend(b.conduits.drain());
-        a.skulls.extend(b.skulls.drain());
-        a.pots.extend(b.pots.drain());
-        a.gateway_servers.extend(b.gateway_servers.drain());
-        a.conduit_servers.extend(b.conduit_servers.drain());
+        self.be_anims.region.absorb(&mut w.be_anims.region);
         self.persist.uuids.append(&mut w.persist.uuids);
         (self.persist.stored_items).absorb(&mut w.persist.stored_items);
         self.persist.raw.extend(w.persist.raw.drain());
@@ -1980,7 +1955,10 @@ impl Game<'_> {
         self.mob_credit
             .lead_killers
             .extend(w.mob_credit.lead_killers.drain());
-        self.portals.entities.extend(w.portals.entities.drain());
+        self.portals
+            .level
+            .entities
+            .extend(w.portals.level.entities.drain());
         for bed in w.player_beds.drain(..) {
             if !self.player_beds.contains(&bed) {
                 self.player_beds.push(bed);
@@ -2021,26 +1999,8 @@ impl Game<'_> {
         self.creatures
             .lan_particles
             .append(&mut w.creatures.lan_particles);
-        self.level_outbox.events.append(&mut w.level_outbox.events);
-        self.level_outbox
-            .block_events
-            .append(&mut w.level_outbox.block_events);
-        self.level_outbox
-            .entity_events
-            .append(&mut w.level_outbox.entity_events);
-        self.level_outbox
-            .critical_hits
-            .append(&mut w.level_outbox.critical_hits);
-        self.level_outbox
-            .cushion_breaks
-            .append(&mut w.level_outbox.cushion_breaks);
-        self.level_outbox.songs.append(&mut w.level_outbox.songs);
-        self.level_outbox
-            .kinetic_hits
-            .append(&mut w.level_outbox.kinetic_hits);
-        self.level_outbox
-            .global_events
-            .append(&mut w.level_outbox.global_events);
+        self.level_outbox.absorb(&mut w.level_outbox);
+        self.hub_outbox.absorb(&mut w.hub_outbox);
         self.transfers.teleports.append(&mut w.transfers.teleports);
         self.transfers
             .server_trips
@@ -2165,7 +2125,7 @@ impl Game<'_> {
         }
         let mut laps = SplitLaps::new("split");
         let anchors = self.level_anchors();
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let ticking = self
             .world
             .chunks
@@ -2488,7 +2448,7 @@ impl Game<'_> {
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
             sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
-            hand_portal_tickets(&mut self.tickets, &set.shared, slot.uid, w);
+            hand_portal_tickets(&mut self.chunk_activity.tickets, &set.shared, slot.uid, w);
             self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
             w.copy_distances_from(self);
             if let (Some(shell), Some(host)) = (w.lan.as_mut(), self.lan.as_ref()) {
@@ -2758,7 +2718,8 @@ impl Game<'_> {
         set.shared.map.release_all(uid);
         // Nothing can be queued for it now: the portal arrivals its game still holds are this game's.
         self.take_over_arrivals(uid);
-        self.tickets
+        self.chunk_activity
+            .tickets
             .give_portal_tickets(std::mem::take(&mut slot.portal));
         // The raids and the End's fight it held go on in the server's game, and in the region that owns their
         // ground when one does.
@@ -3718,7 +3679,8 @@ impl Game<'_> {
     /// of the region's ticking chunks is kept still (docs/hosting.md, "Block updates at borders").
     pub(super) fn pause_border_sections(&mut self) {
         let sections = paused_border_sections(&self.regions.area);
-        self.tickets
+        self.chunk_activity
+            .tickets
             .set_paused(Some(horizon_client::ticket_levels::Paused {
                 shift: SECTION_SHIFT,
                 sections,
@@ -3767,7 +3729,7 @@ impl Game<'_> {
         }
         // Nothing to work out while no player has moved to another chunk and the chunks that tick are the
         // same: the common tick costs a pass over the chunks.
-        let levels = self.tickets.levels_unpaused();
+        let levels = self.chunk_activity.tickets.levels_unpaused();
         let mix = |a: i32, b: i32| {
             (a as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ (b as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
@@ -3973,7 +3935,7 @@ impl Game<'_> {
             chunks,
             entities,
             entity_types,
-            portal: self.tickets.portal_tickets().to_vec(),
+            portal: self.chunk_activity.tickets.portal_tickets().to_vec(),
             places: hub.guests.iter().map(|g| g.chunk()).collect(),
             sleep: hub.away_sleep_for(self.dim.id()),
             wake_epoch: hub.wake_epoch,
@@ -4111,8 +4073,9 @@ impl Game<'_> {
         dest.refill_entity_ids(&link.pool);
         self.lend_maps(&mut dest);
         self.lend_level_owned(&mut dest, &|c| layout.of_chunk(c).is_some());
-        dest.tickets.give_portal_tickets(
-            self.tickets
+        dest.chunk_activity.tickets.give_portal_tickets(
+            self.chunk_activity
+                .tickets
                 .take_portal_tickets(|c| layout.of_chunk(c).is_some()),
         );
         let mut shell = dest.lan.take().unwrap_or_else(|| host.region_shell());
@@ -4328,7 +4291,7 @@ fn hand_portal_tickets(
     w: &mut Game<'_>,
 ) {
     let handed = server.take_portal_tickets(|c| region_owns(shared, uid, w, c));
-    w.tickets.give_portal_tickets(handed);
+    w.chunk_activity.tickets.give_portal_tickets(handed);
 }
 
 /// Copies the forced chunks whose centre section `uid` actively owns into worker region `w`.
@@ -4604,12 +4567,10 @@ pub(super) struct RegionPart {
     pub(super) rockets: Vec<super::fireworks::Rocket>,
     pub(super) ominous_spawners: Vec<super::ominous_item_spawner::OminousItemSpawner>,
     pub(super) tnts: Vec<super::tnt::PrimedTnt>,
-    pub(super) hoppers: FxHashMap<(i32, i32, i32), super::machines::HopperState>,
+    pub(super) block_activity: super::world_state::BlockActivity,
     pub(super) jukebox_sounds: HashMap<(i32, i32, i32), super::jukebox::PlayingSong>,
-    pub(super) lid_openers: HashMap<(i32, i32, i32), i32>,
     pub(super) knot_ids: HashMap<[i32; 3], u32>,
-    pub(super) lectern_pulses: Vec<((i32, i32, i32), i32)>,
-    pub(super) anims: horizon_client::block_entity_anim::BlockEntityAnims,
+    pub(super) anims: horizon_client::block_entity_anim::RegionAnimations,
 }
 
 /// A level split into its regions' parts, and the chunks each region holds (for the block ticks' return).
@@ -4689,7 +4650,7 @@ impl Game<'_> {
         let (world, block_ticks, sections_of) = (
             &mut self.world,
             &mut self.block_ticks,
-            &mut self.random_tick_sections,
+            &mut self.chunk_activity.random_sections,
         );
         let (chunks_ref, seeds_ref, tick_seeds_ref) = (&chunks, &seeds, &tick_seeds);
         let scope_ref = scope.as_deref();
@@ -4777,34 +4738,39 @@ impl Game<'_> {
             ominous_spawners =
                 split_resident(&mut self.ominous_spawners, regions, |o| a3(&o.position));
             tnts = split_list(&mut self.tnts, regions, |t| v3(&t.position));
-            hoppers = fx_split(&mut self.hoppers, regions, |p| block_chunk(*p));
+            hoppers = fx_split(&mut self.block_activity.hoppers, regions, |p| {
+                block_chunk(*p)
+            });
             jukebox_sounds = split_map(&mut self.sound_loops.jukeboxes, regions, |p| {
                 block_chunk(*p)
             });
-            lid_openers = split_map(&mut self.lid_openers, regions, |p| block_chunk(*p));
+            lid_openers = split_map(&mut self.block_activity.lid_openers, regions, |p| {
+                block_chunk(*p)
+            });
             knot_ids = split_map(&mut self.knot_ids, regions, array_chunk);
             scanned = self
                 .creaking
                 .split_scanned(n, |key| regions.of_chunk(key), scope_ref);
             lectern_pulses = (0..n).map(|_| Vec::new()).collect();
-            self.lectern_pulses
-                .retain(|&(p, t)| match regions.of_chunk(block_chunk(p)) {
+            self.block_activity.lectern_pulses.retain(|&(p, t)| {
+                match regions.of_chunk(block_chunk(p)) {
                     Some(r) => {
                         lectern_pulses[r].push((p, t));
                         false
                     }
                     None => true,
-                });
+                }
+            });
             let a = &mut self.be_anims;
-            chests = fx_split(&mut a.chests, regions, array_chunk);
-            books = fx_split(&mut a.books, regions, array_chunk);
-            shulkers = fx_split(&mut a.shulkers, regions, array_chunk);
-            bells = fx_split(&mut a.bells, regions, array_chunk);
-            conduits = fx_split(&mut a.conduits, regions, array_chunk);
-            skulls = fx_split(&mut a.skulls, regions, array_chunk);
-            pots = fx_split(&mut a.pots, regions, array_chunk);
-            gateway_servers = fx_split(&mut a.gateway_servers, regions, array_chunk);
-            conduit_servers = fx_split(&mut a.conduit_servers, regions, array_chunk);
+            chests = fx_split(&mut a.region.chests, regions, array_chunk);
+            books = fx_split(&mut a.region.books, regions, array_chunk);
+            shulkers = fx_split(&mut a.region.shulkers, regions, array_chunk);
+            bells = fx_split(&mut a.region.bells, regions, array_chunk);
+            conduits = fx_split(&mut a.region.conduits, regions, array_chunk);
+            skulls = fx_split(&mut a.region.skulls, regions, array_chunk);
+            pots = fx_split(&mut a.region.pots, regions, array_chunk);
+            gateway_servers = fx_split(&mut a.region.gateway_servers, regions, array_chunk);
+            conduit_servers = fx_split(&mut a.region.conduit_servers, regions, array_chunk);
             match (worlds.join(), ticks.join(), sections.join()) {
                 (Ok(w), Ok(t), Ok(s)) => (w, t, s),
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => std::panic::resume_unwind(e),
@@ -4843,13 +4809,15 @@ impl Game<'_> {
                 rockets: std::mem::take(&mut rockets[r]),
                 ominous_spawners: std::mem::take(&mut ominous_spawners[r]),
                 tnts: std::mem::take(&mut tnts[r]),
-                hoppers: std::mem::take(&mut hoppers[r]),
+                block_activity: super::world_state::BlockActivity {
+                    hoppers: std::mem::take(&mut hoppers[r]),
+                    lid_openers: std::mem::take(&mut lid_openers[r]),
+                    lectern_pulses: std::mem::take(&mut lectern_pulses[r]),
+                },
                 jukebox_sounds: std::mem::take(&mut jukebox_sounds[r]),
-                lid_openers: std::mem::take(&mut lid_openers[r]),
                 knot_ids: std::mem::take(&mut knot_ids[r]),
-                lectern_pulses: std::mem::take(&mut lectern_pulses[r]),
                 scanned: std::mem::take(&mut scanned[r]),
-                anims: horizon_client::block_entity_anim::BlockEntityAnims {
+                anims: horizon_client::block_entity_anim::RegionAnimations {
                     chests: std::mem::take(&mut chests[r]),
                     books: std::mem::take(&mut books[r]),
                     shulkers: std::mem::take(&mut shulkers[r]),
@@ -4859,7 +4827,6 @@ impl Game<'_> {
                     pots: std::mem::take(&mut pots[r]),
                     gateway_servers: std::mem::take(&mut gateway_servers[r]),
                     conduit_servers: std::mem::take(&mut conduit_servers[r]),
-                    ..Default::default()
                 },
             });
         }
@@ -5457,8 +5424,8 @@ pub(super) mod tests {
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|game, spare, shared, spares| {
                 // The level's tickets, of which every region holds a copy: one by each player.
-                game.tickets.add_player_spawn((2, 0));
-                game.tickets.add_player_spawn((302, 0));
+                game.chunk_activity.tickets.add_player_spawn((2, 0));
+                game.chunk_activity.tickets.add_player_spawn((302, 0));
                 game.update_chunk_tickets();
                 spares.give(spare);
                 let mut other = game.region_topology().born.into_iter().next().unwrap().game;
@@ -5505,7 +5472,13 @@ pub(super) mod tests {
                     Kind::Ticking
                 );
                 observer.update_chunk_tickets();
-                assert!(!observer.tickets.levels().entity_ticking(300, 0));
+                assert!(
+                    !observer
+                        .chunk_activity
+                        .tickets
+                        .levels()
+                        .entity_ticking(300, 0)
+                );
                 observer
                     .world
                     .chunks
@@ -5527,12 +5500,24 @@ pub(super) mod tests {
                     .update_guest(13, |g| g.game_mode = SPECTATOR)
                     .unwrap();
                 observer.update_chunk_tickets();
-                assert!(!observer.tickets.levels().entity_ticking(300, 0));
+                assert!(
+                    !observer
+                        .chunk_activity
+                        .tickets
+                        .levels()
+                        .entity_ticking(300, 0)
+                );
 
                 // The original hub changes the hide before the next network pass.
                 game.lan.as_mut().unwrap().hub.set_node_hidden(13, None);
                 observer.update_chunk_tickets();
-                assert!(observer.tickets.levels().entity_ticking(300, 0));
+                assert!(
+                    observer
+                        .chunk_activity
+                        .tickets
+                        .levels()
+                        .entity_ticking(300, 0)
+                );
                 observer.region_topology();
                 assert_eq!(
                     shared.map.owner_of_chunk((300, 0)).unwrap().kind,
@@ -5661,6 +5646,7 @@ pub(super) mod tests {
                 assert!(
                     host.ender_pearls[0].dim == Dim::Overworld
                         && game
+                            .chunk_activity
                             .tickets
                             .ender_pearl_tickets()
                             .iter()
@@ -7119,7 +7105,7 @@ pub(super) mod tests {
 
             // Place a ringing bell at [2, 64, 2].
             game.world.set(2, 64, 2, bell).unwrap();
-            game.be_anims.bells.insert(
+            game.be_anims.region.bells.insert(
                 [2, 64, 2],
                 horizon_client::block_entity_anim::Bell {
                     shaking: true,
@@ -7170,12 +7156,15 @@ pub(super) mod tests {
             game.tick_region_phases().unwrap();
 
             assert_eq!(
-                game.be_anims.bells.get(&[2, 64, 2]).map(|b| b.ticks),
+                game.be_anims.region.bells.get(&[2, 64, 2]).map(|b| b.ticks),
                 Some(1),
                 "bell server ticker must advance in a worker region"
             );
             assert!(
-                game.be_anims.conduit_servers.contains_key(&[6, 64, 6]),
+                game.be_anims
+                    .region
+                    .conduit_servers
+                    .contains_key(&[6, 64, 6]),
                 "conduit server ticker must discover and tick conduits in a worker region"
             );
             let has_conduit_power = game
@@ -7290,7 +7279,7 @@ pub(super) mod tests {
             // Tick 1: find_end_gateway_portals detects the item inside the gateway.
             game.tick_region_phases().unwrap();
             assert!(
-                game.end.gateways.contains_key(&501),
+                game.end.travel.gateways.contains_key(&501),
                 "worker region must detect entities entering an End gateway"
             );
             // Tick 2: handle_end_gateway_portals + resolve_end_gateway_arrivals teleports it to the exit.
@@ -7490,6 +7479,7 @@ pub(super) mod tests {
                     let mut spare = spare_game(game);
                     spare
                         .end
+                        .travel
                         .gateways
                         .insert(700, horizon_client::end_gateway::Traveller::default());
                     spare.streaming.extra.push(((1, 2), 1));
@@ -7498,11 +7488,11 @@ pub(super) mod tests {
                         .insert(("minecraft:overworld", (1, 2, 3)), (1, 5));
                     spare.persist.live.push((701, "minecraft:pig".into(), true));
                     spare.persist.score_destroyed.insert(702);
-                    spare.be_anims.bells.insert(
+                    spare.be_anims.region.bells.insert(
                         [1, 2, 3],
                         horizon_client::block_entity_anim::Bell::default(),
                     );
-                    spare.be_anims.conduit_servers.insert(
+                    spare.be_anims.region.conduit_servers.insert(
                         [1, 2, 3],
                         horizon_client::block_entity_anim::ConduitServer::default(),
                     );
@@ -7514,13 +7504,13 @@ pub(super) mod tests {
                         ));
                     spares.give(spare);
                     let clean = spares.take().expect("spare returned from pool");
-                    assert!(clean.end.gateways.is_empty());
+                    assert!(clean.end.travel.gateways.is_empty());
                     assert!(clean.streaming.extra.is_empty());
                     assert!(clean.mod_container_viewers.is_empty());
                     assert!(clean.persist.live.is_empty());
                     assert!(clean.persist.score_destroyed.is_empty());
-                    assert!(clean.be_anims.bells.is_empty());
-                    assert!(clean.be_anims.conduit_servers.is_empty());
+                    assert!(clean.be_anims.region.bells.is_empty());
+                    assert!(clean.be_anims.region.conduit_servers.is_empty());
                     assert!(clean.watched_vehicles.is_empty());
                     assert!(clean.resident_entities.general.rows.is_empty());
                 });
@@ -7621,7 +7611,7 @@ pub(super) mod tests {
                 spare.mob_credit.died.insert(501);
                 spare.mob_credit.love_cause.insert(501, None);
                 spare.mob_credit.lead_killers.insert(501, (42, spare.dim));
-                spare.portals.entities.insert(501, Default::default());
+                spare.portals.level.entities.insert(501, Default::default());
                 let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
                 spare.mobs.push(Mob::new(501, cow.clone(), Vec3::ZERO, 0.0));
                 spare.mobs.clear();
@@ -7648,7 +7638,7 @@ pub(super) mod tests {
                 assert!(reused.mob_credit.love_cause.is_empty());
                 assert!(reused.mob_credit.last_hurt_by_player.is_empty());
                 assert!(reused.mob_credit.lead_killers.is_empty());
-                assert!(reused.portals.entities.is_empty());
+                assert!(reused.portals.level.entities.is_empty());
                 assert!(reused.stand_states.is_empty());
                 assert!(
                     !reused.bosses.has_transient_state(),
@@ -8141,7 +8131,7 @@ pub(super) mod tests {
                     a.open_block_menu(12, chest_pos.into()),
                     crate::game::lan_actions::MenuOpen::Opened
                 );
-                assert_eq!(a.lid_openers.get(&(5, 64, 5)), Some(&1));
+                assert_eq!(a.block_activity.lid_openers.get(&(5, 64, 5)), Some(&1));
 
                 // Cross-region teleport guest 12 into region `b`.
                 a.teleport_player_task(
@@ -8156,7 +8146,7 @@ pub(super) mod tests {
 
                 // Source region `a` cleaned up boat rider and chest opener count.
                 assert_eq!(a.boat_passengers(boat_id), 0);
-                assert_eq!(a.lid_openers.get(&(5, 64, 5)), None);
+                assert_eq!(a.block_activity.lid_openers.get(&(5, 64, 5)), None);
 
                 // Destination region `b` adopts guest 12 with no vehicle, hook, or menu.
                 b.run_region_tasks();
@@ -8361,6 +8351,7 @@ pub(super) mod tests {
                     // 3. Also attach a pending `Arriving::Live(801)` gateway arrival to 801,
                     // then cross both 801 and 802 from `a` into `b` via a Parcel.
                     a.end
+                        .travel
                         .arrivals
                         .push(crate::game::end::GatewayArrival::live_for_test(
                             801,
@@ -8375,11 +8366,19 @@ pub(super) mod tests {
 
                     // Gateway arrival must move with 801 across the Parcel.
                     assert!(
-                        !a.end.arrivals.iter().any(|arr| arr.live_id() == Some(801)),
+                        !a.end
+                            .travel
+                            .arrivals
+                            .iter()
+                            .any(|arr| arr.live_id() == Some(801)),
                         "source region must not retain crossed Arriving::Live(801)"
                     );
                     assert!(
-                        b.end.arrivals.iter().any(|arr| arr.live_id() == Some(801)),
+                        b.end
+                            .travel
+                            .arrivals
+                            .iter()
+                            .any(|arr| arr.live_id() == Some(801)),
                         "destination region must receive crossed Arriving::Live(801)"
                     );
 
@@ -8824,7 +8823,11 @@ pub(super) mod tests {
                 a.keep_gateway_destinations();
 
                 assert!(
-                    !a.end.arrivals.iter().any(|arr| arr.live_id() == Some(901)),
+                    !a.end
+                        .travel
+                        .arrivals
+                        .iter()
+                        .any(|arr| arr.live_id() == Some(901)),
                     "worker must not retain foreign End gateway arrival for unowned exit"
                 );
                 assert!(
@@ -8874,7 +8877,11 @@ pub(super) mod tests {
                 b.run_region_tasks();
 
                 assert!(
-                    b.end.arrivals.iter().any(|arr| arr.live_id() == Some(902)),
+                    b.end
+                        .travel
+                        .arrivals
+                        .iter()
+                        .any(|arr| arr.live_id() == Some(902)),
                     "destination region must receive End gateway arrival for its owned exit"
                 );
                 // Must not bounce back to `a` before resolving!
@@ -8962,7 +8969,7 @@ pub(super) mod tests {
                 a.resolve_end_gateway_arrivals().unwrap();
                 a.route_end_gateway_arrivals(None);
                 assert!(
-                    a.end.arrivals.is_empty() && !a.dropped.iter().any(|d| d.id == 905),
+                    a.end.travel.arrivals.is_empty() && !a.dropped.iter().any(|d| d.id == 905),
                     "worker must route unsaved distant GatewayJob::Find arrival to SERVER"
                 );
 
@@ -8988,6 +8995,7 @@ pub(super) mod tests {
                 assert!(
                     server
                         .end
+                        .travel
                         .arrivals
                         .iter()
                         .any(|arr| arr.live_id() == Some(905)),
@@ -9002,7 +9010,7 @@ pub(super) mod tests {
                 // Resolve without source chunk (0, 0) loaded on SERVER: must not stall.
                 server.resolve_end_gateway_arrivals().unwrap();
                 assert!(
-                    server.end.arrivals.is_empty(),
+                    server.end.travel.arrivals.is_empty(),
                     "GatewayJob::Find must resolve without stalling on foreign source chunk"
                 );
                 let landed = server
@@ -9559,7 +9567,7 @@ pub(super) mod tests {
 
                 // Live region state advanced beyond the stale saved NBT.
                 born.game.world.inhabited.insert(key, 500);
-                born.game.hoppers.insert(
+                born.game.block_activity.hoppers.insert(
                     hopper_pos,
                     crate::game::machines::HopperState::with_cooldown(7),
                 );
@@ -9599,7 +9607,10 @@ pub(super) mod tests {
                     "live InhabitedTime must not be overwritten by stale saved NBT"
                 );
                 assert_eq!(
-                    a.hoppers.get(&hopper_pos).map(|h| h.cooldown),
+                    a.block_activity
+                        .hoppers
+                        .get(&hopper_pos)
+                        .map(|h| h.cooldown),
                     Some(7),
                     "live hopper cooldown must not be overwritten by stale saved NBT"
                 );
@@ -9720,6 +9731,7 @@ pub(super) mod tests {
                 ));
                 assert!(
                     born.game
+                        .chunk_activity
                         .tickets
                         .levels()
                         .loaded_ticking(lend_key.0, lend_key.1)
@@ -9792,7 +9804,8 @@ pub(super) mod tests {
                     return_key.1
                 ));
                 assert!(
-                    a.tickets
+                    a.chunk_activity
+                        .tickets
                         .levels()
                         .loaded_ticking(return_key.0, return_key.1)
                 );

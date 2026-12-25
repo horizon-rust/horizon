@@ -884,23 +884,56 @@ pub fn ticker(name: &str, prop: impl Fn(&str) -> Option<String>) -> Option<Ticke
     })
 }
 
-/// The animated block entities of a level, by position.
-#[derive(Clone, Debug)]
-pub struct BlockEntityAnims {
+/// Position-keyed state that moves to and from a region worker. It owns no
+/// random streams, renderer revisions or client gateway animations.
+#[derive(Clone, Debug, Default)]
+pub struct RegionAnimations {
     pub chests: FxHashMap<[i32; 3], ChestLid>,
     pub books: FxHashMap<[i32; 3], EnchantingBook>,
-    /// `EnchantingTableBlockEntity.RANDOM`, shared by every table.
-    pub book_random: LegacyRandom,
     pub shulkers: FxHashMap<[i32; 3], Shulker>,
     pub bells: FxHashMap<[i32; 3], Bell>,
     pub conduits: FxHashMap<[i32; 3], Conduit>,
     pub skulls: FxHashMap<[i32; 3], Skull>,
     pub pots: FxHashMap<[i32; 3], PotWobble>,
-    pub gateways: FxHashMap<[i32; 3], EndGateway>,
     /// The integrated server's copies of the gateways (`portalTick`).
     pub gateway_servers: FxHashMap<[i32; 3], EndGateway>,
     /// The integrated server's copies of the conduits (`serverTick`).
     pub conduit_servers: FxHashMap<[i32; 3], ConduitServer>,
+}
+
+impl RegionAnimations {
+    /// A pooled worker keeps the capacity of its maps, never their entries.
+    pub fn clear(&mut self) {
+        self.chests.clear();
+        self.books.clear();
+        self.shulkers.clear();
+        self.bells.clear();
+        self.conduits.clear();
+        self.skulls.clear();
+        self.pots.clear();
+        self.gateway_servers.clear();
+        self.conduit_servers.clear();
+    }
+
+    pub fn absorb(&mut self, region: &mut Self) {
+        self.chests.extend(region.chests.drain());
+        self.books.extend(region.books.drain());
+        self.shulkers.extend(region.shulkers.drain());
+        self.bells.extend(region.bells.drain());
+        self.conduits.extend(region.conduits.drain());
+        self.skulls.extend(region.skulls.drain());
+        self.pots.extend(region.pots.drain());
+        self.gateway_servers.extend(region.gateway_servers.drain());
+        self.conduit_servers.extend(region.conduit_servers.drain());
+    }
+}
+/// The animated block entities of a level, by position.
+#[derive(Clone, Debug)]
+pub struct BlockEntityAnims {
+    pub region: RegionAnimations,
+    /// `EnchantingTableBlockEntity.RANDOM`, shared by every table.
+    pub book_random: LegacyRandom,
+    pub gateways: FxHashMap<[i32; 3], EndGateway>,
     /// The client level's random (conduit particles).
     pub random: LegacyRandom,
     /// [`Ticker`] by block state id (see [`BlockEntityAnims::classify`]).
@@ -913,17 +946,9 @@ pub struct BlockEntityAnims {
 impl Default for BlockEntityAnims {
     fn default() -> Self {
         Self {
-            chests: FxHashMap::default(),
-            books: FxHashMap::default(),
+            region: RegionAnimations::default(),
             book_random: LegacyRandom::new(0x626f6f6b),
-            shulkers: FxHashMap::default(),
-            bells: FxHashMap::default(),
-            conduits: FxHashMap::default(),
-            skulls: FxHashMap::default(),
-            pots: FxHashMap::default(),
             gateways: FxHashMap::default(),
-            gateway_servers: FxHashMap::default(),
-            conduit_servers: FxHashMap::default(),
             random: LegacyRandom::new(0x6c6576656c),
             kinds: Vec::new(),
             present: Vec::new(),
@@ -932,6 +957,12 @@ impl Default for BlockEntityAnims {
     }
 }
 impl BlockEntityAnims {
+    /// A dimension owns its positions, not the shared random streams or the
+    /// renderer's list of visible tickers. Client gateways stay out of regions.
+    pub fn swap_level(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.region, &mut other.region);
+        std::mem::swap(&mut self.gateways, &mut other.gateways);
+    }
     /// Fills [`Self::kinds`] for every state of the registry.
     pub fn classify(&mut self, registry: &horizon_world::registry::BlockRegistry) {
         self.kinds = (0..registry.len() as u32)
@@ -963,50 +994,60 @@ impl BlockEntityAnims {
                 .binary_search_by_key(p, |(q, _)| *q)
                 .is_ok_and(|i| f(&present[i].1))
         };
-        self.chests.retain(|p, _| is(p, |t| *t == Ticker::Lid));
-        self.books.retain(|p, _| is(p, |t| *t == Ticker::Book));
-        self.shulkers
+        self.region
+            .chests
+            .retain(|p, _| is(p, |t| *t == Ticker::Lid));
+        self.region
+            .books
+            .retain(|p, _| is(p, |t| *t == Ticker::Book));
+        self.region
+            .shulkers
             .retain(|p, _| is(p, |t| matches!(t, Ticker::Shulker { .. })));
         if !keep_bells {
-            self.bells.retain(|p, _| is(p, |t| *t == Ticker::Bell));
+            self.region
+                .bells
+                .retain(|p, _| is(p, |t| *t == Ticker::Bell));
         }
-        self.conduits
+        self.region
+            .conduits
             .retain(|p, _| is(p, |t| *t == Ticker::Conduit));
-        self.skulls
+        self.region
+            .skulls
             .retain(|p, _| is(p, |t| matches!(t, Ticker::Skull { .. })));
-        self.pots.retain(|p, _| is(p, |t| *t == Ticker::Pot));
+        self.region.pots.retain(|p, _| is(p, |t| *t == Ticker::Pot));
         self.gateways
             .retain(|p, _| is(p, |t| *t == Ticker::Gateway));
     }
     /// Drops the state of positions whose block entity is gone.
     /// Invalidate a moved holder without scanning all visible block entities.
     pub fn remove_position(&mut self, pos: [i32; 3]) {
-        self.chests.remove(&pos);
-        self.books.remove(&pos);
-        self.shulkers.remove(&pos);
-        self.bells.remove(&pos);
-        self.conduits.remove(&pos);
-        self.skulls.remove(&pos);
-        self.pots.remove(&pos);
+        self.region.chests.remove(&pos);
+        self.region.books.remove(&pos);
+        self.region.shulkers.remove(&pos);
+        self.region.bells.remove(&pos);
+        self.region.conduits.remove(&pos);
+        self.region.skulls.remove(&pos);
+        self.region.pots.remove(&pos);
         self.gateways.remove(&pos);
-        self.gateway_servers.remove(&pos);
-        self.conduit_servers.remove(&pos);
+        self.region.gateway_servers.remove(&pos);
+        self.region.conduit_servers.remove(&pos);
     }
     pub fn retain(&mut self, keep: impl Fn([i32; 3]) -> bool) {
-        self.chests.retain(|p, _| keep(*p));
-        self.books.retain(|p, _| keep(*p));
-        self.shulkers.retain(|p, _| keep(*p));
-        self.bells.retain(|p, _| keep(*p));
-        self.conduits.retain(|p, _| keep(*p));
-        self.skulls.retain(|p, _| keep(*p));
-        self.pots.retain(|p, _| keep(*p));
+        self.region.chests.retain(|p, _| keep(*p));
+        self.region.books.retain(|p, _| keep(*p));
+        self.region.shulkers.retain(|p, _| keep(*p));
+        self.region.bells.retain(|p, _| keep(*p));
+        self.region.conduits.retain(|p, _| keep(*p));
+        self.region.skulls.retain(|p, _| keep(*p));
+        self.region.pots.retain(|p, _| keep(*p));
         self.gateways.retain(|p, _| keep(*p));
-        self.gateway_servers.retain(|p, _| keep(*p));
-        self.conduit_servers.retain(|p, _| keep(*p));
+        self.region.gateway_servers.retain(|p, _| keep(*p));
+        self.region.conduit_servers.retain(|p, _| keep(*p));
     }
     /// `getOpenNess(partial)` of the chest or ender chest at `pos`.
     pub fn lid(&self, pos: [i32; 3], partial: f32) -> f32 {
-        self.chests
+        self.region
+            .chests
             .get(&pos)
             .map_or(0.0, |l| l.get_openness(partial))
     }
@@ -1031,18 +1072,18 @@ impl BlockEntityAnims {
             },
             ..BlockAnim::default()
         };
-        if !self.books.is_empty()
-            && let Some(b) = self.books.get(&pos)
+        if !self.region.books.is_empty()
+            && let Some(b) = self.region.books.get(&pos)
         {
             anim.book = *b;
         }
-        if !self.shulkers.is_empty()
-            && let Some(s) = self.shulkers.get(&pos)
+        if !self.region.shulkers.is_empty()
+            && let Some(s) = self.region.shulkers.get(&pos)
         {
             anim.shulker = (s.progress, s.progress_old);
         }
-        if !self.bells.is_empty()
-            && let Some(b) = self.bells.get(&pos)
+        if !self.region.bells.is_empty()
+            && let Some(b) = self.region.bells.get(&pos)
         {
             anim.bell_ticks = b.ticks;
             anim.bell_shake = b
@@ -1051,18 +1092,18 @@ impl BlockEntityAnims {
                 .flatten()
                 .map(|d| DIRECTIONS[usize::from(d)]);
         }
-        if !self.conduits.is_empty()
-            && let Some(c) = self.conduits.get(&pos)
+        if !self.region.conduits.is_empty()
+            && let Some(c) = self.region.conduits.get(&pos)
         {
             anim.conduit = (c.tick_count, c.is_active, c.is_hunting, c.active_rotation);
         }
-        if !self.skulls.is_empty()
-            && let Some(s) = self.skulls.get(&pos)
+        if !self.region.skulls.is_empty()
+            && let Some(s) = self.region.skulls.get(&pos)
         {
             anim.skull = (s.animating, s.tick_count);
         }
-        if !self.pots.is_empty()
-            && let Some(w) = self.pots.get(&pos)
+        if !self.region.pots.is_empty()
+            && let Some(w) = self.region.pots.get(&pos)
             && w.style.is_some()
         {
             // `DecoratedPotRenderer.extractRenderState` copies `lastWobbleStyle`
@@ -1092,15 +1133,15 @@ impl BlockEntityAnims {
         };
         match kind {
             AnimKind::Shulker => {
-                if !self.shulkers.is_empty()
-                    && let Some(s) = self.shulkers.get(&pos)
+                if !self.region.shulkers.is_empty()
+                    && let Some(s) = self.region.shulkers.get(&pos)
                 {
                     anim.shulker = (s.progress, s.progress_old);
                 }
             }
             AnimKind::Bell => {
-                if !self.bells.is_empty()
-                    && let Some(b) = self.bells.get(&pos)
+                if !self.region.bells.is_empty()
+                    && let Some(b) = self.region.bells.get(&pos)
                 {
                     anim.bell_ticks = b.ticks;
                     anim.bell_shake = b
@@ -1111,8 +1152,8 @@ impl BlockEntityAnims {
                 }
             }
             AnimKind::DecoratedPot => {
-                if !self.pots.is_empty()
-                    && let Some(w) = self.pots.get(&pos)
+                if !self.region.pots.is_empty()
+                    && let Some(w) = self.region.pots.get(&pos)
                     && w.style.is_some()
                 {
                     anim.wobble = Some((
@@ -1122,8 +1163,8 @@ impl BlockEntityAnims {
                 }
             }
             AnimKind::Skull => {
-                if !self.skulls.is_empty()
-                    && let Some(s) = self.skulls.get(&pos)
+                if !self.region.skulls.is_empty()
+                    && let Some(s) = self.region.skulls.get(&pos)
                 {
                     anim.skull = (s.animating, s.tick_count);
                 }
@@ -1136,15 +1177,15 @@ impl BlockEntityAnims {
                 }
             }
             AnimKind::Conduit => {
-                if !self.conduits.is_empty()
-                    && let Some(c) = self.conduits.get(&pos)
+                if !self.region.conduits.is_empty()
+                    && let Some(c) = self.region.conduits.get(&pos)
                 {
                     anim.conduit = (c.tick_count, c.is_active, c.is_hunting, c.active_rotation);
                 }
             }
             AnimKind::Book => {
-                if !self.books.is_empty()
-                    && let Some(b) = self.books.get(&pos)
+                if !self.region.books.is_empty()
+                    && let Some(b) = self.region.books.get(&pos)
                 {
                     anim.book = *b;
                 }
@@ -1187,7 +1228,7 @@ mod tests {
         }
 
         // Populated maps: every targeted query matches the corresponding slice of `block_anim`.
-        anims.shulkers.insert(
+        anims.region.shulkers.insert(
             pos,
             Shulker {
                 progress: 0.75,
@@ -1195,7 +1236,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        anims.bells.insert(
+        anims.region.bells.insert(
             pos,
             Bell {
                 ticks: 14,
@@ -1204,14 +1245,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        anims.pots.insert(
+        anims.region.pots.insert(
             pos,
             PotWobble {
                 started_at: 96,
                 style: Some(WobbleStyle::Positive),
             },
         );
-        anims.skulls.insert(
+        anims.region.skulls.insert(
             pos,
             Skull {
                 animating: true,
@@ -1225,7 +1266,7 @@ mod tests {
                 teleport_cooldown: 11,
             },
         );
-        anims.conduits.insert(
+        anims.region.conduits.insert(
             pos,
             Conduit {
                 tick_count: 88,
@@ -1235,7 +1276,7 @@ mod tests {
                 effect_blocks: Vec::new(),
             },
         );
-        anims.books.insert(
+        anims.region.books.insert(
             pos,
             EnchantingBook {
                 time: 19,

@@ -68,13 +68,14 @@ impl Game<'_> {
         match self.be_anims.ticker(state) {
             Some(Ticker::Lid) => {
                 self.be_anims
+                    .region
                     .chests
                     .entry(pos)
                     .or_default()
                     .trigger_event(a, b);
             }
             Some(Ticker::Shulker { .. }) => {
-                let shulker = self.be_anims.shulkers.entry(pos).or_default();
+                let shulker = self.be_anims.region.shulkers.entry(pos).or_default();
                 if shulker.trigger_event(a, b) {
                     // Diverges from upstream: collision/support queries use a
                     // snapshot. Publish this status change before entity hooks,
@@ -85,12 +86,13 @@ impl Game<'_> {
             }
             Some(Ticker::Bell) => {
                 let gathered = self.bell_gather(pos);
-                let rung =
-                    self.be_anims
-                        .bells
-                        .entry(pos)
-                        .or_default()
-                        .trigger_event(a, b, time, || gathered);
+                let rung = self
+                    .be_anims
+                    .region
+                    .bells
+                    .entry(pos)
+                    .or_default()
+                    .trigger_event(a, b, time, || gathered);
                 // The server's copy tells the living entities within 32 blocks.
                 if rung && self.remote.is_none() {
                     self.bell_heard(pos, time);
@@ -106,6 +108,7 @@ impl Game<'_> {
             }
             Some(Ticker::Pot) => {
                 self.be_anims
+                    .region
                     .pots
                     .entry(pos)
                     .or_default()
@@ -149,7 +152,7 @@ impl Game<'_> {
                 self.barrel_openers_changed(key, open)
             }
             Some(Ticker::Shulker { .. }) => {
-                let shulker = self.be_anims.shulkers.entry(pos).or_default();
+                let shulker = self.be_anims.region.shulkers.entry(pos).or_default();
                 let (count, edge) = if open {
                     shulker.start_open()
                 } else {
@@ -209,12 +212,12 @@ impl Game<'_> {
     /// One opener more (`open`) or less at `key`: the count before and after
     /// (`ContainerOpenersCounter.incrementOpeners` / `decrementOpeners`).
     fn count_opener(&mut self, key: (i32, i32, i32), open: bool) -> (i32, i32) {
-        let count = self.lid_openers.entry(key).or_default();
+        let count = self.block_activity.lid_openers.entry(key).or_default();
         let before = *count;
         *count = (before + if open { 1 } else { -1 }).max(0);
         let after = *count;
         if after == 0 {
-            self.lid_openers.remove(&key);
+            self.block_activity.lid_openers.remove(&key);
         }
         // `ContainerOpenersCounter.incrementOpeners`: the first opener
         // schedules the five-tick recheck of who still has the container open
@@ -260,6 +263,7 @@ impl Game<'_> {
     fn bell_heard(&mut self, pos: [i32; 3], now: i64) {
         let nearby = self
             .be_anims
+            .region
             .bells
             .get(&pos)
             .and_then(|b| b.nearby.clone())
@@ -286,6 +290,7 @@ impl Game<'_> {
         };
         let closed = self
             .be_anims
+            .region
             .shulkers
             .get(&pos)
             .is_none_or(|s| s.status == ShulkerStatus::Closed);
@@ -311,10 +316,10 @@ impl Game<'_> {
     /// `BellBlockEntity.serverTick`: ringing server bells belong to the world,
     /// including when no renderer is attached.
     fn tick_bell_servers(&mut self) {
-        if self.be_anims.bells.is_empty() {
+        if self.be_anims.region.bells.is_empty() {
             return;
         }
-        let mut positions: Vec<_> = self.be_anims.bells.keys().copied().collect();
+        let mut positions: Vec<_> = self.be_anims.region.bells.keys().copied().collect();
         positions.sort_unstable();
         let raiders = self
             .res
@@ -330,7 +335,7 @@ impl Game<'_> {
                 .ticker(self.world.block(pos[0], pos[1], pos[2]).0)
                 != Some(Ticker::Bell)
             {
-                self.be_anims.bells.remove(&pos);
+                self.be_anims.region.bells.remove(&pos);
             } else if self.block_ticking_at(pos[0], pos[2]) {
                 self.tick_bell(pos, &raiders);
             }
@@ -358,6 +363,7 @@ impl Game<'_> {
         };
         let tick = self
             .be_anims
+            .region
             .bells
             .entry(pos)
             .or_default()
@@ -456,11 +462,11 @@ impl Game<'_> {
                 Ticker::Lid => self.tick_chest_lid(pos),
                 Ticker::Book => {
                     let anims = &mut self.be_anims;
-                    anims
-                        .books
-                        .entry(pos)
-                        .or_default()
-                        .tick(pos, &players, &mut anims.book_random);
+                    anims.region.books.entry(pos).or_default().tick(
+                        pos,
+                        &players,
+                        &mut anims.book_random,
+                    );
                 }
                 Ticker::Shulker { facing } => {
                     // `ShulkerBoxBlockEntity.tick` runs on both sides: the
@@ -469,6 +475,7 @@ impl Game<'_> {
                     if self.remote.is_some() {
                         let tick = self
                             .be_anims
+                            .region
                             .shulkers
                             .entry(pos)
                             .or_default()
@@ -479,7 +486,12 @@ impl Game<'_> {
                     }
                 }
                 Ticker::Skull { powered } => {
-                    self.be_anims.skulls.entry(pos).or_default().tick(powered);
+                    self.be_anims
+                        .region
+                        .skulls
+                        .entry(pos)
+                        .or_default()
+                        .tick(powered);
                 }
                 Ticker::Bell => {
                     // Integrated servers already ticked this state above, independently
@@ -504,7 +516,7 @@ impl Game<'_> {
                     };
                     let time = world.game_time;
                     let anims = &mut self.be_anims;
-                    let particles = anims.conduits.entry(pos).or_default().client_tick(
+                    let particles = anims.region.conduits.entry(pos).or_default().client_tick(
                         pos,
                         time,
                         is_water,
@@ -546,10 +558,11 @@ impl Game<'_> {
         if self.world.game_time % 40 == 0 {
             self.find_conduits();
         }
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let pending = &self.world.entities_pending;
         let mut positions: Vec<[i32; 3]> = self
             .be_anims
+            .region
             .conduit_servers
             .keys()
             .copied()
@@ -568,17 +581,17 @@ impl Game<'_> {
     /// entity pass ticks: read them directly instead of walking every cell of
     /// every resident section.
     fn find_conduits(&mut self) {
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let mut found = Vec::new();
         for (&(x, y, z), entity) in self.world.block_entities.iter() {
             if matches!(entity, BlockEntity::Conduit(_)) && levels.block_ticking_at(x, z) {
                 found.push([x, y, z]);
             }
         }
-        let mut old = std::mem::take(&mut self.be_anims.conduit_servers);
+        let mut old = std::mem::take(&mut self.be_anims.region.conduit_servers);
         for pos in found {
             let known = old.remove(&pos).unwrap_or_default();
-            self.be_anims.conduit_servers.insert(pos, known);
+            self.be_anims.region.conduit_servers.insert(pos, known);
         }
     }
     /// `ConduitBlockEntity.serverTick` of the conduit at `pos`, in a chunk
@@ -589,10 +602,14 @@ impl Game<'_> {
         let state = self.world.block(pos[0], pos[1], pos[2]).0;
         if self.be_anims.ticker(state) != Some(Ticker::Conduit) {
             // Broken since the chunks were searched.
-            self.be_anims.conduit_servers.remove(&pos);
+            self.be_anims.region.conduit_servers.remove(&pos);
             return;
         }
-        if !self.tickets.levels().block_ticking_at(pos[0], pos[2])
+        if !self
+            .chunk_activity
+            .tickets
+            .levels()
+            .block_ticking_at(pos[0], pos[2])
             || !self.border.contains(f64::from(pos[0]), f64::from(pos[2]))
         {
             return;
@@ -600,6 +617,7 @@ impl Game<'_> {
         let time = self.world.game_time;
         let mut conduit = self
             .be_anims
+            .region
             .conduit_servers
             .remove(&pos)
             .unwrap_or_default();
@@ -656,7 +674,7 @@ impl Game<'_> {
                 1.0,
             );
         }
-        self.be_anims.conduit_servers.insert(pos, conduit);
+        self.be_anims.region.conduit_servers.insert(pos, conduit);
     }
     /// `ConduitBlockEntity.applyEffects`: conduit power for every player
     /// in water or rain within `frames / 7 * 16` blocks.
@@ -808,7 +826,7 @@ impl Game<'_> {
     fn conduit_target(&self, pos: [i32; 3]) -> Option<ConduitTarget> {
         let id = match self.world.block_entities.get(&(pos[0], pos[1], pos[2])) {
             Some(BlockEntity::Conduit(target)) => self.mob_by_uuid((*target)?)?,
-            _ => self.be_anims.conduit_servers.get(&pos)?.target?,
+            _ => self.be_anims.region.conduit_servers.get(&pos)?.target?,
         };
         let m = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
         Some(ConduitTarget {
@@ -826,7 +844,12 @@ impl Game<'_> {
     pub(super) fn tick_end_gateway(&mut self, pos: (i32, i32, i32)) {
         let key = [pos.0, pos.1, pos.2];
         let initial = self.gateway_loaded(key);
-        let server = self.be_anims.gateway_servers.entry(key).or_insert(initial);
+        let server = self
+            .be_anims
+            .region
+            .gateway_servers
+            .entry(key)
+            .or_insert(initial);
         let triggered = server.portal_tick();
         let age = server.age;
         let mut aged = false;
@@ -848,6 +871,7 @@ impl Game<'_> {
     /// Whether the gateway at `pos` can be entered (`!isCoolingDown`).
     pub(super) fn gateway_available(&self, pos: [i32; 3]) -> bool {
         self.be_anims
+            .region
             .gateway_servers
             .get(&pos)
             .copied()
@@ -862,6 +886,7 @@ impl Game<'_> {
         let initial = self.gateway_loaded(pos);
         let entered = self
             .be_anims
+            .region
             .gateway_servers
             .entry(pos)
             .or_insert(initial)
@@ -940,7 +965,7 @@ impl Game<'_> {
     }
     /// The client chest ticker, also used when replaying a moved chest.
     pub(super) fn tick_chest_lid(&mut self, pos: [i32; 3]) {
-        self.be_anims.chests.entry(pos).or_default().tick();
+        self.be_anims.region.chests.entry(pos).or_default().tick();
     }
     /// `ChestLidController.getOpenness(partial)` at `pos`.
     pub(super) fn chest_lid(&self, pos: [i32; 3], partial: f32) -> f32 {
@@ -1205,14 +1230,17 @@ mod bell_ownership_tests {
         let mut anims = BlockEntityAnims::default();
         let mut bell = Bell::default();
         bell.trigger_event(1, 2, 100, || vec![7]);
-        anims.bells.insert(pos, bell);
-        anims.pots.insert(pos, Default::default());
+        anims.region.bells.insert(pos, bell);
+        anims.region.pots.insert(pos, Default::default());
         anims.retain_present_preserving_bells(&[]);
-        assert_eq!(anims.bells[&pos].nearby.as_deref(), Some([7].as_slice()));
-        assert!(anims.bells[&pos].shaking);
-        assert!(anims.pots.is_empty());
+        assert_eq!(
+            anims.region.bells[&pos].nearby.as_deref(),
+            Some([7].as_slice())
+        );
+        assert!(anims.region.bells[&pos].shaking);
+        assert!(anims.region.pots.is_empty());
         anims.retain_present(&[]);
-        assert!(anims.bells.is_empty());
+        assert!(anims.region.bells.is_empty());
     }
 }
 
@@ -1572,9 +1600,10 @@ mod content_chest_tests {
             // The opener edge and the block event 1 go through the lid ticker.
             let chest = (1, 64, 1);
             assert!(game.container_openers_changed(chest, true));
-            assert_eq!(game.lid_openers.get(&chest), Some(&1));
+            assert_eq!(game.block_activity.lid_openers.get(&chest), Some(&1));
             assert_eq!(
                 game.be_anims
+                    .region
                     .chests
                     .get(&[chest.0, chest.1, chest.2])
                     .map(|lid| lid.should_be_open),
@@ -1584,12 +1613,13 @@ mod content_chest_tests {
                 !game.container_openers_changed(chest, true),
                 "a second opener does not cross zero"
             );
-            assert_eq!(game.lid_openers.get(&chest), Some(&2));
+            assert_eq!(game.block_activity.lid_openers.get(&chest), Some(&2));
             assert!(!game.container_openers_changed(chest, false));
             assert!(game.container_openers_changed(chest, false));
-            assert_eq!(game.lid_openers.get(&chest), None);
+            assert_eq!(game.block_activity.lid_openers.get(&chest), None);
             assert_eq!(
                 game.be_anims
+                    .region
                     .chests
                     .get(&[chest.0, chest.1, chest.2])
                     .map(|lid| lid.should_be_open),

@@ -146,7 +146,7 @@ impl Game<'_> {
         let mut areas = Areas::new(enabled, players, policy.limits.monster as usize, |c| {
             !players.is_empty() && tickets.forces_ordinary_spawning(c)
         });
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         areas.include_border(players, |(x, z)| levels.loaded_entity_ticking(x, z));
         let interval = i64::from(policy.ticks.of(Category::Monster));
         let tick = self.world.game_time;

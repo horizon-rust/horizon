@@ -387,7 +387,7 @@ impl Game<'_> {
         };
         let actor = self.actor.connection;
         if self.audio.capture.is_some() {
-            self.level_outbox.kinetic_hits.push(actor);
+            self.hub_outbox.kinetic_hits.push(actor);
         }
         let who = actor.map_or(OWN, |conn| conn as i32);
         self.kinetic_hit_feedback(who, kinetic, [feet.x, feet.y, feet.z]);

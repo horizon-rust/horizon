@@ -1114,7 +1114,7 @@ impl Game<'_> {
         // The join succeeded: the replacement carries the portal cooldown
         // (copied in `transfer_conversion_identity`), so the source's
         // id-keyed entry goes now.
-        self.portals.entities.remove(&from.id);
+        self.portals.level.entities.remove(&from.id);
         Some(id)
     }
     /// Default position for a summon command (3 blocks in front of the player).
@@ -1506,7 +1506,7 @@ impl Game<'_> {
     /// `DistanceManager.inEntityTickingRange` in an entity-ticking chunk
     /// (block coordinates), from every player's tickets (`update_chunk_tickets`).
     pub(super) fn entity_ticking_area(&self) -> impl Fn(i32, i32) -> bool + use<> {
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         move |x, z| levels.entity_ticking_at(x, z)
     }
     /// `EntityTickList` membership (block coordinates): the chunk's loading
@@ -1516,7 +1516,7 @@ impl Game<'_> {
     /// decides whether it ticks, so past the simulation distance but inside
     /// the view distance a mob is only checked for despawning (#20587).
     pub(super) fn entity_tick_list_area(&self) -> impl Fn(i32, i32) -> bool + use<> {
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         move |x, z| levels.loaded_entity_ticking(x >> 4, z >> 4)
     }
     /// The entity phase of `tick_creatures`: every mob's tick, deaths, and the
@@ -1624,7 +1624,7 @@ impl Game<'_> {
         climbing.clear();
         if !self.mobs.is_empty() {
             let w = self.mob_world_base(&[]);
-            let levels = self.tickets.levels();
+            let levels = self.chunk_activity.tickets.levels();
             let near = |x: i32, z: i32| {
                 (-1..=1).any(|dx| (-1..=1).any(|dz| levels.entity_ticking(x + dx, z + dz)))
             };
@@ -2171,7 +2171,7 @@ impl Game<'_> {
                 }
                 // The children carry the parent's cooldown now; its own
                 // portal entry goes with the parent.
-                self.portals.entities.remove(&dying.id);
+                self.portals.level.entities.remove(&dying.id);
             }
         }
     }
@@ -4329,7 +4329,7 @@ impl Game<'_> {
                 None
             };
             if let Some(chunk) = pearl_ticket_chunk {
-                self.tickets.add_ender_pearl(chunk);
+                self.chunk_activity.tickets.add_ender_pearl(chunk);
             }
             if each_here {
                 let proj_changed = self.projectile_yield_each(

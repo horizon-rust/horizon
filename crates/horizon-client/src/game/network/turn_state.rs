@@ -97,24 +97,49 @@ pub(super) struct ItemUse {
     pub(super) start: using_item::UseStart,
 }
 
+/// These broadcasts must wait with their dimension when another level ticks.
 #[derive(Default)]
 pub(super) struct LevelOutbox {
     /// Level events of this tick for the guests, with their excluded source.
     pub(super) events: Vec<QueuedLevelEvent>,
-    /// Jukebox level events 1010 (song name) and 1011 (`None`) for the guests;
-    /// the song's network id is only known once the hub is in hand.
-    pub(super) songs: Vec<([i32; 3], Option<String>)>,
-    pub(super) cushion_breaks: Vec<(horizon_world::registry::BlockStateId, [f64; 3])>,
     /// Block events (position, b0, b1, state) and entity events (id, event) for the guests.
     pub(super) block_events: Vec<([i32; 3], i32, i32, u32)>,
     pub(super) entity_events: Vec<QueuedEntityEvent>,
     /// Successful crits (attacking guest, hit entity), queued while the hub is taken.
     pub(super) critical_hits: Vec<(Option<u32>, i32, bool)>,
+}
+
+impl LevelOutbox {
+    pub(super) fn absorb(&mut self, region: &mut Self) {
+        self.events.append(&mut region.events);
+        self.block_events.append(&mut region.block_events);
+        self.entity_events.append(&mut region.entity_events);
+        self.critical_hits.append(&mut region.critical_hits);
+    }
+}
+
+/// These queues follow the hub across a level swap. Global events already
+/// name their source level; the other effects wait for the hub to be in hand.
+#[derive(Default)]
+pub(super) struct HubOutbox {
+    /// Jukebox level events 1010 (song name) and 1011 (`None`) for the guests;
+    /// the song's network id is only known once the hub is in hand.
+    pub(super) songs: Vec<([i32; 3], Option<String>)>,
+    pub(super) cushion_breaks: Vec<(horizon_world::registry::BlockStateId, [f64; 3])>,
     /// Spear stabs that landed (the stabbing guest), queued while the hub is
     /// taken: `broadcastEntityEvent(player, 2)`.
     pub(super) kinetic_hits: Vec<Option<u32>>,
     /// Global level events for every guest (`ServerLevel.globalLevelEvent`), with their level.
     pub(super) global_events: Vec<(&'static str, i32, [i32; 3], i32)>,
+}
+
+impl HubOutbox {
+    pub(super) fn absorb(&mut self, region: &mut Self) {
+        self.cushion_breaks.append(&mut region.cushion_breaks);
+        self.songs.append(&mut region.songs);
+        self.kinetic_hits.append(&mut region.kinetic_hits);
+        self.global_events.append(&mut region.global_events);
+    }
 }
 
 #[derive(Default)]

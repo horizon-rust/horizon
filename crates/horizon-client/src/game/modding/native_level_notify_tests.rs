@@ -127,13 +127,15 @@ fn break_progress_waits_for_commit_but_explicit_block_updates_survive_abort() {
 fn a_change_past_the_simulation_distance_is_sent() {
     with_game(|game| {
         game.options.dedicated = Some(Vec::new());
-        game.tickets.update(Some(crate::ticket_levels::Sources {
-            players: vec![(0, 0)],
-            view_distance: 8,
-            simulation_distance: 4,
-            ..Default::default()
-        }));
-        let levels = game.tickets.levels();
+        game.chunk_activity
+            .tickets
+            .update(Some(crate::ticket_levels::Sources {
+                players: vec![(0, 0)],
+                view_distance: 8,
+                simulation_distance: 4,
+                ..Default::default()
+            }));
+        let levels = game.chunk_activity.tickets.levels();
         assert!(!levels.block_ticking(7, 0) && levels.loaded_ticking(7, 0));
         game.world
             .chunks

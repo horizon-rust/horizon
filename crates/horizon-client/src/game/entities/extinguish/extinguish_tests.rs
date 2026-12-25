@@ -226,7 +226,7 @@ fn burning_items_and_projectiles_lower_cauldrons_and_melt_powder_snow() {
         let empty = horizon_client::chunk::Chunk::empty(0, 0);
         game.world.chunks.insert((0, 0), std::sync::Arc::new(empty));
         // The forced chunk ticks entities once its ticket is applied.
-        game.tickets.update(None);
+        game.chunk_activity.tickets.update(None);
         for griefing in [true, false] {
             assert!(
                 game.ui

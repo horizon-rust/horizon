@@ -2454,7 +2454,7 @@ mod h255_mob_piston_ground_tests {
             game.world.random.set_seed(255);
             game.update_chunk_tickets();
             assert!(crate::game::ticking_chunk(&game.world, 0, 0));
-            assert!(game.tickets.levels().block_ticking(0, 0));
+            assert!(game.chunk_activity.tickets.levels().block_ticking(0, 0));
             test(&mut game);
         });
     }
@@ -2481,7 +2481,7 @@ mod h255_mob_piston_ground_tests {
             game.update_chunk_tickets();
             assert!(game.entity_ticking_area()(15, 4));
             assert!(!game.entity_ticking_area()(16, 4));
-            assert!(game.tickets.levels().block_ticking(1, 0));
+            assert!(game.chunk_activity.tickets.levels().block_ticking(1, 0));
 
             assert!(game.run_command(
                 r#"summon minecart 16.5 200 4.5 {Passengers:[{id:"minecraft:pig",UUID:[I;255,1,0,3],NoAI:1b}]}"#

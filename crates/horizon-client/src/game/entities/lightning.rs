@@ -158,7 +158,7 @@ impl Game<'_> {
         }
         let mut scratch = std::mem::take(&mut self.spawn_scratch);
         self.spawning_chunks(&self.level_players(), &mut scratch);
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         scratch
             .candidates
             .retain(|&(x, z)| levels.random_ticking(x, z));

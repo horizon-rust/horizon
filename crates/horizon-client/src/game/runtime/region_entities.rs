@@ -1184,6 +1184,7 @@ impl Game<'_> {
         self.follow_remote_owners(owner);
         let gateway_waiting: FxHashSet<u32> = self
             .end
+            .travel
             .arrivals
             .iter()
             .filter(|a| owner(a.target_chunk()).is_none())
@@ -1244,7 +1245,8 @@ impl Game<'_> {
         let orbs = take_from(&mut self.orbs, &route, |o| v3(&o.position));
         let projectiles = take_from(&mut self.creatures.projectiles, &route, |p| v3(&p.position));
         // A pearl's ticket goes where the pearl goes: the game that takes it in places its own.
-        self.tickets
+        self.chunk_activity
+            .tickets
             .retain_ender_pearls(|c| held(c) || owner(c).is_none());
         let falling = take_from(&mut self.falling, &route, |f| v3(&f.position));
         let armor_stands = take_from(&mut self.armor_stands, &route, |s| v3(&s.position));
@@ -1485,10 +1487,10 @@ impl Game<'_> {
             if let Some(v) = self.mob_credit.lead_killers.remove(&id) {
                 m.lead_killers.push((id, v));
             }
-            if let Some(s) = self.portals.entities.remove(&id) {
+            if let Some(s) = self.portals.level.entities.remove(&id) {
                 m.portal.push((id, s));
             }
-            if let Some(g) = self.end.gateways.remove(&id) {
+            if let Some(g) = self.end.travel.gateways.remove(&id) {
                 m.gateway.push((id, g));
             }
             if let Ok(i) = self.persist.live.binary_search_by_key(&id, |entry| entry.0) {
@@ -1572,7 +1574,7 @@ impl Game<'_> {
         self.dropped.extend(dropped);
         self.orbs.extend(orbs);
         // A pearl that crossed keeps its new chunk ticking here, or it would freeze before it can renew.
-        self.tickets.adopt_ender_pearls(&projectiles);
+        self.chunk_activity.tickets.adopt_ender_pearls(&projectiles);
         self.creatures.projectiles.extend(projectiles);
         self.falling.extend(falling);
         self.armor_stands.extend(armor_stands);
@@ -1650,9 +1652,9 @@ impl Game<'_> {
             .last_hurt_by_player
             .extend(last_hurt_by_player);
         self.mob_credit.lead_killers.extend(lead_killers);
-        self.portals.entities.extend(portal);
-        self.end.gateways.extend(gateway);
-        self.end.arrivals.extend(gateway_arrivals);
+        self.portals.level.entities.extend(portal);
+        self.end.travel.gateways.extend(gateway);
+        self.end.travel.arrivals.extend(gateway_arrivals);
         let dim = self.dim;
         if let Some(host) = self.lan.as_mut() {
             host.mob_players.extend(mob_players);
@@ -2261,7 +2263,7 @@ impl Game<'_> {
         &mut self,
         shared: Option<&super::regions::SetShared>,
     ) {
-        if self.end.arrivals.is_empty() {
+        if self.end.travel.arrivals.is_empty() {
             return;
         }
         use super::region_tasks::SERVER;
@@ -2291,7 +2293,7 @@ impl Game<'_> {
         let mut parcels: Vec<Parcel> = Vec::new();
         let mut live_dest: FxHashMap<u32, usize> = FxHashMap::default();
         let saved = self.save_round_written();
-        for arrival in std::mem::take(&mut self.end.arrivals) {
+        for arrival in std::mem::take(&mut self.end.travel.arrivals) {
             let Some(dest) = dest_for(arrival.target_chunk()) else {
                 kept.push(arrival);
                 continue;
@@ -2312,7 +2314,7 @@ impl Game<'_> {
             }
             parcels[idx].memory.gateway_arrivals.push(arrival);
         }
-        self.end.arrivals = kept;
+        self.end.travel.arrivals = kept;
         if dests.is_empty() {
             return;
         }

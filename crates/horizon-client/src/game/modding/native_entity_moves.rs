@@ -2014,10 +2014,12 @@ mod tests {
                     s.head_yaw,
                     s.previous_head_yaw,
                 ];
-                game.tickets.update(Some(crate::ticket_levels::Sources {
-                    forced: vec![(0, 0)],
-                    ..Default::default()
-                }));
+                game.chunk_activity
+                    .tickets
+                    .update(Some(crate::ticket_levels::Sources {
+                        forced: vec![(0, 0)],
+                        ..Default::default()
+                    }));
                 game.tick_armor_stands().unwrap();
                 samples.push(game.armor_stands[0].body_yaw);
                 assert_eq!(serde_json::json!(samples), yaw["armor_stand"]);

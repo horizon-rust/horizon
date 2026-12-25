@@ -40,11 +40,12 @@ impl Game<'_> {
         let viewers = self.alias_viewers();
         self.block_ticks.set_viewers(viewers);
         // ServerChunkCache.tick: the tickets that time out.
-        let spawn_before = self.tickets.player_spawn_tickets().len();
+        let spawn_before = self.chunk_activity.tickets.player_spawn_tickets().len();
         let (world, streaming) = (&self.world, &self.streaming);
-        self.tickets
+        self.chunk_activity
+            .tickets
             .tick_portal(|ticket| timed_ticket_can_expire(world, streaming, ticket));
-        if self.tickets.player_spawn_tickets().len() != spawn_before {
+        if self.chunk_activity.tickets.player_spawn_tickets().len() != spawn_before {
             self.update_chunk_tickets();
         }
         self.sync_tick_chunks();
@@ -53,7 +54,7 @@ impl Game<'_> {
         // below too. `removed()` still lists the last batch and no cache
         // entry is read before this point, so a batch an earlier sync already
         // pruned re-removes as a no-op.
-        for &key in self.tick_chunks.removed() {
+        for &key in self.chunk_activity.ticking.removed() {
             scratch.sensing_sections.remove(&key);
             scratch.dripleaf_sections.remove(&key);
         }
@@ -567,7 +568,7 @@ impl Game<'_> {
     /// order is the same every run; vanilla's exact order is its fastutil
     /// table's slot order, which follows that table's whole history.
     pub(super) fn random_tick_chunks(&self, out: &mut Vec<(i32, i32)>) {
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let bounds = levels.random_tick_bounds();
         out.clear();
         // The levels give the chunks that random tick already in order: the resident ones among
@@ -590,7 +591,7 @@ impl Game<'_> {
     /// chunks or a written chunk's readiness changed since it was last made.
     fn keep_random_tick_chunks(&self, list: &mut TickingList) {
         let chunks = &self.world.chunks;
-        let tickets = self.tickets.revision();
+        let tickets = self.chunk_activity.tickets.revision();
         let membership = chunks.membership_revision();
         let cursor = chunks.touch_cursor();
         // An aliased map lists a chunk under keys other than the one it is written at.
@@ -600,7 +601,7 @@ impl Game<'_> {
             && !chunks.alias().is_some()
             && let Some(mut touched) = chunks.touched_since(was_cursor)
         {
-            let levels = self.tickets.levels();
+            let levels = self.chunk_activity.tickets.levels();
             // Past one key a listed chunk, making the list again is the cheaper way.
             let mut left = list.chunks.len();
             if touched.all(|&(x, z)| {
@@ -620,22 +621,21 @@ impl Game<'_> {
     }
     /// Track which chunks are ticking (Ticks needs chunk load/unload).
     pub(super) fn sync_tick_chunks(&mut self) {
-        if !self.tick_chunks.synchronize(&self.world.chunks) {
+        if !self.chunk_activity.ticking.synchronize(&self.world.chunks) {
             return;
         }
         // Move only the added/returned keys out so registration can borrow all of Game.
-        let added = self.tick_chunks.take_added();
-        let returned = self.tick_chunks.take_returned();
+        let added = self.chunk_activity.ticking.take_added();
+        let returned = self.chunk_activity.ticking.take_returned();
         for &key in &added {
             self.register_chunk_ticks(key);
         }
         for &key in &returned {
             self.register_returned_chunk_ticks(key);
         }
-        for &key in self.tick_chunks.removed() {
-            self.random_tick_sections.remove(&key);
-            self.portals.sections.remove(&key);
-            self.portals.travel_sections.remove(&key);
+        for &key in self.chunk_activity.ticking.removed() {
+            self.chunk_activity.random_sections.remove(&key);
+            self.portals.level.forget_chunk(&key);
             self.tick_scratch.sensing_sections.remove(&key);
             self.tick_scratch.dripleaf_sections.remove(&key);
             self.end.gateway_sections.remove(&key);
@@ -644,7 +644,9 @@ impl Game<'_> {
             self.block_ticks
                 .comparator_outputs
                 .retain(|p, _| (p.x >> 4, p.z >> 4) != key);
-            self.hoppers.retain(|p, _| (p.0 >> 4, p.2 >> 4) != key);
+            self.block_activity
+                .hoppers
+                .retain(|p, _| (p.0 >> 4, p.2 >> 4) != key);
             // Its moving pistons were saved with it and load back with it.
             self.block_ticks
                 .moving_pistons
@@ -654,8 +656,8 @@ impl Game<'_> {
             // `ChunkAccess.inhabitedTime` field lifetime.
             self.world.inhabited.remove(&key);
         }
-        self.tick_chunks.recycle_added(added);
-        self.tick_chunks.recycle_returned(returned);
+        self.chunk_activity.ticking.recycle_added(added);
+        self.chunk_activity.ticking.recycle_returned(returned);
     }
 
     /// `ServerLevel.tick`: moving block entities push after entity travel.

@@ -182,7 +182,7 @@ impl Game<'_> {
             }
         }
         self.block_ticks = Ticks::new(0);
-        self.tick_chunks.clear();
+        self.chunk_activity.ticking.clear();
         self.sync_tick_chunks();
         self.mobs.clear();
         self.dragon.discard();
@@ -201,7 +201,7 @@ impl Game<'_> {
         self.orbs.clear();
         self.falling.clear();
         // Hopper cooldowns of an earlier case.
-        self.hoppers.clear();
+        self.block_activity.hoppers.clear();
         self.ui.rules = Default::default();
         self.dim = super::Dim::Overworld;
         self.respawn_config = None;

@@ -337,7 +337,7 @@ impl Game<'_> {
         }
         self.global_level_event_sound(id, pos);
         if self.audio.capture.is_some() {
-            self.level_outbox
+            self.hub_outbox
                 .global_events
                 .push((self.dim.id(), id, pos, data));
         }

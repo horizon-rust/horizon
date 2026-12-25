@@ -263,7 +263,7 @@ fn native_tick_publishes_or_rejects_item_proposals_with_writeback() {
                 game.world.modified.clear();
                 if matches!(case.as_str(), "scheduled" | "disabled" | "sleep") {
                     use horizon_client::block_entities::Ticking;
-                    game.tickets.update(None);
+                    game.chunk_activity.tickets.update(None);
                     let mut states = vec![Ticking::Yes; game.pack.assets.registry.len()];
                     if case == "disabled" {
                         states[state as usize] = Ticking::No;

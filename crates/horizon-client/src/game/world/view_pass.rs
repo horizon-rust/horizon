@@ -38,7 +38,11 @@ impl Game<'_> {
     pub(super) fn run_view_passes(&mut self, ticked: &[Dim], running: bool) -> Result<()> {
         let viewing = self.lan.as_ref().is_some_and(|h| h.hub.viewed.active());
         if !viewing
-            && self.tickets.player_spawn_tickets().is_empty()
+            && self
+                .chunk_activity
+                .tickets
+                .player_spawn_tickets()
+                .is_empty()
             && !self
                 .levels
                 .parked
@@ -59,10 +63,15 @@ impl Game<'_> {
             self.update_world();
             // ServerChunkCache.tick runs the loading tracker while frozen too, but only
             // running ticks count toward ticket expiry. No simulation or level tick hooks.
-            if !self.tickets.player_spawn_tickets().is_empty() {
+            if !self
+                .chunk_activity
+                .tickets
+                .player_spawn_tickets()
+                .is_empty()
+            {
                 if running {
                     let (world, streaming) = (&self.world, &self.streaming);
-                    self.tickets.tick_portal(|ticket| {
+                    self.chunk_activity.tickets.tick_portal(|ticket| {
                         super::timed_ticket_can_expire(world, streaming, ticket)
                     });
                 }

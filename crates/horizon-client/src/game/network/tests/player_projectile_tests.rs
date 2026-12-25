@@ -53,7 +53,7 @@ fn a_guest_pearl_landing_on_a_teammate_takes_only_its_thrower() {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            game.tickets.add_ender_pearl((0, 0));
+            game.chunk_activity.tickets.add_ender_pearl((0, 0));
             game.update_chunk_tickets();
             let start = Vec3::new(8.0, 64.0, 5.0);
             let mut body = PlayerMotion::new(game.motion, start).unwrap();
@@ -153,7 +153,7 @@ fn pearls_and_wind_charges_collide_with_guests() {
             (0, 0),
             std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
         );
-        game.tickets.add_ender_pearl((0, 0));
+        game.chunk_activity.tickets.add_ender_pearl((0, 0));
         game.update_chunk_tickets();
         for (conn, x) in [(12, 1.0), (13, 8.0)] {
             let at = Vec3::new(x, 64.0, 5.0);

@@ -1874,7 +1874,7 @@ impl<'a> Game<'a> {
         scratch: &mut SpawnScratch,
     ) -> i32 {
         let tickets = self.streaming.mod_tickets();
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         scratch.collect(
             players,
             |chunk| {
@@ -1936,7 +1936,8 @@ impl<'a> Game<'a> {
         move |cx, cz| {
             self.world.chunks.contains_key(&(cx, cz))
                 && (!extended
-                    || self.tickets.loading_level(cx, cz) <= horizon_client::ticket_levels::FULL)
+                    || self.chunk_activity.tickets.loading_level(cx, cz)
+                        <= horizon_client::ticket_levels::FULL)
         }
     }
     /// The per-category counts `NaturalSpawner.createState` records in
@@ -2084,7 +2085,7 @@ impl<'a> Game<'a> {
         {
             let last_state = (spawnable, self.natural_category_counts());
             if thundering {
-                let levels = self.tickets.levels();
+                let levels = self.chunk_activity.tickets.levels();
                 let chunks: Vec<(i32, i32)> = scratch
                     .candidates
                     .iter()
@@ -2186,7 +2187,7 @@ impl<'a> Game<'a> {
                     parallel::commit(&level, state, proposed, &mut pending);
                 }
                 if lanes.is_none() {
-                    let levels = thundering.then(|| self.tickets.levels());
+                    let levels = thundering.then(|| self.chunk_activity.tickets.levels());
                     // `ServerChunkCache.tickSpawningChunk`: for each shuffled chunk,
                     // roll thunder first (only random-ticking chunks), then run that
                     // chunk's spawn attempts, sharing the level's random stream. On a
@@ -2612,7 +2613,7 @@ mod tests {
                     game.world.chunks.insert((x, z), Arc::new(chunk));
                 }
             }
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap());
             game.border.set_center([8.0, 8.0]);
             game.border.set_size(2.0);
@@ -2710,7 +2711,7 @@ mod tests {
                     game.world.chunks.insert((x, z), Arc::new(chunk));
                 }
             }
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap());
             let mut scratch = SpawnScratch::default();
             let spawnable = game.spawning_chunks(&game.level_players(), &mut scratch);
@@ -2808,7 +2809,7 @@ mod tests {
                     }
                 }
             }
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap());
             game.world.weather = horizon_client::world::Weather {
                 clear_time: 0,

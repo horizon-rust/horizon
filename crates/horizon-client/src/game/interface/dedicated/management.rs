@@ -994,7 +994,7 @@ mod tests {
             .unwrap(),
         );
         game.update_chunk_tickets();
-        let tickets = game.tickets.levels();
+        let tickets = game.chunk_activity.tickets.levels();
         assert!(tickets.in_entity_ticking_range(1, 0));
         assert!(
             !tickets.in_entity_ticking_range(2, 0),

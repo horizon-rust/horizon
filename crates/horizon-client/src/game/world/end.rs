@@ -268,27 +268,30 @@ pub(super) fn end_arrival_transition(
 /// travellers arrive and the source owner applies the propagated `exit_portal` update.
 pub(super) const RESOLVED_EXIT_TTL: u16 = 40;
 
+/// Travellers and the chunks their exits keep loaded move with the level,
+/// including levels other than the End. The player cooldown stays with the game.
 #[derive(Default)]
-pub(super) struct EndState {
-    /// Ticks until the player can use a gateway again (TheEndGatewayBlockEntity cooldown).
-    gateway_cooldown: u32,
-    /// Gateway travel belongs to this level's entities, like their portal
-    /// states (`Entity.portalProcess`); `Game::swap_level` moves these four
-    /// with the level, so a gateway outside the End keeps its own travellers.
-    pub(in crate::game) gateways: HashMap<u32, horizon_client::end_gateway::Traveller>,
+pub(super) struct GatewayTravel {
+    pub(super) gateways: HashMap<u32, horizon_client::end_gateway::Traveller>,
     /// The entities that went through a gateway, waiting for its exit.
     pub(super) arrivals: Vec<GatewayArrival>,
     /// The chunks kept loaded for those arrivals.
     pub(super) areas: Vec<(i32, i32)>,
+    /// `Entity.placePortalTicket` of the pearls that came out of a gateway:
+    /// the chunk each landed in, kept loaded for the ticks left of its
+    /// `TicketType.PORTAL`, so that it can come down and take its owner there.
+    pub(super) tickets: Vec<((i32, i32), u32)>,
+}
+#[derive(Default)]
+pub(super) struct EndState {
+    /// Ticks until the player can use a gateway again (TheEndGatewayBlockEntity cooldown).
+    gateway_cooldown: u32,
+    pub(super) travel: GatewayTravel,
     /// Every candidate chunk an exit search has tested
     /// (`findExitPortalXZPosTentative`), by the gateway whose exit it looks
     /// for: kept loaded with the areas until no traveller waits for that
     /// gateway, so that a retry never finds an earlier candidate unloaded.
     search: Vec<([i32; 3], Vec<(i32, i32)>)>,
-    /// `Entity.placePortalTicket` of the pearls that came out of a gateway:
-    /// the chunk each landed in, kept loaded for the ticks left of its
-    /// `TicketType.PORTAL`, so that it can come down and take its owner there.
-    pub(super) tickets: Vec<((i32, i32), u32)>,
     /// The Overworld generator, for stronghold positions (ServerLevel.findNearestMapStructure).
     locator: std::sync::Mutex<Option<Arc<VanillaTerrain>>>,
     /// Thrown eyes of ender in flight.
@@ -465,8 +468,8 @@ impl EndState {
         moved_ids: &horizon_core::fast_hash::FxHashSet<u32>,
         owns_chunk: impl Fn((i32, i32)) -> bool,
     ) {
-        let mut kept_arrivals = Vec::with_capacity(self.arrivals.len());
-        for arrival in std::mem::take(&mut self.arrivals) {
+        let mut kept_arrivals = Vec::with_capacity(self.travel.arrivals.len());
+        for arrival in std::mem::take(&mut self.travel.arrivals) {
             let moves = match &arrival.traveller {
                 Arriving::Live(id) => moved_ids.contains(id),
                 Arriving::Pearl(p) => owns_chunk((
@@ -476,30 +479,30 @@ impl EndState {
             };
             if moves {
                 if let Arriving::Pearl(p) = &arrival.traveller
-                    && let Some(t) = self.gateways.remove(&p.id)
+                    && let Some(t) = self.travel.gateways.remove(&p.id)
                 {
-                    dest.gateways.insert(p.id, t);
+                    dest.travel.gateways.insert(p.id, t);
                 }
-                dest.arrivals.push(arrival);
+                dest.travel.arrivals.push(arrival);
             } else {
                 kept_arrivals.push(arrival);
             }
         }
-        self.arrivals = kept_arrivals;
+        self.travel.arrivals = kept_arrivals;
         for &id in moved_ids {
-            if let Some(t) = self.gateways.remove(&id) {
-                dest.gateways.insert(id, t);
+            if let Some(t) = self.travel.gateways.remove(&id) {
+                dest.travel.gateways.insert(id, t);
             }
         }
-        let mut kept_tickets = Vec::with_capacity(self.tickets.len());
-        for (chunk, ticks) in std::mem::take(&mut self.tickets) {
+        let mut kept_tickets = Vec::with_capacity(self.travel.tickets.len());
+        for (chunk, ticks) in std::mem::take(&mut self.travel.tickets) {
             if owns_chunk(chunk) {
-                dest.tickets.push((chunk, ticks));
+                dest.travel.tickets.push((chunk, ticks));
             } else {
                 kept_tickets.push((chunk, ticks));
             }
         }
-        self.tickets = kept_tickets;
+        self.travel.tickets = kept_tickets;
         let mut kept_search = Vec::with_capacity(self.search.len());
         for (gateway, chunks) in std::mem::take(&mut self.search) {
             if owns_chunk((gateway[0] >> 4, gateway[2] >> 4)) {
@@ -538,23 +541,23 @@ impl EndState {
         ids: &horizon_core::fast_hash::FxHashSet<u32>,
     ) -> Vec<GatewayArrival> {
         let mut taken = Vec::new();
-        let mut kept = Vec::with_capacity(self.arrivals.len());
-        for arrival in std::mem::take(&mut self.arrivals) {
+        let mut kept = Vec::with_capacity(self.travel.arrivals.len());
+        for arrival in std::mem::take(&mut self.travel.arrivals) {
             if matches!(arrival.traveller, Arriving::Live(id) if ids.contains(&id)) {
                 taken.push(arrival);
             } else {
                 kept.push(arrival);
             }
         }
-        self.arrivals = kept;
+        self.travel.arrivals = kept;
         taken
     }
     /// Absorbs gateway travel, exit search, ticket and pending-gateway state back from a
     /// returning or merged region.
     pub(super) fn take_region_state_back(&mut self, from: &mut Self) {
-        self.gateways.extend(from.gateways.drain());
-        self.arrivals.append(&mut from.arrivals);
-        self.tickets.append(&mut from.tickets);
+        self.travel.gateways.extend(from.travel.gateways.drain());
+        self.travel.arrivals.append(&mut from.travel.arrivals);
+        self.travel.tickets.append(&mut from.travel.tickets);
         self.eyes.append(&mut from.eyes);
         for (gateway, chunks) in from.search.drain(..) {
             if let Some((_, existing)) = self.search.iter_mut().find(|(g, _)| *g == gateway) {
@@ -578,7 +581,7 @@ impl EndState {
                 .and_modify(|(_, existing_ttl)| *existing_ttl = (*existing_ttl).max(ttl))
                 .or_insert((exit, ttl));
         }
-        from.areas.clear();
+        from.travel.areas.clear();
     }
     /// Decrements `resolved_exits` TTLs by one tick and drops expired entries.
     pub(super) fn tick_resolved_exits(&mut self) {
@@ -594,11 +597,11 @@ impl EndState {
     /// Clears all per-level/per-region End state when returning a game to the spare pool.
     pub(super) fn clear_region_state(&mut self) {
         self.gateway_cooldown = 0;
-        self.gateways.clear();
-        self.arrivals.clear();
-        self.areas.clear();
+        self.travel.gateways.clear();
+        self.travel.arrivals.clear();
+        self.travel.areas.clear();
         self.search.clear();
-        self.tickets.clear();
+        self.travel.tickets.clear();
         self.eyes.clear();
         self.pending_gateways.clear();
         self.resolved_exits.clear();
@@ -1447,9 +1450,9 @@ impl Game<'_> {
             job => job,
         };
         if let Some(c) = job.source_chunk()
-            && !self.end.areas.contains(&c)
+            && !self.end.travel.areas.contains(&c)
         {
-            self.end.areas.push(c);
+            self.end.travel.areas.push(c);
             self.streaming.extra.push((c, 1));
         }
         let destination = match job {
@@ -2178,6 +2181,7 @@ impl Game<'_> {
             }
             let delay = self.dimension_changing_delay(id);
             self.end
+                .travel
                 .gateways
                 .entry(id)
                 .or_default()
@@ -2241,8 +2245,8 @@ impl Game<'_> {
     /// `Entity.getPortalCooldown` of an ender pearl: an End gateway keeps its
     /// own count, the other portals the level's portal state (zero when it has none).
     pub(super) fn pearl_portal_cooldown(&self, id: u32) -> i32 {
-        self.end.gateways.get(&id).map_or_else(
-            || horizon_client::nether_portal::portal_cooldown(&self.portals.entities, id),
+        self.end.travel.gateways.get(&id).map_or_else(
+            || horizon_client::nether_portal::portal_cooldown(&self.portals.level.entities, id),
             |t| t.cooldown(),
         )
     }
@@ -2255,7 +2259,7 @@ impl Game<'_> {
 
     fn handle_end_gateway_portals_phase(&mut self, after_move: bool) {
         // Nobody in a gateway: nothing to look up.
-        if self.remote.is_some() || self.end.gateways.is_empty() {
+        if self.remote.is_some() || self.end.travel.gateways.is_empty() {
             return;
         }
         // `handlePortal` runs in the entity's tick: one past the simulation
@@ -2292,11 +2296,14 @@ impl Game<'_> {
         let mut present: std::collections::HashSet<u32> =
             ids.iter().map(|(id, _, _)| *id).collect();
         // A pearl waiting for its exit keeps its portal cooldown.
-        present.extend(self.end.arrivals.iter().map(|a| match &a.traveller {
+        present.extend(self.end.travel.arrivals.iter().map(|a| match &a.traveller {
             Arriving::Pearl(p) => p.id,
             Arriving::Live(id) => *id,
         }));
-        self.end.gateways.retain(|id, _| present.contains(id));
+        self.end
+            .travel
+            .gateways
+            .retain(|id, _| present.contains(id));
         let mut leaving: Vec<(u32, BlockPos)> = Vec::new();
         for (id, allowed, ticking) in ids {
             if !ticking {
@@ -2304,7 +2311,7 @@ impl Game<'_> {
             }
             // Only an entity in a gateway has a state: skip the others before
             // the per-id lookups below, which walk the entity lists.
-            if !self.end.gateways.contains_key(&id) {
+            if !self.end.travel.gateways.contains_key(&id) {
                 continue;
             }
             let is_pearl = self
@@ -2316,7 +2323,7 @@ impl Game<'_> {
                 continue;
             }
             let delay = self.dimension_changing_delay(id);
-            let Some(state) = self.end.gateways.get_mut(&id) else {
+            let Some(state) = self.end.travel.gateways.get_mut(&id) else {
                 continue;
             };
             // The End gateway has no transition time (Portal.getPortalTransitionTime).
@@ -2324,7 +2331,7 @@ impl Game<'_> {
                 leaving.push((id, entry));
             }
             if state.is_done() {
-                self.end.gateways.remove(&id);
+                self.end.travel.gateways.remove(&id);
             }
         }
         for (id, entry) in leaving {
@@ -2357,7 +2364,7 @@ impl Game<'_> {
                 target,
             };
             if let Some(waiting) = self.arrive_through_gateway(arrival) {
-                self.end.arrivals.push(waiting);
+                self.end.travel.arrivals.push(waiting);
             }
             return;
         }
@@ -2375,7 +2382,7 @@ impl Game<'_> {
             };
             // It is at the exit before it moves this tick, once that has loaded.
             if let Some(waiting) = self.arrive_through_gateway(arrival) {
-                self.end.arrivals.push(waiting);
+                self.end.travel.arrivals.push(waiting);
             }
         }
     }
@@ -2386,9 +2393,9 @@ impl Game<'_> {
         if self.remote.is_some() {
             return Ok(());
         }
-        for arrival in std::mem::take(&mut self.end.arrivals) {
+        for arrival in std::mem::take(&mut self.end.travel.arrivals) {
             if let Some(waiting) = self.arrive_through_gateway(arrival) {
-                self.end.arrivals.push(waiting);
+                self.end.travel.arrivals.push(waiting);
             }
         }
         Ok(())
@@ -2443,8 +2450,8 @@ impl Game<'_> {
             Arriving::Pearl(mut pearl) => {
                 horizon_client::end_gateway::place_pearl(&mut pearl, at);
                 // ThrownEnderpearl.teleport: placePortalTicket where it came out.
-                self.end.tickets.retain(|(c, _)| *c != key);
-                self.end.tickets.push((key, PORTAL_TICKET));
+                self.end.travel.tickets.retain(|(c, _)| *c != key);
+                self.end.travel.tickets.push((key, PORTAL_TICKET));
                 self.add_projectile(*pearl);
             }
         }
@@ -2455,7 +2462,7 @@ impl Game<'_> {
     /// areas a server keeps around its players.
     pub(super) fn keep_gateway_destinations(&mut self) {
         let in_end = self.dim == Dim::End;
-        let areas = &self.end.areas;
+        let areas = &self.end.travel.areas;
         // The exit searches' chunks are End chunks, asked for in the End's ticks.
         let searched =
             |c: &(i32, i32)| in_end && self.end.search.iter().any(|(_, s)| s.contains(c));
@@ -2466,6 +2473,7 @@ impl Game<'_> {
             // A search's chunks are released once no traveller waits for its gateway.
             let waiting: Vec<[i32; 3]> = self
                 .end
+                .travel
                 .arrivals
                 .iter()
                 .map(|a| a.job)
@@ -2479,21 +2487,22 @@ impl Game<'_> {
         }
         // The pearls' portal tickets hold their chunks, and run out there
         // (TicketType.PORTAL's timeout).
-        self.end.tickets.retain_mut(|(_, ticks)| {
+        self.end.travel.tickets.retain_mut(|(_, ticks)| {
             *ticks = ticks.saturating_sub(1);
             *ticks > 0
         });
         self.end.tick_resolved_exits();
         let mut areas = Vec::new();
-        let arrivals = self.end.arrivals.iter().map(|a| {
+        let arrivals = self.end.travel.arrivals.iter().map(|a| {
             (
                 (a.target.x.floor() as i32) >> 4,
                 (a.target.z.floor() as i32) >> 4,
             )
         });
-        let tickets = self.end.tickets.iter();
+        let tickets = self.end.travel.tickets.iter();
         let sources: Vec<(i32, i32)> = self
             .end
+            .travel
             .arrivals
             .iter()
             .filter_map(|a| a.job.source_chunk())
@@ -2516,7 +2525,7 @@ impl Game<'_> {
                 self.streaming.extra.push((c, 1));
             }
         }
-        self.end.areas = areas;
+        self.end.travel.areas = areas;
     }
 }
 
@@ -2571,7 +2580,7 @@ mod tests {
             // gateway traveller's, not the level's portal state.
             assert!(!pearl.set_portal_cooldown(game, 40));
             assert_eq!(pearl.portal_cooldown(game), Some(0));
-            let traveller = game.end.gateways.entry(id).or_default();
+            let traveller = game.end.travel.gateways.entry(id).or_default();
             traveller.enter(BlockPos::new(0, 64, 0));
             assert!(traveller.travel(true).is_some());
             assert_eq!(pearl.portal_cooldown(game), Some(300));
@@ -2794,9 +2803,11 @@ mod tests {
         assert_eq!(dest.eye_positions().count(), 0);
 
         // take_live_arrivals extracts only matching Arriving::Live entries.
-        src.arrivals
+        src.travel
+            .arrivals
             .push(GatewayArrival::live_for_test(30, [10, 70, 10]));
-        src.arrivals
+        src.travel
+            .arrivals
             .push(GatewayArrival::live_for_test(31, [20, 70, 20]));
         let mut ids = horizon_core::fast_hash::FxHashSet::default();
         ids.insert(30);
@@ -2809,7 +2820,8 @@ mod tests {
             vec![30]
         );
         assert_eq!(
-            src.arrivals
+            src.travel
+                .arrivals
                 .iter()
                 .filter_map(GatewayArrival::live_id)
                 .collect::<Vec<_>>(),

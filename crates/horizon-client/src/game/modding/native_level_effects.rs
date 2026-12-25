@@ -769,7 +769,7 @@ mod tests {
             assert!(game.creatures.lan_sounds.is_empty());
             assert!(game.creatures.lan_particles.is_empty());
             assert!(game.level_outbox.events.is_empty());
-            assert!(game.level_outbox.global_events.is_empty());
+            assert!(game.hub_outbox.global_events.is_empty());
             assert!(game.level_outbox.entity_events.is_empty());
             assert!(packets(&rx).is_empty());
             // Aborted PlayerRef::play_sound must not have advanced world.random.
@@ -826,7 +826,7 @@ mod tests {
             assert!(game.creatures.lan_sounds.is_empty());
             assert!(game.creatures.lan_particles.is_empty());
             assert!(game.level_outbox.events.is_empty());
-            assert!(game.level_outbox.global_events.is_empty());
+            assert!(game.hub_outbox.global_events.is_empty());
             assert!(game.level_outbox.entity_events.is_empty());
             assert!(packets(&rx).is_empty());
 
@@ -854,7 +854,7 @@ mod tests {
             assert_eq!(game.level_outbox.events.len(), 1);
             assert_eq!(game.level_outbox.events[0].kind, 1500);
             assert_eq!(
-                game.level_outbox.global_events,
+                game.hub_outbox.global_events,
                 [("minecraft:overworld", 1023, [1, 64, 2], 0)]
             );
             assert_eq!(game.queued_entity_packets(), [(10, 3)]);
@@ -870,7 +870,7 @@ mod tests {
             // Global level event with global_sound_events = false also defers and falls back
             // to a plain level event on commit.
             game.level_outbox.events.clear();
-            game.level_outbox.global_events.clear();
+            game.hub_outbox.global_events.clear();
             assert!(
                 game.ui
                     .rules
@@ -879,9 +879,9 @@ mod tests {
             let local_global = game.transaction_open();
             assert!(game.level_global_level_event(level, 1028, [4, 64, 5], 0));
             assert!(game.level_outbox.events.is_empty());
-            assert!(game.level_outbox.global_events.is_empty());
+            assert!(game.hub_outbox.global_events.is_empty());
             game.transaction_close(&local_global, true);
-            assert!(game.level_outbox.global_events.is_empty());
+            assert!(game.hub_outbox.global_events.is_empty());
             assert_eq!(game.level_outbox.events.len(), 1);
             assert_eq!(game.level_outbox.events[0].kind, 1028);
             assert_eq!(game.level_outbox.events[0].pos, [4, 64, 5]);

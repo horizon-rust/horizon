@@ -155,20 +155,22 @@ fn game_gateway_phases() -> [[i32; 2]; 4] {
         game.creatures.projectiles[0].kind,
         ProjectileKind::EnderPearl
     ));
-    game.tickets.update(Some(crate::ticket_levels::Sources {
-        forced: vec![(0, 0)],
-        ..Default::default()
-    }));
+    game.chunk_activity
+        .tickets
+        .update(Some(crate::ticket_levels::Sources {
+            forced: vec![(0, 0)],
+            ..Default::default()
+        }));
     assert!(game.entity_ticking_area()(4, 4));
     for &id in &ids {
         let mut state = Traveller::default();
         state.set_cooldown(5);
-        game.end.gateways.insert(id, state);
+        game.end.travel.gateways.insert(id, state);
     }
     let counters = |game: &Game| {
         [
-            game.end.gateways[&ids[0]].cooldown(),
-            game.end.gateways[&ids[1]].cooldown(),
+            game.end.travel.gateways[&ids[0]].cooldown(),
+            game.end.travel.gateways[&ids[1]].cooldown(),
         ]
     };
     let mut rows = [[0; 2]; 4];
@@ -180,7 +182,7 @@ fn game_gateway_phases() -> [[i32; 2]; 4] {
         rows[tick * 2 + 1] = counters(&game);
         assert_eq!(rows[tick * 2 + 1], [4 - tick as i32, 4 - tick as i32]);
     }
-    assert!(game.end.arrivals.is_empty());
+    assert!(game.end.travel.arrivals.is_empty());
     assert_eq!(game.creatures.projectiles.len(), 1);
     rows
 }

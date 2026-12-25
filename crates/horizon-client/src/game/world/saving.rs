@@ -247,7 +247,7 @@ impl Game<'_> {
     pub(super) fn save_chunk_tickets(&self) -> Result<()> {
         // A portal's ticket is held by the region that owns its ground; one the server has for that ground too
         // waits for the region to take it.
-        let mut portal = self.tickets.portal_tickets().to_vec();
+        let mut portal = self.chunk_activity.tickets.portal_tickets().to_vec();
         for slot in self
             .regions
             .resident

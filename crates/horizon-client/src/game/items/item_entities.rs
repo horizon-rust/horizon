@@ -1872,7 +1872,7 @@ mod orb_pickup_tests {
 
         // Orb 12 joined first and now enters the section where orb 11 already waits.
         game.load_ticking_neighbourhood(1, 0);
-        game.tickets.update(None);
+        game.chunk_activity.tickets.update(None);
         game.begin_ordered_ticks();
         game.run_ordered_ticks(horizon_client::join_seq::JoinSeq::MAX, false)
             .unwrap();

@@ -104,7 +104,13 @@ impl RaidLevel for Lvl<'_, '_> {
     /// `ServerLevel.isPositionEntityTicking`: a loaded chunk whose entities
     /// tick (`canPositionTick`) in entity ticking range, not merely loaded.
     fn is_position_entity_ticking(&self, p: [i32; 3]) -> bool {
-        self.has_chunk_at(p) && self.game.tickets.levels().entity_ticking_at(p[0], p[2])
+        self.has_chunk_at(p)
+            && self
+                .game
+                .chunk_activity
+                .tickets
+                .levels()
+                .entity_ticking_at(p[0], p[2])
     }
     fn ravager_can_spawn(&self, [x, y, z]: [i32; 3]) -> bool {
         let g = self.game;
@@ -1814,7 +1820,7 @@ mod entity_ticking_tests {
                 .insert((6, 0), Arc::new(Chunk::empty(6, 0)));
             // A player in chunk (0, 0) with a simulation distance of 5: chunk
             // (6, 0) is loaded but its entities do not tick.
-            game.tickets.update(Some(Sources {
+            game.chunk_activity.tickets.update(Some(Sources {
                 players: vec![(0, 0)],
                 view_distance: 10,
                 simulation_distance: 5,

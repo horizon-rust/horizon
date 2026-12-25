@@ -1856,7 +1856,7 @@ mod tests {
             t.velocity = Vec3::new(4.0, 0.0, 0.0);
             game.tridents.push(t);
             // The forced chunk ticks entities once its ticket is applied.
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.tick_tridents();
             assert!(observed.hits.lock().unwrap().is_empty());
             let t = &game.tridents[0];
@@ -1889,7 +1889,7 @@ mod tests {
             t.velocity = Vec3::new(4.0, 0.0, 0.0);
             game.tridents.push(t);
             // The forced chunk ticks entities once its ticket is applied.
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.tick_tridents();
             assert_eq!(game.mobs[0].health, health, "no hit through the border");
             let t = &game.tridents[0];
@@ -1924,7 +1924,7 @@ mod tests {
             t.velocity = Vec3::new(4.0, 0.0, 2.0);
             game.tridents.push(t);
             // The forced chunk ticks entities once its ticket is applied.
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.tick_tridents();
             assert_eq!(game.mobs[0].health, health, "no hit through the border");
             let t = &game.tridents[0];
@@ -1953,7 +1953,7 @@ mod tests {
             let dripstone = registry.default_state("minecraft:pointed_dripstone");
             let dripstone = dripstone.unwrap();
             // The forced chunk ticks entities once its ticket is applied.
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             for (mode, speed, far, breaks) in [
                 (SURVIVAL, 1.0, false, true),
                 (SURVIVAL, 0.5, false, false),
@@ -2014,7 +2014,7 @@ mod tests {
             t.velocity = Vec3::new(4.0, 0.0, 0.0);
             game.tridents.push(t);
             // The forced chunk ticks entities once its ticket is applied.
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.tick_tridents();
             assert_eq!(game.mobs[0].health, health, "no hit through the block");
             let t = &game.tridents[0];
@@ -2059,7 +2059,7 @@ mod tests {
             (t.loyalty, t.dealt_damage) = (3, true);
             t.owner_uuid = Some(uuid);
             game.tridents.push(t);
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.tick_tridents();
             assert!(game.tridents.is_empty(), "discarded at the owner's eye");
         });
@@ -2157,7 +2157,7 @@ mod tests {
                 t.velocity = Vec3::new(1.0, 0.0, 0.0);
                 t.owner_uuid = game.level.player_uuid;
                 game.tridents.push(t);
-                game.tickets.update(None);
+                game.chunk_activity.tickets.update(None);
                 game.tick_tridents();
             };
             // Stock Fire Aspect: indirect, so its requirement refuses it.
@@ -2209,7 +2209,7 @@ mod tests {
             t.velocity = Vec3::new(1.0, 0.0, 0.0);
             t.owner_uuid = None;
             game.tridents.push(t);
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.tick_tridents();
             let victim = &game.mobs[0];
             assert!(victim.health < 10.0, "the hit itself landed");
@@ -2353,7 +2353,7 @@ mod tests {
                 t.velocity = Vec3::new(1.0, 0.0, 0.0);
                 t.owner_uuid = owner;
                 game.tridents.push(t);
-                game.tickets.update(None);
+                game.chunk_activity.tickets.update(None);
                 game.tick_tridents();
             };
             let mob_health = |game: &super::Game<'_>, id: u32| {
@@ -2768,7 +2768,7 @@ mod tests {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             // The other guest stands away from the flight.
             let hub = &mut game.lan.as_mut().unwrap().hub;
             hub.update_guest(13, |g| g.position = [12.0, 64.0, 12.0])

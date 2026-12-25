@@ -569,13 +569,13 @@ mod tests {
             let level = game.level(game.dim.id()).unwrap();
             let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
             game.audio.capture = Some(Vec::new());
-            game.level_outbox.global_events.clear();
+            game.hub_outbox.global_events.clear();
             game.level_outbox.events.clear();
 
             // An End portal opening: one packet with the global flag for every player.
             assert!(level.global_level_event(game, 1038, [10, 64, -3], 0));
             assert_eq!(
-                game.level_outbox.global_events,
+                game.hub_outbox.global_events,
                 [("minecraft:overworld", 1038, [10, 64, -3], 0)]
             );
             assert!(
@@ -588,16 +588,16 @@ mod tests {
             );
             assert!(!stale.global_level_event(game, 1038, [0, 64, 0], 0));
             assert_eq!(
-                game.level_outbox.global_events.len(),
+                game.hub_outbox.global_events.len(),
                 1,
                 "refusals send nothing"
             );
 
             // ServerLevel.globalLevelEvent without global_sound_events: levelEvent(null, ...).
             assert!(game.ui.rules.set("global_sound_events", Value::Bool(false)));
-            game.level_outbox.global_events.clear();
+            game.hub_outbox.global_events.clear();
             assert!(level.global_level_event(game, 1038, [10, 64, -3], 0));
-            assert!(game.level_outbox.global_events.is_empty());
+            assert!(game.hub_outbox.global_events.is_empty());
             assert_eq!(
                 game.level_outbox.events,
                 [super::super::QueuedLevelEvent {

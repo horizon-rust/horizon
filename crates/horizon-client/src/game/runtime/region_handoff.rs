@@ -230,7 +230,7 @@ impl Game<'_> {
         let Some(mut w) = self.regions.spares.take() else {
             return;
         };
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let ticking = self
             .world
             .chunks

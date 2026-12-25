@@ -55,6 +55,7 @@ impl SignalAccess for ReadLevel<'_, '_> {
     fn shulker_is_closed(&self, pos: BlockPos) -> Option<bool> {
         self.game
             .be_anims
+            .region
             .shulkers
             .get(&[pos.x, pos.y, pos.z])
             .map(|s| s.status == horizon_client::block_entity_anim::ShulkerStatus::Closed)
@@ -62,6 +63,7 @@ impl SignalAccess for ReadLevel<'_, '_> {
     fn shulker_lid_progress(&self, pos: BlockPos) -> Option<f32> {
         self.game
             .be_anims
+            .region
             .shulkers
             .get(&[pos.x, pos.y, pos.z])
             .map(|s| s.progress)
@@ -172,7 +174,7 @@ impl SignalAccess for ReadLevel<'_, '_> {
             &self.game.world,
             self.game.pack.assets.registry,
             self.game.items(),
-            &self.game.lid_openers,
+            &self.game.block_activity.lid_openers,
             pos,
             state,
         )

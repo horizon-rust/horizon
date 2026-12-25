@@ -197,7 +197,7 @@ fn a_guest_ice_ball_respects_host_friendly_fire() {
             (0, 0),
             std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
         );
-        game.tickets.add_ender_pearl((0, 0));
+        game.chunk_activity.tickets.add_ender_pearl((0, 0));
         game.update_chunk_tickets();
         let mut body = PlayerMotion::new(game.motion, Vec3::new(8.0, 64.0, 5.0)).unwrap();
         body.entity_id = 99;

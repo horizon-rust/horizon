@@ -16,7 +16,7 @@ fn vanished_staff_are_excluded_from_the_arena_ticket() {
         game.update_chunk_tickets();
         assert!(!game.fight_has_players());
         assert!(game.fight_players().is_empty());
-        assert!(!game.tickets.levels().entity_ticking(0, 0));
+        assert!(!game.chunk_activity.tickets.levels().entity_ticking(0, 0));
         game.lan
             .as_mut()
             .unwrap()
@@ -25,7 +25,7 @@ fn vanished_staff_are_excluded_from_the_arena_ticket() {
             .unwrap();
         game.update_chunk_tickets();
         assert!(!game.fight_has_players());
-        assert!(!game.tickets.levels().entity_ticking(0, 0));
+        assert!(!game.chunk_activity.tickets.levels().entity_ticking(0, 0));
         let other = PermissionNode::new("other.vanish.see", PermissionValueType::Boolean);
         game.lan
             .as_mut()
@@ -34,7 +34,7 @@ fn vanished_staff_are_excluded_from_the_arena_ticket() {
             .set_node_hidden(12, Some(other));
         game.update_chunk_tickets();
         assert!(game.fight_has_players());
-        assert!(game.tickets.levels().entity_ticking(0, 0));
+        assert!(game.chunk_activity.tickets.levels().entity_ticking(0, 0));
     });
 }
 

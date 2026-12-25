@@ -173,6 +173,7 @@ fn a_joining_guests_pearls_come_back_with_a_ticket() {
 
     assert_eq!(pearls_of(&game, OWNER), vec![[4.5, 101.0, 4.5]]);
     let tickets: Vec<(i32, i32)> = game
+        .chunk_activity
         .tickets
         .ender_pearl_tickets()
         .iter()
@@ -216,15 +217,16 @@ fn a_live_ender_pearl_keeps_refreshing_its_chunk_ticket() {
         Some([7, 7, 7, 1]),
         None,
     );
-    game.tickets.add_ender_pearl(chunk);
+    game.chunk_activity.tickets.add_ender_pearl(chunk);
 
     for _ in 0..45 {
-        game.tickets.tick_portal(|_| true);
+        game.chunk_activity.tickets.tick_portal(|_| true);
         game.update_chunk_tickets();
         game.tick_projectiles_now().unwrap();
     }
 
     let ticket = game
+        .chunk_activity
         .tickets
         .ender_pearl_tickets()
         .iter()
@@ -235,7 +237,10 @@ fn a_live_ender_pearl_keeps_refreshing_its_chunk_ticket() {
         "the live pearl renews on its 39-tick timer, not every tick"
     );
     assert!(
-        game.tickets.levels().entity_ticking(chunk.0, chunk.1),
+        game.chunk_activity
+            .tickets
+            .levels()
+            .entity_ticking(chunk.0, chunk.1),
         "the pearl keeps its chunk ticking beyond the owner's view"
     );
 }
@@ -253,27 +258,29 @@ fn a_resting_pearl_ticket_expires_with_its_remaining_timeout() {
         Some([7, 7, 7, 1]),
         None,
     );
-    game.tickets.add_ender_pearl(chunk);
+    game.chunk_activity.tickets.add_ender_pearl(chunk);
     for _ in 0..30 {
-        game.tickets.tick_portal(|_| true);
+        game.chunk_activity.tickets.tick_portal(|_| true);
         game.update_chunk_tickets();
         game.tick_projectiles_now().unwrap();
     }
     game.creatures.projectiles.clear();
     // The pearl refreshed on its first tick, so 30 ticks later 11 ticks remain.
     for _ in 0..11 {
-        game.tickets.tick_portal(|_| true);
+        game.chunk_activity.tickets.tick_portal(|_| true);
     }
     assert!(
-        game.tickets
+        game.chunk_activity
+            .tickets
             .ender_pearl_tickets()
             .iter()
             .any(|ticket| ticket.chunk == chunk),
         "the ticket stays until its remaining timeout runs out"
     );
-    game.tickets.tick_portal(|_| true);
+    game.chunk_activity.tickets.tick_portal(|_| true);
     assert!(
-        game.tickets
+        game.chunk_activity
+            .tickets
             .ender_pearl_tickets()
             .iter()
             .all(|ticket| ticket.chunk != chunk),
@@ -298,15 +305,16 @@ fn a_pearl_refreshes_its_ticket_when_it_crosses_a_chunk() {
     game.creatures
         .projectiles
         .for_each_mut(|p| p.velocity.x = 0.5);
-    game.tickets.add_ender_pearl(old_chunk);
+    game.chunk_activity.tickets.add_ender_pearl(old_chunk);
     for _ in 0..2 {
-        game.tickets.tick_portal(|_| true);
+        game.chunk_activity.tickets.tick_portal(|_| true);
         game.update_chunk_tickets();
         game.tick_projectiles_now().unwrap();
     }
     let at = game.creatures.projectiles.iter().next().unwrap().position;
     assert_eq!(Game::chunk_of(at), new_chunk);
     let ticket = game
+        .chunk_activity
         .tickets
         .ender_pearl_tickets()
         .iter()
@@ -324,12 +332,13 @@ fn assert_pearl_ticket_refreshed(game: &mut Game<'_>, owner: [i32; 4]) {
         Some([7, 7, 7, 1]),
         None,
     );
-    game.tickets.add_ender_pearl(chunk);
-    game.tickets.tick_portal(|_| true);
+    game.chunk_activity.tickets.add_ender_pearl(chunk);
+    game.chunk_activity.tickets.tick_portal(|_| true);
     game.update_chunk_tickets();
     game.tick_projectiles_now().unwrap();
     assert_eq!(
-        game.tickets
+        game.chunk_activity
+            .tickets
             .ender_pearl_tickets()
             .iter()
             .find(|ticket| ticket.chunk == chunk)
@@ -392,19 +401,20 @@ fn a_late_joining_owner_refreshes_the_loaded_ender_pearl_ticket() {
         .find(|p| p.owner_uuid == Some(OWNER))
         .expect("the pearl loads with its saved owner UUID");
     assert_eq!(loaded.owner, None, "the owner is offline while loading");
-    game.tickets.add_ender_pearl(chunk);
+    game.chunk_activity.tickets.add_ender_pearl(chunk);
 
     for _ in 0..10 {
-        game.tickets.tick_portal(|_| true);
+        game.chunk_activity.tickets.tick_portal(|_| true);
         game.update_chunk_tickets();
         game.tick_projectiles_now().unwrap();
     }
     game.lan.as_mut().unwrap().hub.guests.push(guest);
-    game.tickets.tick_portal(|_| true);
+    game.chunk_activity.tickets.tick_portal(|_| true);
     game.update_chunk_tickets();
     game.tick_projectiles_now().unwrap();
 
     let ticket = game
+        .chunk_activity
         .tickets
         .ender_pearl_tickets()
         .iter()
@@ -445,20 +455,21 @@ fn an_offline_or_unticked_ender_pearl_does_not_refresh_its_ticket() {
         .find(|p| p.owner_uuid == Some(offline_owner))
         .expect("the offline owner's pearl loaded")
         .id;
-    game.tickets.add_ender_pearl(offline_chunk);
-    game.tickets.add_ender_pearl(unticked_chunk);
+    game.chunk_activity.tickets.add_ender_pearl(offline_chunk);
+    game.chunk_activity.tickets.add_ender_pearl(unticked_chunk);
 
     // The first projectile ticks without its owner in the hub. The second
     // belongs to the online guest but falls beyond EntityTickList's cutoff.
     game.ticked_entities_through = offline_id;
     for _ in 0..45 {
-        game.tickets.tick_portal(|_| true);
+        game.chunk_activity.tickets.tick_portal(|_| true);
         game.update_chunk_tickets();
         game.tick_projectiles_now().unwrap();
     }
 
     assert!(
-        game.tickets
+        game.chunk_activity
+            .tickets
             .ender_pearl_tickets()
             .iter()
             .all(|ticket| ticket.chunk != offline_chunk && ticket.chunk != unticked_chunk),

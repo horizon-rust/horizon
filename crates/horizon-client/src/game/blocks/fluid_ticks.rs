@@ -251,7 +251,8 @@ mod tests {
                 }
             }
         }
-        game.tickets
+        game.chunk_activity
+            .tickets
             .update(Some(horizon_client::ticket_levels::Sources {
                 forced: vec![(0, 0)],
                 ..Default::default()

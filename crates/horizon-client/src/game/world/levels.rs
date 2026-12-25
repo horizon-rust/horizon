@@ -16,8 +16,8 @@ use super::commands::Target;
 use super::entity_residency::{define_resident_access, resident_owners};
 use super::{
     Dim, ExperienceOrb, FallingBlock, Game, ItemEntity, Mob, boats, commands,
-    creaking::CreakingState, dragon, fireworks, lightning, machines, minecarts,
-    ominous_item_spawner, persist, raids::Raiding, sculk::SculkState, tnt, trident,
+    creaking::CreakingState, dragon, fireworks, lightning, minecarts, ominous_item_spawner,
+    persist, raids::Raiding, sculk::SculkState, tnt, trident,
 };
 use horizon_client::join_seq::{
     Joined,
@@ -28,8 +28,7 @@ use horizon_client::join_seq::{
 };
 use horizon_client::spans::time as span;
 use horizon_client::{
-    Result, block_entity_anim::BlockEntityAnims, random_tick_sections::RandomTickSections,
-    save::SaveDir, streaming::Streaming, tick_chunk_membership::TickChunkMembership,
+    Result, block_entity_anim::BlockEntityAnims, save::SaveDir, streaming::Streaming,
     ticket_levels::ChunkTickets, vanillagen::VanillaTerrain, world::World,
 };
 use horizon_core::geometry::Aabb;
@@ -164,27 +163,10 @@ pub(super) struct Parked {
     locator: Option<Arc<VanillaTerrain>>,
     save: Arc<SaveDir>,
     pub(super) block_ticks: Ticks,
-    tick_chunks: TickChunkMembership,
-    tickets: ChunkTickets,
-    /// The warm tier's sweep over this level's columns (`Game::tier_terrain`): its queue, cold
-    /// ages and packed set are this level's coordinates, so they park with it.
-    terrain_tiers: horizon_client::terrain_tiers::TerrainTiers,
-    random_tick_sections: RandomTickSections,
-    postprocess_ready: horizon_client::postprocess_ready::PostprocessReady,
+    chunk_activity: super::world_state::ChunkActivity,
     level_events: Vec<LevelEvent>,
-    /// Entity portal processes and cooldowns belong to this level's entities.
-    pub(super) portal_states: HashMap<u32, horizon_client::nether_portal::PortalState>,
-    /// End gateway travellers and the chunks their exits keep loaded belong to
-    /// this level's entities too (`Game::swap_level`).
-    end_gateways: HashMap<u32, horizon_client::end_gateway::Traveller>,
-    end_arrivals: Vec<super::end::GatewayArrival>,
-    end_areas: Vec<(i32, i32)>,
-    end_tickets: Vec<((i32, i32), u32)>,
-    /// Which of this level's chunks may hold a portal (`Game::find_portals`), kept per level:
-    /// one cache asked by two levels in turn read every palette of both again each tick.
-    pub(super) portal_sections: horizon_client::portal_sections::PortalSections,
-    /// `Portals::travel_sections` of this level.
-    pub(super) travel_sections: horizon_client::portal_sections::PortalSections,
+    pub(super) portals: super::nether_portal::LevelPortals,
+    gateways: super::end::GatewayTravel,
     falling: horizon_client::join_seq::JoinList<Box<FallingBlock>, false>,
     paintings: horizon_client::join_seq::JoinList<horizon_client::entities::Painting>,
     item_frames: horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>,
@@ -208,7 +190,7 @@ pub(super) struct Parked {
     /// their joins (`ordered_tick::TickRestarts`).
     tick_restarts: super::ordered_tick::TickRestarts,
     general: super::general::GeneralStore,
-    hoppers: horizon_client::fast_hash::FxHashMap<(i32, i32, i32), machines::HopperState>,
+    block_activity: super::world_state::BlockActivity,
     pub(super) mobs: horizon_client::join_seq::JoinList<Mob>,
     /// The entity ids of the level's fence knots (`knot_ids`).
     knot_ids: HashMap<[i32; 3], u32>,
@@ -218,12 +200,7 @@ pub(super) struct Parked {
     orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
     orb_grid: crate::game::item_entities::OrbGrid,
     persist: persist::EntityMemory,
-    lectern_pulses: Vec<((i32, i32, i32), i32)>,
-    lid_openers: HashMap<(i32, i32, i32), i32>,
-    lan_events: Vec<super::QueuedLevelEvent>,
-    lan_block_events: Vec<([i32; 3], i32, i32, u32)>,
-    lan_entity_events: Vec<super::QueuedEntityEvent>,
-    lan_critical_hits: Vec<(Option<u32>, i32, bool)>,
+    outbox: super::turn_state::LevelOutbox,
     /// The hub's tracked entities of this level (`LanHost::states`), as its last tick described
     /// them: what its players' moves are checked against before this tick describes them again.
     lan_states: horizon_client::lan::entity::States,
@@ -254,9 +231,8 @@ impl Parked {
         trim_entity_lists!(level, projectiles, knots, general);
         level.block_ticks.trim();
         level.world.block_entities.trim();
-        level.random_tick_sections.trim();
-        level.portal_sections.trim();
-        level.travel_sections.trim();
+        level.chunk_activity.random_sections.trim();
+        level.portals.trim();
     }
     resident_owners!(
         define_resident_access,
@@ -273,7 +249,7 @@ impl Parked {
         self.world
             .chunks
             .contains_key(&chunk)
-            .then_some((&self.tickets, &self.streaming))
+            .then_some((&self.chunk_activity.tickets, &self.streaming))
     }
 
     /// A write reached this level: it is not on its way out, and the idle count starts again
@@ -1092,19 +1068,13 @@ impl Game<'_> {
             locator,
             save,
             block_ticks,
-            tick_chunks: Default::default(),
-            tickets,
-            terrain_tiers: Default::default(),
-            random_tick_sections: Default::default(),
-            postprocess_ready: Default::default(),
+            chunk_activity: super::world_state::ChunkActivity {
+                tickets,
+                ..Default::default()
+            },
             level_events: Vec::new(),
-            portal_states: HashMap::new(),
-            end_gateways: HashMap::new(),
-            end_arrivals: Vec::new(),
-            end_areas: Vec::new(),
-            end_tickets: Vec::new(),
-            portal_sections: Default::default(),
-            travel_sections: Default::default(),
+            portals: Default::default(),
+            gateways: Default::default(),
             falling: Default::default(),
             paintings: Default::default(),
             item_frames: Default::default(),
@@ -1125,7 +1095,7 @@ impl Game<'_> {
             tnts: Default::default(),
             tick_restarts: Default::default(),
             general: Default::default(),
-            hoppers: Default::default(),
+            block_activity: Default::default(),
             mobs: Default::default(),
             knot_ids: HashMap::new(),
             knots: Default::default(),
@@ -1134,12 +1104,7 @@ impl Game<'_> {
             orbs: Default::default(),
             orb_grid: Default::default(),
             persist: Default::default(),
-            lectern_pulses: Vec::new(),
-            lid_openers: HashMap::new(),
-            lan_events: Vec::new(),
-            lan_block_events: Vec::new(),
-            lan_entity_events: Vec::new(),
-            lan_critical_hits: Vec::new(),
+            outbox: Default::default(),
             lan_states: Default::default(),
             anims: Default::default(),
             raiding: Default::default(),
@@ -1347,7 +1312,7 @@ impl Game<'_> {
         // A capped portal no longer contributes any ticking chunks below.
         // Wait for its own FULL destination before announcing server readiness.
         if self.exploits.disable_vanilla_chunk_loaders
-            && self.tickets.timed_tickets().any(|ticket| {
+            && self.chunk_activity.tickets.timed_tickets().any(|ticket| {
                 ticket.level < i32::from(horizon_client::ticket_levels::FULL)
                     && !self.world.chunks.get(&ticket.chunk).is_some_and(|c| c.lit)
             })
@@ -1355,7 +1320,7 @@ impl Game<'_> {
             return false;
         }
         // Forced chunks are checked two chunks out (their ticket block ticks one).
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         self.streaming
             .forced
             .iter()
@@ -1384,19 +1349,10 @@ impl Game<'_> {
         self.share_spawn_conditions();
         swap(&mut self.save, &mut p.save);
         swap(&mut self.block_ticks, &mut p.block_ticks);
-        swap(&mut self.tick_chunks, &mut p.tick_chunks);
-        swap(&mut self.tickets, &mut p.tickets);
-        swap(&mut self.terrain_tiers, &mut p.terrain_tiers);
-        swap(&mut self.random_tick_sections, &mut p.random_tick_sections);
-        swap(&mut self.postprocess_ready, &mut p.postprocess_ready);
+        swap(&mut self.chunk_activity, &mut p.chunk_activity);
         swap(&mut self.level_events, &mut p.level_events);
-        swap(&mut self.portals.entities, &mut p.portal_states);
-        swap(&mut self.end.gateways, &mut p.end_gateways);
-        swap(&mut self.end.arrivals, &mut p.end_arrivals);
-        swap(&mut self.end.areas, &mut p.end_areas);
-        swap(&mut self.end.tickets, &mut p.end_tickets);
-        swap(&mut self.portals.sections, &mut p.portal_sections);
-        swap(&mut self.portals.travel_sections, &mut p.travel_sections);
+        swap(&mut self.portals.level, &mut p.portals);
+        swap(&mut self.end.travel, &mut p.gateways);
         swap(&mut self.falling, &mut p.falling);
         swap(&mut self.paintings, &mut p.paintings);
         swap(&mut self.item_frames, &mut p.item_frames);
@@ -1416,7 +1372,7 @@ impl Game<'_> {
         swap(&mut self.ominous_spawners, &mut p.ominous_spawners);
         swap(&mut self.tnts, &mut p.tnts);
         swap(&mut self.ordered.restarts, &mut p.tick_restarts);
-        swap(&mut self.hoppers, &mut p.hoppers);
+        swap(&mut self.block_activity, &mut p.block_activity);
         swap(&mut self.mobs, &mut p.mobs);
         swap(&mut self.knot_ids, &mut p.knot_ids);
         swap(&mut self.resident_entities.knots, &mut p.knots);
@@ -1426,29 +1382,8 @@ impl Game<'_> {
         swap(&mut self.orbs, &mut p.orbs);
         swap(&mut self.orb_grid, &mut p.orb_grid);
         swap(&mut self.persist, &mut p.persist);
-        swap(&mut self.lectern_pulses, &mut p.lectern_pulses);
-        swap(&mut self.lid_openers, &mut p.lid_openers);
-        swap(&mut self.level_outbox.events, &mut p.lan_events);
-        swap(&mut self.level_outbox.block_events, &mut p.lan_block_events);
-        swap(
-            &mut self.level_outbox.entity_events,
-            &mut p.lan_entity_events,
-        );
-        swap(
-            &mut self.level_outbox.critical_hits,
-            &mut p.lan_critical_hits,
-        );
-        let (a, b) = (&mut self.be_anims, &mut p.anims);
-        swap(&mut a.chests, &mut b.chests);
-        swap(&mut a.books, &mut b.books);
-        swap(&mut a.shulkers, &mut b.shulkers);
-        swap(&mut a.bells, &mut b.bells);
-        swap(&mut a.conduits, &mut b.conduits);
-        swap(&mut a.skulls, &mut b.skulls);
-        swap(&mut a.pots, &mut b.pots);
-        swap(&mut a.gateways, &mut b.gateways);
-        swap(&mut a.gateway_servers, &mut b.gateway_servers);
-        swap(&mut a.conduit_servers, &mut b.conduit_servers);
+        swap(&mut self.level_outbox, &mut p.outbox);
+        self.be_anims.swap_level(&mut p.anims);
         self.raiding.swap_level(&mut p.raiding);
         self.sculk.swap_level(&mut p.sculk);
         self.creaking.swap_level(&mut p.creaking);
@@ -1610,8 +1545,8 @@ impl Game<'_> {
             if id == root {
                 continue;
             }
-            if let Some(state) = p.portal_states.remove(&id) {
-                self.portals.entities.insert(id, state);
+            if let Some(state) = p.portals.entities.remove(&id) {
+                self.portals.level.entities.insert(id, state);
             }
             let mob = if let Some(index) = p.mobs.iter().position(|m| m.id == id) {
                 Some(p.mobs.remove_for_transfer(index))
@@ -2223,12 +2158,12 @@ impl Game<'_> {
     /// even if the pearl itself is gone.
     pub(super) fn timed_tickets_hold(&self, dim: Dim) -> bool {
         if dim == self.dim {
-            self.tickets.keeps_dimension_active() || !self.end.tickets.is_empty()
+            self.chunk_activity.tickets.keeps_dimension_active()
+                || !self.end.travel.tickets.is_empty()
         } else {
-            self.levels
-                .parked
-                .get(&dim)
-                .is_some_and(|p| p.tickets.keeps_dimension_active() || !p.end_tickets.is_empty())
+            self.levels.parked.get(&dim).is_some_and(|p| {
+                p.chunk_activity.tickets.keeps_dimension_active() || !p.gateways.tickets.is_empty()
+            })
         }
     }
 
@@ -2247,20 +2182,24 @@ impl Game<'_> {
         }
         let dim = Dim::from_name(g.dimension);
         if dim == self.dim {
-            self.tickets.add_player_spawn(g.chunk());
+            self.chunk_activity.tickets.add_player_spawn(g.chunk());
         } else if let Some(level) = self.levels.parked.get_mut(&dim) {
-            level.tickets.add_player_spawn(g.chunk());
+            level.chunk_activity.tickets.add_player_spawn(g.chunk());
         }
     }
 
     pub(super) fn player_spawn_ticket_holds(&self, dim: Dim) -> bool {
         if dim == self.dim {
-            !self.tickets.player_spawn_tickets().is_empty()
+            !self
+                .chunk_activity
+                .tickets
+                .player_spawn_tickets()
+                .is_empty()
         } else {
             self.levels
                 .parked
                 .get(&dim)
-                .is_some_and(|p| !p.tickets.player_spawn_tickets().is_empty())
+                .is_some_and(|p| !p.chunk_activity.tickets.player_spawn_tickets().is_empty())
         }
     }
 
@@ -2287,7 +2226,8 @@ impl Game<'_> {
     /// (`portal_ticket_can_expire`).
     pub(super) fn portal_ticket_areas(&self) -> Vec<((i32, i32), i32)> {
         let block_ticking = i32::from(horizon_client::ticket_levels::BLOCK_TICKING);
-        self.tickets
+        self.chunk_activity
+            .tickets
             .timed_tickets()
             .map(|t| (t.chunk, (block_ticking - t.level).max(1)))
             .collect()
@@ -2297,7 +2237,8 @@ impl Game<'_> {
     /// the chunk (level 30), as `portal_ticket_areas` reaches for a `PORTAL` ticket's.
     pub(super) fn spawn_ticket_areas(&self) -> Vec<((i32, i32), i32)> {
         let block_ticking = i32::from(horizon_client::ticket_levels::BLOCK_TICKING);
-        self.tickets
+        self.chunk_activity
+            .tickets
             .player_spawn_tickets()
             .iter()
             .map(|t| (t.chunk, (block_ticking - t.level).max(1)))
@@ -2333,7 +2274,7 @@ impl Game<'_> {
             self.streaming.extra.clear();
             self.streaming
                 .extra
-                .extend(self.end.areas.iter().map(|&chunk| (chunk, 1)));
+                .extend(self.end.travel.areas.iter().map(|&chunk| (chunk, 1)));
             self.streaming.hold_unknown_tickets();
             self.drain_parked_chunks();
         }
@@ -3122,7 +3063,7 @@ mod tests {
         // Asked as `level_may_hold_portal` asks, counting the palette entries read.
         let reads = |game: &mut Game| {
             let mut reads = 0;
-            game.portals.sections.any(&game.world.chunks, |_| {
+            game.portals.level.sections.any(&game.world.chunks, |_| {
                 reads += 1;
                 false
             });
@@ -3409,16 +3350,16 @@ mod tests {
             commands::server_with_two_operators(dir.path(), &mut resources);
         game.enter_level(Dim::End).unwrap();
         let key = (0, 0);
-        game.end.tickets.push((key, 2));
+        game.end.travel.tickets.push((key, 2));
         game.keep_gateway_destinations();
         game.enter_level(Dim::Overworld).unwrap();
         game.tick_server(true).unwrap();
-        assert_eq!(game.levels.parked[&Dim::End].end_tickets, [(key, 1)]);
-        assert_eq!(game.levels.parked[&Dim::End].end_areas, [key]);
+        assert_eq!(game.levels.parked[&Dim::End].gateways.tickets, [(key, 1)]);
+        assert_eq!(game.levels.parked[&Dim::End].gateways.areas, [key]);
         game.tick_server(false).unwrap();
         let parked = &game.levels.parked[&Dim::End];
-        assert!(parked.end_tickets.is_empty());
-        assert!(parked.end_areas.is_empty());
+        assert!(parked.gateways.tickets.is_empty());
+        assert!(parked.gateways.areas.is_empty());
         assert!(!game.levels_to_tick().contains(&Dim::End));
     }
 
@@ -3468,15 +3409,15 @@ mod tests {
         game.run_view_passes(&[Dim::Overworld], false).unwrap();
         assert_eq!(game.dim, Dim::Nether);
         assert_eq!(game.spawn_ticket_areas(), [((0, 0), 2)]);
-        assert_eq!(game.tickets.loading_level(0, 0), 30);
+        assert_eq!(game.chunk_activity.tickets.loading_level(0, 0), 30);
         for _ in 0..20 {
-            game.tickets.tick_portal(|_| true);
+            game.chunk_activity.tickets.tick_portal(|_| true);
         }
         game.enter_level(Dim::Overworld).unwrap();
         assert!(game.needs_view_pass(Dim::Nether));
         assert!(!game.levels_to_tick().contains(&Dim::Nether));
         game.enter_level(Dim::Nether).unwrap();
-        game.tickets.tick_portal(|_| true);
+        game.chunk_activity.tickets.tick_portal(|_| true);
         assert!(game.spawn_ticket_areas().is_empty());
         game.enter_level(Dim::Overworld).unwrap();
         assert!(!game.levels_to_tick().contains(&Dim::Nether));
@@ -3515,7 +3456,7 @@ mod tests {
             commands::server_with_two_operators(dir.path(), &mut resources);
         game.enter_level(Dim::Nether).unwrap();
         game.streaming = Streaming::new(std::sync::Arc::new(Fails), game.worker_context(), 1);
-        game.tickets.add_player_spawn((100, 100));
+        game.chunk_activity.tickets.add_player_spawn((100, 100));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut passes = 0;
         while game.needs_view_pass(Dim::Nether) {
@@ -4315,9 +4256,9 @@ mod tests {
             assert!(torch_lit(game, &game.world, torch));
             assert_eq!(queued_deadline(game, (0, 0), torch), Some(due));
             for x in [0, 50] {
-                assert_eq!(game.tickets.loading_level(x, 0), FULL);
-                assert!(!game.tickets.levels().block_ticking(x, 0));
-                assert!(!game.tickets.levels().random_ticking(x, 0));
+                assert_eq!(game.chunk_activity.tickets.loading_level(x, 0), FULL);
+                assert!(!game.chunk_activity.tickets.levels().block_ticking(x, 0));
+                assert!(!game.chunk_activity.tickets.levels().random_ticking(x, 0));
                 assert!(!game.entity_ticking_area()(x * 16, 0));
             }
 
@@ -4331,8 +4272,8 @@ mod tests {
             game.update_chunk_tickets();
             game.tick_scheduled().unwrap();
             assert!(!torch_lit(game, &game.world, torch));
-            assert!(game.tickets.levels().entity_ticking(0, 0));
-            assert!(!game.tickets.levels().entity_ticking(50, 0));
+            assert!(game.chunk_activity.tickets.levels().entity_ticking(0, 0));
+            assert!(!game.chunk_activity.tickets.levels().entity_ticking(50, 0));
 
             // Moving away still streams the new view with normal spectator generation disabled.
             assert!(
@@ -4352,15 +4293,15 @@ mod tests {
             assert!(game.streaming.extra.contains(&((-10, 0), 3)));
             assert!(game.streaming.extra.contains(&((50, 0), 3)));
             assert!(!game.streaming.extra.contains(&((0, 0), 3)));
-            assert_eq!(game.tickets.loading_level(-10, 0), FULL);
-            assert!(!game.tickets.levels().entity_ticking(-10, 0));
-            assert!(!game.tickets.levels().block_ticking(0, 0));
+            assert_eq!(game.chunk_activity.tickets.loading_level(-10, 0), FULL);
+            assert!(!game.chunk_activity.tickets.levels().entity_ticking(-10, 0));
+            assert!(!game.chunk_activity.tickets.levels().block_ticking(0, 0));
 
             game.streaming.set_forced(-10, 0, true);
-            game.tickets.add_portal((50, 0));
+            game.chunk_activity.tickets.add_portal((50, 0));
             game.update_chunk_tickets();
-            assert!(game.tickets.levels().entity_ticking(-10, 0));
-            assert!(game.tickets.levels().entity_ticking(50, 0));
+            assert!(game.chunk_activity.tickets.levels().entity_ticking(-10, 0));
+            assert!(game.chunk_activity.tickets.levels().entity_ticking(50, 0));
         });
     }
 

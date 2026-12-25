@@ -149,7 +149,7 @@ fn with_hulls(test: impl FnOnce(&mut Game<'_>, LevelRef, Heard)) {
 
 /// One entity phase, as `tick_tests.rs` drives it.
 fn tick(game: &mut Game<'_>) {
-    game.tickets.update(None);
+    game.chunk_activity.tickets.update(None);
     game.begin_ordered_ticks();
     game.tick_general().unwrap();
 }

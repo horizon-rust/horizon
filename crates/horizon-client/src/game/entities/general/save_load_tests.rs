@@ -133,7 +133,7 @@ fn general_rider_selector_and_mixed_boat_save_keep_boarding_order() {
         assert!(game.entity_start_riding(pig, boat, false));
         assert_eq!(game.entity_passengers(boat).unwrap(), [row, pig]);
         assert!(!game.boat_has_room(0));
-        game.tickets.update(None);
+        game.chunk_activity.tickets.update(None);
         game.begin_ordered_ticks();
         game.tick_general().unwrap();
         assert_eq!(game.entity_passengers(boat).unwrap(), [row, pig]);
@@ -258,7 +258,7 @@ fn general_rider_nested_discard_cannot_override_the_inflight_dismount_veto() {
         game.native_removals_flush();
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(game.entity_is_passenger(row), Some(true));
-        game.tickets.update(None);
+        game.chunk_activity.tickets.update(None);
         game.begin_ordered_ticks();
         game.tick_general().unwrap();
         assert_eq!(calls.load(Ordering::Relaxed), 2);

@@ -1469,8 +1469,6 @@ struct Game<'a> {
     book: Option<books::BookScreen>,
     /// The last click on the book screen, for double clicks.
     book_last_click: Option<std::time::Instant>,
-    /// Lecterns whose page-turn pulse is running (ticks left).
-    lectern_pulses: Vec<((i32, i32, i32), i32)>,
     /// LevelLoadingScreen.smoothedProgress while the player is not placed yet.
     loading_progress: f32,
     /// `CreateWorldScreen.openCreateWorldScreen`'s data read, on a worker,
@@ -1623,13 +1621,7 @@ struct Game<'a> {
     end: end::EndState,
     block_ticks: Ticks,
     tick_scratch: TickScratch,
-    tick_chunks: horizon_client::tick_chunk_membership::TickChunkMembership,
-    tickets: horizon_client::ticket_levels::ChunkTickets,
-    /// The warm tier of a server level's terrain (`tier_terrain`).
-    terrain_tiers: horizon_client::terrain_tiers::TerrainTiers,
-    random_tick_sections: horizon_client::random_tick_sections::RandomTickSections,
-    /// The chunks `postprocess_chunks` runs generation's marks on, kept per level.
-    postprocess_ready: horizon_client::postprocess_ready::PostprocessReady,
+    chunk_activity: world_state::ChunkActivity,
     level_events: Vec<LevelEvent>,
     /// Blasts level writes queued (`LevelWriteHost::explode`), in the order queued. They
     /// go off when `process_level_events` plays the writes' events.
@@ -1758,7 +1750,7 @@ struct Game<'a> {
     /// Reused candidate buffers for natural spawning.
     spawn_scratch: natural_spawning::SpawnScratch,
     tnts: horizon_client::join_seq::JoinList<tnt::PrimedTnt>,
-    hoppers: FxHashMap<(i32, i32, i32), machines::HopperState>,
+    block_activity: world_state::BlockActivity,
     /// The open `host.transaction`s, innermost last (`transactions.rs`).
     transactions: transactions::OpenTransactions,
     /// Backing blocks whose contents notice is on the call stack, innermost last.
@@ -1982,10 +1974,8 @@ struct Game<'a> {
     use_failed: bool,
     block_use_original: Vec<(Hand, Option<ItemStack>)>,
     level_outbox: turn_state::LevelOutbox,
+    hub_outbox: turn_state::HubOutbox,
     kinetic: world_state::KineticHits,
-    /// `ContainerOpenersCounter`: how many players (the host and the guests)
-    /// have each chest open.
-    lid_openers: HashMap<(i32, i32, i32), i32>,
     actor: turn_state::ActingGuest,
     /// A mod asked for the command trees again (`native_refresh_commands`):
     /// the next server tick asks every mod for its commands and resends them.
@@ -2300,7 +2290,7 @@ impl Game<'_> {
         if !self.res.behaviours().is_shulker_box(state) {
             return None;
         }
-        let progress = anims.shulkers.get(&pos).map_or(0.0, |s| s.progress);
+        let progress = anims.region.shulkers.get(&pos).map_or(0.0, |s| s.progress);
         let facing = self
             .pack
             .assets
@@ -3097,8 +3087,8 @@ impl Game<'_> {
             api_level: self.level(self.dim.id()),
             command_block_transition: None,
             positions: piston_carry_state::PositionState {
-                gateways: &mut self.be_anims.gateway_servers,
-                hoppers: &mut self.hoppers,
+                gateways: &mut self.be_anims.region.gateway_servers,
+                hoppers: &mut self.block_activity.hoppers,
             },
             border: self.border.geometry(),
             redstone_experiments: self
@@ -3176,10 +3166,10 @@ impl Game<'_> {
             rand_sequences: &mut self.rand_sequences,
             pending: &mut self.pending,
             spill: &mut self.spill,
-            tickets: self.tickets.levels(),
+            tickets: self.chunk_activity.tickets.levels(),
             command_harness_scheduled_tick_range: self.command_harness_scheduled_tick_range,
-            random_tick_sections: &mut self.random_tick_sections,
-            lid_openers: &mut self.lid_openers,
+            random_tick_sections: &mut self.chunk_activity.random_sections,
+            lid_openers: &mut self.block_activity.lid_openers,
             open_containers: snapshots.open_containers,
             golem_chests: snapshots.golem_chests,
             client_side: self.remote.is_some(),
@@ -3322,7 +3312,7 @@ impl Game<'_> {
         {
             return;
         }
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let reach = |x: i32, z: i32| {
             (-1..=1).any(|dz| {
                 (-1..=1).any(|dx| {
@@ -3341,7 +3331,8 @@ impl Game<'_> {
                 .count()
         });
         let swaps = (integrated && windows <= 1).then(|| &*horizon_client::lan::handoff::SWAPS);
-        self.terrain_tiers
+        self.chunk_activity
+            .tiers
             .tick(self.ticks, &mut self.world.chunks, reach, swaps);
     }
     fn update_chunk_tickets(&mut self) {
@@ -3433,13 +3424,15 @@ impl Game<'_> {
         });
         // The levels' changes are kept only for a listener, so that a tick
         // with none looks at no chunk.
-        self.tickets.record_changes(
+        self.chunk_activity.tickets.record_changes(
             self.is_logical_server()
                 && mod_api::__private::listened(mod_api::HookId::ChunkTicketLevelUpdated),
         );
         // An aliased level's levels are by stored chunk.
-        self.tickets.set_alias(self.world.chunks.alias());
-        self.tickets.update(sources);
+        self.chunk_activity
+            .tickets
+            .set_alias(self.world.chunks.alias());
+        self.chunk_activity.tickets.update(sources);
         self.run_chunk_ticket_level_updates();
     }
     /// `ServerLevel.startTickingChunk`: a loaded chunk's saved ticks are
@@ -3447,10 +3440,11 @@ impl Game<'_> {
     /// (block ticking, with its neighbours loaded). Chunks become ticking
     /// between ticks in vanilla: before this tick's clock advanced.
     fn start_ticking_chunks(&mut self) {
-        let levels = self.tickets.levels();
+        let levels = self.chunk_activity.tickets.levels();
         let world = &self.world;
         let started = self
-            .tick_chunks
+            .chunk_activity
+            .ticking
             .start_ticking(|(x, z)| levels.loaded_ticking(x, z) && ticking_chunk(world, x, z));
         let time = self.world.game_time - 1;
         for (x, z) in started {
@@ -6251,7 +6245,7 @@ impl Game<'_> {
             tables.install_component_item_tags(&self.ui.registries.item_tags);
         }
         // MinecraftServer.prepareLevels: the saved tickets come back.
-        self.tickets = if self.options.execution_role.is_client() {
+        self.chunk_activity.tickets = if self.options.execution_role.is_client() {
             Default::default()
         } else {
             horizon_client::ticket_levels::ChunkTickets::with_saved_portal(
@@ -6292,7 +6286,7 @@ impl Game<'_> {
         // The level's alias reaches its ticks at once, before a level-load handler schedules any.
         self.block_ticks
             .set_alias(self.world.chunks.alias().clone());
-        self.tick_chunks.clear();
+        self.chunk_activity.ticking.clear();
         self.clear_entities();
         self.player = None;
         // LivingEntity.readAdditionalSaveData: the sleeper comes back in
@@ -12056,7 +12050,6 @@ impl<'a> Game<'a> {
             sign_edit: None,
             book: None,
             book_last_click: None,
-            lectern_pulses: Vec::new(),
             loading_progress: 0.0,
             creation_job: None,
             loading_progress_at: None,
@@ -12141,11 +12134,7 @@ impl<'a> Game<'a> {
             end: Default::default(),
             block_ticks: Ticks::new(0),
             tick_scratch: TickScratch::default(),
-            tick_chunks: Default::default(),
-            tickets: Default::default(),
-            terrain_tiers: Default::default(),
-            random_tick_sections: Default::default(),
-            postprocess_ready: Default::default(),
+            chunk_activity: Default::default(),
             level_events: Vec::new(),
             queued_explosions: VecDeque::new(),
             falling_vertices: Default::default(),
@@ -12244,7 +12233,7 @@ impl<'a> Game<'a> {
             spawners: Default::default(),
             spawn_scratch: Default::default(),
             tnts: Default::default(),
-            hoppers: Default::default(),
+            block_activity: Default::default(),
             transactions: Default::default(),
             block_entity_tick: Default::default(),
             wasm_dispatch_failures: horizon_mod_runtime::dispatch_failures::DispatchFailures,
@@ -12361,8 +12350,8 @@ impl<'a> Game<'a> {
             use_failed: false,
             block_use_original: Vec::new(),
             level_outbox: Default::default(),
+            hub_outbox: Default::default(),
             kinetic: Default::default(),
-            lid_openers: HashMap::new(),
             actor: Default::default(),
             acting_abilities: None,
             native_commands: Default::default(),

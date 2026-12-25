@@ -126,7 +126,7 @@ impl RayWorld for LevelClipRays<'_, '_> {
             if name.starts_with("minecraft:") && name.ends_with("shulker_box") {
                 let progress = self
                     .anims
-                    .and_then(|anims| anims.shulkers.get(&[p.x, p.y, p.z]))
+                    .and_then(|anims| anims.region.shulkers.get(&[p.x, p.y, p.z]))
                     .map_or(0.0, |s| s.progress);
                 let facing = self
                     .registry

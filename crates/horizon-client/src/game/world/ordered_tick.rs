@@ -663,7 +663,7 @@ mod tests {
             }
             // Existing residents whose spawn packets were already announced.
             game.ordered.announced = horizon_client::join_seq::JoinSeq::MAX;
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             game.begin_ordered_ticks();
             game.run_ordered_ticks(horizon_client::join_seq::JoinSeq::MAX, false)
                 .unwrap();
@@ -695,7 +695,7 @@ mod tests {
             game.block_ticks
                 .add_empty_chunk(ChunkPos::new(0, 0))
                 .unwrap();
-            game.tickets.update(None);
+            game.chunk_activity.tickets.update(None);
             let block = |name| game.pack.assets.registry.default_state(name).unwrap();
             let lava = block("minecraft:lava_cauldron");
             let empty = block("minecraft:cauldron");
@@ -976,7 +976,7 @@ mod tests {
         ));
         let fall_cancel = game.falling[1].id;
         game.ordered.announced = JoinSeq::MAX;
-        game.tickets.update(None);
+        game.chunk_activity.tickets.update(None);
 
         let mods: Mods = vec![ModEntry::new(
             "tnt_falling_tick_test",

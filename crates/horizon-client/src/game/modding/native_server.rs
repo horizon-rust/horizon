@@ -641,7 +641,7 @@ impl Game<'_> {
     /// tickets keep them only while a mod listens (`update_chunk_tickets`).
     pub(in crate::game) fn run_chunk_ticket_level_updates(&mut self) {
         use horizon_client::ticket_levels::UNLOADED;
-        let changes = self.tickets.take_changes();
+        let changes = self.chunk_activity.tickets.take_changes();
         if changes.is_empty() {
             return;
         }
@@ -6467,8 +6467,13 @@ pub(super) mod fake_action_tests {
             let (player, ..) = fake(game, None, 0);
             let shulker = [1, 64, 0];
             place(game, shulker, "minecraft:shulker_box");
-            let count =
-                |game: &Game<'_>| game.be_anims.shulkers.get(&shulker).map(|s| s.open_count);
+            let count = |game: &Game<'_>| {
+                game.be_anims
+                    .region
+                    .shulkers
+                    .get(&shulker)
+                    .map(|s| s.open_count)
+            };
             assert_eq!(
                 game.player_perform_action(player, on_top(shulker)),
                 Ok(ActionOutcome::EffectBlocked(FakeEffect::Menu))
@@ -6514,7 +6519,10 @@ pub(super) mod fake_action_tests {
                 game.ender_items[0], diamonds,
                 "the server's own ender items changed"
             );
-            assert!(!game.lid_openers.contains_key(&key), "its lid stayed open");
+            assert!(
+                !game.block_activity.lid_openers.contains_key(&key),
+                "its lid stayed open"
+            );
         });
     }
 

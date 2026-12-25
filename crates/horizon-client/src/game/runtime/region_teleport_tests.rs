@@ -988,7 +988,7 @@ fn region_ticks(game: &mut Game<'_>, name: &str, east: i32) -> bool {
                 let guests = &w.lan.as_ref().unwrap().hub.guests;
                 guests.iter().find(|g| g.name == name).is_some_and(|g| {
                     let (x, z) = g.chunk();
-                    w.tickets.levels().block_ticking(x + east, z)
+                    w.chunk_activity.tickets.levels().block_ticking(x + east, z)
                 })
             })
         })
@@ -2467,7 +2467,7 @@ fn a_portals_hold_at_the_edge_of_an_empty_region_runs_out_and_the_region_ends() 
             let map = &w.regions.link.as_ref().unwrap().shared.map;
             assert!(map.owner_of_chunk(edge).is_some_and(|o| o.id == bravo));
             assert!(map.owner_of_chunk((edge.0 + 1, edge.1)).is_none());
-            w.tickets.add_portal(edge);
+            w.chunk_activity.tickets.add_portal(edge);
             let to = super::region_tasks::Arrival {
                 dim: Dim::Overworld,
                 position: [8.5, y, 5.5],
@@ -2480,7 +2480,11 @@ fn a_portals_hold_at_the_edge_of_an_empty_region_runs_out_and_the_region_ends() 
         until(&mut game, "the end of the region Bravo left", 90, |g| {
             !g.live_region_ids().contains(&bravo)
         });
-        assert_eq!(game.tickets.portal_tickets(), [], "the hold ran out");
+        assert_eq!(
+            game.chunk_activity.tickets.portal_tickets(),
+            [],
+            "the hold ran out"
+        );
     });
 }
 

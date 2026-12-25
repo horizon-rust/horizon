@@ -774,7 +774,7 @@ impl Game<'_> {
                 .world
                 .chunks
                 .contains_key(&chunk)
-                .then_some((&self.tickets, &self.streaming));
+                .then_some((&self.chunk_activity.tickets, &self.streaming));
         }
         self.levels
             .parked_of(level.dimension_id())?
@@ -3126,7 +3126,7 @@ mod tests {
                 assert!(forced.set_transient_forced(game, quarry(), 1, true, false));
                 assert!(mod_only.set_transient_forced(game, quarry(), 2, true, false));
             }
-            game.tickets.add_portal((40, 0));
+            game.chunk_activity.tickets.add_portal((40, 0));
             game.update_chunk_tickets();
             let count = game.world.chunks.len();
 
@@ -3138,7 +3138,12 @@ mod tests {
             );
             reads(game, player_view, EntityTicking, &[("player_loading", 31)]);
             // Simulation permits entities here, but the loading track is only block ticking.
-            assert!(game.tickets.levels().in_entity_ticking_range(3, 0));
+            assert!(
+                game.chunk_activity
+                    .tickets
+                    .levels()
+                    .in_entity_ticking_range(3, 0)
+            );
             reads(game, player_ring, BlockTicking, &[]);
             let forced_sources = [
                 ("forced", 31),
@@ -3166,7 +3171,7 @@ mod tests {
             unavailable(game, ChunkRef::new(stale, forced.pos()));
             assert_eq!(game.world.chunks.len(), count - 2, "reads must not load");
             assert_eq!(
-                game.tickets.portal_tickets()[0].ticks_left,
+                game.chunk_activity.tickets.portal_tickets()[0].ticks_left,
                 300,
                 "reads must not age tickets"
             );
@@ -3179,7 +3184,7 @@ mod tests {
             let arena_ring = insert(game, end, [9, 9]);
             let ticking_view = insert(game, end, [2000, 2000]);
             // Supply these inputs to the real scheduler without joining a remote viewer.
-            game.tickets.update(Some(Sources {
+            game.chunk_activity.tickets.update(Some(Sources {
                 dragon: Some((0, 0)),
                 viewed: vec![
                     ViewedTicket {
@@ -4077,15 +4082,15 @@ mod tests {
                 game.update_chunk_tickets();
 
                 // Compact1x1 at (50, 0): center entity-ticks, ±1 is FULL (not block-ticking), ±2 is unloaded.
-                let levels = game.tickets.levels();
+                let levels = game.chunk_activity.tickets.levels();
                 assert!(levels.entity_ticking(50, 0));
                 assert!(!levels.block_ticking(51, 0) && !levels.entity_ticking(51, 0));
                 assert_eq!(
-                    game.tickets.loading_level(51, 0),
+                    game.chunk_activity.tickets.loading_level(51, 0),
                     horizon_client::ticket_levels::FULL
                 );
                 assert_eq!(
-                    game.tickets.loading_level(52, 0),
+                    game.chunk_activity.tickets.loading_level(52, 0),
                     horizon_client::ticket_levels::UNLOADED
                 );
 
@@ -4094,33 +4099,33 @@ mod tests {
                 assert!(levels.entity_ticking(81, -1));
                 assert!(!levels.block_ticking(82, 0) && !levels.entity_ticking(82, 0));
                 assert_eq!(
-                    game.tickets.loading_level(82, 0),
+                    game.chunk_activity.tickets.loading_level(82, 0),
                     horizon_client::ticket_levels::FULL
                 );
                 assert_eq!(
-                    game.tickets.loading_level(83, 0),
+                    game.chunk_activity.tickets.loading_level(83, 0),
                     horizon_client::ticket_levels::UNLOADED
                 );
 
                 // Overlapping /forceload on (50, 0) adds vanilla BLOCK_TICKING at ±1 without losing compact state.
                 game.streaming.set_forced(50, 0, true);
                 game.update_chunk_tickets();
-                assert!(game.tickets.levels().block_ticking(51, 0));
+                assert!(game.chunk_activity.tickets.levels().block_ticking(51, 0));
                 game.streaming.set_forced(50, 0, false);
                 game.update_chunk_tickets();
-                assert!(game.tickets.levels().entity_ticking(50, 0));
-                assert!(!game.tickets.levels().block_ticking(51, 0));
+                assert!(game.chunk_activity.tickets.levels().entity_ticking(50, 0));
+                assert!(!game.chunk_activity.tickets.levels().block_ticking(51, 0));
 
                 // Reloading a saved compact ticket restores its compact footprint.
                 let saved_c3 = vec![saved("loaders:grid3", [1280, 64, 0], (100, 0))];
                 game.streaming.load_forced(Default::default(), saved_c3);
                 game.validate_mod_chunk_tickets(game.dim);
                 game.update_chunk_tickets();
-                let reloaded = game.tickets.levels();
+                let reloaded = game.chunk_activity.tickets.levels();
                 assert!(reloaded.entity_ticking(101, 1));
                 assert!(!reloaded.block_ticking(102, 0));
                 assert_eq!(
-                    game.tickets.loading_level(102, 0),
+                    game.chunk_activity.tickets.loading_level(102, 0),
                     horizon_client::ticket_levels::FULL
                 );
             });

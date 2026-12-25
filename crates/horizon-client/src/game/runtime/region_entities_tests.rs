@@ -1573,7 +1573,8 @@ fn hanging_pearl(game: &mut Game<'_>, x: f64) {
 
 /// The chunk and remaining ticks of each `ENDER_PEARL` ticket `game` holds.
 fn pearl_tickets(game: &Game<'_>) -> Vec<((i32, i32), i64)> {
-    game.tickets
+    game.chunk_activity
+        .tickets
         .ender_pearl_tickets()
         .iter()
         .map(|t| (t.chunk, t.ticks_left))
@@ -1583,7 +1584,7 @@ fn pearl_tickets(game: &Game<'_>) -> Vec<((i32, i32), i64)> {
 /// A tick of `game` as far as its tickets and projectiles go.
 fn tick_pearls(game: &mut Game<'_>) {
     game.update_chunk_tickets();
-    game.tickets.tick_portal(|_| true);
+    game.chunk_activity.tickets.tick_portal(|_| true);
     game.tick_projectiles_now().unwrap();
 }
 
@@ -1597,7 +1598,7 @@ fn a_split_takes_an_ender_pearls_ticket_along_and_leaves_no_copy() {
         region_of_two_far_players(|a, spare, _shared, spares| {
             let mut server = super::regions::tests::spare_game(a);
             hanging_pearl(a, FAR + 5.5);
-            a.tickets.add_ender_pearl((300, 0));
+            a.chunk_activity.tickets.add_ender_pearl((300, 0));
             // The first tick renews: 40, then nine ticks run down.
             for _ in 0..10 {
                 tick_pearls(a);
@@ -1606,7 +1607,7 @@ fn a_split_takes_an_ender_pearls_ticket_along_and_leaves_no_copy() {
 
             spares.give(spare);
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
-            server.tickets.add_ender_pearl((0, 0));
+            server.chunk_activity.tickets.add_ender_pearl((0, 0));
             b.copy_tick_settings_from(&server);
             assert_eq!(pearl_tickets(&b), [((300, 0), 31)]);
 
@@ -1628,11 +1629,11 @@ fn an_ender_pearl_goes_on_ticking_past_a_region_border_with_nobody_near() {
             a.lan.as_ref().unwrap().hub.publish_roster();
             b.lan.as_mut().unwrap().hub.guests.remove(0);
             b.update_chunk_tickets();
-            assert!(!b.tickets.levels().entity_ticking(300, 0));
+            assert!(!b.chunk_activity.tickets.levels().entity_ticking(300, 0));
 
             hanging_pearl(a, FAR - 0.3);
             a.creatures.projectiles.for_each_mut(|p| p.velocity.x = 0.5);
-            a.tickets.add_ender_pearl((299, 0));
+            a.chunk_activity.tickets.add_ender_pearl((299, 0));
             tick_pearls(a);
             a.hand_off_strays(None);
             assert_eq!(a.creatures.projectiles.iter().count(), 0);
@@ -1646,7 +1647,7 @@ fn an_ender_pearl_goes_on_ticking_past_a_region_border_with_nobody_near() {
                 tick_pearls(&mut b);
                 b.update_chunk_tickets();
                 assert!(
-                    b.tickets.levels().entity_ticking(300, 0),
+                    b.chunk_activity.tickets.levels().entity_ticking(300, 0),
                     "the pearl froze after {tick} ticks"
                 );
             }
@@ -2350,7 +2351,7 @@ fn a_crossed_crystal_keeps_its_progress_when_its_region_absorbs_the_sender() {
             a.spawn_loaded_entity((301, 0), tag, None);
             a.hand_off_strays(None);
             b.run_region_tasks();
-            b.tickets.add_player_spawn((301, 0));
+            b.chunk_activity.tickets.add_player_spawn((301, 0));
             b.update_chunk_tickets();
             assert!(b.entity_ticking_area()(4818, 4));
             b.count_down_crystal_portal_cooldowns();

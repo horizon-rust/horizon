@@ -11,12 +11,12 @@ fn sorted(tickets: &[PortalTicket]) -> Vec<((i32, i32), i64)> {
 }
 
 fn held(game: &Game<'_>) -> Vec<((i32, i32), i64)> {
-    sorted(game.tickets.portal_tickets())
+    sorted(game.chunk_activity.tickets.portal_tickets())
 }
 
 fn count_down(game: &mut Game<'_>, ticks: usize) {
     for _ in 0..ticks {
-        game.tickets.tick_portal(|_| true);
+        game.chunk_activity.tickets.tick_portal(|_| true);
     }
 }
 
@@ -29,15 +29,15 @@ fn a_portals_ticket_follows_its_ground_through_a_split_a_merge_and_a_landing() {
         region_of_two_far_players(|a, spare, shared, spares| {
             let mut server = spare_game(a);
             server.dim = a.dim;
-            a.tickets.add_portal((0, 0));
-            a.tickets.add_portal((300, 0));
+            a.chunk_activity.tickets.add_portal((0, 0));
+            a.chunk_activity.tickets.add_portal((300, 0));
             count_down(a, 10);
 
             spares.give(spare);
             let mut born = a.region_topology().born.into_iter().next().unwrap();
             // The server's settings before its first tick bring no ticket of ground elsewhere.
             let mut other = spare_game(a);
-            other.tickets.add_portal((600, 0));
+            other.chunk_activity.tickets.add_portal((600, 0));
             born.game.copy_tick_settings_from(&other);
             assert_eq!(held(a), [((0, 0), 290)], "the region that split");
             assert_eq!(held(&born.game), [((300, 0), 290)], "the new region");
@@ -82,8 +82,8 @@ fn the_servers_portal_ticket_goes_to_the_region_on_its_ground_and_is_saved() {
             region.regions.link = Some(link);
             region.regions.area = std::mem::take(&mut server.regions.area);
             region.lan = Some(server.lan.as_ref().unwrap().region_shell());
-            server.tickets.add_portal((300, 0));
-            server.tickets.add_portal((900, 0));
+            server.chunk_activity.tickets.add_portal((300, 0));
+            server.chunk_activity.tickets.add_portal((900, 0));
 
             let set = ResidentSet {
                 games: vec![Slot::new(region, id)],
@@ -106,7 +106,7 @@ fn the_servers_portal_ticket_goes_to_the_region_on_its_ground_and_is_saved() {
             assert_eq!(sorted(&server.save.load_portal_tickets()), both, "at rest");
 
             // One more on that ground, which waits for the region's next turn: saved as one, the longer.
-            server.tickets.add_portal((300, 0));
+            server.chunk_activity.tickets.add_portal((300, 0));
             count_down(server, 10);
             let both = [((300, 0), 300), ((900, 0), 290)];
             server.save_chunk_tickets().unwrap();

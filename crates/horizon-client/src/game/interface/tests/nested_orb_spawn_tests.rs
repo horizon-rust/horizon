@@ -27,7 +27,7 @@ fn experience_pickup_keeps_nested_orbs_until_the_next_ordered_pass() {
         );
         assert_eq!(game.orbs[2].age, 0);
         game.ordered.announced = horizon_client::join_seq::JoinSeq::MAX;
-        game.tickets.update(None);
+        game.chunk_activity.tickets.update(None);
         game.begin_ordered_ticks();
         game.run_ordered_ticks(horizon_client::join_seq::JoinSeq::MAX, false)
             .unwrap();

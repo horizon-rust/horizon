@@ -648,7 +648,11 @@ fn pull_chooses_the_first_slot_after_extract_and_not_an_existing_stack() {
                 vec![Some(ItemStack::new("minecraft:diamond", 1)), None],
             );
             probe.rules.lock().unwrap().release_first = false;
-            game.hoppers.get_mut(&HOPPER).unwrap().cooldown = 0;
+            game.block_activity
+                .hoppers
+                .get_mut(&HOPPER)
+                .unwrap()
+                .cooldown = 0;
             game.tick_hopper(HOPPER);
             assert_eq!((count(game, HOPPER, 0), count(game, HOPPER, 1)), (1, 1));
         },
@@ -751,7 +755,7 @@ fn vanilla_container_provider_and_entity_never_ask_their_storage() {
             use crate::game::minecarts::{CartKind, Minecart};
             for target in ["minecraft:chest", "minecraft:composter", "minecraft:air"] {
                 hopper(game, vec![None; 5]);
-                game.hoppers.clear();
+                game.block_activity.hoppers.clear();
                 place(game, ABOVE, target);
                 game.world.block_entities.remove(&ABOVE);
                 game.carts.clear();
@@ -872,7 +876,8 @@ fn extract_notifications_cross_signal_each_tick_and_comparator_ticks_every_secon
                     }
                 }
             }
-            game.tickets
+            game.chunk_activity
+                .tickets
                 .update(Some(horizon_client::ticket_levels::Sources {
                     forced: vec![(0, 0)],
                     ..Default::default()
@@ -1038,7 +1043,7 @@ fn pushes_use_only_the_opposite_face_for_each_hopper_facing() {
                         None,
                     ],
                 );
-                game.hoppers.clear();
+                game.block_activity.hoppers.clear();
                 storage(game, target, vec![None; 2]);
                 probe.rules.lock().unwrap().accept = Some("minecraft:stone");
                 game.tick_hopper(HOPPER);

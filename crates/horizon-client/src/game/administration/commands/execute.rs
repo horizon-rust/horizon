@@ -1571,7 +1571,7 @@ impl Game<'_> {
     /// before its light job, as vanilla's FULL chunk does.
     fn command_chunk_loaded(&mut self, x: i32, z: i32) -> bool {
         self.streaming.probe_full_column(&self.world, (x, z))
-            && self.tickets.propagated_entity_ticking(x, z)
+            && self.chunk_activity.tickets.propagated_entity_ticking(x, z)
             // Streaming queues the saved tags before making the column resident;
             // spawn_loaded_entities applies them before this chunk's entities run.
             && !self.world.loaded_entities.iter().any(|(key, _)| *key == (x, z))
@@ -1948,7 +1948,7 @@ mod loaded_condition_tests {
         // The player holds (0, 0) entity-ticking at view distance 1, so
         // (2, 0) is only block-ticking. Both forced chunks are entity-ticking;
         // (400, 256) was never generated, so it has no resident column.
-        game.tickets.update(Some(Sources {
+        game.chunk_activity.tickets.update(Some(Sources {
             players: vec![(0, 0)],
             forced: vec![(364, 256), (400, 256)],
             view_distance: 1,
