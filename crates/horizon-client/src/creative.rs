@@ -174,18 +174,12 @@ impl SearchEntry {
             ..Self::default()
         }
     }
-
-    fn inherit_tags(&mut self, stack: &ItemStack, exported: &[(ItemStack, SearchEntry, bool)]) {
-        if let Some((_, entry, _)) = exported.iter().find(|(s, _, _)| s.item == stack.item) {
-            self.tags.clone_from(&entry.tags);
-        }
-    }
 }
 
 fn edit_search(
     items: &mut Vec<ItemStack>,
     index: &mut Vec<SearchEntry>,
-    exported_search: &[(ItemStack, SearchEntry, bool)],
+    index_stack: &impl Fn(&ItemStack) -> SearchEntry,
     edit: &CatalogEdit,
     category: bool,
 ) {
@@ -203,10 +197,8 @@ fn edit_search(
         items.truncate(kept);
         index.truncate(kept);
     } else if let Some((at, stack)) = edit.insertion(items, category) {
-        let mut entry = SearchEntry::for_stack(stack);
-        entry.inherit_tags(stack, exported_search);
         items.insert(at, stack.clone());
-        index.insert(at, entry);
+        index.insert(at, index_stack(stack));
     }
 }
 pub struct Creative {
@@ -1262,7 +1254,14 @@ impl Creative {
                 }
             }
         }
-        let mut listed = HashSet::new();
+        // Start with the declarations, before a pack or hook can remove a variant.
+        // Removing the last stack must not turn it into a plain fallback item.
+        let mut listed: HashSet<_> = self
+            .exported
+            .iter()
+            .filter(|e| e.category && e.tab.page > 0)
+            .flat_map(|e| e.tab.items.iter().map(|stack| stack.item.clone()))
+            .collect();
         // CreativeModeTabs.bootstrap (SEARCH): vanilla already exported its searchable
         // stacks, including search-only variants. Visit the extra categories in tab order.
         let names: HashMap<_, _> = self
@@ -1277,6 +1276,14 @@ impl Creative {
             .flat_map(|(tab, _)| added.iter().filter(move |(id, _)| *id == tab.id))
             .flat_map(|(_, items)| items)
             .filter(usable);
+        // Tags belong to the item. Build the lookup only when a variant needs it.
+        let tags_by_item = std::cell::LazyCell::new(|| {
+            let mut tags = HashMap::new();
+            for (stack, entry, _) in &self.exported_search {
+                tags.entry(stack.item.as_ref()).or_insert(&entry.tags);
+            }
+            tags
+        });
         let index_stack = |stack: &ItemStack| {
             let mut entry = SearchEntry::for_stack(stack);
             if let Some(name) = names.get(stack.item.as_ref()) {
@@ -1284,8 +1291,8 @@ impl Creative {
                 if stack.data().is_none() {
                     entry.lines.push((*name).clone());
                 }
-            } else {
-                entry.inherit_tags(stack, &self.exported_search);
+            } else if let Some(tags) = tags_by_item.get(stack.item.as_ref()) {
+                entry.tags.clone_from(tags);
             }
             entry
         };
@@ -1333,7 +1340,7 @@ impl Creative {
                     edit_search(
                         &mut search_items,
                         &mut search_index,
-                        &self.exported_search,
+                        &index_stack,
                         edit,
                         true,
                     );
@@ -1364,7 +1371,7 @@ impl Creative {
             edit_search(
                 &mut search_items,
                 &mut search_index,
-                &self.exported_search,
+                &index_stack,
                 edit,
                 false,
             );
@@ -2576,6 +2583,36 @@ mod tests {
         assert!(tooltip_lists_tabs(true, false));
         assert!(tooltip_lists_tabs(false, true));
         assert!(tooltip_lists_tabs(false, false));
+    }
+
+    #[test]
+    fn pack_removal_does_not_replace_a_declared_variant_with_a_plain_item() {
+        struct RemoveRuby;
+        impl crate::pack_hooks::TabModifier for RemoveRuby {
+            fn aims_at(&self, tab: &str) -> bool {
+                tab == "gems:stones"
+            }
+            fn apply(&self, items: &mut Vec<String>, _: &dyn Fn(&str, &str) -> bool) {
+                items.retain(|id| id != "gems:ruby");
+            }
+            fn icon(&self) -> Option<&str> {
+                None
+            }
+            fn name(&self) -> Option<&serde_json::Value> {
+                None
+            }
+        }
+        let mut c = Creative::from_json(&serde_json::json!({
+            "mod_items":[["gems:ruby","Ruby"],["gems:amber","Amber"]],
+            "tabs":[
+                {"type":"SEARCH","items":[]},
+                {"id":"gems:stones","type":"CATEGORY","page":1,"items":[
+                    r#"{id:"gems:ruby",count:1,components:{"minecraft:custom_name":{text:"Polished"}}}"#
+                ]}
+            ]
+        })).unwrap();
+        c.set_pack_modifiers(vec![Box::new(RemoveRuby)]);
+        assert_eq!(c.search_items(), [ItemStack::new("gems:amber", 1)]);
     }
 
     #[test]
