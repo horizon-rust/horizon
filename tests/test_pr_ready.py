@@ -488,6 +488,7 @@ class PrReadyTests(unittest.TestCase):
             (folder / "unreadable.json").mkdir()
             for name, broken in (("steps", {"steps": None}), ("fields", {"steps": {"clippy": {"status": "pass"}}}),
                                  ("seconds", {"seconds": None}), ("machine", {"machine": "vm"}),
+                                 ("detail", {"steps": {"clippy": {**clippy, "detail": 1}}}),
                                  ("status", {"steps": {"clippy": {**clippy, "status": "ok"}}}),
                                  ("datafix", {"steps": {"clippy": {**clippy, "datafix": "false"}}})):
                 (folder / f"broken-{name}.json").write_text(json.dumps({**saved, **broken}), encoding="utf-8")
@@ -563,6 +564,18 @@ class PrReadyTests(unittest.TestCase):
                                            ("head", "", ""))
                 self.assertEqual((gpu in block, no_data in block), (shown, shown), block)
 
+    def test_listing_the_parts_prints_only_json(self):
+        def noisy(_changed):
+            print("a note of the parity runner")
+            return []
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["pr_ready.py", "--base", "HEAD", "--list-parts"]), \
+                mock.patch.object(pr_ready.parity, "changed_files", return_value=set()), \
+                mock.patch.object(pr_ready, "affected_here", side_effect=noisy), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            pr_ready.main()
+        self.assertIn("rules", json.loads(out.getvalue()))
+
     @unittest.skipIf(os.name == "nt", "--part needs a Unix shell")
     def test_a_part_keeps_results_only_for_the_commit_it_checked(self):
         clean, dirty, other = ("head", "", ""), ("head", " M a", "diff"), ("other", "", "")
@@ -590,6 +603,24 @@ class PrReadyTests(unittest.TestCase):
             with mock.patch.object(pr_ready, "plan", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
                 run(folder, clean, clean)
             self.assertEqual(os.listdir(folder), [])  # an interrupted retry leaves no old verdict
+
+    @unittest.skipIf(os.name == "nt", "--part needs a Unix shell")
+    def test_a_saved_result_does_not_point_at_the_old_rust_row(self):
+        def fails(steps, *_):
+            for step in steps:
+                step.status, step.detail = "fail", "failed"
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(sys, "argv", ["pr_ready.py", "--base", "HEAD", "--part", "clippy", "--results", folder]), \
+                mock.patch.object(pr_ready, "revision_state", return_value=("head", "", "")), \
+                mock.patch.object(pr_ready.parity, "changed_files", return_value={"Cargo.lock"}), \
+                mock.patch.object(pr_ready, "run_checks", side_effect=fails), \
+                mock.patch.object(pr_ready, "old_rust", return_value="1.0 is old"), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            pr_ready.main()
+            saved = json.loads((Path(folder) / "clippy.json").read_text(encoding="utf-8"))["steps"]
+        self.assertEqual({step["detail"] for step in saved.values()}, {"failed"})
+        self.assertIn("| Rust | ⚠️ 1.0 is old |", out.getvalue())
 
     def test_merging_keeps_the_parts_timings(self):
         changed = {"crates/horizon-client/src/game.rs"}

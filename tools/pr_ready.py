@@ -37,7 +37,7 @@ Progress, and the end of a failed check's output, go to stderr (--verbose: all o
 
 import argparse
 import concurrent.futures
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import datetime
 import fnmatch
 import hashlib
@@ -842,8 +842,9 @@ def merge_results(directory, base, revision, steps):
                 "check", "status", "detail", "seconds", "timings", "datafix")}} for name, result in found["steps"].items()}
             facts = [found["machine"][name] for name in ("gpu_tests_skipped", "prepared_data")]
             if any(type(fact) is not bool for fact in facts + [result["datafix"] for result in part_results.values()]) \
-                    or any(result["status"] not in MARK for result in part_results.values()):
-                raise ValueError("a status or fact this version doesn't write")
+                    or any(result["status"] not in MARK or type(result["detail"]) is not str
+                           for result in part_results.values()):
+                raise ValueError("a status, detail or fact this version doesn't write")
             slowest = max(slowest, found["seconds"])
             results.update(part_results)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -859,7 +860,7 @@ def merge_results(directory, base, revision, steps):
         if ran_elsewhere or (found and found["check"] == check_of(step)):
             step.status, step.detail, step.seconds = found["status"], found["detail"], found["seconds"]
             step.timings_lines, step.machine = found["timings"], found["machine"]
-            if ran_elsewhere:  # that machine chose the harnesses: its host rules and records can differ from these
+            if step.name == "Parity":  # that machine chose the harnesses: its host rules and records can differ from these
                 step.detail = "; ".join(filter(None, (step.detail, "as selected on the machine that ran it")))
         else:
             step.status = "fail"
@@ -1639,7 +1640,9 @@ def main():
     skipped = skipped_in_branch(merge_base, changed)
     crates_of, libraries, dependencies = packages() if any(workspace_rust(p) for p in changed) else ({}, set(), {})
     base = base_commit if args.part or args.merge else args.base
-    steps = plan(args, base, changed, crates_of, libraries, dependencies, review_base=merge_base)
+    # The parity runner's notes go to stderr: --list-parts prints JSON, and a merge the block to paste.
+    with redirect_stdout(sys.stderr if args.list_parts or args.merge else sys.stdout):
+        steps = plan(args, base, changed, crates_of, libraries, dependencies, review_base=merge_base)
     if args.list_parts:
         due = {part_of(step) for step in steps if step.status is None}
         print(json.dumps([part for part in PARTS if part in due]))
