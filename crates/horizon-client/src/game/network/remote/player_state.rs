@@ -173,7 +173,7 @@ impl Game<'_> {
             r.session.record_clientbound(&pkt);
         }
         if r.session.is_recording() {
-            let is_using = self.item_use.active.is_some();
+            let is_using = self.actions.item_use.active.is_some();
             let living_flags: u8 = if is_using {
                 1 | if self.hand == Hand::Off { 2 } else { 0 }
             } else {

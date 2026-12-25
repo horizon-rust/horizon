@@ -356,7 +356,7 @@ impl Game<'_> {
 
     /// `LivingEntity.isUsingItem`, by what letting go does.
     fn pad_guide_active(&self) -> Option<Active> {
-        let (slot, _) = self.item_use.active?;
+        let (slot, _) = self.actions.item_use.active?;
         let held = self.stack_in(slot);
         Some(
             if held.is_some_and(|s| {
@@ -590,7 +590,7 @@ impl Game<'_> {
         let stack = self.held().cloned()?;
         let info = self.items().get(&stack.item)?.clone();
         let group = horizon_client::cooldowns::group(&stack, info.use_cooldown.as_ref());
-        if self.cooldowns.is_on_cooldown(&group) {
+        if self.actions.cooldowns.is_on_cooldown(&group) {
             return None;
         }
         let id = info.id.trim_start_matches("minecraft:").to_owned();

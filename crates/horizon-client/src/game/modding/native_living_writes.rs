@@ -91,7 +91,7 @@ impl Game<'_> {
                     let before = game.swings_started;
                     game.swing_hand(hand, SwingAnimation::DEFAULT);
                     started = game.swings_started != before;
-                    let current = game.swing.current;
+                    let current = game.actions.swing.current;
                     if let (true, true, Some(c), Some(id)) =
                         (started, send_to_self, current, game.actor.entity)
                     {
@@ -162,8 +162,8 @@ impl Game<'_> {
     pub(super) fn living_item_use_remaining(&self, living: LivingRef) -> Option<i32> {
         match self.native_living_target(living)? {
             Target::Player => Some(super::item_use::remaining_of(
-                self.item_use.active,
-                self.item_use.duration,
+                self.actions.item_use.active,
+                self.actions.item_use.duration,
             )),
             Target::Guest(conn) => Some(self.lan.as_ref()?.play.get(&conn)?.use_remaining()),
             Target::Mob(id) => self.mob_item_use_remaining(id),
@@ -186,8 +186,8 @@ impl Game<'_> {
         match self.native_living_target(living) {
             Some(Target::Mob(id)) => self.mob_set_item_use_remaining(id, ticks),
             Some(Target::Player) => super::item_use::set_remaining(
-                self.item_use.active,
-                &mut self.item_use.duration,
+                self.actions.item_use.active,
+                &mut self.actions.item_use.duration,
                 ticks,
             ),
             Some(Target::Guest(conn)) => self
@@ -1036,19 +1036,19 @@ mod tests {
             game.as_guest(12, |game| {
                 let player = game.living(game.entity(12).unwrap()).unwrap();
                 assert_eq!(game.living_arrow_count(player), Some(4));
-                game.item_use.active = Some((0, 3));
-                game.item_use.duration = 32;
+                game.actions.item_use.active = Some((0, 3));
+                game.actions.item_use.duration = 32;
                 assert_eq!(game.living_item_use_remaining(player), Some(29));
                 assert!(game.living_set_item_use_remaining(player, 1));
-                assert_eq!(game.item_use.duration, 4);
+                assert_eq!(game.actions.item_use.duration, 4);
                 assert_eq!(game.living_item_use_remaining(player), Some(1));
-                game.item_use.active = None;
+                game.actions.item_use.active = None;
                 // Its swing is queued for it when asked: not in the first half.
-                game.swing.ticks = 0;
+                game.actions.swing.ticks = 0;
                 game.guest_outbox.packets.clear();
                 assert!(game.living_swing(player, Hand::Main, true));
                 assert_eq!(game.guest_outbox.packets.len(), 1);
-                game.swing.ticks = 1;
+                game.actions.swing.ticks = 1;
                 assert!(!game.living_swing(player, Hand::Main, true));
                 assert_eq!(game.guest_outbox.packets.len(), 1);
             })

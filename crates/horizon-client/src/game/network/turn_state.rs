@@ -2,6 +2,90 @@
 
 use super::*;
 
+/// A player's actions travel with them, not with the window or the connection.
+/// `GuestPlay` holds the suspended actor's actions until that turn returns.
+#[derive(Default)]
+pub(super) struct PlayerActions {
+    pub(super) mining: Option<Mining>,
+    pub(super) destroy_delay: u32,
+    pub(super) item_use: ItemUse,
+    pub(super) use_delay: u32,
+    /// Ticks left after an axe disabled the shield.
+    pub(super) shield_cooldown: u32,
+    pub(super) cooldowns: horizon_client::cooldowns::Cooldowns,
+    /// `Player.takeXpDelay`: ticks until the next orb can be taken.
+    pub(super) xp_delay: u32,
+    pub(super) attack_ticks: i32,
+    /// Attack indicator and item-swap charge, separate from the hands drawn by the window.
+    pub(super) strength: horizon_client::attack_strength::AttackStrength,
+    pub(super) swing: horizon_client::first_person::SwingState,
+    pub(super) mount: mounts::MountState,
+    /// `detectEquipmentUpdates` last saw this stack. A slot change between ticks
+    /// must not pair its attack speed with the new stack's brokenness.
+    last_hand: Option<TickedHand>,
+}
+
+struct TickedHand {
+    item: Arc<str>,
+    broken: bool,
+}
+
+impl PlayerActions {
+    /// Local and scoped fake players start charged. A newly connected guest doesn't.
+    pub(super) fn charged() -> Self {
+        Self {
+            attack_ticks: 100,
+            ..Self::default()
+        }
+    }
+
+    /// `ServerPlayer.restoreFrom` doesn't copy item cooldowns.
+    pub(super) fn forget_item_cooldowns(&mut self) {
+        self.cooldowns = Default::default();
+        self.shield_cooldown = 0;
+    }
+
+    /// The caller forwards expired groups only for a connected player.
+    pub(super) fn tick_cooldowns(&mut self) -> Vec<Arc<str>> {
+        self.shield_cooldown = self.shield_cooldown.saturating_sub(1);
+        self.cooldowns.tick()
+    }
+
+    pub(super) fn reset_attack_strength(&mut self) {
+        self.attack_ticks = 0;
+        self.strength.reset();
+    }
+
+    pub(super) fn ticked_item(&self) -> Option<&Arc<str>> {
+        self.last_hand.as_ref().map(|hand| &hand.item)
+    }
+
+    /// Guest attributes between turns only include a working stack's modifiers.
+    pub(super) fn guest_speed_item(&self) -> Option<&str> {
+        self.last_hand
+            .as_ref()
+            .filter(|hand| !hand.broken)
+            .map(|hand| &*hand.item)
+    }
+
+    /// Only an item change, not wear, resets the guest's charge.
+    pub(super) fn record_hand(&mut self, item: Option<&Arc<str>>, broken: bool) -> bool {
+        match (&mut self.last_hand, item) {
+            (None, None) => false,
+            (Some(hand), Some(item)) if &hand.item == item => {
+                hand.broken = broken;
+                false
+            }
+            _ => {
+                self.last_hand = item.map(|item| TickedHand {
+                    item: item.clone(),
+                    broken,
+                });
+                true
+            }
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct ItemUse {
     /// Item being used (eaten): hotbar slot and ticks used.
@@ -57,6 +141,8 @@ pub(super) struct GuestTurns {
 
 #[derive(Default)]
 pub(super) struct ActingGuest {
+    /// `ServerPlayer.getKnownMovement`: the movement reported for this turn.
+    pub(super) known_movement: Vec3,
     pub(super) connection: Option<u32>,
     /// The name of the guest `connection` acts for (`Player.getName`).
     pub(super) name: Option<String>,

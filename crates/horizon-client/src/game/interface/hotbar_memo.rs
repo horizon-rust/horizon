@@ -43,7 +43,7 @@ impl Game<'_> {
             __private::{has_part_hook, listened},
             HookId,
         };
-        self.cooldowns.is_empty()
+        self.actions.cooldowns.is_empty()
             && ![
                 HookId::ItemIconDraw,
                 HookId::ItemBar,

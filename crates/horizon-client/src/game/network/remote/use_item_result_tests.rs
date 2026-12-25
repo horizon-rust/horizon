@@ -28,8 +28,8 @@ fn item_part_results_control_real_server_and_client_use() {
                         };
                         game.inventory[game.selected] = Some(ItemStack::new("minecraft:shield", 1));
                         game.offhand = None;
-                        game.item_use.active = None;
-                        game.swing = Default::default();
+                        game.actions.item_use.active = None;
+                        game.actions.swing = Default::default();
                         game.use_failed = false;
                         game.guest_use =
                             guest.then_some(super::super::super::GuestUse::Item(Hand::Main));
@@ -41,8 +41,8 @@ fn item_part_results_control_real_server_and_client_use() {
                         assert_eq!(
                             (
                                 actual,
-                                game.item_use.active.is_some(),
-                                game.swing.swinging()
+                                game.actions.item_use.active.is_some(),
+                                game.actions.swing.swinging()
                             ),
                             (handled, using, swing),
                             "client={client}, guest={guest}, answer={answer:?}"
@@ -72,14 +72,14 @@ fn failed_item_part_still_tries_the_off_hand() {
                 game.offhand = Some(ItemStack::new("minecraft:shield", 1));
                 game.forced_hit = None;
                 game.guest_use = None;
-                game.swing = Default::default();
+                game.actions.swing = Default::default();
                 if client {
                     game.remote_use_hands(mod_api::InteractionAttempt::Press);
                 } else {
                     assert_eq!(game.use_item_as_player().unwrap(), None);
                 }
-                assert!(!game.swing.swinging());
-                assert!(game.item_use.active.is_none());
+                assert!(!game.actions.swing.swinging());
+                assert!(game.actions.item_use.active.is_none());
                 assert_eq!(
                     observer
                         .0
@@ -103,15 +103,15 @@ fn default_part_answer_preserves_vanilla_shield_use() {
         for client in [false, true] {
             with_interaction_game(client, |game| {
                 game.inventory[game.selected] = Some(ItemStack::new("minecraft:shield", 1));
-                game.swing = Default::default();
+                game.actions.swing = Default::default();
                 let handled = if client {
                     game.remote_use_item(Hand::Main)
                 } else {
                     game.use_item_as_player().unwrap().is_some()
                 };
                 assert!(handled);
-                assert!(game.item_use.active.is_some());
-                assert!(!game.swing.swinging());
+                assert!(game.actions.item_use.active.is_some());
+                assert!(!game.actions.swing.swinging());
             });
         }
     });

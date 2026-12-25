@@ -94,6 +94,7 @@ impl Game<'_> {
         };
         (info.block.is_some() || horizon_client::items::bucket_contents(&stack.item).is_some())
             && !self
+                .actions
                 .cooldowns
                 .is_on_cooldown(&horizon_client::cooldowns::group(
                     &stack,
@@ -518,7 +519,7 @@ impl Game<'_> {
                 return StartDig::Restricted;
             }
             if g.res.facts().is_air(g.world.block(pos[0], pos[1], pos[2])) {
-                g.mining = Some(Mining {
+                g.actions.mining = Some(Mining {
                     pos,
                     progress: 0.0,
                     per_tick: 0.0,
@@ -527,7 +528,7 @@ impl Game<'_> {
                 return StartDig::Air;
             }
             let _ = g.attack_block(pos);
-            g.mining = Some(Mining {
+            g.actions.mining = Some(Mining {
                 pos,
                 progress: 0.0,
                 per_tick: 0.0,
@@ -544,7 +545,7 @@ impl Game<'_> {
             play.dig_start = play.game_ticks;
             play.last_progress = -1;
             // The pause between blocks is the client's destroyDelay.
-            play.destroy_delay = 0;
+            play.actions.destroy_delay = 0;
             if matches!(start, Some(StartDig::Air)) {
                 play.destroy_pos = Some(pos);
             }
@@ -556,7 +557,7 @@ impl Game<'_> {
             let one_hit = self
                 .as_guest(conn, |g| {
                     let per_tick = g.destroy_progress(pos);
-                    if let Some(mining) = g.mining.as_mut() {
+                    if let Some(mining) = g.actions.mining.as_mut() {
                         mining.per_tick = per_tick;
                     }
                     per_tick >= 1.0
@@ -647,7 +648,7 @@ impl Game<'_> {
     }
 
     fn guest_stack_in_use(host: &LanHost, conn: u32, gi: usize) -> Option<ItemStack> {
-        let (slot, _) = host.play.get(&conn)?.item_use.active?;
+        let (slot, _) = host.play.get(&conn)?.actions.item_use.active?;
         let guest = &host.hub.guests[gi];
         if slot == crate::game::shield::OFFHAND_SLOT {
             guest.offhand.clone()
@@ -666,7 +667,7 @@ impl Game<'_> {
             .and_then(|host| Self::guest_stack_in_use(host, conn, gi));
         self.as_guest(conn, |g| match used {
             Some(stack) => g.stop_using_item(&stack),
-            None => g.item_use.active = None,
+            None => g.actions.item_use.active = None,
         });
     }
 
@@ -739,7 +740,7 @@ impl Game<'_> {
             g.player_on_equip("mainhand", old_main, main.as_ref());
             match used {
                 Some(stack) => g.stop_using_item(&stack),
-                None => g.item_use.active = None,
+                None => g.actions.item_use.active = None,
             }
         });
         if mod_api::__private::listened(mod_api::HookId::PlayerSwapWithEquipmentSlot) {
@@ -802,14 +803,16 @@ impl Game<'_> {
         let stops_use = changed
             && self.lan.as_ref().is_some_and(|host| {
                 host.play.get(&conn).is_some_and(|play| {
-                    play.item_use
+                    play.actions
+                        .item_use
                         .active
                         .is_some_and(|(slot, _)| slot != crate::game::shield::OFFHAND_SLOT)
                 })
             });
         if stops_use {
             self.as_guest(conn, |g| {
-                if g.item_use
+                if g.actions
+                    .item_use
                     .active
                     .is_some_and(|(slot, _)| slot != crate::game::shield::OFFHAND_SLOT)
                 {
@@ -858,7 +861,7 @@ impl Game<'_> {
         };
         self.as_guest(conn, |g| {
             g.swing_hand(Hand::Main, SwingAnimation::DEFAULT);
-            g.reset_attack_strength();
+            g.actions.reset_attack_strength();
         });
         self.native_player_attack_cooldown_reset(player, &name);
         self.native_player_arm_swing(player, &name, "mainhand");

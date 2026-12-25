@@ -9,7 +9,7 @@ impl Game<'_> {
     /// (`renderBlockDestroyAnimation`: within 32 blocks of the camera, the furthest progress on
     /// each block).
     pub(in crate::game) fn cracks(&self, camera: glam::DVec3) -> Vec<([i32; 3], CrackSprite)> {
-        if self.mining.is_none() && self.destroying.is_empty() {
+        if self.actions.mining.is_none() && self.destroying.is_empty() {
             return Vec::new();
         }
         // Only a renderer drawing the transparency path draws a translucent crack with its set.
@@ -22,7 +22,7 @@ impl Game<'_> {
             Some(c) => c.1 = c.1.max(stage),
             None => stages.push((pos, stage)),
         };
-        if let Some(m) = &self.mining
+        if let Some(m) = &self.actions.mining
             && let Some(stage) = m.stage()
         {
             add(m.pos, u32::from(stage));
@@ -271,9 +271,9 @@ impl Game<'_> {
         // FirstPersonHandsAndItemsRenderer: the swing goes to the hand that
         // swings; each hand has its inverse arm height (the swap scale is 1
         // for every item but spears).
-        let swing = self.swing.animation(a);
+        let swing = self.actions.swing.animation(a);
         let attacks = Hand::BOTH.map(|h| {
-            if self.swing.attack_hand() == h {
+            if self.actions.swing.attack_hand() == h {
                 swing
             } else {
                 0.0
@@ -462,6 +462,7 @@ impl Game<'_> {
                 _ if spinning => ItemPose::SpinAttack,
                 // ItemInHandRenderer: a STAB swing of this hand jabs.
                 _ if self
+                    .actions
                     .swing
                     .current
                     .is_some_and(|c| c.hand == hand && c.animation.kind == 2) =>
@@ -542,7 +543,7 @@ impl Game<'_> {
         main: Option<&ItemStack>,
         off: Option<&ItemStack>,
     ) -> bool {
-        let pending_use = self.use_clicks.count() > 0
+        let pending_use = self.hand_input.use_item.count() > 0
             || self
                 .remote
                 .as_ref()
@@ -1050,7 +1051,7 @@ mod legacy_block_tests {
             // A raised off-hand shield still transitions into Legacy sword blocking even if an
             // earlier interaction in the same hold set suppression.
             game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-            game.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 1));
+            game.actions.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 1));
             assert!(
                 game.legacy_sword_blocking(
                     game.inventory[game.selected].as_ref(),
@@ -1058,7 +1059,7 @@ mod legacy_block_tests {
                 ),
                 "an active off-hand shield must override earlier hold suppression"
             );
-            game.item_use.active = None;
+            game.actions.item_use.active = None;
             game.offhand = None;
 
             // Scrolling to slot 1 and back to slot 0 before the next hand tick clears suppression.

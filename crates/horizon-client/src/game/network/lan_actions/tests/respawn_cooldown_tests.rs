@@ -25,8 +25,10 @@ fn a_guest_respawned_after_death_has_no_item_cooldown_left() {
         host.hub.guests.push(player);
         // An ender pearl thrown and a shield an axe disabled just before the killing blow.
         let play = host.play.entry(1).or_default();
-        play.cooldowns.add("minecraft:ender_pearl".into(), 20);
-        play.shield_cooldown = 100;
+        play.actions
+            .cooldowns
+            .add("minecraft:ender_pearl".into(), 20);
+        play.actions.shield_cooldown = 100;
         game.guest_respawn(1);
         let host = game.lan.as_ref().unwrap();
         assert!(!host.hub.guests[0].dead);
@@ -38,8 +40,13 @@ fn a_guest_respawned_after_death_has_no_item_cooldown_left() {
                 .is_none()
         );
         let play = &host.play[&1];
-        assert!(!play.cooldowns.is_on_cooldown("minecraft:ender_pearl"));
-        assert!(play.cooldowns.is_empty());
-        assert_eq!(play.shield_cooldown, 0);
+        assert!(
+            !play
+                .actions
+                .cooldowns
+                .is_on_cooldown("minecraft:ender_pearl")
+        );
+        assert!(play.actions.cooldowns.is_empty());
+        assert_eq!(play.actions.shield_cooldown, 0);
     });
 }

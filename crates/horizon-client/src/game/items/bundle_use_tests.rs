@@ -44,7 +44,7 @@ fn bundle_completes_on_tick_200() {
             for _ in 0..199 {
                 game.tick_using();
             }
-            assert_eq!(game.item_use.active, Some((game.selected, 199)));
+            assert_eq!(game.actions.item_use.active, Some((game.selected, 199)));
             assert!(game.guest_outbox.entity_events.is_empty());
             assert_eq!(calls.load(Ordering::Relaxed), 0);
             EVENTS.with(|events| {
@@ -56,7 +56,7 @@ fn bundle_completes_on_tick_200() {
                 )
             });
             game.tick_using();
-            assert_eq!(game.item_use.active, None);
+            assert_eq!(game.actions.item_use.active, None);
             assert_eq!(game.guest_outbox.entity_events, vec![9]);
             assert_eq!(calls.load(Ordering::Relaxed), 1);
             EVENTS.with(|events| {

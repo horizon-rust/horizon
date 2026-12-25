@@ -1372,7 +1372,7 @@ mod controller_tests {
         host.hub.guests.push(rider);
         game.lan = Some(host);
         game.as_guest(2, |g| {
-            g.item_use.active = Some((0, 100));
+            g.actions.item_use.active = Some((0, 100));
         });
         // First contact at a walk: too slow to damage, and no stab is
         // made, so no contact cooldown starts either.

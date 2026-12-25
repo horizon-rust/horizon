@@ -307,12 +307,12 @@ impl Game<'_> {
                 && (item_forced
                     || held.as_ref().is_some_and(|stack| {
                         self.items().get(&stack.item).is_some_and(|info| {
-                            !self
-                                .cooldowns
-                                .is_on_cooldown(&horizon_client::cooldowns::group(
+                            !self.actions.cooldowns.is_on_cooldown(
+                                &horizon_client::cooldowns::group(
                                     stack,
                                     info.use_cooldown.as_ref(),
-                                ))
+                                ),
+                            )
                         })
                     }));
             let block_answer = if !spectator && block_used {

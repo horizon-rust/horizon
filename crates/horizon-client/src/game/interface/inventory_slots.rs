@@ -183,7 +183,7 @@ impl Game<'_> {
                 .as_ref()
                 .is_none_or(|r| horizon_client::net::horizon_server_brand(r.display_brand())),
             bar,
-            cooldown: self.cooldowns.percent(&cooldown, partial),
+            cooldown: self.actions.cooldowns.percent(&cooldown, partial),
         };
         self.hud_render.item_decoration_scratch.borrow_mut().paint(
             batch,

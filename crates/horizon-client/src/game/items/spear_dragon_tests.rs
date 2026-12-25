@@ -32,7 +32,7 @@ fn facing_the_dragon(test: impl FnOnce(&mut Game<'_>, ItemStack)) {
         game.previous_position = at;
         (game.yaw, game.pitch) = (0.0, 0.0);
         game.creative = false;
-        game.attack_ticks = 100;
+        game.actions.attack_ticks = 100;
         let spear = ItemStack::new("minecraft:iron_spear", 1);
         game.inventory[game.selected] = Some(spear.clone());
         game.apply_equipment();
@@ -67,7 +67,7 @@ fn a_jab_stabs_every_part_of_the_dragon_it_meets() {
 #[ignore = "daily"]
 fn a_charge_stabs_the_dragon_once_through_its_body() {
     facing_the_dragon(|game, spear| {
-        game.item_use.active = Some((game.selected, 0));
+        game.actions.item_use.active = Some((game.selected, 0));
         // 0.3 blocks a tick along the view: 6 blocks a second, past the damage's
         // 4.6 and the knockback's 5.1. The iron spear's delay is 12 ticks.
         game.previous_position = Vec3::new(0.5, 64.0, 0.2);
@@ -111,7 +111,7 @@ fn spear_jab_and_charge_break_a_vulnerable_crystal_without_wear() {
             game.previous_position = at;
             (game.yaw, game.pitch) = (0.0, 0.0);
             game.creative = false;
-            game.attack_ticks = 100;
+            game.actions.attack_ticks = 100;
             let spear = ItemStack::new("minecraft:iron_spear", 1);
             game.inventory[game.selected] = Some(spear.clone());
             game.apply_equipment();
@@ -122,7 +122,7 @@ fn spear_jab_and_charge_break_a_vulnerable_crystal_without_wear() {
                 game.crystals.push(crystal);
             }
             if charge {
-                game.item_use.active = Some((game.selected, 0));
+                game.actions.item_use.active = Some((game.selected, 0));
                 game.previous_position = Vec3::new(0.5, 64.0, 0.2);
                 game.spear_tick(&spear, 12);
             } else {
@@ -168,7 +168,7 @@ fn removing_a_crystal_during_a_jab_spares_its_neighbor() {
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             game.previous_position = at;
             (game.yaw, game.pitch) = (0.0, 0.0);
-            game.attack_ticks = 100;
+            game.actions.attack_ticks = 100;
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_spear", 1));
             game.apply_equipment();
             for (id, x) in [(41, 0.5), (42, 3.5)] {

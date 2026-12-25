@@ -314,7 +314,7 @@ impl Game<'_> {
             return false;
         }
         // Use is not re-triggered while the crossbow is still held charging.
-        if self.item_use.active.is_some() {
+        if self.actions.item_use.active.is_some() {
             return true;
         }
         if stack.data().is_some_and(|d| !d.charged.is_empty()) {
@@ -328,7 +328,7 @@ impl Game<'_> {
     pub(super) fn tick_crossbow(&mut self, slot: usize, ticks: u32, stack: &ItemStack) {
         // getUseDuration - the ticks left, as a mod's Start or Tick left them.
         let held = self.ticks_held(stack, ticks);
-        self.item_use.active = Some((slot, ticks + 1));
+        self.actions.item_use.active = Some((slot, ticks + 1));
         let enchantments = self.item_enchantments().clone();
         let Some(player) = self.player.as_mut() else {
             return;
@@ -1225,7 +1225,10 @@ mod tests {
             heard.contains(&"minecraft:item.crossbow.loading_middle"),
             "{heard:?}"
         );
-        assert_eq!(game.item_use.active, None, "the release tick ends the use");
+        assert_eq!(
+            game.actions.item_use.active, None,
+            "the release tick ends the use"
+        );
 
         // A fresh charge let go exactly at the charge time loads on the
         // release tick.
@@ -1262,6 +1265,6 @@ mod tests {
             heard.contains(&"minecraft:item.crossbow.loading_end"),
             "{heard:?}"
         );
-        assert_eq!(game.item_use.active, None);
+        assert_eq!(game.actions.item_use.active, None);
     }
 }

@@ -439,7 +439,7 @@ impl Game<'_> {
         // skipAttackInteraction is false and Player.attack goes on to onAttack.
         let id = self.cushions[i].id;
         if !self.may_build() || self.native_player_hit_invulnerable(id, "minecraft:cushion") {
-            self.attack_ticks = 0;
+            self.actions.attack_ticks = 0;
             return true;
         }
         // The mod hook above had `&mut self`: find the cushion again by id.

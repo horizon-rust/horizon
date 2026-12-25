@@ -108,7 +108,7 @@ fn snapshot(g: &Game<'_>) -> Snapshot {
         previous: p.previous_position,
         position: p.position,
         moved: p.position_this_tick,
-        using: h.play.get(&1).and_then(|p| p.item_use.active),
+        using: h.play.get(&1).and_then(|p| p.actions.item_use.active),
         yaw: p.yaw,
         pitch: p.pitch,
         hand: p.inventory[0].clone(),
@@ -207,7 +207,13 @@ fn walk_stop(assert_trajectory: bool) {
         g.tick_boats();
     }
     assert!(g.boats[0].leash.is_some());
-    assert!(g.lan.as_ref().unwrap().play[&1].item_use.active.is_none());
+    assert!(
+        g.lan.as_ref().unwrap().play[&1]
+            .actions
+            .item_use
+            .active
+            .is_none()
+    );
     if assert_trajectory {
         let p = g.boats[0].position;
         let rounded = [p.x, p.y, p.z].map(|v| format!("{v:.4}").parse::<f64>().unwrap());

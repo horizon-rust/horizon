@@ -1127,7 +1127,7 @@ impl Game<'_> {
         });
         // Player.onAttack: the hit starts the attack strength again, hurt or
         // not (skipAttackInteraction only asks mayInteract).
-        self.attack_ticks = 0;
+        self.actions.attack_ticks = 0;
         if hurt {
             if admitted {
                 self.special_attack_exhaustion();

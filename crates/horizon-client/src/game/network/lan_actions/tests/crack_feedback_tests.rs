@@ -307,7 +307,10 @@ fn crack_packets_follow_start_clock_and_strict_observer_radius() {
                 Some(pos),
                 "far STOP keeps the dig"
             );
-            assert!(play.mining.is_some(), "far STOP keeps the mining state");
+            assert!(
+                play.actions.mining.is_some(),
+                "far STOP keeps the mining state"
+            );
             assert_eq!(
                 play.destroy_pos,
                 Some(pos),
@@ -916,7 +919,7 @@ fn a_guest_turning_creative_mid_dig_keeps_started_dig_until_stop() {
             }
             let play = game.lan.as_ref().unwrap().play.get(&1).unwrap();
             assert_eq!(play.digging, Some((mid_dig, [0, 1, 0])));
-            assert!(play.mining.is_some());
+            assert!(play.actions.mining.is_some());
             assert!(
                 !cracks(&receivers[1]).is_empty(),
                 "feedback-only ticks should still emit crack stages"
@@ -929,7 +932,7 @@ fn a_guest_turning_creative_mid_dig_keeps_started_dig_until_stop() {
             assert_eq!(cracks(&receivers[1]), [(1, mid_dig, 255)]);
             let play = game.lan.as_ref().unwrap().play.get(&1).unwrap();
             assert!(play.digging.is_none());
-            assert!(play.mining.is_none());
+            assert!(play.actions.mining.is_none());
 
             // A fresh creative START breaks immediately and leaves no armed dig behind.
             game.lan_guest_packet(1, action(0, fresh));
@@ -939,7 +942,7 @@ fn a_guest_turning_creative_mid_dig_keeps_started_dig_until_stop() {
             );
             let play = game.lan.as_ref().unwrap().play.get(&1).unwrap();
             assert!(play.digging.is_none());
-            assert!(play.mining.is_none());
+            assert!(play.actions.mining.is_none());
 
             // Replacing the block and ticking must not re-break it.
             game.world.set(fresh[0], fresh[1], fresh[2], stone).unwrap();

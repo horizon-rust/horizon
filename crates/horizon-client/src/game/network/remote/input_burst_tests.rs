@@ -146,7 +146,7 @@ fn a_full_queue_refuses_the_entry_and_the_call_returns() {
             game.remote.as_ref().unwrap().pending_keys.entries().len(),
             1024
         );
-        assert_eq!(game.hotbar.presses.entries().len(), 1024);
+        assert_eq!(game.hand_input.hotbar.presses.entries().len(), 1024);
         let mut acted = [0; 3];
         for _ in 0..17 {
             game.remote_handle_input();
@@ -156,7 +156,7 @@ fn a_full_queue_refuses_the_entry_and_the_call_returns() {
         }
         acted[2] = triggered.lock().unwrap().len();
         assert_eq!(acted, [1024, 1024, 1024]);
-        assert!(game.hotbar.presses.entries().is_empty());
+        assert!(game.hand_input.hotbar.presses.entries().is_empty());
     });
 }
 
@@ -268,7 +268,7 @@ fn sprint_hit_on_boat_cart_crystal_or_shulker_bullet_slows_attacker() {
             ("shulker_bullet", 804, true),
             ("primed_tnt", tnt_id, false),
         ] {
-            game.hand_render.strength.ticker = 20;
+            game.actions.strength.ticker = 20;
             let p = game.player.as_mut().unwrap();
             p.sprinting = true;
             p.velocity = Vec3::new(1.0, 0.25, -0.5);

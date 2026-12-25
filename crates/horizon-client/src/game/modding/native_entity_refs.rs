@@ -2342,8 +2342,8 @@ pub(super) mod tests {
             );
             let barrier = registry.default_state("minecraft:barrier").unwrap();
             game.world.set(pos[0], pos[1], pos[2], barrier).unwrap();
-            game.mining = None;
-            game.destroy_delay = 0;
+            game.actions.mining = None;
+            game.actions.destroy_delay = 0;
             game.forced_hit = Some(hit(pos));
             game.tick_mining().unwrap();
             game.forced_hit = None;
@@ -2353,7 +2353,7 @@ pub(super) mod tests {
                 "barrier: unanswered, the dig tick does not break it"
             );
             assert_eq!(
-                game.mining.as_ref().map(|m| m.ticks),
+                game.actions.mining.as_ref().map(|m| m.ticks),
                 Some(1),
                 "barrier: its destroy tick is still counted"
             );

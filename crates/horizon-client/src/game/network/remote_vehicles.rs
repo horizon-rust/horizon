@@ -1140,7 +1140,7 @@ impl Game<'_> {
         if jump > 0.0
             && let Some(id) = self.remote.as_ref().map(|r| r.entity_id)
         {
-            self.send(riding_jump(id, self.mount.jump_scale));
+            self.send(riding_jump(id, self.actions.mount.jump_scale));
         }
         let [strafe, forward] = horizon_client::input::modify_input(keys.direction(), None, None);
         // The rider's sprint state, not the key: Camel.getRiddenSpeed reads

@@ -270,7 +270,7 @@ impl Game<'_> {
         // entry ended. `onCooldownEnded` is the plain ItemCooldowns' no-op on
         // a client. Ticking it after the keybinds keeps a held use from
         // trying again a tick before the server's entry ends.
-        self.cooldowns.tick();
+        self.actions.cooldowns.tick();
         // Player.tick's sleep counter (the darkening and the wake-up fade).
         self.sleep_timer =
             super::super::tick_sleep_timer(self.sleep_timer, self.sleeping.is_some());

@@ -318,12 +318,12 @@ fn held_arm_pose_reads_the_active_swing_on_every_draw() {
                 // tick): the mirror clears with it, so the next draw already
                 // reads is_swinging == false.
                 for _ in 0..64 {
-                    if game.swing.current.is_none() {
+                    if game.actions.swing.current.is_none() {
                         break;
                     }
                     game.tick_hand();
                 }
-                assert!(game.swing.current.is_none(), "the swing expired");
+                assert!(game.actions.swing.current.is_none(), "the swing expired");
                 assert!(
                     !game.player_model.as_ref().unwrap().is_swinging(),
                     "tick_hand clears the swing mirror on expiry, without a model tick"

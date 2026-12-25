@@ -14,7 +14,7 @@ impl Game<'_> {
         self.keys.clear();
         self.left = false;
         self.right = false;
-        self.mining = None;
+        self.actions.mining = None;
         self.capture(false);
     }
 

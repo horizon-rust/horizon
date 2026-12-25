@@ -43,7 +43,7 @@ impl Game<'_> {
         if !admitted {
             // Player.attack: no base or enchantment damage, so the part is not
             // hurt and no sound plays; `onAttack` still resets the charge.
-            self.attack_ticks = 0;
+            self.actions.attack_ticks = 0;
             return true;
         }
         // The part's box.
@@ -80,7 +80,7 @@ impl Game<'_> {
             self.special_attack_slowdown(knockback);
             self.special_attack_exhaustion();
         }
-        self.attack_ticks = 0;
+        self.actions.attack_ticks = 0;
         true
     }
     /// `VehicleEntity.hurtServer` from the player's attack.
@@ -108,7 +108,7 @@ impl Game<'_> {
         if !admitted {
             // Player.attack: no base or enchantment damage, so no hurt, no
             // sounds and no sweep; `onAttack` still resets the charge.
-            self.attack_ticks = 0;
+            self.actions.attack_ticks = 0;
             self.swing_arm();
             return true;
         }
@@ -136,7 +136,7 @@ impl Game<'_> {
         }
         self.vehicle_attack_sounds(area, sweep, magic.then_some(id));
         // Player.onAttack: the hit starts the attack strength again.
-        self.attack_ticks = 0;
+        self.actions.attack_ticks = 0;
         self.swing_arm();
         true
     }

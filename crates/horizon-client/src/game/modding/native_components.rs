@@ -1071,11 +1071,11 @@ mod item_resource_property_tests {
             game.screen = crate::game::Screen::Playing;
             game.inventory[game.selected] = Some(stack);
             assert!(game.start_eating(&info));
-            assert!(game.item_use.active.is_some());
+            assert!(game.actions.item_use.active.is_some());
             game.tick_using();
             assert_eq!(game.held().unwrap().count, 2);
             game.tick_using();
-            assert!(game.item_use.active.is_none());
+            assert!(game.actions.item_use.active.is_none());
             assert_eq!(
                 game.held().unwrap().count,
                 1,

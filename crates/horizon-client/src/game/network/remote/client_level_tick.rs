@@ -89,8 +89,8 @@ impl Game<'_> {
         let w = &mut self.world.weather;
         w.rain_level.0 = w.rain_level.1;
         w.thunder_level.0 = w.thunder_level.1;
-        if self.use_delay > 0 {
-            self.use_delay -= 1;
+        if self.actions.use_delay > 0 {
+            self.actions.use_delay -= 1;
         }
         // Minecraft.handleKeybinds precedes entity ticking and sendChanges.
         // Window callbacks only queue clicks, so an interaction cannot leak

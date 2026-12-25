@@ -129,7 +129,7 @@ fn a_window_crosses_and_keeps_its_velocity_through_the_acceptance() {
         r.mining.active = true;
         r.mining.target = Some(([3, 64, 3], 1, 0.5));
         r.prediction.sequence = 7;
-        game.attack_ticks = 15;
+        game.actions.attack_ticks = 15;
         let all = relative::X
             | relative::Y
             | relative::Z
@@ -158,7 +158,7 @@ fn a_window_crosses_and_keeps_its_velocity_through_the_acceptance() {
         assert!(!r.mining.active);
         assert_eq!(r.mining.target, Some(([3, 64, 3], 1, 0.0)));
         assert_eq!(r.prediction.last_teleport_sequence, 7);
-        assert_eq!(game.attack_ticks, 0);
+        assert_eq!(game.actions.attack_ticks, 0);
         let answers = sent(&mut reader);
         assert!(answers.iter().any(|p| matches!(
             p,

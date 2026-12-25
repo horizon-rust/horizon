@@ -89,7 +89,7 @@ impl Game<'_> {
         if self.consumable(stack).is_some() {
             return false;
         }
-        if self.shield_cooldown == 0 {
+        if self.actions.shield_cooldown == 0 {
             self.start_using_item();
         }
         true
@@ -111,7 +111,7 @@ impl Game<'_> {
     /// Whether the player is currently blocking with a `blocks_attacks` item
     /// whose block delay has passed (`LivingEntity.isBlocking`).
     pub(in crate::game) fn player_is_blocking(&self) -> bool {
-        let Some((slot, ticks)) = self.item_use.active else {
+        let Some((slot, ticks)) = self.actions.item_use.active else {
             return false;
         };
         let Some(stack) = self.stack_in(slot) else {
@@ -129,7 +129,7 @@ impl Game<'_> {
         damage_type: &str,
         pierce: bool,
     ) -> Option<Blocking> {
-        let (slot, ticks) = self.item_use.active?;
+        let (slot, ticks) = self.actions.item_use.active?;
         let component = self.blocks_attacks(self.stack_in(slot)?)?;
         if !block_delay_passed(&component, ticks) {
             return None;
@@ -192,7 +192,7 @@ impl Game<'_> {
         source: HurtSource<'_>,
         attack: &Attack,
     ) {
-        let Some((slot, _)) = self.item_use.active else {
+        let Some((slot, _)) = self.actions.item_use.active else {
             return;
         };
         let Some(stack) = self.stack_in(slot).cloned() else {
@@ -227,10 +227,10 @@ impl Game<'_> {
                 if self.stack_in(slot) == Some(&stack) {
                     *self.stack_in_mut(slot) = updated;
                     if let Some(broken) = broken {
-                        self.item_use.active = None;
+                        self.actions.item_use.active = None;
                         // The use ends silently with the broken shield: drop
                         // its start snapshot so no later stop can notify it.
-                        self.item_use.start = Default::default();
+                        self.actions.item_use.start = Default::default();
                         // ItemStack.hurtAndBreak: onEquippedItemBroken for the hand it was used from.
                         let hand = if slot == OFFHAND_SLOT {
                             horizon_core::equipment_slot::EquipmentSlot::OffHand
@@ -368,8 +368,9 @@ impl Game<'_> {
             // Both cooldown stores hold a signed count, and `Cooldowns::add`
             // stores `tick_count + ticks`, so clamp to the largest duration
             // that will not wrap past `i32::MAX`.
-            let ticks = ticks.min(self.cooldowns.max_duration() as u32);
+            let ticks = ticks.min(self.actions.cooldowns.max_duration() as u32);
             let used = self
+                .actions
                 .item_use
                 .active
                 .and_then(|(slot, _)| self.stack_in(slot))
@@ -383,7 +384,7 @@ impl Game<'_> {
                 self.native_player_item_cooldown(player, &name, &item, ticks as i32, &mut cancel);
             }
             if !cancel && ticks > 0 {
-                self.shield_cooldown = ticks;
+                self.actions.shield_cooldown = ticks;
                 // ItemCooldowns.addCooldown(stack, ticks) on the shield's group: a guest is
                 // sent it (ServerItemCooldowns), which keeps the shield down on their screen,
                 // and the 0 that ends it.
@@ -419,8 +420,8 @@ mod durability_tests {
             let mut shield = ItemStack::new("minecraft:shield", 1);
             shield.damage = game.items().get(&shield.item).unwrap().max_damage - 1;
             game.offhand = Some(shield.clone());
-            game.item_use.active = Some((OFFHAND_SLOT, 20));
-            game.item_use.start = super::super::using_item::UseStart::of(shield);
+            game.actions.item_use.active = Some((OFFHAND_SLOT, 20));
+            game.actions.item_use.start = super::super::using_item::UseStart::of(shield);
             game.after_block(
                 BlockOutcome {
                     blocking_item_used: true,
@@ -444,10 +445,10 @@ mod durability_tests {
                 &horizon_client::health::NO_ATTACK,
             );
             assert!(game.offhand.is_none());
-            assert!(game.item_use.active.is_none());
+            assert!(game.actions.item_use.active.is_none());
             // The broken shield's use ended silently: its start snapshot is
             // gone, so a later stop cannot notify the broken shield.
-            assert!(game.item_use.start.item.is_none());
+            assert!(game.actions.item_use.start.item.is_none());
         });
     }
 
@@ -461,7 +462,7 @@ mod durability_tests {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let block = |game: &mut Game<'_>| {
                 game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-                game.item_use.active = Some((OFFHAND_SLOT, 20));
+                game.actions.item_use.active = Some((OFFHAND_SLOT, 20));
                 game.after_block(
                     BlockOutcome {
                         blocking_item_used: true,
@@ -532,7 +533,7 @@ mod durability_tests {
             game.actor.uuid = Some(123);
             game.actor.name = Some("player".into());
             game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-            game.item_use.active = Some((OFFHAND_SLOT, 20));
+            game.actions.item_use.active = Some((OFFHAND_SLOT, 20));
             game.combat.player_attacker = Some(([11.5, 64.0, -3.25], 5.0));
             game.after_block(
                 BlockOutcome {
@@ -556,7 +557,10 @@ mod durability_tests {
                 },
                 &horizon_client::health::NO_ATTACK,
             );
-            (game.item_use.active.is_none(), game.shield_cooldown)
+            (
+                game.actions.item_use.active.is_none(),
+                game.actions.shield_cooldown,
+            )
         }
 
         // No listener: the vanilla window stands, as before this hook could
@@ -581,16 +585,16 @@ mod durability_tests {
             mod_platform::testing::with_mods(mods, || {
                 super::super::native_entity_refs::tests::with_game(|game| {
                     if advance_ticks {
-                        game.cooldowns.tick();
+                        game.actions.cooldowns.tick();
                     }
                     let (stopped, cooldown) = blocked(game);
                     assert!(stopped, "the raised item still stops being used");
                     assert_eq!(cooldown, expected);
                     if advance_ticks {
-                        assert!(game.cooldowns.is_on_cooldown("minecraft:shield"));
-                        game.cooldowns.tick();
+                        assert!(game.actions.cooldowns.is_on_cooldown("minecraft:shield"));
+                        game.actions.cooldowns.tick();
                         assert!(
-                            game.cooldowns.is_on_cooldown("minecraft:shield"),
+                            game.actions.cooldowns.is_on_cooldown("minecraft:shield"),
                             "clamped max cooldown must not wrap and expire on the next tick"
                         );
                     }
@@ -622,7 +626,7 @@ mod blocked_hit_use_tests {
         let mut game = server_game(&mut game_resources);
         game.build_registries();
         game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-        game.item_use.active = Some((OFFHAND_SLOT, 0));
+        game.actions.item_use.active = Some((OFFHAND_SLOT, 0));
         let source = HurtSource {
             damage_type: "minecraft:mob_attack",
             causing: 1,

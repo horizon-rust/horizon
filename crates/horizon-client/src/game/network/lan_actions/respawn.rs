@@ -104,7 +104,7 @@ impl Game<'_> {
             play.equipment_heard = None;
             play.inventory_heard = None;
             play.level_up_sound = Default::default();
-            play.forget_item_cooldowns();
+            play.actions.forget_item_cooldowns();
         }
         // PlayerList.respawn: a server's player comes back in its respawn
         // point's level: the Overworld, where the world spawn and beds are,
@@ -415,7 +415,7 @@ impl Game<'_> {
             if let Some(play) = self.lan.as_mut().and_then(|host| host.play.get_mut(&conn)) {
                 play.hook.discard();
                 play.swings = 0;
-                play.swing.current = None;
+                play.actions.swing.current = None;
             }
             // ServerPlayer.die: shoulder parrots are dropped at the death
             // spot before the loot and the death message. `host`'s borrow

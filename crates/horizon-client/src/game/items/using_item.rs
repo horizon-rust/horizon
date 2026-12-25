@@ -171,7 +171,7 @@ impl Game<'_> {
     }
     /// `LivingEntity.updatingUsingItem` for the item in use, its hand acting.
     pub(super) fn tick_used_item(&mut self) {
-        let Some((slot, ticks)) = self.item_use.active else {
+        let Some((slot, ticks)) = self.actions.item_use.active else {
             return;
         };
         // An emptied hand is a used-up stack (`/clear`, a broken shield): its
@@ -179,8 +179,8 @@ impl Game<'_> {
         // drop key stops its use in `drop_held` itself: `split` empties the
         // aliased stack, and `ServerPlayer.drop` stops the use there.)
         let Some(stack) = self.stack_in(slot).cloned() else {
-            self.item_use.active = None;
-            self.item_use.start = Default::default();
+            self.actions.item_use.active = None;
+            self.actions.item_use.start = Default::default();
             return;
         };
         if self.quarantine_holds(&stack) {
@@ -191,6 +191,7 @@ impl Game<'_> {
         // of the stack it began with, without a release. The same item goes on;
         // only the item is compared, so the start's stack is kept as it was.
         if let Some(item) = self
+            .actions
             .item_use
             .start
             .item
@@ -201,7 +202,7 @@ impl Game<'_> {
         }
         let hand_changed = self.use_hand_changed(slot);
         if !self.right || hand_changed || self.screen != Screen::Playing {
-            self.item_use.active = None;
+            self.actions.item_use.active = None;
             self.release_used_item(slot, &stack, ticks, hand_changed);
             return;
         }
@@ -210,7 +211,7 @@ impl Game<'_> {
         // The item's data is read in place here and copied only where a use finishes or a bundle ticks
         // (`use_info`): a bow, a shield or a meal's tick copied all of it (every string and list of it) each tick.
         let Some(is_bundle) = self.items().get(&stack.item).map(|info| info.bundle) else {
-            self.item_use.active = None;
+            self.actions.item_use.active = None;
             return;
         };
         // A test makes the copy here, as it was made before, to compare the two.
@@ -224,7 +225,7 @@ impl Game<'_> {
         let eager: Option<horizon_client::items::ItemInfo> = None;
         let going_on = self.use_item_ticked(&stack, ticks);
         // A mod's tick released it: nothing of this use is left to run.
-        if self.item_use.active != Some((slot, ticks)) {
+        if self.actions.item_use.active != Some((slot, ticks)) {
             return;
         }
         // a mod's tick ran the use out: finished now, or frozen until let go
@@ -232,7 +233,7 @@ impl Game<'_> {
         if !going_on {
             if &*stack.item != "minecraft:crossbow" {
                 let Some(info) = self.use_info(&stack, &eager) else {
-                    self.item_use.active = None;
+                    self.actions.item_use.active = None;
                     return;
                 };
                 self.complete_using_item(slot, &stack, &info);
@@ -242,7 +243,7 @@ impl Game<'_> {
         if self.blocks_attacks(&stack).is_some() {
             // ShieldItem: used for 72000 ticks, i.e. until released.
             if self.item_on_use_tick(&stack, ticks) {
-                self.item_use.active = Some((slot, ticks + 1));
+                self.actions.item_use.active = Some((slot, ticks + 1));
             }
             return;
         }
@@ -257,7 +258,7 @@ impl Game<'_> {
             // `ItemStack.onUseTick` runs for a bow subclass's own handler
             // before the charge ticks on, as for a shield.
             if self.item_on_use_tick(&stack, ticks) {
-                self.item_use.active = Some((slot, ticks + 1));
+                self.actions.item_use.active = Some((slot, ticks + 1));
             }
             return;
         }
@@ -268,23 +269,23 @@ impl Game<'_> {
         // TridentItem and EnderEyeItem: used until released (an eye's
         // getUseDuration 0 never counts down to finishUsingItem).
         if matches!(&*stack.item, "minecraft:trident" | "minecraft:ender_eye") {
-            self.item_use.active = Some((slot, ticks + 1));
+            self.actions.item_use.active = Some((slot, ticks + 1));
             return;
         }
         // ItemStack.onUseTick: a spear stabs what its speed allows, until released.
         if horizon_client::spear::Kinetic::of(&stack.item).is_some() {
             self.spear_tick(&stack, ticks);
-            self.item_use.active = Some((slot, ticks + 1));
+            self.actions.item_use.active = Some((slot, ticks + 1));
             return;
         }
         if &*stack.item == "minecraft:spyglass" {
             // SpyglassItem.getUseDuration (1200, as a mod left it), then
             // completeUsingItem: finishUsingItem lowers it, and the finish hook.
-            match item_use::count_down(ticks, self.item_use.duration) {
-                Some(ticks) => self.item_use.active = Some((slot, ticks)),
+            match item_use::count_down(ticks, self.actions.item_use.duration) {
+                Some(ticks) => self.actions.item_use.active = Some((slot, ticks)),
                 None => match self.use_info(&stack, &eager) {
                     Some(info) => self.complete_using_item(slot, &stack, &info),
-                    None => self.item_use.active = None,
+                    None => self.actions.item_use.active = None,
                 },
             }
             return;
@@ -298,7 +299,7 @@ impl Game<'_> {
             // out, LivingEntity.stopUsingItem ends the use and causes the
             // interaction vibration; letting go of the button already does.
             if ticks + 1 < duration {
-                self.item_use.active = Some((slot, ticks + 1));
+                self.actions.item_use.active = Some((slot, ticks + 1));
             } else {
                 self.finish_stop_using_item(&stack, self.hand, 0);
             }
@@ -310,7 +311,7 @@ impl Game<'_> {
         }
         if is_bundle {
             let Some(info) = self.use_info(&stack, &eager) else {
-                self.item_use.active = None;
+                self.actions.item_use.active = None;
                 return;
             };
             self.tick_bundle(slot, ticks, &stack, &info);
@@ -321,25 +322,25 @@ impl Game<'_> {
             return;
         }
         let Some(consumable) = self.consumable(&stack) else {
-            self.item_use.active = None;
+            self.actions.item_use.active = None;
             return;
         };
         // ItemStack.onUseTick: Consumable.shouldEmitParticlesAndSounds with
         // the remaining ticks before this tick counts them down.
         // the duration is getUseDuration's when the use started, as a mod's
         // Start and Tick left it.
-        let remaining = self.item_use.duration - ticks as i32;
+        let remaining = self.actions.item_use.duration - ticks as i32;
         if consumable.should_emit(remaining) {
             self.emit_consume(&consumable, &stack, 5);
         }
         if !self.item_on_use_tick(&stack, ticks) {
             return;
         }
-        match item_use::count_down(ticks, self.item_use.duration) {
-            Some(ticks) => self.item_use.active = Some((slot, ticks)),
+        match item_use::count_down(ticks, self.actions.item_use.duration) {
+            Some(ticks) => self.actions.item_use.active = Some((slot, ticks)),
             None => match self.use_info(&stack, &eager) {
                 Some(info) => self.complete_using_item(slot, &stack, &info),
-                None => self.item_use.active = None,
+                None => self.actions.item_use.active = None,
             },
         }
     }
@@ -375,7 +376,7 @@ impl Game<'_> {
             self.drop_bundle_content(slot);
         }
         match item_use::count_down(ticks, USE_DURATION as i32) {
-            Some(ticks) => self.item_use.active = Some((slot, ticks)),
+            Some(ticks) => self.actions.item_use.active = Some((slot, ticks)),
             None => self.complete_using_item(slot, stack, info),
         }
     }
@@ -391,7 +392,7 @@ impl Game<'_> {
         ticks: u32,
         hand_changed: bool,
     ) {
-        let time_left = item_use::ticks_left(self.item_use.duration, ticks);
+        let time_left = item_use::ticks_left(self.actions.item_use.duration, ticks);
         let hand = self.hand;
         let canceled = !hand_changed && !self.use_item_stopped(stack, ticks);
         let (release, spyglass) = item_use::release_parts(canceled, hand_changed);
@@ -407,7 +408,7 @@ impl Game<'_> {
                 // before the release hooks run (as `release_using_item`'s
                 // `using.take()` leaves it), so a hook that releases again
                 // finds nothing instead of recursing on the revived use.
-                self.item_use.active = None;
+                self.actions.item_use.active = None;
             }
             "minecraft:trident" if release => self.release_trident(self.ticks_held(stack, ticks)),
             "minecraft:spyglass" if spyglass => self.stop_spyglass(),
@@ -428,20 +429,21 @@ impl Game<'_> {
         // (an emptied hand, a broken shield) left `use_start` behind, and
         // stopping from that stale snapshot would notify a use that is
         // already over.
-        if self.item_use.active.is_none() {
-            self.item_use.start = Default::default();
+        if self.actions.item_use.active.is_none() {
+            self.actions.item_use.start = Default::default();
             return;
         }
-        match self.item_use.start.item.clone().or_else(|| {
-            self.item_use
+        match self.actions.item_use.start.item.clone().or_else(|| {
+            self.actions
+                .item_use
                 .active
                 .and_then(|(slot, _)| self.stack_in(slot))
                 .cloned()
         }) {
             Some(stack) => self.stop_using_item(&stack),
             None => {
-                self.item_use.active = None;
-                self.item_use.start = Default::default();
+                self.actions.item_use.active = None;
+                self.actions.item_use.start = Default::default();
             }
         }
     }
@@ -452,18 +454,24 @@ impl Game<'_> {
     /// vibration, even for air: an emptied hand alone reads as used up.
     /// The stop is for the stack the use began with, whatever the slot holds now.
     pub(in crate::game) fn stop_use_replaced(&mut self, slot: usize, stack: Option<&ItemStack>) {
-        if !self.item_use.active.is_some_and(|(used, _)| used == slot) {
+        if !self
+            .actions
+            .item_use
+            .active
+            .is_some_and(|(used, _)| used == slot)
+        {
             return;
         }
         let new = stack.map(|s| &s.item);
         if let Some(item) = self
+            .actions
             .item_use
             .start
             .item
             .take_if(|item| Some(&item.item) != new)
         {
             self.stop_using_item(&item);
-        } else if self.item_use.start.item.is_none()
+        } else if self.actions.item_use.start.item.is_none()
             && self.stack_in(slot).is_some_and(|s| Some(&s.item) != new)
         {
             self.stop_active_item_use();
@@ -476,16 +484,16 @@ impl Game<'_> {
     /// game event from the player, at its feet, followed by `ItemPart::on_stop_using`.
     pub(super) fn stop_using_item(&mut self, stack: &ItemStack) {
         let hand = self.used_hand().unwrap_or(self.hand);
-        let time_left = self.item_use.active.map_or(0, |(_, ticks)| {
-            item_use::ticks_left(self.item_use.duration, ticks)
+        let time_left = self.actions.item_use.active.map_or(0, |(_, ticks)| {
+            item_use::ticks_left(self.actions.item_use.duration, ticks)
         });
         self.finish_stop_using_item(stack, hand, time_left);
     }
     /// Clears the active use state, posts the finish interaction vibration, and
     /// notifies `stack`'s item parts with the captured `hand` and `time_left`.
     pub(super) fn finish_stop_using_item(&mut self, stack: &ItemStack, hand: Hand, time_left: i32) {
-        self.item_use.active = None;
-        self.item_use.start = Default::default();
+        self.actions.item_use.active = None;
+        self.actions.item_use.start = Default::default();
         self.use_vibration(stack, "minecraft:item_interact_finish");
         self.stopped_using(stack, None, hand, time_left);
     }
@@ -650,22 +658,25 @@ mod tests {
             game.right = true;
             game.actor.connection = Some(1);
             game.use_instrument(&stack);
-            assert!(game.item_use.active.is_some(), "the pack horn's use starts");
+            assert!(
+                game.actions.item_use.active.is_some(),
+                "the pack horn's use starts"
+            );
             for tick in 0..5 {
                 game.tick_using();
                 assert!(
-                    game.item_use.active.is_some(),
+                    game.actions.item_use.active.is_some(),
                     "the pack horn is still held up at tick {tick}"
                 );
             }
             for _ in 0..30 {
-                if game.item_use.active.is_none() {
+                if game.actions.item_use.active.is_none() {
                     break;
                 }
                 game.tick_using();
             }
             assert!(
-                game.item_use.active.is_none(),
+                game.actions.item_use.active.is_none(),
                 "the use ends once the instrument's use duration runs out"
             );
         })
@@ -695,7 +706,7 @@ mod tests {
                     let food = game.player.as_ref().map(|p| p.health.food.food);
                     seen.push_str(&format!(
                         "{tick}: {:?} {:?} {food:?} {:?}\n",
-                        game.item_use.active,
+                        game.actions.item_use.active,
                         game.held(),
                         game.guest_outbox.entity_events
                     ));
@@ -767,8 +778,8 @@ mod tests {
                     .data_mut()
                     .set_other("minecraft:instrument", Some(Tag::String(id.into())));
                 *game.held_mut() = Some(stack.clone());
-                game.cooldowns.remove("minecraft:goat_horn");
-                game.item_use.active = None;
+                game.actions.cooldowns.remove("minecraft:goat_horn");
+                game.actions.item_use.active = None;
                 game.audio.capture = Some(Vec::new());
 
                 game.use_instrument(&stack);
@@ -778,22 +789,26 @@ mod tests {
                 assert_eq!(sounds[0].event, expected_sound, "{id}");
                 assert_eq!(sounds[0].volume, expected_volume, "{id}");
                 let cooldown = game
+                    .actions
                     .cooldowns
                     .remaining()
                     .find(|(group, _)| group.as_ref() == "minecraft:goat_horn")
                     .map(|(_, ticks)| ticks);
                 assert_eq!(cooldown, Some(expected_ticks), "{id}");
                 assert!(
-                    game.item_use.active.is_some(),
+                    game.actions.item_use.active.is_some(),
                     "{id}: horn should start being used"
                 );
                 for _ in 0..(expected_ticks - 1) {
                     game.tick_using();
-                    assert!(game.item_use.active.is_some(), "{id}: still held up");
+                    assert!(
+                        game.actions.item_use.active.is_some(),
+                        "{id}: still held up"
+                    );
                 }
                 game.tick_using();
                 assert!(
-                    game.item_use.active.is_none(),
+                    game.actions.item_use.active.is_none(),
                     "{id}: stops after use_duration"
                 );
             }
@@ -858,7 +873,7 @@ mod tests {
                     })
                     .unwrap();
                 if let Some(play) = game.lan.as_mut().unwrap().play.get_mut(&12) {
-                    play.cooldowns.remove("minecraft:goat_horn");
+                    play.actions.cooldowns.remove("minecraft:goat_horn");
                 }
                 game.audio.capture = Some(Vec::new());
 
@@ -873,6 +888,7 @@ mod tests {
                     "{id}: pack horn sound {expected_sound} should be matched and forwarded, not left in capture: {leftover:?}"
                 );
                 let cooldown = game.lan.as_ref().unwrap().play[&12]
+                    .actions
                     .cooldowns
                     .remaining()
                     .find(|(group, _)| group.as_ref() == "minecraft:goat_horn")

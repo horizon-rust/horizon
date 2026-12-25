@@ -762,7 +762,7 @@ fn canceled_item_results_keep_the_stack_wrappers_side_effects() {
                     Answer::Fail,
                     Answer::TryWithEmptyHand,
                 ] {
-                    game.cooldowns.remove("test:item_events");
+                    game.actions.cooldowns.remove("test:item_events");
                     game.inventory[game.selected] = Some(cooling_stack("minecraft:milk_bucket"));
                     *observer.0.lock().unwrap() = Controls {
                         use_block: TriState::False,
@@ -781,7 +781,7 @@ fn canceled_item_results_keep_the_stack_wrappers_side_effects() {
                         }
                     );
                     assert_eq!(
-                        game.cooldowns.is_on_cooldown("test:item_events"),
+                        game.actions.cooldowns.is_on_cooldown("test:item_events"),
                         answer.consumes_action()
                     );
                     assert_eq!(
@@ -797,7 +797,7 @@ fn canceled_item_results_keep_the_stack_wrappers_side_effects() {
                 game.guest_use = None;
                 for item in ["minecraft:stick", "minecraft:shield"] {
                     for answer in [Answer::Success, Answer::SuccessServer, Answer::Consume] {
-                        game.cooldowns.remove("test:item_events");
+                        game.actions.cooldowns.remove("test:item_events");
                         game.inventory[game.selected] = Some(cooling_stack(item));
                         *observer.0.lock().unwrap() = Controls {
                             air_answer: Some(answer),
@@ -813,10 +813,10 @@ fn canceled_item_results_keep_the_stack_wrappers_side_effects() {
                         // and unlike useOn does not award the used statistic.
                         assert_eq!(game.stats.get("used", item), used);
                         assert_eq!(
-                            game.cooldowns.is_on_cooldown("test:item_events"),
+                            game.actions.cooldowns.is_on_cooldown("test:item_events"),
                             item == "minecraft:stick"
                         );
-                        assert!(game.item_use.active.is_none());
+                        assert!(game.actions.item_use.active.is_none());
                     }
                 }
             });
@@ -859,14 +859,21 @@ fn remote_bucket_use_starts_a_patched_use_cooldown() {
         game.forced_hit = Some(hit());
         assert!(game.remote_use_item(Hand::Main), "the bucket empties");
         assert!(
-            game.cooldowns.is_on_cooldown("test:bucket_cooldown"),
+            game.actions
+                .cooldowns
+                .is_on_cooldown("test:bucket_cooldown"),
             "the successful use starts its patched cooldown locally"
         );
-        game.cooldowns.remove("test:bucket_cooldown");
+        game.actions.cooldowns.remove("test:bucket_cooldown");
         game.inventory[game.selected] = Some(cooling_bucket());
         game.forced_hit = None;
         assert!(!game.remote_use_item(Hand::Main), "nothing to empty into");
-        assert!(!game.cooldowns.is_on_cooldown("test:bucket_cooldown"));
+        assert!(
+            !game
+                .actions
+                .cooldowns
+                .is_on_cooldown("test:bucket_cooldown")
+        );
     });
 }
 
@@ -1003,7 +1010,7 @@ fn a_spectators_passing_block_click_skips_item_use_for_both_hands() {
                 0
             );
             assert_eq!(game.swings_started - swings, 0);
-            assert!(game.item_use.active.is_none());
+            assert!(game.actions.item_use.active.is_none());
         });
     });
 }
@@ -1035,7 +1042,7 @@ fn air_event_skips_the_item_and_consuming_results_end_the_click() {
                         air_answer: Some(answer),
                         ..Controls::default()
                     };
-                    game.swing = Default::default();
+                    game.actions.swing = Default::default();
                     let swings = game.swings_started;
                     let mut expected = vec![Step::Air(side, Hand::Main)];
                     if client {
@@ -1043,7 +1050,7 @@ fn air_event_skips_the_item_and_consuming_results_end_the_click() {
                         if !consumes {
                             expected.push(Step::Air(side, Hand::Off));
                         }
-                        assert!(game.item_use.active.is_none(), "{answer:?}");
+                        assert!(game.actions.item_use.active.is_none(), "{answer:?}");
                     } else {
                         assert_eq!(game.use_hand(None).unwrap(), consumes, "{answer:?}");
                     }
@@ -1067,7 +1074,7 @@ fn air_event_skips_the_item_and_consuming_results_end_the_click() {
                     };
                     game.remote_use(mod_api::InteractionAttempt::Press);
                     assert!(
-                        game.item_use.active.is_some(),
+                        game.actions.item_use.active.is_some(),
                         "passing main hand must allow the shield to rise"
                     );
                     assert_eq!(
@@ -1519,7 +1526,7 @@ fn a_server_client_fires_use_item_finish_when_the_server_completes_the_use() {
                     game.selected
                 };
                 *game.stack_in_mut(slot) = Some(ItemStack::new(item, count));
-                game.item_use.active = Some((slot, 5));
+                game.actions.item_use.active = Some((slot, 5));
                 *observer.0.lock().unwrap() = Controls {
                     finish_replacement: replacement,
                     ..Controls::default()
@@ -1555,15 +1562,15 @@ fn a_server_client_fires_use_item_finish_when_the_server_completes_the_use() {
                     .into(),
                 )),
             );
-            game.cooldowns.remove("test:finish");
+            game.actions.cooldowns.remove("test:finish");
             game.inventory[game.selected] = Some(cooling);
-            game.item_use.active = Some((game.selected, 5));
+            game.actions.item_use.active = Some((game.selected, 5));
             *observer.0.lock().unwrap() = Controls::default();
             game.remote_complete_using();
-            assert!(game.cooldowns.is_on_cooldown("test:finish"));
+            assert!(game.actions.cooldowns.is_on_cooldown("test:finish"));
             // The server's inventory update replaces a mod's replacement.
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:apple", 3));
-            game.item_use.active = Some((game.selected, 5));
+            game.actions.item_use.active = Some((game.selected, 5));
             *observer.0.lock().unwrap() = Controls {
                 finish_replacement: Some(Some(7)),
                 ..Controls::default()
@@ -1601,7 +1608,7 @@ fn a_creative_hand_replaced_by_a_finish_listener_is_not_sent_as_a_creative_slot(
             // Finish the use of `slot`, a listener setting the result's count to `count`.
             let finish = |game: &mut Game<'_>, slot: usize, count: u32| {
                 observer.0.lock().unwrap().finish_replacement = Some(Some(count));
-                game.item_use.active = Some((slot, 5));
+                game.actions.item_use.active = Some((slot, 5));
                 game.remote_complete_using();
             };
             // Both senders: the per-tick scan and the one a creative click ends with.
@@ -1807,7 +1814,7 @@ fn resource_gated_unknown_held_item_forced_use_predicts_pass_without_a_swing() {
                 assert_eq!(game.swings_started - swings, 0, "client={client}");
                 assert_eq!(game.held(), Some(&stack));
                 assert_eq!(game.world.block(0, 64, 0), stone);
-                assert!(game.item_use.active.is_none());
+                assert!(game.actions.item_use.active.is_none());
                 let state = observer.0.lock().unwrap();
                 assert_eq!(state.clicks, 1, "the forcing listener must have run");
                 assert!(
@@ -1952,17 +1959,17 @@ fn a_server_client_keeps_a_bundle_use_until_the_server_completes_it() {
         with_interaction_game(true, |game| {
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:bundle", 1));
             // The use starts at tick 0, which records the item in use.
-            game.item_use.active = Some((game.selected, 0));
+            game.actions.item_use.active = Some((game.selected, 0));
             // 200 client ticks: the use is still on, waiting for the server.
             for _ in 0..200 {
                 game.remote_tick_using();
             }
-            assert_eq!(game.item_use.active, Some((game.selected, 200)));
+            assert_eq!(game.actions.item_use.active, Some((game.selected, 200)));
             game.remote_tick_using();
-            assert_eq!(game.item_use.active, Some((game.selected, 201)));
+            assert_eq!(game.actions.item_use.active, Some((game.selected, 201)));
             // Entity event 9 arrives late: the client-side finish fires once.
             game.remote_complete_using();
-            assert_eq!(game.item_use.active, None);
+            assert_eq!(game.actions.item_use.active, None);
             assert_eq!(
                 observer.0.lock().unwrap().finishes,
                 [(

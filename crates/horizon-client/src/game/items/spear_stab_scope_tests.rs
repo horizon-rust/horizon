@@ -72,7 +72,7 @@ fn game() -> Game<'static> {
     game.creative = false;
     game.mode = horizon_client::command::args::GameMode::Survival;
     // A full attack charge (`getAttackStrengthScale(0.5)` = 1).
-    game.attack_ticks = 20;
+    game.actions.attack_ticks = 20;
     game.build_registries();
     game.set_allow_commands(true);
     game.world

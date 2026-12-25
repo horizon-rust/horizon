@@ -959,7 +959,7 @@ impl Game<'_> {
         let players = self.stab_players_for(conn);
         let sound = self
             .guest_hit_by(conn, |g| {
-                if g.cannot_attack_with_item(g.attack_ticks, 5) {
+                if g.cannot_attack_with_item(g.actions.attack_ticks, 5) {
                     None
                 } else {
                     let outer = std::mem::replace(&mut g.kinetic.stab_players, players);
@@ -1252,7 +1252,11 @@ impl Game<'_> {
                         consumed
                     });
                     (g.forced_hit, g.guest_use) = saved;
-                    reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
+                    reset_use_attack_strength(
+                        &mut g.actions.attack_ticks,
+                        swings,
+                        g.swings_started,
+                    );
                     (
                         g.swings_started != swings && g.predicted_swings == predicted,
                         consumed,
@@ -1360,7 +1364,7 @@ impl Game<'_> {
                 let swings = g.swings_started;
                 let consumed = matches!(g.use_item(), Ok(Some(_)));
                 g.guest_use = saved;
-                reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
+                reset_use_attack_strength(&mut g.actions.attack_ticks, swings, g.swings_started);
                 (g.swings_started != swings, horn, consumed)
             })
             .ok();
@@ -1424,7 +1428,11 @@ impl Game<'_> {
                 .as_guest_at(gi, conn, |g| {
                     let swings = g.swings_started;
                     let consumed = g.with_hand(hand, |g| g.use_knot(knot, true));
-                    reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
+                    reset_use_attack_strength(
+                        &mut g.actions.attack_ticks,
+                        swings,
+                        g.swings_started,
+                    );
                     (g.swings_started != swings, consumed)
                 })
                 .ok();
@@ -1448,7 +1456,7 @@ impl Game<'_> {
                 let consumed = matches!(g.use_item(), Ok(Some(_))) && !g.use_failed;
                 g.guest_use = saved;
                 g.use_failed = failed;
-                reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
+                reset_use_attack_strength(&mut g.actions.attack_ticks, swings, g.swings_started);
                 (g.swings_started != swings, consumed)
             })
             .ok();
@@ -1511,7 +1519,7 @@ impl Game<'_> {
         // mob, a player or a fireball lands nothing.
         let held = self.as_guest_at(gi, conn, |g| {
             // With the 5 ticks a client may be ahead.
-            let too_early = g.cannot_attack_with_item(g.attack_ticks, 5);
+            let too_early = g.cannot_attack_with_item(g.actions.attack_ticks, 5);
             (g.holds_piercing_weapon(), too_early)
         });
         let (pierces, too_early) = held.unwrap_or_default();

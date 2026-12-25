@@ -47,7 +47,7 @@ impl Game<'_> {
         admitted: bool,
     ) {
         // `Player.onAttack` resets the server's charge even on a refused hit.
-        self.attack_ticks = 0;
+        self.actions.attack_ticks = 0;
         if admitted {
             if scale > 0.9 && self.player.as_ref().is_some_and(|p| p.sprinting) {
                 self.play_at_feet("minecraft:entity.player.attack.knockback");

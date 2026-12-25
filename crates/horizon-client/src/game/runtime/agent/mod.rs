@@ -605,10 +605,10 @@ impl Game<'_> {
                 "portal_effect": self.screen_fx.portal,
                 "food": p.health.food.food,
                 "saturation": p.health.food.saturation,
-                "shield_cooldown": self.shield_cooldown,
+                "shield_cooldown": self.actions.shield_cooldown,
                 // ItemCooldowns.getCooldownPercent of the shield: what this window's hotbar draws
                 // over it (on a server's client, only what the server's Cooldown packets told it).
-                "shield_cooldown_shown": self.cooldowns.percent("minecraft:shield", 0.0),
+                "shield_cooldown_shown": self.actions.cooldowns.percent("minecraft:shield", 0.0),
                 "xp": { "level": self.experience.level, "progress": self.experience.progress, "total": self.experience.total },
                 "effects": self.potions.effects.list.iter().map(|e| json!({ "id": e.id, "duration_ticks": e.duration, "amplifier": e.amplifier })).collect::<Vec<_>>(),
             })
@@ -626,9 +626,9 @@ impl Game<'_> {
             // The bed (its head) the player sleeps in.
             "sleeping": self.sleeping,
             // The item in use: its slot and for how many ticks.
-            "using": self.item_use.active.map(|(slot, ticks)| json!({ "slot": slot, "ticks": ticks })),
+            "using": self.actions.item_use.active.map(|(slot, ticks)| json!({ "slot": slot, "ticks": ticks })),
             // The block being dug: how far along, after how many ticks.
-            "mining": self.mining.as_ref().map(|m| json!({ "pos": m.pos, "progress": m.progress, "ticks": m.ticks })),
+            "mining": self.actions.mining.as_ref().map(|m| json!({ "pos": m.pos, "progress": m.progress, "ticks": m.ticks })),
             // The arm swings started (LivingEntity.swing).
             "swings": self.swings_started,
             "time": { "day_time": self.world.day_time, "day": self.world.day_time.div_euclid(24000), "time_of_day": self.world.day_time.rem_euclid(24000) },

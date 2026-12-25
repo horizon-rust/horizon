@@ -322,13 +322,13 @@ impl Game<'_> {
         let (conn, player, name) = (g.conn, g.uuid, g.name.clone());
         let unable = g.spectator() || g.dead || g.health <= 0.0;
         let play = host.play.entry(conn).or_default();
-        let cooldown = if play.xp_delay > 0 {
-            play.xp_delay -= 1;
-            Some(play.xp_delay)
+        let cooldown = if play.actions.xp_delay > 0 {
+            play.actions.xp_delay -= 1;
+            Some(play.actions.xp_delay)
         } else {
             None
         };
-        let delayed = play.xp_delay > 0;
+        let delayed = play.actions.xp_delay > 0;
         if let Some(cooldown) = cooldown {
             self.native_player_exp_cooldown_change(player, &name, cooldown);
         }
@@ -377,12 +377,12 @@ impl Game<'_> {
     pub(in crate::game) fn guest_take_orb(&mut self, conn: u32, orb_id: u32) -> bool {
         let acting = self.actor.connection == Some(conn);
         let delayed = if acting {
-            self.xp_delay > 0
+            self.actions.xp_delay > 0
         } else {
             self.lan
                 .as_ref()
                 .and_then(|host| host.play.get(&conn))
-                .is_some_and(|play| play.xp_delay > 0)
+                .is_some_and(|play| play.actions.xp_delay > 0)
         };
         if delayed {
             return false;
@@ -444,9 +444,9 @@ impl Game<'_> {
             });
         }
         if acting {
-            self.xp_delay = 2;
+            self.actions.xp_delay = 2;
         } else if let Some(host) = self.lan.as_mut() {
-            host.play.entry(conn).or_default().xp_delay = 2;
+            host.play.entry(conn).or_default().actions.xp_delay = 2;
         }
         self.native_player_exp_cooldown_change(player, &name, 2);
         if let Some(host) = self.lan.as_ref() {

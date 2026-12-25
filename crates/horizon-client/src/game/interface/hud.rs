@@ -335,7 +335,7 @@ impl Game<'_> {
             };
             let delay = horizon_client::attack_strength::delay(self.main_hand_attack_speed());
             let strength = self
-                .hand_render
+                .actions
                 .strength
                 .scale(0.0, self.main_hand_attack_speed());
             // The 3D crosshair (F3) takes the 2D one's place.

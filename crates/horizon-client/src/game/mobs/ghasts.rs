@@ -282,7 +282,7 @@ impl Game<'_> {
             // addPassenger: the rider is not standing on top, so no still
             // timeout.
             self.mobs[index].extra.counter = 0;
-            self.mount.reset_jump();
+            self.actions.mount.reset_jump();
             if was_empty {
                 let down = happy_ghast::goggles(true, &self.mobs[index]);
                 let _ = self.handle_mob_events(down.into_iter().collect());

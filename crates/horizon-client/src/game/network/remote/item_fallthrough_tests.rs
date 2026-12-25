@@ -32,7 +32,7 @@ fn targeted_item_fallthrough_keeps_hand_and_fail_vetoes_item_action() {
                         assert!(!game.with_hand(hand, |g| g.use_hand(None)).unwrap());
                     }
                     assert_eq!(observer.0.lock().unwrap().steps, [Step::Air(side, hand)]);
-                    assert!(game.item_use.active.is_none());
+                    assert!(game.actions.item_use.active.is_none());
                     assert!(!observer.0.lock().unwrap().steps.contains(&Step::ItemPart));
                 }
             });
@@ -80,7 +80,7 @@ fn block_pass_falls_through_but_fail_and_success_stop_the_apple() {
                     expected
                 );
                 assert!(!state.steps.contains(&Step::ItemPart));
-                assert!(game.item_use.active.is_none());
+                assert!(game.actions.item_use.active.is_none());
             }
         });
     });

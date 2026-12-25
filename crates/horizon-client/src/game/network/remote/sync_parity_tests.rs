@@ -162,12 +162,14 @@ fn menus(game: &mut Game<'_>, peer: &mut ConnReader) -> serde_json::Value {
 fn aim(game: &mut Game<'_>, x: i32, item: &str) {
     let state = game.pack.assets.registry.default_state(item).unwrap();
     game.world.set(x, 64, 1, state).unwrap();
-    game.tick_hit.set(Some(Some(Hit {
-        pos: [x, 64, 1],
-        face: [0, 1, 0],
-        point: [f64::from(x) + 0.5, 65.0, 1.5],
-        inside: false,
-    })));
+    game.crosshair
+        .block
+        .set(crate::game::client_targeting::Pick::Fixed(Some(Hit {
+            pos: [x, 64, 1],
+            face: [0, 1, 0],
+            point: [f64::from(x) + 0.5, 65.0, 1.5],
+            inside: false,
+        })));
 }
 
 fn actions(game: &Game<'_>, peer: &mut ConnReader) -> Vec<(i32, i32)> {
@@ -347,7 +349,7 @@ fn a_minecart_used_on_a_rail_ends_a_connected_players_click() {
             }
             game.inventory[game.selected] = Some(stack);
             game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-            game.item_use.active = None;
+            game.actions.item_use.active = None;
             aim(game, 0, "minecraft:rail");
             flush(game, &mut peer);
             let swung = game.swings_started;
@@ -361,7 +363,7 @@ fn a_minecart_used_on_a_rail_ends_a_connected_players_click() {
                 })
                 .collect();
             assert_eq!(hands == [0], ends, "{label}: {hands:?}");
-            assert_eq!(game.item_use.active.is_none(), ends, "{label}");
+            assert_eq!(game.actions.item_use.active.is_none(), ends, "{label}");
             assert_eq!(game.swings_started != swung, swings, "{label}");
         }
     });
@@ -500,7 +502,9 @@ fn empty_reconfiguration_then_login() {
         game.stats
             .set_received("minecraft:custom".into(), "minecraft:jump".into(), 12);
         assert_eq!(game.stats.get("custom", "minecraft:jump"), 12);
-        game.cooldowns.add("minecraft:goat_horn".into(), 140);
+        game.actions
+            .cooldowns
+            .add("minecraft:goat_horn".into(), 140);
         game.handle_packet(C::SetHealth(play::SetHealth {
             health: 20.0,
             food: 20,
@@ -524,7 +528,7 @@ fn empty_reconfiguration_then_login() {
         r.appearance.skins.insert(42, "skins/test".into());
         r.mining.active = true;
         r.mining.target = Some(([1, 64, 1], 1, 0.5));
-        game.mining = Some(Mining {
+        game.actions.mining = Some(Mining {
             pos: [1, 64, 1],
             progress: 0.5,
             per_tick: 0.1,
@@ -598,9 +602,9 @@ fn empty_reconfiguration_then_login() {
             r.registries.tag("minecraft:item", "test:transfer"),
             Some(&[1][..])
         );
-        assert!(game.mining.is_none() && !r.mining.active && r.mining.target.is_none());
+        assert!(game.actions.mining.is_none() && !r.mining.active && r.mining.target.is_none());
         assert_eq!(game.player.as_ref().unwrap().health.hurt.hurt_time, 0);
-        assert!(game.cooldowns.is_empty());
+        assert!(game.actions.cooldowns.is_empty());
         assert_eq!(game.stats.get("custom", "minecraft:jump"), 0);
         assert!(
             !r.appearance.skin_textures.contains_key(&42) && !r.appearance.skins.contains_key(&42)

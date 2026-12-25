@@ -29,7 +29,7 @@ impl Game<'_> {
         self.keys.clear();
         self.left = false;
         self.right = false;
-        self.mining = None;
+        self.actions.mining = None;
         self.capture(false);
         // Last, so a close or choose asked from `opened` stands.
         screen.opened(self);

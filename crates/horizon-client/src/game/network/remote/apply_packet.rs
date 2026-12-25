@@ -490,9 +490,9 @@ impl Game<'_> {
                 // (or confirms) a group's cooldown; 0 ends it.
                 let group: Arc<str> = Arc::from(p.group.as_str());
                 if p.duration == 0 {
-                    self.cooldowns.remove(&group);
+                    self.actions.cooldowns.remove(&group);
                 } else {
-                    self.cooldowns.add(group, p.duration);
+                    self.actions.cooldowns.add(group, p.duration);
                 }
             }
             // ClientPacketListener.handleGameTestHighlightPos.

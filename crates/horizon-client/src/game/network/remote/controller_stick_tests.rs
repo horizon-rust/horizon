@@ -230,7 +230,7 @@ fn native_controller_sticks_shape_real_movement_and_camera() {
                     game.pad.state.left = [1.0, 1.0];
                     if using_item {
                         game.inventory[game.selected] = Some(ItemStack::new("minecraft:apple", 1));
-                        game.item_use.active = Some((game.selected, 0));
+                        game.actions.item_use.active = Some((game.selected, 0));
                     }
                     if crouching {
                         game.keys.insert(KeyCode::ShiftLeft);
@@ -268,7 +268,7 @@ fn native_controller_sticks_shape_real_movement_and_camera() {
                 assert_eq!(sample.frame_seconds, SECONDS);
 
                 game.inventory[game.selected] = Some(ItemStack::new("minecraft:spyglass", 1));
-                game.item_use.active = Some((game.selected, 0));
+                game.actions.item_use.active = Some((game.selected, 0));
                 game.camera_type = CameraType::FirstPerson;
                 close(look(game, right, SECONDS), [-1.625 * 0.125, 0.0]);
                 assert!(
@@ -288,7 +288,7 @@ fn native_controller_sticks_shape_real_movement_and_camera() {
 
                 // Replacement degrees go into cinematic smoothing, which still eases out at
                 // center even though no replacement listener is called there.
-                game.item_use.active = None;
+                game.actions.item_use.active = None;
                 game.smooth_camera = true;
                 let mut smoothing = gamepad::SmoothLook::default();
                 let first = smoothing.turn((-1.625, 0.0), SECONDS, true);

@@ -38,7 +38,7 @@ impl Game<'_> {
         // MultiPlayerGameMode.useItem's prediction: an item cooling down
         // passes (its packet still goes).
         let group = horizon_client::cooldowns::group(&held, info.use_cooldown.as_ref());
-        if self.cooldowns.is_on_cooldown(&group) {
+        if self.actions.cooldowns.is_on_cooldown(&group) {
             return false;
         }
         if let Some(handled) = self.client_item_interaction(hand, &held) {

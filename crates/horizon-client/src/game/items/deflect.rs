@@ -240,7 +240,7 @@ impl Game<'_> {
             Some(self.creatures.projectiles[i].id),
         );
         if !admitted {
-            self.reset_attack_strength();
+            self.actions.reset_attack_strength();
             self.swing_arm();
             return;
         }
@@ -258,7 +258,7 @@ impl Game<'_> {
         self.shulker_bullet_destroyed(&p);
         self.vehicle_attack_sounds(p.aabb(), sweep, magic.then_some(p.id as i32));
         self.set_player_hurt_target(None);
-        self.reset_attack_strength();
+        self.actions.reset_attack_strength();
         self.swing_arm();
     }
 
@@ -317,7 +317,7 @@ impl Game<'_> {
     /// not take: `hurtOrSimulate` fails and `PLAYER_ATTACK_NODAMAGE` plays,
     /// the same sound. Either way the swing follows. True when it turned.
     pub(super) fn deflect(&mut self, i: usize) -> bool {
-        self.reset_attack_strength();
+        self.actions.reset_attack_strength();
         let turned = self.turn_projectile(i);
         self.swing_arm();
         let from = self

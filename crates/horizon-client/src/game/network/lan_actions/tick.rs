@@ -269,7 +269,7 @@ impl Game<'_> {
                     && let Some(play) = host.play.get_mut(&conn)
                 {
                     play.digging = None;
-                    play.mining = None;
+                    play.actions.mining = None;
                 }
                 delaying
             } else {
@@ -282,15 +282,15 @@ impl Game<'_> {
             // ServerGamePacketListenerImpl.tick's dropSpamThrottler.
             play.creative_drops = play.creative_drops.saturating_sub(1);
             let digging = if entity_canceled { None } else { play.digging };
-            let using = play.item_use.active.is_some();
+            let using = play.actions.item_use.active.is_some();
             // Only a spear's use tick (`KineticWeapon.damageEntities`) reads the
             // players it could stab: the list is not built for any other use.
-            let stabbing = play.item_use.active.is_some_and(|(slot, _)| {
+            let stabbing = play.actions.item_use.active.is_some_and(|(slot, _)| {
                 let g = &host.hub.guests[gi];
                 crate::game::spear_players::uses_spear(&g.inventory, g.offhand.as_ref(), slot)
             });
-            play.attack_ticks = play.attack_ticks.wrapping_add(1);
-            let delayed = play.destroy_delay > 0 || play.use_delay > 0;
+            play.actions.attack_ticks = play.actions.attack_ticks.wrapping_add(1);
+            let delayed = play.actions.destroy_delay > 0 || play.actions.use_delay > 0;
             if digging.is_some() || using || delayed {
                 let players = if stabbing {
                     self.stab_players_for(conn)
@@ -318,11 +318,11 @@ impl Game<'_> {
                     }
                     g.lan_dig_events_held = false;
                     g.forced_hit = None;
-                    g.right = g.item_use.active.is_some();
+                    g.right = g.actions.item_use.active.is_some();
                     g.tick_using();
                     g.kinetic.stab_players = outer;
-                    if g.use_delay > 0 {
-                        g.use_delay -= 1;
+                    if g.actions.use_delay > 0 {
+                        g.actions.use_delay -= 1;
                     }
                 });
                 self.land_player_stabs();
@@ -334,7 +334,7 @@ impl Game<'_> {
                 if digging.is_some()
                     && let Some(host) = self.lan.as_mut()
                     && let Some(play) = host.play.get_mut(&conn)
-                    && play.mining.is_none()
+                    && play.actions.mining.is_none()
                 {
                     play.digging = None;
                 }
@@ -348,10 +348,9 @@ impl Game<'_> {
                 return;
             };
             let play = host.play.entry(conn).or_default();
-            play.shield_cooldown = play.shield_cooldown.saturating_sub(1);
             // ServerItemCooldowns.onCooldownEnded: a finished entry is told to
             // the guest (a duration of 0 removes it).
-            for group in play.cooldowns.tick() {
+            for group in play.actions.tick_cooldowns() {
                 host.hub.send_to(
                     conn,
                     &C::Cooldown(play::Cooldown {
@@ -380,11 +379,9 @@ impl Game<'_> {
                     crate::game::enchant_effects::stack_is_broken(stack, fallback)
                 });
             let play = host.play.entry(conn).or_default();
-            if play.attack_item.as_ref() != held {
-                play.attack_ticks = 0;
-                play.attack_item = held.cloned();
+            if play.actions.record_hand(held, held_broken) {
+                play.actions.attack_ticks = 0;
             }
-            play.attack_item_broken = held_broken;
             // ServerPlayer.doTick's updateScoreForCriteria record, taken before the guest's turns:
             // the tail of the tick below may run in the first of them.
             let Some(host) = self.lan.as_mut() else {

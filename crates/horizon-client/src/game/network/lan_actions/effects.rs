@@ -241,7 +241,7 @@ impl Game<'_> {
         let (Some(g), Some(play)) = (host.hub.guest(conn), host.play.get(&conn)) else {
             return;
         };
-        if let Some(c) = play.swing.current {
+        if let Some(c) = play.actions.swing.current {
             host.hub
                 .send_to(conn, &swing_packet(g.entity_id, c.hand, c.animation));
         }
@@ -270,12 +270,12 @@ impl Game<'_> {
             let play = host.play.get_mut(&conn).expect("play");
             let swung = std::mem::take(&mut play.swings) > 0;
             if !active {
-                play.swing.current = None;
-            } else if let (true, Some(c)) = (swung, play.swing.current) {
+                play.actions.swing.current = None;
+            } else if let (true, Some(c)) = (swung, play.actions.swing.current) {
                 let packet = swing_packet(id, c.hand, c.animation);
                 host.hub.broadcast_near(at, 128.0, &packet, Some(conn));
             }
-            play.swing.tick();
+            play.actions.swing.tick();
         }
         if self.actor.connection.is_none() {
             let swung = self.swings_started.wrapping_sub(self.host_swings_sent) > 0;
@@ -285,7 +285,7 @@ impl Game<'_> {
                     host.hub
                         .singleplayer_owner
                         .and_then(|uuid| host.hub.guests.iter().find(|g| g.uuid == uuid)),
-                    self.swing.current,
+                    self.actions.swing.current,
                     self.player.as_ref(),
                 )
                 && host.hub.here(owner)

@@ -179,7 +179,7 @@ mod tests {
                             .map(|(id, level)| (id.into(), level))
                             .collect();
                         game.inventory[game.selected] = Some(weapon);
-                        game.attack_ticks = 100;
+                        game.actions.attack_ticks = 100;
                         let before = game.mobs[0].health;
                         game.attack_mob(0);
                         assert_eq!(before - game.mobs[0].health, expected);

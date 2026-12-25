@@ -221,8 +221,8 @@ impl Game<'_> {
             .is_some_and(|p| p.health.hurt_animation_time > 0);
         if moved
             || hurt
-            || self.swing.swinging()
-            || self.item_use.active.is_some()
+            || self.actions.swing.swinging()
+            || self.actions.item_use.active.is_some()
             || !self.may_emote()
         {
             self.stop_emote();

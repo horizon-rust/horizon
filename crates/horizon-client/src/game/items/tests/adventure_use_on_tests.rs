@@ -64,8 +64,8 @@ fn hit(pos: [i32; 3]) -> Hit {
 
 /// Clicks the top of `pos` with `stack`, as `Minecraft.startUseItem` does.
 fn click(game: &mut Game<'_>, pos: [i32; 3], stack: ItemStack) {
-    game.item_use.active = None;
-    game.cooldowns = Default::default();
+    game.actions.item_use.active = None;
+    game.actions.cooldowns = Default::default();
     *game.held_mut() = Some(stack);
     let hit = hit(pos);
     game.forced_hit = Some(hit);
@@ -75,8 +75,8 @@ fn click(game: &mut Game<'_>, pos: [i32; 3], stack: ItemStack) {
 /// The same click as a LAN guest's `UseItemOn` packet: the server acts for one
 /// hand on the block the guest's client named, and stops at `ItemStack.useOn`.
 fn click_as_guest(game: &mut Game<'_>, pos: [i32; 3], stack: ItemStack) {
-    game.item_use.active = None;
-    game.cooldowns = Default::default();
+    game.actions.item_use.active = None;
+    game.actions.cooldowns = Default::default();
     *game.held_mut() = Some(stack);
     let hit = hit(pos);
     game.forced_hit = Some(hit);

@@ -6,7 +6,7 @@ fn spectator_stops_use_at_player_feet() {
     let lines = with_game("minecraft:golden_apple", |game| {
         assert!(game.start_using_item());
         game.set_mode(horizon_client::command::args::GameMode::Spectator);
-        assert!(game.item_use.active.is_none());
+        assert!(game.actions.item_use.active.is_none());
     })
     .expect("prepared resources");
     assert_eq!(
@@ -64,7 +64,7 @@ fn stopping_spear_use_is_silent() {
     let lines = with_game("minecraft:iron_spear", |game| {
         assert!(game.start_using_item());
         game.stop_active_item_use();
-        assert!(game.item_use.active.is_none());
+        assert!(game.actions.item_use.active.is_none());
     })
     .expect("prepared resources");
     assert!(lines.is_empty(), "{lines:?}");
@@ -118,7 +118,7 @@ fn guest_action(item: &str, action: u8) -> Vec<String> {
             _ => unreachable!(),
         }
         game.as_guest(1, |g| {
-            assert_eq!(g.item_use.active.is_some(), action == 4);
+            assert_eq!(g.actions.item_use.active.is_some(), action == 4);
             if action == 0 {
                 assert_eq!(g.offhand.as_ref().unwrap().item.as_ref(), item);
                 assert!(g.held().is_none());
@@ -212,8 +212,8 @@ fn axe_disabled_shield_posts_finish() {
             },
             &NO_ATTACK,
         );
-        assert!(game.item_use.active.is_none());
-        assert!(game.shield_cooldown > 0);
+        assert!(game.actions.item_use.active.is_none());
+        assert!(game.actions.shield_cooldown > 0);
     })
     .expect("prepared resources");
     assert_eq!(
@@ -262,7 +262,7 @@ fn swap_with_emptied_used_slot_clears_silently() {
                 sequence: 0,
             }),
         );
-        game.as_guest(1, |g| assert!(g.item_use.active.is_none()))
+        game.as_guest(1, |g| assert!(g.actions.item_use.active.is_none()))
             .unwrap();
     })
     .unwrap();
@@ -338,7 +338,7 @@ fn nether_portal_stops_use_in_target_level() {
                 assert_eq!(player.dimension, "minecraft:the_nether");
                 assert_eq!(player.position, [1.5, 70.0, 1.5]);
                 game.enter_level(super::Dim::Nether).unwrap();
-                game.as_guest(1, |g| assert!(g.item_use.active.is_none()))
+                game.as_guest(1, |g| assert!(g.actions.item_use.active.is_none()))
                     .unwrap();
                 game.enter_level(super::Dim::Overworld).unwrap();
             })

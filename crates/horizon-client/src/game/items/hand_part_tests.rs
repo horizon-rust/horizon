@@ -271,16 +271,20 @@ fn remote_mining_component_update_restarts_unless_the_part_refuses() {
                         .default_state("minecraft:stone")
                         .unwrap();
                     game.world.set(0, 64, 0, stone).unwrap();
-                    game.tick_hit.set(Some(Some(crate::game::Hit {
-                        pos: [0, 64, 0],
-                        face: [0, 1, 0],
-                        point: [0.5, 65.0, 0.5],
-                        inside: false,
-                    })));
+                    game.crosshair
+                        .block
+                        .set(crate::game::client_targeting::Pick::Fixed(Some(
+                            crate::game::Hit {
+                                pos: [0, 64, 0],
+                                face: [0, 1, 0],
+                                point: [0.5, 65.0, 0.5],
+                                inside: false,
+                            },
+                        )));
                     for _ in 0..4 {
                         game.remote_continue_attack(true);
                     }
-                    let before = game.mining.as_ref().unwrap().progress;
+                    let before = game.actions.mining.as_ref().unwrap().progress;
                     while peer.recv().is_ok() {}
                     game.inventory[0].as_mut().unwrap().data_mut().custom_name =
                         Some(horizon_core::nbt::Tag::String("Wand".into()));
@@ -293,7 +297,7 @@ fn remote_mining_component_update_restarts_unless_the_part_refuses() {
                             actions.push(action.action);
                         }
                     }
-                    let after = game.mining.as_ref().unwrap().progress;
+                    let after = game.actions.mining.as_ref().unwrap().progress;
                     if keep {
                         assert!(actions.is_empty());
                         assert!((after - before - 1.0 / 150.0).abs() < 1e-6);

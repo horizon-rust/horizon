@@ -910,9 +910,9 @@ mod tests {
             charge.velocity = Vec3::new(0.0, 1.0, 0.0);
             game.add_projectile(charge);
             let i = game.creatures.projectiles.len() - 1;
-            game.attack_ticks = 50;
+            game.actions.attack_ticks = 50;
             assert!(!game.deflect(i));
-            assert_eq!(game.attack_ticks, 0);
+            assert_eq!(game.actions.attack_ticks, 0);
             assert_eq!(
                 game.creatures.projectiles[i].velocity,
                 Vec3::new(0.0, 1.0, 0.0)
@@ -921,9 +921,9 @@ mod tests {
             game.creatures
                 .projectiles
                 .update(i, |p| p.no_deflect_ticks = 0);
-            game.attack_ticks = 50;
+            game.actions.attack_ticks = 50;
             assert!(game.deflect(i));
-            assert_eq!(game.attack_ticks, 0);
+            assert_eq!(game.actions.attack_ticks, 0);
             assert_eq!(game.creatures.projectiles[i].owner, Some(Who::Player));
         });
     }

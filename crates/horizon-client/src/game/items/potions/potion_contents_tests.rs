@@ -485,7 +485,7 @@ fn a_drink_that_takes_no_time_is_drunk_by_the_click() {
         );
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_potion_item(&stack).unwrap(), "{item}");
-        assert_eq!(game.item_use.active, None, "{item}");
+        assert_eq!(game.actions.item_use.active, None, "{item}");
         assert!(flags(&game, effect).is_some(), "{item}");
         assert_eq!(game.held().map(|stack| &*stack.item), left, "{item}");
     }

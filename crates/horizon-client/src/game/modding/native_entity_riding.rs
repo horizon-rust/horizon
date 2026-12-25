@@ -621,8 +621,8 @@ impl Game<'_> {
                             mob.extra.flag = false;
                             mob.extra.counter = 0;
                         }
-                        self.mount.jump_ticks = 0;
-                        self.mount.jump_scale = 0.0;
+                        self.actions.mount.jump_ticks = 0;
+                        self.actions.mount.jump_scale = 0.0;
                     }
                     Target::Stand(id) | Target::Other(id) | Target::General(id) => {
                         let Some(seat) = self.seat(id) else {

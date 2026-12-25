@@ -113,10 +113,10 @@ fn holding_use_draws_a_bow_once_and_letting_go_releases_it() {
             game.remote.as_ref().unwrap().prediction.sequence - sequence,
             1
         );
-        assert!(game.item_use.active.is_some());
+        assert!(game.actions.item_use.active.is_some());
         assert_eq!(*triggered.lock().unwrap(), [Hand::Main]);
         for _ in 0..5 {
-            game.use_delay = 0;
+            game.actions.use_delay = 0;
             game.remote_handle_input();
         }
         assert_eq!(
@@ -128,7 +128,7 @@ fn holding_use_draws_a_bow_once_and_letting_go_releases_it() {
         assert!(!game.right);
         game.remote_handle_input();
         assert_eq!(sent(packets), ["minecraft:player_action"]);
-        assert!(game.item_use.active.is_none());
+        assert!(game.actions.item_use.active.is_none());
         assert_eq!(*triggered.lock().unwrap(), [Hand::Main]);
     });
 }
@@ -195,18 +195,21 @@ fn clicking_attack_on_nothing_punches_and_waits_out_the_miss_cooldown() {
         game.remote_handle_input();
         assert_eq!(sent(packets), ["minecraft:punch"]);
         // 10, less the tick's own count down after `handleKeybinds`.
-        assert_eq!(game.clicks.miss_time, 9);
+        assert_eq!(game.hand_input.clicks.miss_time, 9);
         assert_eq!(game.click_mapping("key.attack"), Ok(()));
         game.remote_handle_input();
         assert_eq!(sent(packets), Vec::<String>::new(), "inside the cooldown");
-        assert_eq!(game.clicks.miss_time, 8);
+        assert_eq!(game.hand_input.clicks.miss_time, 8);
 
-        game.clicks.miss_time = 0;
+        game.hand_input.clicks.miss_time = 0;
         game.set_mode_id(1);
         assert_eq!(game.click_mapping("key.attack"), Ok(()));
         game.remote_handle_input();
         assert_eq!(sent(packets), ["minecraft:punch"]);
-        assert_eq!(game.clicks.miss_time, 0, "no cooldown in creative");
+        assert_eq!(
+            game.hand_input.clicks.miss_time, 0,
+            "no cooldown in creative"
+        );
     });
 }
 
@@ -247,7 +250,7 @@ fn a_screen_close_grab_on_a_remote_client_blocks_the_first_attack() {
         game.forced_hit = None;
         game.screen = Screen::Paused;
         game.remote_handle_input();
-        assert_eq!(game.clicks.miss_time, 10000);
+        assert_eq!(game.hand_input.clicks.miss_time, 10000);
         // The screen closes and grabs the mouse, as `Gui.setScreen(null)` does.
         game.screen = Screen::Playing;
         game.capture(true);
@@ -255,10 +258,10 @@ fn a_screen_close_grab_on_a_remote_client_blocks_the_first_attack() {
         assert_eq!(game.click_mapping("key.attack"), Ok(()));
         game.remote_handle_input();
         assert_eq!(sent(packets), Vec::<String>::new(), "startAttack blocked");
-        assert!(game.clicks.miss_time > 0);
+        assert!(game.hand_input.clicks.miss_time > 0);
         assert_eq!(game.set_mapping_down("key.attack", false), Ok(()));
         game.remote_handle_input();
-        assert_eq!(game.clicks.miss_time, 0, "cleared on release");
+        assert_eq!(game.hand_input.clicks.miss_time, 0, "cleared on release");
     });
 }
 

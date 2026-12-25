@@ -1127,8 +1127,8 @@ impl Game<'_> {
     /// The orbs' tick, but for the movement: that is `run_ordered_ticks`'s,
     /// in join order with the other kinds.
     pub(in crate::game) fn tick_experience(&mut self) {
-        if self.xp_delay > 0 {
-            self.xp_delay -= 1;
+        if self.actions.xp_delay > 0 {
+            self.actions.xp_delay -= 1;
         }
         let spectator = self.spectator();
         let player = self
@@ -1152,7 +1152,7 @@ impl Game<'_> {
             if !touching.is_empty()
                 && let Some(player) = self.player.as_mut()
                 && let Ok(pick) = player.random.next_int_bound(touching.len() as i32)
-                && self.xp_delay == 0
+                && self.actions.xp_delay == 0
             {
                 picked_id = Some(orbs[touching[pick as usize]].id);
             }
@@ -1431,7 +1431,7 @@ impl Game<'_> {
             // `ServerPlayer.drop` ends `resetAttackStrengthTicker` whether
             // or not the selected slot held anything to throw.
             if !spectator {
-                self.reset_attack_strength();
+                self.actions.reset_attack_strength();
             }
             return false;
         };
@@ -1440,13 +1440,15 @@ impl Game<'_> {
         // `ServerPlayer.drop` sees `useItem.isEmpty()` and stops the use
         // itself, on that stack, before the entity spawns.
         let stop_stack = self
+            .actions
             .item_use
             .active
             .is_some_and(|(slot, _)| {
                 slot == self.selected && self.inventory[self.selected].is_none()
             })
             .then(|| {
-                self.item_use
+                self.actions
+                    .item_use
                     .start
                     .item
                     .clone()
@@ -1457,7 +1459,7 @@ impl Game<'_> {
         }
         self.player_drop(thrown);
         // `ServerPlayer.drop` ends `resetAttackStrengthTicker`.
-        self.reset_attack_strength();
+        self.actions.reset_attack_strength();
         false
     }
 

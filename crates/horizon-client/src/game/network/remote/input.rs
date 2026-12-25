@@ -38,7 +38,7 @@ impl Game<'_> {
             || self.sleeping.is_some()
             || self.screen_over_playing();
         if screen_open {
-            self.clicks.miss_time = 10000;
+            self.hand_input.clicks.miss_time = 10000;
         }
         // MultiPlayerGameMode.tick, first in Minecraft.tick, screen or not: the slot
         // chosen since the last tick (the wheel, the last tick's number keys, the
@@ -53,7 +53,7 @@ impl Game<'_> {
         }
         if !ready {
             // A screen's opening released the keys (`KeyMapping.releaseAll`).
-            self.hotbar.clear();
+            self.hand_input.hotbar.clear();
             self.physical.legacy_block_suppressed = None;
             return;
         }
@@ -90,8 +90,8 @@ impl Game<'_> {
         // Minecraft.tick counts `missTime` down after `handleKeybinds`, so a miss's 10
         // ticks start after this tick's attack. With a screen open there is
         // no count-down (the screen tick above keeps it at 10000).
-        if !screen_open && self.clicks.miss_time > 0 {
-            self.clicks.miss_time -= 1;
+        if !screen_open && self.hand_input.clicks.miss_time > 0 {
+            self.hand_input.clicks.miss_time -= 1;
         }
         if let Some(r) = self.remote.as_mut() {
             input.merge_queued(std::mem::take(&mut r.input));
@@ -109,11 +109,11 @@ impl Game<'_> {
         attack_down: bool,
         use_down: bool,
     ) -> mod_api::ClickInput {
-        let right_click_delay = i32::try_from(self.use_delay).unwrap_or(i32::MAX);
+        let right_click_delay = i32::try_from(self.actions.use_delay).unwrap_or(i32::MAX);
         let vanilla = mod_api::ClickInput {
-            miss_time: self.clicks.miss_time,
+            miss_time: self.hand_input.clicks.miss_time,
             right_click_delay,
-            use_delay: self.use_delay,
+            use_delay: self.actions.use_delay,
             attack_clicks: queued[0],
             use_clicks: queued[1],
             attack_down,
@@ -130,9 +130,9 @@ impl Game<'_> {
         };
         let (miss_time, use_delay, right_click_delay) =
             crate::game::resolve_click_delays(vanilla, adjusted);
-        self.clicks.miss_time = miss_time;
-        self.use_delay = use_delay;
-        self.clicks.right_click_delay = right_click_delay;
+        self.hand_input.clicks.miss_time = miss_time;
+        self.actions.use_delay = use_delay;
+        self.hand_input.clicks.right_click_delay = right_click_delay;
         adjusted
     }
 
@@ -171,7 +171,7 @@ impl Game<'_> {
         let speed = self
             .own_attribute("minecraft:attack_speed")
             .unwrap_or_else(|| self.main_hand_attack_speed());
-        let scale = self.hand_render.strength.scale(0.5, speed);
+        let scale = self.actions.strength.scale(0.5, speed);
         let spin = self.player.as_ref().map_or(0.0, |p| p.auto_spin_attack_dmg);
         let damage = if spin > 0.0 {
             spin
@@ -256,7 +256,7 @@ impl Game<'_> {
         let speed = self
             .own_attribute("minecraft:attack_speed")
             .unwrap_or_else(|| self.main_hand_attack_speed());
-        let strength = self.hand_render.strength.scale(0.5, speed);
+        let strength = self.actions.strength.scale(0.5, speed);
         // Player.attack's damage: a riptide spin's, or this client's own
         // ATTACK_DAMAGE, which the held item and effects don't change here.
         let spin = self.player.as_ref().map_or(0.0, |p| p.auto_spin_attack_dmg);
@@ -419,7 +419,7 @@ impl Game<'_> {
         self.send_action(6);
         // a mod's Stop may skip the item's release, and a mod's own release follows.
         let hand = self.used_hand();
-        if let Some((slot, ticks)) = self.item_use.active.take() {
+        if let Some((slot, ticks)) = self.actions.item_use.active.take() {
             // The stack the use began with: a slot update may already have
             // replaced it, and the replacement must not take the release or
             // the stop notification (as on the player's own server).
@@ -434,7 +434,8 @@ impl Game<'_> {
                     .filter(|_| replaced)
                     .unwrap_or_else(|| stack.clone());
                 self.with_hand(hand, |g| {
-                    let time_left = super::super::item_use::ticks_left(g.item_use.duration, ticks);
+                    let time_left =
+                        super::super::item_use::ticks_left(g.actions.item_use.duration, ticks);
                     if !replaced && g.use_item_stopped(&stack, ticks) {
                         if &*stack.item == "minecraft:trident" {
                             g.release_trident(g.ticks_held(&stack, ticks));

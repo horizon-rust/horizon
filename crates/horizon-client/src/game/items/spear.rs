@@ -110,7 +110,7 @@ impl Game<'_> {
             }
         }
         if self.actor.connection.is_some() {
-            return self.known_movement;
+            return self.actor.known_movement;
         }
         self.player
             .as_ref()
@@ -241,7 +241,7 @@ impl Game<'_> {
     /// `hand` is the spear's hand (the main hand for a jab, the used hand
     /// for a charge).
     pub(super) fn stab_scales(&self, hand: Hand) -> bool {
-        super::item_use::hand_of(self.item_use.active) != Some(hand)
+        super::item_use::hand_of(self.actions.item_use.active) != Some(hand)
     }
 
     /// The base damage and the magic boost of a stab with `hand`, scaled by the
@@ -279,7 +279,8 @@ impl Game<'_> {
         let now = self.world.game_time;
         let actor = self.actor.connection;
         // `KineticWeapon.damageEntities` stabs with the used hand's slot.
-        let used_hand = super::item_use::hand_of(self.item_use.active).unwrap_or(Hand::Main);
+        let used_hand =
+            super::item_use::hand_of(self.actions.item_use.active).unwrap_or(Hand::Main);
         let mut affected = false;
         let mut on_players = Vec::new();
         let mut dragons = Vec::new();
@@ -754,7 +755,7 @@ impl Game<'_> {
             }
         }
         // Player.onAttack, then postPiercingAttack.
-        self.attack_ticks = 0;
+        self.actions.attack_ticks = 0;
         self.post_piercing_attack();
         if hit {
             self.play_at_feet(kinetic.hit_sound);
@@ -765,7 +766,7 @@ impl Game<'_> {
         let swings = self.swings_started;
         self.swing_hand(Hand::Main, kinetic.attack_animation());
         if self.swings_started != swings {
-            self.reset_attack_strength();
+            self.actions.reset_attack_strength();
         }
         Some(kinetic.attack_sound)
     }
@@ -809,6 +810,7 @@ impl Game<'_> {
         let own = self.remote.as_ref().is_some_and(|r| r.entity_id == id);
         let (item, at) = if own {
             let item = self
+                .actions
                 .item_use
                 .active
                 .and_then(|(slot, _)| self.stack_in(slot))
@@ -916,7 +918,7 @@ mod tests {
         game.pitch = (-dy).atan2((dx * dx + dz * dz).sqrt()).to_degrees() as f32;
         let spear = ItemStack::new("minecraft:iron_spear", 1);
         *game.stack_in_mut(0) = Some(spear.clone());
-        game.item_use.active = Some((0, 0));
+        game.actions.item_use.active = Some((0, 0));
         (game, spear)
     }
 

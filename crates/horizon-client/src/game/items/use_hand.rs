@@ -376,7 +376,8 @@ impl Game<'_> {
                 .as_ref()
                 .zip(info.as_ref())
                 .is_none_or(|(stack, info)| {
-                    self.cooldowns
+                    self.actions
+                        .cooldowns
                         .is_on_cooldown(&horizon_client::cooldowns::group(
                             stack,
                             info.use_cooldown.as_ref(),

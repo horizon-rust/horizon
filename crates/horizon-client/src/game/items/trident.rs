@@ -2661,7 +2661,7 @@ mod tests {
         );
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_trident(&stack), "unbreakable never breaks");
-        game.item_use.active = None;
+        game.actions.item_use.active = None;
         game.release_trident(10);
         assert_eq!(game.tridents.len(), 1, "the unbreakable trident is thrown");
         assert_eq!(game.tridents[0].stack.damage, 249, "and takes no wear");
@@ -2731,7 +2731,7 @@ mod tests {
                     })
                     .unwrap();
                 game.as_guest(conn, |g| {
-                    g.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 20))
+                    g.actions.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 20))
                 })
                 .unwrap();
                 // In front of the guest at (3, 64, 5), who faces +z.
@@ -2896,7 +2896,7 @@ mod tests {
         game.player.as_mut().unwrap().fluids.was_touching_water = true;
         *game.held_mut() = Some(riptide.clone());
         assert!(game.use_trident(&riptide));
-        game.item_use.active = None;
+        game.actions.item_use.active = None;
 
         let mut stack = super::ItemStack::new("minecraft:trident", 2);
         stack.damage = 8;
@@ -2905,12 +2905,12 @@ mod tests {
             .set_other("minecraft:max_damage", Some(Tag::Int(10)));
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_trident(&stack));
-        assert!(game.item_use.active.is_some());
+        assert!(game.actions.item_use.active.is_some());
         game.held_mut().as_mut().unwrap().damage = 9;
         game.release_trident(10);
         assert!(game.tridents.is_empty());
         assert_eq!(game.held().unwrap().damage, 9);
-        game.item_use.active = None;
+        game.actions.item_use.active = None;
 
         stack.damage = 249;
         stack
@@ -2921,7 +2921,7 @@ mod tests {
             .set_other("minecraft:max_stack_size", Some(Tag::Int(64)));
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_trident(&stack));
-        assert!(game.item_use.active.is_some());
+        assert!(game.actions.item_use.active.is_some());
         game.release_trident(9);
         assert!(game.tridents.is_empty());
         assert_eq!(game.held().unwrap().damage, 249);
@@ -2937,7 +2937,7 @@ mod tests {
         assert!(!game.tridents[0].left_owner);
 
         game.creative = true;
-        game.item_use.active = None;
+        game.actions.item_use.active = None;
         let stack = super::ItemStack::new("minecraft:trident", 1);
         *game.held_mut() = Some(stack.clone());
         assert!(game.use_trident(&stack));

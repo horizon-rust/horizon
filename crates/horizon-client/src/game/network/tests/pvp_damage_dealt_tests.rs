@@ -35,7 +35,7 @@ fn a_guest_sword_blow_on_a_guest_counts_damage_dealt() {
         })
         .unwrap();
         game.as_guest(12, |g| {
-            g.attack_ticks = 100;
+            g.actions.attack_ticks = 100;
             g.player.as_mut().unwrap().health.tick_count = 27;
         })
         .unwrap();
@@ -124,7 +124,7 @@ fn a_guest_cannot_attack_a_hidden_player_they_cannot_see() {
             g.set_game_mode(GameMode::Survival);
         })
         .unwrap();
-        game.as_guest(12, |g| g.attack_ticks = 100).unwrap();
+        game.as_guest(12, |g| g.actions.attack_ticks = 100).unwrap();
         let health = |game: &super::Game<'_>| {
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             guest.motion.as_ref().unwrap().health.health()

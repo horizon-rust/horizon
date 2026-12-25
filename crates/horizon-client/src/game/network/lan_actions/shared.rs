@@ -10,12 +10,7 @@ pub(super) enum MenuOpen {
 /// Per-guest state of the gameplay code that lives outside `Guest`.
 #[derive(Default)]
 pub(in crate::game) struct GuestPlay {
-    mining: Option<Mining>,
-    destroy_delay: u32,
-    item_use: super::turn_state::ItemUse,
-    use_delay: u32,
-    /// The shield's ItemCooldowns entry: an axe disabled it for this many ticks.
-    pub(super) shield_cooldown: u32,
+    pub(super) actions: super::turn_state::PlayerActions,
     /// `ServerGamePacketListenerImpl.dropSpamThrottler` (`TickThrottler(20, 1480)`): 20 for each
     /// item a creative player drops from the creative screen, one less each tick.
     creative_drops: u32,
@@ -33,19 +28,6 @@ pub(in crate::game) struct GuestPlay {
     /// answer is still free.
     suggestion: Option<Vec<u8>>,
     suggestion_budget: bool,
-    /// The guest's `Player.getCooldowns()` (`Game::cooldowns` for its turn).
-    pub(super) cooldowns: horizon_client::cooldowns::Cooldowns,
-    attack_ticks: i32,
-    /// The guest's own attack-strength charge (`Game::hand_strength` for its
-    /// turn), so a guest's reset never clears the host's indicator.
-    hand_strength: horizon_client::attack_strength::AttackStrength,
-    /// The main hand's item at the guest's last tick (`Game::attack_item`).
-    attack_item: Option<std::sync::Arc<str>>,
-    /// Whether that last-tick stack was broken at the tick: between turns the
-    /// selected stack can already be a swapped-in broken one, whose brokenness
-    /// must not gate the last-tick item's attack speed until the next tick.
-    attack_item_broken: bool,
-    swing: horizon_client::first_person::SwingState,
     /// The block being dug and the face the client aimed at.
     digging: Option<([i32; 3], [i32; 3])>,
     /// `ServerPlayerGameMode.gameTicks`: the ticks this player's game mode has run, counted from
@@ -67,8 +49,6 @@ pub(in crate::game) struct GuestPlay {
     /// Swings the guest's actions started this tick, for the players around
     /// (`LivingEntity.swing` sends ClientboundSwingAnimationPacket).
     swings: u32,
-    /// The guest's riding jump charge (`LocalPlayer.jumpRidingTicks`).
-    mount: super::mounts::MountState,
     /// The trading screen the guest has open.
     pub(super) merchant: Option<super::lan_trading::GuestMerchant>,
     /// The mount inventory the guest has open (game/network/lan_mount_menu.rs).
@@ -101,8 +81,6 @@ pub(in crate::game) struct GuestPlay {
     pub(super) portal_quiet: Option<([u64; 2], horizon_client::lan::box_memo::BoxMemo)>,
     /// The client's PERFORM_RESPAWN came while the End poem was showing (`Guest::won_game`).
     pub(super) respawn_requested: bool,
-    /// `Player.takeXpDelay`: ticks until the next orb can be taken.
-    pub(super) xp_delay: u32,
     /// This player entity's age and level-up sound cooldown.
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// What last killed the guest outright (`/kill`): the death message's key.
@@ -111,10 +89,7 @@ pub(in crate::game) struct GuestPlay {
     /// and the armour and main hand they were put on for: the hub's player
     /// is a `ServerPlayer` too, whose worn armour counts
     /// (`LivingEntity.collectEquipmentChanges`).
-    modifiers: Vec<(String, String)>,
-    /// Whether `apply_equipment` has run for this guest (see
-    /// `Game::equipment_modifiers_applied`).
-    equipment_applied: bool,
+    modifiers: Option<Vec<(String, String)>>,
     equipped: Option<Vec<Option<ItemStack>>>,
     craft_grid: Vec<Option<ItemStack>>,
     /// The guest's cast fishing hook (`Player.fishing`).
@@ -187,7 +162,6 @@ pub(super) struct GuestSwap {
     /// The host's command permission, swapped for the guest's for its turn.
     permission: u8,
     xp: Experience,
-    level_up_sound: horizon_client::entities::LevelUpSound,
     host_keys: horizon_client::held::HeldKeys,
     screen: Screen,
     host_sign: Option<super::sign_edit::SignEditor>,
@@ -196,22 +170,7 @@ pub(super) struct GuestSwap {
     host_mount_menu: super::mount_menu::MountMenu,
     craft_size: usize,
     craft_table: Option<[i32; 3]>,
-    craft_grid: Vec<Option<ItemStack>>,
     container: Option<(i32, i32, i32)>,
-    mining: Option<Mining>,
-    destroy_delay: u32,
-    item_use: super::turn_state::ItemUse,
-    use_delay: u32,
-    pub(super) shield_cooldown: u32,
-    /// The guest's item cooldowns (`Game::cooldowns` for its turn).
-    cooldowns: horizon_client::cooldowns::Cooldowns,
-    /// The guest's `takeXpDelay` (`Game::xp_delay` for its turn).
-    xp_delay: u32,
-    attack_ticks: i32,
-    hand_strength: horizon_client::attack_strength::AttackStrength,
-    attack_item: Option<std::sync::Arc<str>>,
-    attack_item_broken: bool,
-    swing: horizon_client::first_person::SwingState,
     left: bool,
     right: bool,
     riding: Option<u32>,
@@ -226,77 +185,49 @@ pub(super) struct GuestSwap {
     message: Option<(String, std::time::Instant)>,
     host_ender: Option<((i32, i32, i32), Option<u64>)>,
     adv_loaded: bool,
-    last_inventory: Option<super::advancements::SeenInventory>,
-    levitation: Option<([f64; 3], u64)>,
-    marks: super::advancements::TravelMarks,
-    death_cause: Option<String>,
     /// The guest's own damage record, in place while they act.
     combat: super::combat::CombatTracker,
     /// The guest whose turn this one nests in, if any.
     acting: super::turn_state::ActingGuest,
     /// That turn's other-player building boxes.
     building_boxes: BuildingPlayers,
-    /// That turn's `known_movement`.
-    known_movement: Vec3,
     /// The outer turn’s queued packets, feedback and sounds.
     outbox: super::turn_state::GuestOutbox,
     /// The host's count of swings started, kept while the guest acts.
     swings: u32,
     /// How many projectiles there were: those added since are the guest's.
     projectiles: usize,
-    /// The host's equipment modifiers.
-    modifiers: Vec<(String, String)>,
-    /// The host's `equipment_modifiers_applied`.
-    equipment_applied: bool,
 }
 
 impl GuestPlay {
-    /// `PlayerList.respawn`: the new `ServerPlayer` starts with an empty `ItemCooldowns`
-    /// (`Player.<init>`, `createItemCooldowns`), which `ServerPlayer.restoreFrom` never copies.
-    pub(in crate::game) fn forget_item_cooldowns(&mut self) {
-        self.cooldowns = Default::default();
-        self.shield_cooldown = 0;
-    }
-
-    /// The guest's `Player.attackStrengthTicker` outside its turn.
-    pub(in crate::game) fn attack_ticks(&self) -> i32 {
-        self.attack_ticks
-    }
-    pub(in crate::game) fn set_attack_ticks(&mut self, ticks: i32) {
-        self.attack_ticks = ticks;
-    }
     /// Fresh play state for a scoped fake-player action: starts with a full attack charge
     /// (100 ticks, matching a local player's initial `attack_ticks`) so weapon attacks deal
     /// full damage.
     pub(in crate::game) fn scoped() -> Self {
         Self {
-            attack_ticks: 100,
+            actions: super::turn_state::PlayerActions::charged(),
             ..Self::default()
         }
     }
-    /// The main-hand item of the guest's last tick (`Game.attack_item`).
-    pub(in crate::game) fn attack_item(&self) -> Option<&str> {
-        self.attack_item.as_deref()
-    }
-    /// Whether the last-tick stack named by `attack_item` was broken then.
-    pub(in crate::game) fn attack_item_broken(&self) -> bool {
-        self.attack_item_broken
-    }
     /// The item in use: its slot and for how many ticks.
     pub(super) fn using(&self) -> Option<(usize, u32)> {
-        self.item_use.active
+        self.actions.item_use.active
     }
     /// `LivingEntity.getUsedItemHand` of the item in use, none when none is.
     pub(super) fn used_hand(&self) -> Option<Hand> {
-        super::item_use::hand_of(self.item_use.active)
+        super::item_use::hand_of(self.actions.item_use.active)
     }
     /// `LivingEntity.useItemRemaining` of the item in use, 0 when none is.
     pub(super) fn use_remaining(&self) -> i32 {
-        super::item_use::remaining_of(self.item_use.active, self.item_use.duration)
+        super::item_use::remaining_of(self.actions.item_use.active, self.actions.item_use.duration)
     }
     /// Sets `useItemRemaining`; false when no item is in use.
     pub(super) fn set_use_remaining(&mut self, remaining: i32) -> bool {
-        super::item_use::set_remaining(self.item_use.active, &mut self.item_use.duration, remaining)
+        super::item_use::set_remaining(
+            self.actions.item_use.active,
+            &mut self.actions.item_use.duration,
+            remaining,
+        )
     }
     /// The `ServerPlayerGameMode.destroyProgressStart` a STOP on `pos` is measured from: the clock
     /// belongs to the block the START named (`destroyPos`), and only a START writes either, so a
@@ -309,7 +240,7 @@ impl GuestPlay {
     /// `destroy_pos` names stays for a STOP when the guest is in reach (arismoko/horizon#4124).
     fn dig_ended(&mut self) {
         self.digging = None;
-        self.mining = None;
+        self.actions.mining = None;
     }
 }
 
@@ -1815,7 +1746,7 @@ mod tests {
                     (Answer::TryWithEmptyHand, 2, true, 1),
                 ] {
                     *user.answer.lock().unwrap() = Some(answer);
-                    game.swing = Default::default();
+                    game.actions.swing = Default::default();
                     let before = game.swings_started;
                     let empty_before = user.empty_clicks.lock().unwrap().len();
                     assert!(game.use_hand(Some(&hit)).unwrap());
@@ -2529,19 +2460,19 @@ mod tests {
         let pos = [12, 70, -5];
         let mut play = GuestPlay {
             digging: Some((pos, [0, 1, 0])),
-            mining: Some(Mining {
-                pos,
-                progress: 0.5,
-                per_tick: 0.0,
-                ticks: 8,
-            }),
             destroy_pos: Some(pos),
             dig_start: 1000,
             ..GuestPlay::default()
         };
+        play.actions.mining = Some(Mining {
+            pos,
+            progress: 0.5,
+            per_tick: 0.0,
+            ticks: 8,
+        });
         // The landing: the dig the button held is gone, the clock the START set is not.
         play.dig_ended();
-        assert!(play.digging.is_none() && play.mining.is_none());
+        assert!(play.digging.is_none() && play.actions.mining.is_none());
         // 13 ticks of 0.05: 65 % of the dig, so the server finishes it from tick 1000 itself.
         assert_eq!(
             stop_dig(&play, pos, false, 1012, 0.05),
@@ -3756,6 +3687,7 @@ mod item_on_block_cooldown_tests {
             );
             assert!(
                 !game.lan.as_mut().unwrap().play[&2]
+                    .actions
                     .cooldowns
                     .is_on_cooldown("probe:group")
             );
@@ -3794,6 +3726,7 @@ mod item_on_block_cooldown_tests {
         if check_start == Some(true) {
             assert!(
                 game.lan.as_mut().unwrap().play[&2]
+                    .actions
                     .cooldowns
                     .is_on_cooldown("probe:group"),
                 "successful use starts the actual guest's group"

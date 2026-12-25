@@ -84,8 +84,13 @@ struct Border { half: f64 }
 impl Border {
     fn contains(&self, x: f64, z: f64) -> bool { x.abs() < self.half && z.abs() < self.half }
 }
+#[derive(Default)]
+struct PlayerActions { mining: Option<Mining>, attack_ticks: i32 }
+impl PlayerActions {
+    fn reset_attack_strength(&mut self) { self.attack_ticks = 0; }
+}
 struct Game {
-    remote: Option<Remote>, mining: Option<Mining>, creative: bool,
+    remote: Option<Remote>, actions: PlayerActions, creative: bool,
     world: World, res: Resources, player: Option<Player>, audio: Audio,
     hit: Hit, sequence: i32, packets: Vec<play::PlayerAction>, restricted: bool,
     veto: bool, border: Border, lit_predictions: Vec<([i32; 3], u32, i32)>,
@@ -94,10 +99,9 @@ struct Game {
 impl Game {
     fn main_hand_key(&self) -> String { String::new() }
     fn same_destroying_item(&self, began: &String) -> bool { *began == self.main_hand_key() }
-    fn reset_attack_strength(&mut self) {}
     fn new(hardness: f32, speed: f32, creative: bool) -> Self {
         Self {
-            remote: Some(Remote::default()), mining: None, creative,
+            remote: Some(Remote::default()), actions: PlayerActions::default(), creative,
             world: World::default(),
             res: Resources { facts: Facts { hardness, name: "block".into(),
                 requires_tool: false, sounds: Sounds { hit: "hit".into(), volume: 1.0, pitch: 1.0 } }, speed, tool_allows_creative: true },
@@ -154,7 +158,7 @@ fn main() {
     game.veto = true;
     assert!(!game.remote_mining(true));
     assert!(game.packets.is_empty());
-    assert!(game.mining.is_none());
+    assert!(game.actions.mining.is_none());
     // A vetoed start predicts nothing, lit included.
     assert!(game.lit_predictions.is_empty());
     game.veto = false;
@@ -182,7 +186,7 @@ fn main() {
             let remote = game.remote.as_ref().unwrap();
             assert_eq!(remote.mining.delay, 0);
             assert!(remote.mining.target.is_none());
-            assert!(game.mining.is_none());
+            assert!(game.actions.mining.is_none());
             assert_eq!(game.packets[tick as usize], play::PlayerAction {
                 action: 0, pos: [tick, 64, 0], direction: 1, sequence: tick + 1,
             });
@@ -252,7 +256,7 @@ fn main() {
         Some((game.hit.pos, 0.0))
     );
     assert!(!stopped.mining.active);
-    assert!(game.mining.is_none());
+    assert!(game.actions.mining.is_none());
     assert!(game.world.broken.is_empty());
     // An adventure player without can_break (#3027): startDestroyBlock
     // refuses before predicting, so nothing breaks, cracks or is sent.
@@ -266,7 +270,7 @@ fn main() {
         assert!(game.world.broken.is_empty());
         assert!(game.packets.is_empty());
         assert!(game.audio.played.is_empty());
-        assert!(game.mining.is_none());
+        assert!(game.actions.mining.is_none());
         assert!(game.remote.as_ref().unwrap().mining.target.is_none());
     }
     // A block outside the world border: startDestroyBlock returns false before
@@ -280,7 +284,7 @@ fn main() {
         assert!(game.world.broken.is_empty());
         assert!(game.packets.is_empty());
         assert!(game.audio.played.is_empty());
-        assert!(game.mining.is_none());
+        assert!(game.actions.mining.is_none());
     }
     // Repeated stages during a slow dig are each reported, followed by -1 on stop.
     let mut game = Game::new(1.0, 1.0, false);

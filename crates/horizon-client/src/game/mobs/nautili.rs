@@ -170,7 +170,7 @@ impl Game<'_> {
                 return true;
             }
             self.break_leash(id, true, false);
-            self.mount.reset_jump();
+            self.actions.mount.reset_jump();
             self.start_riding(id);
             return true;
         }

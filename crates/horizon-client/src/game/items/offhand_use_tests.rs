@@ -244,7 +244,7 @@ fn the_prediction_runs_the_off_hands_block_use() {
         "CakeBlock.useItemOn's SUCCESS swings the off hand"
     );
     assert_eq!(
-        game.swing.current.map(|s| s.hand),
+        game.actions.swing.current.map(|s| s.hand),
         Some(Hand::Off),
         "the off hand swung, not the main hand"
     );

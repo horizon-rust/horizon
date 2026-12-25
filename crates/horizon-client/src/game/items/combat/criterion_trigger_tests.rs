@@ -527,7 +527,7 @@ fn a_hit_on_the_dragon_fires_player_hurt_entity_with_the_parts_damage() {
         game.creative = false;
         game.inventory[game.selected] = Some(ItemStack::new("minecraft:mace", 1));
         for fall in [100.0, 0.0] {
-            game.attack_ticks = 100;
+            game.actions.attack_ticks = 100;
             game.player.as_mut().unwrap().fall_distance = fall;
             assert!(game.strike_dragon(SPECIAL + part));
         }

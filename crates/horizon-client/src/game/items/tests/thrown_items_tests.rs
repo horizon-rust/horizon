@@ -81,13 +81,13 @@ fn a_drop_resets_the_attack_strength() {
     let mut resources = None;
     let mut game = standing_game(&mut resources);
     game.inventory[game.selected] = Some(ItemStack::new("minecraft:stone", 4));
-    game.attack_ticks = 100;
+    game.actions.attack_ticks = 100;
     game.drop_held(false);
-    assert_eq!(game.attack_ticks, 0, "the throw resets the ticker");
-    game.attack_ticks = 100;
+    assert_eq!(game.actions.attack_ticks, 0, "the throw resets the ticker");
+    game.actions.attack_ticks = 100;
     game.inventory[game.selected] = None;
     game.drop_held(false);
-    assert_eq!(game.attack_ticks, 0, "an empty slot resets it too");
+    assert_eq!(game.actions.attack_ticks, 0, "an empty slot resets it too");
 }
 
 /// `Player.dropEquipment` -> `Inventory.dropAll(randomly)`: each stack a dying

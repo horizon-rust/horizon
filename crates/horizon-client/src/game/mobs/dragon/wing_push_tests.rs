@@ -76,7 +76,7 @@ fn a_shield_faces_the_dragons_origin_not_the_wing_push() {
         g.armor[1] = Some(ItemStack::new("minecraft:leather_chestplate", 1));
         g.inventory[0] = Some(ItemStack::new("minecraft:shield", 1));
         g.selected = 0;
-        g.item_use.active = Some((0, 20));
+        g.actions.item_use.active = Some((0, 20));
         g.yaw = 0.0;
         let mut dragon = super::Dragon::new(Vec3::new(0.0, 0.0, 4.0), 0.0, 1);
         dragon.id = 900;

@@ -1684,7 +1684,7 @@ impl Game<'_> {
         if !admitted {
             // Player.attack: no base or enchantment damage, so no hurt, no
             // sounds and no sweep; `onAttack` still resets the charge.
-            self.attack_ticks = 0;
+            self.actions.attack_ticks = 0;
             return;
         }
         let sweep = self.sweep_before_hit(&kind, false);
@@ -1750,7 +1750,7 @@ impl Game<'_> {
             self.special_attack_exhaustion();
         }
         // Player.onAttack: the hit starts the attack strength again.
-        self.attack_ticks = 0;
+        self.actions.attack_ticks = 0;
     }
     /// `VehicleEntity.hurtServer`: wobble, post the damage event, add the
     /// damage and break past 40 (`creative`: a creative player's hit discards

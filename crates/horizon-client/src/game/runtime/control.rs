@@ -2327,7 +2327,7 @@ impl Game<'_> {
             // carts it was sent.
             "carts": self.remote_carts().unwrap_or_else(|| self.carts.iter().map(|c| serde_json::json!({"kind": c.kind.id(), "position": [c.position.x, c.position.y, c.position.z], "velocity": [c.velocity.x, c.velocity.y, c.velocity.z]})).collect::<Vec<_>>()),
             "riding": self.riding,
-            "using": self.item_use.active,
+            "using": self.actions.item_use.active,
             "render_distance": self.effective_render_distance(),
             "chunks": self.world.chunks.len(),
             "mobs": self.mobs.len(),

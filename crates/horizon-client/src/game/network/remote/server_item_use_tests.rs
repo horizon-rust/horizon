@@ -52,14 +52,14 @@ fn right_click(
     assert_eq!(r.remaining(), 0);
     game.handle_packet(C::SetPlayerInventory(SetPlayerInventory { slot: 0, item }))
         .unwrap();
-    game.item_use.active = None;
+    game.actions.item_use.active = None;
     game.hand_render.heights.main = 1.0;
     if !game.remote_use_block(Hand::Main) {
         game.remote_use_hands(mod_api::InteractionAttempt::Press);
     }
     (
         game.hand_render.heights.main < 1.0,
-        game.item_use.active.map(|(slot, _)| slot),
+        game.actions.item_use.active.map(|(slot, _)| slot),
     )
 }
 
@@ -124,10 +124,10 @@ fn a_right_click_follows_the_parts_the_server_gave_the_item() {
         // passes; ItemCooldowns then stops every stack of that group.
         let dash = (component::USE_COOLDOWN, DASH);
         assert_eq!(right_click(game, "minecraft:stick", &[dash], &[]), NOTHING);
-        assert!(!game.cooldowns.is_on_cooldown("test:dash"));
+        assert!(!game.actions.cooldowns.is_on_cooldown("test:dash"));
         let at_once = [(component::CONSUMABLE, DRUNK_AT_ONCE), dash];
         assert_eq!(right_click(game, potion, &at_once, &[]), (true, None));
-        assert!(game.cooldowns.is_on_cooldown("test:dash"));
+        assert!(game.actions.cooldowns.is_on_cooldown("test:dash"));
         assert_eq!(right_click(game, potion, &[dash], &[]), NOTHING);
         assert_eq!(right_click(game, potion, &[], &[]), STARTS);
 
@@ -171,7 +171,7 @@ fn a_right_click_follows_the_parts_the_server_gave_the_item() {
         let event = crate::game::consume::USE_ITEM_COMPLETE_EVENT;
         game.handle_packet(C::EntityEvent(EntityEvent { id, event }))
             .unwrap();
-        assert_eq!(game.item_use.active, None);
+        assert_eq!(game.actions.item_use.active, None);
         assert_eq!(game.remote.as_ref().unwrap().health, (20.0, 14, 1.0));
     });
 }

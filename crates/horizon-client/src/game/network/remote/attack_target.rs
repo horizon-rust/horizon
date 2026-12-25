@@ -50,7 +50,7 @@ impl Game<'_> {
                 }
             }
         }
-        self.reset_attack_strength();
+        self.actions.reset_attack_strength();
         true
     }
 }

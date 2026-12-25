@@ -65,11 +65,11 @@ impl Game<'_> {
         self.inventory[self.selected] = parse_stack(op["item"].as_str().unwrap_or("-"))?;
         self.offhand = None;
         self.potions = Default::default();
-        self.attack_ticks = op["ticks"].as_i64().unwrap_or(20) as i32;
+        self.actions.attack_ticks = op["ticks"].as_i64().unwrap_or(20) as i32;
         self.world.game_time = 100;
         self.yaw = 0.0;
         self.pitch = 0.0;
-        self.item_use.active = match op["used"].as_str().unwrap_or("none") {
+        self.actions.item_use.active = match op["used"].as_str().unwrap_or("none") {
             "main" => Some((self.selected, 0)),
             "off" => Some((super::shield::OFFHAND_SLOT, 0)),
             _ => None,

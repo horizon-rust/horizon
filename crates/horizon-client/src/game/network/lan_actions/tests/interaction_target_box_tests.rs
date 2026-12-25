@@ -224,17 +224,17 @@ fn general_rider_named_guest_attack_checks_range_and_spends_charge_without_a_ray
             .spawn_fresh_general_row(slot, [13.5, 100.0, 4.5], [0.0; 3], [0.0; 2])
             .unwrap();
         let _rx = join_guest(game, [0.5, 100.0, 4.5]);
-        game.as_guest(1, |g| g.attack_ticks = 20).unwrap();
+        game.as_guest(1, |g| g.actions.attack_ticks = 20).unwrap();
         let full = game.mobs[0].health;
         game.lan_guest_packet(1, S::Attack(play::Attack { id: far as i32 }));
-        assert_eq!(game.as_guest(1, |g| g.attack_ticks), Some(20));
+        assert_eq!(game.as_guest(1, |g| g.actions.attack_ticks), Some(20));
         assert!(heard.lock().unwrap().is_empty());
         game.lan_guest_packet(1, S::Attack(play::Attack { id: near as i32 }));
         assert_eq!(*heard.lock().unwrap(), [near as i32]);
-        assert_eq!(game.as_guest(1, |g| g.attack_ticks), Some(20));
+        assert_eq!(game.as_guest(1, |g| g.actions.attack_ticks), Some(20));
         game.lan_guest_packet(1, S::Attack(play::Attack { id: near as i32 }));
         assert_eq!(*heard.lock().unwrap(), [near as i32, near as i32]);
-        assert_eq!(game.as_guest(1, |g| g.attack_ticks), Some(0));
+        assert_eq!(game.as_guest(1, |g| g.actions.attack_ticks), Some(0));
         assert_eq!(
             game.mobs[0].health, full,
             "the pig under the crosshair was not named"

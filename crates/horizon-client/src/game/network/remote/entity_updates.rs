@@ -376,7 +376,7 @@ impl Game<'_> {
                 pitch: self.pitch,
             }));
             self.stop_remote_mining();
-            self.mining = None;
+            self.actions.mining = None;
             return Ok(());
         }
         match self.player.as_mut() {
@@ -462,7 +462,7 @@ impl Game<'_> {
         // anticheat's setback, a /tp) interrupts is aborted on the wire, and the
         // attack strength starts again.
         self.stop_remote_mining();
-        self.mining = None;
+        self.actions.mining = None;
         Ok(())
     }
 }

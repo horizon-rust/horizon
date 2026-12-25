@@ -1,7 +1,64 @@
 //! Opt-in client targeting. Vanilla reach attributes and server attack validation stay intact.
 use super::{Game, Hit, commands::Target};
 use mod_api::{ClientTargeting, CrosshairTarget, EntityRef};
+use std::cell::Cell;
 
+/// A miss is a result too: later clicks in the same tick do not pick again.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Pick<T> {
+    #[default]
+    Live,
+    Fixed(Option<T>),
+}
+
+/// Picks precede the tick's hotbar selection. Only a change in the liquid
+/// policy invalidates the block early; it must not discard the mob pick.
+#[derive(Default)]
+pub(super) struct Crosshair {
+    options: Cell<ClientTargeting>,
+    pub(super) block: Cell<Pick<Hit>>,
+    pub(super) mob: Pick<(usize, f64, [f64; 3])>,
+    reach: Cell<Option<f64>>,
+}
+
+impl Crosshair {
+    fn set_options(&self, options: ClientTargeting) {
+        if self.options.replace(options).pick_liquids != options.pick_liquids {
+            self.invalidate_block();
+        }
+    }
+
+    pub(super) fn invalidate_block(&self) {
+        self.block.set(Pick::Live);
+    }
+
+    pub(super) fn begin_tick(&mut self, hit: Option<Hit>) {
+        self.block.set(Pick::Fixed(hit));
+        self.mob = Pick::Live;
+    }
+
+    pub(super) fn release(&mut self) {
+        self.invalidate_block();
+        self.mob = Pick::Live;
+    }
+
+    pub(super) fn reach_or(&self, normal: impl FnOnce() -> f64) -> f64 {
+        self.reach.get().unwrap_or_else(normal)
+    }
+
+    /// Run the entity occlusion ray out to the block, not just the entity
+    /// interaction range. Restore the previous range even on a nested pick.
+    pub(super) fn with_reach<T>(&self, reach: f64, pick: impl FnOnce() -> T) -> T {
+        struct Restore<'a>(&'a Cell<Option<f64>>, Option<f64>);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let _restore = Restore(&self.reach, self.reach.replace(Some(reach)));
+        pick()
+    }
+}
 fn target_point(eye: [f64; 3], bounds: [[f64; 3]; 2], reach: f64) -> Option<([f64; 3], f64)> {
     if !reach.is_finite()
         || reach < 0.0
@@ -40,7 +97,7 @@ impl Game<'_> {
     }
 
     pub(super) fn targeting(&self) -> ClientTargeting {
-        let mut options = self.client_targeting.get();
+        let mut options = self.crosshair.options.get();
         options.entity = options.entity.filter(|e| self.entity(e.id()) == Some(*e));
         options
     }
@@ -60,10 +117,7 @@ impl Game<'_> {
         {
             return false;
         }
-        if targeting.pick_liquids != self.client_targeting.get().pick_liquids {
-            self.tick_hit.set(None);
-        }
-        self.client_targeting.set(targeting);
+        self.crosshair.set_options(targeting);
         true
     }
     pub(super) fn clip_targeting_ray(

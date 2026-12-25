@@ -110,6 +110,7 @@ fn guest_ticks_before_player_loaded_and_after_its_timeout() {
             host.play
                 .entry(1)
                 .or_default()
+                .actions
                 .cooldowns
                 .add("minecraft:ender_pearl".into(), 3);
 
@@ -171,6 +172,7 @@ fn guest_tick_brackets_sleep_cooldowns_pickups_and_death() {
             host.play
                 .entry(1)
                 .or_default()
+                .actions
                 .cooldowns
                 .add("minecraft:ender_pearl".into(), 3);
             let diamond = ItemStack::new("minecraft:diamond", 2);
@@ -291,13 +293,15 @@ fn client_player_ticks_on_the_death_screen_too() {
                 horizon_core::geometry::Vec3::ZERO,
                 0.0,
             ));
-            game.cooldowns.add("minecraft:ender_pearl".into(), 3);
+            game.actions
+                .cooldowns
+                .add("minecraft:ender_pearl".into(), 3);
             game.sleep_timer = 4;
             // LocalPlayer.tick waits for the client load: only the other
             // player's pair runs, and the level pass still ticks.
             game.tick_remote().unwrap();
             // Player.tick owns both counters, so they wait with it.
-            assert_eq!(game.cooldowns.remaining().next().unwrap().1, 3);
+            assert_eq!(game.actions.cooldowns.remaining().next().unwrap().1, 3);
             assert_eq!(game.sleep_timer, 4);
             let phases = || {
                 std::mem::take(&mut *heard.lock().unwrap())
@@ -314,7 +318,7 @@ fn client_player_ticks_on_the_death_screen_too() {
             game.player.as_mut().unwrap().ground.on_ground = true;
             // The other player's tick ends before the local player's starts.
             game.tick_remote().unwrap();
-            assert_eq!(game.cooldowns.remaining().next().unwrap().1, 2);
+            assert_eq!(game.actions.cooldowns.remaining().next().unwrap().1, 2);
             assert_eq!(game.sleep_timer, 5);
             let local = game.player.as_ref().unwrap();
             assert!(!local.ground.on_ground);

@@ -65,10 +65,10 @@ fn a_part_hears_each_stop_of_its_items_use_once() {
             game.right = true;
             assert!(game.start_using_item());
             for _ in 0..32 {
-                assert!(game.item_use.active.is_some());
+                assert!(game.actions.item_use.active.is_some());
                 game.tick_using();
             }
-            assert!(game.item_use.active.is_none());
+            assert!(game.actions.item_use.active.is_none());
             assert_eq!(game.inventory[0].as_ref().map(|s| s.count), Some(3));
             assert_eq!(
                 take_stops(&probe),
@@ -83,10 +83,10 @@ fn a_part_hears_each_stop_of_its_items_use_once() {
             for _ in 0..5 {
                 game.tick_using();
             }
-            assert_eq!(game.item_use.active, Some((0, 5)));
+            assert_eq!(game.actions.item_use.active, Some((0, 5)));
             game.right = false;
             game.tick_using();
-            assert!(game.item_use.active.is_none());
+            assert!(game.actions.item_use.active.is_none());
             assert_eq!(game.inventory[0].as_ref().map(|s| s.count), Some(3));
             assert_eq!(
                 take_stops(&probe),
@@ -101,10 +101,10 @@ fn a_part_hears_each_stop_of_its_items_use_once() {
             for _ in 0..7 {
                 game.tick_using();
             }
-            assert_eq!(game.item_use.active, Some((0, 7)));
+            assert_eq!(game.actions.item_use.active, Some((0, 7)));
             game.selected = 1;
             game.tick_using();
-            assert!(game.item_use.active.is_none());
+            assert!(game.actions.item_use.active.is_none());
             assert_eq!(
                 take_stops(&probe),
                 [(None, ApiHand::Main, 25, "minecraft:golden_apple".into())]
@@ -119,10 +119,10 @@ fn a_part_hears_each_stop_of_its_items_use_once() {
             for _ in 0..4 {
                 game.tick_using();
             }
-            assert_eq!(game.item_use.active, Some((0, 4)));
+            assert_eq!(game.actions.item_use.active, Some((0, 4)));
             game.inventory[0] = Some(ItemStack::new("minecraft:bow", 1));
             game.tick_using();
-            assert!(game.item_use.active.is_none());
+            assert!(game.actions.item_use.active.is_none());
             assert_eq!(
                 take_stops(&probe),
                 [(None, ApiHand::Main, 28, "minecraft:golden_apple".into())]
@@ -146,10 +146,10 @@ fn a_stale_use_start_notifies_nothing() {
             let apple = ItemStack::new("minecraft:golden_apple", 1);
             game.inventory[0] = Some(apple.clone());
             game.selected = 0;
-            game.item_use.start = super::using_item::UseStart::of(apple);
-            assert!(game.item_use.active.is_none());
+            game.actions.item_use.start = super::using_item::UseStart::of(apple);
+            assert!(game.actions.item_use.active.is_none());
             game.stop_active_item_use();
-            assert!(game.item_use.start.item.is_none());
+            assert!(game.actions.item_use.start.item.is_none());
             assert!(take_stops(&probe).is_empty());
         })
         .expect("prepared resources");

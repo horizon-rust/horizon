@@ -245,12 +245,12 @@ fn pad_number_actions_select_the_hotbar_as_their_keys_do() {
         // Second drain in the same tick must not consume the repeated Digit2 press.
         game.select_queued_hotbar();
         assert_eq!(game.selected, 6);
-        assert_eq!(game.hotbar.physical.count(1), 1);
+        assert_eq!(game.hand_input.hotbar.physical.count(1), 1);
         game.release_tick_targets();
         // Next tick consumes the retained repeat of Digit2.
         game.select_queued_hotbar();
         assert_eq!(game.selected, 1);
-        assert!(game.hotbar.physical.is_empty());
+        assert!(game.hand_input.hotbar.physical.is_empty());
         game.release_tick_targets();
 
         // Arrival order across sources: a mod click queued first does not override a physical

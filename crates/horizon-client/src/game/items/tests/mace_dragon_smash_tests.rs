@@ -24,7 +24,7 @@ fn a_smash_on_a_dragon_part_stops_the_fall_and_pushes_the_mobs_around_the_dragon
         game.player = Some(body);
         game.creative = false;
         game.inventory[game.selected] = Some(ItemStack::new("minecraft:mace", 1));
-        game.attack_ticks = 100;
+        game.actions.attack_ticks = 100;
         game.audio.capture = Some(Vec::new());
 
         assert!(game.strike_dragon(SPECIAL));
@@ -75,7 +75,7 @@ fn a_smash_on_the_dragon_is_mace_smash_damage() {
             game.player = Some(body);
             game.creative = false;
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:mace", 1));
-            game.attack_ticks = 100;
+            game.actions.attack_ticks = 100;
 
             assert!(game.strike_dragon(SPECIAL));
 

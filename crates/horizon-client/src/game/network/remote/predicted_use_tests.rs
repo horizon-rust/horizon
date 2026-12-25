@@ -57,8 +57,7 @@ fn matrix(mods: mod_api::Mods) {
                         game.offhand = Some(ItemStack::new("minecraft:torch", 2));
                         game.world.set(0, 65, 0, air).unwrap();
                         game.forced_hit = (path == 1).then(hit);
-                        game.tick_hit.set(None);
-                        game.tick_mob = None;
+                        game.crosshair.release();
                         game.mobs.clear();
                         game.keys.clear();
                         game.yaw = 0.0;
@@ -81,7 +80,7 @@ fn matrix(mods: mod_api::Mods) {
                                 0.0,
                             ));
                         }
-                        game.swing = Default::default();
+                        game.actions.swing = Default::default();
                         let mut control = mod_api::ModBlockEntity::new(
                             "wasm_fixture:prediction_control".into(),
                             Default::default(),

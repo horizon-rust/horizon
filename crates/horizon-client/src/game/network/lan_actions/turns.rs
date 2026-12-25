@@ -438,7 +438,7 @@ impl Game<'_> {
                 score: g.score,
             },
         );
-        let level_up_sound = std::mem::replace(&mut self.level_up_sound, play.level_up_sound);
+        std::mem::swap(&mut self.level_up_sound, &mut play.level_up_sound);
         // The host's held keys stay theirs: the guest holds only sneak, and a
         // screen the guest opens (`keys.clear()`) leaves the host walking.
         let host_keys = std::mem::take(&mut self.keys);
@@ -459,31 +459,14 @@ impl Game<'_> {
         let craft_table = self.craft_table.take();
         play.craft_grid.clear();
         play.craft_grid.resize(9, None);
-        let craft_grid =
-            std::mem::replace(&mut self.craft_grid, std::mem::take(&mut play.craft_grid));
+        std::mem::swap(&mut self.craft_grid, &mut play.craft_grid);
         let container = self.container.take();
-        let mining = std::mem::replace(&mut self.mining, play.mining.take());
-        let destroy_delay = std::mem::replace(&mut self.destroy_delay, play.destroy_delay);
-        let item_use = std::mem::replace(&mut self.item_use, std::mem::take(&mut play.item_use));
-        let use_delay = std::mem::replace(&mut self.use_delay, play.use_delay);
-        let shield_cooldown = std::mem::replace(&mut self.shield_cooldown, play.shield_cooldown);
-        let cooldowns = std::mem::replace(&mut self.cooldowns, std::mem::take(&mut play.cooldowns));
-        let xp_delay = std::mem::replace(&mut self.xp_delay, play.xp_delay);
-        let attack_ticks = std::mem::replace(&mut self.attack_ticks, play.attack_ticks);
-        let hand_strength = std::mem::replace(
-            &mut self.hand_render.strength,
-            std::mem::take(&mut play.hand_strength),
-        );
-        let attack_item = std::mem::replace(&mut self.attack_item, play.attack_item.take());
-        let attack_item_broken =
-            std::mem::replace(&mut self.attack_item_broken, play.attack_item_broken);
-        let swing = std::mem::replace(&mut self.swing, play.swing);
-        std::mem::swap(&mut self.mount, &mut play.mount);
+        std::mem::swap(&mut self.actions, &mut play.actions);
         // `Entity.portalCooldown` and `portalProcess` are the player's own.
         std::mem::swap(&mut self.portals.player, &mut play.portal);
         let (left, right) = (self.left, self.right);
         self.left = play.digging.is_some();
-        self.right = self.item_use.active.is_some();
+        self.right = self.actions.item_use.active.is_some();
         // The guest's vehicle (Entity.vehicle) for its turn.
         let riding = std::mem::replace(&mut self.riding, g.vehicle);
         self.guest_turns.outer_ridings.push(riding);
@@ -551,16 +534,14 @@ impl Game<'_> {
         self.hook.begin_loan();
         std::mem::swap(&mut self.hook, &mut play.hook);
         let adv_loaded = std::mem::replace(&mut self.adv.loaded, true);
-        let last_inventory =
-            std::mem::replace(&mut self.adv.last_inventory, play.last_inventory.take());
-        let levitation = std::mem::replace(&mut self.adv.levitation, play.levitation);
-        let marks = std::mem::replace(&mut self.adv.marks, std::mem::take(&mut play.marks));
+        std::mem::swap(&mut self.adv.last_inventory, &mut play.last_inventory);
+        std::mem::swap(&mut self.adv.levitation, &mut play.levitation);
+        std::mem::swap(&mut self.adv.marks, &mut play.marks);
         // `ServerPlayer.readAdditionalSaveData`: the Nether entry and the last blast's
         // impact come back from the guest's file on their first turn.
         self.adv.marks.restore(self.level.player_extra.as_ref());
-        let death_cause = std::mem::replace(&mut self.ui.death_cause, play.death_cause.take());
+        std::mem::swap(&mut self.ui.death_cause, &mut play.death_cause);
         let [x, y, z] = g.known_movement;
-        let known_movement = std::mem::replace(&mut self.known_movement, Vec3::new(x, y, z));
         let acting = std::mem::replace(
             &mut self.actor,
             crate::game::turn_state::ActingGuest {
@@ -569,6 +550,7 @@ impl Game<'_> {
                 uuid: Some(g.uuid),
                 permission: Some(g.permission),
                 entity: Some(g.entity_id as u32),
+                known_movement: Vec3::new(x, y, z),
                 spawn_protection,
                 fake: g.is_fake(),
                 virtual_operator: g.is_virtual_operator(),
@@ -585,14 +567,7 @@ impl Game<'_> {
         let outbox = std::mem::take(&mut self.guest_outbox);
         let swings = self.swings_started;
         let projectiles = self.creatures.projectiles.len();
-        let modifiers = std::mem::replace(
-            &mut self.applied_modifiers,
-            std::mem::take(&mut play.modifiers),
-        );
-        let equipment_applied = std::mem::replace(
-            &mut self.equipment_modifiers_applied,
-            play.equipment_applied,
-        );
+        std::mem::swap(&mut self.applied_modifiers, &mut play.modifiers);
         // Its equipment on its attributes, when it changed (once its tick saw a new hand item).
         let selected_item = self.inventory.get(self.selected).and_then(Option::as_ref);
         // Wear alone (an armour hit) leaves the modifiers
@@ -658,7 +633,6 @@ impl Game<'_> {
             abilities: outer_abilities,
             permission,
             xp,
-            level_up_sound,
             host_keys,
             screen,
             host_sign,
@@ -667,20 +641,7 @@ impl Game<'_> {
             host_mount_menu,
             craft_size,
             craft_table,
-            craft_grid,
             container,
-            mining,
-            destroy_delay,
-            item_use,
-            use_delay,
-            shield_cooldown,
-            cooldowns,
-            xp_delay,
-            attack_ticks,
-            hand_strength,
-            attack_item,
-            attack_item_broken,
-            swing,
             left,
             right,
             riding,
@@ -692,17 +653,10 @@ impl Game<'_> {
             message,
             host_ender,
             adv_loaded,
-            last_inventory,
-            levitation,
-            marks,
-            death_cause,
             acting,
-            known_movement,
             outbox,
             swings,
             projectiles,
-            modifiers,
-            equipment_applied,
             combat: host_combat,
             building_boxes,
         })
@@ -811,7 +765,6 @@ impl Game<'_> {
             abilities: outer_abilities,
             permission,
             xp,
-            level_up_sound,
             host_keys,
             screen,
             host_sign,
@@ -820,20 +773,7 @@ impl Game<'_> {
             host_mount_menu,
             craft_size,
             craft_table,
-            craft_grid,
             container,
-            mining,
-            destroy_delay,
-            item_use,
-            use_delay,
-            shield_cooldown,
-            cooldowns,
-            xp_delay,
-            attack_ticks,
-            hand_strength,
-            attack_item,
-            attack_item_broken,
-            swing,
             left,
             right,
             riding,
@@ -845,19 +785,12 @@ impl Game<'_> {
             message,
             host_ender,
             adv_loaded,
-            last_inventory,
-            levitation,
-            marks,
-            death_cause,
             combat,
             building_boxes,
             acting,
-            known_movement,
             outbox,
             swings,
             projectiles,
-            modifiers,
-            equipment_applied,
         } = swap;
         // A turn left open inside this one (above) left its entry behind this one's.
         self.guest_turns.outer_players.truncate(outer + 1);
@@ -867,9 +800,7 @@ impl Game<'_> {
         // The guest's damage record back into their slot, the host's in place.
         let guest_combat = std::mem::replace(&mut self.combat, combat);
         self.guest_combat.insert(conn, guest_combat);
-        play.modifiers = std::mem::replace(&mut self.applied_modifiers, modifiers);
-        play.equipment_applied =
-            std::mem::replace(&mut self.equipment_modifiers_applied, equipment_applied);
+        std::mem::swap(&mut self.applied_modifiers, &mut play.modifiers);
         // Projectile.setOwner: only a single interrupted guest can claim the displaced
         // shots. Several leave them ownerless, never the host's. Those guests have left
         // play, so their launches are not reported.
@@ -997,9 +928,8 @@ impl Game<'_> {
             keep_name(name);
         }
         self.actor = acting;
-        self.known_movement = known_movement;
         self.guest_turns.building_boxes = building_boxes;
-        play.death_cause = std::mem::replace(&mut self.ui.death_cause, death_cause);
+        std::mem::swap(&mut self.ui.death_cause, &mut play.death_cause);
         // An ender chest the guest opened: the menu shows their inventory
         // itself (lan_open_container), not a stand-in block entity.
         self.close_ender_chest();
@@ -1010,7 +940,7 @@ impl Game<'_> {
         let opened_table = (std::mem::replace(&mut self.craft_size, craft_size) == 3)
             .then_some(guest_table)
             .flatten();
-        play.craft_grid = std::mem::replace(&mut self.craft_grid, craft_grid);
+        std::mem::swap(&mut self.craft_grid, &mut play.craft_grid);
         let opened_station = std::mem::replace(&mut self.station, host_station);
         let bed = std::mem::replace(&mut self.sleeping, sleeping);
         let guest_sleep_timer = std::mem::replace(&mut self.sleep_timer, sleep_timer);
@@ -1023,20 +953,7 @@ impl Game<'_> {
         let guest_vehicle = std::mem::replace(&mut self.riding, riding);
         self.left = left;
         self.right = right;
-        play.mining = std::mem::replace(&mut self.mining, mining);
-        play.destroy_delay = std::mem::replace(&mut self.destroy_delay, destroy_delay);
-        play.item_use = std::mem::replace(&mut self.item_use, item_use);
-        play.use_delay = std::mem::replace(&mut self.use_delay, use_delay);
-        play.shield_cooldown = std::mem::replace(&mut self.shield_cooldown, shield_cooldown);
-        play.cooldowns = std::mem::replace(&mut self.cooldowns, cooldowns);
-        play.xp_delay = std::mem::replace(&mut self.xp_delay, xp_delay);
-        play.attack_ticks = std::mem::replace(&mut self.attack_ticks, attack_ticks);
-        play.hand_strength = std::mem::replace(&mut self.hand_render.strength, hand_strength);
-        play.attack_item = std::mem::replace(&mut self.attack_item, attack_item);
-        play.attack_item_broken =
-            std::mem::replace(&mut self.attack_item_broken, attack_item_broken);
-        play.swing = std::mem::replace(&mut self.swing, swing);
-        std::mem::swap(&mut self.mount, &mut play.mount);
+        std::mem::swap(&mut self.actions, &mut play.actions);
         std::mem::swap(&mut self.portals.player, &mut play.portal);
         self.container = container;
         self.screen = screen;
@@ -1108,9 +1025,9 @@ impl Game<'_> {
             std::mem::swap(&mut self.stats, &mut play.stats);
             std::mem::swap(&mut self.hook, &mut play.hook);
             self.adv.loaded = adv_loaded;
-            play.last_inventory = std::mem::replace(&mut self.adv.last_inventory, last_inventory);
-            play.levitation = std::mem::replace(&mut self.adv.levitation, levitation);
-            play.marks = std::mem::replace(&mut self.adv.marks, marks);
+            std::mem::swap(&mut self.adv.last_inventory, &mut play.last_inventory);
+            std::mem::swap(&mut self.adv.levitation, &mut play.levitation);
+            std::mem::swap(&mut self.adv.marks, &mut play.marks);
             let stat_events = std::mem::take(&mut play.stats.events);
             let name = g.name.clone();
             self.potions.swap_player(&mut g.effects, &mut play.potions);
@@ -1122,7 +1039,7 @@ impl Game<'_> {
                 }
                 self.ender_open = Some((key, expected));
             }
-            play.level_up_sound = std::mem::replace(&mut self.level_up_sound, level_up_sound);
+            std::mem::swap(&mut self.level_up_sound, &mut play.level_up_sound);
             let new_xp = std::mem::replace(&mut self.experience, xp);
             g.xp_level = new_xp.level;
             g.xp_progress = new_xp.progress;

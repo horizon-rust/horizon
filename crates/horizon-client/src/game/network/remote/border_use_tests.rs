@@ -102,7 +102,7 @@ fn a_block_beyond_the_border_is_not_used() {
                 point: [0.5, 65.0, 2.5],
                 inside: false,
             });
-            game.tick_hit.set(None);
+            game.crosshair.invalidate_block();
             let swings = game.swings_started;
             game.remote_use(mod_api::InteractionAttempt::Press);
             let packets = sent(&mut reader);
@@ -138,9 +138,8 @@ fn an_entity_beyond_the_border_is_not_used() {
                 Vec3::new(0.5, 64.0, 2.5),
                 0.0,
             ));
-            game.tick_mob = None;
             game.forced_hit = None;
-            game.tick_hit.set(None);
+            game.crosshair.release();
             // Paper: the zombie takes nothing from either hand, so a sent Interact passes on
             // to each hand's UseItem.
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:paper", 1));

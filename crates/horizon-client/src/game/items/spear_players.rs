@@ -229,7 +229,7 @@ impl Game<'_> {
             0.0
         };
         // LivingEntity.getSecondsToDisableBlocking: none while an item is in use.
-        let disable_blocking = if self.item_use.active.is_some() {
+        let disable_blocking = if self.actions.item_use.active.is_some() {
             0.0
         } else {
             self.held()

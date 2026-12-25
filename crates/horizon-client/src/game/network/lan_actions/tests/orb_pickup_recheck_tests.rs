@@ -151,7 +151,7 @@ fn guest_pickup_xp_killing_orb_grants_no_xp_and_leaves_other_orb_untouched() {
 
                 let host = game.lan.as_ref().unwrap();
                 assert_eq!(host.hub.guests[0].xp_total, 0);
-                assert_eq!(host.play.get(&1).map_or(0, |p| p.xp_delay), 0);
+                assert_eq!(host.play.get(&1).map_or(0, |p| p.actions.xp_delay), 0);
                 let other = game
                     .orbs
                     .iter()
@@ -190,14 +190,14 @@ fn local_pickup_xp_killing_orb_grants_no_xp_and_leaves_other_orb_untouched() {
                     .unwrap(),
                 );
                 game.experience = Default::default();
-                game.xp_delay = 0;
+                game.actions.xp_delay = 0;
                 game.orbs.push(test_orb(40, 0.5, 7, 1));
                 game.orbs.push(test_orb(41, 50.5, 13, 2));
 
                 game.tick_experience();
 
                 assert_eq!(game.experience.total, 0);
-                assert_eq!(game.xp_delay, 0);
+                assert_eq!(game.actions.xp_delay, 0);
                 let other = game
                     .orbs
                     .iter()

@@ -600,7 +600,7 @@ impl Game<'_> {
         self.yaw = 0.0;
         self.armor = Default::default();
         self.offhand = Some(stack);
-        self.item_use.active = Some((super::shield::OFFHAND_SLOT, 100));
+        self.actions.item_use.active = Some((super::shield::OFFHAND_SLOT, 100));
         self.combat = Default::default();
         let before = self.stats.get("used", &item);
         let from = horizon_core::geometry::Vec3::new(
@@ -640,7 +640,7 @@ impl Game<'_> {
         )];
         self.player = None;
         self.offhand = None;
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         Ok(out)
     }
 
@@ -743,7 +743,7 @@ impl Game<'_> {
         if op["sneaking"].as_bool().unwrap_or(false) {
             self.keys.insert(KeyCode::ShiftLeft);
         }
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         // The oracle's player wears nothing: no armor left on from an earlier case.
         self.armor = Default::default();
         self.inventory[self.selected] = stack.clone();
@@ -799,6 +799,7 @@ impl Game<'_> {
             }
         }
         let using = self
+            .actions
             .item_use
             .active
             .and_then(|(slot, _)| self.stack_in(slot))
@@ -819,7 +820,7 @@ impl Game<'_> {
             None => "respawn -".to_owned(),
         });
         self.player = None;
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         self.offhand = None;
         Ok(out)
     }
@@ -847,7 +848,7 @@ impl Game<'_> {
         if op["sneaking"].as_bool().unwrap_or(false) {
             self.keys.insert(KeyCode::ShiftLeft);
         }
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         self.armor = Default::default();
         // The used and broken statistics of the held item, as the oracle's
         // player records every statistic it is awarded.
@@ -912,14 +913,14 @@ impl Game<'_> {
             GameMode::Survival
         };
         self.combat = Default::default();
-        self.item_use.active = None;
-        self.shield_cooldown = 0;
+        self.actions.item_use.active = None;
+        self.actions.shield_cooldown = 0;
         self.yaw = 0.0;
         self.player = Some(PlayerMotion::new(
             self.motion,
             horizon_core::geometry::Vec3::new(0.0, 64.0, 0.0),
         )?);
-        if !self.raise_shield(self.selected) || self.item_use.active.is_none() {
+        if !self.raise_shield(self.selected) || self.actions.item_use.active.is_none() {
             return Err("could not raise blocking stack".into());
         }
         let mut lines = Vec::new();
@@ -936,7 +937,7 @@ impl Game<'_> {
             lines.push(format!("blocking wear {count} {damage}"));
         }
         self.player = None;
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         self.inventory[self.selected] = None;
         self.creative = creative;
         self.mode = mode;

@@ -16,7 +16,7 @@ impl Game<'_> {
         if is_game_master_block(&self.res.facts().get(state).name)
             && !self.can_use_game_master_blocks()
         {
-            self.mining = None;
+            self.actions.mining = None;
             return;
         }
         self.player_broke_block(state);
@@ -52,7 +52,7 @@ impl Game<'_> {
                 self.native_client_player_destroyed_block(pos, state, None);
             }
         }
-        self.mining = None;
+        self.actions.mining = None;
     }
 
     /// `RedStoneOreBlock.attack` on this client: `interact` lights an unlit

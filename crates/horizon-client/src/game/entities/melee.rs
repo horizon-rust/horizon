@@ -28,7 +28,7 @@ impl Game<'_> {
             return Some(1.0);
         }
         let delay = horizon_client::attack_strength::delay(self.main_hand_attack_speed());
-        Some(((self.attack_ticks as f32 + partial) / delay).clamp(0.0, 1.0))
+        Some(((self.actions.attack_ticks as f32 + partial) / delay).clamp(0.0, 1.0))
     }
 
     /// `Player.isSweepAttack`: a charged, grounded sword hit below the movement
@@ -186,7 +186,7 @@ impl Game<'_> {
         }
         // `BlockAttachedEntity.hurtServer` refuses first through `isInvulnerableToBase`.
         if self.native_player_hit_invulnerable(self.paintings[i].id, "minecraft:painting") {
-            self.attack_ticks = 0;
+            self.actions.attack_ticks = 0;
         } else {
             self.break_painting(i, true);
         }
@@ -297,7 +297,7 @@ impl Game<'_> {
         let ((amount, scale, crit, magic), admitted) =
             self.melee_damage_with_admission(&target_kind, true, Some(self.mobs[index].id));
         // Player.onAttack: the hit starts the attack strength again, hurt or not.
-        self.attack_ticks = 0;
+        self.actions.attack_ticks = 0;
         if !admitted {
             // Player.attack skips the hurt and its whole tail when the hit has neither
             // base nor enchantment damage (`baseDamage > 0.0F || magicBoost > 0.0F`):

@@ -26,7 +26,7 @@ fn cooldown(game: &mut Game<'_>, group: &str) {
         duration: 140,
     }))
     .unwrap();
-    assert!(game.cooldowns.is_on_cooldown(group));
+    assert!(game.actions.cooldowns.is_on_cooldown(group));
 }
 
 fn respawn(game: &mut Game<'_>, dimension: &str, keep: i8) {
@@ -68,11 +68,11 @@ fn a_respawn_packet_leaves_no_item_cooldown_on_the_new_player() {
         }))
         .unwrap();
         respawn(game, "minecraft:overworld", 0);
-        assert!(game.cooldowns.is_empty(), "after a death");
+        assert!(game.actions.cooldowns.is_empty(), "after a death");
 
         // An ender pearl thrown just before a Nether portal (KEEP_ALL_DATA).
         cooldown(game, "minecraft:ender_pearl");
         respawn(game, "minecraft:the_nether", 3);
-        assert!(game.cooldowns.is_empty(), "after a change of level");
+        assert!(game.actions.cooldowns.is_empty(), "after a change of level");
     });
 }

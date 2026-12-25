@@ -312,7 +312,7 @@ impl Game<'_> {
         let ((amount, scale, crit, magic), admitted) =
             self.melee_damage_with_admission("minecraft:player", true, Some(victim));
         if !admitted {
-            self.attack_ticks = 0;
+            self.actions.attack_ticks = 0;
             self.swing_arm();
             return None;
         }
@@ -327,11 +327,11 @@ impl Game<'_> {
         });
         let (strength, knockback_attack) = self.extra_knockback("minecraft:player", origin, scale);
         let (xd, zd) = self.extra_knockback_direction();
-        self.attack_ticks = 0;
+        self.actions.attack_ticks = 0;
         self.swing_arm();
         // LivingEntity.getSecondsToDisableBlocking: the held weapon's value,
         // none while another item is in use.
-        let disable_blocking = if self.item_use.active.is_some() {
+        let disable_blocking = if self.actions.item_use.active.is_some() {
             0.0
         } else {
             self.held()

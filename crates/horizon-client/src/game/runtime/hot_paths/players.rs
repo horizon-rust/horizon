@@ -162,6 +162,7 @@ impl Game<'_> {
             host.play
                 .entry(conn)
                 .or_default()
+                .actions
                 .cooldowns
                 .add("minecraft:ender_pearl".into(), 10_000);
         }

@@ -215,7 +215,7 @@ impl Game<'_> {
         m.extra.flag = false;
         m.extra.counter = 0;
         self.yaw = m.yaw;
-        self.mount.reset_jump();
+        self.actions.mount.reset_jump();
         self.start_riding(id);
         true
     }

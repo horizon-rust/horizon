@@ -1547,7 +1547,7 @@ impl Game<'_> {
 
     /// What `key.use` and `key.attack` are doing, for the triggers bound to them.
     fn trigger_feels(&self) -> (TriggerFeel, TriggerFeel) {
-        let using = match self.item_use.active {
+        let using = match self.actions.item_use.active {
             Some((slot, ticks)) => match self.stack_in(slot) {
                 Some(s)
                     if self
@@ -1576,7 +1576,7 @@ impl Game<'_> {
             None => self.idle_use_feel(),
         };
         // Creative breaks at once; blocks that can't be broken have a negative hardness.
-        let attacking = match &self.mining {
+        let attacking = match &self.actions.mining {
             Some(m) if !self.creative => {
                 let state = self.world.block(m.pos[0], m.pos[1], m.pos[2]);
                 TriggerFeel::Texture(self.res.facts().get(state).hardness)
@@ -1608,10 +1608,12 @@ impl Game<'_> {
             Some((_, "minecraft:warped_fungus_on_a_stick")) if mount == "minecraft:strider" => {
                 TriggerFeel::Boost
             }
-            Some((s, _)) if self.blocks_attacks(s).is_some() => match self.shield_cooldown {
-                0 => TriggerFeel::Brace,
-                _ => TriggerFeel::Locked,
-            },
+            Some((s, _)) if self.blocks_attacks(s).is_some() => {
+                match self.actions.shield_cooldown {
+                    0 => TriggerFeel::Brace,
+                    _ => TriggerFeel::Locked,
+                }
+            }
             _ => TriggerFeel::Free,
         };
         // Use tries the main hand first.

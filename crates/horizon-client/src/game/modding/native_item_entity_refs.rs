@@ -279,7 +279,7 @@ impl Game<'_> {
     pub(in crate::game) fn host_take_orb(&mut self, orb_id: u32) -> bool {
         use horizon_core::random::RandomSource;
         let uuid = horizon_client::lan::playerdata::ints_uuid(self.acting_uuid());
-        if self.xp_delay > 0 || self.staff_vanished(uuid) {
+        if self.actions.xp_delay > 0 || self.staff_vanished(uuid) {
             return false;
         }
         let Some(index) = self.orbs.iter().position(|o| o.id == orb_id) else {
@@ -313,7 +313,7 @@ impl Game<'_> {
                 o.count = orb.count;
             });
         }
-        self.xp_delay = 2;
+        self.actions.xp_delay = 2;
         // ClientPacketListener.handleTakeItemEntity: every orb taken sounds
         // at the orb, whether mending took its points or not.
         let mut r = horizon_client::random_source::create();
@@ -488,7 +488,7 @@ mod tests {
             let orb1 = spawn_orb(game, 501, 7);
             let orb2 = spawn_orb(game, 502, 5);
             assert_eq!(player.touch_orb(game, orb1), Ok(true));
-            assert_eq!(game.xp_delay, 2);
+            assert_eq!(game.actions.xp_delay, 2);
             assert_eq!(game.experience.total, 7);
             assert_eq!(player.touch_orb(game, orb2), Ok(false));
             assert_eq!(game.experience.total, 7);
@@ -529,7 +529,17 @@ mod tests {
             let orb1 = spawn_orb(game, 601, 7);
             let orb2 = spawn_orb(game, 602, 5);
             assert_eq!(player.touch_orb(game, orb1), Ok(true));
-            assert_eq!(game.lan.as_ref().unwrap().play.get(&1).unwrap().xp_delay, 2);
+            assert_eq!(
+                game.lan
+                    .as_ref()
+                    .unwrap()
+                    .play
+                    .get(&1)
+                    .unwrap()
+                    .actions
+                    .xp_delay,
+                2
+            );
             assert_eq!(game.lan.as_ref().unwrap().hub.guests[0].xp_total, 7);
             assert_eq!(player.touch_orb(game, orb2), Ok(false));
             assert!(game.orbs.iter().any(|o| o.id == 602));
@@ -546,11 +556,21 @@ mod tests {
                 .unwrap();
             let item2 = game.item_entity(game.entity(item2_id).unwrap()).unwrap();
             let res = game.as_guest(1, |g| {
-                g.xp_delay = 0;
+                g.actions.xp_delay = 0;
                 (player.touch_item(g, item2), player.touch_orb(g, orb2))
             });
             assert_eq!(res, Some((Ok(3), Ok(true))));
-            assert_eq!(game.lan.as_ref().unwrap().play.get(&1).unwrap().xp_delay, 2);
+            assert_eq!(
+                game.lan
+                    .as_ref()
+                    .unwrap()
+                    .play
+                    .get(&1)
+                    .unwrap()
+                    .actions
+                    .xp_delay,
+                2
+            );
             assert_eq!(game.lan.as_ref().unwrap().hub.guests[0].xp_total, 12);
         });
     }

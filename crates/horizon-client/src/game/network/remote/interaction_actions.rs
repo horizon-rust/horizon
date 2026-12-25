@@ -18,7 +18,7 @@ impl Game<'_> {
         if self.remote.as_ref().is_some_and(|r| r.mining.active) {
             return;
         }
-        self.use_delay = 4;
+        self.actions.use_delay = 4;
         // Minecraft.startUseItem: nothing is used while the hands paddle a boat.
         if self.hands_busy() {
             return;
@@ -55,7 +55,7 @@ impl Game<'_> {
         self.with_interaction_swing_scope(|game| game.remote_use_inner(attempt));
     }
     fn remote_start_attack_inner(&mut self) -> bool {
-        if self.clicks.miss_time > 0 || self.hands_busy() {
+        if self.hand_input.clicks.miss_time > 0 || self.hands_busy() {
             return false;
         }
         if self.spectator() {
@@ -66,7 +66,7 @@ impl Game<'_> {
             self.send(S::SpectatorAction(play::SpectatorAction { target }));
             return true;
         }
-        if self.cannot_attack_with_item(self.hand_render.strength.ticker, 0) {
+        if self.cannot_attack_with_item(self.actions.strength.ticker, 0) {
             return false;
         }
         let spear = self
@@ -107,7 +107,7 @@ impl Game<'_> {
                 direction: 0,
                 sequence: 0,
             }));
-            self.hand_render.strength.reset_attack();
+            self.actions.strength.reset_attack();
             self.swing_hand(Hand::Main, kinetic.attack_animation());
             self.play_at_feet(kinetic.attack_sound);
             return true;
@@ -151,9 +151,9 @@ impl Game<'_> {
                 self.native_left_click_empty();
             }
             if !self.creative {
-                self.clicks.miss_time = 10;
+                self.hand_input.clicks.miss_time = 10;
             }
-            self.reset_attack_strength();
+            self.actions.reset_attack_strength();
         }
         self.remote_swing_packet();
         instant
@@ -163,11 +163,11 @@ impl Game<'_> {
     }
     fn remote_continue_attack_inner(&mut self, down: bool) {
         if !down {
-            self.clicks.miss_time = 0;
+            self.hand_input.clicks.miss_time = 0;
         }
         // A piercing weapon neither breaks blocks nor swings on its own.
-        if self.clicks.miss_time > 0
-            || self.item_use.active.is_some()
+        if self.hand_input.clicks.miss_time > 0
+            || self.actions.item_use.active.is_some()
             || self
                 .held()
                 .is_some_and(|s| horizon_client::spear::Kinetic::of(&s.item).is_some())
@@ -210,7 +210,7 @@ impl Game<'_> {
             // missed once a break stopped ends nothing, so the dig's accumulated progress stays
             // and goes on growing on the jumps that follow (arismoko/horizon#4124).
             if self.stop_remote_mining() {
-                self.mining = None;
+                self.actions.mining = None;
             }
         }
     }

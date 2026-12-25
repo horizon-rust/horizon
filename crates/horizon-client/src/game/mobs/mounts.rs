@@ -535,8 +535,8 @@ impl Game<'_> {
         m.extra.flag = false;
         m.extra.counter = 0;
         self.yaw = m.yaw;
-        self.mount.jump_ticks = 0;
-        self.mount.jump_scale = 0.0;
+        self.actions.mount.jump_ticks = 0;
+        self.actions.mount.jump_scale = 0.0;
         self.start_riding(id);
         true
     }
@@ -636,7 +636,7 @@ impl Game<'_> {
         let saddled = self.mobs[i].extra.saddled() && Self::jumps(self.mobs[i].species());
         let mut jump = 0.0;
         if saddled {
-            let st = &mut self.mount;
+            let st = &mut self.actions.mount;
             if st.jump_ticks < 0 {
                 st.jump_ticks += 1;
                 if st.jump_ticks == 0 {
@@ -1218,11 +1218,11 @@ impl Game<'_> {
     }
     /// `willPrioritizeJumpInfo`: charging a jump or recharging.
     pub(super) fn mount_jumping(&self) -> bool {
-        self.mount.jump_scale > 0.0 || self.mount.jump_ticks < 0
+        self.actions.mount.jump_scale > 0.0 || self.actions.mount.jump_ticks < 0
     }
     /// `Player.getJumpRidingScale() > 0`: the mount is actively charging a jump.
     pub(super) fn mount_jump_charging(&self) -> bool {
-        self.mount.jump_scale > 0.0
+        self.actions.mount.jump_scale > 0.0
     }
     /// `Hud.getVehicleMaxHearts` for the ridden living vehicle, or zero when
     /// the current vehicle has no health row.
@@ -1268,11 +1268,12 @@ impl Game<'_> {
         // JumpableVehicleBar: `getJumpCooldown`, which only the camel's and
         // the nautilus' dash have; a horse always shows the progress.
         let cooldown = i32::from(
-            self.mount.jump_ticks < 0
+            self.actions.mount.jump_ticks < 0
                 && (matches!(m.species(), Species::Camel | Species::CamelHusk)
                     || horizon_client::mobs::nautilus::is_nautilus(m.species())),
         );
-        let draws = horizon_client::hud_overlays::jump_bar(w, h, cooldown, self.mount.jump_scale);
+        let draws =
+            horizon_client::hud_overlays::jump_bar(w, h, cooldown, self.actions.mount.jump_scale);
         horizon_client::hud_layout::paint(batch, &self.gui.atlas, &draws);
     }
 }

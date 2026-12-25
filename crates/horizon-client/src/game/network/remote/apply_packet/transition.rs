@@ -48,12 +48,11 @@ impl Game<'_> {
         // new LocalPlayer (slot 0, no effects, riding nothing: the server
         // pairs a vehicle again with ClientboundSetPassengersPacket).
         self.selected = 0;
-        self.cooldowns = Default::default();
-        self.shield_cooldown = 0;
+        self.actions.forget_item_cooldowns();
         self.stats = Default::default();
         // handleLogin's new ClientLevel owns the maps; a Respawn carries them over.
         self.maps.forget_level();
-        self.mining = None;
+        self.actions.mining = None;
         self.potions.effects.clear();
         self.riding = None;
         if let Some(player) = self.player.as_mut() {
@@ -144,12 +143,11 @@ impl Game<'_> {
             r.attachments
                 .retain(|holder, _| matches!(holder, Holder::Player(_)));
         }
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         self.end_mod_use();
         // handleRespawn's new LocalPlayer has an empty `ItemCooldowns`: the hotbar
         // draws no cooldown left from before, on a death or a change of level.
-        self.cooldowns = Default::default();
-        self.shield_cooldown = 0;
+        self.actions.forget_item_cooldowns();
         // After a death (no KEEP_ENTITY_DATA) the new LocalPlayer
         // rides nothing: the server pairs a vehicle again with its
         // passengers. A dimension change keeps the vehicle it travels in.

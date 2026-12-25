@@ -173,7 +173,7 @@ impl Game<'_> {
     /// `use_hand`: a right-click with an item a mod claims starts its use for
     /// that mod and nothing else happens. True when a mod took it.
     pub(super) fn mod_use_start(&mut self) -> bool {
-        if self.guest_use.is_some() || self.item_use.active.is_some() {
+        if self.guest_use.is_some() || self.actions.item_use.active.is_some() {
             return false;
         }
         // With no use, a mod use the game reset without telling it is over.
@@ -189,8 +189,8 @@ impl Game<'_> {
             return false;
         };
         self.native_input.start(&id, item, slot);
-        self.item_use.active = Some((slot, 0));
-        self.item_use.start.item = self.held().cloned();
+        self.actions.item_use.active = Some((slot, 0));
+        self.actions.item_use.start.item = self.held().cloned();
         true
     }
     /// `tick_used_item` for a claimed item: counts the ticks held and ends
@@ -210,23 +210,25 @@ impl Game<'_> {
             // heard here, once the claimed use has ended, unless the hand
             // emptied (the documented silent ending).
             let notify = self.stack_in(slot).is_some().then(|| {
-                self.item_use
+                self.actions
+                    .item_use
                     .start
                     .item
                     .clone()
                     .or_else(|| self.stack_in(slot).cloned())
             });
             let hand = self.used_hand().unwrap_or(self.hand);
-            let time_left = crate::game::item_use::ticks_left(self.item_use.duration, ticks);
+            let time_left =
+                crate::game::item_use::ticks_left(self.actions.item_use.duration, ticks);
             self.native_input.end();
-            self.item_use.active = None;
-            self.item_use.start = Default::default();
+            self.actions.item_use.active = None;
+            self.actions.item_use.start = Default::default();
             if let Some(Some(stack)) = notify {
                 self.stopped_using(&stack, None, hand, time_left);
             }
         } else {
             self.native_input.tick();
-            self.item_use.active = Some((slot, ticks + 1));
+            self.actions.item_use.active = Some((slot, ticks + 1));
         }
         true
     }

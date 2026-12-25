@@ -364,7 +364,7 @@ impl Game<'_> {
         } else if self.creative && (load || self.mapped_key_down("key.saveToolbarActivator")) {
             self.hotbar_load_or_save(slot, load);
         } else {
-            self.hotbar.press(slot);
+            self.hand_input.hotbar.press(slot);
         }
     }
     /// handlePlayerAction SWAP_ITEM_WITH_OFFHAND for the window's own player

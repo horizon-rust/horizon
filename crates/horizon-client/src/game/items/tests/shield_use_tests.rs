@@ -66,7 +66,7 @@ fn a_breaking_hit_plays_no_block_sound_and_broadcasts_the_damage() {
             damage: 335,
             ..ItemStack::new("minecraft:shield", 1)
         });
-        game.item_use.active = Some((OFFHAND_SLOT, 0));
+        game.actions.item_use.active = Some((OFFHAND_SLOT, 0));
         let outcome = BlockOutcome {
             blocking_item_used: true,
             hurt: true,
@@ -113,7 +113,7 @@ fn shield_edges_follow_the_float_table_and_vector_normalization_cutoff() {
     let mut resources = None;
     let mut game = game(&mut resources).expect("prepared game resources");
     game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-    game.item_use.active = Some((OFFHAND_SLOT, 20));
+    game.actions.item_use.active = Some((OFFHAND_SLOT, 20));
     game.player.as_mut().unwrap().position = Vec3::ZERO;
     let blocked = |game: &Game<'_>, source| {
         game.player_blocking(source, "minecraft:mob_attack", false)
@@ -151,7 +151,7 @@ fn a_bypassed_by_list_lets_the_hit_through() {
             ItemStack::new("minecraft:shield", 1),
             bypassed.clone(),
         ));
-        game.item_use.active = Some((OFFHAND_SLOT, 0));
+        game.actions.item_use.active = Some((OFFHAND_SLOT, 0));
         let blocking = game
             .player_blocking(Some([0.5, 64.0, 2.5]), "minecraft:mob_attack", false)
             .expect("the shield is up");
@@ -163,7 +163,7 @@ fn a_bypassed_by_list_lets_the_hit_through() {
         ItemStack::new("minecraft:shield", 1),
         Tag::List(vec![Tag::String("minecraft:fall".into())]),
     ));
-    game.item_use.active = Some((OFFHAND_SLOT, 0));
+    game.actions.item_use.active = Some((OFFHAND_SLOT, 0));
     // In front of the player (yaw 0 faces +z), inside the shield's 90 degrees.
     let blocking = game
         .player_blocking(Some([0.5, 64.0, 2.5]), "minecraft:mob_attack", false)
@@ -195,7 +195,7 @@ fn a_stack_with_a_consumable_is_eaten_not_raised() {
     ));
     *game.held_mut() = Some(apple);
     assert!(game.use_hand(None).unwrap(), "the use acts");
-    assert!(game.item_use.active.is_none(), "nothing is held up");
+    assert!(game.actions.item_use.active.is_none(), "nothing is held up");
     assert!(game.held().is_none(), "the apple is eaten");
     assert_eq!(
         game.audio.heard.get("minecraft:entity.player.burp"),

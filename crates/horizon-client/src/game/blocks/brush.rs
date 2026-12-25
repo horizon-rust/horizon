@@ -87,7 +87,7 @@ impl Game<'_> {
         // The use ends after USE_DURATION; stopUsingItem causes the vibration
         // (vanilla's tickUsingItem), the held button starts it again.
         if elapsed < USE_DURATION {
-            self.item_use.active = Some((slot, elapsed));
+            self.actions.item_use.active = Some((slot, elapsed));
         } else {
             self.stop_using_item(stack);
         }

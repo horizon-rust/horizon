@@ -2436,10 +2436,10 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
         self.0.release_tick_targets();
     }
     fn using_item(&self) -> bool {
-        self.0.item_use.active.is_some()
+        self.0.actions.item_use.active.is_some()
     }
     fn release_using(&mut self) {
-        if let Some((slot, ticks)) = self.0.item_use.active
+        if let Some((slot, ticks)) = self.0.actions.item_use.active
             && self.0.mod_use_tick(slot, ticks, true)
         {
             return;
@@ -2529,7 +2529,7 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
         }
     }
     fn use_delay(&self) -> u32 {
-        self.0.use_delay
+        self.0.actions.use_delay
     }
     fn held_repeat_input(&mut self, attack_down: bool, use_down: bool) -> (bool, bool) {
         self.0.remote_held_repeat_click_input(attack_down, use_down)

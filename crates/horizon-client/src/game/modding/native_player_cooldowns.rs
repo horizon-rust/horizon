@@ -22,13 +22,13 @@ impl Game<'_> {
     /// `player` finds the player).
     fn native_cooldowns_of(&self, player: PlayerRef) -> Option<&Cooldowns> {
         match self.player_handle_read(player)? {
-            super::native_server::PlayerRead::Acting { .. } => Some(&self.cooldowns),
+            super::native_server::PlayerRead::Acting { .. } => Some(&self.actions.cooldowns),
             super::native_server::PlayerRead::Guest(g) => Some(
                 self.lan
                     .as_ref()?
                     .play
                     .get(&g.conn)
-                    .map_or(&EMPTY, |p| &p.cooldowns),
+                    .map_or(&EMPTY, |p| &p.actions.cooldowns),
             ),
         }
     }
@@ -88,7 +88,7 @@ impl Game<'_> {
     pub(super) fn player_remove_item_cooldown(&mut self, player: PlayerRef, group: &str) -> bool {
         let group: Arc<str> = group.into();
         self.native_as_player_handle(player, |game| {
-            game.cooldowns.remove(&group);
+            game.actions.cooldowns.remove(&group);
             if game.actor.connection.is_some() {
                 game.guest_outbox.cooldowns.push((group, 0));
             }
@@ -98,20 +98,20 @@ impl Game<'_> {
     /// experience orb.
     pub(super) fn player_exp_cooldown(&self, player: PlayerRef) -> Option<u32> {
         match self.player_handle_read(player)? {
-            super::native_server::PlayerRead::Acting { .. } => Some(self.xp_delay),
+            super::native_server::PlayerRead::Acting { .. } => Some(self.actions.xp_delay),
             super::native_server::PlayerRead::Guest(g) => Some(
                 self.lan
                     .as_ref()?
                     .play
                     .get(&g.conn)
-                    .map_or(0, |p| p.xp_delay),
+                    .map_or(0, |p| p.actions.xp_delay),
             ),
         }
     }
     /// Sets `Player.takeXpDelay`: no orb is taken for `ticks` ticks. The
     /// change is not reported to `player_exp_cooldown_change`.
     pub(super) fn player_set_exp_cooldown(&mut self, player: PlayerRef, ticks: u32) -> bool {
-        self.native_as_player_handle(player, |game| game.xp_delay = ticks)
+        self.native_as_player_handle(player, |game| game.actions.xp_delay = ticks)
     }
     /// Sets the player's `WardenSpawnTracker.cooldownTicks`: sculk shriekers
     /// they set off, or set off near them, don't warn for `ticks` ticks. Each

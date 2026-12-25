@@ -904,6 +904,7 @@ impl Game<'_> {
         if !self.native_as_player_handle(player, |game| {
             if changed
                 && game
+                    .actions
                     .item_use
                     .active
                     .is_some_and(|(held, _)| held != crate::game::shield::OFFHAND_SLOT)
@@ -6722,6 +6723,7 @@ pub(super) mod fake_action_tests {
                 .play
                 .get_mut(&conn)
                 .unwrap()
+                .actions
                 .cooldowns
                 .add("minecraft:bucket".into(), 100);
             let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
@@ -6781,6 +6783,7 @@ pub(super) mod fake_action_tests {
             // The original cooldown is still in force, not the temporary action's timer.
             assert!(
                 game.lan.as_ref().unwrap().play[&conn]
+                    .actions
                     .cooldowns
                     .is_on_cooldown("minecraft:bucket")
             );
@@ -7251,7 +7254,8 @@ pub(super) mod fake_action_tests {
                     .update_all(|g| g.yaw = -90.0);
                 let near = zombie(game, 5000, [2.0, 64.0, 0.5]);
                 let full = health(game, 5000);
-                game.as_guest(fake_conn, |g| g.attack_ticks = 2).unwrap();
+                game.as_guest(fake_conn, |g| g.actions.attack_ticks = 2)
+                    .unwrap();
                 assert_eq!(
                     game.player_perform_action(player, PlayerAction::Attack { target: near }),
                     Ok(ActionOutcome::Consumed)
@@ -7269,7 +7273,8 @@ pub(super) mod fake_action_tests {
                     "the blow uses the pre-reset charge"
                 );
                 assert_eq!(
-                    game.as_guest(fake_conn, |g| g.attack_ticks).unwrap(),
+                    game.as_guest(fake_conn, |g| g.actions.attack_ticks)
+                        .unwrap(),
                     0,
                     "the swing resets the charge after the hit"
                 );
@@ -7288,7 +7293,8 @@ pub(super) mod fake_action_tests {
                 let full = health(game, 5001);
                 seen.lock().unwrap().clear();
                 cancel.store(true, Ordering::Relaxed);
-                game.as_guest(fake_conn, |g| g.attack_ticks = 2).unwrap();
+                game.as_guest(fake_conn, |g| g.actions.attack_ticks = 2)
+                    .unwrap();
                 assert_eq!(
                     game.player_perform_action(player, PlayerAction::Attack { target: near }),
                     Ok(ActionOutcome::Passed)
@@ -7296,7 +7302,8 @@ pub(super) mod fake_action_tests {
                 assert_eq!(*seen.lock().unwrap(), vec![full]);
                 assert_eq!(health(game, 5001), full, "a veto stops the blow");
                 assert_eq!(
-                    game.as_guest(fake_conn, |g| g.attack_ticks).unwrap(),
+                    game.as_guest(fake_conn, |g| g.actions.attack_ticks)
+                        .unwrap(),
                     2,
                     "and the swing that would reset the charge never starts"
                 );
@@ -7310,7 +7317,7 @@ pub(super) mod fake_action_tests {
         use super::super::native_entity_refs::tests::with_game;
         with_game(|game| {
             let (player, conn, _) = fake(game, None, 0);
-            game.as_guest(conn, |g| g.attack_ticks = 2).unwrap();
+            game.as_guest(conn, |g| g.actions.attack_ticks = 2).unwrap();
             for partial in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
                 assert_eq!(game.player_attack_strength_scale(player, partial), None);
                 game.as_guest(conn, |g| {
@@ -7384,13 +7391,15 @@ pub(super) mod fake_action_tests {
                 let full = health(game, 5000);
                 // A fist's cooldown is 5 ticks: a full ticker reads 1.0, and half of one
                 // ((2 + 0.5) / 5) reads 0.5.
-                game.as_guest(fake_conn, |g| g.attack_ticks = 5).unwrap();
+                game.as_guest(fake_conn, |g| g.actions.attack_ticks = 5)
+                    .unwrap();
                 assert_eq!(
                     player.attack_strength_scale(game, 0.5),
                     Some(1.0),
                     "a full ticker is a fully charged blow"
                 );
-                game.as_guest(fake_conn, |g| g.attack_ticks = 2).unwrap();
+                game.as_guest(fake_conn, |g| g.actions.attack_ticks = 2)
+                    .unwrap();
                 assert_eq!(
                     player.attack_strength_scale(game, 0.5),
                     Some(0.5),

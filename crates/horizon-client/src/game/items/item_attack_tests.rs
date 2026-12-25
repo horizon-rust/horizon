@@ -231,19 +231,19 @@ fn a_part_keeps_the_swing_from_starting() {
             // Not canceled: the swing starts as before.
             game.swing_hand(Hand::Main, SwingAnimation::DEFAULT);
             assert_eq!(game.swings_started, 1);
-            assert!(game.swing.current.is_some());
+            assert!(game.actions.swing.current.is_some());
             assert_eq!(
                 probe.0.lock().unwrap().swings,
                 [(Some(7), Hand::Main, "minecraft:stick".to_owned())]
             );
 
             // Canceled: no swing starts.
-            game.swing = Default::default();
+            game.actions.swing = Default::default();
             game.swings_started = 0;
             probe.0.lock().unwrap().cancel_swing = true;
             game.swing_hand(Hand::Main, SwingAnimation::DEFAULT);
             assert_eq!(game.swings_started, 0);
-            assert!(game.swing.current.is_none());
+            assert!(game.actions.swing.current.is_none());
             assert_eq!(probe.0.lock().unwrap().swings.len(), 2);
 
             // The off hand holds an item without the Part: it swings, unasked.
@@ -262,7 +262,7 @@ fn spear_stab_delivers_hurt_enemy_to_the_equipped_part() {
         with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
             game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_spear", 1));
-            game.attack_ticks = 100;
+            game.actions.attack_ticks = 100;
             let id = game
                 .spawn_mob("minecraft:zombie", [0.5, 64.0, 3.5], true, SpawnSite::Raw)
                 .unwrap();

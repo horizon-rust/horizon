@@ -584,7 +584,7 @@ impl Game<'_> {
         self.adv = Default::default();
         self.stats = Default::default();
         self.post.effects = Vec::new();
-        self.cooldowns = Default::default();
+        self.actions.cooldowns = Default::default();
         self.sleeping = None;
         self.sleep_timer = 0;
         self.reset_replay_difficulty();
@@ -1164,7 +1164,7 @@ impl Game<'_> {
             if let Some(mut remote) = self.remote.take() {
                 remote.session.disconnect();
             }
-            self.item_use.active = None;
+            self.actions.item_use.active = None;
             self.end_mod_use();
             self.close_udp_sockets();
             if let Err(error) = self.finish_close_world() {

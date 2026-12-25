@@ -243,18 +243,20 @@ impl Game<'_> {
                 // stopUsingItem). LocalPlayer.onSyncedDataUpdated.
                 (8, Value::Byte(flags)) => {
                     let selected = self.selected;
-                    let using = self.item_use.active;
-                    self.item_use.active = synced_local_use(using, *flags, selected, |slot| {
-                        self.stack_in(slot).is_some()
-                    });
+                    let using = self.actions.item_use.active;
+                    self.actions.item_use.active =
+                        synced_local_use(using, *flags, selected, |slot| {
+                            self.stack_in(slot).is_some()
+                        });
                     // onSyncedDataUpdated's useItemRemaining: getUseDuration,
                     // without startUsingItem's event.
                     if using.is_none()
-                        && let Some((slot, _)) = self.item_use.active
+                        && let Some((slot, _)) = self.actions.item_use.active
                         && let Some(stack) = self.stack_in(slot).cloned()
                     {
-                        self.item_use.duration = self.use_duration(&stack);
-                        self.item_use.start = super::super::super::using_item::UseStart::of(stack);
+                        self.actions.item_use.duration = self.use_duration(&stack);
+                        self.actions.item_use.start =
+                            super::super::super::using_item::UseStart::of(stack);
                     }
                 }
                 // Entity.DATA_NO_GRAVITY_ID: the server body stops falling, and so does this one.

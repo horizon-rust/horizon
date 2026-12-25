@@ -46,16 +46,16 @@ fn out_of_range_stop_is_acked_and_ignored_while_abort_clears_active_dig() {
     let far = [20, 100, 0];
     let mut play = GuestPlay {
         digging: Some((near, [0, 1, 0])),
-        mining: Some(Mining {
-            pos: near,
-            progress: 0.4,
-            per_tick: 0.05,
-            ticks: 8,
-        }),
         destroy_pos: Some(near),
         dig_start: 1000,
         ..GuestPlay::default()
     };
+    play.actions.mining = Some(Mining {
+        pos: near,
+        progress: 0.4,
+        per_tick: 0.05,
+        ticks: 8,
+    });
 
     // Out-of-range STOP: acknowledged and ignored; active dig and its clock stay intact.
     assert_eq!(
@@ -64,7 +64,7 @@ fn out_of_range_stop_is_acked_and_ignored_while_abort_clears_active_dig() {
     );
     assert_eq!(guest.ack_up_to.get(), 7);
     assert_eq!(play.digging, Some((near, [0, 1, 0])));
-    assert!(play.mining.is_some());
+    assert!(play.actions.mining.is_some());
     assert_eq!(play.destroy_pos, Some(near));
     assert_eq!(play.dig_start, 1000);
 
@@ -82,7 +82,7 @@ fn out_of_range_stop_is_acked_and_ignored_while_abort_clears_active_dig() {
     );
     assert_eq!(guest.ack_up_to.get(), 9);
     assert!(play.digging.is_none());
-    assert!(play.mining.is_none());
+    assert!(play.actions.mining.is_none());
     assert_eq!(play.destroy_pos, Some(near));
     assert_eq!(play.dig_start, 1000);
 

@@ -68,7 +68,7 @@ fn the_crosshair_picks_only_visible_in_reach_primed_tnt() {
                 game.world
                     .set(0, 65, 4, if case == "wall" { stone } else { air })
                     .unwrap();
-                game.tick_hit.set(None);
+                game.crosshair.invalidate_block();
                 game.mobs.clear();
                 if case.ends_with("_cow") {
                     let z = if case == "nearer_cow" { 4.5 } else { 6.5 };
@@ -227,8 +227,7 @@ fn print_falling_and_chain_clicks(game: &mut Game<'_>, tnt: i32) {
     };
     let fresh = |game: &mut Game<'_>| {
         game.mobs.clear();
-        game.tick_hit.set(None);
-        game.tick_mob = None;
+        game.crosshair.release();
     };
     for case in ["open", "nearer_cow", "farther_cow", "wall", "out_of_reach"] {
         fresh(game);
@@ -247,7 +246,7 @@ fn print_falling_and_chain_clicks(game: &mut Game<'_>, tnt: i32) {
         game.world
             .set(0, 65, 4, if case == "wall" { stone } else { air })
             .unwrap();
-        game.tick_hit.set(None);
+        game.crosshair.invalidate_block();
         println!("tnt-crosshair: falling {case} {}", picked(game));
     }
     game.world.set(0, 65, 4, air).unwrap();
@@ -464,7 +463,8 @@ fn primed_tnt_packets_reach_the_hooks_and_leave_bystanders_untouched() {
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let _guest = setup_interaction_guest(game);
-            game.as_guest(12, |game| game.attack_ticks = 5).unwrap();
+            game.as_guest(12, |game| game.actions.attack_ticks = 5)
+                .unwrap();
             game.add_primed_tnt(
                 horizon_core::position::BlockPos::new(0, 65, 5),
                 0.0,
@@ -485,7 +485,7 @@ fn primed_tnt_packets_reach_the_hooks_and_leave_bystanders_untouched() {
             ));
             let health = game.mobs[0].health;
             game.lan_guest_packet(12, S::Attack(play::Attack { id }));
-            assert_eq!(game.as_guest(12, |g| g.attack_ticks).unwrap(), 0);
+            assert_eq!(game.as_guest(12, |g| g.actions.attack_ticks).unwrap(), 0);
             let location = [0.0, 0.625, -f64::from(0.49_f32)];
             game.lan_guest_packet(
                 12,
@@ -716,11 +716,11 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
 
             // Occluded by a wall in front.
             game.world.set(0, 65, 4, stone).unwrap();
-            game.tick_hit.set(None);
+            game.crosshair.invalidate_block();
             assert_eq!(game.pick_entity_hit_at(), None);
             assert!(game.crosshair_entity(true).is_none());
             game.world.set(0, 65, 4, air).unwrap();
-            game.tick_hit.set(None);
+            game.crosshair.invalidate_block();
 
             // Spectator crosshair: falling block occludes chest cart and barrel behind it.
             game.set_mode_id(3);

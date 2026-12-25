@@ -509,12 +509,12 @@ impl Game<'_> {
         self.clear_client_particles();
         self.orbs.clear();
         self.falling.clear();
-        self.mining = None;
+        self.actions.mining = None;
         self.container = None;
         self.carried = None;
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         self.end_mod_use();
-        self.clicks.miss_time = 0;
+        self.hand_input.clicks.miss_time = 0;
         // A new LocalPlayer has no effects: the server sends what it has
         // (ClientboundUpdateMobEffectPacket on placement).
         self.potions = Default::default();

@@ -187,7 +187,7 @@ fn a_players_hit_on_a_mob_tells_the_player_the_mob_and_the_sword() {
             game.set_game_mode(GameMode::Survival);
             game.selected = 0;
             game.inventory[0] = Some(enchanted_weapon("minecraft:iron_sword"));
-            game.attack_ticks = 40;
+            game.actions.attack_ticks = 40;
             let player_id = game.own_entity_id() as u32;
             let p = game.player.as_ref().unwrap().position;
             let zombie = game
@@ -234,7 +234,7 @@ fn a_guests_hit_on_a_guest_tells_both_through_the_server() {
                         Some(enchanted_weapon("minecraft:iron_sword"));
                 })
                 .unwrap();
-            game.as_guest(12, |g| g.attack_ticks = 40).unwrap();
+            game.as_guest(12, |g| g.actions.attack_ticks = 40).unwrap();
             let gi = game.guest_index(12).unwrap();
             assert!(game.guest_attack(12, gi, 13).unwrap());
 
@@ -265,7 +265,7 @@ fn a_queued_stab_keeps_the_spear_after_a_hand_swap() {
             let targets = game.stab_players_for(12);
             game.as_guest(12, |g| {
                 g.kinetic.stab_players = targets;
-                g.attack_ticks = 40;
+                g.actions.attack_ticks = 40;
                 *g.held_mut() = Some(enchanted_weapon("minecraft:iron_spear"));
                 let stab = g
                     .queue_player_stab(
@@ -312,7 +312,7 @@ fn a_guests_sweep_tells_each_swept_guest() {
                         Some(enchanted_weapon("minecraft:iron_sword"));
                 })
                 .unwrap();
-            game.as_guest(12, |g| g.attack_ticks = 40).unwrap();
+            game.as_guest(12, |g| g.actions.attack_ticks = 40).unwrap();
             let gi = game.guest_index(12).unwrap();
             assert!(game.guest_attack(12, gi, zombie as i32).unwrap());
             game.flush_sweeps();
@@ -640,7 +640,7 @@ fn a_spear_jab_tells_the_enchantment_which_crystal_broke() {
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             (game.yaw, game.pitch) = (0.0, 0.0);
-            game.attack_ticks = 100;
+            game.actions.attack_ticks = 100;
             game.inventory[game.selected] = Some(enchanted_weapon("minecraft:iron_spear"));
             game.apply_equipment();
             game.crystals.push(super::dragon::Crystal::new(

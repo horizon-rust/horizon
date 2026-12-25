@@ -107,11 +107,11 @@ impl Game<'_> {
 
 impl Game<'_> {
     /// `LivingEntity.detectEquipmentUpdates` runs in the player's tick: until a guest's tick has seen
-    /// the item it switched to (`attack_item`), its attributes keep the last item's modifiers, so a
+    /// the item it switched to, its attributes keep the last item's modifiers, so a
     /// swap and a spear's jab in one tick charge on the old item's attack speed (#15524).
     pub(super) fn held_item_ticked(&self) -> bool {
         super::held_items::held_attack_item(&self.inventory, self.selected)
-            == self.attack_item.as_ref()
+            == self.actions.ticked_item()
     }
 
     /// Equipment attribute modifiers (LivingEntity.collectEquipmentChanges).
@@ -133,8 +133,8 @@ impl Game<'_> {
         let Some(player) = self.player.as_mut() else {
             return;
         };
-        self.equipment_modifiers_applied = true;
-        for (attribute, id) in std::mem::take(&mut self.applied_modifiers) {
+        let modifiers = self.applied_modifiers.get_or_insert_default();
+        for (attribute, id) in modifiers.drain(..) {
             let _ = player.set_modifier_unclamped(&attribute, &id, 0.0, "add_value", false);
         }
         if self.remote.is_some() {
@@ -173,7 +173,7 @@ impl Game<'_> {
                     .set_modifier_unclamped(attribute, id, *amount, op, true)
                     .is_ok()
                 {
-                    self.applied_modifiers.push((attribute.clone(), id.clone()));
+                    modifiers.push((attribute.clone(), id.clone()));
                 }
             }
         }
@@ -208,7 +208,7 @@ mod tests {
             game.as_guest(2, |g| {
                 (
                     g.main_hand_attack_speed(),
-                    !g.cannot_attack_with_item(g.attack_ticks, 5),
+                    !g.cannot_attack_with_item(g.actions.attack_ticks, 5),
                 )
             })
             .unwrap()
@@ -269,7 +269,8 @@ mod tests {
             Some(stack)
         };
         game.selected = 0;
-        game.attack_item = Some("minecraft:iron_axe".into());
+        game.actions
+            .record_hand(Some(&"minecraft:iron_axe".into()), false);
         game.inventory[0] = axe(max_damage);
         game.apply_equipment();
         assert!(

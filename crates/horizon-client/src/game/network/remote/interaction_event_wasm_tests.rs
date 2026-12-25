@@ -271,7 +271,7 @@ fn matrix(mods: mod_api::Mods) {
                                 0
                             };
                         }
-                        game.swing = Default::default();
+                        game.actions.swing = Default::default();
                         game.use_failed = false;
                         advancement_tree(game);
                         let mut control = mod_api::ModBlockEntity::new(
@@ -302,7 +302,7 @@ fn matrix(mods: mod_api::Mods) {
                             "{client:?} {hand:?} {case:?}"
                         );
                         if game.swings_started != swings {
-                            assert_eq!(game.swing.attack_hand(), hand);
+                            assert_eq!(game.actions.swing.attack_hand(), hand);
                         }
                         assert_eq!(
                             game.world.block(0, 64, 0) != state,

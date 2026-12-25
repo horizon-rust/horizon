@@ -133,7 +133,6 @@ pub(super) struct HandRender {
     /// Whether the main and off hand's slots were set to a new stack that
     /// the hand doesn't show yet (`Game::hand_stack_replaced`).
     pub(super) replaced: [bool; 2],
-    pub(super) strength: horizon_client::attack_strength::AttackStrength,
 }
 
 #[derive(Default)]

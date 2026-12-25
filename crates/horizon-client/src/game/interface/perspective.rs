@@ -593,15 +593,18 @@ impl Game<'_> {
         let (fall_flying, fly_ticks, velocity) = (p.fall_flying, p.fall_fly_ticks, p.velocity);
         let spinning = p.auto_spin_attack_ticks > 0;
         let using = self
+            .actions
             .item_use
             .active
             .map(|(_, ticks)| ticks as i32 + 1)
             .unwrap_or(0);
         let using_off_hand = self
+            .actions
             .item_use
             .active
             .is_some_and(|(slot, _)| slot == super::shield::OFFHAND_SLOT);
         let use_animation = self
+            .actions
             .item_use
             .active
             .and_then(|(slot, _)| self.stack_in(slot))
@@ -610,17 +613,21 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|s| s.data().is_some_and(|d| !d.charged.is_empty()));
         let charge_duration = self
+            .actions
             .item_use
             .active
             .and_then(|(slot, _)| self.stack_in(slot))
             .map_or(DEFAULT_CROSSBOW_CHARGE_TICKS, |stack| {
                 self.crossbow_charge_preview(stack, &p.random)
             });
-        let attack = (self.swing.old_animation, self.swing.animation);
-        let swinging = self.swing.swinging();
+        let attack = (
+            self.actions.swing.old_animation,
+            self.actions.swing.animation,
+        );
+        let swinging = self.actions.swing.swinging();
         // currentSwing.hand().asArm(mainArm).
         let swing_right_arm = swinging.then(|| {
-            (self.swing.attack_hand() == mod_api::client::first_person::Hand::Main)
+            (self.actions.swing.attack_hand() == mod_api::client::first_person::Hand::Main)
                 != self.settings.main_hand_left
         });
         // LivingEntity.isVisuallySwimming and Entity.isInWater.
@@ -789,7 +796,11 @@ impl Game<'_> {
             m.extra.avatar.cloak_o[1] -= 0.125;
         }
         m.extra.swing_right_arm = swing_right_arm;
-        m.extra.swing_stab = self.swing.current.is_some_and(|c| c.animation.kind == 2);
+        m.extra.swing_stab = self
+            .actions
+            .swing
+            .current
+            .is_some_and(|c| c.animation.kind == 2);
         m.hurt_time = hurt;
     }
     /// `Entity.turn` for the player, by the mouse, a pad, the arrow keys or an

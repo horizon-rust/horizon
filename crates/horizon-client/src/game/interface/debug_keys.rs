@@ -78,7 +78,7 @@ impl DebugHost for Host<'_, '_> {
             g.pause_focus = None;
             g.set_screen(Screen::Paused);
             g.capture(false);
-            g.mining = None;
+            g.actions.mining = None;
         }
     }
     fn debug_action(&mut self, action: DebugAction, shift: bool) -> bool {

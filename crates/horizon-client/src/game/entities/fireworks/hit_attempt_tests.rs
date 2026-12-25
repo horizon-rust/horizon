@@ -413,7 +413,7 @@ fn a_blocked_rocket_credits_its_shooter_without_health_loss() {
         guest_crossbow_blast(game, true, 5.0, &[], false);
         game.yaw = 0.0;
         game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-        game.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 20));
+        game.actions.item_use.active = Some((crate::game::shield::OFFHAND_SLOT, 20));
         game.combat.projectile_attacker = game.player_attacker(Some(12));
         game.rocket_hurt_player(Vec3::new(10.0, 64.0, 6.0), 7.0, &game.attack_of(12));
         let events = std::mem::take(&mut game.player.as_mut().unwrap().events);

@@ -28,7 +28,7 @@ impl Game<'_> {
             sequence: 0,
         }));
         self.local_client_break_progress(pos, -1);
-        self.reset_attack_strength();
+        self.actions.reset_attack_strength();
         true
     }
 
@@ -43,7 +43,7 @@ impl Game<'_> {
             .can_destroy_block(self.held(), self.creative)
         {
             self.stop_remote_mining();
-            self.mining = None;
+            self.actions.mining = None;
             return true;
         }
         let Some(r) = self.remote.as_mut() else {
@@ -54,7 +54,7 @@ impl Game<'_> {
             return true;
         }
         let Some(hit) = self.pick() else {
-            self.mining = None;
+            self.actions.mining = None;
             return true;
         };
         let face = face_direction(hit.face);
@@ -64,7 +64,7 @@ impl Game<'_> {
         }
         // startDestroyBlock refuses a restricted break before predicting it.
         if self.remote_break_restricted(hit.pos) {
-            self.mining = None;
+            self.actions.mining = None;
             return true;
         }
         // startDestroyBlock refuses a block outside the border before its creative branch, and
@@ -170,7 +170,7 @@ impl Game<'_> {
             // startDestroyBlock plays the first hit and crack itself; the
             // server's level events 2019 and 2020 do the rest.
             self.breaking_block_effects(hit.pos, hit.face, true);
-            self.mining = Some(Mining {
+            self.actions.mining = Some(Mining {
                 pos: hit.pos,
                 progress: 0.0,
                 per_tick: 0.0,
@@ -188,7 +188,7 @@ impl Game<'_> {
             return false;
         }
         self.tutorial_destroy(state, done.clamp(0.0, 1.0));
-        let ticks = self.mining.as_ref().map_or(0, |m| m.ticks) + 1;
+        let ticks = self.actions.mining.as_ref().map_or(0, |m| m.ticks) + 1;
         if done >= 1.0 {
             let seq = self.next_sequence();
             // DebugStickItem.canDestroyBlock: the server selects the property
@@ -210,7 +210,7 @@ impl Game<'_> {
                 r.mining.active = false;
                 r.mining.delay = 5;
             }
-            self.mining = None;
+            self.actions.mining = None;
             self.local_client_break_progress(pos, -1);
         } else {
             if last_face != face {
@@ -231,7 +231,7 @@ impl Game<'_> {
                 ticks,
             };
             let stage = mining.stage().map_or(-1, i32::from);
-            self.mining = Some(mining);
+            self.actions.mining = Some(mining);
             self.local_client_break_progress(pos, stage);
         }
         true

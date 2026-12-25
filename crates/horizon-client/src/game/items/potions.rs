@@ -1182,7 +1182,7 @@ impl Game<'_> {
             return false;
         }
         // the duration the use started with (32, as a mod's Start or Tick left it).
-        let duration = self.item_use.duration;
+        let duration = self.actions.item_use.duration;
         let ticks = ticks + 1;
         let remaining = duration.saturating_sub_unsigned(ticks).max(0);
         let eye = self.eye_position().unwrap_or_default();
@@ -1197,11 +1197,11 @@ impl Game<'_> {
             return true;
         }
         if i64::from(ticks) < i64::from(duration) {
-            self.item_use.active = Some((slot, ticks));
+            self.actions.item_use.active = Some((slot, ticks));
             return true;
         }
         self.finish_drinking(slot, stack);
-        self.item_use.start = Default::default();
+        self.actions.item_use.start = Default::default();
         self.use_item_finished(stack);
         self.stopped_using(stack, None, self.hand, 0);
         true
@@ -1212,7 +1212,7 @@ impl Game<'_> {
         if !is_drink(stack) {
             return false;
         }
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         self.send_use_item_complete();
         self.drink(slot, stack);
         true

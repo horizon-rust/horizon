@@ -1295,12 +1295,10 @@ struct Game<'a> {
     /// Status effects and thrown potions (game/items/potions.rs).
     potions: potions::PotionState,
     scratch_slot: Option<ItemStack>,
-    mining: Option<Mining>,
+    actions: turn_state::PlayerActions,
     /// The other players' cracks (`LevelRenderer.destroyingBlocks`): breaker id to the block,
     /// the stage (0..=9) and the game time it last changed.
     destroying: HashMap<i32, ([i32; 3], u8, i64)>,
-    destroy_delay: u32,
-    use_delay: u32,
     creative: bool,
     /// The game mode; `creative` mirrors `mode == Creative`.
     mode: horizon_client::command::args::GameMode,
@@ -1496,21 +1494,9 @@ struct Game<'a> {
     arrow_columns: crate::game::lan_actions::ArrowColumns,
     sculk: sculk::SculkState,
     raiding: raids::Raiding,
-    attack_ticks: i32,
-    /// The main hand's item at the last player tick, whose attack damage and
-    /// speed modifiers apply (`LivingEntity.detectEquipmentUpdates`): a hotbar
-    /// swap just before an attack keeps them, with the new item's enchantments
-    /// (attribute swapping).
-    attack_item: Option<Arc<str>>,
-    /// Whether the last-tick main-hand stack named by `attack_item` was broken
-    /// at that tick: a broken stack's modifiers never apply
-    /// (`collectEquipmentChanges`), so a between-turns read must gate on the
-    /// last-tick stack, not the stack a swap since put in hand.
-    attack_item_broken: bool,
     mob_credit: world_state::MobCredit,
     /// Client-ticked block-entity animation state (`game/blocks/block_entity_anims.rs`).
     be_anims: horizon_client::block_entity_anim::BlockEntityAnims,
-    item_use: turn_state::ItemUse,
     /// The crossbow charge's start and middle loading sounds played (`game/items/crossbow.rs`):
     /// each charge plays each once, however far a mod's tick moved the charge at a time.
     crossbow_sounds: [bool; 2],
@@ -1545,12 +1531,6 @@ struct Game<'a> {
     /// The hand an item use acts with (`InteractionHand`): the off hand only
     /// for its turn in `use_item` and while its item is being used.
     hand: Hand,
-    /// The shield's item cooldown after an axe disabled it (ticks).
-    shield_cooldown: u32,
-    /// `Player.getCooldowns()`: the `use_cooldown` component's entries, what
-    /// `itemDecorations` shades a slot by. A server's players have their own
-    /// (`GuestPlay::cooldowns`), swapped in for their turn.
-    cooldowns: horizon_client::cooldowns::Cooldowns,
     /// The source of a command run through /execute (the player otherwise).
     command_source: Option<commands::execute::Source>,
     /// Whether the current mob damage command names a shulker bullet as its projectile source.
@@ -1561,21 +1541,15 @@ struct Game<'a> {
     tool_highlight: horizon_client::hud_overlays::ToolHighlight,
     /// `Hud.autosaveIndicatorValue`.
     saving_indicator: horizon_client::hud_overlays::SavingIndicator,
-    applied_modifiers: Vec<(String, String)>,
-    /// `apply_equipment` has run for the player in place: its equipment
-    /// modifiers (an empty set included, e.g. only a broken stack worn) are
-    /// on the attributes, so `main_hand_attack_speed` reads the computed
-    /// value instead of adding the held item's speed itself. Swapped per
-    /// guest with `applied_modifiers`.
-    equipment_modifiers_applied: bool,
+    /// `None` until equipment is applied. Even an empty applied set (e.g.
+    /// a broken stack) makes the attribute map authoritative for attack speed.
+    applied_modifiers: Option<Vec<(String, String)>>,
     experience: Experience,
     orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
     orb_grid: item_entities::OrbGrid,
-    xp_delay: u32,
     ordered: ordered_tick::OrderedTicks,
     level_up_sound: horizon_client::entities::LevelUpSound,
-    /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
-    swing: horizon_client::first_person::SwingState,
+    /// How many swings started, including guest actions during the current turn.
     swings_started: u32,
     /// The host's own swings already broadcast to the LAN guests
     /// (`LivingEntity.swing` to the tracking players): `swings_started`
@@ -1585,12 +1559,7 @@ struct Game<'a> {
     /// a server does not send these back to the player who swung.
     predicted_swings: u32,
     hand_render: presentation_state::HandRender,
-    /// `Minecraft`'s attack handling, attack clicks since the last tick and
-    /// the attack strength tickers the hand reads.
-    clicks: horizon_client::first_person::Clicks<Option<ItemStack>>,
-    attack_clicks: horizon_client::input_queue::ClickQueue,
-    /// Use clicks since the last tick; `handleKeybinds` consumes them after the attack clicks.
-    use_clicks: horizon_client::input_queue::ClickQueue,
+    hand_input: hand::HandInput,
     settings: Settings,
     /// This player's touch layout (`horizon-touch.json`), loaded at client start.
     touch_settings: horizon_client_render::touch::Settings,
@@ -2005,18 +1974,7 @@ struct Game<'a> {
     world_icon: Option<WorldIcon>,
     /// The block a guest is acting on (game/network/lan_actions/interaction.rs).
     forced_hit: Option<Hit>,
-    /// `Minecraft.hitResult` while the clicks of a tick act (game/network/remote/mod.rs
-    /// `remote_handle_input`): picked once, so a creative break does not
-    /// move the use that follows it past the broken block.
-    tick_hit: std::cell::Cell<Option<Option<Hit>>>,
-    /// The mob of that `hitResult`, picked with the item held at the pick
-    /// (`LocalPlayer.raycastHitResult`: a spear's `attack_range`), before the
-    /// tick's number keys change it.
-    tick_mob: Option<Option<(usize, f64, [f64; 3])>>,
-    hotbar: hand::HotbarInput,
-    /// Temporary override during `pick_tick_targets`' extended entity occlusion ray.
-    entity_reach_override: std::cell::Cell<Option<f64>>,
-    client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
+    crosshair: client_targeting::Crosshair,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
     guest_use: Option<GuestUse>,
     /// The last `use_hand` that ended the click did so with `FAIL`, which
@@ -2025,9 +1983,6 @@ struct Game<'a> {
     block_use_original: Vec<(Hand, Option<ItemStack>)>,
     level_outbox: turn_state::LevelOutbox,
     kinetic: world_state::KineticHits,
-    /// The movement a guest's client reported this tick
-    /// (`ServerPlayer.getKnownMovement`), for their turn.
-    known_movement: Vec3,
     /// `ContainerOpenersCounter`: how many players (the host and the guests)
     /// have each chest open.
     lid_openers: HashMap<(i32, i32, i32), i32>,
@@ -2105,7 +2060,6 @@ struct Game<'a> {
     combat: combat::CombatTracker,
     /// Each guest's own `CombatTracker`, out of `combat` between turns.
     guest_combat: horizon_client::fast_hash::FxHashMap<u32, combat::CombatTracker>,
-    mount: mounts::MountState,
     stats: stats::Stats,
     score: scoreboard::ScoreState,
     fns: functions::FnState,
@@ -2474,7 +2428,7 @@ impl Game<'_> {
         if let Some(hit) = self.forced_hit {
             return Some(hit);
         }
-        if let Some(hit) = self.tick_hit.get() {
+        if let client_targeting::Pick::Fixed(hit) = self.crosshair.block.get() {
             return hit;
         }
         let (origin, dir) = self.aim()?;
@@ -2517,6 +2471,7 @@ impl Game<'_> {
         let glider = self.glider_worn();
         let sleeping = self.sleeping.is_some();
         let item_in_use = self
+            .actions
             .item_use
             .active
             .and_then(|(slot, _)| {
@@ -4734,21 +4689,21 @@ impl Game<'_> {
     }
     /// `ItemCooldowns.addCooldown` (a guest also gets the packet).
     pub(super) fn add_cooldown(&mut self, group: Arc<str>, ticks: i32) {
-        self.cooldowns.add(Arc::clone(&group), ticks);
+        self.actions.cooldowns.add(Arc::clone(&group), ticks);
         if self.actor.connection.is_some() {
             self.guest_outbox.cooldowns.push((group, ticks));
         }
     }
     fn tick_mining(&mut self) -> Result<()> {
-        if self.destroy_delay > 0 {
-            self.destroy_delay -= 1;
+        if self.actions.destroy_delay > 0 {
+            self.actions.destroy_delay -= 1;
         }
         if !self.left || self.screen != Screen::Playing || self.dialog_open() {
-            self.mining = None;
+            self.actions.mining = None;
             return Ok(());
         }
         let Some(hit) = self.pick() else {
-            self.mining = None;
+            self.actions.mining = None;
             return Ok(());
         };
         // Local-only guards: guests check restrictions on START/destroyBlock, not on tick.
@@ -4759,22 +4714,27 @@ impl Game<'_> {
                     .items()
                     .can_destroy_block(self.held(), self.creative))
         {
-            self.mining = None;
+            self.actions.mining = None;
             return Ok(());
         }
         if self.creative && self.actor.connection.is_none() {
-            if self.destroy_delay == 0 {
+            if self.actions.destroy_delay == 0 {
                 self.break_block(hit.pos)?;
-                self.destroy_delay = 5;
+                self.actions.destroy_delay = 5;
             }
             return Ok(());
         }
-        if self.destroy_delay > 0 {
+        if self.actions.destroy_delay > 0 {
             return Ok(());
         }
-        if self.mining.as_ref().is_none_or(|m| m.pos != hit.pos) {
+        if self
+            .actions
+            .mining
+            .as_ref()
+            .is_none_or(|m| m.pos != hit.pos)
+        {
             self.attack_block(hit.pos)?;
-            self.mining = Some(Mining {
+            self.actions.mining = Some(Mining {
                 pos: hit.pos,
                 progress: 0.0,
                 per_tick: 0.0,
@@ -4792,7 +4752,7 @@ impl Game<'_> {
         };
         if self.res.facts().get(state).hardness < 0.0 && answered.is_none() {
             // The server still counts its destroy ticks on an unbreakable block.
-            let m = self.mining.as_mut().ok_or("mining")?;
+            let m = self.actions.mining.as_mut().ok_or("mining")?;
             m.per_tick = 0.0;
             m.ticks += 1;
             let (pos, ticks) = (m.pos, m.ticks);
@@ -4804,7 +4764,7 @@ impl Game<'_> {
             None => self.destroy_progress(hit.pos),
         };
         self.swing_arm();
-        let m = self.mining.as_mut().ok_or("mining")?;
+        let m = self.actions.mining.as_mut().ok_or("mining")?;
         m.per_tick = progress;
         m.progress += progress;
         m.ticks += 1;
@@ -4813,7 +4773,7 @@ impl Game<'_> {
             let (pos, ticks) = (m.pos, m.ticks);
             self.destroy_progress_event(pos, hit.face, ticks);
         }
-        let m = self.mining.as_mut().ok_or("mining")?;
+        let m = self.actions.mining.as_mut().ok_or("mining")?;
         // ServerPlayerGameMode breaks a player's block at once only when it is instant (START's
         // insta-mine); otherwise it waits for the client's STOP_DESTROY_BLOCK
         // (`guest_stop_digging`), never breaking it on its own count. Breaking it here would
@@ -4821,9 +4781,9 @@ impl Game<'_> {
         // break, so it gets neither particles nor sound.
         if m.progress >= 1.0 && (self.actor.connection.is_none() || m.ticks == 1) {
             let pos = m.pos;
-            self.mining = None;
+            self.actions.mining = None;
             self.break_block(pos)?;
-            self.destroy_delay = 5;
+            self.actions.destroy_delay = 5;
         }
         Ok(())
     }
@@ -5052,8 +5012,7 @@ impl Game<'_> {
         horizon_client::spans::time("tick_effects", || self.tick_effects(running));
         // Player.tick's ItemCooldowns.tick for the window's player (a
         // server's players count theirs down in `tick_guests`).
-        self.shield_cooldown = self.shield_cooldown.saturating_sub(1);
-        self.cooldowns.tick();
+        self.actions.tick_cooldowns();
         horizon_client::spans::time("tick_using", || self.tick_using());
         // The player's digging comes in with its packets, before the level
         // ticks; ServerLevel.tick then runs the scheduled and random block
@@ -6009,7 +5968,7 @@ impl Game<'_> {
     /// met its box at, measured from the mob's feet (`EntityHitResult
     /// .getLocation() - entity.position()`, the interact packet's location).
     fn mob_hit(&self) -> Option<(usize, f64, [f64; 3])> {
-        if let Some(hit) = self.tick_mob {
+        if let client_targeting::Pick::Fixed(hit) = self.crosshair.mob {
             // The tick's pick was cached before its clicks ran: a mob one of them discarded
             // (a fish in a bucket, whose entry the creature pass drops only at the tick's
             // end) is gone from the level at once, as `Entity.discard` leaves it in vanilla,
@@ -6370,7 +6329,7 @@ impl Game<'_> {
             score: self.level.score,
         };
         self.restore_effects();
-        self.mining = None;
+        self.actions.mining = None;
         self.container = None;
         let kinds = std::mem::take(&mut self.be_anims.kinds);
         self.be_anims = horizon_client::block_entity_anim::BlockEntityAnims {
@@ -6378,7 +6337,7 @@ impl Game<'_> {
             ..Default::default()
         };
         self.carried = None;
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         self.set_screen(Screen::Playing);
         self.hide_title();
         self.clear_lod_for_world_entry();
@@ -7779,7 +7738,7 @@ impl Game<'_> {
         self.stop_mining();
         self.left = false;
         self.right = false;
-        self.item_use.active = None;
+        self.actions.item_use.active = None;
         self.sleeping = Some(head);
         self.sleep_timer = 0;
         // LivingEntity.startSleeping and ServerPlayer.startSleeping: setPosToBed
@@ -11992,10 +11951,8 @@ impl<'a> Game<'a> {
             station: None,
             potions: Default::default(),
             scratch_slot: None,
-            mining: None,
+            actions: turn_state::PlayerActions::charged(),
             destroying: HashMap::new(),
-            destroy_delay: 0,
-            use_delay: 0,
             creative,
             mode: if creative {
                 horizon_client::command::args::GameMode::Creative
@@ -12112,16 +12069,12 @@ impl<'a> Game<'a> {
             arrow_columns: Default::default(),
             sculk: Default::default(),
             raiding: Default::default(),
-            attack_ticks: 100,
-            attack_item: None,
-            attack_item_broken: false,
             mob_credit: Default::default(),
             be_anims: {
                 let mut anims = horizon_client::block_entity_anim::BlockEntityAnims::default();
                 anims.classify(registry);
                 anims
             },
-            item_use: Default::default(),
             crossbow_sounds: [false; 2],
             view: Default::default(),
             limiter: horizon_client::window::FramerateLimiter::new(0),
@@ -12136,30 +12089,23 @@ impl<'a> Game<'a> {
             equipment: Default::default(),
             hotbar_pop: [0; 10],
             hand: Hand::Main,
-            shield_cooldown: 0,
-            cooldowns: Default::default(),
             command_source: None,
             command_damage_by_shulker_bullet: false,
             native_command_filter: false,
             titles: Default::default(),
             tool_highlight: Default::default(),
             saving_indicator: Default::default(),
-            applied_modifiers: Vec::new(),
-            equipment_modifiers_applied: false,
+            applied_modifiers: None,
             experience: Experience::default(),
             orbs: Default::default(),
             orb_grid: Default::default(),
-            xp_delay: 0,
             ordered: Default::default(),
             level_up_sound: Default::default(),
-            swing: Default::default(),
             swings_started: 0,
             host_swings_sent: 0,
             predicted_swings: 0,
             hand_render: Default::default(),
-            clicks: Default::default(),
-            attack_clicks: hand::ATTACK_CLICKS,
-            use_clicks: hand::USE_CLICKS,
+            hand_input: Default::default(),
             settings,
             // A missing or unreadable file gives the defaults; mod buttons are
             // merged at read time, never persisted.
@@ -12410,17 +12356,12 @@ impl<'a> Game<'a> {
             frame_drawn: true,
             world_icon: None,
             forced_hit: None,
-            tick_hit: Default::default(),
-            tick_mob: None,
-            hotbar: Default::default(),
-            entity_reach_override: std::cell::Cell::new(None),
-            client_targeting: Default::default(),
+            crosshair: Default::default(),
             guest_use: None,
             use_failed: false,
             block_use_original: Vec::new(),
             level_outbox: Default::default(),
             kinetic: Default::default(),
-            known_movement: Vec3::ZERO,
             lid_openers: HashMap::new(),
             actor: Default::default(),
             acting_abilities: None,
@@ -12456,7 +12397,6 @@ impl<'a> Game<'a> {
             ui: chat::UiState::new(),
             combat: Default::default(),
             guest_combat: Default::default(),
-            mount: Default::default(),
             stats: Default::default(),
             score: Default::default(),
             fns: Default::default(),

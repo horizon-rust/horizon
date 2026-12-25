@@ -188,7 +188,7 @@ impl Game<'_> {
             p.may_fly = p.invulnerable;
         }
         if mode == GameMode::Spectator {
-            self.mining = None;
+            self.actions.mining = None;
             self.stop_active_item_use();
             self.left = false;
             // Dismount first so a mounted player's post-dismount ground state decides

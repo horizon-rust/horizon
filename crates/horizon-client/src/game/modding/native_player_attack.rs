@@ -28,19 +28,10 @@ impl Game<'_> {
         Some(match read {
             PlayerRead::Acting { .. } => return self.attack_strength_scale_at(partial),
             PlayerRead::Guest(guest) => {
-                let (ticks, item, item_broken) =
-                    self.lan
-                        .as_ref()?
-                        .play
-                        .get(&guest.conn)
-                        .map_or((0, None, false), |play| {
-                            (
-                                play.attack_ticks(),
-                                play.attack_item(),
-                                play.attack_item_broken(),
-                            )
-                        });
-                let speed = guest_attack_speed(self, guest, item, item_broken);
+                let play = self.lan.as_ref()?.play.get(&guest.conn);
+                let ticks = play.map_or(0, |p| p.actions.attack_ticks);
+                let item = play.and_then(|p| p.actions.guest_speed_item());
+                let speed = guest_attack_speed(self, guest, item);
                 ((ticks as f32 + partial) / delay(speed)).clamp(0.0, 1.0)
             }
         })
@@ -52,13 +43,13 @@ impl Game<'_> {
             return None;
         }
         match self.player_handle_read(player)? {
-            PlayerRead::Acting { .. } => Some(self.attack_ticks),
+            PlayerRead::Acting { .. } => Some(self.actions.attack_ticks),
             PlayerRead::Guest(guest) => Some(
                 self.lan
                     .as_ref()?
                     .play
                     .get(&guest.conn)
-                    .map_or(0, |play| play.attack_ticks()),
+                    .map_or(0, |play| play.actions.attack_ticks),
             ),
         }
     }
@@ -77,9 +68,9 @@ impl Game<'_> {
         };
         match read {
             PlayerRead::Acting { .. } => {
-                self.attack_ticks = ticks;
+                self.actions.attack_ticks = ticks;
                 if self.actor.connection.is_none() {
-                    self.hand_render.strength.ticker = ticks;
+                    self.actions.strength.ticker = ticks;
                 }
                 true
             }
@@ -88,7 +79,7 @@ impl Game<'_> {
                 let Some(host) = self.lan.as_mut() else {
                     return false;
                 };
-                host.play.entry(conn).or_default().set_attack_ticks(ticks);
+                host.play.entry(conn).or_default().actions.attack_ticks = ticks;
                 true
             }
         }
@@ -298,7 +289,6 @@ fn guest_attack_speed(
     game: &Game<'_>,
     guest: &horizon_client::lan::guest::Guest,
     item: Option<&str>,
-    item_broken: bool,
 ) -> f64 {
     let base = guest
         .motion
@@ -313,18 +303,10 @@ fn guest_attack_speed(
                 .map(|value| value.base_value())
         })
         .unwrap_or(BASE_ATTACK_SPEED);
-    // `collectEquipmentChanges`: a broken stack's modifiers never apply, so
-    // its attack speed is not added either. Gate on the last-tick stack's
-    // broken-ness, not the currently selected one: `SetCarriedItem` updates
-    // the selection at once, but the attributes keep the last tick's item
-    // until the next tick's equipment update.
     let value = base
-        + if item_broken {
-            0.0
-        } else {
-            item.and_then(|id| game.items().get(id))
-                .map_or(0.0, |info| f64::from(info.attack_speed))
-        };
+        + item
+            .and_then(|id| game.items().get(id))
+            .map_or(0.0, |info| f64::from(info.attack_speed));
     game.sanitize_attack_speed(
         guest
             .effects

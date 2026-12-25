@@ -158,7 +158,7 @@ mod tests {
                 game.screen = crate::game::Screen::Playing;
                 game.inventory[game.selected] = Some(ItemStack::new("minecraft:spyglass", 1));
                 assert!(game.hud_reusable());
-                game.item_use.active = Some((game.selected, 0));
+                game.actions.item_use.active = Some((game.selected, 0));
                 let draw = |game: &mut Game<'_>, answer| {
                     heard.lock().unwrap().answer = Some(answer);
                     let mut batch = HudBatch::scratch([640, 480]);

@@ -338,7 +338,7 @@ mod tests {
         // through the Stab player action). Recharge the swing the first
         // hit spent first, so a blow that did land would hurt the pig —
         // without the skip this assertion fails.
-        game.as_guest(2, |g| g.attack_ticks = 100).unwrap();
+        game.as_guest(2, |g| g.actions.attack_ticks = 100).unwrap();
         attack(&mut game, 2, pig);
         assert_eq!(disconnects(&rx), vec![], "a spear against the pig");
         assert_eq!(
@@ -393,7 +393,7 @@ mod tests {
             // Its tick gives the guest the sword's attack speed.
             game.tick_guests();
             // Eight of the 12.5 ticks a sword takes to charge, the server's five included.
-            game.as_guest(2, |g| g.attack_ticks = 3).unwrap();
+            game.as_guest(2, |g| g.actions.attack_ticks = 3).unwrap();
             let gi = game.guest_index(2).unwrap();
             game.guest_attack(2, gi, pig).unwrap()
         };

@@ -232,7 +232,7 @@ impl Game<'_> {
     /// world.
     pub(in crate::game) fn local_item_use(&self) -> Option<mod_api::ItemUse> {
         self.native_session()?;
-        let (_, ticks) = self.item_use.active?;
+        let (_, ticks) = self.actions.item_use.active?;
         let ticks_used = i32::try_from(ticks).unwrap_or(i32::MAX);
         let hand = match self.used_hand()? {
             horizon_client::first_person::Hand::Main => mod_api::Hand::Main,
@@ -241,7 +241,7 @@ impl Game<'_> {
         Some(mod_api::ItemUse::new(
             hand,
             ticks_used,
-            self.item_use.duration.saturating_sub(ticks_used),
+            self.actions.item_use.duration.saturating_sub(ticks_used),
         ))
     }
 
@@ -254,7 +254,7 @@ impl Game<'_> {
     pub(super) fn local_attack_strength_scale(&self, partial: f32) -> Option<f32> {
         self.native_local_player_present()?;
         partial.is_finite().then(|| {
-            self.hand_render
+            self.actions
                 .strength
                 .scale(partial, self.main_hand_attack_speed())
         })
@@ -272,7 +272,7 @@ impl Game<'_> {
     /// `0.0` when not controlling a jumpable mount or outside a client world.
     pub(super) fn jump_riding_scale(&self) -> f32 {
         if self.native_local_player_present().is_some() && self.jumpable_mount() {
-            self.mount.jump_scale
+            self.actions.mount.jump_scale
         } else {
             0.0
         }
@@ -303,7 +303,7 @@ impl Game<'_> {
     /// `ItemCooldowns.getCooldownPercent(stack, 0)` on the client.
     pub(super) fn local_held_cooldown_percent(&self, hand: mod_api::Hand) -> Option<f32> {
         self.native_local_player_present()?;
-        if self.cooldowns.is_empty() {
+        if self.actions.cooldowns.is_empty() {
             return Some(0.0);
         }
         let Some(stack) = self.local_held(hand) else {
@@ -314,7 +314,7 @@ impl Game<'_> {
             .get(&stack.item)
             .and_then(|item| item.use_cooldown.as_ref());
         let group = horizon_client::cooldowns::group(stack, default);
-        Some(self.cooldowns.percent(&group, 0.0))
+        Some(self.actions.cooldowns.percent(&group, 0.0))
     }
 
     /// `Item.getDescriptionId`: the item identity, independent of its stack's name.
@@ -342,7 +342,7 @@ impl Game<'_> {
     /// `LivingEntity.getUseItem`: the captured slot, not the hand currently acting.
     pub(super) fn local_item_in_use(&self) -> Option<&horizon_client::items::ItemStack> {
         self.native_local_player_present()?;
-        let (slot, _) = self.item_use.active?;
+        let (slot, _) = self.actions.item_use.active?;
         self.stack_in(slot)
             .filter(|stack| stack.count > 0 && &*stack.item != "minecraft:air")
     }
@@ -782,7 +782,8 @@ impl Game<'_> {
     pub(super) fn player_block_breaking(&self, player: PlayerRef) -> Option<BlockBreakingState> {
         self.native_local_status(player)?;
         Some(
-            self.mining
+            self.actions
+                .mining
                 .as_ref()
                 .map_or(BlockBreakingState::Idle, |mining| {
                     BlockBreakingState::Breaking {
@@ -1753,23 +1754,23 @@ pub(super) mod tests {
             assert_eq!(game.client_session().client_latency(), Some(87));
 
             // A bow (use duration 72000) drawn in the main hand for 7 ticks.
-            game.item_use.active = Some((game.selected, 7));
-            game.item_use.duration = 72_000;
+            game.actions.item_use.active = Some((game.selected, 7));
+            game.actions.item_use.duration = 72_000;
             assert_eq!(
                 game.local_item_use(),
                 Some(mod_api::ItemUse::new(mod_api::Hand::Main, 7, 71_993))
             );
-            game.item_use.active = Some((super::super::shield::OFFHAND_SLOT, 3));
+            game.actions.item_use.active = Some((super::super::shield::OFFHAND_SLOT, 3));
             assert_eq!(
                 game.local_item_use().map(|u| u.hand),
                 Some(mod_api::Hand::Off)
             );
-            game.item_use.active = None;
+            game.actions.item_use.active = None;
             assert_eq!(game.local_item_use(), None, "released");
 
             game.remote.as_mut().unwrap().logged_in = false;
             assert_eq!(game.client_session().client_latency(), None);
-            game.item_use.active = Some((game.selected, 7));
+            game.actions.item_use.active = Some((game.selected, 7));
             assert_eq!(game.local_item_use(), None, "no world");
         });
     }
@@ -1784,7 +1785,7 @@ pub(super) mod tests {
             game.ambience.moodiness = 0.375;
             assert_eq!(player.ambient_mood(game), Some(0.375));
             for (progress, stage) in [(0.0, None), (0.45, Some(4)), (1.0, Some(9))] {
-                game.mining = Some(super::super::Mining {
+                game.actions.mining = Some(super::super::Mining {
                     pos: [4, 65, -2],
                     progress,
                     per_tick: 0.0,
@@ -1799,7 +1800,7 @@ pub(super) mod tests {
                     })
                 );
             }
-            game.mining = None;
+            game.actions.mining = None;
             game.ambience.moodiness = 0.0;
             assert_eq!(player.block_breaking(game), Some(BlockBreakingState::Idle));
             assert_eq!(player.ambient_mood(game), Some(0.0));
@@ -2528,12 +2529,12 @@ pub(super) mod tests {
     fn the_jump_riding_scale_follows_the_charge_on_a_jumpable_mount() {
         with_client_game(|game| {
             // Outside a client world, even a non-zero field reads as 0.0.
-            game.mount.jump_scale = 0.5;
+            game.actions.mount.jump_scale = 0.5;
             assert_eq!(
                 mod_api::prelude::ClientViewClientHost::jump_riding_scale(game),
                 0.0
             );
-            game.mount.reset_jump();
+            game.actions.mount.reset_jump();
 
             let _server = logged_client(game);
             game.remote.as_mut().unwrap().mount_view.first_passenger = true;
@@ -2561,12 +2562,12 @@ pub(super) mod tests {
             game.mobs.clear();
             game.mobs.push(horse);
             game.riding = Some(10);
-            game.mount.jump_scale = 0.5;
+            game.actions.mount.jump_scale = 0.5;
             assert_eq!(
                 mod_api::prelude::ClientViewClientHost::jump_riding_scale(game),
                 0.0
             );
-            game.mount.reset_jump();
+            game.actions.mount.reset_jump();
 
             // Saddled horse: holding jump charges 0.0, 0.1, 0.2, 0.3 across four ticks.
             game.mobs[0].set_saddle(Some(horizon_client::items::ItemStack::new(
@@ -2584,7 +2585,7 @@ pub(super) mod tests {
                     (actual - expected).abs() < 1e-6,
                     "expected {expected}, got {actual}"
                 );
-                assert_eq!(actual, game.mount.jump_scale);
+                assert_eq!(actual, game.actions.mount.jump_scale);
             }
 
             // Second passenger on a mount does not control it: 0.0.
