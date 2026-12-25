@@ -101,20 +101,14 @@ mod tests {
     fn a_26_3_server_s_transient_block_takes_the_pinned_state() {
         use packet_ids::play::clientbound::ADD_TRANSIENT_BLOCK;
         let session = Session::new(ServerVersion::V26_3);
+        session.set_reading(State::Play);
         let pos = [1, -60, 3];
         for (old, pinned) in [(121, 121), (12962, 13375), (33774, 35891)] {
             let block = play::AddTransientBlock { pos, state: old };
             let body = strip_id(play::Clientbound::AddTransientBlock(block).encode());
-            let (id, out) = crate::adapter::translate::clientbound(
-                &session,
-                State::Play,
-                ADD_TRANSIENT_BLOCK,
-                &body,
-            )
-            .unwrap()
-            .unwrap();
+            // 37 on 26.3's wire.
+            let (id, body) = session.clientbound(37, body).unwrap().unwrap();
             assert_eq!(id, ADD_TRANSIENT_BLOCK);
-            let body = out.unwrap_or(body);
             let shown = play::AddTransientBlock::read(&mut Reader::new(&body)).unwrap();
             assert_eq!((shown.pos, shown.state), (pos, pinned), "state {old}");
         }
