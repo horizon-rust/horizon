@@ -1848,6 +1848,7 @@ fn a_client_does_not_run_the_entity_sensing_blocks_entity_inside() {
 /// `wire_signal` asks only which way a wire points; the answer has to be the one
 /// `RedstoneWireBlock.getConnectionState` gives, for every wire in any surroundings.
 #[test]
+#[ignore = "daily"]
 fn a_wire_points_where_its_connection_state_says() {
     let mut w = world!();
     let wire = |sides: [&str; 4], power: &str, w: &World| {
@@ -1925,4 +1926,51 @@ fn a_wire_points_where_its_connection_state_says() {
         pointing.iter().all(|&n| n > 5_000),
         "both answers came up: {pointing:?}"
     );
+}
+
+/// A mod that only listens to `IsSignalSource` is asked about every side of a wire, north, east,
+/// south, west, whichever side the signal is wanted on: its answers may differ by call.
+#[test]
+#[ignore = "daily"]
+fn a_wires_signal_asks_a_signal_source_listener_about_every_side_in_order() {
+    let mut w = world!();
+    let at = BlockPos::new(0, 5, 0);
+    let (dot, stone, lamp) = (
+        w.id(
+            "redstone_wire",
+            &[
+                ("north", "none"),
+                ("east", "none"),
+                ("south", "none"),
+                ("west", "none"),
+                ("power", "9"),
+            ],
+        ),
+        w.id("stone", &[]),
+        w.id("redstone_lamp", &[]),
+    );
+    w.put(at, dot);
+    w.put(BlockPos::new(0, 5, -1), stone);
+    w.put(BlockPos::new(1, 5, 0), lamp);
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = asked.clone();
+    // A source on its first call only: the wire connects to the north, so it points north and south.
+    w.level.signal_source = Some(Box::new(move |state| {
+        heard.borrow_mut().push(state);
+        heard.borrow().len() == 1
+    }));
+    let b = w.b();
+    // The block to the east asks with the direction toward it from the wire reversed.
+    let east = b
+        .sim(&mut w.level, &mut w.ticks)
+        .signals()
+        .state_signal(dot, at, Direction::West);
+    assert_eq!(east, 0, "the wire does not point east");
+    let asked: Vec<_> = asked
+        .borrow()
+        .iter()
+        .copied()
+        .filter(|&state| state == stone || state == lamp)
+        .collect();
+    assert_eq!(asked, [stone, lamp], "north is asked before east");
 }

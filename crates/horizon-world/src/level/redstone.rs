@@ -1394,10 +1394,9 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         pos: BlockPos,
         toward: Direction,
     ) -> bool {
-        if self.level.has_redstone_wire_connection_hook() {
+        if self.level.has_redstone_wire_connection_hook() || self.level.has_signal_source_hook() {
             // A mod's Part is asked for all four sides, in vanilla's order.
-            let connected = self.wire_connection_state_with_hook(state, pos, true);
-            return self.wire_connected(connected, toward);
+            return self.wire_connected(self.wire_connection_state(state, pos), toward);
         }
         let can_up = self.wire_can_connect_up(pos);
         if self.wire_side_connects(pos, toward, can_up) {
