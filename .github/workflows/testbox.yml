@@ -54,8 +54,8 @@ jobs:
         with:
           testbox_id: ${{ inputs.testbox_id }}
       # Run Testbox (the last step) reads this file. A longer --idle-timeout kept sessions running for up to 90 minutes
-      # after their last command. A command still running or an open SSH connection counts as activity, so this never
-      # ends one.
+      # after their last command. An open SSH connection counts as activity, so a running `testbox run` is never cut off;
+      # a job left in the background (nohup) with no connection is.
       - name: End the session after at most 10 idle minutes
         run: |
           file=/tmp/.testbox/idle_timeout
