@@ -5009,7 +5009,7 @@ impl OptionsUi {
                             }
                         }
                         Act::PlayMusicTrack(event, track) => {
-                            events.push(Event::PlayMusicTrack(event, track.clone()));
+                            events.push(Event::PlayMusicTrack(event, track));
                         }
                         Act::MusicTrackOn(track, was_on) => {
                             s.extras

@@ -304,7 +304,7 @@ impl Measure<'_> {
                 for (i, c, st) in formatted(&s, style, &root) {
                     let at = i + offset;
                     let brk = if c == '\n' {
-                        Some((at, st.clone()))
+                        Some((at, st))
                     } else {
                         if c == ' ' {
                             last_space = Some(at);
@@ -318,7 +318,7 @@ impl Measure<'_> {
                         } else {
                             Some(match last_space {
                                 Some(p) => (p, last_space_style.clone()),
-                                None => (at, st.clone()),
+                                None => (at, st),
                             })
                         }
                     };
@@ -352,7 +352,7 @@ impl Measure<'_> {
                                 }
                                 let before: String = contents[..position].iter().collect();
                                 if !before.is_empty() {
-                                    line.push(Text::styled(before, style.clone()));
+                                    line.push(Text::styled(before, style));
                                 }
                                 position += skip;
                                 in_skip = true;

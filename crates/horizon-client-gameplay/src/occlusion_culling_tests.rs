@@ -1,4 +1,5 @@
 use super::*;
+use crate::culling_snapshot::wall;
 use horizon_client::chunk::ColumnLayout;
 use horizon_core::geometry::Vec3;
 
@@ -12,30 +13,6 @@ fn a_hole_inside_a_coarse_envelope_remains_visible() {
         !OcclusionCuller::new(camera, 8192).occluded(min, max, |p| p[0] == 4 && p != [4, 1, 0])
     );
     assert!(!OcclusionCuller::new(camera, 0).occluded(min, max, |p| p[0] == 4));
-}
-
-fn ray_wall() -> (Arc<OcclusionSnapshot>, Vec<Arc<Chunk>>) {
-    let mut live = Vec::new();
-    let mut chunks = Vec::new();
-    for chunk_z in [-1, 0] {
-        let mut chunk = Chunk::with_layout(0, chunk_z, ColumnLayout::VANILLA);
-        for y in -1..=0 {
-            for z in -1..=0 {
-                chunk.set(4, y, z & 15, 1);
-            }
-        }
-        let chunk = Arc::new(chunk);
-        chunks.push(((0, chunk_z), Arc::downgrade(&chunk)));
-        live.push(chunk);
-    }
-    chunks.sort_unstable_by_key(|(key, _)| *key);
-    (
-        Arc::new(OcclusionSnapshot {
-            chunks,
-            opaque_states: Arc::from([false, true]),
-        }),
-        live,
-    )
 }
 
 #[test]
@@ -59,6 +36,13 @@ fn hidden_cache_entries_require_the_same_camera_and_bounds() {
         culler.query_result(&original, QuerySource::EntityAabb),
         Some((true, _))
     ));
+    culler.stamp.bottom_y -= 16;
+    assert!(
+        culler
+            .query_result(&original, QuerySource::EntityAabb)
+            .is_none()
+    );
+    culler.stamp.bottom_y += 16;
     let moved = culler
         .query_entity_bounds(bounds.move_by(Vec3::new(0.26, 0.0, 0.0)))
         .unwrap();
@@ -276,7 +260,7 @@ fn inactive_answers_expire_while_frequently_used_proofs_stay_cached() {
 
 #[test]
 fn entity_ray_walks_negative_axes_without_skipping_an_opaque_cell() {
-    let (snapshot, live) = ray_wall();
+    let (snapshot, live) = wall(None);
     let mut last_chunk = LastChunk::default();
     let mut opacity_grid = OpacityGrid::default();
     assert!(!ray_reaches_without_opaque(
@@ -291,13 +275,11 @@ fn entity_ray_walks_negative_axes_without_skipping_an_opaque_cell() {
 
 #[test]
 fn entity_ray_fails_open_when_the_traversal_budget_is_exhausted() {
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
     let chunk = Chunk::with_layout(0, 0, ColumnLayout::VANILLA);
-    let chunk = Arc::new(chunk);
-    let snapshot = OcclusionSnapshot {
-        chunks: vec![((0, 0), Arc::downgrade(&chunk))],
-        opaque_states: Arc::from([false, true]),
-    };
-    let snapshot = Arc::new(snapshot);
+    world.chunks.insert((0, 0), Arc::new(chunk));
+    let bounds = ChunkBounds::new(0, 0, 0, 0).unwrap();
+    let snapshot = OcclusionSnapshot::new(&world, bounds, &Arc::from([false, true]));
     let mut last_chunk = LastChunk::default();
     let mut opacity_grid = OpacityGrid::default();
     assert!(ray_reaches_without_opaque(

@@ -541,38 +541,51 @@ mod cursor_tests {
     }
 }
 
+fn publish<T>(current: &mut Vec<T>, last: &mut Vec<T>) {
+    std::mem::swap(current, last);
+    current.clear();
+}
+
 /// Once per event loop turn with the count of rendered frames: when a new
 /// frame was drawn since the last call, its buttons become the last frame's.
 pub fn end_frame(frames: u64) {
     WIDGETS.with_borrow_mut(|(current, last, seen)| {
         if *seen != frames {
             *seen = frames;
-            *last = std::mem::take(current);
+            publish(current, last);
             TARGETS.with_borrow_mut(|(current, last, generation)| {
-                *last = std::mem::take(current);
+                publish(current, last);
                 *generation += 1;
             });
             ACTIONS.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             ACTION_SCREENS.set((ACTION_SCREENS.get().0, ACTION_SCREENS.get().0));
             SCROLL_AREAS.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             FOCUS_LINKS.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             STEPPERS.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             OUTLINES.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             NARRATION.with_borrow_mut(|(current, last)| {
                 *last = std::mem::replace(current, Narration::EMPTY);
             });
         }
     });
+}
+
+/// Project the last frame's labelled widgets and focus targets to owned input state.
+/// The callback only reads geometry; finish the scan before dispatching input.
+pub fn with_last_focus<R>(read: impl FnOnce(&[Widget], &[Target]) -> R) -> R {
+    WIDGETS.with_borrow(|(_, widgets, _)| {
+        TARGETS.with_borrow(|(_, targets, _)| read(widgets, targets))
+    })
 }
 
 /// The buttons of the last drawn frame, top-most last.

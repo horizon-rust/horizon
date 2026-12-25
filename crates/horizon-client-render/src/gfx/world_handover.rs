@@ -47,10 +47,7 @@ impl Renderer {
             indices,
             index_quads,
             packed_on,
-            packed_quads,
-            narrow_quads,
-            water_records,
-            far_narrow_quads,
+            terrain_layout,
             lods,
             lod_cull_free,
             lod_cull_next,
@@ -74,18 +71,13 @@ impl Renderer {
             ray_scene,
             capture_copies,
             // The arenas' pages hold their buffers of looks: their state goes with them.
-            terrain_looks,
-            // The sections keep their copies for the scene they go with.
-            ray_looks,
             look_groups,
             looks_layout,
         );
         // Until the game gives this renderer its pack again (`world_held`).
         self.world_held = from.external.is_some();
         // The mesher makes the layout the sections are uploaded in.
-        crate::mesher::packed::pack_quads(self.packed_quads);
-        crate::mesher::narrow::narrow_quads(self.narrow_quads);
-        crate::lod::packed::far_narrow_quads(self.far_narrow_quads);
+        self.terrain_encoding.publish();
         crate::mesher::meshlet::pack_meshlets(self.mesh_terrain.is_some());
         if let (Some(flat), Some(old)) = (&mut self.flat, &mut from.flat) {
             flat.take_tables(old);

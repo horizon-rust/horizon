@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 extern crate horizon_client_lib as horizon_client;
 pub mod boat_models;
+mod culling_snapshot;
 pub mod entity_occlusion;
 pub mod leads;
 pub mod occlusion_culling;

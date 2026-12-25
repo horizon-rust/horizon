@@ -1287,7 +1287,7 @@ fn trace_any_layers(origin: vec3<f32>, direction: vec3<f32>, max_distance: f32, 
 "
 );
 
-/// The light sources for a stage whose files name them (`names_lights`), with the scene.
+/// The light sources for a stage whose files name them (`LIGHT_NAMES`), with the scene.
 const RAY_LIGHTS_SCENE: &str = "\
 // The light sources (blocks that give off light) within 64 blocks or so of the camera, the
 // nearest first, and a grid of 8-block cells over them, each listing the sources that reach it.
@@ -1897,6 +1897,86 @@ struct HorizonEntityIn {
 }
 ";
 
+#[derive(Default)]
+struct FrameFeatures {
+    kept: bool,
+    fog: bool,
+    moon_phase: bool,
+    full_lightmap: bool,
+    jitter: bool,
+    world: bool,
+    optional: OptionalFrameFields,
+}
+
+#[derive(Default)]
+struct InputFeatures {
+    shaded: bool,
+    lit: bool,
+    light_source: bool,
+    entity_material: bool,
+}
+
+#[derive(Default)]
+struct SurfaceFeatures {
+    material: bool,
+    albedo: bool,
+    translucent: bool,
+}
+
+/// `RayHit` is shared across the pack, but only layered calls in this pass need bindings.
+#[derive(Default, PartialEq, Eq)]
+enum EntityLayer {
+    #[default]
+    Absent,
+    LayoutOnly,
+    Bound,
+}
+
+#[derive(Default)]
+struct TraceFeatures {
+    entities: EntityLayer,
+    lights: bool,
+    step: bool,
+}
+
+enum RayFeatures {
+    Off,
+    FrameOnly,
+    Stub(TraceFeatures),
+    Scene { trace: TraceFeatures, looks: bool },
+}
+
+impl RayFeatures {
+    /// A pack that traces gets the frame fields in every stage. Only a stage that can
+    /// trace needs its files scanned, and only the real scene can need a look binding.
+    fn for_stage(
+        kind: StageKind,
+        tracing: Tracing,
+        discover: impl FnOnce() -> Option<TraceFeatures>,
+        reads_looks: impl FnOnce(bool) -> bool,
+    ) -> Self {
+        if tracing == Tracing::None {
+            return Self::Off;
+        }
+        let trace = match kind {
+            StageKind::Post
+            | StageKind::Material
+            | StageKind::Entity
+            | StageKind::Compute
+            | StageKind::BeforeWorld => discover(),
+            _ => None,
+        };
+        match trace {
+            None => Self::FrameOnly,
+            Some(trace) if tracing == Tracing::Scene => Self::Scene {
+                looks: reads_looks(trace.step),
+                trace,
+            },
+            Some(trace) => Self::Stub(trace),
+        }
+    }
+}
+
 impl StageKind {
     pub const ALL: [StageKind; 7] = [
         StageKind::Sky,
@@ -1991,91 +2071,23 @@ impl StageKind {
     /// `hit_normal_map` and `hit_specular_map`, and outside the material stage, which has its
     /// own, `block_pbr_maps`.
     pub fn prelude_traced(self, tracing: Tracing) -> String {
-        let rays = matches!(
-            self,
-            StageKind::Post
-                | StageKind::Material
-                | StageKind::Entity
-                | StageKind::Compute
-                | StageKind::BeforeWorld
-        );
         self.prelude_rays(
-            tracing,
-            rays,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            OptionalFrameFields::default(),
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
+            RayFeatures::for_stage(self, tracing, || Some(TraceFeatures::default()), |_| false),
+            FrameFeatures::default(),
+            &InputFeatures::default(),
+            SurfaceFeatures::default(),
         )
     }
 
-    /// `prelude_traced`, with the ray names only where `rays`: a material, entity, compute or
-    /// before-world stage that calls none of the trace functions is built as it was before
-    /// them. `kept`: the frame's epochs, for a pack with `[[resource]]`. With `entities` (the
-    /// pack's files name `RAY_ENTITY`) the trace functions have the entity layer too. `fog`:
-    /// `vanilla_fog`, for a pack with `[frame] fog = "pack"`.
-    /// `shaded`: `SHADED_TINT` last in the terrain's inputs and `RayHit`, for a pack whose files
-    /// name it. `lit`: `LIT_TINT` in `MaterialInput`, for a pack whose files name it.
-    /// `moon_phase`: the frame's `moon_phase`, for a pack whose files name it.
-    /// `light_source`: the input's `inputs::light_source` fields, for a pack whose files name
-    /// one of them (`names_light_source`). `full_lightmap`: the frame's `full_lightmap` and
-    /// `darkness_factor`, for a pack whose files name one of them (`names_full_lightmap`). `jitter`: the frame's `jitter` and `previous_jitter`, for a pack
-    /// whose files name one of them (`names_jitter`). `world`: the frame's `WORLD_FIELDS` (the
-    /// camera's block, the world's heights, skylight and ceiling), for a pack whose files name
-    /// one of them (`names_world`). `optional`: the `Frame`'s optional trailing fields
-    /// (`OptionalFrameFields`): the flash fields, when a file names either one, the nearest
-    /// bolt, when a file names it, the dynamic lights, when a file names either one, the
-    /// boss bar field, when a file names `boss_battle`, the player state fields, when a file
-    /// names any field in that group, the held item IDs, when a file names `held_item`,
-    /// the selected block and its material, when a file names either one, and the biome key
-    /// for packs with `[[biomes]]`.
-    /// `looks`: a terrain hit reads its quad's look (`RAY_LOOKS`), for a stage that
-    /// reads one (`check::RAY_LOOK_FIELDS`). With `lights` (the pack's files name the light
-    /// functions, `names_lights`) the light sources are there. With `step` (the pack has
-    /// `[ray_tracing] step = true` and the stage's files name one of `STEP_NAMES`, `names_step`)
-    /// so is `trace_step` with its names.
     fn prelude_rays(
         self,
-        tracing: Tracing,
-        rays: bool,
-        kept: bool,
-        entities: bool,
-        entity_bindings: bool,
-        fog: bool,
-        shaded: bool,
-        moon_phase: bool,
-        light_source: bool,
-        entity_material: bool,
-        full_lightmap: bool,
-        jitter: bool,
-        world: bool,
-        optional: OptionalFrameFields,
-        lit: bool,
-        looks: bool,
-        lights: bool,
-        step: bool,
-        surface_material: bool,
-        surface_albedo: bool,
-        translucent_surface: bool,
+        rays: RayFeatures,
+        frame: FrameFeatures,
+        input: &InputFeatures,
+        surface: SurfaceFeatures,
     ) -> String {
-        let rays = rays && tracing != Tracing::None;
-        let mut out = match tracing {
-            Tracing::Scene if rays => String::from(RAY_ENABLE),
+        let mut out = match rays {
+            RayFeatures::Scene { .. } => String::from(RAY_ENABLE),
             _ => String::new(),
         };
         out += &format!(
@@ -2084,24 +2096,24 @@ impl StageKind {
             crate::reference::PATH
         );
         out += &Frame::declared_pack_wgsl(
-            tracing != Tracing::None,
-            kept,
-            moon_phase,
-            full_lightmap,
-            jitter,
-            world,
-            optional,
+            !matches!(rays, RayFeatures::Off),
+            frame.kept,
+            frame.moon_phase,
+            frame.full_lightmap,
+            frame.jitter,
+            frame.world,
+            frame.optional,
         );
-        if kept {
+        if frame.kept {
             out += &crate::kept::reasons_wgsl();
         }
-        let terrain = self.terrain();
+        let shaded = input.shaded;
         out += &crate::inputs::declared(
             self.input(),
-            entity_material,
-            light_source,
-            lit,
-            shaded && terrain,
+            input.entity_material,
+            input.light_source,
+            input.lit,
+            shaded && self.terrain(),
         );
         if matches!(self, StageKind::Material | StageKind::Entity) {
             out += &SURFACE.wgsl();
@@ -2115,24 +2127,24 @@ impl StageKind {
             out += &format!("@group({GROUP}) @binding({}) {};\n", r.binding, r.ty);
         }
         out += COLOR_HELPERS;
-        if fog {
+        if frame.fog {
             out += FOG_HELPERS;
         }
         match self {
             StageKind::Post | StageKind::Compute => {
                 out += POST_HELPERS;
-                out += &post_surface(surface_material);
-                if translucent_surface {
-                    out += post_translucent_surface(surface_material);
+                out += &post_surface(surface.material);
+                if surface.translucent {
+                    out += post_translucent_surface(surface.material);
                 }
-                if surface_albedo {
+                if surface.albedo {
                     out += POST_ALBEDO;
                 }
                 out += SHADOW_HELPERS;
             }
             StageKind::Material => {
-                out += &material_helpers(surface_material);
-                if surface_albedo {
+                out += &material_helpers(surface.material);
+                if surface.albedo {
                     out += MATERIAL_ALBEDO;
                 }
                 out += SHADOW_HELPERS;
@@ -2144,49 +2156,54 @@ impl StageKind {
             }
             StageKind::Sky | StageKind::Weather | StageKind::Tonemap => {}
         }
-        if rays {
-            let layers = |text: &str| layered(text, entities, entity_bindings);
-            out += &crate::inputs::shaded(&ray_hit(entities), shaded);
-            let looks = looks && tracing == Tracing::Scene;
-            let scene = match tracing {
-                Tracing::Scene => looked(RAY_SCENE, looks),
-                _ => RAY_STUB.to_owned(),
+        let (trace, scene, looks) = match rays {
+            RayFeatures::Off | RayFeatures::FrameOnly => return out,
+            RayFeatures::Stub(trace) => (trace, false, false),
+            RayFeatures::Scene { trace, looks } => (trace, true, looks),
+        };
+        let entities = trace.entities != EntityLayer::Absent;
+        let entity_bindings = trace.entities == EntityLayer::Bound;
+        let layers = |text: &str| layered(text, entities, entity_bindings);
+        out += &crate::inputs::shaded(&ray_hit(entities), shaded);
+        let ray_code = |real: &str, stub: &str| {
+            let code = if scene {
+                layers(&looked(real, looks))
+            } else {
+                layers(stub)
             };
-            out += &shaded_entries(&layers(&scene), shaded);
-            if looks {
-                out += RAY_LOOKS;
-                out += &look_shade("horizon_ray_look_shade");
-            }
-            if tracing == Tracing::Scene && entity_bindings {
-                out += &shaded_entries(RAY_ENTITY_SCENE, shaded);
-            }
-            out += &layers(RAY_LAYERS);
-            if lights {
-                out += match tracing {
-                    Tracing::Scene => RAY_LIGHTS_SCENE,
-                    _ => RAY_LIGHTS_STUB,
-                };
-            }
-            if step {
-                out += RAY_STEP;
-                let step = match tracing {
-                    Tracing::Scene => looked(RAY_STEP_SCENE, looks),
-                    _ => RAY_STEP_STUB.to_owned(),
-                };
-                out += &shaded_entries(&layers(&step), shaded);
-            }
-            // The material stage's renderer, or the check's stand-in, reads the LabPBR maps.
-            if self != StageKind::Material {
-                out += match (tracing, self) {
-                    (Tracing::Scene, StageKind::Entity) => PBR_MAPS_ENTITY,
-                    (Tracing::Scene, _) if surface_albedo => PBR_MAPS_POST_ALBEDO,
-                    (Tracing::Scene, _) => PBR_MAPS_POST,
-                    _ => PBR_STUB,
-                };
-                out += POST_PBR;
-            }
-            out += &layers(RAY_PBR);
+            shaded_entries(&code, shaded)
+        };
+        out += &ray_code(RAY_SCENE, RAY_STUB);
+        if looks {
+            out += RAY_LOOKS;
+            out += &look_shade("horizon_ray_look_shade");
         }
+        if scene && entity_bindings {
+            out += &shaded_entries(RAY_ENTITY_SCENE, shaded);
+        }
+        out += &layers(RAY_LAYERS);
+        if trace.lights {
+            out += if scene {
+                RAY_LIGHTS_SCENE
+            } else {
+                RAY_LIGHTS_STUB
+            };
+        }
+        if trace.step {
+            out += RAY_STEP;
+            out += &ray_code(RAY_STEP_SCENE, RAY_STEP_STUB);
+        }
+        // The material stage's renderer, or the check's stand-in, reads the LabPBR maps.
+        if self != StageKind::Material {
+            out += match (scene, self) {
+                (false, _) => PBR_STUB,
+                (true, StageKind::Entity) => PBR_MAPS_ENTITY,
+                (true, _) if surface.albedo => PBR_MAPS_POST_ALBEDO,
+                (true, _) => PBR_MAPS_POST,
+            };
+            out += POST_PBR;
+        }
+        out += &layers(RAY_PBR);
         out
     }
 
@@ -2746,27 +2763,9 @@ pub(crate) fn step_on(pack: &Pack) -> bool {
     (pack.manifest.ray_tracing.as_ref()).is_some_and(|r| r.step)
 }
 
-/// Whether `texts`, a stage's files, name one of `STEP_NAMES`.
-fn names_step<'a>(mut texts: impl Iterator<Item = &'a str>) -> bool {
-    texts.any(|text| {
-        identifiers(text)
-            .iter()
-            .any(|(_, n)| STEP_NAMES.contains(n))
-    })
-}
-
 /// Whether `pack` has `[ray_tracing] lights = true`.
 pub(crate) fn lights_on(pack: &Pack) -> bool {
     (pack.manifest.ray_tracing.as_ref()).is_some_and(|r| r.lights)
-}
-
-/// Whether `texts`, a stage's files, name one of the light functions or `RayLight`.
-fn names_lights<'a>(mut texts: impl Iterator<Item = &'a str>) -> bool {
-    texts.any(|text| {
-        identifiers(text)
-            .iter()
-            .any(|(_, n)| LIGHT_NAMES.contains(n))
-    })
 }
 
 /// Whether the files of `pack` name `shaded_tint` anywhere outside a comment, dead code
@@ -2907,16 +2906,50 @@ fn light_source_stub(kind: StageKind) -> &'static str {
     }
 }
 
-/// Whether the stage's files, `texts`, name a trace function, or with `lights` (the pack's
-/// `[ray_tracing] lights = true`) a light one, or with `step` (`step = true`) one of the step's.
-/// Outside post passes, only stages that name one are built against the scene.
-fn traces<'a>(mut texts: impl Iterator<Item = &'a str>, lights: bool, step: bool) -> bool {
-    let ray = |(_, name): &(usize, &str)| {
-        TRACE_NAMES.contains(name)
-            || lights && LIGHT_NAMES.contains(name)
-            || step && STEP_NAMES.contains(name)
-    };
-    texts.any(|text| identifiers(text).iter().any(ray))
+impl TraceFeatures {
+    /// Only post stages always get the trace functions. Light and step names activate
+    /// their respective helpers independently, and only in the pass that uses them.
+    fn discover<'a>(
+        pack: &Pack,
+        kind: StageKind,
+        texts: impl Iterator<Item = &'a str>,
+    ) -> Option<Self> {
+        let mut traces = kind == StageKind::Post;
+        let mut lights = false;
+        let mut step = false;
+        let mut layered = false;
+        let allow_lights = lights_on(pack);
+        let allow_step = step_on(pack);
+        // An ordinary post pass needs no stage-local scan when there are no optional names.
+        let entities = traces.then(|| names_ray_entity(pack));
+        if entities == Some(false) && !allow_lights && !allow_step {
+            return Some(Self::default());
+        }
+        for text in texts {
+            for (_, name) in identifiers(text) {
+                traces = traces || TRACE_NAMES.contains(&name);
+                lights = lights || allow_lights && LIGHT_NAMES.contains(&name);
+                step = step || allow_step && STEP_NAMES.contains(&name);
+                layered |= matches!(name, "RAY_ENTITY" | "trace_layers" | "trace_any_layers");
+            }
+        }
+        if !(traces || lights || step) {
+            return None;
+        }
+        let entities = if !entities.unwrap_or_else(|| names_ray_entity(pack)) {
+            EntityLayer::Absent
+        } else if step || layered {
+            // A dynamic mask can reach entities even without a literal RAY_ENTITY.
+            EntityLayer::Bound
+        } else {
+            EntityLayer::LayoutOnly
+        };
+        Some(Self {
+            entities,
+            lights,
+            step,
+        })
+    }
 }
 
 /// What a device has that a stage is built for; by default nothing, which every device takes.
@@ -2984,24 +3017,24 @@ pub(crate) fn compose_traced(
         }
     }
     let source = |f: &&str| pack.source(f).unwrap_or_default();
-    let rays = match kind {
-        StageKind::Post => true,
-        StageKind::Material | StageKind::Entity | StageKind::Compute | StageKind::BeforeWorld => {
-            tracing != Tracing::None
-                && traces(files.iter().map(source), lights_on(pack), step_on(pack))
-        }
-        _ => false,
+    let rays = RayFeatures::for_stage(
+        kind,
+        tracing,
+        || TraceFeatures::discover(pack, kind, files.iter().map(source)),
+        // Inspect the stub: the same files and RayHit layout, without a scene binding.
+        |step| {
+            crate::check::reads_hit_looks(
+                &compose_traced(pack, kind, file, at, Build::default()).text,
+                step,
+            )
+        },
+    );
+    let input = InputFeatures {
+        shaded: names_shaded_tint(pack),
+        lit: names_lit_tint(pack),
+        light_source: names_light_source(pack),
+        entity_material: names_entity_material(pack),
     };
-    let kept = !m.kept.resources.is_empty();
-    let entities = rays && names_ray_entity(pack);
-    let fog = m.fog == crate::Fog::Pack;
-    let shaded = names_shaded_tint(pack);
-    let moon_phase = names_moon_phase(pack);
-    let light = names_light_source(pack);
-    let entity_material = names_entity_material(pack);
-    let full_lightmap = names_full_lightmap(pack);
-    let jitter = names_jitter(pack);
-    let world = names_world(pack);
     let optional = OptionalFrameFields {
         end_flash: files_name(pack, &["end_flash", "end_flash_direction"]),
         lightning: files_name(pack, &["lightning"]),
@@ -3035,50 +3068,22 @@ pub(crate) fn compose_traced(
         biome_key: !pack.manifest.biomes.is_empty(),
         float_atomics: (m.kept.resources.iter()).any(crate::kept::Resource::is_float_atomic),
     };
-    let lit = names_lit_tint(pack);
-    // Only the stages whose own files name them: a pass that doesn't has no binding 80.
-    let lights = rays && lights_on(pack) && names_lights(files.iter().map(source));
-    let step = rays && step_on(pack) && names_step(files.iter().map(source));
-    // A disabled pass can be the only file naming RAY_ENTITY. Keep the pack's
-    // RayHit layout in other passes, but trace and trace_any only hit terrain.
-    // Keep the bindings for layered calls even with a dynamic mask.
-    let entity_bindings = entities
-        && (step
-            || files.iter().map(source).any(|text| {
-                identifiers(text).iter().any(|(_, name)| {
-                    matches!(*name, "RAY_ENTITY" | "trace_layers" | "trace_any_layers")
-                })
-            }));
-    // Read off the stage as the stub builds it, which has the same files and `RayHit`.
-    let looks = rays
-        && tracing == Tracing::Scene
-        && crate::check::reads_hit_looks(
-            &compose_traced(pack, kind, file, at, Build::default()).text,
-            step,
-        );
-    let mut prelude = kind.prelude_rays(
-        tracing,
-        rays,
-        kept,
-        entities,
-        entity_bindings,
-        fog,
-        shaded,
-        moon_phase,
-        light,
-        entity_material,
-        full_lightmap,
-        jitter,
-        world,
+    let frame = FrameFeatures {
+        kept: !m.kept.resources.is_empty(),
+        fog: m.fog == crate::Fog::Pack,
+        moon_phase: names_moon_phase(pack),
+        full_lightmap: names_full_lightmap(pack),
+        jitter: names_jitter(pack),
+        world: names_world(pack),
         optional,
-        lit,
-        looks,
-        lights,
-        step,
-        m.surface_material,
-        m.surface_albedo,
-        m.translucent_surface,
-    ) + &texture_declarations(&pack.manifest.textures);
+    };
+    let surface = SurfaceFeatures {
+        material: m.surface_material,
+        albedo: m.surface_albedo,
+        translucent: m.translucent_surface,
+    };
+    let mut prelude = kind.prelude_rays(rays, frame, &input, surface)
+        + &texture_declarations(&pack.manifest.textures);
     if matches!(kind, StageKind::Post | StageKind::Compute) {
         prelude += &post_target_declarations(&pack.manifest);
         if m.post_opaque {
@@ -3136,9 +3141,12 @@ pub(crate) fn compose_traced(
         push(f, source(f));
     }
     let entries = |text: &str| {
-        let stub = light.then(|| light_source_stub(kind));
-        let lit = lit_entries(&shaded_entries(text, shaded), lit.then_some(LIT_TINT_STUB));
-        let material = entity_material_entries(&lit, entity_material.then_some(", 0u"));
+        let stub = input.light_source.then(|| light_source_stub(kind));
+        let lit = lit_entries(
+            &shaded_entries(text, input.shaded),
+            input.lit.then_some(LIT_TINT_STUB),
+        );
+        let material = entity_material_entries(&lit, input.entity_material.then_some(", 0u"));
         light_source_entries(&material, stub)
     };
     if kind == StageKind::Material && m.displacement.is_some() {

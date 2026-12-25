@@ -115,7 +115,7 @@ impl CheckedStage {
     }
 
     /// Whether the stage against the scene reads the light sources: its own files name them
-    /// (`[ray_tracing] lights = true`, `stages::names_lights`), so the renderer binds their list in
+    /// (`[ray_tracing] lights = true`, `stages::LIGHT_NAMES`), so the renderer binds their list in
     /// this pass's layout (binding 80) and keeps it for the pack.
     pub fn traces_lights(&self) -> bool {
         (self.scene.as_ref()).is_some_and(|module| binds(module, RAY_LIGHTS_BINDING))
