@@ -449,6 +449,7 @@ fn only_an_accepted_column_marks_damage_for_copying() {
         save.read_chunk_entities(&mut chunk);
         if accepted {
             chunk.entities.push(cow());
+            chunk.generated_entities = 1;
             super::super::backend_tests::streaming(save.clone()).save_finished(chunk);
         } else {
             drop(chunk);
@@ -458,4 +459,49 @@ fn only_an_accepted_column_marks_damage_for_copying() {
         assert_eq!(copies(&path).len(), usize::from(accepted));
         assert_eq!(open(&dir).load_entities(0, 0), [cow()]);
     }
+}
+
+#[test]
+fn regenerating_terrain_preserves_an_unreadable_entity_record() {
+    let (dir, path) = world("entities", &record(17, 127, &[1; 16]), false);
+    let before = fs::read(&path).unwrap();
+    let save = Arc::new(open(&dir));
+    let mut stream = super::super::backend_tests::streaming(save.clone());
+    let mut level = crate::world::World::new(horizon_world::registry::BlockStateId(0), 0);
+    assert!(stream.set_forced_loaded(&mut level, 0, 0, true));
+    stream.replace_regenerated(&mut level, Chunk::empty(0, 0));
+    let mut column = (*level.chunks[&(0, 0)]).clone();
+    assert!(column.entity_read == crate::chunk::EntityRead::Unreadable);
+    column.entities.push(cow());
+    column.generated_entities = 1;
+    stream.save_finished(column);
+    save.flush().unwrap();
+    assert!(fs::read(&path).unwrap() == before);
+}
+
+#[test]
+fn explicit_delete_before_admission_allows_the_new_entities_to_save() {
+    let (dir, _) = world("entities", &record(17, 127, &[1; 16]), false);
+    let save = Arc::new(open(&dir));
+    let mut chunk = Chunk::empty(0, 0);
+    chunk.entities.push(cow());
+    chunk.generated_entities = 1;
+    save.read_chunk_entities(&mut chunk);
+    save.delete_chunks(&[(0, 0)]).unwrap();
+    super::super::backend_tests::streaming(save.clone()).save_finished(chunk);
+    save.flush().unwrap();
+    assert_eq!(open(&dir).try_load_entities(0, 0).unwrap(), [cow()]);
+}
+
+#[test]
+fn a_replacement_before_admission_is_kept_without_a_damage_copy() {
+    let (dir, path) = world("entities", &record(17, 2, &[0xff; 16]), false);
+    let save = Arc::new(open(&dir));
+    let mut chunk = Chunk::empty(0, 0);
+    save.read_chunk_entities(&mut chunk);
+    save.save_entities(vec![((0, 0), vec![cow()])]).unwrap();
+    super::super::backend_tests::streaming(save.clone()).save_finished(chunk);
+    save.flush().unwrap();
+    assert!(copies(&path).is_empty());
+    assert_eq!(open(&dir).try_load_entities(0, 0).unwrap(), [cow()]);
 }

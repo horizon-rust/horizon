@@ -8740,13 +8740,19 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
     fn read_entities(&self, chunk: &mut Chunk) {
         self.save.read_chunk_entities(chunk);
     }
-    fn accept_entities(&self, chunk: &Chunk) {
-        if chunk.entity_read == crate::chunk::EntityRead::Damaged {
-            self.save
-                .damaged_entities
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert((chunk.x, chunk.z), "damaged entity record".into());
+    fn accept_entities(&self, chunk: &mut Chunk) {
+        use crate::chunk::EntityRead;
+        if chunk.entity_read != EntityRead::Ready {
+            // A deletion or replacement can land while this result waits for
+            // admission. Keep generated trees and refresh only the stored ones.
+            chunk.entities.truncate(chunk.generated_entities);
+            match self.save.try_load_entities(chunk.x, chunk.z) {
+                Ok(trees) => {
+                    chunk.entities.extend(trees);
+                    chunk.entity_read = EntityRead::Ready;
+                }
+                Err(_) => chunk.entity_read = EntityRead::Unreadable,
+            }
         }
     }
     fn lod_surface(&self, worker: &mut G::Worker, x: i32, z: i32) -> Option<crate::lod::Surface> {
@@ -8834,7 +8840,7 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             .tables
             .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
         let key = (chunk.x, chunk.z);
-        ChunkGenerator::accept_entities(self, &chunk);
+        ChunkGenerator::accept_entities(self, &mut chunk);
         let trees = std::mem::take(&mut chunk.entities);
         let entities =
             (chunk.entity_read != crate::chunk::EntityRead::Unreadable).then_some((key, trees));
