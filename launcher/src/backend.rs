@@ -4475,21 +4475,16 @@ fn install_tag_with(
             eprintln!("Could not mark updated Nightly {}: {e}", release.tag);
         }
     }
-    if as_update {
-        let mut settings = Settings::load_for_install(&before);
-        if downgrade.is_none()
-            && settings.apply_install(
-                &release.tag,
-                &before,
-                &installed(),
-                InstallCause {
-                    update: true,
-                    instance: None,
-                },
-            )
-        {
-            settings.save()?;
-        }
+    if as_update && downgrade.is_none() {
+        Settings::finish_install(
+            &release.tag,
+            &before,
+            &installed(),
+            InstallCause {
+                update: true,
+                instance: None,
+            },
+        )?;
     } else if let Some(target) = target {
         crate::instances::finish_manual_install(&target, &release.tag)?;
     }
@@ -8281,15 +8276,11 @@ pub fn {f}("
         // 0a875da and its completion reads the file. The selection stays and follows, and the
         // completion's save writes that.
         fs::write(&file, format!(r#"{{"selected": "{n19}"}}"#)).unwrap();
-        let mut settings = Settings::load_for_install_from(&file, &before);
-        assert!(!settings.apply_install(n20, &before, &now, stable));
+        let settings = Settings::finish_install_in(dir.path(), n20, &before, &now, stable).unwrap();
         assert_eq!(settings.selected.as_deref(), Some(n19));
         assert_eq!(settings.following.as_deref(), Some(n19));
-        let saved = serde_json::to_string(&settings).unwrap();
-        assert!(
-            saved.contains(&format!(r#""following":"{n19}""#)),
-            "{saved}"
-        );
+        let saved = fs::read_to_string(&file).unwrap();
+        assert_eq!(Settings::parse(&saved).following.as_deref(), Some(n19));
         // The next update moves it on.
         let next = "nightly-2026-11-21-1111111";
         let later = [next, n20, n19, n18].map(String::from);
@@ -8302,15 +8293,13 @@ pub fn {f}("
         assert_eq!(reloaded.following.as_deref(), Some(next));
         // A legacy pick of an older build stays a pick through the same completion.
         fs::write(&file, format!(r#"{{"selected": "{n18}"}}"#)).unwrap();
-        let mut picked = Settings::load_for_install_from(&file, &before);
-        assert!(!picked.apply_install(n20, &before, &now, stable));
+        let picked = Settings::finish_install_in(dir.path(), n20, &before, &now, stable).unwrap();
         assert_eq!(
             (picked.selected.as_deref(), picked.following.as_deref()),
             (Some(n18), None)
         );
-        assert!(serde_json::to_string(&picked)
-            .unwrap()
-            .contains(r#""following":null"#));
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved.get("following"), Some(&serde_json::Value::Null));
     }
 
     #[test]
@@ -8321,7 +8310,6 @@ pub fn {f}("
         fs::write(&file, text).unwrap();
         let modified = fs::metadata(&file).unwrap().modified().unwrap();
         let _ = Settings::load_from(&file);
-        let _ = Settings::load_for_install_from(&file, &[]);
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
         assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);

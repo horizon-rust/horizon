@@ -276,41 +276,22 @@ impl Launcher {
                             if self.updates.horizon.as_ref().is_some_and(|r| r.tag == tag) {
                                 self.updates.horizon = None;
                             }
-                            let before: Vec<String> = self
-                                .installed
-                                .iter()
-                                .filter(|t| **t != tag)
-                                .cloned()
-                                .collect();
-                            // Keep compatibility fields current for older launchers, including
-                            // changes saved by the command line during the download.
-                            let saved = Settings::load_for_install(&before);
-                            if self.settings_save_error.is_none()
-                                && saved
-                                    .selected
-                                    .as_ref()
-                                    .is_some_and(|s| self.installed.contains(s))
-                            {
-                                self.settings.selection_from(&saved);
-                            }
-                            // An instance's own version leaves the selection where it is, unless
-                            // an instance on the Nightly channel is pinned to it and the
-                            // selection follows the newest. Home's Stable update never moves it.
-                            let instance = (for_instance || stable.is_some()).then(|| {
-                                stable.is_none()
-                                    && horizon_launcher::instances::list().iter().any(|i| {
-                                        i.java.is_none()
-                                            && i.channel
-                                                == horizon_launcher::instances::Channel::Nightly
-                                            && i.version.as_deref() == Some(tag.as_str())
-                                    })
-                            });
                             let saved = if let Some(target) = manual_target {
                                 match horizon_launcher::instances::finish_manual_install(
                                     &target, &tag,
                                 ) {
                                     Ok(()) => {
                                         self.reload_instances();
+                                        if self.settings_save_error.is_none() {
+                                            let saved = Settings::load();
+                                            if saved
+                                                .selected
+                                                .as_ref()
+                                                .is_some_and(|s| self.installed.contains(s))
+                                            {
+                                                self.settings.selection_from(&saved);
+                                            }
+                                        }
                                         true
                                     }
                                     Err(e) => {
@@ -318,8 +299,28 @@ impl Launcher {
                                         false
                                     }
                                 }
+                            } else if !self.settings.instance_versions_migrated {
+                                // A failed migration must preserve the old global pick.
+                                false
                             } else {
-                                self.settings.apply_install(
+                                let before: Vec<String> = self
+                                    .installed
+                                    .iter()
+                                    .filter(|t| **t != tag)
+                                    .cloned()
+                                    .collect();
+                                // An instance install moves a follower only for a Nightly pin.
+                                // Home's Stable update never moves it.
+                                let instance = (for_instance || stable.is_some()).then(|| {
+                                    stable.is_none()
+                                        && horizon_launcher::instances::list().iter().any(|i| {
+                                            i.java.is_none()
+                                                && i.channel
+                                                    == horizon_launcher::instances::Channel::Nightly
+                                                && i.version.as_deref() == Some(tag.as_str())
+                                        })
+                                });
+                                match Settings::finish_install(
                                     &tag,
                                     &before,
                                     &self.installed,
@@ -327,8 +328,19 @@ impl Launcher {
                                         update: as_update.is_some(),
                                         instance,
                                     },
-                                );
-                                self.save_settings()
+                                ) {
+                                    Ok(saved) => {
+                                        // Leave unsaved preferences and their retry notice alone.
+                                        if self.settings_save_error.is_none() {
+                                            self.settings.selection_from(&saved);
+                                        }
+                                        true
+                                    }
+                                    Err(e) => {
+                                        self.record_install_error(tag.clone(), e);
+                                        false
+                                    }
+                                }
                             };
                             if saved {
                                 let tx = self.tx.clone();

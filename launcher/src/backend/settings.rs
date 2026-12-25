@@ -326,31 +326,67 @@ impl Settings {
     /// Reads settings for operations that must preserve existing data on any read failure.
     pub(crate) fn load_checked() -> Result<Self, String> {
         let path = data_dir().join("settings.json");
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
-                return Ok(Self {
+        Self::read_checked(&path).map(|(settings, _)| settings)
+    }
+
+    fn read_checked(path: &Path) -> Result<(Self, Option<String>), String> {
+        match fs::read_to_string(path) {
+            Ok(text) => {
+                let settings =
+                    Self::parse_checked(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+                Ok((settings, Some(text)))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => Ok((
+                Self {
                     instance_versions_migrated: true,
                     ..Self::default()
-                });
+                },
+                None,
+            )),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Commit only the install's compatibility selection, never the window's snapshot.
+    /// The writer lock covers the fresh read as well as the replacement.
+    pub fn finish_install(
+        tag: &str,
+        before: &[String],
+        installed: &[String],
+        cause: InstallCause,
+    ) -> Result<Self, String> {
+        Self::finish_install_in(&data_dir(), tag, before, installed, cause)
+    }
+
+    pub(super) fn finish_install_in(
+        dir: &Path,
+        tag: &str,
+        before: &[String],
+        installed: &[String],
+        cause: InstallCause,
+    ) -> Result<Self, String> {
+        let _lock = Self::lock_writer(dir)?;
+        let path = dir.join("settings.json");
+        let (mut saved, text) = Self::read_checked(&path)?;
+        // Judged against the list *after* installation, an old follower would look
+        // like a pin. Record the migration even if the build itself doesn't change.
+        let legacy = text.as_deref().is_some_and(Self::missing_following);
+        if legacy {
+            saved.adopt_legacy_selection(before);
+        }
+        if saved.apply_install(tag, before, installed, cause) || legacy {
+            if let Some(text) = text {
+                // Keep even newer launchers' fields and settings this one reads tolerantly.
+                let mut fields: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+                fields.insert("selected".into(), serde_json::json!(saved.selected));
+                fields.insert("following".into(), serde_json::json!(saved.following));
+                Self::write_locked(dir, &fields)?;
+            } else {
+                Self::write_locked(dir, &saved)?;
             }
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
-        Self::parse_checked(&text).map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    /// The saved settings when an install of a version just ended, `before` being what was
-    /// installed before it. A file from before `following` is judged against `before`, as the
-    /// update rule of launchers before it judged it before moving the selection: against the list
-    /// with the new version in it, a follower would read as a pick. [`Settings::apply_install`]
-    /// then decides, and the caller's save writes `following` from then on.
-    pub fn load_for_install(before: &[String]) -> Self {
-        Self::load_for_install_from(&data_dir().join("settings.json"), before)
-    }
-
-    pub(super) fn load_for_install_from(path: &Path, before: &[String]) -> Self {
-        let text = fs::read_to_string(path).unwrap_or_default();
-        Self::from_saved(&text, || before.to_vec()).0
+        }
+        Ok(saved)
     }
 
     /// The settings saved as `text`, and whether it is a file from before `following`, whose
@@ -361,6 +397,19 @@ impl Settings {
             // A fresh launcher has no global pick to absorb.
             settings.instance_versions_migrated = true;
         }
+        let legacy = Self::missing_following(text);
+        if legacy
+            && settings
+                .selected
+                .as_deref()
+                .is_some_and(|s| crate::nightly::date_of(s).is_some())
+        {
+            settings.adopt_legacy_selection(&installed());
+        }
+        (settings, legacy)
+    }
+
+    fn missing_following(text: &str) -> bool {
         // Only whether `following` is there matters (`"following": null` was written, so it
         // counts as present), so a presence-only probe reads the file skipping every other
         // value instead of retaining a second, whole `Value` tree -- a map node and a string
@@ -412,19 +461,10 @@ impl Settings {
                 deserializer.deserialize_map(PresenceMap)
             }
         }
-        let legacy = matches!(
+        matches!(
             serde_json::from_str::<Following>(text),
             Ok(Following::Missing)
-        );
-        if legacy
-            && settings
-                .selected
-                .as_deref()
-                .is_some_and(|s| crate::nightly::date_of(s).is_some())
-        {
-            settings.adopt_legacy_selection(&installed());
-        }
-        (settings, legacy)
+        )
     }
 
     /// Settles the selection after `tag` was installed for `cause`, `installed` being every
@@ -447,6 +487,11 @@ impl Settings {
         ) else {
             return false;
         };
+        if self.selected.as_deref() == Some(tag)
+            && self.following.as_deref() == follow.then_some(tag)
+        {
+            return false;
+        }
         self.selected = Some(tag.to_owned());
         self.following = follow.then(|| tag.to_owned());
         true
@@ -672,19 +717,24 @@ impl Settings {
         self.keep_versions.unwrap_or(KEEP_NEWEST).max(1)
     }
     pub fn save(&self) -> Result<(), String> {
-        // The window and background jobs share the process's temporary file.
-        static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = data_dir();
+        let _lock = Self::lock_writer(&dir)?;
+        Self::write_locked(&dir, self)
+    }
+
+    fn lock_writer(dir: &Path) -> Result<fs::File, String> {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        lock_update(&dir.join("settings.lock"))
+    }
+
+    fn write_locked(dir: &Path, settings: &impl serde::Serialize) -> Result<(), String> {
         // A write that stops halfway leaves settings.json unreadable, and `load` answers
         // defaults for it: the file is replaced only once it is whole.
-        let dir = data_dir();
         let path = dir.join("settings.json");
         let tmp = dir.join(format!("settings.{}.tmp", std::process::id()));
         let json =
-            serde_json::to_vec_pretty(self).map_err(|e| format!("{}: {e}", path.display()))?;
-        let written = fs::create_dir_all(&dir)
-            .and_then(|()| write_owner_only(&tmp, &json))
-            .and_then(|()| fs::rename(&tmp, &path));
+            serde_json::to_vec_pretty(settings).map_err(|e| format!("{}: {e}", path.display()))?;
+        let written = write_owner_only(&tmp, &json).and_then(|()| fs::rename(&tmp, &path));
         if let Err(e) = written {
             let _ = fs::remove_file(&tmp);
             return Err(format!("{}: {e}", path.display()));
@@ -696,6 +746,52 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_completion_only_changes_selection_and_skips_unchanged_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let installed =
+            ["nightly-2026-11-22-bbbbbbb", "nightly-2026-11-21-aaaaaaa"].map(String::from);
+        let mut window = Settings {
+            game_args: "--unsaved".into(),
+            ..Settings::default()
+        };
+        let finish = |instance: Option<bool>| {
+            Settings::finish_install_in(
+                dir.path(),
+                &installed[0],
+                &installed[1..],
+                &installed,
+                InstallCause {
+                    update: instance.is_none(),
+                    instance,
+                },
+            )
+        };
+        // Another launcher saved appearance settings during the download.
+        let mut latest = serde_json::json!({
+            "selected": installed[1], "following": installed[1],
+            "theme": "nord", "blur": 17, "future_preference": "keep"
+        });
+        let bytes = serde_json::to_vec(&latest).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        window.selection_from(&finish(Some(false)).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(window.selected.as_ref(), Some(&installed[1]));
+
+        window.selection_from(&finish(None).unwrap());
+        assert_eq!(window.game_args, "--unsaved");
+        assert_eq!(window.selected.as_ref(), Some(&installed[0]));
+        latest["selected"] = installed[0].as_str().into();
+        latest["following"] = installed[0].as_str().into();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, latest);
+
+        fs::write(&path, "{").unwrap();
+        assert!(finish(None).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    }
 
     #[test]
     fn the_router_port_switch_is_off_until_turned_on_and_kept_when_saved() {
