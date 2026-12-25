@@ -296,6 +296,11 @@ fn guest_crossbow_blast(
         .unwrap()
         .set_health(health, false)
         .unwrap();
+    fire_guest_rockets(game, shots, restored);
+}
+
+fn fire_guest_rockets(game: &mut Game<'_>, shots: &[(u32, usize)], restored: bool) {
+    let at = game.player.as_ref().unwrap().position;
     for &(shooter, stars) in shots {
         game.as_guest(shooter, |g| {
             let stack = ItemStack::new("minecraft:firework_rocket", 1);
@@ -372,6 +377,48 @@ fn a_rocket_ignored_during_cooldown_does_not_take_the_next_kill() {
 fn a_saved_rocket_identifies_its_shooter_by_uuid() {
     crate::game::native_guest_turn_tests::with_guests(|game| {
         guest_crossbow_blast(game, true, 5.0, &[(12, 1)], true);
+        assert_eq!(game.combat.kill_credit(game.world.game_time), Some(12));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn absorption_credits_the_shooter_for_the_criterion_only_once() {
+    for together in [false, true] {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            guest_crossbow_blast(game, true, 2.0, &[], false);
+            game.player
+                .as_mut()
+                .unwrap()
+                .internal_set_absorption(7.0)
+                .unwrap();
+            if together {
+                fire_guest_rockets(game, &[(12, 1), (13, 2)], false);
+            } else {
+                fire_guest_rockets(game, &[(12, 1)], false);
+                assert_eq!(game.player.as_ref().unwrap().health.health(), 2.0);
+                assert_eq!(game.combat.kill_credit(game.world.game_time), Some(12));
+                fire_guest_rockets(game, &[(13, 2)], false);
+            }
+            assert_eq!(game.player.as_ref().unwrap().health.health(), 0.0);
+            assert_eq!(game.combat.kill_credit(game.world.game_time), Some(13));
+        });
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_blocked_rocket_credits_its_shooter_without_health_loss() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        guest_crossbow_blast(game, true, 5.0, &[], false);
+        game.yaw = 0.0;
+        game.offhand = Some(ItemStack::new("minecraft:shield", 1));
+        game.using = Some((crate::game::shield::OFFHAND_SLOT, 20));
+        game.combat.projectile_attacker = game.player_attacker(Some(12));
+        game.rocket_hurt_player(Vec3::new(10.0, 64.0, 6.0), 7.0, &game.attack_of(12));
+        let events = std::mem::take(&mut game.player.as_mut().unwrap().events);
+        game.record_combat(&events);
+        assert_eq!(game.player.as_ref().unwrap().health.health(), 5.0);
         assert_eq!(game.combat.kill_credit(game.world.game_time), Some(12));
     });
 }

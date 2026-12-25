@@ -5212,13 +5212,14 @@ impl Game<'_> {
         } else {
             Ok(Default::default())
         };
-        // record_combat consumes one attribution per RecordedDamage. A hit
-        // ignored during cooldown leaves none for the next hit to consume.
+        // record_combat consumes the attacker on RecordedDamage or, for a
+        // fully absorbed or blocked hit, the criterion alone. A hit ignored
+        // during cooldown emits neither.
         let recorded = self.player.as_ref().is_some_and(|p| {
             p.events.get(events_before..).is_some_and(|events| {
                 events.iter().any(|event| {
                     matches!(event, horizon_client::motion::MotionEvent::Health(
-                        HealthEvent::RecordedDamage { source, .. }
+                        HealthEvent::RecordedDamage { source, .. } | HealthEvent::Criterion { source, .. }
                     ) if Some(*source) == source_id)
                 })
             })

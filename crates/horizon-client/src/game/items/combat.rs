@@ -689,7 +689,7 @@ impl Game<'_> {
         self.apply_player_hit_writes();
         self.recheck_combat();
         // The attacker of the hit whose damage was just recorded, for its criterion.
-        let mut recorded: Option<(String, u32)> = None;
+        let mut recorded: Option<(String, Option<u32>)> = None;
         for e in events {
             // `LivingEntity.hurtServer` ends with the effects' `onMobHurt`,
             // whatever `actuallyHurt` made of the hit: a hit absorption or
@@ -710,14 +710,17 @@ impl Game<'_> {
                     if let Some(d) = self.health_resources.damage.definition(*source) {
                         let name = d.name.clone();
                         let attacker = match recorded.take() {
-                            Some((t, id)) if t == name => Some(id),
+                            Some((t, id)) if t == name => id,
                             _ => {
-                                if let Some(pending) = self
+                                // A fully absorbed or blocked hit has a criterion but no
+                                // RecordedDamage. Consume its attribution here instead.
+                                if let Some(index) = self
                                     .combat
                                     .pending
                                     .iter()
-                                    .find(|pending| pending.damage_type == name)
+                                    .position(|pending| pending.damage_type == name)
                                 {
+                                    let pending = self.combat.pending.remove(index);
                                     let attacker_uuid = self.persist.uuid_of(pending.attacker.0);
                                     self.combat.last_hurt_by =
                                         Some((pending.attacker.clone(), self.world.game_time));
@@ -870,6 +873,7 @@ impl Game<'_> {
                     .position(|(t, _)| *t == name)
                     .map(|i| self.combat.pending_direct.remove(i).1),
             };
+            recorded = Some((name.clone(), attacker.as_ref().map(|a| a.0)));
             let (fall_location, fall_distance) = self.fall_location();
             let now = self.world.game_time;
             if let Some(a) = &attacker {
@@ -881,7 +885,6 @@ impl Game<'_> {
                         None
                     };
                 }
-                recorded = Some((name.clone(), a.0));
                 if living && !self.combat.in_combat {
                     self.combat.in_combat = true;
                     self.combat.combat_start = now;
