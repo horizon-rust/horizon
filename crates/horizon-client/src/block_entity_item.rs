@@ -171,7 +171,7 @@ pub fn entity_data_type_with(
 }
 
 /// `TypedEntityData.getType` of a boat or minecart item: the type its
-/// `minecraft:entity_data` names, None when the component was removed
+/// `minecraft:entity_data` names, None when it names none or was removed
 /// (`oak_boat[!entity_data]`). An item whose prototype `info` declares no entity
 /// data is the vehicle of its own id.
 pub fn vehicle_item_type(
@@ -184,7 +184,10 @@ pub fn vehicle_item_type(
     {
         return None;
     }
-    Some(entity_data_type_with(stack, info).unwrap_or_else(|| stack.item.to_string()))
+    if effective_entity_data(stack, info).is_some() {
+        return entity_data_type_with(stack, info);
+    }
+    Some(stack.item.to_string())
 }
 
 /// An identifier with `minecraft:` added when it names no namespace, as
@@ -985,6 +988,8 @@ mod tests {
                     Some("minecraft:cherry_boat"),
                 ),
                 ("{\"!minecraft:entity_data\":{}}", None),
+                // No type to name: a save edited by hand.
+                ("{\"minecraft:entity_data\":{NoGravity:1b}}", None),
             ] {
                 let mut boat = crate::items::ItemStack::new("minecraft:oak_boat", 1);
                 (boat.damage, boat.extra) =
