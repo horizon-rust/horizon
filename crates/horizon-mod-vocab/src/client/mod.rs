@@ -15,6 +15,7 @@ pub(crate) mod closing_save;
 pub mod contextual_bar;
 pub(crate) mod cursor_shape;
 pub(crate) mod debug_entries;
+pub(crate) mod drawn_text;
 pub(crate) mod dynamic_texture;
 pub(crate) mod entity_layers;
 pub(crate) mod entity_renderers;

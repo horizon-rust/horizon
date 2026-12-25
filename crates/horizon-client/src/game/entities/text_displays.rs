@@ -446,6 +446,33 @@ impl Game<'_> {
         self.mark_entity(out.len(), "");
         self.text_displays = displays;
     }
+    /// The `drawn_text` answers that differ, for the text displays [`Self::text_display_geometry`]
+    /// is about to draw.
+    fn replaced_display_texts(
+        &self,
+        camera: glam::DVec3,
+        partial: f64,
+        scale: f64,
+    ) -> std::collections::HashMap<i32, std::sync::Arc<horizon_client::text::Text>> {
+        let mut replaced = std::collections::HashMap::new();
+        for (&id, display) in &self.text_displays {
+            if display.shows != Shows::Text {
+                continue;
+            }
+            let progress = display.progress(partial as f32);
+            let shown = display.shown.blend(&display.from, progress).text;
+            let position = display.previous.lerp(display.position, partial);
+            if shown.is_empty() || !self.display_in_view(camera, position, &display.data, scale) {
+                continue;
+            }
+            let mut text = (*shown).clone();
+            self.drawn_text(mod_api::DrawnTextKind::TextDisplay, &mut text);
+            if text != *shown {
+                replaced.insert(id, std::sync::Arc::new(text));
+            }
+        }
+        replaced
+    }
     /// `TextDisplayRenderer.submitInner` uses zero for the text outline color.
     pub(super) fn text_display_geometry(
         &mut self,
@@ -459,14 +486,23 @@ impl Game<'_> {
         let angles = self.display_camera_angles();
         let scale = self.view_scale();
         let background = self.settings.text_background(0.25);
+        // Asked while the displays are still in place, for a mod that reads them.
+        let replaced = mod_api::__private::listened(mod_api::HookId::DrawnText)
+            .then(|| self.replaced_display_texts(camera, partial, scale));
         let mut displays = std::mem::take(&mut self.text_displays);
         for (id, display) in in_spawn_order(&mut displays, |d| d.shows == Shows::Text) {
             display.last_progress = display.progress(partial as f32);
-            let d = display.shown.blend(&display.from, display.last_progress);
+            let mut d = display.shown.blend(&display.from, display.last_progress);
             let position = display.previous.lerp(display.position, partial);
             if d.text.is_empty() || !self.display_in_view(camera, position, &display.data, scale) {
                 // Out of view: its glyphs stay cached for when it comes back.
                 continue;
+            }
+            if let Some(text) = replaced.as_ref().and_then(|r| r.get(id)) {
+                d.text = text.clone();
+                if d.text.is_empty() {
+                    continue;
+                }
             }
             let cached = display.lines.take();
             let rotation = std::array::from_fn(|i| {
@@ -940,6 +976,48 @@ mod tests {
                 (posed.z + 4.0).abs() < 0.25 && posed.x.abs() < 0.5,
                 "display should sit 4 blocks along -Z for posed yaw 180, got {posed:?}"
             );
+        });
+    }
+
+    /// A mod's `drawn_text` answer is what a text display is wrapped and drawn from, while the
+    /// display keeps the server's text.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_replaces_a_text_display_s_text_only_as_drawn() {
+        use crate::game::native_entity_refs::tests::with_client_game;
+        use mod_api::{ClientHost, DrawnTextEvent, DrawnTextKind, Hooks, ModEntry};
+
+        struct Longer;
+
+        #[mod_api::__subscriptions]
+        impl Hooks for Longer {
+            fn drawn_text(&self, _: &dyn ClientHost, event: &mut DrawnTextEvent<'_>) {
+                assert_eq!(event.kind, DrawnTextKind::TextDisplay);
+                *event.text = mod_api::Text::literal("A far longer stand-in");
+            }
+        }
+
+        with_client_game(|game| {
+            let mut display = RemoteTextDisplay::new(Shows::Text, [0.0, 0.0, -5.0], 0.0);
+            display.metadata(&[(
+                23,
+                5,
+                Value::Text(horizon_core::nbt::Tag::String("Zed".into())),
+            )]);
+            display.tick();
+            game.text_displays.insert(1, display);
+            let width = |game: &mut Game<'_>| {
+                let (mut normal, mut through) = (Vec::new(), Vec::new());
+                game.text_display_geometry(glam::DVec3::ZERO, 1.0, &mut normal, &mut through);
+                let display = &game.text_displays[&1];
+                assert_eq!(display.shown.text.plain(), "Zed");
+                display.lines.as_ref().unwrap().lines.width
+            };
+            let stock = width(game);
+            let mods = vec![ModEntry::new("longer", Box::new(Longer))].into();
+            let replaced = mod_platform::testing::with_mods(mods, || width(game));
+            assert!(replaced > stock * 3.0, "{replaced} against {stock}");
+            assert_eq!(width(game), stock);
         });
     }
 }

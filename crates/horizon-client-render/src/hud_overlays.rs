@@ -817,7 +817,19 @@ pub fn sidebar(
     background: u32,
     header: u32,
 ) -> Vec<GuiDraw> {
-    let (title, lines) = sidebar_contents(board, objective);
+    let contents = sidebar_contents(board, objective);
+    sidebar_draws(w, h, contents, font, background, header)
+}
+
+/// [`sidebar`] with the title and lines already taken from [`sidebar_contents`].
+pub fn sidebar_draws(
+    w: i32,
+    h: i32,
+    (title, lines): (Text, Vec<SidebarLine>),
+    font: &Font,
+    background: u32,
+    header: u32,
+) -> Vec<GuiDraw> {
     let rows: Vec<(Text, Text, i32)> = lines
         .into_iter()
         .map(|line| {
