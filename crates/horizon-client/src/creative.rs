@@ -230,6 +230,8 @@ pub struct Creative {
     /// whether only permissions list them: `rebuild` keeps what is shown.
     exported: Vec<Exported>,
     exported_search: Vec<(ItemStack, SearchEntry, bool)>,
+    /// Content items and their English names in registry order.
+    mod_items: Vec<(ItemStack, String)>,
     /// The `hasPermissions` the tabs were last built with
     /// (`CreativeModeTabs.tryRebuildTabContents`).
     permissions: bool,
@@ -783,7 +785,18 @@ impl Creative {
                 operator,
             });
         }
-        Ok(Self::new(tabs, search))
+        let mod_items = raw["mod_items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                Some((
+                    ItemStack::new(row[0].as_str()?, 1),
+                    java_lower(row[1].as_str()?),
+                ))
+            })
+            .collect();
+        Ok(Self::new(tabs, search, mod_items))
     }
     /// The old export: item ids per tab, no components, tooltips or tags.
     fn from_legacy(raw: &Value) -> Result<Self> {
@@ -835,9 +848,13 @@ impl Creative {
                 (s, entry, false)
             })
             .collect();
-        Ok(Self::new(tabs, search))
+        Ok(Self::new(tabs, search, Vec::new()))
     }
-    fn new(exported: Vec<Exported>, exported_search: Vec<(ItemStack, SearchEntry, bool)>) -> Self {
+    fn new(
+        exported: Vec<Exported>,
+        exported_search: Vec<(ItemStack, SearchEntry, bool)>,
+        mod_items: Vec<(ItemStack, String)>,
+    ) -> Self {
         let mut creative = Self {
             tabs: Vec::new(),
             selected: 0,
@@ -856,6 +873,7 @@ impl Creative {
             enchantments: Arc::default(),
             exported,
             exported_search,
+            mod_items,
             permissions: false,
             built: false,
             catalog_built: false,
@@ -906,7 +924,7 @@ impl Creative {
     }
     /// A headless game can run without the client catalog export.
     pub fn unavailable() -> Self {
-        let mut catalog = Self::new(Vec::new(), Vec::new());
+        let mut catalog = Self::new(Vec::new(), Vec::new(), Vec::new());
         catalog.available = false;
         catalog
     }
@@ -945,6 +963,7 @@ impl Creative {
         self.available = export.available;
         self.exported = export.exported;
         self.exported_search = export.exported_search;
+        self.mod_items = export.mod_items;
         self.pack = export.pack;
         self.invalidate_build();
         self.build_catalog(self.permissions, None, Some(Vec::new()), names);
@@ -1242,12 +1261,42 @@ impl Creative {
                 }
             }
         }
-        let stacks = added.iter().flat_map(|(_, stacks)| stacks).filter(usable);
+        // CreativeModeTabs.bootstrap (SEARCH): vanilla already exported its searchable
+        // stacks, including search-only variants. Visit the extra categories in tab order.
+        let names: HashMap<_, _> = self
+            .mod_items
+            .iter()
+            .map(|(s, name)| (s.item.as_ref(), name))
+            .collect();
+        let stacks = tabs
+            .iter()
+            .zip(&self.exported)
+            .filter(|(_, e)| e.category)
+            .flat_map(|(tab, _)| {
+                if tab.page > 0 {
+                    tab.items.as_slice()
+                } else {
+                    added
+                        .iter()
+                        .find(|(id, _)| *id == tab.id)
+                        .map_or(&[][..], |(_, items)| items.as_slice())
+                }
+            })
+            .filter(usable);
+        let mut listed = HashSet::new();
         append_unique_stacks(&mut search_items, stacks, |stack| {
-            search_index.push(SearchEntry::for_stack(stack));
+            let mut entry = SearchEntry::for_stack(stack);
+            if let Some(name) = names.get(stack.item.as_ref()) {
+                listed.insert(stack.item.clone());
+                // Variants use the stack's actual tooltip, including custom names.
+                if stack.data().is_none() {
+                    entry.lines.push((*name).clone());
+                }
+            }
+            search_index.push(entry);
         });
+        let mut search_edits = &[][..];
         if !edits.is_empty() {
-            let mut search_edits = &[][..];
             for i in 0..tabs.len() {
                 let tab = &tabs[i];
                 let tab_edits = edits_for(&tab.id);
@@ -1260,6 +1309,13 @@ impl Creative {
                     if !edit.apply(&mut tabs[i].items) || !category {
                         continue;
                     }
+                    // A hook can supply the only variant of an otherwise unlisted item.
+                    // An explicit removal must not bring the item back through the fallback.
+                    let (CatalogEdit::Append(stack)
+                    | CatalogEdit::Before(_, stack)
+                    | CatalogEdit::After(_, stack)
+                    | CatalogEdit::Remove(stack)) = edit;
+                    listed.insert(stack.item.clone());
                     // The same variant can appear in several category tabs. Removing a
                     // display entry removes it from Search only after the last such entry.
                     if let CatalogEdit::Remove(target) = edit
@@ -1281,16 +1337,26 @@ impl Creative {
                     );
                 }
             }
-            for edit in search_edits {
-                edit_search(
-                    &mut search_items,
-                    &mut search_index,
-                    &self.exported_search,
-                    edit,
-                    false,
-                );
+        }
+        // Unlike vanilla, preserve Search access for published mods that declare no tab.
+        for (stack, name) in &self.mod_items {
+            if !listed.contains(&stack.item) {
+                let mut entry = SearchEntry::for_stack(stack);
+                entry.lines.push(name.clone());
+                search_items.push(stack.clone());
+                search_index.push(entry);
             }
         }
+        for edit in search_edits {
+            edit_search(
+                &mut search_items,
+                &mut search_index,
+                &self.exported_search,
+                edit,
+                false,
+            );
+        }
+
         let mut exported = self.exported.iter();
         tabs.retain(|tab| !exported.next().unwrap().category || !tab.items.is_empty());
         CatalogContents {
