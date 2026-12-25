@@ -22,42 +22,6 @@ fn synced_enchantment_tags(
     )
 }
 
-#[cfg(test)]
-mod synced_enchantment_tests {
-    use super::synced_enchantment_tags;
-    use horizon_protocol::packets::configuration::{RegistryTags, TagEntry, UpdateTags};
-    use horizon_protocol::registry::Dynamic;
-    use std::sync::Arc;
-
-    #[test]
-    fn synced_enchantment_tags_resolve_ids_from_same_snapshot() {
-        let mut registries = Dynamic::default();
-        assert!(synced_enchantment_tags(&registries).is_none());
-        registries.registries.insert(
-            "minecraft:enchantment".into(),
-            vec![
-                ("minecraft:sharpness".into(), None),
-                ("minecraft:smite".into(), None),
-            ],
-        );
-        assert!(synced_enchantment_tags(&registries).is_none());
-        registries.add_tags(&UpdateTags {
-            registries: vec![RegistryTags {
-                registry: "minecraft:enchantment".into(),
-                tags: vec![TagEntry {
-                    name: "horizon:enchantment/minecraft/sharpness/exclusive_set".into(),
-                    ids: vec![1, -1, 9],
-                }],
-            }],
-        });
-        let tags = synced_enchantment_tags(&registries).unwrap();
-        assert_eq!(
-            tags["horizon:enchantment/minecraft/sharpness/exclusive_set"],
-            vec![Arc::<str>::from("minecraft:smite")]
-        );
-    }
-}
-
 impl Game<'_> {
     /// Build the remote enchantment table from the same registry snapshot's
     /// definitions and enchantment tags.
@@ -573,5 +537,41 @@ impl Game<'_> {
                 icon,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod synced_enchantment_tests {
+    use super::synced_enchantment_tags;
+    use horizon_protocol::packets::configuration::{RegistryTags, TagEntry, UpdateTags};
+    use horizon_protocol::registry::Dynamic;
+    use std::sync::Arc;
+
+    #[test]
+    fn synced_enchantment_tags_resolve_ids_from_same_snapshot() {
+        let mut registries = Dynamic::default();
+        assert!(synced_enchantment_tags(&registries).is_none());
+        registries.registries.insert(
+            "minecraft:enchantment".into(),
+            vec![
+                ("minecraft:sharpness".into(), None),
+                ("minecraft:smite".into(), None),
+            ],
+        );
+        assert!(synced_enchantment_tags(&registries).is_none());
+        registries.add_tags(&UpdateTags {
+            registries: vec![RegistryTags {
+                registry: "minecraft:enchantment".into(),
+                tags: vec![TagEntry {
+                    name: "horizon:enchantment/minecraft/sharpness/exclusive_set".into(),
+                    ids: vec![1, -1, 9],
+                }],
+            }],
+        });
+        let tags = synced_enchantment_tags(&registries).unwrap();
+        assert_eq!(
+            tags["horizon:enchantment/minecraft/sharpness/exclusive_set"],
+            vec![Arc::<str>::from("minecraft:smite")]
+        );
     }
 }
