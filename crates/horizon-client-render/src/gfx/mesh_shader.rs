@@ -2289,11 +2289,11 @@ impl MeshTerrain {
         }
     }
 
-    pub fn draw_pack_solid<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        flat: &'a crate::gfx::flat::Flat,
-        layers: crate::gfx::external::MeshLayers<'a>,
+    pub fn draw_pack_solid(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        flat: &crate::gfx::flat::Flat,
+        layers: crate::gfx::external::MeshLayers<'_>,
     ) {
         if layers.uses_prepass
             && let Some(depth) = layers.depth
@@ -2303,10 +2303,10 @@ impl MeshTerrain {
         self.draw_passes(pass, |p| flat.page_group(p), layers.solid, layers.solid);
     }
 
-    pub fn draw_solid<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        flat: &'a crate::gfx::flat::Flat,
+    pub fn draw_solid(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        flat: &crate::gfx::flat::Flat,
         hdr: bool,
     ) {
         let opaque_pipe = if hdr {
@@ -2322,11 +2322,7 @@ impl MeshTerrain {
         self.draw_passes(pass, |p| flat.page_group(p), opaque_pipe, cutout_pipe);
     }
 
-    pub fn draw_vis_ids<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        flat: &'a crate::gfx::flat::Flat,
-    ) {
+    pub fn draw_vis_ids(&self, pass: &mut wgpu::RenderPass<'_>, flat: &crate::gfx::flat::Flat) {
         self.draw_passes(
             pass,
             |p| flat.page_group(p),
@@ -2336,11 +2332,11 @@ impl MeshTerrain {
     }
 
     fn draw_passes<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
         page_group: impl Fn(u32) -> Option<&'a wgpu::BindGroup>,
-        opaque_pipe: &'a wgpu::RenderPipeline,
-        cutout_pipe: &'a wgpu::RenderPipeline,
+        opaque_pipe: &wgpu::RenderPipeline,
+        cutout_pipe: &wgpu::RenderPipeline,
     ) {
         for (pass_kind, pipeline) in [(PASS_OPAQUE, opaque_pipe), (PASS_CUTOUT, cutout_pipe)] {
             pass.set_pipeline(pipeline);

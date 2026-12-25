@@ -63,24 +63,24 @@ pub(super) fn after_culling_pass<'e>(
 impl Renderer {
     /// Times the shader pack's passes on the GPU while `on` (the F3 overlay is open or a capture records them).
     pub fn set_pass_timing(&mut self, on: bool) {
-        self.pass_timing = on;
+        self.pass_times.enabled = on;
     }
     /// Times the parts of Horizon's own passes while `on`.
     pub fn set_pass_detail(&mut self, on: bool) {
-        self.pass_detail = on;
+        self.pass_times.detail = on;
     }
     /// Times a frame at most once per `gap` while passes are timed (the F3 overlay needs far fewer
     /// samples than a measurement).
     pub fn set_pass_timing_gap(&mut self, gap: std::time::Duration) {
-        self.pass_timing_gap = gap;
+        self.pass_times.gap = gap;
     }
     /// Keeps each timed frame's pass times for `take_timed_frames` while `on` (a capture records them).
     pub fn set_keep_timed_frames(&mut self, on: bool) {
-        self.keep_timed_frames = on;
+        self.pass_times.keep_frames = on;
     }
     /// Forgets both timers' pass times (a bench's start), so they hold only the passes that run after.
     pub fn reset_pass_times(&mut self) {
-        if let Some(own) = &mut self.own_timing {
+        if let Some(own) = &mut self.pass_times.own {
             own.clear_samples();
         }
         if let Some(Some(pack)) = Self::pass_timer(&mut self.pack_post, &mut self.external) {
@@ -90,7 +90,8 @@ impl Renderer {
     /// The frames both timers timed since the last call, without waiting on the GPU.
     pub fn take_timed_frames(&mut self) -> pack_timing::TimedFrames {
         let own = self
-            .own_timing
+            .pass_times
+            .own
             .as_mut()
             .map(pack_timing::PassTiming::take_frames)
             .unwrap_or_default();
@@ -106,23 +107,24 @@ impl Renderer {
         match (&mut self.pack_post, &mut self.external) {
             (Some((_, Some(post))), _) => {
                 let timer = &mut post.timing;
-                if timer.is_some() != self.pass_timing {
+                if timer.is_some() != self.pass_times.enabled {
                     *timer = self
-                        .pass_timing
+                        .pass_times
+                        .enabled
                         .then(|| pack_timing::PassTiming::new(&self.device, &self.queue))
                         .flatten();
                 }
                 if let Some(t) = timer {
-                    t.gap = self.pass_timing_gap;
-                    t.keep_frames(self.keep_timed_frames);
+                    t.gap = self.pass_times.gap;
+                    t.keep_frames(self.pass_times.keep_frames);
                 }
             }
             (_, Some(native)) => native.set_up_timing(external::TimingSetup {
                 device: &self.device,
                 queue: &self.queue,
-                on: self.pass_timing,
-                gap: self.pass_timing_gap,
-                keep_frames: self.keep_timed_frames,
+                on: self.pass_times.enabled,
+                gap: self.pass_times.gap,
+                keep_frames: self.pass_times.keep_frames,
             }),
             _ => {}
         }
@@ -165,21 +167,24 @@ impl Renderer {
     /// Each of Horizon's own passes with its median GPU time in milliseconds, while they are
     /// timed (`set_pass_timing`).
     pub fn own_pass_times(&self) -> Vec<(String, f32)> {
-        self.own_timing
+        self.pass_times
+            .own
             .as_ref()
             .map(pack_timing::PassTiming::medians)
             .unwrap_or_default()
     }
     /// Each of Horizon's own passes with its parts' median GPU times in milliseconds.
     pub fn own_pass_parts(&self) -> Vec<(String, Vec<(String, f32)>)> {
-        self.own_timing
+        self.pass_times
+            .own
             .as_ref()
             .map(pack_timing::PassTiming::part_medians)
             .unwrap_or_default()
     }
     /// Each counted pass's counters (medians), while detail is on and the device has them.
     pub fn own_pass_counters(&self) -> Vec<(String, pack_timing::PassCounters)> {
-        self.own_timing
+        self.pass_times
+            .own
             .as_ref()
             .map(pack_timing::PassTiming::counter_medians)
             .unwrap_or_default()
@@ -187,7 +192,8 @@ impl Renderer {
     /// Both timers' readings and this adapter, for a capture; `None` when neither has timed a pass.
     pub fn gpu_readout(&self) -> Option<pack_timing::GpuReadout> {
         let own = self
-            .own_timing
+            .pass_times
+            .own
             .as_ref()
             .map(pack_timing::PassTiming::readings)
             .filter(|r| !r.is_empty());
@@ -206,11 +212,12 @@ impl Renderer {
     }
     /// Whether dispatch parts and counters are being asked for (`set_pass_detail`).
     pub fn pass_detail(&self) -> bool {
-        self.pass_detail
+        self.pass_times.detail
     }
     /// What detail timing can show on this device; `None` without pass timing.
     pub fn pass_detail_support(&self) -> Option<pack_timing::DetailSupport> {
-        self.own_timing
+        self.pass_times
+            .own
             .as_ref()
             .map(pack_timing::PassTiming::detail_support)
     }

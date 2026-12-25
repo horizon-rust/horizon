@@ -598,8 +598,11 @@ impl Renderer {
                         self.lod_cull_next - 1
                     })
                 });
-                self.lod_tracker
-                    .record_uploaded(key, shown.is_some(), previous.is_some());
+                self.lod_transitions.tracker.record_uploaded(
+                    key,
+                    shown.is_some(),
+                    previous.is_some(),
+                );
                 self.lods.insert(
                     key,
                     Tile {
@@ -614,7 +617,7 @@ impl Renderer {
                 );
             }
             None => {
-                self.lod_tracker.remove(&key);
+                self.lod_transitions.tracker.remove(&key);
                 if let Some(previous) = previous {
                     self.release_mesh(previous.mesh);
                 }
@@ -634,7 +637,7 @@ impl Renderer {
         if let Some(copies) = &mut self.capture_copies {
             copies.forget_tile(key);
         }
-        self.lod_tracker.remove(&key);
+        self.lod_transitions.tracker.remove(&key);
         if let Some(tile) = self.lods.remove(&key) {
             self.lod_cull_free.push(tile.cull_slot);
             self.release_tile(tile);
@@ -645,8 +648,8 @@ impl Renderer {
         if let Some(copies) = &mut self.capture_copies {
             copies.clear_tiles();
         }
-        self.lod_pending = None;
-        self.lod_tracker.clear();
+        self.lod_transitions.pending = None;
+        self.lod_transitions.tracker.clear();
         for tile in std::mem::take(&mut self.lods).into_tiles() {
             self.release_tile(tile);
         }
@@ -658,7 +661,7 @@ impl Renderer {
         // `release_left` runs only from `upload_lods`, and the game stops calling that
         // once far terrain is off, so a section left here would draw its unloaded
         // column past the render distance for the rest of the renderer's life.
-        for (key, since) in std::mem::take(&mut self.lod_leaving) {
+        for (key, since) in std::mem::take(&mut self.lod_transitions.leaving) {
             if self
                 .sections
                 .find(key)
@@ -681,7 +684,8 @@ impl Renderer {
         if meshes.is_empty() && removed.is_empty() && cutout.is_none() {
             return;
         }
-        self.lod_pending
+        self.lod_transitions
+            .pending
             .get_or_insert_default()
             .add(meshes, removed, cutout);
     }
@@ -691,25 +695,35 @@ impl Renderer {
     /// sections are still fading out before they are dropped: a settled
     /// memory release should wait for them too.
     pub fn lod_batch_pending(&self) -> bool {
-        self.lod_pending.is_some() || self.lod_tracker.has_fading() || !self.lod_leaving.is_empty()
+        self.lod_transitions.pending.is_some()
+            || self.lod_transitions.tracker.has_fading()
+            || !self.lod_transitions.leaving.is_empty()
     }
 
     /// Uploads queued tile meshes for about `budget` (at least one), then,
     /// once all are in, fades them in over the tiles they replace.
     pub fn upload_lods(&mut self, budget: Duration) {
         let start = Instant::now();
-        if self.lod_pending.is_some() {
+        if self.lod_transitions.pending.is_some() {
             // Far tiles fill the arenas too: large translucent pages wait for them.
             self.shrink_gate.wait(start, super::SHRINK_SETTLE);
         }
         self.release_left(start);
-        for key in self.lod_tracker.collect_faded(&self.lods, start) {
+        for key in self
+            .lod_transitions
+            .tracker
+            .collect_faded(&self.lods, start)
+        {
             self.remove_lod(key);
         }
-        for previous in self.lod_tracker.expire_previous(&mut self.lods, start) {
+        for previous in self
+            .lod_transitions
+            .tracker
+            .expire_previous(&mut self.lods, start)
+        {
             self.release_mesh(previous);
         }
-        let Some(pending) = self.lod_pending.as_ref() else {
+        let Some(pending) = self.lod_transitions.pending.as_ref() else {
             return;
         };
         // The columns near chunks take in this job, and the tiles holding the
@@ -722,22 +736,22 @@ impl Renderer {
                 .meshes
                 .keys()
                 .filter(|key| self.lods.get(key).is_none())
-                .chain(self.lod_tracker.unshown.iter());
+                .chain(self.lod_transitions.tracker.unshown.iter());
             let around_new = ancestors_of(new);
-            let taken = TakenColumns::new(pending.cutout.as_ref(), &self.lod_cutout);
+            let taken = TakenColumns::new(pending.cutout.as_ref(), &self.lod_transitions.cutout);
             (around_new, taken)
         };
-        while let Some(pending) = &mut self.lod_pending {
+        while let Some(pending) = &mut self.lod_transitions.pending {
             // Keys meshed again keep their place; removed ones are skipped.
             let next = std::iter::from_fn(|| pending.order.pop_front())
                 .find(|key| pending.meshes.contains_key(key));
             let Some(key) = next else {
-                let pending = self.lod_pending.take().expect("pending tiles");
-                self.lod_tracker.finish_batch(
+                let pending = self.lod_transitions.pending.take().expect("pending tiles");
+                self.lod_transitions.tracker.finish_batch(
                     &mut self.lods,
                     pending.removed,
                     pending.cutout.as_ref(),
-                    &self.lod_cutout,
+                    &self.lod_transitions.cutout,
                     start,
                 );
                 if let Some(cutout) = pending.cutout {
@@ -748,7 +762,7 @@ impl Renderer {
             let mesh = pending.meshes.remove(&key).expect("pending tile");
             let keep = mesh.keep
                 || around_new.contains(&key)
-                || taken.overlaps(key, pending.cutout.as_ref(), &self.lod_cutout);
+                || taken.overlaps(key, pending.cutout.as_ref(), &self.lod_transitions.cutout);
             self.upload_lod(key, &mesh, keep);
             if start.elapsed() >= budget {
                 return;
@@ -768,15 +782,16 @@ impl Renderer {
     /// The chunk columns the resident tiles now leave out (`Lod::take_cutout`).
     /// Removed sections they no longer leave out are released.
     pub fn set_lod_cutout(&mut self, cutout: crate::fast_hash::FxHashSet<(i32, i32)>) {
-        self.lod_cutout = cutout;
+        self.lod_transitions.cutout = cutout;
         let released: Vec<_> = self
-            .lod_retiring
+            .lod_transitions
+            .retiring
             .iter()
             .copied()
-            .filter(|key| !self.lod_cutout.contains(&(key.0, key.2)))
+            .filter(|key| !self.lod_transitions.cutout.contains(&(key.0, key.2)))
             .collect();
         for key in released {
-            self.lod_retiring.remove(&key);
+            self.lod_transitions.retiring.remove(&key);
             self.leave_section(key);
         }
     }

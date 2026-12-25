@@ -129,7 +129,7 @@ impl super::Renderer {
         frame: Option<&crate::environment::Frame>,
         screen: Option<u64>,
     ) {
-        let modes = &mut self.animations.modes;
+        let modes = &mut self.animated.sprites.modes;
         // `screen_time`: a tick more while the same screen stays open, from 0 on a new one.
         modes.screen_time = match (screen, modes.screen) {
             (Some(open), Some(was)) if open == was => modes.screen_time + 1,

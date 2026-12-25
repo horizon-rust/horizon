@@ -37,8 +37,8 @@ impl Renderer {
         if lights_changed {
             self.light_revision += 1;
         }
-        if !self.lod_retiring.is_empty() {
-            self.lod_retiring.remove(&key);
+        if !self.lod_transitions.retiring.is_empty() {
+            self.lod_transitions.retiring.remove(&key);
         }
         let was_resident = self.sections.contains(key);
         self.shrink_gate.mesh_arrived(Instant::now(), was_resident);
@@ -46,7 +46,7 @@ impl Renderer {
             Some(old) => old.fading,
             None if !self.lods.is_empty() => {
                 let now = std::time::Instant::now();
-                self.newest_lod_fade = Some(now);
+                self.lod_transitions.newest_fade = Some(now);
                 Some(now)
             }
             None => None,

@@ -470,7 +470,7 @@ impl Renderer {
             },
             sections,
             tiles,
-            lod_cutout: self.lod_cutout.iter().copied().collect(),
+            lod_cutout: self.lod_transitions.cutout.iter().copied().collect(),
             celestial: Vec::new(),
         };
         let mut out = BufWriter::new(File::create(dir.join("scene.json"))?);

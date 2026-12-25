@@ -966,11 +966,11 @@ pub(super) struct AdditiveTargets<'a> {
     pub(super) world_group: &'a wgpu::BindGroup,
 }
 
-impl<'a> AdditiveTargets<'a> {
+impl AdditiveTargets<'_> {
     /// Draw the selected classic additive runs (`particles_only`) from `entity_buffer`.
     pub(super) fn draw(
         &self,
-        pass: &mut wgpu::RenderPass<'a>,
+        pass: &mut wgpu::RenderPass<'_>,
         additive: &[Vertex],
         particles_only: bool,
         world_quads: u32,

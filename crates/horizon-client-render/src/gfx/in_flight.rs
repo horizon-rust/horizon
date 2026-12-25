@@ -69,7 +69,7 @@ impl Renderer {
             timer.collect(&self.device, &mut self.gpu_times);
         }
         self.pack_timing_submitted();
-        if let Some(timer) = &mut self.own_timing {
+        if let Some(timer) = &mut self.pass_times.own {
             timer.submitted(&self.queue);
         }
         if unpaced && let Some(submission) = submission {

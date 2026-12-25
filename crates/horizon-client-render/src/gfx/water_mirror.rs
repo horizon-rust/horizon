@@ -35,10 +35,10 @@ impl Renderer {
             );
             // Without the room for its targets (#13624) water draws without the reflection;
             // the old ones go first, and that size is not tried again.
-            if self.mirror.as_ref().is_none_or(|m| m.size != size)
-                && self.mirror_no_room != Some(size)
+            if self.mirror.target.as_ref().is_none_or(|m| m.size != size)
+                && self.mirror.no_room != Some(size)
             {
-                self.mirror = None;
+                self.mirror.target = None;
                 let target = |label: &'static str, format, usage| {
                     self.device
                         .create_texture(&wgpu::TextureDescriptor {
@@ -58,7 +58,7 @@ impl Renderer {
                         })
                         .create_view(&Default::default())
                 };
-                self.mirror =
+                self.mirror.target =
                     frame_targets::made(&self.device, frame_targets::Kind::Mirror, || {
                         MirrorTarget {
                             size,
@@ -75,9 +75,9 @@ impl Renderer {
                             ),
                         }
                     });
-                self.mirror_no_room = self.mirror.is_none().then_some(size);
+                self.mirror.no_room = self.mirror.target.is_none().then_some(size);
             }
-            if let Some(mirror) = &self.mirror {
+            if let Some(mirror) = &self.mirror.target {
                 // Mirrored about y = `plane` (camera-relative).
                 let plane = plane - frame.camera.y as f32;
                 let inverse_view = view::mirror_inverse_view(globals.inverse_view, plane);
@@ -102,7 +102,7 @@ impl Renderer {
                 };
                 self.uploads.buffer(
                     encoder,
-                    &self.mirror_globals,
+                    &self.mirror.globals,
                     0,
                     bytemuck::bytes_of(&mirror_globals),
                 );
@@ -112,7 +112,8 @@ impl Renderer {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Water mirror"),
                     timestamp_writes: self
-                        .own_timing
+                        .pass_times
+                        .own
                         .as_mut()
                         .and_then(|t| t.writes("Water mirror")),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -134,9 +135,9 @@ impl Renderer {
                     }),
                     ..Default::default()
                 });
-                pass.set_bind_group(0, &self.mirror_group, &[]);
+                pass.set_bind_group(0, &self.mirror.group, &[]);
                 if sky_visible && frame.skybox {
-                    pass.set_pipeline(&self.sky);
+                    pass.set_pipeline(&self.sky.mirror);
                     pass.draw(0..3, 0..1);
                 }
                 // The solid terrain: phase 1 plus phase 2's mirror copy (above the water plane),
@@ -149,7 +150,7 @@ impl Renderer {
                     flat.draw(&mut pass, &flat.calls[..flat.phase1_calls], vertices);
                     flat.draw(&mut pass, &flat.mirror_calls, vertices);
                 } else {
-                    pass.set_pipeline(&self.solid_mirror);
+                    pass.set_pipeline(&self.mirror.solid);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_vertex_buffer(1, self.instances.slice(..));
                     self.draw_solid_sections(&mut pass, &self.indirect, 0, 0, solid_draws);

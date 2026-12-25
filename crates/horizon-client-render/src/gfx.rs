@@ -2114,6 +2114,209 @@ pub struct RendererOptions<'a> {
     pub display: DisplayReading,
 }
 
+struct SkyResources {
+    mirror: wgpu::RenderPipeline,
+    /// The main sky without the sunrise fan, which `sunrise_pipeline` draws as
+    /// geometry over it. The mirror keeps `mirror`: its per-pixel fan is cheap at
+    /// the reflection's size and needs no second projection.
+    base: wgpu::RenderPipeline,
+    /// Depth-tested (`CompareFunction::Equal` at reversed-Z `z = 0.0`) variants
+    /// drawn after solid terrain so occluded sky pixels are skipped by early-Z.
+    base_after_solid: wgpu::RenderPipeline,
+    sunrise_pipeline: wgpu::RenderPipeline,
+    sunrise_after_solid: wgpu::RenderPipeline,
+    sunrise_buffer: wgpu::Buffer,
+    dark_disc: wgpu::RenderPipeline,
+    dark_disc_after_solid: wgpu::RenderPipeline,
+    /// The packs' `core/sky` and `core/stars`, drawn in place of the native sky and stars.
+    core: Option<core_sky::CoreSky>,
+    celestial: celestial::Celestial,
+    /// Depth-equal (`CompareFunction::Equal` at reversed-Z `z = 0.0`) celestial
+    /// pipelines and far-plane-pinned globals for drawing sun, moon and End sky
+    /// after solid terrain.
+    celestial_after_solid: celestial::Celestial,
+    celestial_after_solid_globals: wgpu::Buffer,
+    celestial_after_solid_group: wgpu::BindGroup,
+    celestial_buffer: wgpu::Buffer,
+    celestial_scratch: Vec<Vertex>,
+    mod_celestial: Option<mod_celestial::Layer>,
+    end_sky: end_sky::EndSky,
+    stars: stars::Stars,
+    /// Custom sky layers (`crate::custom_sky`), and the frame's from the game.
+    custom: custom_sky::CustomSky,
+    custom_draws: Vec<crate::custom_sky::Draw>,
+    panorama: panorama::Panorama,
+}
+
+struct LineResources {
+    outline_pipeline: wgpu::RenderPipeline,
+    secondary: wgpu::RenderPipeline,
+    /// A resource pack's `core/rendertype_lines`, which draws the block outline in their place.
+    core: Option<core_lines::CoreLines>,
+    /// Gizmo lines: opaque ones (`RenderTypes.lines`, which writes depth),
+    /// translucent ones (`RenderTypes.linesTranslucentNoDepthWrite`) and the
+    /// always-on-top ones.
+    opaque: wgpu::RenderPipeline,
+    translucent: wgpu::RenderPipeline,
+    on_top: wgpu::RenderPipeline,
+    debug_crosshair: Option<wgpu::RenderPipeline>,
+    /// The debug crosshair and the first-person hand in `overlay_format`, where it isn't the
+    /// frame's.
+    overlay_crosshair: Option<wgpu::RenderPipeline>,
+    buffer: wgpu::Buffer,
+    capacity: u64,
+    /// The terrain resources with the debug crosshair's projection
+    /// (`crosshair_globals`).
+    crosshair_group: wgpu::BindGroup,
+    crosshair_globals: wgpu::Buffer,
+    outline: wgpu::Buffer,
+    /// Camera-relative selection outline vertices, retained between frames.
+    outline_edges_scratch: Vec<[f32; 6]>,
+    /// Selection outline line vertices, retained between frames.
+    outline_lines_scratch: Vec<[f32; 8]>,
+    /// Debug line vertices, retained between frames.
+    scratch: Vec<[f32; 8]>,
+}
+
+struct FeaturePipelines {
+    overlay_hand: Option<wgpu::RenderPipeline>,
+    entity: wgpu::RenderPipeline,
+    crumbling: wgpu::RenderPipeline,
+    shadow_blob: wgpu::RenderPipeline,
+    translucent_item: wgpu::RenderPipeline,
+    /// `RenderPipelines.WATER_MASK`: depth writes only, no colour.
+    water_mask: wgpu::RenderPipeline,
+    additive: wgpu::RenderPipeline,
+    dragon_rays: wgpu::RenderPipeline,
+    /// `RenderPipelines.ENERGY_SWIRL`: additive, unlit, the sprite repeated within itself.
+    energy_swirl: wgpu::RenderPipeline,
+    lightning: wgpu::RenderPipeline,
+    see_through: wgpu::RenderPipeline,
+    /// `see_through` over a Java shader pack's picture: the hand's depth hides it.
+    see_through_over_pack: wgpu::RenderPipeline,
+    text_polygon_offset: wgpu::RenderPipeline,
+    world_text: wgpu::RenderPipeline,
+}
+
+struct CloudResources {
+    pipeline: wgpu::RenderPipeline,
+    mesh: crate::clouds::Mesh,
+    instances: wgpu::Buffer,
+    /// The clouds' entity vertices, while a shader pack draws them.
+    vertices: Option<wgpu::Buffer>,
+    rebuild: crate::clouds::Rebuild,
+    uniform: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    /// Set 1 of the cloud pipeline, for a shader pack's `gbuffers_clouds`.
+    bindings: wgpu::BindGroupLayout,
+}
+
+struct BorderResources {
+    /// `RenderPipelines.WORLD_BORDER` and its buffers.
+    pipeline: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+    vertices: wgpu::Buffer,
+    /// The world border's vertices go up on the next frame that draws it, rebuilt or not.
+    stale: bool,
+}
+
+struct ScreenResources {
+    /// Screen effects: alpha-blended, then vignette (`dst * (1 - src)`)
+    /// pipelines, each for every sampling (index `blend * 4 + sampling`).
+    pipelines: [wgpu::RenderPipeline; 8],
+    buffer: wgpu::Buffer,
+    capacity: u64,
+    /// Screen effect vertices, retained between frames.
+    vertices: Vec<crate::screen_effects::ScreenVertex>,
+}
+
+struct StaticEntities {
+    pipeline: wgpu::RenderPipeline,
+    /// The same, blending: for the sections holding sign text.
+    text_pipeline: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+    transform: wgpu::Buffer,
+    camera: Option<DVec3>,
+    catalog_revision: u64,
+    frame_stats: StaticCacheFrameStats,
+    sections: HashMap<[i32; 3], GpuStaticEntitySection>,
+    pool: StaticEntityBufferPool,
+    indices: wgpu::Buffer,
+    index_quads: u32,
+}
+
+struct PreparedDraws {
+    /// Generation-owned prepared model geometry. World block entities instance it
+    /// when the draw is not kept, spinning, or claimed by a shader pack.
+    models: Option<PreparedModels>,
+    draws: Vec<PreparedModelDraw>,
+    /// The blocks staged for this frame (`stage_block_instances`), and what draws them.
+    block_instances: BlockInstances,
+    block_draws: Option<block_instances::BlockDraws>,
+    /// Ordinary-stream cuts for `draws`, filled once per frame.
+    cuts: Vec<u32>,
+    ranges: Vec<prepared_model::OrderedSpan>,
+    instance_buffer: wgpu::Buffer,
+    instance_capacity: u64,
+}
+
+#[derive(Default)]
+struct PassTimers {
+    /// Time the shader pack's passes on the GPU (F3, or a capture made with `--gpu`).
+    enabled: bool,
+    /// Times the parts of passes too (`set_pass_detail`).
+    detail: bool,
+    /// Least time between timed frames (`set_pass_timing_gap`).
+    gap: std::time::Duration,
+    /// Whether the timers keep every timed frame for `take_timed_frames`.
+    keep_frames: bool,
+    /// Times Horizon's own passes on the GPU, as `enabled` does (`own_pass_times`).
+    own: Option<pack_timing::PassTiming>,
+}
+
+struct MirrorResources {
+    /// The water mirror: its solid terrain pipeline, its camera's globals and their group,
+    /// and its targets once drawn.
+    solid: wgpu::RenderPipeline,
+    globals: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    target: Option<MirrorTarget>,
+    /// The size the mirror's targets had no room at (#13624): not tried again there.
+    no_room: Option<[u32; 2]>,
+}
+
+struct TerrainAnimations {
+    sprites: animate::SpriteAnimator,
+    /// Per block-sprite layer: whether any texel (including animated frames) has
+    /// alpha > 252 (`> 0.99`, OIT's `OIT_FULLY_OPAQUE_ALPHA` threshold).
+    has_opaque_alpha: Vec<bool>,
+    materials: material_animate::MaterialAnimations,
+    active_layers: Vec<u64>,
+    tick: AnimatedTickCache,
+    last_hud_tick: Option<u64>,
+}
+
+#[derive(Default)]
+struct LodTransitions {
+    /// The chunk columns the resident tiles leave out (`Lod::take_cutout`):
+    /// their sections are drawn even past the render distance, so terrain
+    /// leaving it never opens a hole before the tiles fill it in.
+    cutout: crate::fast_hash::FxHashSet<(i32, i32)>,
+    /// Removed sections of `cutout` columns, released once tiles cover them.
+    retiring: crate::fast_hash::FxHashSet<SectionKey>,
+    /// Removed sections fading out over far terrain (`leave_section`).
+    leaving: Vec<(SectionKey, std::time::Instant)>,
+    /// Finished tile meshes `upload_lods` has yet to upload.
+    pending: Option<lod::Pending>,
+    /// Tracks dying, stand-in, and unshown far tiles so calm frames
+    /// (`upload_lods`) avoid scanning `lods`.
+    tracker: lod::LodTracker,
+    /// When a section last began to fade in over far terrain (`SectionGpu::fading`), for the
+    /// same shortcut.
+    newest_fade: Option<std::time::Instant>,
+}
+
 pub struct Renderer {
     /// The last frame's world warp (`Frame::world_warp`), for culls made outside its draw.
     world_warp: Option<WorldWarp>,
@@ -2233,30 +2436,13 @@ pub struct Renderer {
     /// check its records (`check_gpu_records`).
     #[cfg(debug_assertions)]
     gpu_checks: u32,
-    sky: wgpu::RenderPipeline,
-    /// The main sky without the sunrise fan, which `sunrise_pipeline` draws as
-    /// geometry over it. The mirror keeps `sky`: its per-pixel fan is cheap at
-    /// the reflection's size and needs no second projection.
-    sky_base: wgpu::RenderPipeline,
-    /// Depth-tested (`CompareFunction::Equal` at reversed-Z `z = 0.0`) variants
-    /// drawn after solid terrain so occluded sky pixels are skipped by early-Z.
-    sky_base_after_solid: wgpu::RenderPipeline,
-    sunrise_pipeline: wgpu::RenderPipeline,
-    sunrise_after_solid: wgpu::RenderPipeline,
-    sunrise_buffer: wgpu::Buffer,
-    dark_disc: wgpu::RenderPipeline,
-    dark_disc_after_solid: wgpu::RenderPipeline,
+    sky: SkyResources,
     /// Clears the world pass's depth to the far plane so the first-person hand draws in the
     /// same pass (`hand_in_world`), as the hand's own pass would clear it.
     depth_reset: wgpu::RenderPipeline,
-    lines: wgpu::RenderPipeline,
-    lines_secondary: wgpu::RenderPipeline,
-    /// A resource pack's `core/rendertype_lines`, which draws the block outline in their place.
-    core_lines: Option<core_lines::CoreLines>,
+    lines: LineResources,
     core_text: Option<core_text::CoreText>,
     core_models: Option<core_models::World>,
-    /// The packs' `core/sky` and `core/stars`, drawn in place of the native sky and stars.
-    core_sky: Option<core_sky::CoreSky>,
     /// A pack's `core/position_tex_color` on the underwater overlay, drawn in place of the
     /// native one.
     core_water: Option<core_water::CoreWater>,
@@ -2267,129 +2453,37 @@ pub struct Renderer {
     /// Whether the CPU built the lightmap texture last: the pack's shader
     /// redraws over a fullbright's CPU build even with unchanged inputs.
     lightmap_from_cpu: bool,
-    /// Gizmo lines: opaque ones (`RenderTypes.lines`, which writes depth),
-    /// translucent ones (`RenderTypes.linesTranslucentNoDepthWrite`) and the
-    /// always-on-top ones.
-    debug_lines_opaque: wgpu::RenderPipeline,
-    debug_lines: wgpu::RenderPipeline,
-    debug_lines_on_top: wgpu::RenderPipeline,
-    debug_crosshair: Option<wgpu::RenderPipeline>,
-    /// The debug crosshair and the first-person hand in `overlay_format`, where it isn't the
-    /// frame's.
-    overlay_crosshair: Option<wgpu::RenderPipeline>,
-    overlay_hand: Option<wgpu::RenderPipeline>,
-    debug_line_buffer: wgpu::Buffer,
-    debug_line_capacity: u64,
-    /// The terrain resources with the debug crosshair's projection
-    /// (`crosshair_globals`).
-    crosshair_group: wgpu::BindGroup,
-    crosshair_globals: wgpu::Buffer,
-    /// The water mirror: its solid terrain pipeline, its camera's globals and their group,
-    /// and its targets once drawn.
-    solid_mirror: wgpu::RenderPipeline,
-    mirror_globals: wgpu::Buffer,
-    mirror_group: wgpu::BindGroup,
-    mirror: Option<MirrorTarget>,
-    /// The size the mirror's targets had no room at (#13624): not tried again there.
-    mirror_no_room: Option<[u32; 2]>,
+    feature_pipelines: FeaturePipelines,
+    mirror: MirrorResources,
     /// Native mods' world views' targets and pipelines, and the largest side the device gives one.
     world_views: world_views::Kept,
     world_view_side: u32,
     /// A panorama capture in progress (`cube_capture`).
     cube: cube_capture::Job,
-    entity_pipeline: wgpu::RenderPipeline,
-    static_entity_pipeline: wgpu::RenderPipeline,
-    /// The same, blending: for the sections holding sign text.
-    static_text_pipeline: wgpu::RenderPipeline,
-    static_entity_group: wgpu::BindGroup,
-    static_entity_transform: wgpu::Buffer,
-    static_entity_camera: Option<DVec3>,
-    static_entity_catalog_revision: u64,
-    static_entity_frame_stats: StaticCacheFrameStats,
+    static_entities: StaticEntities,
     weather: weather::Weather,
-    crumbling_pipeline: wgpu::RenderPipeline,
-    shadow_blob_pipeline: wgpu::RenderPipeline,
-    translucent_item_pipeline: wgpu::RenderPipeline,
-    /// `RenderPipelines.WATER_MASK`: depth writes only, no colour.
-    water_mask_pipeline: wgpu::RenderPipeline,
-    cloud_pipeline: wgpu::RenderPipeline,
-    cloud_mesh: crate::clouds::Mesh,
-    cloud_instances: wgpu::Buffer,
-    /// The clouds' entity vertices, while a shader pack draws them.
-    cloud_vertices: Option<wgpu::Buffer>,
-    cloud_rebuild: crate::clouds::Rebuild,
-    cloud_uniform: wgpu::Buffer,
-    cloud_group: wgpu::BindGroup,
-    additive_pipeline: wgpu::RenderPipeline,
-    dragon_rays_pipeline: wgpu::RenderPipeline,
-    /// `RenderPipelines.ENERGY_SWIRL`: additive, unlit, the sprite repeated within itself.
-    energy_swirl_pipeline: wgpu::RenderPipeline,
-    lightning_pipeline: wgpu::RenderPipeline,
+    clouds: CloudResources,
     lightning: lightning::Renderer,
-    see_through_pipeline: wgpu::RenderPipeline,
-    /// `see_through_pipeline` over a Java shader pack's picture: the hand's depth hides it.
-    see_through_over_pack_pipeline: wgpu::RenderPipeline,
     /// Native mods' world primitives (`Frame::world_primitives`).
     world_primitives: world_primitives::WorldPrimitives,
     /// What draws them over a Java shader pack's picture, made with the first such frame.
     pack_primitives: Option<pack_primitives::PackPrimitives>,
-    text_polygon_offset_pipeline: wgpu::RenderPipeline,
-    world_text_pipeline: wgpu::RenderPipeline,
     fluid_pipeline: wgpu::RenderPipeline,
     terrain_model_pipelines: [wgpu::RenderPipeline; 4],
-    celestial: celestial::Celestial,
-    /// Depth-equal (`CompareFunction::Equal` at reversed-Z `z = 0.0`) celestial
-    /// pipelines and far-plane-pinned globals for drawing sun, moon and End sky
-    /// after solid terrain.
-    celestial_after_solid: celestial::Celestial,
-    celestial_after_solid_globals: wgpu::Buffer,
-    celestial_after_solid_group: wgpu::BindGroup,
-    celestial_buffer: wgpu::Buffer,
-    celestial_scratch: Vec<Vertex>,
-    mod_celestial: Option<mod_celestial::Layer>,
-    end_sky: end_sky::EndSky,
-    stars: stars::Stars,
-    /// Custom sky layers (`crate::custom_sky`), and the frame's from the game.
-    custom_sky: custom_sky::CustomSky,
-    custom_sky_draws: Vec<crate::custom_sky::Draw>,
     /// The glowing entities' outline (`LevelRenderer.entityOutlineTarget`).
     entity_outline: entity_outline::EntityOutline,
-    panorama: panorama::Panorama,
-    /// `RenderPipelines.WORLD_BORDER` and its buffers.
-    border_pipeline: wgpu::RenderPipeline,
-    border_group: wgpu::BindGroup,
-    border_uniform: wgpu::Buffer,
-    border_vertices: wgpu::Buffer,
-    /// Screen effects: alpha-blended, then vignette (`dst * (1 - src)`)
-    /// pipelines, each for every sampling (index `blend * 4 + sampling`).
-    screen_pipelines: [wgpu::RenderPipeline; 8],
-    screen_buffer: wgpu::Buffer,
-    screen_capacity: u64,
+    border: BorderResources,
+    screen: ScreenResources,
     entity_group: wgpu::BindGroup,
     /// The layout of `entity_group`, for the native shadow pass.
     entity_bindings: wgpu::BindGroupLayout,
     entity_dynamic: entity_batch::EntityDynamicTextures,
-    /// Generation-owned prepared model geometry. World block entities instance it
-    /// when the draw is not kept, spinning, or claimed by a shader pack.
-    prepared_models: Option<PreparedModels>,
-    prepared_draws: Vec<PreparedModelDraw>,
-    /// The blocks staged for this frame (`stage_block_instances`), and what draws them.
-    block_instances: BlockInstances,
-    block_draws: Option<block_instances::BlockDraws>,
-    /// Ordinary-stream cuts for `prepared_draws`, filled once per frame.
-    prepared_cuts: Vec<u32>,
-    prepared_ranges: Vec<prepared_model::OrderedSpan>,
-    prepared_instance_buffer: wgpu::Buffer,
-    prepared_instance_capacity: u64,
+    prepared: PreparedDraws,
     /// The entity resources with the hand's projection (`hand_globals`).
     hand_group: wgpu::BindGroup,
     hand_globals: wgpu::Buffer,
     entity_buffer: wgpu::Buffer,
     entity_capacity: u64,
-    static_entity_sections: HashMap<[i32; 3], GpuStaticEntitySection>,
-    static_entity_pool: StaticEntityBufferPool,
-    static_entity_indices: wgpu::Buffer,
-    static_entity_index_quads: u32,
     entity_batch: EntityBatch,
     /// Ordinary entity models posed on the GPU; `None` without compute shaders.
     entity_skin: Option<entity_skin::EntitySkin>,
@@ -2448,14 +2542,7 @@ pub struct Renderer {
     max_anisotropy: u16,
     lightmap_view: wgpu::TextureView,
     lightmap_sampler: wgpu::Sampler,
-    animations: animate::SpriteAnimator,
-    /// Per block-sprite layer: whether any texel (including animated frames) has
-    /// alpha > 252 (`> 0.99`, OIT's `OIT_FULLY_OPAQUE_ALPHA` threshold).
-    sprite_has_opaque_alpha: Vec<bool>,
-    material_animations: material_animate::MaterialAnimations,
-    active_animated_layers: Vec<u64>,
-    animated_tick: AnimatedTickCache,
-    last_hud_animated_tick: Option<u64>,
+    animated: TerrainAnimations,
     uploads: upload::Uploads,
     /// Section meshes are staged through their own belt into
     /// `section_copies`, which the next frame records its commands after:
@@ -2480,8 +2567,6 @@ pub struct Renderer {
     handed_off: bool,
     /// That frame's atlas patches, uploaded again where the submit thread gave it up.
     handed_patches: Vec<crate::font::Patch>,
-    /// The world border's vertices go up on the next frame that draws it, rebuilt or not.
-    border_stale: bool,
     sprite_minimum_size: u32,
     /// Each sprite layer's own side, before the arrays scaled it up (`mipmap::Settings::native_size`).
     sprite_native: Vec<u32>,
@@ -2491,7 +2576,6 @@ pub struct Renderer {
     index_quads: u32,
     instances: wgpu::Buffer,
     instance_capacity: u64,
-    outline: wgpu::Buffer,
     /// `None` while it has no room at the window's size (`remake_depth`): window frames are
     /// skipped until it does.
     depth: Option<wgpu::TextureView>,
@@ -2501,19 +2585,7 @@ pub struct Renderer {
     /// free, and the next never used.
     lod_cull_free: Vec<u32>,
     lod_cull_next: u32,
-    /// The chunk columns the resident tiles leave out (`Lod::take_cutout`):
-    /// their sections are drawn even past the render distance, so terrain
-    /// leaving it never opens a hole before the tiles fill it in.
-    lod_cutout: crate::fast_hash::FxHashSet<(i32, i32)>,
-    /// Removed sections of `lod_cutout` columns, released once tiles cover them.
-    lod_retiring: crate::fast_hash::FxHashSet<SectionKey>,
-    /// Removed sections fading out over far terrain (`leave_section`).
-    lod_leaving: Vec<(SectionKey, std::time::Instant)>,
-    /// Finished tile meshes `upload_lods` has yet to upload.
-    lod_pending: Option<lod::Pending>,
-    /// Tracks dying, stand-in, and unshown far tiles so calm frames
-    /// (`upload_lods`) avoid scanning `lods`.
-    lod_tracker: lod::LodTracker,
+    lod_transitions: LodTransitions,
     detail_columns: FxHashMap<(i32, i32), SectionMask>,
     /// Bumped whenever a column becomes or stops being complete.
     detail_revision: u64,
@@ -2594,9 +2666,6 @@ pub struct Renderer {
     /// When `section_uploaded` last gained a section: once the fade time has passed since,
     /// every section is whole and frames skip the per-section lookups.
     newest_upload: Option<std::time::Instant>,
-    /// When a section last began to fade in over far terrain (`SectionGpu::fading`), for the
-    /// same shortcut.
-    newest_lod_fade: Option<std::time::Instant>,
     /// Changes whenever `block_entities` does (unique across renderers).
     block_entity_revision: u64,
     /// The light sources of each section and their revision, for `block_light`.
@@ -2657,20 +2726,9 @@ pub struct Renderer {
     pack_loads: u32,
     /// The motion guide of a pack with `[motion]` (`Capabilities::motion`), made on its first frame.
     motion_guide: Option<motion_guide::MotionGuide>,
-    /// Time the shader pack's passes on the GPU (F3, or a capture made with `--gpu`).
-    pass_timing: bool,
-    /// Times the parts of passes too (`set_pass_detail`).
-    pass_detail: bool,
-    /// Least time between timed frames (`set_pass_timing_gap`).
-    pass_timing_gap: std::time::Duration,
-    /// Whether the timers keep every timed frame for `take_timed_frames`.
-    keep_timed_frames: bool,
-    /// Times Horizon's own passes on the GPU, as `pass_timing` does (`own_pass_times`).
-    own_timing: Option<pack_timing::PassTiming>,
+    pass_times: PassTimers,
     /// The entity vertices Horizon draws itself while a shader pack draws the others.
     pack_entity_rest: Vec<Vertex>,
-    /// Set 1 of the cloud pipeline, for a shader pack's `gbuffers_clouds`.
-    cloud_bindings: wgpu::BindGroupLayout,
     /// Rain and snow handed to a shader pack's `gbuffers_weather`, once a pack draws them.
     pack_weather: Option<pack_weather::PackWeather>,
     /// The block sprites as one atlas, while a shader pack is loaded.
@@ -2686,14 +2744,6 @@ pub struct Renderer {
     pub separate_ao: bool,
     /// Shader-pack terrain pages used by post processing, retained between frames.
     pack_pages: Vec<pack_post::TerrainPage>,
-    /// Camera-relative selection outline vertices, retained between frames.
-    outline_edges_scratch: Vec<[f32; 6]>,
-    /// Selection outline line vertices, retained between frames.
-    outline_lines_scratch: Vec<[f32; 8]>,
-    /// Debug line vertices, retained between frames.
-    debug_lines_scratch: Vec<[f32; 8]>,
-    /// Screen effect vertices, retained between frames.
-    screen_vertices_scratch: Vec<crate::screen_effects::ScreenVertex>,
     /// LOD leaving chunk columns, retained between frames.
     lod_leaving_scratch: crate::fast_hash::FxHashSet<(i32, i32)>,
     /// Shadow visible boxed sections, retained between frames.
@@ -3532,7 +3582,7 @@ impl Renderer {
         ranges: Vec<Option<(u32, u32)>>,
     ) -> Result<()> {
         if vertices.is_empty() {
-            self.prepared_models = None;
+            self.prepared.models = None;
             return Ok(());
         }
         let next = PreparedModels::create(
@@ -3544,20 +3594,21 @@ impl Renderer {
             vertices,
             ranges,
         )?;
-        self.prepared_models = Some(next);
+        self.prepared.models = Some(next);
         Ok(())
     }
 
     /// The uploaded generation, when a prepared buffer is resident.
     pub fn prepared_generation(&self) -> Option<u64> {
-        self.prepared_models
+        self.prepared
+            .models
             .as_ref()
             .map(|models| models.generation())
     }
 
     /// Hand off this frame's draws in entity-stream order, returning the previous allocation.
     pub fn stage_prepared_draws(&mut self, draws: &mut Vec<PreparedModelDraw>) {
-        std::mem::swap(&mut self.prepared_draws, draws);
+        std::mem::swap(&mut self.prepared.draws, draws);
         draws.clear();
     }
 
@@ -3575,7 +3626,7 @@ impl Renderer {
     /// This frame's blocks drawn as instances, their runs among the prepared draws. Leaves
     /// `blocks` with an earlier frame's room.
     pub fn stage_block_instances(&mut self, blocks: &mut BlockInstances) {
-        std::mem::swap(&mut self.block_instances, blocks);
+        std::mem::swap(&mut self.prepared.block_instances, blocks);
     }
 
     /// How many of `incoming` copies still fit after `already` are staged.
@@ -3588,9 +3639,9 @@ impl Renderer {
     }
 
     fn finish_prepared_frame(&mut self) {
-        prepared_model::finish_staged(&mut self.prepared_draws);
-        self.prepared_cuts.clear();
-        self.prepared_ranges.clear();
+        prepared_model::finish_staged(&mut self.prepared.draws);
+        self.prepared.cuts.clear();
+        self.prepared.ranges.clear();
     }
 
     /// The window whose surface was configured, including a replacement at startup.
@@ -3819,7 +3870,7 @@ impl Renderer {
         );
         let parallel = reuse::side_by_side(&device);
         let pipelines_step = crate::spans::startup::step("renderer.pipelines_textures");
-        let shown_panorama = previous.map(|renderer| &renderer.panorama);
+        let shown_panorama = previous.map(|renderer| &renderer.sky.panorama);
         let terrain_step = crate::spans::startup::step("renderer.terrain_pipelines");
         let gpu_timer = timing::GpuTimer::new(&device, &queue);
         let shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -6017,91 +6068,123 @@ impl Renderer {
             visbuf,
             mesh_terrain,
             mesh_oom_fallback_frames: 0,
-            sky,
-            sky_base,
-            sky_base_after_solid,
-            sunrise_pipeline,
-            sunrise_after_solid,
-            sunrise_buffer,
-            dark_disc,
-            dark_disc_after_solid,
+            sky: SkyResources {
+                mirror: sky,
+                base: sky_base,
+                base_after_solid: sky_base_after_solid,
+                sunrise_pipeline,
+                sunrise_after_solid,
+                sunrise_buffer,
+                dark_disc,
+                dark_disc_after_solid,
+                celestial,
+                celestial_after_solid,
+                celestial_after_solid_globals,
+                celestial_after_solid_group,
+                celestial_buffer,
+                celestial_scratch: Vec::new(),
+                mod_celestial,
+                end_sky: end_sky::EndSky::default(),
+                stars,
+                custom: custom_sky,
+                custom_draws: Vec::new(),
+                panorama,
+                core: None,
+            },
             depth_reset,
-            lines,
-            lines_secondary,
-            core_lines: None,
+            lines: LineResources {
+                outline_pipeline: lines,
+                secondary: lines_secondary,
+                core: None,
+                opaque: debug_lines_opaque,
+                translucent: debug_lines,
+                on_top: debug_lines_on_top,
+                debug_crosshair,
+                overlay_crosshair,
+                buffer: debug_line_buffer,
+                capacity: 4096,
+                crosshair_group,
+                crosshair_globals,
+                outline,
+                outline_edges_scratch: Vec::new(),
+                outline_lines_scratch: Vec::new(),
+                scratch: Vec::new(),
+            },
             core_text: None,
             core_models: None,
-            core_sky: None,
             core_water: None,
             pack_lightmap: None,
             light_palettes: None,
             lightmap_from_cpu: false,
-            debug_lines_opaque,
-            debug_lines,
-            debug_lines_on_top,
-            debug_crosshair,
-            overlay_crosshair,
-            overlay_hand,
-            debug_line_buffer,
-            debug_line_capacity: 4096,
-            crosshair_group,
-            crosshair_globals,
-            solid_mirror,
-            mirror_globals,
-            mirror_group,
-            mirror: None,
-            mirror_no_room: None,
+            feature_pipelines: FeaturePipelines {
+                entity: entity_pipeline,
+                crumbling: crumbling_pipeline,
+                shadow_blob: shadow_blob_pipeline,
+                translucent_item: translucent_item_pipeline,
+                water_mask: water_mask_pipeline,
+                additive: additive_pipeline,
+                dragon_rays: dragon_rays_pipeline,
+                energy_swirl: energy_swirl_pipeline,
+                lightning: lightning_pipeline,
+                see_through: see_through_pipeline,
+                see_through_over_pack: see_through_over_pack_pipeline,
+                text_polygon_offset: text_polygon_offset_pipeline,
+                world_text: world_text_pipeline,
+                overlay_hand,
+            },
+            mirror: MirrorResources {
+                solid: solid_mirror,
+                globals: mirror_globals,
+                group: mirror_group,
+                target: None,
+                no_room: None,
+            },
             world_views: views,
             world_view_side: max_side,
             cube: Default::default(),
-            entity_pipeline,
-            static_entity_pipeline,
-            static_text_pipeline,
+            static_entities: StaticEntities {
+                pipeline: static_entity_pipeline,
+                text_pipeline: static_text_pipeline,
+                group: static_entity_group,
+                transform: static_entity_transform,
+                camera: None,
+                catalog_revision: 0,
+                frame_stats: Default::default(),
+                sections: HashMap::default(),
+                pool: StaticEntityBufferPool::default(),
+                indices: static_entity_indices,
+                index_quads: static_entity_index_quads,
+            },
             weather,
-            crumbling_pipeline,
-            shadow_blob_pipeline,
-            translucent_item_pipeline,
-            water_mask_pipeline,
-            cloud_pipeline,
-            cloud_mesh: Default::default(),
-            cloud_instances,
-            cloud_vertices: None,
-            cloud_rebuild: Default::default(),
-            cloud_uniform,
-            cloud_group,
-            additive_pipeline,
-            dragon_rays_pipeline,
-            energy_swirl_pipeline,
-            lightning_pipeline,
+            clouds: CloudResources {
+                pipeline: cloud_pipeline,
+                mesh: Default::default(),
+                instances: cloud_instances,
+                vertices: None,
+                rebuild: Default::default(),
+                uniform: cloud_uniform,
+                group: cloud_group,
+                bindings: cloud_bindings,
+            },
             lightning: lightning::Renderer::new(),
-            see_through_pipeline,
-            see_through_over_pack_pipeline,
             world_primitives,
             pack_primitives: None,
-            text_polygon_offset_pipeline,
-            world_text_pipeline,
             fluid_pipeline,
             terrain_model_pipelines,
-            celestial,
-            celestial_after_solid,
-            celestial_after_solid_globals,
-            celestial_after_solid_group,
-            celestial_buffer,
-            celestial_scratch: Vec::new(),
-            mod_celestial,
-            end_sky: end_sky::EndSky::default(),
-            stars,
-            custom_sky,
-            custom_sky_draws: Vec::new(),
             entity_outline,
-            panorama,
-            border_pipeline,
-            border_group,
-            border_uniform,
-            border_vertices,
-            screen_pipelines,
-            screen_buffer,
-            screen_capacity,
+            border: BorderResources {
+                pipeline: border_pipeline,
+                group: border_group,
+                uniform: border_uniform,
+                vertices: border_vertices,
+                stale: false,
+            },
+            screen: ScreenResources {
+                pipelines: screen_pipelines,
+                capacity: screen_capacity,
+                buffer: screen_buffer,
+                vertices: Vec::new(),
+            },
             entity_group,
             entity_bindings,
             entity_dynamic: entity_batch::EntityDynamicTextures::new(
@@ -6109,27 +6192,20 @@ impl Renderer {
                 glint_sampler,
                 glint_armor_view,
             ),
-            prepared_models: None,
-            prepared_draws: Vec::new(),
-            block_instances: Default::default(),
-            block_draws: None,
-            prepared_cuts: Vec::new(),
-            prepared_ranges: Vec::new(),
-            prepared_instance_buffer,
-            prepared_instance_capacity,
-            static_entity_group,
-            static_entity_transform,
-            static_entity_camera: None,
-            static_entity_catalog_revision: 0,
-            static_entity_frame_stats: Default::default(),
+            prepared: PreparedDraws {
+                models: None,
+                draws: Vec::new(),
+                cuts: Vec::new(),
+                ranges: Vec::new(),
+                instance_buffer: prepared_instance_buffer,
+                instance_capacity: prepared_instance_capacity,
+                block_instances: Default::default(),
+                block_draws: None,
+            },
             hand_group,
             hand_globals,
             entity_buffer,
             entity_capacity,
-            static_entity_sections: HashMap::default(),
-            static_entity_pool: StaticEntityBufferPool::default(),
-            static_entity_indices,
-            static_entity_index_quads,
             entity_batch: EntityBatch::default(),
             entity_skin,
             particle_quads: ParticleQuads::default(),
@@ -6161,12 +6237,14 @@ impl Renderer {
             max_anisotropy: 1,
             lightmap_view,
             lightmap_sampler,
-            animations,
-            sprite_has_opaque_alpha,
-            material_animations,
-            active_animated_layers: vec![0; active_layer_words],
-            animated_tick: AnimatedTickCache::new(active_layer_words),
-            last_hud_animated_tick: None,
+            animated: TerrainAnimations {
+                has_opaque_alpha: sprite_has_opaque_alpha,
+                sprites: animations,
+                materials: material_animations,
+                active_layers: vec![0; active_layer_words],
+                tick: AnimatedTickCache::new(active_layer_words),
+                last_hud_tick: None,
+            },
             uploads,
             section_uploads,
             section_copies: None,
@@ -6178,7 +6256,6 @@ impl Renderer {
             given_up: 0,
             handed_off: false,
             handed_patches: Vec::new(),
-            border_stale: false,
             sprite_minimum_size,
             sprite_native: sprite_mips.iter().map(|s| s.native_size).collect(),
             mipmap_option: 4,
@@ -6186,17 +6263,19 @@ impl Renderer {
             index_quads,
             instances,
             instance_capacity,
-            outline,
             depth: Some(depth),
             sections: resident::Resident::default(),
             lods: lod::Tiles::default(),
             lod_cull_free: Vec::new(),
             lod_cull_next: 0,
-            lod_cutout: Default::default(),
-            lod_retiring: Default::default(),
-            lod_leaving: Vec::new(),
-            lod_pending: None,
-            lod_tracker: lod::LodTracker::default(),
+            lod_transitions: LodTransitions {
+                leaving: Vec::new(),
+                retiring: Default::default(),
+                cutout: Default::default(),
+                pending: None,
+                tracker: lod::LodTracker::default(),
+                newest_fade: None,
+            },
             detail_columns: Default::default(),
             detail_revision: 0,
             upload_retries: UploadRetries::default(),
@@ -6234,7 +6313,6 @@ impl Renderer {
             block_entity_marks: Default::default(),
             section_uploaded: Default::default(),
             newest_upload: None,
-            newest_lod_fade: None,
             block_entity_revision: next_block_entity_revision(),
             light_blocks: Default::default(),
             light_revision: 0,
@@ -6264,13 +6342,14 @@ impl Renderer {
             executor: None,
             pack_loads: 0,
             motion_guide: None,
-            pass_timing: false,
-            pass_detail: false,
-            pass_timing_gap: std::time::Duration::ZERO,
-            keep_timed_frames: false,
-            own_timing: None,
+            pass_times: PassTimers {
+                enabled: false,
+                gap: std::time::Duration::ZERO,
+                detail: false,
+                keep_frames: false,
+                own: None,
+            },
             pack_entity_rest: Vec::new(),
-            cloud_bindings,
             pack_weather: None,
             pack_atlases: Default::default(),
             shared_material_maps: [None, None],
@@ -6278,10 +6357,6 @@ impl Renderer {
             pack_terrain_storage: false,
             separate_ao: false,
             pack_pages: Vec::new(),
-            outline_edges_scratch: Vec::new(),
-            outline_lines_scratch: Vec::new(),
-            debug_lines_scratch: Vec::new(),
-            screen_vertices_scratch: Vec::new(),
             lod_leaving_scratch: crate::fast_hash::FxHashSet::default(),
             shadow_boxed_scratch: Vec::new(),
             shadow_seen_scratch: crate::fast_hash::FxHashSet::default(),
@@ -6334,7 +6409,7 @@ impl Renderer {
     }
     /// The first-person hand's quads, which follow `first` quads of the entity buffer.
     fn draw_hand(&self, pass: &mut wgpu::RenderPass<'_>, quads: u32, first: u32) {
-        pass.set_pipeline(&self.entity_pipeline);
+        pass.set_pipeline(&self.feature_pipelines.entity);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
         self.draw_hand_runs(pass, quads, (first * 4) as i32);
@@ -6399,12 +6474,12 @@ impl Renderer {
     }
     /// The pack's custom sky layer textures (`crate::custom_sky::load`).
     pub fn set_custom_sky(&mut self, pack: &dyn crate::custom_sky::SkyLayers) {
-        self.custom_sky.set_pack(&self.device, &self.queue, pack);
+        self.sky.custom.set_pack(&self.device, &self.queue, pack);
     }
     /// The custom sky layers the next frame draws (`SkyLayers::draws`): the game refills it each
     /// frame, empty when the world's sky has none.
     pub fn custom_sky_draws(&mut self) -> &mut Vec<crate::custom_sky::Draw> {
-        &mut self.custom_sky_draws
+        &mut self.sky.custom_draws
     }
     /// The resource packs' `core/rendertype_lines` (`HudAtlas::lines_shader`) for the block
     /// outline, or the built-in one.
@@ -6412,7 +6487,7 @@ impl Renderer {
         let format = self.output.frame.format;
         // A pack's GLSL writes vanilla's gamma: a frame of linear light keeps the built-in one.
         let program = program.filter(|_| !self.output.frame.linear_light);
-        self.core_lines =
+        self.lines.core =
             program.and_then(|program| core_lines::CoreLines::new(&self.device, format, program));
     }
     /// The resource packs' sky disc, stars, and sunrise/sunset programs, or the built-in sky.
@@ -6424,7 +6499,7 @@ impl Renderer {
     ) {
         // As `set_lines_shader`: not on a frame of linear light.
         let keep = !self.output.frame.linear_light;
-        self.core_sky = core_sky::CoreSky::new(
+        self.sky.core = core_sky::CoreSky::new(
             &self.device,
             self.output.frame.format,
             disc.filter(|_| keep),
@@ -6528,9 +6603,9 @@ impl Renderer {
     /// secondary stroke first when high contrast is on.
     #[horizon_mod_api_macros::replaceable]
     fn draw_outline(&self, pass: &mut wgpu::RenderPass<'_>, edges: u32, high_contrast: bool) {
-        pass.set_vertex_buffer(0, self.outline.slice(..));
+        pass.set_vertex_buffer(0, self.lines.outline.slice(..));
         // Both strokes are LINES: a pack's rendertype_lines draws them.
-        if let Some(lines) = &self.core_lines {
+        if let Some(lines) = &self.lines.core {
             if high_contrast {
                 lines.draw(pass, true, 0..edges);
             }
@@ -6540,10 +6615,10 @@ impl Renderer {
             return;
         }
         if high_contrast {
-            pass.set_pipeline(&self.lines_secondary);
+            pass.set_pipeline(&self.lines.secondary);
             pass.draw(0..4, 0..edges);
         }
-        pass.set_pipeline(&self.lines);
+        pass.set_pipeline(&self.lines.outline_pipeline);
         let first = if high_contrast { edges } else { 0 };
         pass.draw(0..4, first..first + edges);
     }
@@ -6593,7 +6668,7 @@ impl Renderer {
     /// be: black frames, or the last one held, behind one warning. After `GIVEN_UP_LIMIT` in a
     /// row the game ends, as running out of memory did before.
     fn frame_given_up(&mut self) {
-        self.static_entity_pool.clear();
+        self.static_entities.pool.clear();
         // Its last frame may be this one, never shown, and its target one that failed to be made.
         self.motion_guide = None;
         self.world_post.drop_motion();
@@ -6618,19 +6693,19 @@ impl Renderer {
         self.lightmap_uploaded = false;
         self.lightmap_key = None;
         self.lightmap_from_cpu = false;
-        self.static_entity_catalog_revision = 0;
-        for section in self.static_entity_sections.values_mut() {
+        self.static_entities.catalog_revision = 0;
+        for section in self.static_entities.sections.values_mut() {
             section.revision = 0;
             section.origin = None;
         }
         // The camera's transform was written by commands that never ran.
-        self.static_entity_camera = None;
-        self.cloud_rebuild.forget();
-        self.border_stale = true;
-        self.animations.forget();
-        self.material_animations.forget();
-        self.animated_tick.forget();
-        self.last_hud_animated_tick = None;
+        self.static_entities.camera = None;
+        self.clouds.rebuild.forget();
+        self.border.stale = true;
+        self.animated.sprites.forget();
+        self.animated.materials.forget();
+        self.animated.tick.forget();
+        self.animated.last_hud_tick = None;
         self.hud.forget_pictures();
         // The given-up frame's commands never reached the GPU, so TAA history from it is
         // stale (including an external-upscaler handoff recorded into its encoder): the
@@ -7965,21 +8040,21 @@ impl Renderer {
         Some(stacked)
     }
     fn animate(&mut self, encoder: &mut wgpu::CommandEncoder, tick: u64, cull_inactive: bool) {
-        let active = cull_inactive.then_some(&self.active_animated_layers[..]);
-        self.animations.animate_modes(
+        let active = cull_inactive.then_some(&self.animated.active_layers[..]);
+        self.animated.sprites.animate_modes(
             encoder,
             &mut self.uploads,
             tick,
             active,
-            self.own_timing.as_mut(),
+            self.pass_times.own.as_mut(),
         );
         if let Some(arrays) = &self.pbr_maps
             && let Some(pair) = arrays.first()
         {
-            let selected = self.animations.changed_frames().iter().copied();
+            let selected = self.animated.sprites.changed_frames().iter().copied();
             let size = pair[0].width();
             let levels = pair[0].mip_level_count();
-            let changed = self.material_animations.animate(
+            let changed = self.animated.materials.animate(
                 selected,
                 size,
                 levels,
@@ -8039,7 +8114,7 @@ impl Renderer {
                 &self.device,
                 encoder,
                 &self.sprite_textures,
-                self.animations.changed().iter().copied(),
+                self.animated.sprites.changed().iter().copied(),
             );
         }
     }
@@ -8600,20 +8675,21 @@ impl Renderer {
                 label: Some("Horizon frame"),
             });
         // Horizon's own passes are timed like a shader pack's, from the frame's first pass.
-        if self.own_timing.is_some() != self.pass_timing {
-            self.own_timing = self
-                .pass_timing
+        if self.pass_times.own.is_some() != self.pass_times.enabled {
+            self.pass_times.own = self
+                .pass_times
+                .enabled
                 .then(|| pack_timing::PassTiming::new(&self.device, &self.queue))
                 .flatten();
         }
-        if let Some(t) = &mut self.own_timing {
-            t.gap = self.pass_timing_gap;
-            t.keep_frames(self.keep_timed_frames);
-            t.set_detail(self.pass_detail);
+        if let Some(t) = &mut self.pass_times.own {
+            t.gap = self.pass_times.gap;
+            t.keep_frames(self.pass_times.keep_frames);
+            t.set_detail(self.pass_times.detail);
             t.begin(&self.device, &self.queue);
         }
         if self.animated_textures && !self.hud.sprite_animations.is_empty() {
-            let same_tick = self.last_hud_animated_tick == Some(frame.ticks)
+            let same_tick = self.animated.last_hud_tick == Some(frame.ticks)
                 && self
                     .hud
                     .sprite_animations
@@ -8624,12 +8700,12 @@ impl Renderer {
                     &mut self.uploads,
                     &mut encoder,
                     frame.ticks,
-                    &self.animations,
+                    &self.animated.sprites,
                 );
                 if let (Some(item), Some(source)) = (&self.hud.pack_item, &self.hud.atlas_texture) {
                     item.animate(&mut encoder, source);
                 }
-                self.last_hud_animated_tick = Some(frame.ticks);
+                self.animated.last_hud_tick = Some(frame.ticks);
             }
         }
         if frame.gui_only {
@@ -8664,7 +8740,8 @@ impl Renderer {
                 encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("GUI background"),
                     timestamp_writes: self
-                        .own_timing
+                        .pass_times
+                        .own
                         .as_mut()
                         .and_then(|t| t.writes("GUI background")),
                     color_attachments: &color_attachments,
@@ -8742,7 +8819,7 @@ impl Renderer {
         );
         let jittered = jitter * view_proj;
         if frame.title {
-            self.panorama.prepare(
+            self.sky.panorama.prepare(
                 &self.device,
                 &self.queue,
                 self.config.width,
@@ -8751,7 +8828,7 @@ impl Renderer {
                 frame.pitch,
             );
         } else {
-            self.panorama.release();
+            self.sky.panorama.release();
         }
         let view = views.primary().view;
         // The hand's bob and view (`hand_globals`).
@@ -8896,7 +8973,7 @@ impl Renderer {
             }
             self.uploads.buffer(
                 &mut encoder,
-                &self.sunrise_buffer,
+                &self.sky.sunrise_buffer,
                 0,
                 bytemuck::cast_slice(&mesh),
             );
@@ -8936,7 +9013,7 @@ impl Renderer {
             };
             self.uploads.buffer(
                 &mut encoder,
-                &self.crosshair_globals,
+                &self.lines.crosshair_globals,
                 0,
                 bytemuck::bytes_of(&crosshair_globals),
             );
@@ -9056,7 +9133,7 @@ impl Renderer {
             now: Instant::now(),
             fade_ms,
             uploaded: &self.section_uploaded,
-            retiring: &self.lod_retiring,
+            retiring: &self.lod_transitions.retiring,
         };
         if !frame.title
             && let Some(gpu) = &mut self.gpu_culling
@@ -9123,7 +9200,7 @@ impl Renderer {
                     &mut self.uploads,
                     &mut encoder,
                     &input,
-                    self.own_timing.as_mut(),
+                    self.pass_times.own.as_mut(),
                 )
             });
             // A frame whose planes leave the test's integers (the camera millions of blocks
@@ -9139,12 +9216,16 @@ impl Renderer {
         }
         self.gpu_frame = gpu_frame;
         let reachable = &self.occlusion;
-        let cutout = &self.lod_cutout;
+        let cutout = &self.lod_transitions.cutout;
         // Sections fading out (`leave_section`) are past the render distance:
         // drawn there until they have, or they popped out at once.
         self.lod_leaving_scratch.clear();
-        self.lod_leaving_scratch
-            .extend(self.lod_leaving.iter().map(|&((x, _, z), _)| (x, z)));
+        self.lod_leaving_scratch.extend(
+            self.lod_transitions
+                .leaving
+                .iter()
+                .map(|&((x, _, z), _)| (x, z)),
+        );
         let leaving = &self.lod_leaving_scratch;
         let mut visible = std::mem::take(&mut self.visible);
         visible.clear();
@@ -9196,7 +9277,7 @@ impl Renderer {
         visible_lods.clear();
         if frame.title {
             visible.clear();
-        } else if !self.lod_tracker.waiting_for_batch(&self.lods) {
+        } else if !self.lod_transitions.tracker.waiting_for_batch(&self.lods) {
             self.lods.visible(camera, &view, now, &mut visible_lods);
             resident::sort_by_distance(&mut visible_lods, |v| v.distance, |v| v.key);
         }
@@ -9287,7 +9368,7 @@ impl Renderer {
         }
         if self.animated_textures {
             let cull_inactive = !frame.title && !gpu_frame;
-            let has_modes = self.animations.has_modes();
+            let has_modes = self.animated.sprites.has_modes();
             // On GPU-culled and title frames (`!cull_inactive`), an unculled pass
             // updates every animated layer for `frame.ticks`, so repeated renders
             // of the same tick skip both the visibility walk and `animate`.
@@ -9295,15 +9376,15 @@ impl Renderer {
             // layers and skip `animate` only when every visible animated layer was
             // already processed on this tick; a previously culled sprite entering
             // view mid-tick still animates immediately instead of staying stale.
-            if has_modes || !self.animated_tick.all_done_for(frame.ticks) {
+            if has_modes || !self.animated.tick.all_done_for(frame.ticks) {
                 if cull_inactive {
-                    self.active_animated_layers.fill(0);
+                    self.animated.active_layers.fill(0);
                     let lists = self.world_views.sections.sections();
                     for v in visible.iter().chain(&shadow_visible).chain(lists) {
                         let s = self.sections.get(v.slot);
                         for &layer in &*s.animated_layers {
                             let layer = layer as usize;
-                            self.active_animated_layers[layer / u64::BITS as usize] |=
+                            self.animated.active_layers[layer / u64::BITS as usize] |=
                                 1_u64 << (layer % u64::BITS as usize);
                         }
                     }
@@ -9315,7 +9396,7 @@ impl Renderer {
                         for s in std::iter::once(drawn).chain(next) {
                             for &layer in &*s.animated_layers {
                                 let layer = layer as usize;
-                                self.active_animated_layers[layer / u64::BITS as usize] |=
+                                self.animated.active_layers[layer / u64::BITS as usize] |=
                                     1_u64 << (layer % u64::BITS as usize);
                             }
                         }
@@ -9325,8 +9406,9 @@ impl Renderer {
                     // of every draw in this command buffer.
                     if has_modes
                         || self
-                            .animated_tick
-                            .needs_culled_pass(frame.ticks, &self.active_animated_layers)
+                            .animated
+                            .tick
+                            .needs_culled_pass(frame.ticks, &self.animated.active_layers)
                     {
                         self.animate(&mut encoder, frame.ticks, true);
                     }
@@ -9335,7 +9417,7 @@ impl Renderer {
                     // every layer animates.
                     self.animate(&mut encoder, frame.ticks, false);
                     if !has_modes {
-                        self.animated_tick.mark_all(frame.ticks);
+                        self.animated.tick.mark_all(frame.ticks);
                     }
                 }
             }
@@ -9417,7 +9499,7 @@ impl Renderer {
                     sections.prefetch(next.slot);
                 }
                 let section = sections.get(v.slot);
-                let code = fade_code(section, &v.key, &self.lod_retiring);
+                let code = fade_code(section, &v.key, &self.lod_transitions.retiring);
                 self.origins
                     .push(section_instance(v.origin, code, visibility(section)));
             }
@@ -9436,7 +9518,7 @@ impl Renderer {
             }
             for v in self.world_views.sections.sections() {
                 let section = sections.get(v.slot);
-                let code = fade_code(section, &v.key, &self.lod_retiring);
+                let code = fade_code(section, &v.key, &self.lod_transitions.retiring);
                 self.origins
                     .push(section_instance(v.origin, code, visibility(section)));
             }
@@ -9510,7 +9592,11 @@ impl Renderer {
                 has_shadow_view: shadow_view.is_some(),
                 has_lods: !self.lods.is_empty(),
                 cull_non_hiz_active: self.cull_on && self.cull_non_hiz_override,
-                counters_frame: self.own_timing.as_ref().is_some_and(|t| t.counters_frame()),
+                counters_frame: self
+                    .pass_times
+                    .own
+                    .as_ref()
+                    .is_some_and(|t| t.counters_frame()),
             },
         );
         // Where quads are culled one by one, every frame culls: they hide far more than
@@ -9653,7 +9739,7 @@ impl Renderer {
                     }
                     continue;
                 }
-                let parts = parts(fade_code(s, &v.key, &self.lod_retiring) != 0);
+                let parts = parts(fade_code(s, &v.key, &self.lod_transitions.retiring) != 0);
                 // Each part's (group, first draw, draws).
                 let mut runs = [(0, 0, 0); 2];
                 for (run, &(group, part)) in runs.iter_mut().zip(parts) {
@@ -10070,7 +10156,7 @@ impl Renderer {
         let crosshair = frame.debug_crosshair.len() as u32;
         if debug_depth + debug_top + crosshair > 0 {
             let needed = u64::from(debug_depth + debug_top + crosshair);
-            if needed > self.debug_line_capacity {
+            if needed > self.lines.capacity {
                 let capacity = needed.next_power_of_two();
                 let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
                 let made = frame_targets::buffer(&self.device, "Debug lines", 32 * capacity, usage);
@@ -10083,10 +10169,10 @@ impl Renderer {
                         backstop,
                     ));
                 };
-                self.debug_line_capacity = capacity;
-                self.debug_line_buffer = buffer;
+                self.lines.capacity = capacity;
+                self.lines.buffer = buffer;
             }
-            let lines = &mut self.debug_lines_scratch;
+            let lines = &mut self.lines.scratch;
             lines.clear();
             lines.extend(
                 debug_lines_opaque_first(frame.debug_lines)
@@ -10096,7 +10182,7 @@ impl Renderer {
             );
             self.uploads.buffer(
                 &mut encoder,
-                &self.debug_line_buffer,
+                &self.lines.buffer,
                 0,
                 bytemuck::cast_slice(lines),
             );
@@ -10133,11 +10219,11 @@ impl Renderer {
             outline_vertices_into(
                 &frame.outline[..outline_edges],
                 camera,
-                &mut self.outline_edges_scratch,
+                &mut self.lines.outline_edges_scratch,
             );
             let width = outline_width(self.config.width);
-            let edges = &self.outline_edges_scratch;
-            let lines = &mut self.outline_lines_scratch;
+            let edges = &self.lines.outline_edges_scratch;
+            let lines = &mut self.lines.outline_lines_scratch;
             lines.clear();
             let stroke = |color: u32, width: f32, lines: &mut Vec<[f32; 8]>| {
                 for e in edges {
@@ -10156,9 +10242,13 @@ impl Renderer {
             } else {
                 stroke(custom.unwrap_or(0x6600_0000), width * scale, lines);
             }
-            self.uploads
-                .buffer(&mut encoder, &self.outline, 0, bytemuck::cast_slice(lines));
-            if let Some(core) = &self.core_lines {
+            self.uploads.buffer(
+                &mut encoder,
+                &self.lines.outline,
+                0,
+                bytemuck::cast_slice(lines),
+            );
+            if let Some(core) = &self.lines.core {
                 let data = core_lines::uniforms(
                     pack.globals,
                     views.primary(),
@@ -10185,7 +10275,7 @@ impl Renderer {
                 && !self.executor.is_some_and(|c| c.hides_stars)
                 && pack_sky_visibility.stars
         });
-        if let Some(core) = &self.core_sky
+        if let Some(core) = &self.sky.core
             && !frame.title
             && sky_visible
             && (frame.skybox || frame.end_sky)
@@ -10307,16 +10397,16 @@ impl Renderer {
                 .unwrap_or([self.config.width, self.config.height]);
             let (device, layout, sprites) =
                 (&self.device, &self.terrain_layout, self.terrain_sprites);
-            let clouds = [0, 1].map(|i| self.cloud_pipeline.get_bind_group_layout(i));
+            let clouds = [0, 1].map(|i| self.clouds.pipeline.get_bind_group_layout(i));
             let format = self.output.frame.format;
             let flat = self
                 .flat
                 .as_ref()
                 .map(|f| f.translucent.get_bind_group_layout(1));
             let features = [
-                self.entity_pipeline.get_bind_group_layout(0),
+                self.feature_pipelines.entity.get_bind_group_layout(0),
                 self.weather.pipeline().get_bind_group_layout(1),
-                self.border_pipeline.get_bind_group_layout(0),
+                self.border.pipeline.get_bind_group_layout(0),
             ];
             oit_on = self
                 .oit
@@ -10651,7 +10741,7 @@ impl Renderer {
         if pack_entities {
             // The pack replaced `frame.entities`. A staged cut indexes the original stream,
             // and the game does not stage one while that pack is loaded.
-            self.prepared_draws.clear();
+            self.prepared.draws.clear();
         }
         if let Some(models) = self.core_models.as_mut()
             && !pack_entities
@@ -10682,8 +10772,8 @@ impl Renderer {
                 &self.entity_batch.combined[..((entity_quads * 4 - posed) as usize)],
             );
         }
-        if self.block_draws.is_none() && !self.block_instances.is_empty() {
-            self.block_draws =
+        if self.prepared.block_draws.is_none() && !self.prepared.block_instances.is_empty() {
+            self.prepared.block_draws =
                 frame_targets::made(&self.device, frame_targets::Kind::Buffers, || {
                     block_instances::BlockDraws::new(
                         &self.device,
@@ -10694,14 +10784,14 @@ impl Renderer {
                     )
                 });
         }
-        let uploaded = match &mut self.block_draws {
+        let uploaded = match &mut self.prepared.block_draws {
             Some(draws) => draws.upload(
                 &self.device,
                 &mut self.uploads,
                 &mut encoder,
-                &mut self.block_instances,
+                &mut self.prepared.block_instances,
             ),
-            None => self.block_instances.is_empty(),
+            None => self.prepared.block_instances.is_empty(),
         };
         if !uploaded {
             return self.abandon_frame(frame_targets::Abandoned::grown(
@@ -10712,14 +10802,14 @@ impl Renderer {
                 backstop,
             ));
         }
-        let prepared_count = self.prepared_draws.len() as u64;
+        let prepared_count = self.prepared.draws.len() as u64;
         let stride = std::mem::size_of::<PreparedModelInstance>() as u64;
         let slots = prepared_model::instance_slot_capacity(
             prepared_count,
             stride,
             self.device.limits().max_buffer_size,
         )?;
-        if slots > self.prepared_instance_capacity {
+        if slots > self.prepared.instance_capacity {
             let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
             let made = frame_targets::buffer(
                 &self.device,
@@ -10736,17 +10826,17 @@ impl Renderer {
                     backstop,
                 ));
             };
-            self.prepared_instance_buffer = buffer;
-            self.prepared_instance_capacity = slots;
+            self.prepared.instance_buffer = buffer;
+            self.prepared.instance_capacity = slots;
         }
         if prepared_count > 0 {
             self.uploads.write_buffer(
                 &mut encoder,
-                &self.prepared_instance_buffer,
+                &self.prepared.instance_buffer,
                 0,
                 prepared_count * stride,
                 |mut view| {
-                    for (i, draw) in self.prepared_draws.iter().enumerate() {
+                    for (i, draw) in self.prepared.draws.iter().enumerate() {
                         let offset = i * size_of::<PreparedModelInstance>();
                         let bytes = bytemuck::bytes_of(&draw.instance);
                         view.slice(offset..offset + bytes.len())
@@ -10755,27 +10845,27 @@ impl Renderer {
                 },
             );
         }
-        self.prepared_ranges.clear();
+        self.prepared.ranges.clear();
         if prepared_count > 0 {
             entity_batch::ordinary_vertices_at_cuts(
                 entities,
-                self.prepared_draws.iter().map(|draw| draw.cpu_vertices),
+                self.prepared.draws.iter().map(|draw| draw.cpu_vertices),
                 oit_on,
-                &mut self.prepared_cuts,
+                &mut self.prepared.cuts,
             );
             // A copy drawn after the particles comes after their opaque quads' room too.
             if particles_placed {
                 self.particle_quads.shift_cuts(
-                    self.prepared_draws.iter().map(|draw| draw.cpu_vertices),
-                    &mut self.prepared_cuts,
+                    self.prepared.draws.iter().map(|draw| draw.cpu_vertices),
+                    &mut self.prepared.cuts,
                 );
             }
             prepared_model::fill_instance_ranges(
                 entity_quads * 4,
-                &self.prepared_draws,
-                &self.prepared_cuts,
+                &self.prepared.draws,
+                &self.prepared.cuts,
                 posed,
-                &mut self.prepared_ranges,
+                &mut self.prepared.ranges,
             );
         }
         if let (Some(skinner), Some(skin)) = (&mut self.entity_skin, skin) {
@@ -10841,11 +10931,11 @@ impl Renderer {
             (outline_base, outlined / 4),
             [self.config.width, self.config.height],
         );
-        self.custom_sky.prepare(
+        self.sky.custom.prepare(
             &mut self.uploads,
             &mut encoder,
             jittered,
-            &self.custom_sky_draws,
+            &self.sky.custom_draws,
             &globals,
         );
         let celestial_vertices = frame.celestial.len().min(2048 * 4);
@@ -10863,8 +10953,8 @@ impl Renderer {
             sky_visible,
             skybox: frame.skybox,
             end_sky: frame.end_sky,
-            custom_sky_drawing: self.custom_sky.is_drawing(),
-            mod_celestial: self.mod_celestial.is_some() && frame.skybox && !frame.end_sky,
+            custom_sky_drawing: self.sky.custom.is_drawing(),
+            mod_celestial: self.sky.mod_celestial.is_some() && frame.skybox && !frame.end_sky,
             pack_post,
             external_pack: self.external.is_some(),
             executor_active: self.executor.is_some(),
@@ -10872,18 +10962,18 @@ impl Renderer {
             world_primitives,
             gl_backend: self.info.backend == wgpu::Backend::Gl,
             has_stars: frame.stars.is_some(),
-            core_sky_draws_disc: self.core_sky.as_ref().is_some_and(|c| c.draws_disc()),
-            core_sky_draws_stars: self.core_sky.as_ref().is_some_and(|c| c.draws_stars()),
+            core_sky_draws_disc: self.sky.core.as_ref().is_some_and(|c| c.draws_disc()),
+            core_sky_draws_stars: self.sky.core.as_ref().is_some_and(|c| c.draws_stars()),
             core_sky_draws_sunrise: frame.sky.sunrise_color[3] > 0.001
                 && !frame.celestial_visibility.hide_sunrise
-                && self.core_sky.as_ref().is_some_and(|c| c.draws_sunrise()),
+                && self.sky.core.as_ref().is_some_and(|c| c.draws_sunrise()),
         });
         let pack_tilt = self
             .external
             .as_ref()
             .map_or(0.0, |p| p.sun_path_rotation());
         if let Some((rotation, brightness)) = frame.stars {
-            self.stars.prepare(
+            self.sky.stars.prepare(
                 &mut self.uploads,
                 &mut encoder,
                 jittered * native_pack::sky_turn(pack_tilt, frame.end_sky) * rotation,
@@ -10893,17 +10983,17 @@ impl Renderer {
             );
         }
         if frame.end_sky && !frame.title {
-            self.end_sky.prepare(&self.device, frame.end_sky_sprite);
+            self.sky.end_sky.prepare(&self.device, frame.end_sky_sprite);
         }
         if celestial_vertices > 0 {
             let bytes = native_pack::celestial_bytes(
                 pack_tilt,
                 frame,
                 celestial_vertices,
-                &mut self.celestial_scratch,
+                &mut self.sky.celestial_scratch,
             );
             self.uploads
-                .buffer(&mut encoder, &self.celestial_buffer, 0, bytes);
+                .buffer(&mut encoder, &self.sky.celestial_buffer, 0, bytes);
         }
         if defer_sky && (celestial_vertices > 0 || frame.end_sky) {
             let sky_celestial_globals = Globals {
@@ -10912,7 +11002,7 @@ impl Renderer {
             };
             self.uploads.buffer(
                 &mut encoder,
-                &self.celestial_after_solid_globals,
+                &self.sky.celestial_after_solid_globals,
                 0,
                 bytemuck::bytes_of(&sky_celestial_globals),
             );
@@ -10943,10 +11033,10 @@ impl Renderer {
             self.indices = indices;
         }
         if let Some(b) = &frame.border {
-            if b.rebuilt || std::mem::take(&mut self.border_stale) {
+            if b.rebuilt || std::mem::take(&mut self.border.stale) {
                 self.uploads.buffer(
                     &mut encoder,
-                    &self.border_vertices,
+                    &self.border.vertices,
                     0,
                     bytemuck::cast_slice(&b.vertices),
                 );
@@ -10964,7 +11054,7 @@ impl Renderer {
             };
             self.uploads.buffer(
                 &mut encoder,
-                &self.border_uniform,
+                &self.border.uniform,
                 0,
                 bytemuck::bytes_of(&uniform),
             );
@@ -10973,10 +11063,10 @@ impl Renderer {
         // Every upload before the frame's first pass: a pass ends wgpu-core's
         // command buffer, so copies between passes would need one more.
         if !frame.screen.is_empty() {
-            let vertices = &mut self.screen_vertices_scratch;
+            let vertices = &mut self.screen.vertices;
             vertices.clear();
             vertices.extend(frame.screen.iter().flat_map(|q| q.vertices));
-            if vertices.len() as u64 > self.screen_capacity {
+            if vertices.len() as u64 > self.screen.capacity {
                 let capacity = (vertices.len() as u64).next_power_of_two();
                 let size =
                     capacity * std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64;
@@ -10992,12 +11082,12 @@ impl Renderer {
                         backstop,
                     ));
                 };
-                self.screen_capacity = capacity;
-                self.screen_buffer = buffer;
+                self.screen.capacity = capacity;
+                self.screen.buffer = buffer;
             }
             self.uploads.buffer(
                 &mut encoder,
-                &self.screen_buffer,
+                &self.screen.buffer,
                 0,
                 bytemuck::cast_slice(vertices),
             );
@@ -11126,7 +11216,8 @@ impl Renderer {
                             .chain(lists.sections())
                             .filter_map(|v| {
                                 let section = sections.get(v.slot);
-                                let code = fade_code(section, &v.key, &self.lod_retiring);
+                                let code =
+                                    fade_code(section, &v.key, &self.lod_transitions.retiring);
                                 Some((
                                     section.flat_id?,
                                     section_instance(v.origin, code, visibility(section)),
@@ -11143,7 +11234,7 @@ impl Renderer {
                         |page| sorted.buffer(page).clone(),
                         &self.indices,
                         pack_terrain || shadow_view.is_some(),
-                        self.own_timing.as_mut(),
+                        self.pass_times.own.as_mut(),
                     )
                 })
             }
@@ -11160,7 +11251,7 @@ impl Renderer {
                 &mut self.uploads,
                 visible.iter().filter_map(|v| {
                     let section = sections.get(v.slot);
-                    let code = fade_code(section, &v.key, &self.lod_retiring);
+                    let code = fade_code(section, &v.key, &self.lod_transitions.retiring);
                     Some((
                         section.flat_id?,
                         section_instance(v.origin, code, visibility(section)),
@@ -11265,7 +11356,7 @@ impl Renderer {
                 [depth_size.width as f32, depth_size.height as f32],
                 eye.is_none(),
                 mesh_occluding,
-                self.own_timing.as_mut(),
+                self.pass_times.own.as_mut(),
             ) else {
                 // Out of GPU memory growing a mesh page's buffers: legacy solid draws were
                 // already skipped for this frame, so abandon it instead of presenting with a
@@ -11331,7 +11422,7 @@ impl Renderer {
         // those whose solid quads the pass drew (it counts them), its draws and every call.
         let cpu = [listed - gpu_solid, section_draws, section_draw_calls];
         if gpu_frame && let Some(gpu) = &mut self.gpu_culling {
-            gpu.dispatch(&mut encoder, self.own_timing.as_mut());
+            gpu.dispatch(&mut encoder, self.pass_times.own.as_mut());
         } else {
             self.show_stats(serial, cpu);
         }
@@ -11492,10 +11583,10 @@ impl Renderer {
                 // Every retained block-entity section, in view or not: the light sees past the
                 // camera's frustum, and sections that aren't resident hold nothing to cast.
                 static_entities: external::StaticEntityLists {
-                    group: &self.static_entity_group,
-                    indices: &self.static_entity_indices,
-                    sections: (self.static_entity_sections.values())
-                        .filter(|gpu| gpu.vertices / 4 <= self.static_entity_index_quads)
+                    group: &self.static_entities.group,
+                    indices: &self.static_entities.indices,
+                    sections: (self.static_entities.sections.values())
+                        .filter(|gpu| gpu.vertices / 4 <= self.static_entities.index_quads)
                         .map(|gpu| external::StaticEntitySection {
                             vertices: &gpu.buffer,
                             origin: &gpu.origin_buffer,
@@ -11507,7 +11598,7 @@ impl Renderer {
             native.draw_shadow(external::ShadowDraws {
                 device: &self.device,
                 encoder: &mut encoder,
-                timing: self.own_timing.as_mut(),
+                timing: self.pass_times.own.as_mut(),
                 lists,
             });
             let scene = self.ray_scene.as_ref().and_then(|s| s.traced(frame.camera));
@@ -11673,7 +11764,7 @@ impl Renderer {
         }
         // Gather geometry only at the main sky pass's admission point. The pack ownership is
         // known now, and the upload must be encoded before opening the pass that reads it.
-        let mod_celestial_vertices = if let Some(layer) = &mut self.mod_celestial
+        let mod_celestial_vertices = if let Some(layer) = &mut self.sky.mod_celestial
             && !frame.title
             && sky_visible
             && frame.skybox
@@ -11746,7 +11837,7 @@ impl Renderer {
                         size: [depth.width(), depth.height()],
                         hiz,
                     },
-                    self.own_timing.as_mut(),
+                    self.pass_times.own.as_mut(),
                 );
             }
             if let Some(quads) = &mut self.quad_cull {
@@ -11755,7 +11846,7 @@ impl Renderer {
             let world_pixels = pixel_count(world_depth);
             let first_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Horizon world"),
-                timestamp_writes: self.own_timing.as_mut().and_then(|t| t.writes("World")),
+                timestamp_writes: self.pass_times.own.as_mut().and_then(|t| t.writes("World")),
                 color_attachments: &attachments,
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: world_depth,
@@ -11779,7 +11870,7 @@ impl Renderer {
                 ..Default::default()
             });
             let mut pass = pack_timing::counted(
-                self.own_timing.as_mut(),
+                self.pass_times.own.as_mut(),
                 first_pass,
                 world_pixels,
                 "before translucent",
@@ -11787,7 +11878,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.group, &[]);
             pack_frame(&mut pass);
             if !defer_sky && (frame.title || (sky_visible && (frame.skybox || frame.end_sky))) {
-                pass.stage(self.own_timing.as_mut(), "sky");
+                pass.stage(self.pass_times.own.as_mut(), "sky");
                 let native_sky = !frame.title
                     && frame.skybox
                     && !pack_draws_sky
@@ -11807,33 +11898,33 @@ impl Renderer {
                     self.draw_visible_sky_disc(&mut pass, frame, pack_sky_visibility);
                     // OptiFine custom sky layers, over the disc and sunrise and under the
                     // sun, moon and stars.
-                    if self.custom_sky.is_drawing() {
-                        self.custom_sky.draw(&mut pass);
+                    if self.sky.custom.is_drawing() {
+                        self.sky.custom.draw(&mut pass);
                         pass.set_bind_group(0, &self.group, &[]);
                     }
                     if mod_celestial_vertices > 0
-                        && let Some(layer) = &self.mod_celestial
+                        && let Some(layer) = &self.sky.mod_celestial
                     {
                         layer.draw(&mut pass, &self.entity_group, mod_celestial_vertices);
                         pass.set_bind_group(0, &self.group, &[]);
                     }
                 }
                 if frame.title {
-                    self.panorama.draw(&mut pass);
+                    self.sky.panorama.draw(&mut pass);
                     pass.set_bind_group(0, &self.group, &[]);
                 } else if celestial_vertices > 0 || frame.end_sky {
-                    pass.set_pipeline(&self.celestial.added);
+                    pass.set_pipeline(&self.sky.celestial.added);
                     pass.set_bind_group(0, &self.entity_group, &[]);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                     if frame.end_sky {
-                        self.end_sky.draw(&mut pass);
+                        self.sky.end_sky.draw(&mut pass);
                         // The End's custom sky layers go over its sky box.
-                        if self.custom_sky.is_drawing()
+                        if self.sky.custom.is_drawing()
                             && !pack_draws_sky
                             && self.executor.is_none()
                         {
-                            self.custom_sky.draw(&mut pass);
-                            pass.set_pipeline(&self.celestial.added);
+                            self.sky.custom.draw(&mut pass);
+                            pass.set_pipeline(&self.sky.celestial.added);
                             pass.set_bind_group(0, &self.entity_group, &[]);
                         }
                     }
@@ -11848,7 +11939,7 @@ impl Renderer {
                         // lift, which the sun's disc pass assumes: today's add there.
                         let lifted = hdr_gain
                             && self.hdr.as_ref().is_some_and(|h| h.lighting)
-                            && !self.core_sky.as_ref().is_some_and(|c| c.draws_disc());
+                            && !self.sky.core.as_ref().is_some_and(|c| c.draws_disc());
                         let quads = &frame.celestial[..celestial_vertices];
                         let bodies = pack_visibility::visible_bodies(
                             quads,
@@ -11857,14 +11948,14 @@ impl Renderer {
                             pack_sky_visibility,
                             frame,
                         );
-                        pass.set_vertex_buffer(0, self.celestial_buffer.slice(..));
-                        self.celestial.draw_bodies(&mut pass, lifted, bodies);
+                        pass.set_vertex_buffer(0, self.sky.celestial_buffer.slice(..));
+                        self.sky.celestial.draw_bodies(&mut pass, lifted, bodies);
                     }
                     pass.set_bind_group(0, &self.group, &[]);
                 }
                 if let Some((rotation, brightness)) = visible_stars {
-                    let core = self.core_sky.as_ref().filter(|c| c.draws_stars());
-                    if self.stars.draw_stage(
+                    let core = self.sky.core.as_ref().filter(|c| c.draws_stars());
+                    if self.sky.stars.draw_stage(
                         &self.device,
                         &mut pass,
                         core,
@@ -11943,7 +12034,7 @@ impl Renderer {
                     albedo,
                     true,
                     true,
-                    self.own_timing.as_mut(),
+                    self.pass_times.own.as_mut(),
                     "World, pack terrain",
                 );
             }
@@ -11961,8 +12052,12 @@ impl Renderer {
                 Some(flat) if vis_frame => {
                     let vis = self.visbuf.as_ref().expect("a visibility buffer frame");
                     drop(pass);
-                    let mut ids =
-                        vis.id_pass(&mut encoder, world_depth, true, self.own_timing.as_mut());
+                    let mut ids = vis.id_pass(
+                        &mut encoder,
+                        world_depth,
+                        true,
+                        self.pass_times.own.as_mut(),
+                    );
                     ids.set_bind_group(0, &self.group, &[]);
                     let mesh_pages = if mesh_frame {
                         let mesh_terrain = self.mesh_terrain.as_ref().expect("a mesh shader frame");
@@ -11976,7 +12071,7 @@ impl Renderer {
                     drop(ids);
                     if mesh_frame && mesh_occluding {
                         if let Some(cull) = self.cull.as_ref() {
-                            cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                            cull.build_hiz(&mut encoder, self.pass_times.own.as_mut());
                             if let Some(hiz) = cull.hiz_read_group() {
                                 let mesh_terrain =
                                     self.mesh_terrain.as_ref().expect("a mesh shader frame");
@@ -11984,14 +12079,14 @@ impl Renderer {
                                     &mut encoder,
                                     flat,
                                     hiz,
-                                    self.own_timing.as_mut(),
+                                    self.pass_times.own.as_mut(),
                                 );
                                 let vis = self.visbuf.as_ref().expect("a visibility buffer frame");
                                 let mut ids = vis.id_pass(
                                     &mut encoder,
                                     world_depth,
                                     false,
-                                    self.own_timing.as_mut(),
+                                    self.pass_times.own.as_mut(),
                                 );
                                 ids.set_bind_group(0, &self.group, &[]);
                                 mesh_terrain.draw_vis_ids(&mut ids, flat);
@@ -12003,11 +12098,15 @@ impl Renderer {
                             let mut test = plain_pass(&mut encoder);
                             cull.test(&mut test);
                         }
-                        cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                        cull.test_pass(&mut encoder, self.pass_times.own.as_mut());
                         let vertices = flat_vertices(&self.arena, self.translucent_arena.as_ref());
-                        flat.flatten_phase2(&mut encoder, self.own_timing.as_mut());
-                        let mut ids =
-                            vis.id_pass(&mut encoder, world_depth, false, self.own_timing.as_mut());
+                        flat.flatten_phase2(&mut encoder, self.pass_times.own.as_mut());
+                        let mut ids = vis.id_pass(
+                            &mut encoder,
+                            world_depth,
+                            false,
+                            self.pass_times.own.as_mut(),
+                        );
                         ids.set_bind_group(0, &self.group, &[]);
                         vis.draw_ids_phase2(&mut ids, flat, vertices);
                     }
@@ -12021,7 +12120,7 @@ impl Renderer {
                             flat,
                             &self.arena,
                             pages,
-                            self.own_timing.as_mut(),
+                            self.pass_times.own.as_mut(),
                         );
                     } else {
                         vis.resolve(
@@ -12031,7 +12130,7 @@ impl Renderer {
                             &self.group,
                             flat,
                             &self.arena,
-                            self.own_timing.as_mut(),
+                            self.pass_times.own.as_mut(),
                         );
                     }
                     pass = world_pass_after_culling(
@@ -12039,7 +12138,7 @@ impl Renderer {
                         world_view,
                         world_depth,
                         keep_depth,
-                        self.own_timing.as_mut(),
+                        self.pass_times.own.as_mut(),
                         "World after visibility buffer",
                         world_pixels,
                     );
@@ -12050,7 +12149,7 @@ impl Renderer {
                 Some(flat) if mesh_frame => {
                     let mesh_terrain = self.mesh_terrain.as_ref().expect("a mesh shader frame");
                     let pack_mesh = material.and_then(|m| m.mesh);
-                    pass.stage(self.own_timing.as_mut(), "solid terrain");
+                    pass.stage(self.pass_times.own.as_mut(), "solid terrain");
                     if let Some(pack_mesh) = pack_mesh {
                         pack_frame(&mut pass);
                         mesh_terrain.draw_pack_solid(&mut pass, flat, pack_mesh);
@@ -12059,13 +12158,13 @@ impl Renderer {
                     }
                     if mesh_occluding && let Some(cull) = self.cull.as_ref() {
                         drop(pass);
-                        cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                        cull.build_hiz(&mut encoder, self.pass_times.own.as_mut());
                         if let Some(hiz) = cull.hiz_read_group() {
                             mesh_terrain.run_phase2_hiz(
                                 &mut encoder,
                                 flat,
                                 hiz,
-                                self.own_timing.as_mut(),
+                                self.pass_times.own.as_mut(),
                             );
                         }
                         pass = match &surface {
@@ -12075,7 +12174,7 @@ impl Renderer {
                                 albedo,
                                 false,
                                 false,
-                                self.own_timing.as_mut(),
+                                self.pass_times.own.as_mut(),
                                 "World after culling",
                             ),
                             None => world_pass_after_culling(
@@ -12083,14 +12182,14 @@ impl Renderer {
                                 world_view,
                                 world_depth,
                                 keep_depth,
-                                self.own_timing.as_mut(),
+                                self.pass_times.own.as_mut(),
                                 "World after culling",
                                 world_pixels,
                             ),
                         };
                         pass.set_bind_group(0, &self.group, &[]);
                         pack_frame(&mut pass);
-                        pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
+                        pass.stage(self.pass_times.own.as_mut(), "solid terrain phase 2");
                         if let Some(pack_mesh) = pack_mesh {
                             mesh_terrain.draw_pack_solid(&mut pass, flat, pack_mesh);
                         } else {
@@ -12107,7 +12206,7 @@ impl Renderer {
                         pass.set_bind_group(0, &self.group, &[]);
                         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                         pass.set_vertex_buffer(1, self.instances.slice(..));
-                        pass.stage(self.own_timing.as_mut(), "lod solid terrain");
+                        pass.stage(self.pass_times.own.as_mut(), "lod solid terrain");
                         if split_solid {
                             if !lod_first.is_empty() {
                                 pass.set_pipeline(self.solid_opaque.get(hdr));
@@ -12188,7 +12287,7 @@ impl Renderer {
                             flat.draw(pass, &flat.calls[calls.clone()], vertices);
                         }
                     };
-                    pass.stage(self.own_timing.as_mut(), "solid terrain");
+                    pass.stage(self.pass_times.own.as_mut(), "solid terrain");
                     match cull {
                         // As below: phase 1, the test, then phase 2's draws
                         // that the test saw, copied after it.
@@ -12199,13 +12298,13 @@ impl Renderer {
                                     drop(pass);
                                     pass = plain_pass(&mut encoder);
                                 }
-                                pass.split(self.own_timing.as_mut(), "occlusion boxes");
-                                pass.stage(self.own_timing.as_mut(), "occlusion boxes");
+                                pass.split(self.pass_times.own.as_mut(), "occlusion boxes");
+                                pass.stage(self.pass_times.own.as_mut(), "occlusion boxes");
                                 cull.test(&mut pass);
                             }
                             drop(pass);
-                            cull.test_pass(&mut encoder, self.own_timing.as_mut());
-                            flat.flatten_phase2(&mut encoder, self.own_timing.as_mut());
+                            cull.test_pass(&mut encoder, self.pass_times.own.as_mut());
+                            flat.flatten_phase2(&mut encoder, self.pass_times.own.as_mut());
                             pass = match &surface {
                                 Some(surface) => terrain_pass(
                                     &mut encoder,
@@ -12213,7 +12312,7 @@ impl Renderer {
                                     albedo,
                                     false,
                                     false,
-                                    self.own_timing.as_mut(),
+                                    self.pass_times.own.as_mut(),
                                     "World after culling",
                                 ),
                                 None => world_pass_after_culling(
@@ -12221,14 +12320,14 @@ impl Renderer {
                                     world_view,
                                     world_depth,
                                     keep_depth,
-                                    self.own_timing.as_mut(),
+                                    self.pass_times.own.as_mut(),
                                     "World after culling",
                                     world_pixels,
                                 ),
                             };
                             pass.set_bind_group(0, &self.group, &[]);
                             pack_frame(&mut pass);
-                            pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
+                            pass.stage(self.pass_times.own.as_mut(), "solid terrain phase 2");
                             for (pipeline, _, calls) in passes {
                                 pass.set_pipeline(pipeline);
                                 flat.draw_phase2(&mut pass, calls.clone(), vertices);
@@ -12277,7 +12376,7 @@ impl Renderer {
                     let pulled = self.flat.is_some();
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_vertex_buffer(1, self.instances.slice(..));
-                    pass.stage(self.own_timing.as_mut(), "solid terrain");
+                    pass.stage(self.pass_times.own.as_mut(), "solid terrain");
                     match cull {
                         Some(cull) => {
                             // Phase 1 and the boxes against its depth (in
@@ -12313,19 +12412,19 @@ impl Renderer {
                                     drop(pass);
                                     pass = plain_pass(&mut encoder);
                                 }
-                                pass.split(self.own_timing.as_mut(), "occlusion boxes");
-                                pass.stage(self.own_timing.as_mut(), "occlusion boxes");
+                                pass.split(self.pass_times.own.as_mut(), "occlusion boxes");
+                                pass.stage(self.pass_times.own.as_mut(), "occlusion boxes");
                                 cull.test(&mut pass);
                             }
                             drop(pass);
-                            cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                            cull.test_pass(&mut encoder, self.pass_times.own.as_mut());
                             if let Some((quads, _)) = quads {
                                 // With no box to test, nothing built this frame's pyramid.
                                 if !cull.tests() {
-                                    cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                                    cull.build_hiz(&mut encoder, self.pass_times.own.as_mut());
                                 }
                                 if let Some(hiz) = cull.hiz_read_group() {
-                                    quads.test(&mut encoder, hiz, self.own_timing.as_mut());
+                                    quads.test(&mut encoder, hiz, self.pass_times.own.as_mut());
                                 }
                             }
                             pass = match &surface {
@@ -12335,7 +12434,7 @@ impl Renderer {
                                     albedo,
                                     false,
                                     false,
-                                    self.own_timing.as_mut(),
+                                    self.pass_times.own.as_mut(),
                                     "World after culling",
                                 ),
                                 None => world_pass_after_culling(
@@ -12343,7 +12442,7 @@ impl Renderer {
                                     world_view,
                                     world_depth,
                                     keep_depth,
-                                    self.own_timing.as_mut(),
+                                    self.pass_times.own.as_mut(),
                                     "World after culling",
                                     world_pixels,
                                 ),
@@ -12355,7 +12454,7 @@ impl Renderer {
                                 wgpu::IndexFormat::Uint32,
                             );
                             pass.set_vertex_buffer(1, self.instances.slice(..));
-                            pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
+                            pass.stage(self.pass_times.own.as_mut(), "solid terrain phase 2");
                             for (pipeline, _, draws) in passes {
                                 pass.set_pipeline(pipeline);
                                 if let Some((quads, flat)) = quads {
@@ -12416,12 +12515,12 @@ impl Renderer {
                                 if gpu.uses_hiz() {
                                     drop(pass);
                                     if let Some(cull) = self.cull.as_ref() {
-                                        cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                                        cull.build_hiz(&mut encoder, self.pass_times.own.as_mut());
                                         if let Some(hiz) = cull.hiz_read_group() {
                                             gpu.test_hiz(
                                                 &mut encoder,
                                                 hiz,
-                                                self.own_timing.as_mut(),
+                                                self.pass_times.own.as_mut(),
                                             );
                                         }
                                     }
@@ -12430,12 +12529,12 @@ impl Renderer {
                                         drop(pass);
                                         pass = plain_pass(&mut encoder);
                                     }
-                                    pass.split(self.own_timing.as_mut(), "occlusion boxes");
-                                    pass.stage(self.own_timing.as_mut(), "occlusion boxes");
+                                    pass.split(self.pass_times.own.as_mut(), "occlusion boxes");
+                                    pass.stage(self.pass_times.own.as_mut(), "occlusion boxes");
                                     gpu.test(&mut pass);
                                     drop(pass);
                                 }
-                                gpu.compact(&mut encoder, self.own_timing.as_mut());
+                                gpu.compact(&mut encoder, self.pass_times.own.as_mut());
                                 pass = match &surface {
                                     Some(surface) => terrain_pass(
                                         &mut encoder,
@@ -12443,7 +12542,7 @@ impl Renderer {
                                         albedo,
                                         false,
                                         false,
-                                        self.own_timing.as_mut(),
+                                        self.pass_times.own.as_mut(),
                                         "World after culling",
                                     ),
                                     None => world_pass_after_culling(
@@ -12451,7 +12550,7 @@ impl Renderer {
                                         world_view,
                                         world_depth,
                                         keep_depth,
-                                        self.own_timing.as_mut(),
+                                        self.pass_times.own.as_mut(),
                                         "World after culling",
                                         world_pixels,
                                     ),
@@ -12462,7 +12561,7 @@ impl Renderer {
                                     self.indices.slice(..),
                                     wgpu::IndexFormat::Uint32,
                                 );
-                                pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
+                                pass.stage(self.pass_times.own.as_mut(), "solid terrain phase 2");
                                 for (pipeline, draws, _) in passes {
                                     pass.set_pipeline(pipeline);
                                     gpu.draw(
@@ -12494,7 +12593,7 @@ impl Renderer {
                 .filter(|_| !frame.title && !pack_draws_terrain)
                 && let Some(m) = material.filter(|m| m.displaced.is_some())
             {
-                pass.stage(self.own_timing.as_mut(), "displacement");
+                pass.stage(self.pass_times.own.as_mut(), "displacement");
                 pass.set_bind_group(0, &self.group, &[]);
                 n.draw_displaced(&mut pass, m);
             }
@@ -12507,25 +12606,25 @@ impl Renderer {
                 pass = plain_pass(&mut encoder);
             }
             if defer_sky {
-                pass.stage(self.own_timing.as_mut(), "sky");
+                pass.stage(self.pass_times.own.as_mut(), "sky");
                 pass.set_bind_group(0, &self.group, &[]);
                 if frame.skybox {
-                    pass.set_pipeline(&self.sky_base_after_solid);
+                    pass.set_pipeline(&self.sky.base_after_solid);
                     pass.draw(0..3, 0..1);
                     if frame.sky.sunrise_color[3] > 0.001
                         && !frame.celestial_visibility.hide_sunrise
                     {
-                        pass.set_pipeline(&self.sunrise_after_solid);
-                        pass.set_vertex_buffer(0, self.sunrise_buffer.slice(..));
+                        pass.set_pipeline(&self.sky.sunrise_after_solid);
+                        pass.set_vertex_buffer(0, self.sky.sunrise_buffer.slice(..));
                         pass.draw(0..sunrise_fan::VERTICES as u32, 0..1);
                     }
                 }
                 if celestial_vertices > 0 || frame.end_sky {
-                    pass.set_pipeline(&self.celestial_after_solid.added);
-                    pass.set_bind_group(0, &self.celestial_after_solid_group, &[]);
+                    pass.set_pipeline(&self.sky.celestial_after_solid.added);
+                    pass.set_bind_group(0, &self.sky.celestial_after_solid_group, &[]);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                     if frame.end_sky {
-                        self.end_sky.draw(&mut pass);
+                        self.sky.end_sky.draw(&mut pass);
                     }
                     if celestial_vertices > 0 {
                         let lifted = hdr_gain && self.hdr.as_ref().is_some_and(|h| h.lighting);
@@ -12535,15 +12634,16 @@ impl Renderer {
                             !frame.end_sky && frame.celestial_visibility.hide_sun,
                             !frame.end_sky && frame.celestial_visibility.hide_moon,
                         );
-                        pass.set_vertex_buffer(0, self.celestial_buffer.slice(..));
-                        self.celestial_after_solid
+                        pass.set_vertex_buffer(0, self.sky.celestial_buffer.slice(..));
+                        self.sky
+                            .celestial_after_solid
                             .draw_bodies(&mut pass, lifted, bodies);
                     }
                     pass.set_bind_group(0, &self.group, &[]);
                 }
                 // The deferred route never runs with a pack's core stars (`should_defer_sky`).
                 if let Some((rotation, brightness)) = frame.stars
-                    && self.stars.draw_stage(
+                    && self.sky.stars.draw_stage(
                         &self.device,
                         &mut pass,
                         None,
@@ -12555,7 +12655,7 @@ impl Renderer {
                     pass.set_bind_group(0, &self.group, &[]);
                 }
                 if frame.dark_disc {
-                    pass.set_pipeline(&self.dark_disc_after_solid);
+                    pass.set_pipeline(&self.sky.dark_disc_after_solid);
                     pass.draw(0..3, 0..1);
                 }
             }
@@ -12576,7 +12676,7 @@ impl Renderer {
                         world_view,
                         world_depth,
                         keep_depth,
-                        self.own_timing.as_mut(),
+                        self.pass_times.own.as_mut(),
                         "World after scene depth",
                         world_pixels,
                     );
@@ -12594,7 +12694,7 @@ impl Renderer {
             // are Horizon's own pipeline throughout, which writes the colour alone.
             let entity_surface = entity_stage.and_then(|e| e.surface);
             let entity_albedo = entity_stage.and_then(|e| e.albedo);
-            let prepared = !self.prepared_draws.is_empty();
+            let prepared = !self.prepared.draws.is_empty();
             if let Some(target) = entity_surface {
                 drop(pass);
                 pass = terrain_pass(
@@ -12603,19 +12703,19 @@ impl Renderer {
                     entity_albedo,
                     surface.is_none(),
                     albedo.is_none(),
-                    self.own_timing.as_mut(),
+                    self.pass_times.own.as_mut(),
                     "World, entity surface",
                 );
             }
             if static_entity_quads > 0 {
-                pass.stage(self.own_timing.as_mut(), "static block entities");
+                pass.stage(self.pass_times.own.as_mut(), "static block entities");
                 for (blended, pipeline) in [
-                    (false, &self.static_entity_pipeline),
-                    (true, &self.static_text_pipeline),
+                    (false, &self.static_entities.pipeline),
+                    (true, &self.static_entities.text_pipeline),
                 ] {
                     let mut set = false;
                     for section in frame.visible_static_block_entity_sections {
-                        let Some(gpu) = self.static_entity_sections.get(section) else {
+                        let Some(gpu) = self.static_entities.sections.get(section) else {
                             continue;
                         };
                         let quads = gpu.vertices / 4;
@@ -12632,9 +12732,9 @@ impl Renderer {
                                 self.entity_quads.group(),
                             );
                             pass.set_bind_group(0, &self.entity_group, &[]);
-                            pass.set_bind_group(1, &self.static_entity_group, &[]);
+                            pass.set_bind_group(1, &self.static_entities.group, &[]);
                             pass.set_index_buffer(
-                                self.static_entity_indices.slice(..),
+                                self.static_entities.indices.slice(..),
                                 wgpu::IndexFormat::Uint32,
                             );
                         }
@@ -12651,24 +12751,28 @@ impl Renderer {
             }
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             if entity_quads > 0 || prepared {
-                pass.stage(self.own_timing.as_mut(), "entities");
+                pass.stage(self.pass_times.own.as_mut(), "entities");
                 external::set_entity_pipeline(
                     &mut pass,
                     entity_stage.filter(|e| !prepared || e.surface.is_none()),
-                    &self.entity_pipeline,
+                    &self.feature_pipelines.entity,
                     false,
                     self.entity_quads.group(),
                 );
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-                if self.prepared_draws.is_empty() {
+                if self.prepared.draws.is_empty() {
                     if let Some(models) = self.core_models.as_ref()
                         && entity_stage.is_none()
                         && !pack_entities
                         && !pack_skin
                         && !frame.title
                     {
-                        models.draw(&mut pass, &self.entity_pipeline, &self.entity_group);
+                        models.draw(
+                            &mut pass,
+                            &self.feature_pipelines.entity,
+                            &self.entity_group,
+                        );
                     } else {
                         pass.draw_indexed(0..entity_quads * 6, 0, 0..1);
                     }
@@ -12680,18 +12784,18 @@ impl Renderer {
                     prepared_model::draw_ordered(
                         &mut pass,
                         &prepared_model::EntityRangePass {
-                            pipeline: &self.entity_pipeline,
+                            pipeline: &self.feature_pipelines.entity,
                             group: &self.entity_group,
                             core_models,
                             vertices: &self.entity_buffer,
                             indices: &self.indices,
-                            blocks: self.block_draws.as_ref(),
+                            blocks: self.prepared.block_draws.as_ref(),
                             clipped: false,
                         },
-                        self.prepared_models.as_ref(),
-                        &self.prepared_instance_buffer,
-                        &self.prepared_draws,
-                        &self.prepared_ranges,
+                        self.prepared.models.as_ref(),
+                        &self.prepared.instance_buffer,
+                        &self.prepared.draws,
+                        &self.prepared.ranges,
                     );
                 }
                 pass.set_bind_group(0, &self.group, &[]);
@@ -12708,7 +12812,7 @@ impl Renderer {
                 pack_frame(&mut pass);
             }
             // The method borrows all of `self`, so the timing is taken out for the call.
-            let mut own_timing = self.own_timing.take();
+            let mut own_timing = self.pass_times.own.take();
             self.draw_features(
                 &mut pass,
                 own_timing.as_mut(),
@@ -12718,43 +12822,43 @@ impl Renderer {
                 entity_stage,
                 &pack_frame,
             );
-            self.own_timing = own_timing;
+            self.pass_times.own = own_timing;
             let additive_targets = entity_batch::AdditiveTargets {
                 entity_group: &self.entity_group,
                 indices: &self.indices,
                 entity_buffer: &self.entity_buffer,
-                additive_pipeline: &self.additive_pipeline,
-                dragon_rays_pipeline: &self.dragon_rays_pipeline,
+                additive_pipeline: &self.feature_pipelines.additive,
+                dragon_rays_pipeline: &self.feature_pipelines.dragon_rays,
                 world_group: &self.group,
             };
             let has_additive = |p| {
                 additive_quads > 0 && !oit_on && entity_batch::has_additive_runs(frame.additive, p)
             };
             if has_additive(false) {
-                pass.stage(self.own_timing.as_mut(), "additive entities");
+                pass.stage(self.pass_times.own.as_mut(), "additive entities");
                 additive_targets.draw(&mut pass, frame.additive, false, world_quads, false);
             }
             if outline_edges > 0 && !frame.outline_after_terrain && !pack_draws_outline {
-                pass.stage(self.own_timing.as_mut(), "block outline");
+                pass.stage(self.pass_times.own.as_mut(), "block outline");
                 self.draw_outline(&mut pass, outline_edges as u32, frame.outline_high_contrast);
             }
             // DrawableGizmoPrimitives' opaque group writes depth, the translucent one does not.
             if debug_opaque > 0 {
-                pass.stage(self.own_timing.as_mut(), "debug lines");
-                pass.set_pipeline(&self.debug_lines_opaque);
-                pass.set_vertex_buffer(0, self.debug_line_buffer.slice(..));
+                pass.stage(self.pass_times.own.as_mut(), "debug lines");
+                pass.set_pipeline(&self.lines.opaque);
+                pass.set_vertex_buffer(0, self.lines.buffer.slice(..));
                 pass.draw(0..4, 0..debug_opaque);
             }
             if debug_depth > debug_opaque {
-                pass.stage(self.own_timing.as_mut(), "debug lines");
-                pass.set_pipeline(&self.debug_lines);
-                pass.set_vertex_buffer(0, self.debug_line_buffer.slice(..));
+                pass.stage(self.pass_times.own.as_mut(), "debug lines");
+                pass.set_pipeline(&self.lines.translucent);
+                pass.set_vertex_buffer(0, self.lines.buffer.slice(..));
                 pass.draw(0..4, debug_opaque..debug_depth);
             }
             if debug_top > 0 {
-                pass.stage(self.own_timing.as_mut(), "debug lines");
-                pass.set_pipeline(&self.debug_lines_on_top);
-                pass.set_vertex_buffer(0, self.debug_line_buffer.slice(..));
+                pass.stage(self.pass_times.own.as_mut(), "debug lines");
+                pass.set_pipeline(&self.lines.on_top);
+                pass.set_vertex_buffer(0, self.lines.buffer.slice(..));
                 pass.draw(0..4, debug_depth..debug_depth + debug_top);
             }
             // One of Horizon's own packs reads the world before translucent terrain
@@ -12792,7 +12896,7 @@ impl Renderer {
                         None,
                         true,
                         false,
-                        self.own_timing.as_mut(),
+                        self.pass_times.own.as_mut(),
                         "World, translucent terrain",
                     )
                 } else {
@@ -12801,7 +12905,7 @@ impl Renderer {
                         world_view,
                         world_depth,
                         keep_depth,
-                        self.own_timing.as_mut(),
+                        self.pass_times.own.as_mut(),
                         "World after copy",
                         world_pixels,
                     );
@@ -12849,7 +12953,7 @@ impl Renderer {
                     {
                         drop(pass);
                         // The draw closures borrow all of `self`.
-                        let mut own_timing = self.own_timing.take();
+                        let mut own_timing = self.pass_times.own.take();
                         // LevelRenderer.executeOitWaterMask and CloudRenderer.renderOit.
                         let mask = |pass: &mut wgpu::RenderPass<'_>| {
                             self.draw_oit_water_mask(pass, &counts);
@@ -12928,26 +13032,26 @@ impl Renderer {
                             &extras,
                             own_timing.as_mut(),
                         );
-                        self.own_timing = own_timing;
+                        self.pass_times.own = own_timing;
                         pass = world_pass_after_culling(
                             &mut encoder,
                             world_view,
                             world_depth,
                             true,
-                            self.own_timing.as_mut(),
+                            self.pass_times.own.as_mut(),
                             "OIT composite",
                             world_pixels,
                         );
-                        pass.stage(self.own_timing.as_mut(), "OIT composite");
+                        pass.stage(self.pass_times.own.as_mut(), "OIT composite");
                         oit.draw_composite(&mut pass);
-                        pass.split(self.own_timing.as_mut(), "after OIT");
+                        pass.split(self.pass_times.own.as_mut(), "after OIT");
                     }
                     pass.set_bind_group(0, &self.group, &[]);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 Some(flat) => {
-                    pass.split(self.own_timing.as_mut(), "translucent terrain");
-                    pass.stage(self.own_timing.as_mut(), "translucent terrain");
+                    pass.split(self.pass_times.own.as_mut(), "translucent terrain");
+                    pass.stage(self.pass_times.own.as_mut(), "translucent terrain");
                     pass.set_pipeline(pack_flat.map_or(&flat.translucent, |p| &p.1));
                     flat.draw(
                         &mut pass,
@@ -12956,11 +13060,11 @@ impl Renderer {
                     );
                     pass.set_bind_group(0, &self.group, &[]);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.split(self.own_timing.as_mut(), "after translucent");
+                    pass.split(self.pass_times.own.as_mut(), "after translucent");
                 }
                 None => {
-                    pass.split(self.own_timing.as_mut(), "translucent terrain");
-                    pass.stage(self.own_timing.as_mut(), "translucent terrain");
+                    pass.split(self.pass_times.own.as_mut(), "translucent terrain");
+                    pass.stage(self.pass_times.own.as_mut(), "translucent terrain");
                     pass.set_pipeline(translucent_pipeline);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_vertex_buffer(1, self.instances.slice(..));
@@ -12973,7 +13077,7 @@ impl Renderer {
                         // A shader pack's own translucent pipeline takes the vertex buffer.
                         material.is_none() && self.translucent_pulled(),
                     );
-                    pass.split(self.own_timing.as_mut(), "after translucent");
+                    pass.split(self.pass_times.own.as_mut(), "after translucent");
                 }
             }
             // What follows draws into the world's colour alone.
@@ -12984,7 +13088,7 @@ impl Renderer {
                     world_view,
                     world_depth,
                     keep_depth,
-                    self.own_timing.as_mut(),
+                    self.pass_times.own.as_mut(),
                     "World after translucent",
                     world_pixels,
                 );
@@ -13001,7 +13105,7 @@ impl Renderer {
                 pack_frame(&mut pass);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
-            let mut own_timing = self.own_timing.take();
+            let mut own_timing = self.pass_times.own.take();
             self.draw_features_after_terrain(
                 &mut pass,
                 own_timing.as_mut(),
@@ -13016,12 +13120,12 @@ impl Renderer {
                 pack_draws_outline,
                 hdr_gain,
             );
-            self.own_timing = own_timing;
+            self.pass_times.own = own_timing;
             if mod_clouds && !pack_draws_clouds {
                 // A native mod's clouds: it draws into the open world pass where the vanilla
                 // clouds would, on the pass's own colour and reversed-depth attachments.
                 if let Some(input) = frame.clouds.as_ref() {
-                    pass.stage(self.own_timing.as_mut(), "clouds");
+                    pass.stage(self.pass_times.own.as_mut(), "clouds");
                     // The pass attachments' size: smaller than the window when the world
                     // draws at a lower resolution.
                     let pass_size = match &scaled {
@@ -13063,10 +13167,10 @@ impl Renderer {
                     pass.set_scissor_rect(0, 0, pass_size[0], pass_size[1]);
                 }
             } else if clouds_in_view && !pack_draws_clouds && !oit_on {
-                pass.stage(self.own_timing.as_mut(), "clouds");
-                pass.set_pipeline(&self.cloud_pipeline);
+                pass.stage(self.pass_times.own.as_mut(), "clouds");
+                pass.set_pipeline(&self.clouds.pipeline);
                 pass.set_bind_group(0, &self.entity_group, &[]);
-                pass.set_bind_group(1, &self.cloud_group, &[]);
+                pass.set_bind_group(1, &self.clouds.group, &[]);
                 // The classic pass blends in submission order over a
                 // depth-writing target, so it keeps the mesh's original
                 // quad order (the sector ranges would reorder overlapping
@@ -13074,14 +13178,14 @@ impl Renderer {
                 // stage blends commutatively; here off-screen sectors are
                 // clipped by the rasterizer instead.
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_vertex_buffer(0, self.cloud_instances.slice(..));
+                pass.set_vertex_buffer(0, self.clouds.instances.slice(..));
                 pass.draw_indexed(0..6, 0, 0..cloud_quads);
             }
             // LevelRenderer.executeClassicTransparency: weather after translucent
             // terrain and clouds, so the water behind the rain is drawn first.
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             if !pack_draws_weather && !oit_on {
-                pass.stage(self.own_timing.as_mut(), "weather");
+                pass.stage(self.pass_times.own.as_mut(), "weather");
                 let native = self.external.as_ref().filter(|_| !frame.title);
                 if !native
                     .is_some_and(|n| n.draw_weather(&mut pass, &self.weather, &self.entity_group))
@@ -13107,11 +13211,11 @@ impl Renderer {
             }
             // LevelRenderer: the world border after translucent terrain and weather.
             if let Some(b) = frame.border.as_ref().filter(|_| !frame.title && !oit_on) {
-                pass.stage(self.own_timing.as_mut(), "world border");
-                pass.set_pipeline(&self.border_pipeline);
-                pass.set_bind_group(0, &self.border_group, &[]);
+                pass.stage(self.pass_times.own.as_mut(), "world border");
+                pass.set_pipeline(&self.border.pipeline);
+                pass.set_bind_group(0, &self.border.group, &[]);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_vertex_buffer(0, self.border_vertices.slice(..));
+                pass.set_vertex_buffer(0, self.border.vertices.slice(..));
                 for &side in &b.sides {
                     let first = side as u32 * 6;
                     pass.draw_indexed(first..first + 6, 0, 0..1);
@@ -13120,12 +13224,12 @@ impl Renderer {
             }
             // LevelRenderer.executeSeeThrough, after the rest of the world.
             if see_through_quads > 0 && !see_through_after_pack {
-                pass.stage(self.own_timing.as_mut(), "see-through");
+                pass.stage(self.pass_times.own.as_mut(), "see-through");
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
                 self.draw_world_text(
                     &mut pass,
                     core_text::Mode::SeeThrough,
-                    &self.see_through_pipeline,
+                    &self.feature_pipelines.see_through,
                     world_quads + additive_quads + hand_quads,
                     see_through_quads,
                     posed,
@@ -13135,7 +13239,7 @@ impl Renderer {
             // targets (its resolution, reversed depth and TAA), before the hand
             // (RenderLevelStageEvent.AfterLevel), with any stage not drawn yet.
             if pass_primitives {
-                pass.stage(self.own_timing.as_mut(), "mod primitives");
+                pass.stage(self.pass_times.own.as_mut(), "mod primitives");
                 self.world_primitives.draw_through(
                     &mut pass,
                     &mut primitive_stage,
@@ -13143,7 +13247,7 @@ impl Renderer {
                 );
             }
             if hand_in_world {
-                pass.stage(self.own_timing.as_mut(), "hand");
+                pass.stage(self.pass_times.own.as_mut(), "hand");
                 pass.set_pipeline(&self.depth_reset);
                 pass.set_bind_group(0, &self.group, &[]);
                 pass.draw(0..3, 0..1);
@@ -13457,13 +13561,13 @@ impl Renderer {
                 };
             // Both strokes of a high contrast outline, the black one first.
             post.set_lines(pack_draws_outline.then(|| pack_post::Lines {
-                edges: self.outline.clone(),
+                edges: self.lines.outline.clone(),
                 count: outline_edges as u32 * if frame.outline_high_contrast { 2 } else { 1 },
             }));
-            let pack_clouds = self.cloud_vertices.clone().filter(|_| pack_draws_clouds);
+            let pack_clouds = self.clouds.vertices.clone().filter(|_| pack_draws_clouds);
             post.set_clouds(pack_clouds.map(|vertices| pack_post::Clouds {
                 vertices,
-                group: self.cloud_group.clone(),
+                group: self.clouds.group.clone(),
                 indices: self.indices.clone(),
                 quads: cloud_quads,
             }));
@@ -13543,7 +13647,7 @@ impl Renderer {
                     self.draw_world_text(
                         &mut pass,
                         core_text::Mode::SeeThrough,
-                        &self.see_through_over_pack_pipeline,
+                        &self.feature_pipelines.see_through_over_pack,
                         world_quads + additive_quads + hand_quads,
                         see_through_quads,
                         posed,
@@ -13591,7 +13695,7 @@ impl Renderer {
                         &self.queue,
                         &mut self.uploads,
                         &mut encoder,
-                        self.own_timing.as_mut(),
+                        self.pass_times.own.as_mut(),
                     )
                 })
                 .flatten();
@@ -13605,7 +13709,7 @@ impl Renderer {
                     &mut self.uploads,
                     &mut encoder,
                     &fxaa,
-                    self.own_timing.as_mut(),
+                    self.pass_times.own.as_mut(),
                 );
                 Some(fxaa)
             });
@@ -13665,7 +13769,7 @@ impl Renderer {
                 &mut self.uploads,
                 &mut encoder,
                 &view_target,
-                self.own_timing.as_mut(),
+                self.pass_times.own.as_mut(),
             );
         }
         if !frame.title {
@@ -13857,7 +13961,7 @@ impl Renderer {
                 &mut self.uploads,
                 &mut encoder,
                 texture,
-                self.own_timing.as_mut(),
+                self.pass_times.own.as_mut(),
             ),
             // Offscreen nothing shows HDR: the target gets the frame as SDR shows it, for
             // splitscreen's compositor.
@@ -14023,7 +14127,7 @@ impl Renderer {
             timer.collect(&self.device, &mut self.gpu_times);
         }
         self.pack_timing_submitted();
-        if let Some(timer) = &mut self.own_timing {
+        if let Some(timer) = &mut self.pass_times.own {
             timer.submitted(&self.queue);
         }
         if let Some((_, Some(post))) = &mut self.pack_post {
@@ -14053,7 +14157,7 @@ impl Renderer {
             // invalidate incremental caches and re-upload on the next frame.
             self.frame_lost = true;
             // Made or grown in this frame without scopes of its own, it may be invalid.
-            self.block_draws = None;
+            self.prepared.block_draws = None;
             if let Some(vis) = &mut self.visbuf {
                 vis.forget();
             }
@@ -14263,7 +14367,7 @@ impl Renderer {
         // Horizon's own pass timings (#5887) time the real frame's overlay only: a made frame's
         // would count the same passes twice.
         let mut timing = if overlay.real {
-            self.own_timing.take()
+            self.pass_times.own.take()
         } else {
             None
         };
@@ -14298,7 +14402,11 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            let own = self.overlay_hand.as_ref().unwrap_or(&self.entity_pipeline);
+            let own = self
+                .feature_pipelines
+                .overlay_hand
+                .as_ref()
+                .unwrap_or(&self.feature_pipelines.entity);
             let stage = (self.external.as_deref())
                 .filter(|_| overlay.stage_hand)
                 .and_then(|n| n.entity_layers());
@@ -14409,21 +14517,21 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.entity_group, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.set_vertex_buffer(0, self.screen_buffer.slice(..));
+            pass.set_vertex_buffer(0, self.screen.buffer.slice(..));
             for (i, quad) in frame.screen.iter().enumerate() {
                 if quad.water
                     && let Some(water) = &self.core_water
                 {
                     water.draw(&mut pass);
                     pass.set_bind_group(0, &self.entity_group, &[]);
-                    pass.set_vertex_buffer(0, self.screen_buffer.slice(..));
+                    pass.set_vertex_buffer(0, self.screen.buffer.slice(..));
                     continue;
                 }
                 let blend = match quad.blend {
                     crate::screen_effects::Blend::Alpha => 0,
                     crate::screen_effects::Blend::Vignette => 4,
                 };
-                pass.set_pipeline(&self.screen_pipelines[blend + (quad.sampling & 3) as usize]);
+                pass.set_pipeline(&self.screen.pipelines[blend + (quad.sampling & 3) as usize]);
                 pass.draw_indexed(0..6, (i * 4) as i32, 0..1);
             }
         }
@@ -14477,14 +14585,15 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(match &coverage {
-                Some(_) => self.debug_crosshair.as_ref().unwrap(),
+                Some(_) => self.lines.debug_crosshair.as_ref().unwrap(),
                 None => self
+                    .lines
                     .overlay_crosshair
                     .as_ref()
-                    .unwrap_or(&self.debug_lines_on_top),
+                    .unwrap_or(&self.lines.on_top),
             });
-            pass.set_bind_group(0, &self.crosshair_group, &[]);
-            pass.set_vertex_buffer(0, self.debug_line_buffer.slice(..));
+            pass.set_bind_group(0, &self.lines.crosshair_group, &[]);
+            pass.set_vertex_buffer(0, self.lines.buffer.slice(..));
             let first = overlay.first_crosshair;
             pass.draw(0..4, first..first + overlay.crosshair);
         }
@@ -14571,7 +14680,7 @@ impl Renderer {
         let rest = blur_at..frame.hud.vertices.len() as u32;
         self.draw_hud_range(encoder, &surfaces, rest, timing.as_mut());
         if overlay.real {
-            self.own_timing = timing;
+            self.pass_times.own = timing;
         }
         readback
     }
