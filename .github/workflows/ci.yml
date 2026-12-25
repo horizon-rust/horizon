@@ -375,6 +375,9 @@ jobs:
           cargo +stable clippy --all-targets --locked --no-default-features
           -p horizon-client -p horizon-threads -p horizon-perf-format
           -p horizon-perf-share -p horizon-server -- -D warnings
+      - name: Test SDK module lookup on a case-insensitive filesystem
+        if: runner.os == 'macOS'
+        run: 'cargo +stable test --locked -p horizon-mod-api-gen --lib index::'
   # The server build (released as horizon-engine): the game without sound or controllers. Its libraries and binaries,
   # not the tests and examples verify-lint checks. Every pull request that changes Rust runs it, whatever crate the
   # change is in (tools/ci/rust_changes.py's server_build answer goes unread on purpose): the merge queue doesn't, so a
