@@ -594,6 +594,9 @@ mod kept_names {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     const SLOTS: usize = 1024;
+    /// The size of a prefix, suffix and member kept together, at most (`fits`): the slots outlive
+    /// the team, outside what the scoreboard is charged for. A gradient of thirty letters fits.
+    const LARGEST: usize = 4096;
 
     struct Kept {
         prefix: Comp,
@@ -605,6 +608,25 @@ mod kept_names {
 
     thread_local! {
         static KEPT: RefCell<Vec<Option<Kept>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Takes the size of `c`'s tree off `left`: false once there is none left.
+    fn fits(c: &Value, left: &mut usize) -> bool {
+        let own = 32
+            + match c {
+                Value::String(s) => s.len(),
+                Value::Object(o) => o.keys().map(String::len).sum(),
+                _ => 0,
+            };
+        let Some(rest) = left.checked_sub(own) else {
+            return false;
+        };
+        *left = rest;
+        match c {
+            Value::Array(parts) => parts.iter().all(|part| fits(part, left)),
+            Value::Object(o) => o.values().all(|value| fits(value, left)),
+            _ => true,
+        }
     }
 
     /// Whether `c` draws the same whenever it is read.
@@ -622,24 +644,47 @@ mod kept_names {
         }
     }
 
-    pub(super) fn formatted(team: &Team, member: Text) -> Text {
+    fn slot(team: &Team, member: &Text) -> usize {
         let mut hasher = DefaultHasher::new();
         team.name.hash(&mut hasher);
         for span in &member.spans {
             span.text.hash(&mut hasher);
         }
-        let slot = hasher.finish() as usize % SLOTS;
+        hasher.finish() as usize % SLOTS
+    }
+
+    impl Kept {
+        fn answers(&self, team: &Team, member: &Text) -> bool {
+            self.color == team.color
+                && self.prefix == team.prefix
+                && self.suffix == team.suffix
+                && self.member.same_tree(member)
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn keeps(team: &Team, member: &Text) -> bool {
+        KEPT.with_borrow(
+            |kept| matches!(kept.get(slot(team, member)), Some(Some(k)) if k.answers(team, member)),
+        )
+    }
+
+    pub(super) fn formatted(team: &Team, member: Text) -> Text {
+        let slot = slot(team, &member);
         KEPT.with_borrow_mut(|kept| {
             if let Some(Some(k)) = kept.get(slot)
-                && k.color == team.color
-                && k.prefix == team.prefix
-                && k.suffix == team.suffix
-                && k.member.same_tree(&member)
+                && k.answers(team, &member)
             {
                 return k.formatted.clone();
             }
             let formatted = team.format_name(member.clone());
-            if literal(&team.prefix) && literal(&team.suffix) {
+            let mut left = LARGEST;
+            if fits(&team.prefix, &mut left)
+                && fits(&team.suffix, &mut left)
+                && fits(&member.component_view(), &mut left)
+                && literal(&team.prefix)
+                && literal(&team.suffix)
+            {
                 if kept.is_empty() {
                     kept.resize_with(SLOTS, || None);
                 }
@@ -1845,6 +1890,44 @@ mod tests {
         let plain = team.formatted_name(Text::untrusted("Steve"));
         team.color = Some("red".into());
         assert_ne!(team.formatted_name(Text::untrusted("Steve")), plain);
+    }
+
+    #[test]
+    fn a_kept_team_name_keeps_the_members_own_origin() {
+        let mut sb = Scoreboard::default();
+        let team = sb.add_team("origins");
+        team.prefix = literal("[A] ");
+        let origin = |member: Text| {
+            let text = team.formatted_name(member);
+            text.spans
+                .iter()
+                .find(|s| s.text == "Steve")
+                .unwrap()
+                .origin()
+        };
+        assert_eq!(origin(Text::legacy("Steve")), crate::text::Origin::Local);
+        assert_eq!(
+            origin(Text::untrusted("Steve")),
+            crate::text::Origin::Remote
+        );
+    }
+
+    #[test]
+    fn only_small_team_names_are_kept() {
+        let mut sb = Scoreboard::default();
+        let team = sb.add_team("large");
+        let member = || Text::untrusted("Steve");
+        team.prefix = literal("[A] ");
+        team.formatted_name(member());
+        assert!(kept_names::keeps(team, &member()));
+        // A large prefix, and a large name under a small one.
+        team.prefix = literal(&"x".repeat(5000));
+        team.formatted_name(member());
+        assert!(!kept_names::keeps(team, &member()));
+        team.prefix = literal("[A] ");
+        let long = Text::untrusted("y".repeat(5000));
+        team.formatted_name(long.clone());
+        assert!(!kept_names::keeps(team, &long));
     }
 
     #[test]

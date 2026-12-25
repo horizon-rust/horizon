@@ -328,6 +328,9 @@ impl Text {
     /// provenance. `==` compares only what is drawn.
     pub(crate) fn same_tree(&self, other: &Self) -> bool {
         self.rendered.spans == other.rendered.spans
+            // A span's `==` leaves its origin out.
+            && (self.rendered.spans.iter().map(|s| s.origin))
+                .eq(other.rendered.spans.iter().map(|s| s.origin))
             && std::sync::Arc::ptr_eq(&self.origins, &other.origins)
             && match (&self.source, &other.source) {
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
