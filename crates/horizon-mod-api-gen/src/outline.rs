@@ -1,11 +1,12 @@
 //! A source with its function bodies emptied: what a reader of declarations parses.
 
 /// `source` with the body of every declared `fn` as `{}`. A trait keeps its default bodies, which its
-/// uses are read from. A type, a value or a macro call is kept whole, with any `fn` inside it. Lines move: spans into the result aren't
-/// spans into the file. An error in a body goes unseen; the compiler reports it.
+/// uses are read from. A type, a value or a macro call is kept whole, with any `fn` inside it. Lines
+/// move: spans into the result aren't spans into the file. An error in a body goes unseen; the
+/// compiler reports it.
 pub(crate) fn outline(source: &str) -> String {
     let mut out = String::with_capacity(source.len() / 2);
-    let (mut at, mut copied) = (0, 0);
+    let (mut at, mut copied) = (shebang_end(source), 0);
     while at < source.len() {
         let end = token_end(source, at);
         let body = match &source[at..end] {
@@ -18,18 +19,19 @@ pub(crate) fn outline(source: &str) -> String {
             "extern" => foreign_items(source, end),
             _ => None,
         };
-        let Some((open, close)) = body else {
+        let Some(open) = body else {
             at = end;
             continue;
         };
         at = match &source[at..end] {
-            "fn" => {
+            // Attributes in the body are the function's own.
+            "fn" if !has_inner_attributes(source, open + 1) => {
                 out.push_str(&source[copied..open]);
                 out.push_str("{}");
-                copied = close;
-                close
+                copied = group_end(source, open);
+                copied
             }
-            "trait" => close,
+            "fn" | "trait" => group_end(source, open),
             // What this body holds is declared too.
             _ => open + 1,
         };
@@ -38,29 +40,93 @@ pub(crate) fn outline(source: &str) -> String {
     out
 }
 
+/// Whether a module walk needs `source` parsed: an item of the file is an `include!` or a module
+/// other than a `#[cfg(test)]` one, or the file has inner attributes.
+pub(crate) fn shapes_a_walk(source: &str) -> bool {
+    let (mut at, mut test_only) = (0, false);
+    while at < source.len() {
+        let end = token_end(source, at);
+        // Names and white space past ASCII are left to the parser.
+        if !(is_literal(source, at) || source[at..end].is_ascii()) {
+            return true;
+        }
+        match &source[at..end] {
+            "mod" if !test_only => return true,
+            "include" => return true,
+            "#" => {
+                let next = significant(source, end);
+                if source[next..].starts_with('!') {
+                    return true;
+                }
+                at = group_end(source, next);
+                test_only |= &source[next..at] == "[cfg(test)]";
+                continue;
+            }
+            // The item ends here, or its attributes are forgotten early and the file is parsed.
+            ";" | "{" => test_only = false,
+            _ => {}
+        }
+        at = match &source[at..end] {
+            "(" | "[" | "{" => group_end(source, at),
+            _ => end,
+        };
+    }
+    false
+}
+
+/// Whether a comment or a string starts at `at`.
+fn is_literal(source: &str, at: usize) -> bool {
+    source[at..].starts_with(['/', '"', '\''])
+}
+
+/// The end of a `#!/bin/sh` line, whose quotes aren't Rust's.
+fn shebang_end(source: &str) -> usize {
+    let start = source.find(|c| c != '\u{feff}').unwrap_or(source.len());
+    match source[start..].strip_prefix("#!") {
+        Some(rest) if !rest[significant(rest, 0)..].starts_with('[') => {
+            source.find('\n').unwrap_or(source.len())
+        }
+        _ => start,
+    }
+}
+
+/// Whether the function body whose text starts at `at` opens with a `#![..]` or a `//!`.
+fn has_inner_attributes(source: &str, mut at: usize) -> bool {
+    loop {
+        at += source[at..].len() - source[at..].trim_start_matches(is_blank).len();
+        let rest = &source[at..];
+        if rest.starts_with("//!") || rest.starts_with("/*!") {
+            return true;
+        }
+        if !(rest.starts_with("//") || rest.starts_with("/*")) {
+            return rest
+                .strip_prefix('#')
+                .is_some_and(|rest| rest[significant(rest, 0)..].starts_with('!'));
+        }
+        at = token_end(source, at);
+    }
+}
+
 /// Whether a name follows, as in `fn name` but not in the type `fn(u8)`.
 fn names_an_item(source: &str, at: usize) -> bool {
     source[significant(source, at)..].starts_with(is_word_char)
 }
 
-/// The braces of the item whose header goes on at `at`; none if it ends without a body.
-fn body(source: &str, mut at: usize) -> Option<(usize, usize)> {
-    let mut depth = 0_usize;
+/// Where the body opens of the item whose header goes on at `at`; none if it ends without one.
+fn body(source: &str, mut at: usize) -> Option<usize> {
+    // `Grid<{ N }>`: braces inside angle brackets are an argument, not the body.
+    let mut angles = 0_usize;
     while at < source.len() {
         match source.as_bytes()[at] {
-            b'(' | b'[' => depth += 1,
-            b')' | b']' => depth = depth.checked_sub(1)?,
-            b';' | b'}' if depth == 0 => return None,
-            b'{' => {
-                let close = group_end(source, at);
-                // `Grid<{ N }>`: a const argument, not the body.
-                let argument = source[significant(source, close)..].starts_with(['>', ',']);
-                if depth == 0 && !argument {
-                    return Some((at, close));
-                }
-                at = close;
+            b'{' if angles == 0 => return Some(at),
+            b'(' | b'[' | b'{' => {
+                at = group_end(source, at);
                 continue;
             }
+            b';' | b')' | b']' | b'}' => return None,
+            b'-' if source[at..].starts_with("->") => at += 1,
+            b'<' => angles += 1,
+            b'>' => angles = angles.checked_sub(1)?,
             _ => {}
         }
         at = token_end(source, at);
@@ -68,15 +134,13 @@ fn body(source: &str, mut at: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// The braces of an `extern` block, whose ABI may follow at `at`; none for an `extern "C" fn`.
-fn foreign_items(source: &str, at: usize) -> Option<(usize, usize)> {
+/// Where an `extern` block opens, whose ABI may follow at `at`; none for an `extern "C" fn`.
+fn foreign_items(source: &str, at: usize) -> Option<usize> {
     let mut open = significant(source, at);
     if source[open..].starts_with(['"', 'r']) {
         open = significant(source, token_end(source, open));
     }
-    source[open..]
-        .starts_with('{')
-        .then(|| (open, group_end(source, open)))
+    source[open..].starts_with('{').then_some(open)
 }
 
 /// The end of the group that opens at `at`.
@@ -100,7 +164,7 @@ fn group_end(source: &str, mut at: usize) -> usize {
 fn significant(source: &str, mut at: usize) -> usize {
     loop {
         let rest = &source[at..];
-        let blank = rest.len() - rest.trim_start().len();
+        let blank = rest.len() - rest.trim_start_matches(is_blank).len();
         at += blank;
         let rest = &rest[blank..];
         if !(rest.starts_with("//") || rest.starts_with("/*")) {
@@ -110,14 +174,19 @@ fn significant(source: &str, mut at: usize) -> usize {
     }
 }
 
-/// Whether `c` may go on a name. Past ASCII that is all but Rust's white space: a name may hold
-/// marks that aren't alphanumeric.
-pub(crate) fn is_word_char(c: char) -> bool {
+/// Whether `c` may go on a name. Past ASCII that is all but white space and a byte order mark: a
+/// name may hold marks that aren't alphanumeric.
+fn is_word_char(c: char) -> bool {
     if c.is_ascii() {
         c == '_' || c.is_ascii_alphanumeric()
     } else {
-        !c.is_whitespace() && !matches!(c, '\u{200e}' | '\u{200f}')
+        !is_blank(c) && c != '\u{feff}'
     }
+}
+
+/// Rust's white space, which holds two marks `char::is_whitespace` leaves out.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200e}' | '\u{200f}')
 }
 
 /// The end of what starts at `at`: a comment, a literal, a word (`r#fn` is one), or one character.
@@ -226,6 +295,10 @@ mod tests {
             ),
             ("fn f() -> G<{ N }> { x }", "fn f() -> G<{ N }> {}"),
             (
+                "fn f<F: Fn() -> A>(f: F) -> G<{ N > 1 }, [u8; (N < 2) as usize]> { x }",
+                "fn f<F: Fn() -> A>(f: F) -> G<{ N > 1 }, [u8; (N < 2) as usize]> {}",
+            ),
+            (
                 "fn f() -> G<A, { N }, { M }> where A: B, { x }",
                 "fn f() -> G<A, { N }, { M }> where A: B, {}",
             ),
@@ -267,6 +340,13 @@ mod tests {
                 "mod a { impl<T> B for C<{ N }> { fn d() {} } } extern \"C\" fn f() {}",
             ),
             ("fn q\u{301}fn() { x }", "fn q\u{301}fn() {}"),
+            ("fn\u{200e}f() { x }", "fn\u{200e}f() {}"),
+            ("\u{feff}fn f() { x }", "\u{feff}fn f() {}"),
+            (
+                "fn f() { // c\n # ![cfg(unix)] x } fn g() { //! Doc.\n x }",
+                "fn f() { // c\n # ![cfg(unix)] x } fn g() { //! Doc.\n x }",
+            ),
+            ("#!/bin/it's \"\nfn f() { x }", "#!/bin/it's \"\nfn f() {}"),
             (
                 "fn é() { 'é'; \"é\" } const T: u8 = { 1 };",
                 "fn é() {} const T: u8 = { 1 };",
@@ -276,27 +356,79 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_walk_parses_only_files_that_may_declare_modules() {
+        for plain in [
+            "fn f() {}",
+            "struct Model; fn modify(modulus: u8) {} // the mod API's own",
+            "const A: &str = \"mod a;\"; /* mod b; */ m! { mod c; }",
+            "#[cfg(test)]\nmod tests { fn t() {} }",
+            "#[cfg(test)]\n#[path = \"t.rs\"]\nmod tests;",
+            "const T: &str = include_str!(\"a.txt\");",
+            "/// Où ?\nconst T: &str = \"é\"; fn f() { 'é'; }",
+        ] {
+            assert!(!shapes_a_walk(plain), "{plain}");
+        }
+        for declaring in [
+            "mod a;",
+            "pub(in crate::x) mod a { mod b; }",
+            "mod r#type;",
+            "mod /* c */ a;",
+            "mod a // c\n;",
+            "mod\u{200e}a;",
+            "\u{feff}mod a;",
+            "#[path = \"child.rs\"] mod q\u{301};",
+            "#[cfg(test)] mod t; mod a;",
+            "#[cfg(test)]\nmod t { fn f() {} }\nmod a;",
+            "#[cfg(test)]\nuse x;\nmod a;",
+            "#[doc = \"\n#[cfg(test)]\n#[x]\"]\nmod a;",
+            "#[cfg(unix)]\nmod a;",
+            "include!(\"a.rs\");",
+            "include /* c */ !(\"a.rs\");",
+            "#![cfg(test)]\nfn f() {}",
+            "# ![cfg(test)]\nfn f() {}",
+            "# /* c */ ![cfg(test)]\nfn f() {}",
+            "#\u{200e}![cfg(test)]\nfn f() {}",
+            "\u{200f}#\u{200f}!\u{200e}[cfg(test)]\nfn f() {}",
+            "#[cfg(test)]\n#[path = \"é.rs\"]\nmod é;",
+        ] {
+            assert!(shapes_a_walk(declaring), "{declaring}");
+        }
+    }
+
+    /// Empties what [`outline`] should: the bodies of declared functions without attributes in them.
+    fn empty_declared(items: &mut [syn::Item]) {
+        let empty = |attrs: &[syn::Attribute], body: &mut syn::Block| {
+            if !attrs
+                .iter()
+                .any(|attr| matches!(attr.style, syn::AttrStyle::Inner(_)))
+            {
+                body.stmts.clear();
+            }
+        };
+        for item in items {
+            match item {
+                syn::Item::Fn(item) => empty(&item.attrs, &mut item.block),
+                syn::Item::Impl(item) => {
+                    for item in &mut item.items {
+                        if let syn::ImplItem::Fn(item) = item {
+                            empty(&item.attrs, &mut item.block);
+                        }
+                    }
+                }
+                syn::Item::Mod(item) => {
+                    if let Some((_, items)) = &mut item.content {
+                        empty_declared(items);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// The outline of each of this crate's own files declares what the file does.
     #[test]
     fn outlines_of_real_sources_parse_to_the_same_declarations() {
-        struct Empty;
-        impl syn::visit_mut::VisitMut for Empty {
-            fn visit_item_trait_mut(&mut self, _: &mut syn::ItemTrait) {}
-            fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-                mac.tokens = Default::default();
-            }
-            fn visit_item_fn_mut(&mut self, item: &mut syn::ItemFn) {
-                item.block.stmts.clear();
-                item.attrs
-                    .retain(|attr| matches!(attr.style, syn::AttrStyle::Outer));
-            }
-            fn visit_impl_item_fn_mut(&mut self, item: &mut syn::ImplItemFn) {
-                item.block.stmts.clear();
-                // An inner attribute leaves with its body.
-                item.attrs
-                    .retain(|attr| matches!(attr.style, syn::AttrStyle::Outer));
-            }
-        }
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for entry in std::fs::read_dir(src).unwrap() {
             let path = entry.unwrap().path();
@@ -304,13 +436,15 @@ mod tests {
                 continue;
             }
             let source = std::fs::read_to_string(&path).unwrap();
-            let declared = |text: &str| {
-                let mut file = syn::parse_file(text).unwrap();
-                syn::visit_mut::VisitMut::visit_file_mut(&mut Empty, &mut file);
-                file.to_token_stream().to_string()
-            };
-            let outlined = outline(&source);
-            assert_eq!(declared(&source), declared(&outlined), "{}", path.display());
+            let mut declared = syn::parse_file(&source).unwrap();
+            empty_declared(&mut declared.items);
+            let outlined = syn::parse_file(&outline(&source)).unwrap();
+            assert_eq!(
+                declared.to_token_stream().to_string(),
+                outlined.to_token_stream().to_string(),
+                "{}",
+                path.display()
+            );
         }
     }
 }

@@ -2128,6 +2128,38 @@ mod tests {
         }
     }
 
+    /// The list reads outlines and the staged copy whole files; both see what the source says.
+    #[test]
+    fn unusual_spellings_are_listed_as_they_are_staged() {
+        let fixture = Fixture::new(
+            "mod leaf;\n#[path = \"child.rs\"] mod q\u{301};\nfn takes(_: horizon_lower::Count) {}\n",
+        );
+        fixture.put(
+            "crates/horizon-client/src/game/leaf.rs",
+            "# ![cfg(feature = \"extra\")]\nfn helper() {}\n",
+        );
+        fixture.put("crates/horizon-client/src/child.rs", "fn inner() {}\n");
+        fixture.put(
+            "crates/horizon-lower/Cargo.toml",
+            "[package]\nname = 'horizon-lower'\nversion = '0.1.0'\n",
+        );
+        fixture.put(
+            "crates/horizon-lower/src/lib.rs",
+            "pub type Count = [u8; { const fn n() -> usize { 4 } n() }];\n",
+        );
+        fixture.put("crates/horizon-mod-api-gen/internals.txt", "");
+        let listed = catalog(&fixture.0).unwrap();
+        let entry = |path: &str| {
+            let found = listed.iter().find(|entry| entry.path == path);
+            found.unwrap_or_else(|| panic!("{path} is not listed"))
+        };
+        let helper = entry("horizon_client::game::leaf::helper");
+        assert_eq!(helper.cfg, "feature = \"extra\"");
+        entry("horizon_client::game::q\u{301}::inner");
+        assert!(entry("horizon_lower::Count").signature.contains("{ 4 }"));
+        assert_eq!(listed, widen(&fixture.0).unwrap().entries);
+    }
+
     #[test]
     fn catalog_is_read_only_and_staging_output_keeps_its_goldens() {
         fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {

@@ -1,5 +1,5 @@
 //! Physical game areas share one logical module scope; compiler and source tools use this list.
-use crate::{catalog::Catalog, outline::is_word_char};
+use crate::catalog::Catalog;
 use std::{cell::RefCell, collections::HashMap, fs, path::Path, rc::Rc};
 
 pub(crate) const INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/game_modules.rs\"));";
@@ -134,16 +134,17 @@ impl Parses {
 }
 
 /// [`parse`], for a module walk: a walk reads a file's inner attributes, its `mod` declarations
-/// and its `include!`s, so a file whose text holds none of them is answered without parsing it.
+/// and its `include!`s, so a file whose own items hold none of them is answered without parsing it.
 pub(crate) fn parse_layout(path: &Path, source: &str) -> Result<syn::File, String> {
-    if !may_shape_the_walk(source) {
+    let source = crate::outline::outline(&expand(path, source)?);
+    if !crate::outline::shapes_a_walk(&source) {
         return Ok(syn::File {
             shebang: None,
             attrs: Vec::new(),
             items: Vec::new(),
         });
     }
-    parse_outline(path, source)
+    syn::parse_file(&source).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// [`parse`] without function bodies ([`crate::outline::outline`]), for a reader of declarations.
@@ -152,81 +153,9 @@ pub(crate) fn parse_outline(path: &Path, source: &str) -> Result<syn::File, Stri
     syn::parse_file(&source).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Whether `source` may hold an inner attribute, an `include!`, or a module other than a
-/// `#[cfg(test)]` one. A comment or a string that looks like one only costs a parse.
-fn may_shape_the_walk(source: &str) -> bool {
-    let after = |at: usize, word: &str| source[at + word.len()..].trim_start();
-    let word_starts = |at: usize| !source[..at].ends_with(is_word_char);
-    source
-        .match_indices('#')
-        .any(|(at, hash)| after(at, hash).starts_with(['!', '/']))
-        || source
-            .match_indices("include")
-            .any(|(at, word)| word_starts(at) && after(at, word).starts_with(['!', '/']))
-        || source.match_indices("mod").any(|(at, word)| {
-            word_starts(at) && names_a_module(after(at, word)) && !is_test_module(source, at)
-        })
-}
-
-/// Whether `rest`, the text after a `mod`, goes on as a declaration (or with a comment that may
-/// hide one).
-fn names_a_module(rest: &str) -> bool {
-    let name = rest.strip_prefix("r#").unwrap_or(rest);
-    let end = name.trim_start_matches(is_word_char);
-    rest.starts_with('/')
-        || (end.len() < name.len() && end.trim_start().starts_with([';', '{', '/']))
-}
-
-/// Whether the `mod` at `at` carries a `#[cfg(test)]` on a line of its own above it.
-fn is_test_module(source: &str, at: usize) -> bool {
-    let start = source[..at].rfind('\n').map_or(0, |end| end + 1);
-    let visibility = source[start..at].trim();
-    if !(visibility.is_empty() || visibility == "pub" || visibility == "pub(crate)") {
-        return false;
-    }
-    source[..start]
-        .lines()
-        .rev()
-        .map(str::trim)
-        .take_while(|line| line.starts_with("#[") && line.ends_with(']'))
-        .any(|line| line == "#[cfg(test)]")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_walk_parses_only_files_that_may_declare_modules() {
-        for plain in [
-            "fn f() {}",
-            "struct Model; fn modify(modulus: u8) {} // the mod API's own",
-            "#[cfg(test)]\nmod tests { fn t() {} }",
-            "#[cfg(test)]\n#[path = \"t.rs\"]\nmod tests;",
-            "const T: &str = include_str!(\"a.txt\");",
-        ] {
-            assert!(!may_shape_the_walk(plain), "{plain}");
-        }
-        for declaring in [
-            "mod a;",
-            "pub(in crate::x) mod a { mod b; }",
-            "mod r#type;",
-            "mod /* c */ a;",
-            "mod a // c\n;",
-            "#[cfg(test)] mod t; mod a;",
-            "#[cfg(test)]\nmod t { fn f() {} }\nmod a;",
-            "#[cfg(test)]\nuse x;\nmod a;",
-            "#[cfg(unix)]\nmod a;",
-            "include!(\"a.rs\");",
-            "include !(\"a.rs\");",
-            "#![cfg(test)]\nfn f() {}",
-            "# ![cfg(test)]\nfn f() {}",
-            "# /* c */ ![cfg(test)]\nfn f() {}",
-            "#[path = \"child.rs\"] mod q\u{301};",
-        ] {
-            assert!(may_shape_the_walk(declaring), "{declaring}");
-        }
-    }
 
     #[test]
     fn materialization_writes_a_plain_module_view_without_instrumentation() {
