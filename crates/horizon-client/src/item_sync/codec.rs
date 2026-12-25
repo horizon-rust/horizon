@@ -8,8 +8,12 @@ use horizon_world::datafix::dynamic::{as_bool_opt, as_number, namespaced};
 
 pub(crate) enum Shape {
     Bool,
-    VarInt,
+    VarInt {
+        min: i32,
+    },
     Float,
+    FloatRange(f32, f32),
+    DebugStickState,
     Ident,
     /// Saved and sent as the same NBT (a codec with no stream codec of its own).
     /// The client refuses the whole packet if it can't decode it, so what
@@ -26,7 +30,7 @@ pub(crate) enum Shape {
     /// An entry of a registry, by its id.
     Id(&'static str),
     /// `ByteBufCodecs.holder`: the id plus one. An entry written out in
-    /// place (id 0) is neither sent nor read.
+    /// place (id 0) uses the registry's direct codec when supported.
     Holder(&'static str),
     HolderSet(&'static str),
     Sound,
@@ -94,6 +98,11 @@ fn one() -> Tag {
     Tag::Float(1f32.to_bits())
 }
 
+const NON_NEGATIVE: Shape = Shape::FloatRange(0.0, f32::MAX);
+// Smallest positive float, including subnormals.
+const POSITIVE: Shape = Shape::FloatRange(f32::from_bits(1), f32::MAX);
+const UNIT_INTERVAL: Shape = Shape::FloatRange(0.0, 1.0);
+
 const PIERCING: &[Field] = &[
     default("deals_knockback", Shape::Bool, yes),
     default("dismounts", Shape::Bool, no),
@@ -101,7 +110,7 @@ const PIERCING: &[Field] = &[
     optional("hit_sound", Shape::Sound),
 ];
 const REDUCTION: &Shape = &Shape::Record(&[
-    default("horizontal_blocking_angle", Shape::Float, || {
+    default("horizontal_blocking_angle", POSITIVE, || {
         Tag::Float(90f32.to_bits())
     }),
     optional("type", Shape::HolderSet("minecraft:damage_type")),
@@ -109,13 +118,13 @@ const REDUCTION: &Shape = &Shape::Record(&[
     required("factor", Shape::Float),
 ]);
 const ITEM_DAMAGE: &[Field] = &[
-    required("threshold", Shape::Float),
+    required("threshold", NON_NEGATIVE),
     required("base", Shape::Float),
     required("factor", Shape::Float),
 ];
 const BLOCKS_ATTACKS: &[Field] = &[
-    default("block_delay_seconds", Shape::Float, zero),
-    default("disable_cooldown_scale", Shape::Float, one),
+    default("block_delay_seconds", NON_NEGATIVE, zero),
+    default("disable_cooldown_scale", NON_NEGATIVE, one),
     default("damage_reductions", Shape::List(REDUCTION), || {
         Tag::List(vec![Tag::compound([("base", zero()), ("factor", one())])])
     }),
@@ -132,7 +141,7 @@ const SWING: Shape = Shape::Record(&[
         Shape::Enum(&[(0, "none"), (1, "whack"), (2, "stab")]),
         || Tag::String("whack".into()),
     ),
-    default("duration", Shape::VarInt, || Tag::Int(6)),
+    default("duration", Shape::VarInt { min: 0 }, || Tag::Int(6)),
 ]);
 const TROPICAL_PATTERNS: &[(i32, &str)] = &[
     (0, "kob"),
@@ -151,14 +160,14 @@ const TROPICAL_PATTERNS: &[(i32, &str)] = &[
 
 /// The description of component `name`, if it has one here.
 pub(crate) fn shape(name: &str) -> Option<Shape> {
-    use Shape::{Dye, Enum, Float, Id, Record};
+    use Shape::{Dye, Enum, Id, Record};
     Some(match name.strip_prefix("minecraft:")? {
         "use_effects" => Record(
             const {
                 &[
                     default("can_sprint", Shape::Bool, no),
                     default("interact_vibrations", Shape::Bool, yes),
-                    default("speed_multiplier", Shape::Float, || {
+                    default("speed_multiplier", UNIT_INTERVAL, || {
                         Tag::Float(0.2f32.to_bits())
                     }),
                 ]
@@ -167,7 +176,7 @@ pub(crate) fn shape(name: &str) -> Option<Shape> {
         "food" => Record(
             const {
                 &[
-                    required("nutrition", Shape::VarInt),
+                    required("nutrition", Shape::VarInt { min: 0 }),
                     required("saturation", Shape::Float),
                     default("can_always_eat", Shape::Bool, no),
                 ]
@@ -177,7 +186,7 @@ pub(crate) fn shape(name: &str) -> Option<Shape> {
         "use_cooldown" => Record(
             const {
                 &[
-                    required("seconds", Shape::Float),
+                    required("seconds", POSITIVE),
                     optional("cooldown_group", Shape::Ident),
                 ]
             },
@@ -185,12 +194,14 @@ pub(crate) fn shape(name: &str) -> Option<Shape> {
         "weapon" => Record(
             const {
                 &[
-                    default("item_damage_per_attack", Shape::VarInt, || Tag::Int(1)),
-                    default("disable_blocking_for_seconds", Shape::Float, zero),
+                    default("item_damage_per_attack", Shape::VarInt { min: 0 }, || {
+                        Tag::Int(1)
+                    }),
+                    default("disable_blocking_for_seconds", NON_NEGATIVE, zero),
                 ]
             },
         ),
-        "enchantable" => Record(const { &[required("value", Shape::VarInt)] }),
+        "enchantable" => Record(const { &[required("value", Shape::VarInt { min: 1 })] }),
         "repairable" => Record(const { &[required("items", Shape::HolderSet("minecraft:item"))] }),
         "piercing_weapon" => Record(PIERCING),
         "blocks_attacks" => Record(BLOCKS_ATTACKS),
@@ -198,10 +209,11 @@ pub(crate) fn shape(name: &str) -> Option<Shape> {
             Record(const { &[required("types", Shape::HolderSet("minecraft:damage_type"))] })
         }
         "damage_type" => Id("minecraft:damage_type"),
-        "minimum_attack_charge" | "potion_duration_scale" => Float,
+        "minimum_attack_charge" => UNIT_INTERVAL,
+        "potion_duration_scale" => NON_NEGATIVE,
         "attack_animation" | "interact_animation" => SWING,
         "block_transformer" => Id("minecraft:block_transformer"),
-        "villager_food" => Record(const { &[required("nutrition", Shape::VarInt)] }),
+        "villager_food" => Record(const { &[required("nutrition", Shape::VarInt { min: 1 })] }),
         "compostable" => Record(const { &[required("layers", Shape::Resolvable(&Shape::Int))] }),
         "cooking_fuel" => Record(
             const {
@@ -226,7 +238,7 @@ pub(crate) fn shape(name: &str) -> Option<Shape> {
                         "targeting_entity_types",
                         Shape::HolderSet("minecraft:entity_type"),
                     ),
-                    required("visibility", Shape::Float),
+                    required("visibility", Shape::FloatRange(0.0, 10.0)),
                 ]
             },
         ),
@@ -244,7 +256,8 @@ pub(crate) fn shape(name: &str) -> Option<Shape> {
         "entity_data" => Shape::Typed("minecraft:entity_type"),
         "block_entity_data" => Shape::Typed("minecraft:block_entity_type"),
         "bucket_entity_data" | "intangible_projectile" => Shape::Compound,
-        "debug_stick_state" | "recipes" | "container_loot" => Shape::Nbt,
+        "debug_stick_state" => Shape::DebugStickState,
+        "recipes" | "container_loot" => Shape::Nbt,
         "map_decorations" => Shape::MapDecorations,
         "lock" => Shape::Lock,
         "dispense_behavior" => Shape::NbtEntry("minecraft:dispense_behavior"),
@@ -338,6 +351,7 @@ pub(crate) fn shape(name: &str) -> Option<Shape> {
 
 /// What writing needs from the connection.
 pub(crate) struct Encode<'a> {
+    pub blocks: Option<&'a horizon_world::registry::BlockRegistry>,
     /// The network id of a name in a registry.
     pub id: &'a dyn Fn(&str, &str) -> Option<i32>,
     /// A saved `ItemStackTemplate`'s bytes.
@@ -371,6 +385,11 @@ fn text(value: &Tag) -> Option<String> {
     }
 }
 
+// ExtraCodecs uses Float.compareTo, where negative zero is below zero.
+fn checked_float(n: f32, min: f32, max: f32) -> Option<f32> {
+    (n.total_cmp(&min).is_ge() && n.total_cmp(&max).is_le()).then_some(n)
+}
+
 impl Shape {
     /// The wire bytes of the saved `value`, or `None` if it has none.
     pub(crate) fn encode(&self, value: &Tag, cx: &Encode) -> Option<Vec<u8>> {
@@ -382,9 +401,29 @@ impl Shape {
     fn write(&self, value: &Tag, cx: &Encode, w: &mut Writer) -> Option<()> {
         match self {
             Self::Bool => w.bool(as_bool_opt(Some(value))?),
-            Self::VarInt => w.varint(as_number(value)?.int_value()),
+            Self::VarInt { min } => {
+                let n = as_number(value)?.int_value();
+                (n >= *min).then_some(())?;
+                w.varint(n);
+            }
             Self::Int => w.i32(as_number(value)?.int_value()),
             Self::Float => w.f32(as_number(value)?.float_value()),
+            Self::FloatRange(min, max) => {
+                let n = as_number(value)?.float_value();
+                w.f32(checked_float(n, *min, *max)?);
+            }
+            Self::DebugStickState => {
+                let Tag::Compound(entries) = value else {
+                    return None;
+                };
+                for (block, property) in entries {
+                    let block = identifier(&block.to_string().ok()?)?;
+                    let registry = cx.blocks?;
+                    let state = registry.state(registry.default_state(&block)?)?;
+                    state.properties.get(&text(property)?)?;
+                }
+                w.nbt(value);
+            }
             Self::Ident => w.string(&identifier(&text(value)?)?),
             Self::Nbt => w.nbt(value),
             Self::NbtEntry(registry) => {
@@ -492,20 +531,36 @@ impl Shape {
         let string = |s: &str| Tag::String(s.into());
         Some(match self {
             Self::Bool => Tag::Byte(i8::from(r.bool().ok()?)),
-            Self::VarInt => Tag::Int(r.varint().ok()?),
+            Self::VarInt { min } => {
+                let n = r.varint().ok()?;
+                (n >= *min).then_some(Tag::Int(n))?
+            }
             Self::Int => Tag::Int(r.i32().ok()?),
             Self::Float => Tag::Float(r.f32().ok()?.to_bits()),
+            Self::FloatRange(min, max) => {
+                let n = r.f32().ok()?;
+                Tag::Float(checked_float(n, *min, *max)?.to_bits())
+            }
             Self::Ident => string(&namespaced(&r.string(32767).ok()?)),
-            Self::Nbt | Self::NbtEntry(_) | Self::MapDecorations | Self::Lock => r.nbt().ok()?,
+            Self::DebugStickState
+            | Self::Nbt
+            | Self::NbtEntry(_)
+            | Self::MapDecorations
+            | Self::Lock => r.nbt().ok()?,
             Self::Compound => match r.nbt().ok()? {
                 value @ Tag::Compound(_) => value,
                 _ => return None,
             },
             Self::Unit => Tag::Compound(Default::default()),
             Self::Id(registry) => string(&(cx.name)(registry, r.varint().ok()?)?),
-            Self::Holder(registry) => {
-                string(&(cx.name)(registry, r.varint().ok()?.checked_sub(1)?)?)
-            }
+            Self::Holder(registry) => match r.varint().ok()? {
+                0 if *registry == "minecraft:trim_material" => Tag::compound([
+                    ("palette_id", string(&identifier(&r.string(32767).ok()?)?)),
+                    ("description", r.nbt().ok()?),
+                ]),
+                id if id > 0 => string(&(cx.name)(registry, id - 1)?),
+                _ => return None,
+            },
             Self::HolderSet(registry) => match r.varint().ok()? {
                 0 => string(&format!("#{}", r.string(32767).ok()?)),
                 n => {
@@ -601,6 +656,7 @@ mod tests {
         shape(name).unwrap().encode(
             &value,
             &Encode {
+                blocks: None,
                 id: &id,
                 template: &|_| None,
                 sound: &|_, _| None,

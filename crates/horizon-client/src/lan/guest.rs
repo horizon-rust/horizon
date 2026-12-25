@@ -2142,6 +2142,16 @@ pub fn stack_to_network(
 ) -> Option<Stack> {
     Some(network_stack(&item_id, &synced_id, s.as_ref()?))
 }
+
+/// Encode with the sending world's block definitions, including nested stacks.
+pub fn stack_with_blocks(
+    item_id: impl Fn(&str) -> i32,
+    synced_id: impl Fn(&str, &str) -> Option<i32>,
+    s: &Option<ItemStack>,
+    blocks: Option<&horizon_world::registry::BlockRegistry>,
+) -> Option<Stack> {
+    Some(encode_stack(&item_id, &synced_id, s.as_ref()?, blocks))
+}
 /// `ProvidesTrimMaterial.STREAM_CODEC`, `ProvidesBannerPatterns.STREAM_CODEC`,
 /// `AdventureModePredicate.STREAM_CODEC` and `ItemAttributeModifiers.STREAM_CODEC`:
 /// encode supported typed saved forms.
@@ -3046,6 +3056,15 @@ pub(super) fn network_stack(
     synced_id: &dyn Fn(&str, &str) -> Option<i32>,
     s: &ItemStack,
 ) -> Stack {
+    encode_stack(item_id, synced_id, s, None)
+}
+
+fn encode_stack(
+    item_id: &dyn Fn(&str) -> i32,
+    synced_id: &dyn Fn(&str, &str) -> Option<i32>,
+    s: &ItemStack,
+    blocks: Option<&horizon_world::registry::BlockRegistry>,
+) -> Stack {
     let enchantment_id = |name: &str| synced_id("minecraft:enchantment", name);
     let mut stack = Stack::new(item_id(&s.item), s.count as i32);
     if s.damage > 0 {
@@ -3139,12 +3158,13 @@ pub(super) fn network_stack(
             let inner = horizon_items::item_data::template_from(tag)?;
             let mut w = horizon_protocol::buf::Writer::new();
             <horizon_protocol::item::Template as horizon_protocol::buf::Codec<_>>::write(
-                &network_stack(item_id, synced_id, &inner),
+                &encode_stack(item_id, synced_id, &inner, blocks),
                 &mut w,
             );
             Some(w.data)
         };
         let codec = crate::item_sync::codec::Encode {
+            blocks,
             id: synced_id,
             template: &template,
             sound: &|value, w| write_sound(value, synced_id, w),
@@ -3423,7 +3443,7 @@ pub(super) fn network_stack(
             let charged = d
                 .charged
                 .iter()
-                .map(|c| network_stack(item_id, synced_id, c))
+                .map(|c| encode_stack(item_id, synced_id, c, blocks))
                 .collect();
             stack.added.push((
                 horizon_protocol::item::component::CHARGED_PROJECTILES,
@@ -3438,7 +3458,12 @@ pub(super) fn network_stack(
             let slots: Vec<(i32, Stack)> = d
                 .container
                 .iter()
-                .map(|(slot, s)| (i32::from(*slot), network_stack(item_id, synced_id, s)))
+                .map(|(slot, s)| {
+                    (
+                        i32::from(*slot),
+                        encode_stack(item_id, synced_id, s, blocks),
+                    )
+                })
                 .collect();
             // The saved list names only the filled slots; the codec counts them
             // all, from the first to the last that holds one.
@@ -3470,7 +3495,7 @@ pub(super) fn network_stack(
             let contents = d
                 .bundle_contents
                 .iter()
-                .map(|c| network_stack(item_id, synced_id, c))
+                .map(|c| encode_stack(item_id, synced_id, c, blocks))
                 .collect();
             stack.added.push((
                 horizon_protocol::item::component::BUNDLE_CONTENTS,

@@ -268,6 +268,13 @@ fn malformed_equipment_and_combat_components_are_left_out_whole() {
         ("damage_resistant", "{}"),
         ("damage_type", r#""a:none""#),
         ("minimum_attack_charge", "1.5f"),
+        ("potion_duration_scale", "-0.1f"),
+        ("use_effects", "{speed_multiplier:1.1f}"),
+        ("use_cooldown", "{seconds:0f}"),
+        ("food", "{nutrition:-1,saturation:1f}"),
+        ("villager_food", "{nutrition:0}"),
+        ("weapon", "{disable_blocking_for_seconds:-1f}"),
+        ("interact_animation", "{duration:-1}"),
         ("attack_animation", r#"{type:"spin"}"#),
         ("death_protection", r#"{death_effects:[{type:"a:none"}]}"#),
         (
@@ -281,8 +288,9 @@ fn malformed_equipment_and_combat_components_are_left_out_whole() {
         ("intangible_projectile", "1"),
     ] {
         let name = format!("minecraft:{name}");
+        let sent = stack_to_network(|_| 1, vanilla_id, &Some(stick_with(&name, snbt))).unwrap();
         assert!(
-            builtin_component(&name, &parse(snbt), &vanilla_id).is_none(),
+            sent.added.is_empty() && sent.removed.is_empty(),
             "{name}={snbt}"
         );
     }
@@ -306,9 +314,7 @@ fn an_equippable_with_an_unreadable_id_is_left_out() {
     }
 }
 
-/// The client's side of vanilla's `equippable`: with and without the optional sounds.
-#[test]
-fn a_client_reads_vanillas_equippable_back() {
+fn vanilla_registries() -> Builtin {
     let mut registries: std::collections::HashMap<String, Vec<String>> = Default::default();
     for (registry, name, id) in VANILLA_IDS {
         let names = registries.entry(registry.into()).or_default();
@@ -326,6 +332,119 @@ fn a_client_reads_vanillas_equippable_back() {
     for (registry, names) in registries {
         builtin.registries.insert(registry, Ids::from_names(names));
     }
+    builtin
+}
+
+#[test]
+fn creative_keeps_an_inline_trim_material() {
+    let name = "minecraft:provides_trim_material";
+    let material = r#"{palette_id:"example:amber",description:"Amber"}"#;
+    let sent = stack_to_network(|_| 1083, vanilla_id, &Some(stick_with(name, material)));
+    let mut w = Writer::new();
+    Slot::write(&sent, &mut w);
+    let wire = Slot::read(&mut Reader::new(&w.data)).unwrap().unwrap();
+    let saved = crate::item_sync::creative_stack(&wire, &vanilla_registries(), &Dynamic::default())
+        .unwrap();
+    assert_eq!(saved.data().unwrap().other(name), Some(&parse(material)));
+}
+
+#[test]
+fn creative_keeps_removed_fuel_components() {
+    let mut builtin = vanilla_registries();
+    builtin.registries.insert(
+        "minecraft:item".into(),
+        Ids::from_names(vec![
+            "minecraft:air".into(),
+            "minecraft:blaze_powder".into(),
+        ]),
+    );
+    for key in ["!minecraft:brewing_fuel", "!minecraft:cooking_fuel"] {
+        let mut stack = ItemStack::new("minecraft:blaze_powder", 1);
+        stack.data_mut().set_other(key, Some(parse("{}")));
+        let sent = stack_to_network(|_| 1, vanilla_id, &Some(stack));
+        let mut w = Writer::new();
+        Slot::write(&sent, &mut w);
+        let wire = Slot::read(&mut Reader::new(&w.data)).unwrap().unwrap();
+        let saved = crate::item_sync::creative_stack(&wire, &builtin, &Dynamic::default()).unwrap();
+        assert_eq!(saved.data().unwrap().other(key), Some(&parse("{}")));
+    }
+}
+
+#[test]
+fn creative_rejects_the_whole_stack_for_invalid_numeric_components() {
+    use horizon_protocol::item::Component;
+    let builtin = vanilla_registries();
+    let accepts = |kind, bytes: Vec<u8>| {
+        let mut wire = Stack::new(1083, 1);
+        wire.added.push((kind, Component::Raw(bytes)));
+        crate::item_sync::creative_stack(&wire, &builtin, &Dynamic::default()).is_some()
+    };
+    for charge in [-0.1_f32, -0.0, 1.5, f32::NAN, f32::INFINITY] {
+        assert!(!accepts(
+            component::MINIMUM_ATTACK_CHARGE,
+            charge.to_be_bytes().to_vec()
+        ));
+    }
+    for charge in [0_f32, 1.0] {
+        assert!(accepts(
+            component::MINIMUM_ATTACK_CHARGE,
+            charge.to_be_bytes().to_vec()
+        ));
+    }
+    assert!(accepts(
+        component::POTION_DURATION_SCALE,
+        2_f32.to_be_bytes().to_vec()
+    ));
+    assert!(!accepts(
+        component::POTION_DURATION_SCALE,
+        (-1_f32).to_be_bytes().to_vec()
+    ));
+    assert!(!accepts(component::ENCHANTABLE, vec![0]));
+    assert!(!accepts(component::USE_COOLDOWN, vec![0; 5]));
+
+    let mut inner = Stack::new(1083, 1);
+    inner
+        .added
+        .push((component::ENCHANTABLE, Component::Raw(vec![0])));
+    let mut outer = Stack::new(1083, 1);
+    outer
+        .added
+        .push((component::BUNDLE_CONTENTS, Component::Stacks(vec![inner])));
+    assert!(crate::item_sync::creative_stack(&outer, &builtin, &Dynamic::default()).is_none());
+}
+
+fn blocks() -> horizon_world::registry::BlockRegistry {
+    horizon_world::registry::BlockRegistry::from_facts_json(
+        br#"{"defaults":{"minecraft:furnace":0},"states":[["furnace",false,false,"",
+            {"id":"minecraft:furnace","properties":{"lit":"false"}}]]}"#
+            .as_slice(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn debug_stick_selections_must_belong_to_the_named_block() {
+    let blocks = blocks();
+    let sends = |value| {
+        let stack = stick_with("minecraft:debug_stick_state", value);
+        stack_with_blocks(|_| 1, vanilla_id, &Some(stack), Some(&blocks))
+            .unwrap()
+            .component(component::DEBUG_STICK_STATE)
+            .is_some()
+    };
+    assert!(sends(r#"{"minecraft:furnace":"lit"}"#));
+    assert!(!sends(r#"{"minecraft:furnace":"axis"}"#));
+    assert!(!sends(
+        r#"{"minecraft:furnace":"lit","example:missing":"lit"}"#
+    ));
+    assert!(!sends(r#"{"minecraft:furnace":1}"#));
+    assert!(!sends("1"));
+}
+
+/// The client's side of vanilla's `equippable`: with and without the optional sounds.
+#[test]
+fn a_client_reads_vanillas_equippable_back() {
+    let builtin = vanilla_registries();
     let flags = |snbt: &str| {
         let Tag::Compound(mut value) = parse(snbt) else {
             panic!("{snbt}")
@@ -532,6 +651,7 @@ const KNOWN_GAPS: [(&str, &str); 2] =
 /// gap, so a type a new Minecraft version adds can't go missing unnoticed.
 #[test]
 fn every_component_type_is_sent_or_a_known_gap() {
+    let blocks = blocks();
     let sends = |stack: ItemStack, id: i32| {
         let ids = |registry: &str, name: &str| match registry {
             "minecraft:data_component_type" => component::NAMES
@@ -540,7 +660,7 @@ fn every_component_type_is_sent_or_a_known_gap() {
                 .map(|id| id as i32),
             _ => Some(1),
         };
-        let sent = stack_to_network(|_| 1, ids, &Some(stack)).unwrap();
+        let sent = stack_with_blocks(|_| 1, ids, &Some(stack), Some(&blocks)).unwrap();
         sent.component(id).is_some()
     };
     let sample = |samples: &[(&str, &'static str)], name: &str| {

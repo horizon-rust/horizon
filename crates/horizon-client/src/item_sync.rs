@@ -22,16 +22,30 @@ pub type ItemConsumable = Consumable<String, ConsumeEffect>;
 /// components by the synced registries' (enchantments, trims).
 /// Unknown ids, air, and non-positive counts normalise to the empty stack.
 pub fn from_network(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> ItemStack {
+    decode_stack(s, builtin, synced, false).unwrap_or_else(|| ItemStack::new("minecraft:air", 0))
+}
+
+/// A creative edit must fail as a whole if a described component fails validation.
+pub(crate) fn creative_stack(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<ItemStack> {
+    decode_stack(s, builtin, synced, true)
+}
+
+fn decode_stack(
+    s: &Stack,
+    builtin: &Builtin,
+    synced: &Dynamic,
+    creative: bool,
+) -> Option<ItemStack> {
     let Some(name) = resolve_item_name(builtin, s.item).filter(|&name| name != "minecraft:air")
     else {
-        return ItemStack::new("minecraft:air", 0);
+        return Some(ItemStack::new("minecraft:air", 0));
     };
     if s.count <= 0 {
-        return ItemStack::new("minecraft:air", 0);
+        return Some(ItemStack::new("minecraft:air", 0));
     }
     let mut out = ItemStack::new(name, s.count as u32);
-    let components = components_tag(s, builtin, synced);
-    let (damage, data) = crate::item_data::decode_components(components.as_ref());
+    let components = components_tag(s, builtin, synced, creative)?;
+    let (damage, data) = crate::item_data::decode_components(Some(&components));
     out.damage = damage;
     if let Some(data) = data {
         *out.data_mut() = Arc::unwrap_or_clone(data);
@@ -42,7 +56,7 @@ pub fn from_network(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> ItemStack
         let decoded = out.clone();
         out.data_mut().wire = crate::item_data::Wire::new(decoded, patch.clone());
     }
-    out
+    Some(out)
 }
 
 /// `LivingEntity.canGlideUsing`: `stack`, worn in equipment slot `slot`
@@ -625,7 +639,7 @@ fn resolve_item_name(builtin: &Builtin, id: i32) -> Option<&str> {
 }
 
 /// The item's patched components as vanilla's `components` compound.
-fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag> {
+fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic, creative: bool) -> Option<Tag> {
     let name = |id: i32| {
         builtin
             .get("minecraft:data_component_type")
@@ -645,7 +659,10 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
         let value = match c {
             // `ItemContainerContents`: a shulker box's items, for its tooltip.
             Component::Raw(bytes) if *kind == component::CONTAINER => {
-                let Some(slots) = container_tag(bytes, builtin, synced) else {
+                let Some(slots) = container_tag(bytes, builtin, synced, creative) else {
+                    if creative {
+                        return None;
+                    }
                     continue;
                 };
                 slots
@@ -777,24 +794,14 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
                 };
                 tag
             }
-            // `FoodProperties`: whether a full player may use the stack
-            // (`Consumable.canConsume`), and what eating it restores.
-            Component::Raw(bytes) if *kind == component::FOOD => {
-                let Some(tag) = food_tag(bytes) else {
-                    continue;
-                };
-                tag
-            }
-            // `UseCooldown`: the group a cooldown of the stack is filed under,
-            // which a use asks first and its slot is shaded by.
-            Component::Raw(bytes) if *kind == component::USE_COOLDOWN => {
-                let Some(tag) = use_cooldown_tag(bytes) else {
-                    continue;
-                };
-                tag
-            }
             Component::Raw(bytes) => {
-                let Some(value) = described_tag(key, bytes, builtin, synced) else {
+                let Some(shape) = codec::shape(key) else {
+                    continue;
+                };
+                let Some(value) = described_tag(shape, bytes, builtin, synced, creative) else {
+                    if creative {
+                        return None;
+                    }
                     // Read past, not decoded: the item keeps its prototype's value.
                     continue;
                 };
@@ -957,12 +964,17 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
                 )
             }
             // ItemStackTemplate.CODEC: id, count and components.
-            Component::Stacks(stacks) => Tag::List(
-                stacks
-                    .iter()
-                    .filter_map(|t| template_tag(t, builtin, synced))
-                    .collect(),
-            ),
+            Component::Stacks(stacks) => {
+                let mut items = Vec::new();
+                for stack in stacks {
+                    if let Some(item) = template_tag(stack, builtin, synced, creative) {
+                        items.push(item);
+                    } else if creative {
+                        return None;
+                    }
+                }
+                Tag::List(items)
+            }
             Component::CustomModelData {
                 floats,
                 flags,
@@ -1016,41 +1028,24 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
     let mut out = Tag::compound(entries);
     if let Tag::Compound(map) = &mut out {
         for id in &s.removed {
-            // A removed `attribute_modifiers` grants nothing, not its item type's.
-            if matches!(
-                *id,
-                component::MAX_STACK_SIZE
-                    | component::KINETIC_WEAPON
-                    | component::ATTRIBUTE_MODIFIERS
-            ) && let Some(name) = name(*id)
+            // Keep prototype overrides such as !brewing_fuel on creative return.
+            if let Some(key) = name(*id)
+                && (codec::shape(key).is_some()
+                    || matches!(
+                        *id,
+                        component::MAX_STACK_SIZE
+                            | component::KINETIC_WEAPON
+                            | component::ATTRIBUTE_MODIFIERS
+                            | component::DEATH_PROTECTION
+                            | component::BUNDLE_CONTENTS
+                            | component::TOOLTIP_STYLE
+                            | component::EQUIPPABLE
+                            | component::TOOL
+                            | component::CONSUMABLE
+                    ))
             {
                 map.insert(
-                    format!("!{name}").as_str().into(),
-                    Tag::Compound(Default::default()),
-                );
-            }
-            // A removal the item's own prototype would otherwise provide:
-            // `totem_of_undying[!death_protection]` must not keep protecting,
-            // `bundle[!bundle_contents]` must not act as a bundle, a removed
-            // `tooltip_style` must not fall back to the item's default, and
-            // `golden_sword[!minecraft:tool]` must not pose an aggressive
-            // piglin as holding a melee weapon. A disc without
-            // `jukebox_playable` must not show its default song.
-            if matches!(
-                *id,
-                component::DEATH_PROTECTION
-                    | component::BUNDLE_CONTENTS
-                    | component::JUKEBOX_PLAYABLE
-                    | component::TOOLTIP_STYLE
-                    | component::EQUIPPABLE
-                    | component::TOOL
-                    | component::CONSUMABLE
-                    | component::FOOD
-                    | component::USE_COOLDOWN
-            ) && let Some(name) = name(*id)
-            {
-                map.insert(
-                    format!("!{name}").as_str().into(),
+                    format!("!{key}").as_str().into(),
                     Tag::Compound(Default::default()),
                 );
             }
@@ -1068,7 +1063,13 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
 }
 
 /// A component `codec` describes, from its wire bytes.
-fn described_tag(key: &str, bytes: &[u8], builtin: &Builtin, synced: &Dynamic) -> Option<Tag> {
+fn described_tag(
+    shape: codec::Shape,
+    bytes: &[u8],
+    builtin: &Builtin,
+    synced: &Dynamic,
+    creative: bool,
+) -> Option<Tag> {
     let name = |registry: &str, id: i32| {
         builtin
             .get(registry)
@@ -1078,7 +1079,7 @@ fn described_tag(key: &str, bytes: &[u8], builtin: &Builtin, synced: &Dynamic) -
     };
     // As `ItemStackTemplate.CODEC` saves it: a count of one and no components are left out.
     let template = |r: &mut Reader| {
-        let mut saved = template_tag(&Template::read(r).ok()?, builtin, synced)?;
+        let mut saved = template_tag(&Template::read(r).ok()?, builtin, synced, creative)?;
         if let Tag::Compound(map) = &mut saved {
             if saved_count_is_one(map) {
                 map.remove(&"count".into());
@@ -1089,7 +1090,7 @@ fn described_tag(key: &str, bytes: &[u8], builtin: &Builtin, synced: &Dynamic) -
         }
         Some(saved)
     };
-    codec::shape(key)?.decode(
+    shape.decode(
         bytes,
         &codec::Decode {
             name: &name,
@@ -1103,7 +1104,7 @@ fn saved_count_is_one(template: &horizon_core::nbt::Compound) -> bool {
 }
 
 /// An `ItemStackTemplate` as its NBT codec writes it: id, count and components.
-fn template_tag(t: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag> {
+fn template_tag(t: &Stack, builtin: &Builtin, synced: &Dynamic, creative: bool) -> Option<Tag> {
     let name = resolve_item_name(builtin, t.item).filter(|&name| name != "minecraft:air")?;
     if t.count <= 0 {
         return None;
@@ -1112,9 +1113,7 @@ fn template_tag(t: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag> {
         ("id", Tag::String(name.into())),
         ("count", Tag::Int(t.count)),
     ];
-    if let Some(c) = components_tag(t, builtin, synced) {
-        entries.push(("components", c));
-    }
+    entries.push(("components", components_tag(t, builtin, synced, creative)?));
     Some(Tag::compound(entries))
 }
 
@@ -1453,30 +1452,6 @@ fn consumable_tag(bytes: &[u8], builtin: &Builtin) -> Option<Tag> {
     Some(Tag::compound(fields))
 }
 
-/// `FoodProperties.DIRECT_STREAM_CODEC` as `FoodProperties.DIRECT_CODEC` saves it.
-fn food_tag(bytes: &[u8]) -> Option<Tag> {
-    let mut r = Reader::new(bytes);
-    let mut fields = vec![
-        ("nutrition", Tag::Int(r.varint().ok()?)),
-        ("saturation", Tag::Float(r.f32().ok()?.to_bits())),
-    ];
-    if r.bool().ok()? {
-        fields.push(("can_always_eat", Tag::Byte(1)));
-    }
-    Some(Tag::compound(fields))
-}
-
-/// `UseCooldown.STREAM_CODEC` as `UseCooldown.CODEC` saves it.
-fn use_cooldown_tag(bytes: &[u8]) -> Option<Tag> {
-    let mut r = Reader::new(bytes);
-    let mut fields = vec![("seconds", Tag::Float(r.f32().ok()?.to_bits()))];
-    if r.bool().ok()? {
-        let group = namespaced(r.string(32767).ok()?);
-        fields.push(("cooldown_group", Tag::String(group.as_str().into())));
-    }
-    Some(Tag::compound(fields))
-}
-
 /// One `ConsumeEffect.STREAM_CODEC` as `ConsumeEffect.CODEC` saves it: a `type`
 /// then that type's fields, with a field at its default left out.
 fn consume_effect_tag(r: &mut Reader, builtin: &Builtin, depth: u32) -> Option<Tag> {
@@ -1671,17 +1646,19 @@ fn sound_tag(r: &mut Reader, builtin: &Builtin) -> Option<Tag> {
 
 /// `ItemContainerContents.STREAM_CODEC`, one optional template per slot, as
 /// the saved `container` lists the slots that hold one.
-fn container_tag(bytes: &[u8], builtin: &Builtin, synced: &Dynamic) -> Option<Tag> {
+fn container_tag(bytes: &[u8], builtin: &Builtin, synced: &Dynamic, creative: bool) -> Option<Tag> {
     let mut r = Reader::new(bytes);
     let mut slots = Vec::new();
     for slot in 0..r.count(256).ok()? {
         if r.bool().ok()? {
             let stack = Template::read(&mut r).ok()?;
-            if let Some(item) = template_tag(&stack, builtin, synced) {
+            if let Some(item) = template_tag(&stack, builtin, synced, creative) {
                 slots.push(Tag::compound([
                     ("slot", Tag::Int(slot as i32)),
                     ("item", item),
                 ]));
+            } else if creative {
+                return None;
             }
         }
     }

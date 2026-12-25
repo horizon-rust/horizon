@@ -803,7 +803,7 @@ impl Game<'_> {
             S::SetCreativeModeSlot(p) if p.slot < 0 => {
                 // The codec's count range is read before the handler's own checks, so the stack is
                 // validated before the creative and slot filters below.
-                let Some(stack) = self.item_from_network(&p.item) else {
+                let Ok(Some(stack)) = self.item_from_network(&p.item) else {
                     return;
                 };
                 if !self.creative_stack_valid(gi, &stack) {
@@ -836,7 +836,9 @@ impl Game<'_> {
             }
             S::SetCreativeModeSlot(p) => {
                 // Slot 0 is the crafting result: not a slot to set.
-                let item = self.item_from_network(&p.item);
+                let Ok(item) = self.item_from_network(&p.item) else {
+                    return;
+                };
                 // As above: the codec's count range comes before the creative and slot filters.
                 if item
                     .as_ref()
@@ -1576,10 +1578,16 @@ impl Game<'_> {
     pub(super) fn item_from_network(
         &self,
         stack: &Option<horizon_protocol::item::Stack>,
-    ) -> Option<ItemStack> {
-        let s = stack.as_ref()?;
-        let out = self.lan.as_ref()?.hub.stack_from_network(s);
-        (out.count > 0 && &*out.item != "minecraft:air").then_some(out)
+    ) -> Result<Option<ItemStack>, ()> {
+        let Some(s) = stack else { return Ok(None) };
+        let out = self
+            .lan
+            .as_ref()
+            .ok_or(())?
+            .hub
+            .stack_from_network(s)
+            .ok_or(())?;
+        Ok((out.count > 0 && &*out.item != "minecraft:air").then_some(out))
     }
 
     /// `LivingEntity.tickDeath`: 20 ticks after dying the player is removed,
