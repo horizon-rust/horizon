@@ -2,11 +2,24 @@
 //! The sampler runs on Linux and Windows x86-64. Dependent test crates opt in with the
 //! `sampling-test-support` feature and gate their sampling tests on those platforms.
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 use std::sync::OnceLock;
 
-/// Effective CPU sampling deliveries per second when requesting 1 kHz. Linux counts raw timer signals; Windows schedules
-/// cycle-based visits directly.
-pub fn cpu_hz() -> f64 {
+/// CPU timer deliveries per second when requesting 1 kHz on this kernel. The kernel looks at a
+/// thread's CPU timer on its scheduler tick only, so there is at most one a tick. Read from the
+/// kernel, not measured: a measurement on a loaded runner was up to a third off (173 for 250), and
+/// every bound of the process's tests was then scaled by it.
+#[cfg(target_os = "linux")]
+fn cpu_hz() -> f64 {
+    super::os::tick_hz()
+        .expect("the kernel's tick length")
+        .min(1000.0)
+}
+
+/// Effective CPU sampling deliveries per second when requesting 1 kHz on Windows. The cycle-based
+/// sampler schedules visits directly, so no kernel delivery calibration is needed.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn cpu_hz() -> f64 {
     static HZ: OnceLock<f64> = OnceLock::new();
     *HZ.get_or_init(|| {
         std::thread::spawn(super::os::measure_cpu_hz)
@@ -24,7 +37,7 @@ pub fn cpu_ms_for_samples(nominal_ms: u64) -> u64 {
 }
 
 /// Scale a CPU sample-count bound specified for a requested 1 kHz timer.
-/// Ceil and a nonzero minimum prevent calibration from erasing small bounds.
+/// Ceil and a nonzero minimum prevent the scale from erasing small bounds.
 /// Wall-clock sample bounds and behavioral proportions must not use this scale.
 pub fn cpu_count(nominal_at_1000_hz: u64) -> u64 {
     let scaled = (nominal_at_1000_hz as f64 * cpu_hz() / 1000.0).ceil() as u64;

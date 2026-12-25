@@ -7,6 +7,8 @@
 //! thread, frame, compress and encrypt what the game queues, and keep the
 //! keep-alive schedule on their own so a long tick never times a client out.
 mod cauldron_wire;
+#[cfg(test)]
+mod payload_order_tests;
 mod payloads;
 use super::config_payloads::{
     ConfigIo, LockedConfigSink, negotiation_disconnect, payload_disconnect, receive_configuration,
@@ -592,6 +594,8 @@ pub struct PlayerSender {
     /// The `horizon:menu_extra` payload layout the client reads: its revision answer,
     /// 0 for one that did not answer (the legacy layout, a menu of a block only).
     pub menu_extra_rev: u8,
+    /// The chunks its client keeps (`chunk_ref`); none when it is sent every chunk in full.
+    pub chunk_holds: Option<Arc<super::chunk_ref::Holds>>,
     /// The play packets sent and received, by id, while a mod counts them; shared with the
     /// connection's network thread, which counts what it receives.
     pub packet_counts: Arc<super::packet_counts::PacketCounts>,
@@ -702,6 +706,7 @@ impl PlayerSender {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            chunk_holds: None,
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
@@ -749,6 +754,7 @@ impl PlayerSender {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            chunk_holds: None,
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
@@ -790,6 +796,7 @@ impl PlayerSender {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            chunk_holds: None,
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
@@ -1541,7 +1548,7 @@ pub(super) fn serve(
         Ok(1) => {
             counted.3.first_byte.store(true, Ordering::Release);
             super::flood::reached(super::flood::Stage::FirstByte);
-            if first[0] == 0xFE && shared.enable_status() {
+            if first[0] == 0xFE && shared.enable_status() && shared.config.enable_legacy_status {
                 return serve_legacy(stream, &shared);
             }
         }
@@ -1836,7 +1843,10 @@ fn authenticate(
     let e = |e: horizon_protocol::Error| e.to_string();
     let (digest, session) = match c.older_client().filter(|v| !v.is_pinned_layout()) {
         // A client before 26.4 still logs in with RSA, encrypted as soon as its key arrives.
-        Some(version) => (legacy_key_exchange(c, online, version)?, None),
+        Some(version) => (
+            horizon_protocol::login_server::legacy_key_exchange(c, online.legacy_key(), version)?,
+            None,
+        ),
         None => {
             let session = horizon_protocol::login_server::key_exchange(
                 c,
@@ -1905,51 +1915,6 @@ fn authenticate(
         horizon_protocol::login_server::apply_encryption(c, session).map_err(e)?;
     }
     Ok(Ok((profile.uuid, profile.properties)))
-}
-
-/// The login an older client (accept-older-clients) knows, ServerLoginPacketListenerImpl.handleKey before
-/// 26.4: an RSA public key and a challenge, the client's encrypted secret back, and the connection encrypted
-/// with that secret at once. The session service's server hash.
-fn legacy_key_exchange(
-    c: &mut Connection,
-    online: &super::OnlineMode,
-    version: horizon_protocol::adapter::ServerVersion,
-) -> Result<String, String> {
-    use horizon_protocol::{adapter::ServerVersion, buf::Writer, crypto::server_hash};
-    let e = |e: horizon_protocol::Error| e.to_string();
-    let protocol_error = || "Protocol error".to_owned();
-    let (key, public_der) = online.legacy_key().ok_or_else(protocol_error)?;
-    let mut challenge = [0u8; 4];
-    horizon_protocol::crypto::random_bytes(&mut challenge).map_err(e)?;
-    // ClientboundHelloPacket; 1.20.5 added whether the client authenticates.
-    let mut w = Writer::new();
-    w.varint(horizon_protocol::ids::login::clientbound::KEY);
-    w.string("");
-    w.byte_array(public_der);
-    w.byte_array(&challenge);
-    if !version.at_most(ServerVersion::V1_20_3) {
-        w.bool(true);
-    }
-    c.send(&w.data).map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
-    if id != horizon_protocol::ids::login::serverbound::KEY {
-        return Err("Unexpected packet during login".into());
-    }
-    // ServerboundKeyPacket: the encrypted secret, then the encrypted challenge.
-    let mut r = horizon_protocol::buf::Reader::new(&payload);
-    let (secret, answer) = (r.byte_array(256).map_err(e)?, r.byte_array(256).map_err(e)?);
-    // ServerboundKeyPacket.isChallengeValid and getSecretKey.
-    if key.decrypt(&answer).ok().as_deref() != Some(&challenge[..]) {
-        return Err(protocol_error());
-    }
-    let secret: [u8; 16] = key
-        .decrypt(&secret)
-        .ok()
-        .and_then(|s| s.try_into().ok())
-        .ok_or_else(protocol_error)?;
-    let digest = server_hash("", &secret, public_der);
-    c.enable_encryption(&secret);
-    Ok(digest)
 }
 
 /// The profile property limits the login success keeps (`ExtraCodecs.GAME_PROFILE_PROPERTIES`):
@@ -2587,7 +2552,7 @@ fn configure(
             cfg::Serverbound::SelectKnownPacks(p) => {
                 // A Horizon client that never answered predates the negotiation.
                 if let Err(error) = payload_negotiation.finish_without_offer() {
-                    return Err(negotiation_disconnect(c, error));
+                    return Err(negotiation_disconnect(c, &payload_negotiation, error));
                 }
                 if payload_transport.epoch().is_none()
                     && let Err(error) = payload_transport.accept_negotiated(
@@ -2643,6 +2608,11 @@ fn configure(
         )?;
         c.ask_viewed_levels().map_err(e)?;
         c.ask_menu_extra_rev().map_err(e)?;
+        if !c.is_memory()
+            && let Some(world) = shared.chunk_refs.world(uuid)
+        {
+            c.ask_chunk_ref(world).map_err(e)?;
+        }
     }
     // And how far it samples far terrain for it (crate::lod_net).
     if brand == "horizon" && shared.config.lod_distance > 0 {
@@ -2666,15 +2636,18 @@ fn configure(
         );
         return Ok(None);
     }
-    // Custom component and statistic IDs need Horizon's registry check.
+    // Custom component, statistic and potion IDs need Horizon's registry check.
     // Operators may require Horizon clients without either extension.
     if brand != "horizon"
-        && (shared.config.horizon_clients_only || crate::content_identity::requires_horizon())
+        && (shared.config.horizon_clients_only
+            // A mod registered items, blocks, effects or other content.
+            || sync.content_identity.is_some()
+            || crate::content_identity::requires_horizon())
     {
         let text = if shared.config.horizon_clients_only {
             super::HORIZON_CLIENTS_ONLY_REASON
         } else {
-            crate::content_identity::MISMATCH
+            crate::content_identity::NEEDS_HORIZON
         };
         let reason = horizon_core::nbt::Tag::String(horizon_core::nbt::JavaString::from(text));
         let _ = send(c, cfg::Clientbound::Disconnect(cfg::Disconnect { reason }));
@@ -3332,6 +3305,10 @@ fn play(
         announced: parts.channels.announced.clone().unwrap_or_default(),
         viewed_levels: parts.channels.viewed_levels.answer(),
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
+        // Not for a client whose packets a mod rewrites or an older release reads.
+        chunk_holds: (rewriter.is_none() && c.older_client().is_none())
+            .then(|| parts.channels.chunk_ref.holds())
+            .flatten(),
         packet_counts: packet_counts.clone(),
         connect: typed,
         older_client: c.older_client(),
@@ -3372,6 +3349,7 @@ fn play(
         undrained,
         packet_counts,
         deferred: None,
+        fences: Vec::new(),
         far,
     };
     // The ServerPlayer is made with the configuration's client information (updateOptions).
@@ -3453,6 +3431,8 @@ struct PlayConn {
     packet_counts: Arc<super::packet_counts::PacketCounts>,
     /// Already-decoded play event awaiting ingress budget after `Refusal::Pressure`.
     deferred: Option<NetEvent>,
+    /// Export fences not echoed yet: packets received before them wait behind a mod's payload.
+    fences: Vec<Vec<u8>>,
     /// Its far terrain requests are answered on this thread, not by the tick.
     far: Option<Arc<crate::lod_net::Seat>>,
 }
@@ -3531,7 +3511,7 @@ impl io_pool::Session for PlayConn {
             let mut body = horizon_protocol::buf::Writer::new();
             body.varint(id);
             body.bytes(&payload);
-            self.payload_sender.send(body.data);
+            self.fence(body.data);
             return Verdict::Go;
         }
         // Only the ids the protocol has: a client sending others (up to 2^31 of them) must not grow the
@@ -3677,11 +3657,7 @@ impl io_pool::Session for PlayConn {
                 if !self.undrained.handed(payload.len()) {
                     return kick(undrained_exceeded(&self.shared, &self.name));
                 }
-                let event = NetEvent::Packet(self.conn, Box::new(p), payload.len());
-                match self.shared.events.send(event) {
-                    Ok(()) => Verdict::Go,
-                    Err(err) => self.refused(err),
-                }
+                self.forward(NetEvent::Packet(self.conn, Box::new(p), payload.len()))
             }
             // A malformed packet disconnects like vanilla's decoder exception.
             Err(e) => Verdict::Close(format!("Invalid packet {id}: {e}")),
@@ -3692,10 +3668,7 @@ impl io_pool::Session for PlayConn {
         let Some(event) = self.deferred.take() else {
             return Verdict::Go;
         };
-        match self.shared.events.send(event) {
-            Ok(()) => Verdict::Go,
-            Err(err) => self.refused(err),
-        }
+        self.forward(event)
     }
     /// ServerCommonPacketListenerImpl.keepConnectionAlive: a keep-alive 15 s
     /// after the last was answered. The game thread times a client out
@@ -4184,6 +4157,7 @@ fn test_play_conn(lan: &crate::lan::Lan, conn: u32, uuid: u128, pending: Option<
         undrained: Arc::default(),
         packet_counts: Arc::default(),
         deferred: None,
+        fences: Vec::new(),
         far: None,
     }
 }
@@ -6510,6 +6484,7 @@ mod outgoing_budget_tests {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            chunk_holds: None,
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,

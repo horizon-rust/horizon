@@ -60,7 +60,7 @@ When Horizon needs something from the engine, the platform exposes it as public 
 
 ## Engine
 
-Vanilla Minecraft: Java Edition 26.3, and nothing else.
+Vanilla Minecraft: Java Edition 26.4.1, and nothing else.
 
 - **Belongs:** gameplay, world data and generation, block behaviour, mobs, items, commands, the network
   protocol, rendering, sound, vanilla's screens, saves, the integrated and dedicated servers. It also holds
@@ -150,10 +150,10 @@ exposes. Ports to consoles and handhelds need them, and other projects can build
   mean exposing the whole frame pipeline as API or rebuilding it up there, for a feature that on vanilla's path
   costs nothing. What the engine must not hold is the feature: the router, the screens, the layouts.
 - **Replays:** recording the session's packets as `.mcpr` (the format other replay tools read) and playing them
-  back through the client (`studio/recorder.rs`, `mcpr.rs`, `replay.rs`) is platform: mods, tools and bug reports
-  build on it. The Studio on top of it (camera paths, splines, the timeline and its bar: `studio/camera.rs`,
-  `spline.rs`, `path_render.rs`, `timeline_ui.rs`, `topbar.rs`, `studio_ui.rs`) is a finished feature, so it
-  goes to the Horizon layer or a native mod (rule 4), built on the platform's replay API.
+  back through the client (`studio/recorder.rs`, `mcpr.rs`, `replay.rs`), with `/studio record|replay` and the mod
+  API on it (`native_recording.rs`, `native_recordings.rs`, `native_replay.rs`), is platform: mods, tools and bug
+  reports build on it. The editor on top of it (recordings browser, timeline, free camera, camera paths) is a
+  finished feature, so it left the game for the Replay Studio mod (rule 4), built on that API.
 - **UI pages:** a general API for pages a mod, a port or the Horizon layer adds (the settings shell, its rows,
   search and undo, today `settings_shell.rs` and `extras_ui.rs`'s pages). The engine exposes screens: open one, draw on
   the GUI layer, take input and focus. The platform gives the page API stable types (as #1608 does for the mod
@@ -228,7 +228,7 @@ and Parts registration state; it is not yet a stateless or unsafe-free interface
 | Splitscreen or more players on one machine | platform | the `split` modules, on the engine's compositor |
 | A render pipeline capability vanilla's path doesn't use but a higher layer can't add without rebuilding the pipeline (the compositor) | engine | `gfx.rs` and `gfx/`, doing nothing on vanilla's path |
 | A UI page others can add to, a HUD widget framework, replay recording and playback | platform | the page API, `hud_kit.rs` and `hud_kit/`, `studio/recorder.rs`, `mcpr.rs`, `replay.rs` |
-| A finished feature built on those (PvP presets, the replay editor) | Horizon, or a native mod | behind `horizon-extras` |
+| A finished feature built on those (PvP presets; the replay editor, now the Replay Studio mod) | Horizon, or a mod | behind `horizon-extras` |
 | A Horizon extra (a setting, screen or HUD element vanilla doesn't have) | Horizon | its own module behind `horizon-extras`, built on platform API; or an optional native mod that players add themselves |
 | Anything that talks to playhorizon.dev, a partner or a third-party service by itself | Horizon | a Horizon crate, its address in `horizon-addresses` |
 | Cosmetics, emotes, the shop, sponsors, Discord, telemetry, official servers | Horizon | `horizon-cosmetics`, `horizon-telemetry`..., behind `horizon-extras` |
@@ -616,7 +616,7 @@ themselves, or stays a cfg-gated module linked into the official build. None mov
 - zoom (OptiFine-style), keystrokes and FPS overlays, own name tag;
 - Mouse Tweaks controls, sorting, scroll-wheel settings, smooth chat;
 - auto-reconnect, UI-sound channels, the music page;
-- the PvP & HUD presets and widgets, the replay editor (Replay Studio's camera paths and timeline), the AI agent page;
+- the PvP & HUD presets and widgets, the AI agent page;
 - the Horizon Settings menu itself, the advanced menu that hosts them;
 - the renderer's extras: fullbright, dynamic lights, hidden block-break particles;
 - chunk pregeneration.
@@ -661,7 +661,11 @@ fails when:
 
 - `loops.json` removes, reorders or changes an entry, changes another top-level field, or adds an entry without `--allow-added`;
 - `internals.json` loses an entry `tools/mod_api_removed_internals.txt` does not list, or that file lists an entry the
-  tree still has. Becoming `shape_only`, or losing a `cfg` variant, counts as a removal;
+  tree still has. Becoming `shape_only`, or losing a `cfg` variant, counts as a removal. Methods
+  split into a file of their own below a lower crate's type stay listed under it when
+  `crates/horizon-mod-api-gen/internals.txt` names the type there (`horizon_client_render::gfx::part::Renderer`), if
+  their signatures take every name from `use super::*`; the failure suggests that line where it may help, instead of a
+  removal listing;
 - a path a native mod could declare without a kind gains a second kind (a method beside a field of the same name): its
   kind-less declarations stop resolving (`E_INTERNAL_AMBIGUOUS`), with or without `--allow-added`. Without
   `--allow-added`, any other difference fails too; with it, added and changed entries are listed and pass:

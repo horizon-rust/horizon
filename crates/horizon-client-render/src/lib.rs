@@ -43,6 +43,7 @@ pub mod core_shader;
 pub mod crash;
 pub mod custom_sky;
 pub mod datapack;
+pub mod distant_decorations;
 pub mod dynamic_light;
 pub mod dynamic_resolution;
 pub mod effects;
@@ -72,6 +73,8 @@ pub mod keypad;
 pub mod terrain_model;
 pub mod terrain_tiers;
 pub use horizon_world::json_folder;
+#[cfg(test)]
+mod bundled_text;
 pub mod dimension_transition;
 pub mod fluid_models;
 #[cfg(test)]
@@ -160,7 +163,6 @@ pub mod sprites;
 pub mod spyglass_polar_look;
 pub mod streaming;
 pub mod structure_block;
-pub mod studio_ui;
 pub mod tab_list;
 pub mod test_block;
 pub mod test_instance_block;

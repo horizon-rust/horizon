@@ -205,7 +205,9 @@ mod inside_walk_tests {
                 install_walk_hooks();
             },
             |w, types| {
+                // A zombie is `#immune_to_freezing` since 26.4.
                 let mut mob = mob_at_move(types);
+                mob.kind = Arc::new(types.types["minecraft:pig"].clone());
                 let mut level = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
                 crate::block_contact::in_level(Some("minecraft:overworld"), || {
@@ -1205,7 +1207,7 @@ pub fn tick_until_consumption(
         return TickProgress::Complete(false);
     }
     // ServerLevel.tick checks despawning before ticking the entity.
-    if !check_despawn(m, w) {
+    if !check_despawn(m, w, w.nearest_player, w.difficulty.effective == 0.0) {
         m.removed = true;
         return TickProgress::Complete(false);
     }
@@ -1728,6 +1730,14 @@ pub(crate) fn effects_from_blocks(
             // below still uses the movements captured before that hurt.
             hurt_teleports(m, w, events);
         }
+        // BrittleIceBlock.shouldEntityIncreaseCracking for a mob: not one of
+        // the tagged kinds, and only with mob griefing.
+        if name == "minecraft:brittle_ice"
+            && !w.entity_type_is("minecraft:does_not_break_brittle_ice", &m.kind.id)
+            && w.can_grief(m.id)
+        {
+            events.push(MobEvent::StepBrittleIce { pos: [x, y, z] });
+        }
         // TurtleEggBlock.stepOn: a mob never steps carefully, so an egg under
         // it breaks one time in a hundred (`destroyEgg`), unless it is a turtle
         // or a bat or mob griefing is off (`canDestroyEgg`); the roll is the
@@ -1803,6 +1813,7 @@ pub(crate) fn effects_from_blocks(
         w,
         level,
         events: &mut *events,
+        put_out_at: None,
     };
     let lo = start_box.min_position();
     let hi = start_box.max_position();
@@ -1864,6 +1875,7 @@ pub(crate) fn effects_from_blocks(
         w,
         level,
         events,
+        ..
     } = inside;
     // `applyAndClear` for the part's queued writes, in the collector's order,
     // in this mob's tick, until it dies.
@@ -1999,6 +2011,19 @@ struct MobInside<'a, 'w, 'l> {
     w: &'a MobWorld<'w>,
     level: &'a mut DamageLevel<'l>,
     events: &'a mut Vec<MobEvent>,
+    /// The step whose blocks put the fire out.
+    put_out_at: Option<i32>,
+}
+
+impl MobInside<'_, '_, '_> {
+    /// EXTINGUISH in `step`. True when the mob burned as the step began: every block of
+    /// that step has its `runBefore(EXTINGUISH)` before the fire goes out.
+    fn put_out(&mut self, step: i32) -> bool {
+        let burning = self.m.is_on_fire() || self.put_out_at == Some(step);
+        self.put_out_at = burning.then_some(step);
+        self.m.extinguish_fire();
+        burning
+    }
 }
 
 impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
@@ -2042,7 +2067,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         &mut self,
         at: horizon_core::position::BlockPos,
         state: horizon_world::registry::BlockStateId,
-        _step: i32,
+        step: i32,
         precise: bool,
         effects: &mut mod_api::InsideEffects,
     ) -> std::result::Result<(), ()> {
@@ -2089,7 +2114,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         // EXTINGUISH puts it out.
         if name == "minecraft:powder_snow" {
             self.m.in_powder_snow = true;
-            if self.m.is_on_fire() && self.w.can_grief(self.m.id) {
+            if self.put_out(step) && self.w.can_grief(self.m.id) {
                 self.events.push(MobEvent::BreakBlock {
                     pos: p,
                     drop: false,
@@ -2097,7 +2122,6 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                     breaker: None,
                 });
             }
-            self.m.extinguish_fire();
         }
         match name {
             "minecraft:cactus" => {
@@ -2136,9 +2160,12 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                 }
             }
             // LayeredCauldronBlock.entityInside: EXTINGUISH, in this step's
-            // order against the lava cauldron's ignite above.
+            // order against the lava cauldron's ignite above. A burning mob lowers
+            // the level whatever mob_griefing says (`Entity.mayInteract`).
             "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => {
-                self.m.extinguish_fire();
+                if self.put_out(step) {
+                    self.events.push(MobEvent::LowerCauldron { pos: p });
+                }
             }
             // WebBlock.entityInside -> makeStuckInBlock, which a
             // spider ignores for cobwebs and a wither always.
@@ -3911,12 +3938,19 @@ fn species_ai_step(
     }
 }
 /// `Entity.checkDespawn` alone, for a mob outside the entity-ticking
-/// chunks. Returns false when the mob is gone.
-pub fn despawn_check(m: &mut Mob, w: &MobWorld) -> bool {
+/// chunks. Returns false when the mob is gone. `nearest_player` and `peaceful`
+/// are the mob's own, so the caller builds it no view; `w` gives only the
+/// chunk loaders.
+pub fn despawn_check(
+    m: &mut Mob,
+    w: &MobWorld,
+    nearest_player: Option<Vec3>,
+    peaceful: bool,
+) -> bool {
     if m.removed {
         return false;
     }
-    if !check_despawn(m, w) {
+    if !check_despawn(m, w, nearest_player, peaceful) {
         m.removed = true;
         return false;
     }
@@ -3938,10 +3972,23 @@ pub fn requires_custom_persistence(m: &Mob) -> bool {
             && (super::sulfur_cube::has_body(m) || m.extra.scratch[3] != 0)
 }
 /// Mob.checkDespawn, before the tick. Returns false when the mob is discarded.
-fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
-    check_despawn_at(m, w.difficulty.effective == 0.0, w.nearest_player)
+fn check_despawn(m: &mut Mob, w: &MobWorld, nearest_player: Option<Vec3>, peaceful: bool) -> bool {
+    let mut distance = nearest_player.map(|p| m.distance_sqr(p));
+    // A loader block counts as a player for how far a monster is: for the idle roll as for the
+    // hard distance. AI still sees only real players.
+    if m.kind.category == "monster"
+        && let Some(loader) = w.loader_distance_sqr(m.position)
+    {
+        distance = Some(distance.map_or(loader, |d| d.min(loader)));
+    }
+    check_despawn_distance(m, peaceful, distance)
 }
+#[cfg(test)]
 pub(super) fn check_despawn_at(m: &mut Mob, peaceful: bool, nearest_player: Option<Vec3>) -> bool {
+    check_despawn_distance(m, peaceful, nearest_player.map(|p| m.distance_sqr(p)))
+}
+
+fn check_despawn_distance(m: &mut Mob, peaceful: bool, distance: Option<f64>) -> bool {
     // A mannequin is a LivingEntity, which never despawns.
     if m.species() == Species::Mannequin {
         return true;
@@ -3956,10 +4003,9 @@ pub(super) fn check_despawn_at(m: &mut Mob, peaceful: bool, nearest_player: Opti
     if peaceful && !m.kind.allowed_in_peaceful() {
         return false;
     }
-    let Some(p) = nearest_player else {
+    let Some(d) = distance else {
         return true;
     };
-    let d = m.distance_sqr(p);
     let persistent = m.persistent || requires_custom_persistence(m);
     // removeWhenFarAway: animals, villagers, golems, patrols and raiders,
     // zombie villagers being cured and ridden mobs stay, bar the two felines.
@@ -5046,7 +5092,12 @@ mod despawn_tests {
                 let kind = std::sync::Arc::new(types.types[id].clone());
                 let mut m = Mob::new(1, kind, Vec3::new(0.0, 64.0, 0.0), 0.0);
                 m.custom_name = name.map(str::to_owned);
-                despawn_check(&mut m, &far)
+                despawn_check(
+                    &mut m,
+                    &far,
+                    far.nearest_player,
+                    far.difficulty.effective == 0.0,
+                )
             };
             for fish in ["minecraft:cod", "minecraft:salmon", "minecraft:axolotl"] {
                 assert!(checked(fish, Some("Bubbles")), "{fish} keeps its name");
@@ -5285,7 +5336,6 @@ mod poison_effect_tests {
     /// shield, and a weaker one still tops it up to its own level (#11386).
     #[test]
     fn absorption_refills_on_every_accepted_add() {
-        use std::sync::Arc;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5312,7 +5362,6 @@ mod poison_effect_tests {
     /// `<<` does (#11386).
     #[test]
     fn instant_effects_shift_like_java_on_mobs() {
-        use std::sync::Arc;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5342,7 +5391,6 @@ mod poison_effect_tests {
     fn mob_effects_heal_harm_resist_absorb_and_slow_the_fall() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        use std::sync::Arc;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5965,6 +6013,36 @@ mod same_vehicle_push_tests {
                 .extra
                 .set_body(Some("minecraft:iron_horse_armor".into()));
             assert!(can_freeze(&horse, w));
+            let immune = std::collections::HashMap::from([(
+                "minecraft:immune_to_freezing".to_owned(),
+                std::collections::HashSet::from(["minecraft:pig".to_owned()]),
+            )]);
+            let packed = MobWorld {
+                entity_tags: Some(&immune),
+                ..w.clone()
+            };
+            let pig = Mob::new(
+                2,
+                std::sync::Arc::new(types.types["minecraft:pig"].clone()),
+                Vec3::ZERO,
+                0.0,
+            );
+            assert!(can_freeze(&pig, w), "a pig freezes with the game's tag");
+            assert!(!can_freeze(&pig, &packed), "the pack's immune tag");
+            let zombie = Mob::new(
+                3,
+                std::sync::Arc::new(types.types["minecraft:zombie"].clone()),
+                Vec3::ZERO,
+                0.0,
+            );
+            assert!(
+                !can_freeze(&zombie, w),
+                "a zombie is immune with the game's tag"
+            );
+            assert!(
+                can_freeze(&zombie, &packed),
+                "the pack replaces the game's tag, zombie no longer immune"
+            );
         }));
     }
 
@@ -7848,6 +7926,51 @@ mod burn_and_rose_tests {
         assert!(ran, "vanilla data is missing");
     }
 
+    /// `LayeredCauldronBlock.entityInside`: a burning mob takes one level out of the cauldron
+    /// that puts it out, without `mob_griefing` too (`Entity.mayInteract`). Every powder snow
+    /// block it touches in one step melts (`StepBasedCollector`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_burning_zombie_lowers_a_cauldron_and_melts_all_the_snow_it_touches() {
+        for (block, griefing, x) in [
+            ("minecraft:water_cauldron", false, 0.5),
+            ("minecraft:powder_snow", true, 1.0),
+        ] {
+            let build =
+                move |world: &mut crate::world::World,
+                      registry: &horizon_world::registry::BlockRegistry| {
+                    build_with(block)(world, registry);
+                    let state = registry.default_state(block).unwrap();
+                    world.set(1, 64, 0, state).unwrap();
+                };
+            let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+                let mut w = w.clone();
+                w.mob_griefing = griefing;
+                let mut m = zombie(types);
+                m.position.x = x;
+                m.previous = m.position;
+                m.ignite_for_ticks(100);
+                let (mut lr, mut events) = (crate::health::TestLevel::new(7), Vec::new());
+                effects_from_blocks(&mut m, &w, &mut lr.level(), &mut events);
+                effects_from_blocks(&mut m, &w, &mut lr.level(), &mut events);
+                let changed: Vec<_> = (events.iter())
+                    .filter_map(|e| match e {
+                        MobEvent::LowerCauldron { pos } => Some(("lower", *pos)),
+                        MobEvent::BreakBlock { pos, .. } => Some(("melt", *pos)),
+                        _ => None,
+                    })
+                    .collect();
+                if griefing {
+                    assert_eq!(changed, [("melt", [0, 64, 0]), ("melt", [1, 64, 0])]);
+                } else {
+                    assert_eq!(changed, [("lower", [0, 64, 0])]);
+                }
+                assert_eq!(m.fire_ticks, 0);
+            });
+            assert!(ran, "vanilla data is missing");
+        }
+    }
+
     /// `WitherRoseBlock.entityInside` tests the world difficulty and
     /// `isInvulnerableTo(wither)`, not the regional difficulty of a fresh
     /// chunk and not the hit timer: a golem that was just hurt still gets it.
@@ -8606,7 +8729,7 @@ mod allay_healing_tests {
                     mob.persistent = true;
                     mob.health = initial;
                     mob.extra.ints[2] = 37;
-                    mob.extra.allay.get_or_insert_with(Default::default);
+                    mob.extra.allay.get_or_insert_default();
                     super::super::allay::set_pickup_cooldown(&mut mob, Some(41));
                     mob.extra.egg_time = 30;
                     assert_eq!(mob.attrs.max_health, 20.0);

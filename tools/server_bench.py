@@ -54,7 +54,9 @@ the other in the opposite order every second round; the report gives each region
 the reasons regions came home (`region_windows`).
 
 Three more load shapes for the chunk senders (`--churn`, `--slow`, `--hop`, below) run beside the main bots; with
-`HORIZON_CHUNK_STATS=10` Horizon logs how its chunk caches did (`chunk_cache` in each run), and
+`HORIZON_CHUNK_STATS=10` Horizon logs its chunk cache counters periodically. Runs record the last
+available sample before measurement (`chunk_cache_before`) and at report time, after disconnects
+and any linger (`chunk_cache`), not exact measurement-boundary snapshots.
 `HORIZON_CHUNK_CACHE=...` changes their policy (src/lan/chunk_cache.rs).
 
 `--profile[=ARGS]` has Horizon record its measure window with `horizon-report ARGS` and attaches the run's record with `horizon-perf attach` (docs/hosting.md).
@@ -732,15 +734,18 @@ def harden_toml(text, bots_via=False):
 def copy_world(source, target):
     """A copy of the world folder `source` at `target` (copy-on-write where the file system has it), without its
     session lock. Returns the seconds it took."""
-    source = Path(source)
+    # The folder itself: `cp -a` copies a link as a link, and the run would then write to the original.
+    source = Path(source).resolve()
     if not (source / 'level.dat').is_file():
         raise RuntimeError(f'{source} is not a world folder (no level.dat)')
     started = time.time()
     if os.name == 'nt':
         shutil.copytree(source, target, symlinks=True)
     else:
+        # macOS's own cp by its path: a GNU one earlier in PATH has another option for the clone.
+        clone = ['/bin/cp', '-ca'] if sys.platform == 'darwin' else ['cp', '-a', '--reflink=auto']
         try:
-            subprocess.run(['cp', '-a', '--reflink=auto', str(source), str(target)], check=True)
+            subprocess.run([*clone, str(source), str(target)], check=True)
         except FileNotFoundError:
             shutil.copytree(source, target, symlinks=True)
     (target / 'session.lock').unlink(missing_ok=True)
@@ -1186,7 +1191,7 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
         args.bots_hopping = bots
         sidecars = start_sidecars(server, args, port, bot_lines, stop_sidecars) if kind == 'horizon' else ([], [])
         profiling = start_profile(server, kind, args)
-        # Horizon's chunk caches' counters as the measured window starts (the server logs them every few seconds).
+        # Last periodic cache sample before measurement; not an exact boundary snapshot.
         cache_before = chunk_cache_stats(server.since(0)) if kind == 'horizon' else None
         measure_start = time.time()
         measure_lines = server.count()
@@ -1363,6 +1368,7 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
             'bots_bytes_in': summary.get('bytes_in'),
             'bots_bytes_out': summary.get('bytes_out'),
             'chunk_cache_before': cache_before,
+            # Last periodic sample at report time, possibly from teardown or linger.
             'chunk_cache': chunk_cache_stats(server.since(0)) if kind == 'horizon' else None,
             # From the bot's first packet to its spawn position, in ms.
             'join_ms': summary.get('join_time'),

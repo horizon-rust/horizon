@@ -34,69 +34,9 @@ const ENTITY: u8 = 4;
 /// clients get of it; none sends no tag.
 pub type ModUpdateTag = fn([i32; 3], mod_api::LevelRef, &ModBlockEntity) -> Option<Compound>;
 
-/// The vanilla block entity type of a block (BlockEntityType.validBlocks).
-pub fn block_entity_type(name: &str) -> Option<&'static str> {
-    if crate::block_entity_types::factory_valid(name) == Some(false) {
-        return None;
-    }
-    let n = crate::block_entity_types::factory_block(name).strip_prefix("minecraft:")?;
-    Some(match n {
-        "chest" => "minecraft:chest",
-        "trapped_chest" => "minecraft:trapped_chest",
-        "ender_chest" => "minecraft:ender_chest",
-        "barrel" => "minecraft:barrel",
-        "furnace" => "minecraft:furnace",
-        "blast_furnace" => "minecraft:blast_furnace",
-        "smoker" => "minecraft:smoker",
-        "hopper" => "minecraft:hopper",
-        "dispenser" => "minecraft:dispenser",
-        "dropper" => "minecraft:dropper",
-        "brewing_stand" => "minecraft:brewing_stand",
-        "beacon" => "minecraft:beacon",
-        "bell" => "minecraft:bell",
-        "campfire" | "soul_campfire" => "minecraft:campfire",
-        "enchanting_table" => "minecraft:enchanting_table",
-        "jukebox" => "minecraft:jukebox",
-        "lectern" => "minecraft:lectern",
-        "spawner" => "minecraft:mob_spawner",
-        "comparator" => "minecraft:comparator",
-        "daylight_detector" => "minecraft:daylight_detector",
-        "conduit" => "minecraft:conduit",
-        "decorated_pot" => "minecraft:decorated_pot",
-        "moving_piston" => "minecraft:piston",
-        "structure_block" => "minecraft:structure_block",
-        "jigsaw" => "minecraft:jigsaw",
-        "command_block" | "chain_command_block" | "repeating_command_block" => {
-            "minecraft:command_block"
-        }
-        "end_portal" => "minecraft:end_portal",
-        "end_gateway" => "minecraft:end_gateway",
-        "sculk_sensor" => "minecraft:sculk_sensor",
-        "calibrated_sculk_sensor" => "minecraft:calibrated_sculk_sensor",
-        "sculk_catalyst" => "minecraft:sculk_catalyst",
-        "sculk_shrieker" => "minecraft:sculk_shrieker",
-        "crafter" => "minecraft:crafter",
-        "potent_sulfur" => "minecraft:potent_sulfur",
-        "chiseled_bookshelf" => "minecraft:chiseled_bookshelf",
-        "trial_spawner" => "minecraft:trial_spawner",
-        "vault" => "minecraft:vault",
-        "beehive" | "bee_nest" => "minecraft:beehive",
-        "suspicious_sand" | "suspicious_gravel" => "minecraft:brushable_block",
-        "creaking_heart" => "minecraft:creaking_heart",
-        "test_block" => "minecraft:test_block",
-        "test_instance_block" => "minecraft:test_instance_block",
-        n if n.ends_with("shulker_box") => "minecraft:shulker_box",
-        n if n.ends_with("_wall_hanging_sign") || n.ends_with("_hanging_sign") => {
-            "minecraft:hanging_sign"
-        }
-        n if n.ends_with("_sign") => "minecraft:sign",
-        n if n.ends_with("_banner") => "minecraft:banner",
-        n if n.ends_with("_head") || n.ends_with("_skull") => "minecraft:skull",
-        n if n.ends_with("_shelf") => "minecraft:shelf",
-        n if n.ends_with("copper_golem_statue") => "minecraft:copper_golem_statue",
-        _ => return None,
-    })
-}
+/// The vanilla block entity type of a block (BlockEntityType.validBlocks): the
+/// container table's, which every reader of a block's entity type shares.
+pub use crate::containers::block_entity_type;
 
 /// Per-state facts and registry ids for encoding chunks.
 pub struct ChunkEncoder {
@@ -119,6 +59,8 @@ pub struct ChunkEncoder {
     pub trial_active: Vec<u32>,
     /// The block registry id of each state's block, for BlockEvent.
     pub block_ids: Arc<[i32]>,
+    /// State definitions for checking debug stick selections on inventory stacks.
+    pub blocks: Option<&'static horizon_world::registry::BlockRegistry>,
     /// The save's tables, for the heightmaps.
     pub tables: Option<Arc<crate::save::SaveTables>>,
     /// Sections already looked at, by address (see `Encoded`).
@@ -1139,6 +1081,8 @@ impl Prepared {
 /// another thread is still writing is waited for (`OnceLock::get_or_init`).
 struct Bodies {
     columns: Vec<Prepared>,
+    /// Columns that may not be sent: whoever sends one compresses it.
+    later: crate::fast_hash::FxHashSet<usize>,
     next: AtomicUsize,
     done: Vec<OnceLock<std::sync::Mutex<Vec<u8>>>>,
 }
@@ -1154,7 +1098,9 @@ impl Bodies {
                 let body = column.write();
                 // Compression is the other big cost of a column: do it here, on every core,
                 // not on each connection's writer thread.
-                super::conn::precompress(&body);
+                if !self.later.contains(&i) {
+                    super::conn::precompress(&body);
+                }
                 std::sync::Mutex::new(body)
             });
         }
@@ -1373,6 +1319,7 @@ impl ChunkEncoder {
             ),
             trial_active: Vec::new(),
             block_ids: block_ids.into(),
+            blocks: None,
             tables: None,
             cache: Default::default(),
             heights: Default::default(),
@@ -1834,7 +1781,7 @@ impl ChunkEncoder {
     /// The non-air sections of the column and its neighbours, as bits. A
     /// neighbour still a proto chunk counts too, as vanilla's light storage
     /// counts a neighbour at INITIALIZE_LIGHT (#4294).
-    fn around(
+    pub(super) fn around(
         &self,
         chunk: &Chunk,
         world: &crate::world::World,
@@ -1857,6 +1804,25 @@ impl ChunkEncoder {
             }
         }
         around
+    }
+
+    /// The section, cell and state of each block of the column that may have a block entity.
+    pub(super) fn entity_candidates(&self, chunk: &Chunk) -> Vec<(u16, u16, u32)> {
+        chunk
+            .sections
+            .iter()
+            .enumerate()
+            .skip(self.sections.start)
+            .take(self.sections.len())
+            .flat_map(|(i, s)| {
+                let (_, entities) = self.section_wire(s);
+                let section = i as u16;
+                entities
+                    .iter()
+                    .map(|&(cell, state)| (section, cell, state))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// The chunk column with its light and block entities, as the body
@@ -1993,6 +1959,7 @@ impl ChunkEncoder {
             mod_level: self.mod_level,
             trial_active: self.trial_active.clone(),
             block_ids: self.block_ids.clone(),
+            blocks: self.blocks,
             tables: self.tables.clone(),
             cache: Default::default(),
             heights: Default::default(),
@@ -2175,6 +2142,18 @@ impl ChunkEncoder {
         world: &crate::world::World,
         protos: &dyn Fn(i32, i32) -> Option<SectionMask>,
     ) -> Vec<Vec<u8>> {
+        self.bodies_sending(chunks, world, protos, Default::default())
+    }
+
+    /// [`Self::bodies_with`], leaving the columns at `later` uncompressed: each goes to one
+    /// client that may hold it already and be sent a reference instead.
+    pub(super) fn bodies_sending(
+        &self,
+        chunks: &[&Chunk],
+        world: &crate::world::World,
+        protos: &dyn Fn(i32, i32) -> Option<SectionMask>,
+        later: crate::fast_hash::FxHashSet<usize>,
+    ) -> Vec<Vec<u8>> {
         let columns: Vec<Prepared> = chunks
             .iter()
             .map(|c| self.prepare(c, &world.block_entities, self.around(c, world, protos)))
@@ -2190,6 +2169,7 @@ impl ChunkEncoder {
         let job = Arc::new(Bodies {
             done: columns.iter().map(|_| OnceLock::new()).collect(),
             columns,
+            later,
             next: AtomicUsize::new(0),
         });
         pool.post(Job::Bodies(job.clone()));
@@ -2303,7 +2283,7 @@ impl ChunkEncoder {
         (wires, entity_infos)
     }
 
-    fn chunk_entity_info<E: std::hash::BuildHasher>(
+    pub(super) fn chunk_entity_info<E: std::hash::BuildHasher>(
         &self,
         chunk: &Chunk,
         block_entities: &HashMap<(i32, i32, i32), BlockEntity, E>,
@@ -2332,7 +2312,7 @@ impl ChunkEncoder {
         })
     }
 
-    fn order_chunk_entities(chunk: &Chunk, entity_infos: &mut Vec<BlockEntityInfo>) {
+    pub(super) fn order_chunk_entities(chunk: &Chunk, entity_infos: &mut Vec<BlockEntityInfo>) {
         // A loaded chunk's block entities enter its maps in the save's order
         // (ChunkAccess.pendingBlockEntities, then LevelChunk.blockEntities):
         // keys that share a bucket keep that order. Others follow in scan order.

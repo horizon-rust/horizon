@@ -552,7 +552,8 @@ impl Game<'_> {
         self.hook.begin_loan();
         std::mem::swap(&mut self.hook, &mut play.hook);
         let adv_loaded = std::mem::replace(&mut self.adv.loaded, true);
-        let last_inventory = std::mem::replace(&mut self.adv.last_inventory, play.last_inventory);
+        let last_inventory =
+            std::mem::replace(&mut self.adv.last_inventory, play.last_inventory.take());
         let levitation = std::mem::replace(&mut self.adv.levitation, play.levitation);
         let marks = std::mem::replace(&mut self.adv.marks, std::mem::take(&mut play.marks));
         // `ServerPlayer.readAdditionalSaveData`: the Nether entry and the last blast's
@@ -639,18 +640,24 @@ impl Game<'_> {
         let building_boxes = std::mem::replace(&mut self.lan_building_boxes, other_boxes);
         #[cfg(test)]
         LOCAL_SWAPS.with(|n| n.set(n.get() + 1));
-        Ok(GuestSwap {
+        let outer = self.lan_outer_players.len();
+        self.lan_outer_players.push(OuterPlayer {
+            conn,
+            uuid: acting.2,
+            player,
+            selected,
             attachments,
+        });
+        Ok(GuestSwap {
+            outer,
             conn,
             i,
             play,
-            player,
             player_save_projection,
             warden_loaded,
             eye,
             yaw,
             pitch,
-            selected,
             mode,
             creative,
             previous_mode,
@@ -744,6 +751,8 @@ impl Game<'_> {
             if displaced {
                 return None;
             }
+            // A hit its hook cancelled leaves writes and no event.
+            self.apply_player_hit_writes();
             if !turn_events.is_empty() {
                 self.record_combat(&turn_events);
                 self.wear_armor(&turn_events);
@@ -802,17 +811,15 @@ impl Game<'_> {
             }
         }
         let GuestSwap {
-            attachments,
+            outer,
             conn,
             i,
             mut play,
-            mut player,
             player_save_projection,
             warden_loaded,
             eye,
             yaw,
             pitch,
-            selected,
             mode,
             creative,
             previous_mode: outer_previous,
@@ -877,6 +884,8 @@ impl Game<'_> {
             player_sounds,
             level_sounds,
         } = swap;
+        // A turn left open inside this one (above) left its entry behind this one's.
+        self.lan_outer_players.truncate(outer + 1);
         // `ServerPlayer.permissions()` back to the host's after the turn.
         self.ui.registries.permission = permission;
         self.sculk.swap_player(&mut play.sculk);
@@ -932,6 +941,16 @@ impl Game<'_> {
                 self.native_player_launch_projectile(uuid, &name, &item);
             }
         }
+        // After the listeners above: a hit one makes can still lend the displaced player.
+        let Some(OuterPlayer {
+            mut player,
+            selected,
+            attachments,
+            ..
+        }) = self.lan_outer_players.pop()
+        else {
+            unreachable!("a guest turn ends once, after the turns inside it");
+        };
         // The guest's swings are theirs: the host's own count stays the host's.
         play.swings += self.swings_started.wrapping_sub(swings);
         self.swings_started = swings;

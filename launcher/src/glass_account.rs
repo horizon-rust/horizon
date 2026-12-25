@@ -52,11 +52,9 @@ impl Launcher {
         let head = div()
             .flex_none()
             .size(px(56.))
-            .rounded(px(14.))
-            .overflow_hidden()
             .child(
                 self.profile_heads
-                    .draw(uuid.as_deref(), 56., self.scale, &t),
+                    .draw(uuid.as_deref(), 56., 14., self.scale, &t),
             );
         let header = div().flex().items_center().gap(px(16.)).child(head).child(
             div()
@@ -124,9 +122,10 @@ impl Launcher {
         } else {
             detail.into_any_element()
         };
-        // Adding an account is the mockup's white button; signing one in again, the code and
-        // the waiting keep their own buttons.
-        let button: Option<AnyElement> = if configured && idle && self.sign_in_target.is_none() {
+        // Adding an account is the mockup's white button; signing one in again, the code,
+        // the waiting and a needed restart keep their own buttons.
+        let adds = idle && self.sign_in_target.is_none() && !self.sign_in_needs_restart();
+        let button: Option<AnyElement> = if configured && adds {
             Some(
                 keyboard(
                     div()

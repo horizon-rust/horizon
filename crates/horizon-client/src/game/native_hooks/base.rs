@@ -144,15 +144,12 @@ impl GameLevel<'_> {
 
     /// An authoritative server is about to deliver `neighborChanged`.
     /// State and block IDs are valid in this level's registries for this call.
-    /// The host is the mutable level with its ticks (`&mut dyn LevelWriteHost`), as
-    /// vanilla's `neighborChanged` gets the level: a part may read its inputs
-    /// (`signal`, `has_neighbor_signal`), schedule its tick, or write blocks
-    /// immediately (`set_block`, `remove_block`, `set_block_property`). Follow-up
-    /// neighbour updates queue on the active `NeighborUpdater` and stay bounded by
-    /// `maxChainedNeighborUpdates`.
+    /// The host is the level with its ticks, as vanilla's `neighborChanged` gets the
+    /// level: a part may read its inputs (`signal`, `has_neighbor_signal`) and
+    /// schedule its tick here, as a diode does (`DiodeBlock.checkTickOnNeighbor`).
     #[inline(always)]
     pub(in crate::game) fn native_neighbor_changed(
-        &mut self,
+        &self,
         ticks: &mut Ticks,
         dimension: LevelDimension,
         pos: BlockPos,
@@ -725,10 +722,10 @@ impl Game<'_> {
     /// draw here to put something below the layer, or set `canceled` to hide
     /// it. `layer` is the layer's id, in the order Horizon draws them:
     /// `minecraft:crosshair`, `hotbar`, `effects`, `boss_overlay`,
-    /// `vehicle_health` (only riding a mount), `contextual_info_bar` (the
+    /// `vehicle_health` (only riding a mount), `player_health` (the health,
+    /// armor, food and air rows, drawn in one pass), `contextual_info_bar` (the
     /// mount's jump bar, the locator bar or the experience bar, with the level
-    /// number when the shared HUD status layout permits it), `player_health` (the
-    /// health, armor, food and air rows, drawn in one pass), `selected_item_name` or, for
+    /// number when the shared HUD status layout permits it), `selected_item_name` or, for
     /// a spectator, `spectator_tooltip`
     /// (the spectator menu's prompt or selected entry), `sleep_overlay`,
     /// `overlay_message` (the action bar), `title`, `scoreboard_sidebar`,
@@ -869,6 +866,12 @@ impl Game<'_> {
         degrees: &mut f32,
     ) {
         self.fire_compute_fov(partial, camera, degrees);
+    }
+    /// First-person hand field of view, after normal calculation and before its projection is
+    /// made. The world's field of view is `compute_fov`. Not called without a local player.
+    /// Only finite values in 1..=179 degrees replace the computed FOV.
+    pub(in crate::game) fn native_compute_hand_fov(&self, partial: f32, degrees: &mut f32) {
+        self.fire_compute_hand_fov(partial, degrees);
     }
     /// The zoom a native mod asks for, applied while playing (the spyglass's
     /// own view wins): set `zoom` when it is none yet.
@@ -4057,17 +4060,23 @@ impl Game<'_> {
     /// a level closing with nobody in it included. Not for the entities still
     /// loaded when the server stops, as in vanilla. `entity` is its ID and
     /// `kind` its type (`minecraft:item`); it is no longer in the level's lists.
-    /// It only hears. 53 told item entities, experience orbs and mobs; it now
-    /// tells every kind `native_entity_join_level` does (`kind` is the type), each
-    /// once, when the game next notices it gone (the tick or action that removed
-    /// it). Check `kind`. Server-side.
+    /// `reason` is why it left (vanilla's `Entity.RemovalReason`): `Killed` or
+    /// `Discarded` for a removal that ends it, `UnloadedToChunk` when its chunk
+    /// unloaded and it was saved, `UnloadedWithPlayer` for one that went with a
+    /// leaving player, and `ChangedDimension` for one that moved to another
+    /// level. `stack` is the stack an item entity was carrying, when it was
+    /// not empty. It only hears. It tells every kind `native_entity_join_level`
+    /// does (`kind` is the type), each once, when the game next notices it gone
+    /// (the tick or action that removed it). Check `kind`. Server-side.
     pub(in crate::game) fn native_entity_leave_level(
         &mut self,
         dimension: &str,
         entity: u32,
         kind: &str,
+        reason: mod_api::LeaveReason,
+        stack: Option<&ItemStack>,
     ) {
-        self.fire_entity_leave_level(dimension, entity, kind);
+        self.fire_entity_leave_level(dimension, entity, kind, reason, stack);
     }
     /// An entity joins the server level `dimension` (NeoForge's
     /// `EntityJoinLevelEvent`): vanilla's `PersistentEntitySectionManager.addEntity`.
@@ -4842,6 +4851,32 @@ impl Game<'_> {
         }
         draw_gui_sprite(&self.gui.atlas, batch, name, src, dst, tint)
     }
+    /// A quad of corners `corners` (in GUI pixels, in order round it) showing sprite `name`, with
+    /// `uv` the texture coordinates of each corner in sprite units, every texel multiplied by
+    /// `tint` (`0xAARRGGBB`) when there is one. Atlas sprite UVs must stay in `0..=1`; dynamic
+    /// textures sample with their own sampler. False, with nothing drawn, when there is no such
+    /// sprite, a corner, UV or `translation` is not finite, or an atlas sprite UV is outside
+    /// `0..=1`.
+    pub(in crate::game) fn native_sprite_quad(
+        &self,
+        batch: &mut HudBatch,
+        name: &str,
+        corners: [[f32; 2]; 4],
+        uv: [[f32; 2]; 4],
+        tint: Option<u32>,
+        translation: [f32; 2],
+    ) -> bool {
+        draw_sprite_quad(
+            &self.gui.atlas,
+            &self.dynamic_textures,
+            batch,
+            name,
+            corners,
+            uv,
+            tint,
+            translation,
+        )
+    }
     /// Item `item`'s icon (`mymod:machine`) with its top left at `at`,
     /// `size` GUI pixels square (16 in a slot); false for an unknown item.
     pub(in crate::game) fn native_item(
@@ -4942,7 +4977,14 @@ impl Game<'_> {
         }
         // What `screen_hooks_open` would refuse: the mod's
         // screen would be up with no hook to draw or click it.
-        let blocked = self.renderer.is_none() || self.mod_screen_blocked();
+        if self.renderer.is_none() {
+            return self.mod_screen() == Some(mod_id);
+        }
+        self.open_mod_screen(mod_id)
+    }
+    /// [`Self::mod_screen_open`] once a window is known to draw the screen.
+    fn open_mod_screen(&mut self, mod_id: &str) -> bool {
+        let blocked = self.mod_screen_blocked();
         let owner = self.mod_screen();
         if let Some(open) = mod_screen_opens(self.screen, blocked, owner, mod_id) {
             return open;
@@ -5103,7 +5145,11 @@ impl Game<'_> {
         }
         self.list_native_mods();
         let Some(index) = self.settings.mods.installed.iter().position(|row| {
-            row.id == mod_id && row.native.as_ref().is_some_and(|page| !page.settings.is_empty())
+            row.id == mod_id
+                && row
+                    .native
+                    .as_ref()
+                    .is_some_and(|page| !page.settings.is_empty())
         }) else {
             return false;
         };
@@ -5562,7 +5608,7 @@ mod held_break_slot_tests {
     #[test]
     #[ignore = "daily"]
     fn held_durability_retains_the_stack_hand_and_explicit_break_slot() {
-        use crate::game::{load_resources, Audio, Game, Hand, Options, Progress, Settings};
+        use crate::game::{Audio, Game, Hand, Options, Progress, Settings, load_resources};
         use horizon_client::{items::ItemStack, motion::PlayerMotion};
         use horizon_core::equipment_slot::EquipmentSlot;
         use horizon_core::geometry::Vec3;

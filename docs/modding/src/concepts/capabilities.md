@@ -22,6 +22,7 @@ This registration corresponds to NeoForge's `RegisterCapabilitiesEvent`.
 | `r.block_entity_capability(&ITEMS, &kind, provider)` | The provider receives `&mut dyn ServerHost` and `BlockSide`. |
 | `r.block_capability(&ITEMS, &block, provider)` | The provider also receives the `BlockState` and `Option<BlockEntityRef>` at the position. Obtain `block` with `r.block_key("mymod:void_bin")`. |
 | `r.block_entity_capability_before_game(...)` / `r.block_capability_before_game(...)` | Register a provider ahead of the game's provider. |
+| `r.block_entity_capability_offer(...)` / `r.block_capability_offer(...)`, each also with `_before_game` | The provider looks at a read-only `LevelHost` and answers with `offer.offer(...)`. Only these also count for `LevelHost::has_item_capability`, which can't ask a provider that needs the `ServerHost`. |
 | `level.capability(host, &ITEMS, pos, side)` | Look up a handler on a `LevelRef`; `side` is `Option<Direction>`, with `None` meaning no particular side. The result is `Option<Capability<dyn ResourceHandler<ItemResource>>>`. |
 | `r.is_block_capability_registered(&KEY, &block)` | Whether any game or mod provider registered so far covers this block type. |
 | `r.is_entity_capability_registered(&KEY, &entity_type)` | The same type-coverage query for an `EntityTypeKey`, obtained with `r.entity_type_key("minecraft:pig")`. |
@@ -35,8 +36,8 @@ Lookup uses this order:
 
 1. Providers registered with `_before_game`.
 2. The game's provider: for `ITEMS`, container slots exposed by side using the rules hoppers follow,
-   including slots declared with `r.block_container(&block, container)` (`ModContainer`)
-   and a composter's state-backed ports.
+   including slots declared with `r.block_container(&block, container)` (`ModContainer`),
+   a decorated pot's saved one-slot stack, and a composter's state-backed ports.
 3. Other registered providers.
 4. For an energy key only, its 32-bit or 64-bit twin's providers and game provider, adapted
    ([64-bit energy](capabilities/block-energy.md#64-bit-energy)).
@@ -64,8 +65,10 @@ The three block-storage declarations accept mod blocks only, not `minecraft` blo
 type supplies its default storage. Item-container declarations may target vanilla items too, and
 their callbacks run in registration order until one returns `Some`.
 Each block-storage declaration's faces (`faces`, or energy's `insert_faces` and `extract_faces`) are
-fixed to the world unless its `facing` names a direction-valued state property of the block
-(`facing`, `horizontal_facing`, a mod's own). Then the faces are written for the block facing north
+fixed to the world unless a direction-valued state property of the block is named for them:
+`r.block_container_facing(&block, "facing")` for its item slots, `r.block_energy_facing(&block, "facing")` for its
+energy and `facing` in `ModFluidTanks` for its tanks. Each storage has its own, so slots can turn while energy stays
+fixed. Name it after the declaration; it counts only while that one supplies the block's storage. The property can be any (`facing`, `horizontal_facing`, a mod's own). Then the faces are written for the block facing north
 and each state reads them turned as a blockstate turns a north-facing model: `east`, `south` and `west`
 by `y` 90, 180 and 270, `up` by `x` 270 and `down` by `x` 90, as vanilla's observer. A machine whose
 input is on its front and output on its back declares them on north and south once. A block whose
@@ -176,6 +179,14 @@ loads the repository's compiled `wasm-fixture` package and matching shared stand
 (`HORIZON_WASM_FIXTURE`, `HORIZON_WASM_STD`). Its pull and push cases invoke real guest storage,
 reenter that same active guest through `contents_changed`, and retain the callback observations
 across actual Game transaction aborts.
+
+Decorated pots need no block entity in generic discovery. Their `ITEMS` handler is one slot on
+every side, including top and bottom, matching hopper insertion. A pot with pending loot
+answers nothing until that loot is unpacked, the same gate hoppers and comparators use.
+Inserts fill an empty pot up to one stack, merge matching items, and refuse a full or
+mismatched pot with the remainder returned. Writes journal the saved stack, so an aborted
+transaction restores the pot exactly. A pot replaced through `LevelRef::set_block` stays replaced
+after an abort, and its old stack does not return. Pots refuse `set_max_stack_size`.
 
 Composters need no block entity. Their top and unsided `ITEMS` ports each expose one empty input
 slot: below level seven, each insertion consumes **one** compostable item, even when offered a

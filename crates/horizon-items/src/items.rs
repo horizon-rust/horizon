@@ -18,7 +18,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 mod loot_conditions;
@@ -204,6 +204,9 @@ pub struct ItemInfo {
     /// Prototype damage, cached when default components are loaded.
     pub damage: i32,
     pub block: Option<BlockStateId>,
+    /// `Block.byItem(item) instanceof ShulkerBoxBlock`: such an item never goes
+    /// inside a container item, whatever its id.
+    pub places_shulker_box: bool,
     pub tool: Vec<ToolRule>,
     pub tool_default_speed: f32,
     /// The `tool` component's `damage_per_block`, when the item has the
@@ -610,6 +613,8 @@ pub struct Items {
     /// Whether the block entity type tag table is authoritative.
     pub block_entity_type_tags_available: bool,
     loot: Arc<horizon_world::loot::LootTables>,
+    /// NeoForge global loot modifiers, in the order they apply.
+    global_loot_modifiers: horizon_world::loot::GlobalLootModifiers,
     /// `Registries.PREDICATE`: what a table's string condition names, which a
     /// pack replaces or adds to (`LootItemCondition.CODEC`).
     predicates: Arc<HashMap<String, Value>>,
@@ -818,7 +823,7 @@ pub enum TagRegistry {
 }
 /// Every tag's contents in `TagLoader.tryBuildTag` order (a `LinkedHashSet`).
 /// `overlay` adds a world's data packs over the game's own tag files.
-pub(crate) fn load_tag_lists(
+pub fn load_tag_lists(
     root: &Path,
     kind: &str,
     overlay: &PackOverlay,
@@ -830,17 +835,22 @@ pub(crate) fn load_tag_lists(
         crate::content_namespaces::tag_namespaces(root)
     };
     let definitions = load_tag_definitions(root, &namespaces, kind, overlay);
-    // The instrument registry is data-driven, so its members are the
-    // instruments the packs define (`load_instruments`), not a frozen
-    // export's: a tag element naming no loaded instrument is missing like
-    // any other registry's (`ElementLookup.fromFrozenRegistry` over the
-    // registry being built). A root carrying no instrument files at all
-    // keeps every element, as a root without the export does above.
-    let known = if kind == "instrument" {
-        let ids: HashSet<String> = load_instruments(root, overlay).into_keys().collect();
-        (!ids.is_empty()).then_some(ids)
-    } else {
-        frozen_registry_ids(root, kind)
+    let known = match kind {
+        // The instrument registry is data-driven, so its members are the
+        // instruments the packs define (`load_instruments`), not a frozen
+        // export's: a tag element naming no loaded instrument is missing like
+        // any other registry's (`ElementLookup.fromFrozenRegistry` over the
+        // registry being built). A root carrying no instrument files at all
+        // keeps every element, as a root without the export does above.
+        "instrument" => {
+            let ids: HashSet<String> = load_instruments(root, overlay).into_keys().collect();
+            (!ids.is_empty()).then_some(ids)
+        }
+        "block" | "item" | "fluid" | "entity_type" | "block_entity_type" | "potion"
+        | "game_event" => {
+            horizon_world::tag_layers::frozen_registry_ids(root, &[kind]).remove(kind)
+        }
+        _ => None,
     };
     Ok(definitions
         .build_resources(|id| {
@@ -963,106 +973,6 @@ pub fn load_tag_definitions_with(
         }
     }
     definitions
-}
-/// The fluids the loaded mods declared with `declare_fluid`, plugged in by
-/// the game layer at startup (an engine crate cannot depend on the mod
-/// vocabulary): a tank-only fluid is in no registry export, but vanilla
-/// registers every declared fluid, so a fluid tag may name it.
-static DECLARED_FLUIDS: OnceLock<fn() -> Vec<String>> = OnceLock::new();
-
-/// Install the declared-fluids source once; a second installation keeps
-/// the first.
-pub fn install_declared_fluids(source: fn() -> Vec<String>) {
-    let _ = DECLARED_FLUIDS.set(source);
-}
-
-fn declared_fluid_ids() -> Vec<String> {
-    DECLARED_FLUIDS
-        .get()
-        .map_or_else(Vec::new, |source| source())
-}
-
-/// The ids of the built-in registry `kind`'s tags name, which a tag's
-/// elements are checked against (`ElementLookup.fromFrozenRegistry`): the
-/// blocks, items and fluids of `command-registries.json`, which content mods'
-/// join, the entity types of `entity-types.json` and the block entity types of
-/// `registries.json`, which hold the mods' too, and the bootstrap potions. None
-/// for a data-driven registry, or a root without the export: then every element
-/// is taken.
-fn frozen_registry_ids(root: &Path, kind: &str) -> Option<HashSet<String>> {
-    let qualify = |id: &str| {
-        if id.contains(':') {
-            id.to_owned()
-        } else {
-            format!("minecraft:{id}")
-        }
-    };
-    if kind == "potion" {
-        // The potion registry is frozen at bootstrap (`Potions.bootstrap`):
-        // a tag entry naming no registered potion is omitted when optional
-        // and fails its tag when required, as for the other frozen kinds.
-        // An explicit `options` id or list in a loot function is not a tag
-        // entry and is unaffected.
-        return Some(
-            horizon_world::loot::VANILLA_POTIONS
-                .iter()
-                .copied()
-                .map(str::to_owned)
-                .collect(),
-        );
-    }
-    if kind == "entity_type"
-        && let Ok(bytes) = fs::read(root.join("entity-types.json"))
-    {
-        let rows: HashMap<String, serde::de::IgnoredAny> = serde_json::from_slice(&bytes)
-            .inspect_err(|e| log::warn!("Horizon: entity-types.json is unreadable: {e}"))
-            .ok()?;
-        return Some(rows.keys().map(|id| qualify(id)).collect());
-    }
-    if kind == "block_entity_type"
-        && let Ok(bytes) = fs::read(root.join("registries.json"))
-    {
-        #[derive(serde::Deserialize)]
-        struct Registry {
-            #[serde(default)]
-            entries: HashMap<String, serde::de::IgnoredAny>,
-        }
-        let rows: HashMap<String, Registry> = serde_json::from_slice(&bytes)
-            .inspect_err(|e| log::warn!("Horizon: registries.json is unreadable: {e}"))
-            .ok()?;
-        if let Some(registry) = rows.get("minecraft:block_entity_type") {
-            return Some(registry.entries.keys().map(|id| qualify(id)).collect());
-        }
-    }
-    if !matches!(
-        kind,
-        "block" | "item" | "fluid" | "entity_type" | "block_entity_type"
-    ) {
-        return None;
-    }
-    #[derive(serde::Deserialize)]
-    struct Export<'a> {
-        #[serde(borrow, default)]
-        by_registry: HashMap<String, &'a serde_json::value::RawValue>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Ids {
-        ids: Vec<String>,
-    }
-    let bytes = fs::read(root.join("command-registries.json")).ok()?;
-    let export: Export = serde_json::from_slice(&bytes)
-        .inspect_err(|e| log::warn!("Horizon: command-registries.json is unreadable: {e}"))
-        .ok()?;
-    let ids: Ids =
-        serde_json::from_str(export.by_registry.get(&format!("minecraft:{kind}"))?.get()).ok()?;
-    let mut known: HashSet<String> = ids.ids.iter().map(|id| qualify(id)).collect();
-    if kind == "fluid" {
-        // A tank-only fluid a mod declared with `declare_fluid` is in no
-        // export, but vanilla registers every declared fluid, so a tag may
-        // name it (`c:steam` and its kin).
-        known.extend(declared_fluid_ids());
-    }
-    Some(known)
 }
 /// An entity type id or `#tag` as the set of entity type ids it names.
 fn entity_spec(tags: &HashMap<String, HashSet<String>>, spec: &str) -> HashSet<String> {
@@ -1200,6 +1110,11 @@ impl Items {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", path.display()).into()),
         }
+        for info in Arc::make_mut(&mut items.items).values_mut() {
+            if let Some(block) = info.block {
+                info.places_shulker_box = facts.get(block).has_class("ShulkerBoxBlock");
+            }
+        }
         Ok(items)
     }
     /// Every item's defaults, tags and block-to-item identities, without
@@ -1315,6 +1230,11 @@ impl Items {
                     max_damage: c["minecraft:max_damage"].as_u64().unwrap_or(0) as u32,
                     damage: c["minecraft:damage"].as_i64().unwrap_or(0).max(0) as i32,
                     block: block_for_item.get(name.as_str()).copied(),
+                    // A catalog places no block: vanilla's shulker boxes are
+                    // known by id, and `load` asks every placed block instead.
+                    places_shulker_box: name
+                        .strip_prefix("minecraft:")
+                        .is_some_and(|path| path.ends_with("shulker_box")),
                     tool,
                     tool_default_speed: c["minecraft:tool"]["default_mining_speed"]
                         .as_f64()
@@ -1484,6 +1404,8 @@ impl Items {
         // (content mods' tables, docs/modpacks.md), with the packs' over the
         // game's own: one map with the loot data of the same root and packs.
         let loot = horizon_world::loot::shared_tables(root, overlay)?;
+        let global_loot_modifiers =
+            horizon_world::loot::load_global_loot_modifiers(root, overlay, &loot);
         let predicates = horizon_world::loot::load_predicates(root, overlay)?;
         let registry_order = registry_order(root, &order);
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
@@ -1519,6 +1441,7 @@ impl Items {
             block_entity_type_tag_order: block_entity_tag_order,
             block_entity_type_tags_available: true,
             loot,
+            global_loot_modifiers,
             predicates: Arc::new(predicates),
             songs: load_songs(root, overlay),
             instruments: load_instruments(root, overlay),
@@ -1544,6 +1467,13 @@ impl Items {
     /// Use the server's loaded loot-table snapshot for item and block drops.
     pub fn set_loot_tables(&mut self, tables: Arc<horizon_world::loot::LootTables>) {
         self.loot = tables;
+    }
+    /// Use the server's loaded global loot modifiers for item and block drops.
+    pub fn set_global_loot_modifiers(
+        &mut self,
+        modifiers: horizon_world::loot::GlobalLootModifiers,
+    ) {
+        self.global_loot_modifiers = modifiers;
     }
 
     pub fn get(&self, id: &str) -> Option<&ItemInfo> {
@@ -1616,6 +1546,7 @@ impl Items {
             block_entity_type_tag_order: HashMap::new(),
             block_entity_type_tags_available: true,
             loot: Default::default(),
+            global_loot_modifiers: Default::default(),
             predicates: Default::default(),
             songs: HashMap::new(),
             instruments: HashMap::new(),
@@ -2083,6 +2014,7 @@ impl Items {
         out
     }
 
+    #[cfg(test)]
     fn roll_block_table<R: RandomSource>(
         &self,
         table: &Value,
@@ -2091,16 +2023,16 @@ impl Items {
         roll: BlockLootRoll<'_>,
         random: &mut R,
     ) -> Vec<ItemStack> {
-        self.roll_block_table_at(table, block, properties, roll, random, roll.location)
+        self.roll_block_root(None, table, block, properties, roll, random)
     }
-    fn roll_block_table_at<R: RandomSource>(
+    fn roll_block_root<R: RandomSource>(
         &self,
+        id: Option<&str>,
         table: &Value,
         block: &str,
         properties: &horizon_world::chunk::BlockProperties,
         roll: BlockLootRoll<'_>,
         random: &mut R,
-        location: Option<&dyn Fn(&Value) -> Option<bool>>,
     ) -> Vec<ItemStack> {
         let ask = |_: &mut R, id: &str, level: u32| roll.levels.map_or(level, |ask| ask(id, level));
         let ctx = LootContext {
@@ -2108,11 +2040,14 @@ impl Items {
             explosion_radius: roll.explosion,
             this_entity: roll.breaker,
             block_levels: roll.levels.map(|_| &ask as &LootLevels<'_, R>),
-            location,
+            location: roll.location,
             keep_empty: roll.keep_empty,
             ..LootContext::new(self, block, properties)
         };
-        ctx.evaluate(table, random)
+        let mut out = Vec::new();
+        let aborted = ctx.evaluate_into(table, random, &mut out);
+        ctx.finish_root(id, aborted, random, &mut out);
+        out
     }
     /// Evaluate an entity's loot table (`minecraft:entities/<name>`).
     /// Evaluate any loot table by id (e.g. `minecraft:gameplay/chicken_lay`).
@@ -2256,9 +2191,10 @@ impl Items {
         };
         // LootTable.getRandomItemsRaw visits the table itself first.
         NESTED_ROLLS.with(|v| v.borrow_mut().push(id.to_owned()));
-        let out = ctx.roll(table, random);
-        ctx.query.finish(Some(id));
+        let mut out = Vec::new();
+        let aborted = ctx.roll_into(table, random, &mut out);
         NESTED_ROLLS.with(|v| v.borrow_mut().pop());
+        ctx.finish_root(Some(id), aborted, random, &mut out);
         Some(out)
     }
     /// The server random sequence a loot table draws from (`random_sequence`):
@@ -2270,13 +2206,13 @@ impl Items {
     }
     fn interact_roll<R: RandomSource>(
         &self,
+        id: &str,
         table: &Value,
         block: &str,
         properties: &horizon_world::chunk::BlockProperties,
         random: &mut R,
     ) -> Vec<ItemStack> {
-        let ctx = LootContext::new(self, block, properties);
-        ctx.roll(table, random)
+        LootContext::new(self, block, properties).evaluate_named_root(table, random, id)
     }
     /// `loot_table` drawing from any random (a random sequence).
     pub fn loot_table_from(
@@ -2447,29 +2383,34 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// `LootTable.getRandomItems`: the table's stacks through
     /// `LootTable.createStackSplitter`, so none is larger than its stack size.
     /// The splitter draws nothing from `random`. A nested table entry rolls
-    /// `getRandomItemsRaw` ([`Self::evaluate`]), unsplit.
-    fn roll(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
-        let raw = self.evaluate(table, random);
-        let mut out = Vec::with_capacity(raw.len());
+    /// `getRandomItemsRaw` ([`Self::evaluate_into`]), unsplit. Appends to `out`; true when the
+    /// roll aborted ([`Self::evaluate_inner`]).
+    fn roll_into(&self, table: &Value, random: &mut R, out: &mut Vec<ItemStack>) -> bool {
+        let mut raw = Vec::new();
+        let aborted = self.evaluate_into(table, random, &mut raw);
         for stack in raw {
             // A `minecraft:dynamic` marker becomes the dynamic drops later, whatever its count.
             if stack.item.starts_with(DYNAMIC) {
                 out.push(stack);
             } else {
-                split_stack(self.items, stack, &mut out);
+                split_stack(self.items, stack, out);
             }
         }
-        out
+        aborted
     }
-    /// `LootTable.getRandomItemsRaw`.
+    #[cfg(test)]
     fn evaluate(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
         let mut out = Vec::new();
+        self.evaluate_into(table, random, &mut out);
+        out
+    }
+    /// `LootTable.getRandomItemsRaw`, appended to `out`; true when the roll aborted.
+    fn evaluate_into(&self, table: &Value, random: &mut R, out: &mut Vec<ItemStack>) -> bool {
         let mut sink = |_random: &mut R, stack: ItemStack, _emitted: bool| -> bool {
             out.push(stack);
             false
         };
-        self.evaluate_inner(table, random, &mut sink);
-        out
+        self.evaluate_inner(table, random, &mut sink)
     }
     /// `LootTable.getRandomItemsRaw` into `sink`: each stack goes to the
     /// sink as soon as this table's pool and table modifiers have run on
@@ -2479,7 +2420,7 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// stay sunk (including a nested table's pre-throw stacks, with their
     /// modifiers applied), the throwing stack is discarded, and no later
     /// pool or roll draws -- the partial result stands in for the
-    /// exception, which `evaluate`'s callers cannot receive.
+    /// exception, which `evaluate_into`'s callers cannot receive.
     fn evaluate_inner(&self, table: &Value, random: &mut R, sink: &mut LootSink<'_, R>) -> bool {
         let ctx = self;
         for pool in table["pools"].as_array().into_iter().flatten() {
@@ -2562,7 +2503,8 @@ pub type BlockLootLevels<'a> = dyn Fn(&str, u32) -> u32 + 'a;
 /// `BlockState.getDrops` is given them).
 #[derive(Clone, Copy, Default)]
 pub struct BlockLootRoll<'a> {
-    /// Location predicate reader for command block loot, absent for ordinary breaks.
+    /// Answers a `location_check` from the level, None for one it does not
+    /// cover. The game's rolls bind it; a roll without a level has none.
     pub location: Option<&'a dyn Fn(&Value) -> Option<bool>>,
     /// Retain emitted empty slots for command replacement output.
     pub keep_empty: bool,
@@ -2619,7 +2561,7 @@ struct LootContext<'a, R> {
     /// `LootContextParams.INTERACTING_ENTITY` (`"interacting_entity"`):
     /// who used on `interact_target`; none for a dispenser.
     interact_actor: Option<EntityTarget<'a>>,
-    /// Bound only for the actual loot-mine location subset.
+    /// [`BlockLootRoll::location`], or `ENTITY_INTERACT`'s missing ORIGIN.
     location: Option<&'a dyn Fn(&Value) -> Option<bool>>,
     /// Command replacement consumes the emitted list positions, including empty stacks.
     keep_empty: bool,
@@ -2752,6 +2694,9 @@ impl<R: RandomSource> LootContext<'_, R> {
         Self::number(v, random).round() as i32
     }
     fn condition(&self, c: &Value, random: &mut R) -> bool {
+        let Some(_level) = horizon_world::loot::nesting::enter() else {
+            return false;
+        };
         if let Some(holds) = self.stock_condition(c) {
             return holds;
         }
@@ -2880,33 +2825,32 @@ impl<R: RandomSource> LootContext<'_, R> {
             // Entity flags, equipment and damage-source predicates: none hold
             // for an unenchanted player kill without fire or lightning.
             "minecraft:entity_properties" | "minecraft:damage_source_properties" => false,
-            // A command's block-loot roll binds its own reader. Every other
-            // roll reads the place the game captured around it (a broken
-            // block's drops, an explosion's): the fields it holds answer, and
-            // the ones it cannot answer fail, as `loot.rs` requires. A roll
-            // with no captured place keeps this engine's historical answer of
-            // true (a double plant's other half is taken as there). The place
-            // holds the origin's facts only, so a check at an offset has
-            // nothing to read and keeps that answer too: `tall_grass` and
-            // `large_fern` gate each pool on the other half one block up or
-            // down (`BlockLootSubProvider.createDoublePlantWithSeedDrops`).
-            // Unknown types fail, as in loot.rs.
-            "minecraft:location_check" => match self.location {
-                Some(location) => location(c).unwrap_or(true),
-                None => horizon_world::loot::current_native_loot_place()
-                    .as_deref()
-                    .is_none_or(|place| {
-                        ["offsetX", "offsetY", "offsetZ"]
-                            .iter()
-                            .any(|axis| c[*axis].as_i64().is_some_and(|n| n != 0))
-                            || horizon_world::loot::evaluate_location_check(
-                                c,
-                                Some(place),
-                                None,
-                                &|registry, value| self.items.holder_set(registry, value),
-                            )
-                    }),
-            },
+            // The roll's reader answers from the level: `tall_grass` and
+            // `large_fern` ask for the other half at an offset
+            // (`BlockLootSubProvider.createDoublePlantWithSeedDrops`). What it
+            // leaves open at the origin reads the place the game captured
+            // around the roll, whose missing facts fail, as `loot.rs`
+            // requires. The rest (a roll without a level, or an offset
+            // predicate the reader does not cover) keeps this engine's
+            // historical answer of true.
+            "minecraft:location_check" => self
+                .location
+                .and_then(|location| location(c))
+                .unwrap_or_else(|| {
+                    ["offsetX", "offsetY", "offsetZ"]
+                        .iter()
+                        .any(|axis| c[*axis].as_i64().is_some_and(|n| n != 0))
+                        || horizon_world::loot::current_native_loot_place()
+                            .as_deref()
+                            .is_none_or(|place| {
+                                horizon_world::loot::evaluate_location_check(
+                                    c,
+                                    Some(place),
+                                    None,
+                                    &|registry, value| self.items.holder_set(registry, value),
+                                )
+                            })
+                }),
             // A mod's own kind: the condition hook answers.
             k if !c.is_null() && k.contains(':') && !k.starts_with("minecraft:") => {
                 let ctx = self.native_loot_context(random);
@@ -2959,6 +2903,9 @@ impl<R: RandomSource> LootContext<'_, R> {
         random: &mut R,
         out: &mut Vec<ItemStack>,
     ) -> std::result::Result<bool, ()> {
+        let Some(_level) = horizon_world::loot::nesting::enter() else {
+            return Ok(false);
+        };
         if !self.conditions(e, random) {
             return Ok(false);
         }
@@ -3038,6 +2985,9 @@ impl<R: RandomSource> LootContext<'_, R> {
         random: &mut R,
         out: &mut Vec<(i32, ItemStack, Value, bool)>,
     ) -> bool {
+        let Some(_level) = horizon_world::loot::nesting::enter() else {
+            return false;
+        };
         if !self.conditions(e, random) {
             return false;
         }
@@ -3224,21 +3174,27 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// next stack is created, as vanilla's stream does. A table already
     /// rolling further out adds nothing.
     fn nested(&self, entry: &Value, random: &mut R, sink: &mut LootSink<'_, R>) -> bool {
+        let Some(_level) = horizon_world::loot::nesting::enter() else {
+            return false;
+        };
         let (name, table) = match &entry["value"] {
-            Value::String(name) => (name.as_str(), self.items.loot.get(name.as_str())),
-            inline @ Value::Object(_) => ("<inline>", Some(inline)),
+            Value::String(name) => (Some(name.as_str()), self.items.loot.get(name.as_str())),
+            // An inline table is its own node of the JSON that holds it: it cannot loop.
+            inline @ Value::Object(_) => (None, Some(inline)),
             _ => return false,
         };
         let Some(table) = table else {
             return false;
         };
-        let entered = NESTED_ROLLS.with(|v| {
-            let mut v = v.borrow_mut();
-            let fresh = !v.iter().any(|n| n == name);
-            if fresh {
-                v.push(name.to_owned());
-            }
-            fresh
+        let entered = name.is_none_or(|name| {
+            NESTED_ROLLS.with(|v| {
+                let mut v = v.borrow_mut();
+                let fresh = !v.iter().any(|n| n == name);
+                if fresh {
+                    v.push(name.to_owned());
+                }
+                fresh
+            })
         });
         if !entered {
             return false;
@@ -3254,7 +3210,9 @@ impl<R: RandomSource> LootContext<'_, R> {
             sink(random, stack, true)
         };
         let aborted = self.evaluate_inner(table, random, &mut entry_sink);
-        NESTED_ROLLS.with(|v| v.borrow_mut().pop());
+        if name.is_some() {
+            NESTED_ROLLS.with(|v| v.borrow_mut().pop());
+        }
         aborted
     }
     /// An enchantment function's `options` (`HolderSet`): a tag, a list or
@@ -3803,7 +3761,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                         })
                     };
                     let data = stack.data_mut();
-                    let explosion = data.firework_explosion.get_or_insert_with(Default::default);
+                    let explosion = data.firework_explosion.get_or_insert_default();
                     if let Some(shape) = f["shape"].as_str() {
                         explosion.shape = crate::firework::FireworkShape::from_name(shape);
                     }

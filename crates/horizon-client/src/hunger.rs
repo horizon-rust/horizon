@@ -181,12 +181,16 @@ impl PlayerMotion {
             status: &self.status,
             random: &mut self.random,
             shoulders_to_remove: false,
+            stopped_sleeping: false,
         };
         let result = h.food.tick(&mut world);
         // `FoodData.tick`'s starvation `hurtServer` reached offset 48:
         // record it on the body for the game's shoulder step this tick
         // (the food tick runs after that tick's shoulder poll).
         let shoulders = world.shoulders_to_remove;
+        // The same hit gets a starving sleeper up.
+        self.wake_pending |= world.stopped_sleeping && self.sleeping;
+        self.apply_hit_writes(level);
         result?;
         if shoulders {
             self.shoulder_removal_pending = true;
@@ -230,6 +234,33 @@ struct TickWorld<'a> {
     random: &'a mut horizon_core::random::EntityRandom,
     /// A starvation hurt reached `removeEntitiesOnShoulder` (offset 48).
     shoulders_to_remove: bool,
+    /// A starvation hurt reached `LivingEntity.stopSleeping`.
+    stopped_sleeping: bool,
+}
+impl TickWorld<'_> {
+    /// The hurt entity's read-only snapshot for a starvation hurt's incoming hook
+    /// (`LevelRandomHost::hit_entity`), read from the current player state as an ordinary
+    /// player hit takes it.
+    fn hit_entity(&self) -> Option<mod_api::HitEntity> {
+        let max_health = self
+            .attributes
+            .computed_value_of("minecraft:max_health")
+            .ok()? as f32;
+        let health = self.data.get(self.ids.health).ok()?;
+        let absorption = self.data.get(self.ids.absorption).ok()?;
+        Some(mod_api::HitEntity::new(
+            self.entity,
+            horizon_core::geometry::Vec3::new(
+                self.victim.position[0],
+                self.victim.position[1],
+                self.victim.position[2],
+            ),
+            health,
+            max_health,
+            absorption,
+            !(health <= 0.0 || *self.dead),
+        ))
+    }
 }
 impl FoodWorld for TickWorld<'_> {
     type Error = Box<dyn std::error::Error>;
@@ -314,12 +345,20 @@ impl FoodWorld for TickWorld<'_> {
             .damage
             .id("minecraft:starve")
             .expect("validated starvation source");
+        // The level does not own a player's entity, so its starvation hit hands the
+        // incoming hook the hurt entity's snapshot itself, taken only when one listens.
+        let hit_entity = if self.level.hears_incoming_damage() {
+            self.hit_entity()
+        } else {
+            None
+        };
         let mut environment = Environment {
             level: self.level.reborrow(),
             invulnerability_checked: None,
             can_harm_player: true,
             entity: self.entity,
             victim: self.victim,
+            hit_entity,
             causing: 0,
             invulnerable: self.invulnerable,
             permanently_invulnerable: false,
@@ -355,6 +394,7 @@ impl FoodWorld for TickWorld<'_> {
             canceled: false,
             dealt: 0.0,
             shoulders_to_remove: false,
+            stopped_sleeping: false,
         };
         let hurt =
             ServerPlayerCombat::new(self.attributes, self.data, food, self.ids, &mut environment)?
@@ -365,6 +405,7 @@ impl FoodWorld for TickWorld<'_> {
         if shoulders {
             self.shoulders_to_remove = true;
         }
+        self.stopped_sleeping |= environment.stopped_sleeping;
         if hurt {
             environment
                 .events

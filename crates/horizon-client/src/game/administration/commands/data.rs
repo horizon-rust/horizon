@@ -128,6 +128,9 @@ impl Game<'_> {
     pub(in crate::game) fn command_target_nbt(&mut self, t: Target) -> Option<Tag> {
         self.in_read_target_level(t, |g| {
             let mut body = g.entity_nbt_in_level(t)?;
+            if !matches!(t, Target::Mob(_) | Target::Guest(_) | Target::General(_)) {
+                g.put_saved_passenger_position(&mut body, t);
+            }
             if !matches!(
                 t,
                 Target::Mob(_)
@@ -234,6 +237,26 @@ impl Game<'_> {
     ) -> Tag {
         let mut tag = self.trident_body_nbt(t, uuid);
         self.put_landed_projectile_passengers(&mut tag, t.id);
+        tag
+    }
+    /// `Entity.saveWithoutId` of the rocket `r`, its riders under `Passengers`;
+    /// `r` is out of the list while it bursts.
+    pub(in crate::game) fn rocket_nbt(&mut self, r: &horizon_gameplay::fireworks::Rocket) -> Tag {
+        let player_uuid = self.saved_player_uuid();
+        let uuid = self.uuid_for(r.id);
+        let mut tag = self.rocket_body_nbt(r, uuid, player_uuid);
+        self.put_landed_projectile_passengers(&mut tag, r.id);
+        tag
+    }
+    /// [`Self::rocket_nbt`] without the riders.
+    fn rocket_body_nbt(
+        &self,
+        r: &horizon_gameplay::fireworks::Rocket,
+        uuid: [i32; 4],
+        player_uuid: Option<[i32; 4]>,
+    ) -> Tag {
+        let mut tag = r.to_nbt(uuid, player_uuid, self.persist.raw.get(&r.id));
+        self.save_portal_cooldown(r.id, &mut tag);
         tag
     }
     /// [`Self::trident_nbt`] without the riders.
@@ -348,7 +371,12 @@ impl Game<'_> {
                 tag
             }
             Target::Projectile(id) => {
-                let p = self.creatures.projectiles.iter().find(|p| p.id == id)?.clone();
+                let p = self
+                    .creatures
+                    .projectiles
+                    .iter()
+                    .find(|p| p.id == id)?
+                    .clone();
                 self.projectile_nbt(&p)?
             }
             Target::Crystal(id) => {
@@ -403,9 +431,7 @@ impl Game<'_> {
             Target::Rocket(id) => {
                 let uuid = self.uuid_for(id);
                 let r = self.rockets.iter().find(|r| r.id == id)?;
-                let mut tag = r.to_nbt(uuid, player_uuid, self.persist.raw.get(&id));
-                self.save_portal_cooldown(id, &mut tag);
-                tag
+                self.rocket_body_nbt(r, uuid, player_uuid)
             }
             Target::Cloud(id) => {
                 let uuid = self.uuid_for(id);
@@ -717,6 +743,9 @@ impl Game<'_> {
                 let slot = &self.others[i];
                 let mut new = Self::other_from_nbt(&mut tag, id, &slot.kind).ok_or_else(stale)?;
                 new.join = slot.join;
+                if new.eye.is_some() {
+                    self.clean_saved_stack(&mut tag, "Item");
+                }
                 let is_display = matches!(
                     slot.kind.as_str(),
                     "minecraft:block_display" | "minecraft:item_display" | "minecraft:text_display"
@@ -863,7 +892,7 @@ impl Game<'_> {
                 let (no_gravity, drop_item) = entity_nbt::falling_block_flags(&tag);
                 let damage = horizon_client::falling_block::Damage::from_nbt(
                     &tag,
-                    self.res.facts().get(state).name.ends_with("anvil"),
+                    self.res.behaviours().is_anvil_tag(state),
                 );
                 let uuid = self.uuid_for(id);
                 let index = self
@@ -965,6 +994,7 @@ impl Game<'_> {
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
             Target::Trident(id) => {
+                self.clean_saved_stack(&mut tag, "item");
                 let loaded = entity_nbt::trident_from_nbt(&tag).ok_or_else(stale)?;
                 let uuid = self.uuid_for(id);
                 let trident = self
@@ -977,6 +1007,7 @@ impl Game<'_> {
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
             Target::Rocket(id) => {
+                self.clean_saved_stack(&mut tag, "FireworksItem");
                 let player = self.saved_player_uuid();
                 let loaded =
                     entity_nbt::firework_rocket_from_nbt(&tag, player).ok_or_else(stale)?;
@@ -1142,6 +1173,7 @@ impl Game<'_> {
                         }
                     });
                 } else {
+                    self.clean_saved_stack(&mut tag, "Item");
                     self.creatures.projectiles.update(index, |p| {
                         if let Some(pos) = entity_nbt::position(&tag) {
                             p.position = pos;
@@ -1245,7 +1277,7 @@ impl Game<'_> {
         mut tag: horizon_core::nbt::Tag,
     ) -> bool {
         use horizon_core::nbt::Tag;
-        self.normalize_command_block_components(pos, &mut tag);
+        self.normalize_command_block_data(pos, &mut tag);
         if self.pot_data(pos).is_some() {
             return self.set_pot_data(pos, &tag).unwrap_or(false);
         }
@@ -1319,6 +1351,21 @@ impl Game<'_> {
         {
             save::normalize_block_entity_components(tag, &self.ui.registries);
         }
+    }
+    /// `BlockEntity.loadWithComponents` reads only the fields supported by
+    /// the live block entity, regardless of the id supplied by the command.
+    fn normalize_command_block_data(&self, pos: [i32; 3], tag: &mut Tag) {
+        let key = (pos[0], pos[1], pos[2]);
+        if let Some(entity) = self.world.block_entities.get(&key)
+            && !matches!(entity, BlockEntity::Mod(_))
+            && (tag.get("CustomName").is_some() || tag.get("lock").is_some())
+        {
+            let state = self.world.block(pos[0], pos[1], pos[2]);
+            let name = &self.res.facts().get(state).name;
+            let id = save::block_entity_id(entity, name);
+            horizon_client::block_entity_item::filter_name_and_lock(id, tag);
+        }
+        self.normalize_command_block_components(pos, tag);
     }
     pub(in crate::game) fn data_block_name(&self, p: [i32; 3]) -> String {
         let state = self.world.block(p[0], p[1], p[2]);
@@ -1639,7 +1686,7 @@ impl Game<'_> {
                 Ok(())
             }
             DataRef::Block(p) => {
-                self.normalize_command_block_components(*p, &mut tag);
+                self.normalize_command_block_data(*p, &mut tag);
                 // This view is read-only: never decode a live piston into a
                 // second, detached entry in world.block_entities.
                 if self.moving_piston_data(*p).is_some() {
@@ -1719,9 +1766,9 @@ impl Game<'_> {
         tag: &Tag,
     ) -> bool {
         let mut normalized;
-        let tag = if tag.get("components").is_some() {
+        let tag = if ["components", "CustomName", "lock"].iter().any(|key| tag.get(key).is_some()) {
             normalized = tag.clone();
-            self.normalize_command_block_components([key.0, key.1, key.2], &mut normalized);
+            self.normalize_command_block_data([key.0, key.1, key.2], &mut normalized);
             &normalized
         } else {
             tag
@@ -2303,9 +2350,11 @@ mod tests {
             game.block_ticks
                 .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
                 .unwrap();
-            assert!(!game.run_command(
-                "data modify block 4 200 4 fz.a[0] prepend string storage fz:probe"
-            ));
+            assert!(
+                !game.run_command(
+                    "data modify block 4 200 4 fz.a[0] prepend string storage fz:probe"
+                )
+            );
             let lines = game.ui.chat.recent_lines(4);
             assert!(
                 lines.iter().any(|l| l == "Expected a value: got {}"),

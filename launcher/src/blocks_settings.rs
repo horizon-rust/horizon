@@ -399,19 +399,11 @@ impl Launcher {
     pub(crate) fn request_native_build_consent(&mut self) {
         self.native_consent_build = None;
         let home = self.mods.home();
-        // A mod that cannot be read has no digest to consent to: asking would loop (allow
-        // records nothing for it, the next ask names it again), so report it instead, as a
-        // build that reached staging always did.
-        let unreadable = native_status::unreadable_enabled(&home);
-        if !unreadable.is_empty() {
-            self.native_error = Some(
-                trf(
-                    "These native mods can't be read, so they can't be allowed: {mods}. \
-                     Remove or reinstall them, then build again.",
-                    &[("mods", &unreadable.join(", "))],
-                )
-                .to_string(),
-            );
+        let id = self.selected_instance().map(|i| i.id.clone());
+        if id
+            .as_deref()
+            .is_some_and(|id| self.refuse_unreadable(id, &home))
+        {
             return;
         }
         // Name the mods never consented to as they now stand; a build refused for having
@@ -423,13 +415,15 @@ impl Launcher {
             .filter(|(id, _)| unconsented.is_empty() || unconsented.contains(id))
             .map(|(id, manifest_name)| self.native_mod_named(&id, Some(&manifest_name)))
             .collect();
-        self.pending_consent = Some(PendingConsent::Build(mods, home));
+        self.pending_consent = Some(PendingConsent::build(mods, home));
     }
 
     /// Cancel and Escape share the transition; neither can execute a pending action.
     pub(crate) fn cancel_native_consent(&mut self) {
         self.play_after_build = None;
         self.native_consent_build = None;
+        // An update's: only its own copies of the mods are turned off, not the installed ones.
+        let _along = self.native_along.take();
         if let Err(error) = native_consent::resolve(
             &mut self.pending_consent,
             false,
@@ -498,12 +492,15 @@ impl Launcher {
                         } else {
                             allow.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         match native_consent::resolve(&mut this.pending_consent, true, true, &mut this.settings, &this.mods.home()) {
+                            Err(error) if this.pending_consent.is_none() => {
+                                this.cancel_native_consent();
+                                if let Some(id) = this.selected_instance().map(|i| i.id.clone()) {
+                                    this.refuse_native_build(id, error);
+                                }
+                            }
                             Err(error) => this.consent_error = Some(error),
                             Ok(Some(action)) => { this.consent_error = None; this.storage_revoke_error = None; match action {
-                                PendingConsent::Build(..) => {
-                                    let (base, back_up) = this.native_consent_build.take().unwrap_or_default();
-                                    this.build_native_on(base, back_up)
-                                }
+                                PendingConsent::Build(..) => this.build_native_allowed(),
                                 PendingConsent::Toggle(entry) => this.mods_switch(&entry),
                                 PendingConsent::Install(request) => this.mods_install(request),
                                 PendingConsent::Github(found, only) => this.github_install(found, only),
@@ -582,7 +579,7 @@ impl Launcher {
             .w(px(300.))
             .h(px(30.))
             .px(px(12.))
-            .overflow_hidden()
+            .cut_straight()
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
@@ -657,7 +654,7 @@ impl Launcher {
             .w(px(300.))
             .h(px(30.))
             .px(px(12.))
-            .overflow_hidden()
+            .cut_straight()
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
@@ -737,7 +734,7 @@ impl Launcher {
             .w(px(300.))
             .h(px(30.))
             .px(px(12.))
-            .overflow_hidden()
+            .cut_straight()
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
@@ -947,7 +944,10 @@ impl Launcher {
             });
             n += 1;
             rows = rows.child(account_row(
-                Some(self.profile_heads.draw(Some(&a.uuid), 32., self.scale, &t)),
+                Some(
+                    self.profile_heads
+                        .draw(Some(&a.uuid), 32., slot_radius(), self.scale, &t),
+                ),
                 a.name.clone(),
                 Some(
                     div()
@@ -1019,7 +1019,9 @@ impl Launcher {
             Some(SignInState::Done(Ok(a))) => {
                 div().child(trf("Signed in as {name}.", &[("name", &a.name)]))
             }
-            Some(SignInState::Done(Err(e))) => div().text_color(t.danger).child(e.clone()),
+            Some(SignInState::Done(Err(e))) => div()
+                .text_color(t.danger)
+                .child(self.sign_in_error(e)),
             None if self.accounts.accounts.is_empty() => div().child(tr(
                 "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers. It also plays online servers with your name and skin.",
             )),
@@ -1102,6 +1104,15 @@ impl Launcher {
                 button("sign-in-cancel-working", "Cancel", Kind::Ghost, &t)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.cancel_sign_in();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            )
+        } else if self.sign_in_needs_restart() {
+            Some(
+                button("sign-in-restart", "Restart now", Kind::Secondary, &t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.restart_for_sign_in(cx);
                         cx.notify();
                     }))
                     .into_any_element(),

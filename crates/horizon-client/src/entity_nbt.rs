@@ -612,7 +612,8 @@ fn warden_anger_to_nbt(
     uuid_of: &mut impl FnMut(u32) -> Option<[i32; 4]>,
 ) -> Tag {
     let loaded = anger.suspects().iter().filter_map(|who| {
-        let uuid = who_uuid(*who, uuid_of)?;
+        let player = (*who == Who::Player).then(|| anger.player()).flatten();
+        let uuid = player.or_else(|| who_uuid(*who, uuid_of))?;
         Some(suspect_anger(uuid, anger.anger_of(*who)))
     });
     let away = anger
@@ -2847,7 +2848,7 @@ fn mob_from_nbt_at(
         read_villager(&mut m, tag);
         let xp = number(tag.get("Xp")).unwrap_or(0) as i32;
         if xp != 0 {
-            m.extra.trade.get_or_insert_with(Default::default).xp = xp;
+            m.extra.trade.get_or_insert_default().xp = xp;
         }
         crate::mobs::zombie_villager::read_nbt(&mut m, tag);
     }
@@ -3202,8 +3203,13 @@ fn item_entity_to_nbt_saved(e: &ItemEntity, uuid: [i32; 4], raw: Option<&Tag>, i
         fall_distance: e.fall_distance,
     };
     let mut tag = base.tag(raw);
+    // ItemEntity.addAdditionalSaveData only writes a nonempty stack.
+    if !e.stack.is_empty() {
+        put_tag(&mut tag, "Item", item);
+    } else if let Tag::Compound(map) = &mut tag {
+        remove_map(map, "Item");
+    }
     for (key, value) in [
-        ("Item", item),
         ("Health", Tag::Short(e.health as i16)),
         ("Fire", Tag::Short(e.fire_ticks as i16)),
         (
@@ -4614,21 +4620,19 @@ pub fn boat_to_nbt(
         fall_distance: ground.1,
     }
     .tag(raw);
+    let pending = crate::save::PendingContainerLoot::from_tag(&tag);
     if let Tag::Compound(map) = &mut tag {
         map.remove(&"Items".into());
+        crate::save::PendingContainerLoot::clear_tags(map);
         if let Some(items) = items {
-            let table = crate::save::text(map.get(&"LootTable".into()))
-                .and_then(|id| horizon_client_core::identifier::normalize_id(&id));
-            if let Some(table) = table {
-                map.insert("LootTable".into(), Tag::String(table.as_str().into()));
-            } else {
-                map.remove(&"LootTable".into());
-                map.remove(&"LootTableSeed".into());
-                map.insert("Items".into(), crate::save::encode_items(items));
+            map.insert("Items".into(), crate::save::encode_items(items));
+            match pending {
+                Some(pending) if items.iter().any(Option::is_some) => {
+                    pending.write_beside_items(map);
+                }
+                Some(pending) => pending.write_tags(map),
+                None => {}
             }
-        } else {
-            map.remove(&"LootTable".into());
-            map.remove(&"LootTableSeed".into());
         }
     }
     tag
@@ -5349,11 +5353,14 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
             m.extra.variant = crate::mobs::finalize::add_variant(species, &name);
         }
     }
-    // Cat and Wolf.applyImplicitComponent also read the collar colour.
-    if matches!(
-        species,
-        crate::mobs::Species::Cat | crate::mobs::Species::Wolf
-    ) && let Some(name) = text(components.other("minecraft:collar_color"))
+    // Cat, Wolf and Shulker.applyImplicitComponent: the collar or shell colour.
+    let colour = match species {
+        crate::mobs::Species::Cat => Some("minecraft:cat/collar"),
+        crate::mobs::Species::Wolf => Some("minecraft:wolf/collar"),
+        crate::mobs::Species::Shulker => Some("minecraft:shulker/color"),
+        _ => None,
+    };
+    if let Some(name) = colour.and_then(|id| text(components.other(id)))
         && let Some(id) = crate::mobs::render::DYE_NAMES
             .iter()
             .position(|&v| v == name.trim_start_matches("minecraft:"))
@@ -5476,6 +5483,38 @@ mod mob_hidden_speed_tests {
     }
     fn saved(m: &Mob) -> Tag {
         mob_to_nbt(m, [202, 0, 0, 1], None, None, |_| None)
+    }
+    /// `LivingEntity`'s impulse context saves whole: a mob loaded with a
+    /// grace and an impact point keeps both, saving writes both back, and
+    /// a context that has since ended leaves no stale impact key behind
+    /// even when the save starts from the compound it was loaded with.
+    #[test]
+    fn a_saved_impulse_context_comes_back_and_an_ended_one_leaves_no_impact_point() {
+        let input = horizon_core::nbt::parse_snbt(r#"{id:"minecraft:pig",Pos:[2.5d,200d,4.5d],Health:10f,current_impulse_context_reset_grace_time:17,current_explosion_impact_pos:[1.5d,60.0d,-2.5d]}"#).unwrap().0;
+        let mut m = mob_from_nbt(&input, &types(), 7, None).unwrap();
+        assert_eq!(m.impulse_grace_time, 17);
+        assert_eq!(
+            m.impulse_impact_pos,
+            Some(Vec3::new(1.5, 60.0, -2.5)),
+            "the impact point loads with the grace"
+        );
+        let tag = saved(&m);
+        assert_eq!(
+            tag.get("current_impulse_context_reset_grace_time"),
+            Some(&Tag::Int(17))
+        );
+        assert_eq!(
+            read_doubles::<3>(tag.get("current_explosion_impact_pos")),
+            Some([1.5, 60.0, -2.5]),
+            "and saves back beside it"
+        );
+        m.impulse_impact_pos = None;
+        let tag = mob_to_nbt(&m, [202, 0, 0, 1], Some(&input), None, |_| None);
+        assert_eq!(
+            tag.get("current_explosion_impact_pos"),
+            None,
+            "an ended context drops the raw compound's stale impact point"
+        );
     }
     #[test]
     fn loaded_speed_fallback_survives_a_no_raw_save() {

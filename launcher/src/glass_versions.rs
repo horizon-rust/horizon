@@ -601,7 +601,7 @@ impl Launcher {
                     crate::glass::plate(radius::MODAL)
                         .flex()
                         .flex_col()
-                        .overflow_hidden()
+                        .cut_straight()
                         .when(*outdated, |d| {
                             d.border_1().border_color(ui::warn().opacity(0.55))
                         })
@@ -909,7 +909,7 @@ impl Launcher {
             return self.glass_version_actions(&tag, cx).into_any_element();
         }
         if release.asset.is_none() {
-            let (line, download) = horizon_launcher::refusals::no_build_card();
+            let (line, download) = horizon_launcher::refusals::no_build_card(release.withdrawn);
             let line = ui::text(13., FontWeight::NORMAL, ink::QUIET).child(line);
             return match download {
                 Some(url) => line

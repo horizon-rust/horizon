@@ -101,8 +101,8 @@ computed once at load; they are not per-tick work.
 cargo horizon-mod build --wasm
 ```
 
-The command builds your crate with the pinned Rust toolchain (installed through rustup the first time, with
-`rust-src`), writes `mod.wasm` beside `horizon-mod.toml`, records it in a `[wasm]` section, and
+The command builds your crate with the pinned Rust toolchain (rustup installs it, or the `rust-src` and wasm target
+it lacks, the first time), writes `mod.wasm` beside `horizon-mod.toml`, records it in a `[wasm]` section, and
 packs `target/horizon-mod/<id>.hmod`. Let the tool write `[wasm]`; do not edit it by hand:
 
 ```toml
@@ -190,6 +190,10 @@ mod whose library is missing or another build than the one it was linked against
 the Mods page. An optional dependency is built in with the Cargo feature of its id, so its crate's
 entry in `Cargo.toml` is `optional = true` under that id; an absent one is left out of the group at
 load, and `if_installed!` keeps the mod from calling it.
+
+A native library is the exception: list it in `horizon-mod.toml` only, never its crate in
+`Cargo.toml`. It isn't linked into the group, and the mod reaches it only through the game
+([Native and wasm mods depending on each other](../concepts/dependencies.md#native-and-wasm-mods-depending-on-each-other)).
 
 Mixins are native-only: wasm cannot declare `[[internals]]` or native transformations.
 

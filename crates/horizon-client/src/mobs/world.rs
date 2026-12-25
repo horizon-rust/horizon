@@ -218,6 +218,7 @@ impl<'a> MobWorld<'a> {
             village: None,
             species_slots: None,
             others_solid: None,
+            solid_entities: &[],
             player: None,
             teams: std::sync::Arc::clone(&self.teams),
             ..self.clone()
@@ -791,10 +792,10 @@ impl MobWorld<'_> {
         if self.daylight { 0 } else { 11 }
     }
     pub fn target_info(&self, who: Who) -> Option<TargetInfo> {
-        if let Some((id, target)) = self.dragon
-            && who == Who::Mob(id)
+        if let Who::Mob(id) = who
+            && let Some((_, target)) = self.dragons.iter().find(|d| d.0 == id)
         {
-            return Some(target);
+            return Some(*target);
         }
         match who {
             Who::Player => self.selected_player().map(|p| TargetInfo {

@@ -597,10 +597,32 @@ jobs:
           path: notes/
           retention-days: 3
 
+  tag:
+    # The tag is made now, not at publish: the run's token can't tag a commit whose workflow files differ from main's,
+    # and a merge can change them while the build runs. No code from the repository: only gh.
+    needs: decide
+    if: >-
+      needs.decide.outputs.release == 'true' && needs.decide.outputs.main == 'true'
+      && needs.decide.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Tag ${{ needs.decide.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.decide.outputs.tag }}
+          HEAD: ${{ needs.decide.outputs.head }}
+        run: |
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$HEAD" >/dev/null ||
+            [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" == "$HEAD" ]]
+
   publish:
     # Only main's real release, after the release job checked the signature: the one job whose token writes. It runs
     # no code from the repository, only gh with the files this run built, signed and checked.
-    needs: [decide, release]
+    needs: [decide, tag, release]
     if: needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -633,10 +655,42 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.decide.outputs.tag }}
+          HEAD: ${{ needs.decide.outputs.head }}
         run: |
           signature=(); [[ -f dist/SHA256SUMS.sig ]] && signature=(dist/SHA256SUMS.sig)
-          gh release create "$TAG" --target "${{ needs.decide.outputs.head }}" --title "$(cat notes/title.txt)" \
+          # The tag job made the tag. A rerun after the untag job deleted it makes it again. No --target: GitHub checks
+          # it for workflow changes even when the tag exists.
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$HEAD" >/dev/null ||
+            [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" == "$HEAD" ]]
+          gh release create "$TAG" --verify-tag --title "$(cat notes/title.txt)" \
             --notes-file notes/body.md --latest=false dist/horizon-launcher-* dist/SHA256SUMS "${signature[@]}"
+
+  untag:
+    # A run that published nothing gives its tag back, so the next one takes the same version.
+    needs: [decide, tag, publish]
+    if: always() && needs.tag.result == 'success' && needs.publish.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete ${{ needs.decide.outputs.tag }}, unless it was published or moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.decide.outputs.tag }}
+          HEAD: ${{ needs.decide.outputs.head }}
+        run: |
+          at=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          [[ "$at" == "$HEAD" ]] || exit 0
+          # Only a published release answers by its tag (a draft is a 404). Any other error keeps the tag.
+          if answer=$(gh api "repos/$GH_REPO/releases/tags/$TAG" 2>&1); then exit 0; fi
+          [[ "$answer" == *"(HTTP 404)"* ]] || { echo "$answer"; exit 1; }
+          # The draft a cancelled upload leaves behind.
+          drafts=$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\" and .author.login == \"github-actions[bot]\") | .id")
+          for id in $drafts; do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG"
 
   homebrew:
     # After the release is published: updates Casks/horizon.rb in the tap repository (packaging/macos/README.md)

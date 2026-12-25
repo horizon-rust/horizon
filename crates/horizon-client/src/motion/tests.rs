@@ -750,6 +750,48 @@ fn a_server_player_landing_in_a_web_or_bush_takes_no_fall_damage() {
     assert_eq!(land(&mut scene, 20.5, true).health.health(), 12.0);
 }
 
+/// The client's own player drops the last 1.5 blocks of a fall in one tick (#27644). Bare stone
+/// hurts it for floor(10 + 1.5 - 3) = 8 (`LivingEntity.calculateFallDamage`); the shallowest
+/// flowing water zeroes the fall although the tick started above it
+/// (`EntityFluidInteraction.visitedFluidDuringMovement`).
+#[test]
+#[ignore = "daily"]
+fn a_player_landing_in_the_shallowest_water_in_one_tick_takes_no_fall_damage() {
+    let Some(v) = crate::test_fixtures::vanilla() else {
+        return;
+    };
+    let registry = v.assets.registry;
+    let mut scene = World::test_scene(&v.assets, &v.render, 1).unwrap();
+    let mut shallow = registry
+        .state(registry.default_state("minecraft:water").unwrap())
+        .unwrap()
+        .clone();
+    shallow.properties.insert("level".into(), "7".into());
+    scene
+        .set(20, 4, 20, registry.resolve(&shallow).unwrap())
+        .unwrap();
+    let land = |scene: &mut World, x: f64| {
+        let at = Vec3::new(x, 4.0, 20.5);
+        let from = Vec3::new(x, 5.5, 20.5);
+        let mut player = PlayerMotion::new(&v.motion, at).unwrap();
+        player.fall_distance = 10.0;
+        player.ground.on_ground = true;
+        player
+            .history
+            .add(horizon_world::entity_move::MovementRecord {
+                from,
+                to: at,
+                original: Some(at.subtract(from)),
+            });
+        motion_world(v, &mut player, scene)
+            .apply_effects_from_blocks()
+            .unwrap();
+        player.health.health()
+    };
+    assert_eq!(land(&mut scene, 24.5), 12.0, "bare stone");
+    assert_eq!(land(&mut scene, 20.5), 20.0, "water one ninth high");
+}
+
 /// A server's player sinking in powder snow: `PowderSnowBlock.entityInside`
 /// calls `makeStuckInBlock` while the block at its feet is powder snow,
 /// which forgets the fall in the same early pass, so the fall that carried
@@ -821,7 +863,7 @@ fn the_damage_pass_taking_the_early_passes_cells_ends_as_two_sweeps_do() {
         return;
     };
     let (assets, render, resources) = (&v.assets, &v.render, &v.motion);
-    let mut scene = World::test_scene(assets, render, 1).unwrap();
+    let mut scene = World::test_scene(assets, render, 2).unwrap();
     let state = |name: &str| assets.registry.default_state(name).unwrap();
     let stone = state("minecraft:stone");
     for (x, name) in [
@@ -1702,16 +1744,17 @@ fn a_glide_tick_matches_vanilla_to_the_bit() {
         return;
     };
     let (assets, render, resources) = (&v.assets, &v.render, &v.motion);
-    // LivingEntity.updateFallFlyingMovement run on the 26.3 JVM from
-    // (0.4, -0.3, 1.1): a climb (Mth.sin in the pull-up) and a dive.
+    // LivingEntity.updateFallFlyingMovement from (0.4, -0.3, 1.1), a climb (Mth.sin in the
+    // pull-up) and a dive, worked out with 26.4.1's Mth.sin and Mth.cos, which round to the
+    // nearest table entry. With 26.3's the same arithmetic gives what its JVM gave.
     let cases = [
         (
             -25.3,
             37.7,
             [
-                0x3fd2_0750_bb9c_308e,
-                0xbfce_177a_a476_8fa8,
-                0x3ff1_3a5d_8654_8dc8,
+                0x3fd2_0768_85dc_db49,
+                0xbfce_170f_dd67_2ef1,
+                0x3ff1_3a5d_5426_9742,
             ],
         ),
         (
@@ -1776,6 +1819,86 @@ fn a_glide_that_is_not_diving_keeps_the_fall_distance_at_one() {
         }
     }
 }
+#[test]
+#[ignore = "daily"]
+fn a_flying_passenger_keeps_its_fall_distance_a_flying_player_resets_it() {
+    let oracle = std::env::var_os("HORIZON_FLIGHT_FALL_ORACLE");
+    let Some(v) = crate::test_fixtures::vanilla() else {
+        assert!(
+            oracle.is_none(),
+            "flight-reset oracle supplied but no prepared resources"
+        );
+        return;
+    };
+    // Vanilla's own answers for both passenger states, when the harness
+    // supplies them (tools/test_flight_fall_reset_parity.py): whether
+    // Player.aiStep reset the fall distance, and the distance it kept.
+    let expected = |passenger: bool| -> Option<(bool, f64)> {
+        let path = oracle.as_ref()?;
+        let text = std::fs::read_to_string(path).unwrap();
+        let name = if passenger {
+            "flying_passenger"
+        } else {
+            "flying_nonpassenger"
+        };
+        let line = text
+            .lines()
+            .find(|l| l.starts_with(name))
+            .expect("oracle flight-reset line");
+        let mut parts = line.split_whitespace();
+        assert_eq!(parts.next(), Some(name));
+        let reset: bool = parts.next().unwrap().parse().unwrap();
+        let bits = u64::from_str_radix(parts.next().unwrap(), 16).unwrap();
+        Some((reset, f64::from_bits(bits)))
+    };
+    let (assets, render, binding, resources) = (&v.assets, &v.render, &v.collision, &v.motion);
+    // `Player.aiStep`: the flying reset is `flying && !isPassenger()`.
+    for passenger in [true, false] {
+        let mut scene = World::test_scene(assets, render, 2).unwrap();
+        let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 20.0, 20.5)).unwrap();
+        player.may_fly = true;
+        player.flying = true;
+        player.is_passenger = passenger;
+        player.fall_distance = 30.0;
+        let mut w = MotionWorld {
+            tag_items: None,
+            block_registries: None,
+            loop_context: crate::test_resources::server_loop_context(),
+            damage_hooks: &crate::health::DamageHooks::NONE,
+            entities: &[],
+            player: &mut player,
+            scene: &mut scene,
+            assets,
+            collision_binding: binding,
+            resources,
+            health: &resources.health,
+        };
+        w.player_movement_tick([0.0, 0.0], false).unwrap();
+        if let Some((reset, want_fall)) = expected(passenger) {
+            if reset {
+                assert_eq!(
+                    w.player.fall_distance, want_fall,
+                    "a flying player resets like vanilla: {}",
+                    w.player.fall_distance
+                );
+            } else {
+                assert!(
+                    w.player.fall_distance >= want_fall,
+                    "a flying passenger keeps its fall distance like vanilla: {}",
+                    w.player.fall_distance
+                );
+            }
+        } else if passenger {
+            assert!(
+                w.player.fall_distance >= 30.0,
+                "a flying passenger is not reset: {}",
+                w.player.fall_distance
+            );
+        } else {
+            assert_eq!(w.player.fall_distance, 0.0, "a flying player resets");
+        }
+    }
+}
 /// Footsteps on the prepared vanilla resources, when they are present:
 /// none while standing (gravity still moves the player every tick), one
 /// per `nextStep` metre while walking.
@@ -1801,8 +1924,9 @@ fn resident_water_landing_cancels_a_preset_fall() {
         let mut w = motion_world(v, &mut player, &mut scene);
         w.move_self(&mut MoveGate::new(), Vec3::new(0.0, -30.0, 0.0))
             .unwrap();
+        // The fall is checked after the move, with the blocks it passed (26.4).
+        w.apply_effects_from_blocks().unwrap();
         assert!(w.player.ground.on_ground);
-        assert_eq!(w.player.fluids.was_touching_water, wet);
         if wet {
             assert_eq!(w.player.health.health(), 20.0);
             assert_eq!(w.player.fall_distance, 0.0);
@@ -1906,6 +2030,8 @@ fn a_clients_own_fall_does_not_hurt_it() {
         let mut w = motion_world(v, &mut player, &mut scene);
         w.move_self(&mut MoveGate::new(), Vec3::new(0.0, -30.0, 0.0))
             .unwrap();
+        // The fall is checked after the move, with the blocks it passed (26.4).
+        w.apply_effects_from_blocks().unwrap();
         assert!(w.player.ground.on_ground);
         assert_eq!(w.player.fall_distance, 0.0);
         // LivingEntity.causeFallDamage's sounds play on both sides.
@@ -2715,15 +2841,8 @@ fn resident_fire_precedes_first_tick_lava_and_water_extinguishing() {
         );
         if name == "minecraft:lava" {
             assert_eq!(w.player.fire_ticks, 159);
-            assert_eq!(w.player.fall_distance, 8.0, "first tick excludes lava");
-            w.fluid_base_tick().unwrap();
-            assert_eq!(
-                w.player.fall_distance, 4.0,
-                "later ticks halve exactly once"
-            );
         } else {
             assert_eq!(w.player.fire_ticks, 0, "water extinguishes after the hurt");
-            assert_eq!(w.player.fall_distance, 0.0);
             w.player.fire_ticks = -7;
             w.fluid_base_tick().unwrap();
             assert_eq!(
@@ -2731,6 +2850,13 @@ fn resident_fire_precedes_first_tick_lava_and_water_extinguishing() {
                 "clearing fire retains negative delay"
             );
         }
+        // The fluid scales the whole fall as the fall is checked (26.4), not in the base tick:
+        // lava by 0.5, water by 0.
+        assert_eq!(w.player.fall_distance, 8.0, "{name}: base tick");
+        let (at, below) = (BlockPos::new(20, 3, 20), w.block(BlockPos::new(20, 3, 20)));
+        w.check_fall_damage(0.0, false, below, at).unwrap();
+        let scaled = if name == "minecraft:lava" { 4.0 } else { 0.0 };
+        assert_eq!(w.player.fall_distance, scaled, "{name}: fall check");
     }
 }
 

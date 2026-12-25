@@ -1362,7 +1362,7 @@ impl Game<'_> {
             if !spectator
                 && hurtable
                 && let Ok(o) = p.hurt_caused_by(
-                    crate::game::entity::damage_level_of!(self, scoped),
+                    crate::game::entity::damage_level_of!(self, scoped on player),
                     &self.motion.health,
                     rules,
                     id,
@@ -1393,6 +1393,8 @@ impl Game<'_> {
                 p.shoulder_removal_pending = false;
             }
         }
+        // Up before the push: getting up stops the player where they stand.
+        self.wake_hurt_sleeper();
         if !spectator {
             let mut push = [dir[0] * power, dir[1] * power, dir[2] * power];
             self.native_explosion_knockback(self.dim.id(), center, blocks, None, &mut push);
@@ -1573,16 +1575,19 @@ impl Game<'_> {
                 .filter(|g| u32::try_from(g.entity_id).map_or(true, |id| combat.visits(id)))
                 .map(|g| g.conn)
                 .collect();
+            let attack = self.attack_made_by(attacker.as_ref().map_or(0, |(id, _)| *id as i32));
             for conn in guests {
                 let push = self.as_guest(conn, |g| {
-                    g.explosion_hurt_player(
-                        &context,
-                        radius,
-                        damage_type,
-                        exploding,
-                        attacker.as_ref(),
-                        blast_source.as_ref(),
-                    )
+                    g.with_attack(attack.clone(), |g| {
+                        g.explosion_hurt_player(
+                            &context,
+                            radius,
+                            damage_type,
+                            exploding,
+                            attacker.as_ref(),
+                            blast_source.as_ref(),
+                        )
+                    })
                 });
                 if let Some(Some(push)) = push {
                     pushed.push((conn, push));
@@ -1886,6 +1891,10 @@ impl Game<'_> {
                 if destroyed {
                     match self.refresh_entity_handle(entity, handle) {
                         Some(EntityHandle::Item(i)) => {
+                            // The stack goes with it: without it mods' leave search
+                            // the list for the item.
+                            let (id, stack) = (self.dropped[i].id, self.dropped[i].stack.clone());
+                            self.note_leave(id, mod_api::LeaveReason::Discarded, Some(&stack));
                             self.dropped.remove(i);
                         }
                         Some(EntityHandle::Orb(i)) => {
@@ -1904,11 +1913,15 @@ impl Game<'_> {
                     &mut velocity,
                 );
                 let push = Vec3::new(velocity[0], velocity[1], velocity[2]);
+                // A destroyed item or orb is out of its list: looking for it would read
+                // the whole list, to find nothing to push.
+                if destroyed {
+                    continue;
+                }
                 let Some(handle) = self.refresh_entity_handle(entity, handle) else {
                     continue;
                 };
                 match handle {
-                    EntityHandle::Item(_) | EntityHandle::Orb(_) if destroyed => {}
                     EntityHandle::Cart(i) => {
                         self.carts.update(i, |cart| cart.push_from_explosion(push))
                     }
@@ -2533,7 +2546,7 @@ impl Game<'_> {
                 self.spawn_orbs(pos.map(|v| f64::from(v) + 0.5), xp);
             }
         }
-        let before = (drops && super::storage::is_shulker_box(&name))
+        let before = (drops && self.res.behaviours().is_shulker_box(state))
             .then(|| self.provenance_block_departure(pos))
             .flatten();
         if drops {
@@ -2597,6 +2610,10 @@ impl Game<'_> {
                     .blocks
                     .push(ExplosionBlockDrops { pos, state, pieces });
             }
+        }
+        // A mod's box that dropped nothing to carry them spills its contents.
+        for stack in self.pending.take_leftover(pos, &name) {
+            self.pop_resource(pos, stack);
         }
         self.pending.clear(pos);
         self.notify_block_exploded(pos, state, explosion);
@@ -3359,6 +3376,8 @@ mod tests {
             water_slowdown: 0.8,
             air_speed: 0.02,
             baby_scale: 0.5,
+            always_baby: false,
+            experience_multiplier: 1.0,
             head_rot_speed: 10.0,
             max_head_x_rot: 40.0,
             max_head_y_rot: 75.0,
@@ -3979,7 +3998,9 @@ mod shulker_lock_drop_tests {
             (7, 3, "chest", true, "command"),
             (7, 11, "crafter", true, "command"),
         ] {
-            let shulker = kind.ends_with("shulker_box");
+            // The fixture's own list of shulker boxes: the expectation is the test's,
+            // not the code's under test.
+            let shulker = matches!(kind, "shulker_box" | "red_shulker_box");
             let mut fields = Vec::new();
             if shulker {
                 fields.push("CustomName:\"Box\"");

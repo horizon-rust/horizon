@@ -89,6 +89,17 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_sprite(&mut *self.surface, name, src, dst, tint)
     }
+    fn sprite_quad(
+        &mut self,
+        name: &str,
+        corners: [[f32; 2]; 4],
+        uv: [[f32; 2]; 4],
+        tint: Option<u32>,
+    ) -> bool {
+        let translation = self.translation();
+        self.game
+            .native_sprite_quad(&mut *self.surface, name, corners, uv, tint, translation)
+    }
     fn item(&mut self, item: ItemKey, at: [f32; 2], size: f32) -> bool {
         let Some(item) = mod_api::__private::item_key_id(item) else {
             return false;
@@ -279,6 +290,11 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     fn blur_behind(&mut self) {
         self.game.native_blur_behind(&mut *self.surface)
+    }
+    fn blur_region(&mut self, rect: [f32; 4], corner_radius: f32, strength: Option<f32>) -> bool {
+        let rect = self.translated_rect(rect);
+        self.game
+            .native_blur_region(&mut *self.surface, rect, corner_radius, strength)
     }
     fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: f32, argb: u32) -> bool {
         let rect = self.translated_rect(rect);
@@ -746,9 +762,9 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         self.game
             .native_world_draw_model_instances(&mut *self.surface, model, instances)
     }
-    fn set_pack_uniform(&mut self, name: &str, value: PackUniformValue) {
+    fn set_pack_uniform(&mut self, name: &str, value: PackUniformValue) -> bool {
         self.game
-            .native_world_draw_set_pack_uniform(&mut *self.surface, name, value);
+            .native_world_draw_set_pack_uniform(&mut *self.surface, name, value)
     }
     fn pack_override_state(&self, pipeline: RenderPipelineRef) -> PackOverrideState {
         self.game.native_world_draw_pack_override_state(pipeline)

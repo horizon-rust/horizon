@@ -313,9 +313,10 @@ impl Game<'_> {
     /// a swing starts, and cleared the moment `tick_hand` expires it, even on
     /// a tick whose model update is skipped.
     fn sync_swing_mirror(&mut self) {
-        let swing_right_arm = self.swing.swinging().then(|| {
-            (self.swing.attack_hand() == Hand::Main) != self.settings.main_hand_left
-        });
+        let swing_right_arm = self
+            .swing
+            .swinging()
+            .then(|| (self.swing.attack_hand() == Hand::Main) != self.settings.main_hand_left);
         let swing_stab = self.swing.current.is_some_and(|c| c.animation.kind == 2);
         if let Some(m) = self.player_model.as_mut() {
             m.extra.swing_right_arm = swing_right_arm;
@@ -1242,7 +1243,11 @@ impl Game<'_> {
         if self.block_is_empty_lectern_at(pos) {
             return false;
         }
-        let id = &*self.res.facts().get(self.world.block(pos[0], pos[1], pos[2])).name;
+        let id = &*self
+            .res
+            .facts()
+            .get(self.world.block(pos[0], pos[1], pos[2]))
+            .name;
         let name = id.trim_start_matches("minecraft:");
         match name {
             // BlockBehaviour.getMenuProvider.
@@ -1269,10 +1274,10 @@ impl Game<'_> {
             // A content block declaring a mod menu opens it on use, whatever
             // its template: `BaseEntityBlock.useWithoutItem` opens the
             // container's menu for any block that has one.
-            _ => self
-                .mod_menu_at((pos[0], pos[1], pos[2]))
-                .is_some()
-                || horizon_client::containers::is_shulker_block(id),
+            _ => {
+                self.mod_menu_at((pos[0], pos[1], pos[2])).is_some()
+                    || horizon_client::containers::is_shulker_block(id)
+            }
         }
     }
     /// `Attributes.ATTACK_SPEED` with the main-hand item's modifier and the
@@ -1655,12 +1660,11 @@ mod tests {
         // DataComponents.DAMAGE ignores the swap animation: a sword with
         // other damage swapped in shows at once.
         let sword = (OFFHAND, stack("minecraft:iron_sword", 1, 3));
-        let worn = (OFFHAND, stack("minecraft:iron_sword", 1, 40));
+        let mut worn = (OFFHAND, stack("minecraft:iron_sword", 1, 40));
         assert!(shows_held_stack(&sword, &worn, true));
         // Another component (an anvil's repair cost) differs.
-        let mut named = worn.clone();
-        named.1.as_mut().unwrap().data_mut().repair_cost = 1;
-        assert!(!shows_held_stack(&sword, &named, true));
+        worn.1.as_mut().unwrap().data_mut().repair_cost = 1;
+        assert!(!shows_held_stack(&sword, &worn, true));
         // The main hand changing hotbar slot to an equal stack: instant; to
         // a different count: animation.
         let (a, b) = (

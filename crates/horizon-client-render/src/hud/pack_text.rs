@@ -133,7 +133,6 @@ fn load_oit(
             "OIT_WAVELET_RANK 2",
             "OIT_COEFF_COUNT 8",
             "OIT_COEFF_ATTACHMENT_COUNT 2",
-            "RENDERPEARL_DEPTH_IS_ZERO_TO_ONE",
         ];
         if grayscale {
             defines.push("IS_GRAYSCALE");
@@ -256,6 +255,16 @@ pub(super) fn load_shaders(
         &[],
         &crate::gfx::core_sky::SUNRISE_GLUE,
     );
+    // `RenderPipelines.BLOCK_SCREEN_EFFECT`: the underwater overlay, in GL's window space.
+    atlas.water_shader = crate::gfx::core_models::load(
+        root,
+        defaults,
+        "position_tex_color",
+        &[],
+        &crate::gfx::core_water::GLUE,
+        Some(&crate::gfx::core_water::OUTPUT),
+    )
+    .map(Arc::new);
     atlas.text_shaders.world = text(&[], &crate::gfx::core_text::WORLD_GLUE);
     atlas.text_shaders.see_through = text(
         &["IS_SEE_THROUGH"],
@@ -292,6 +301,9 @@ impl super::HudRenderer {
             .iter()
             .map(|(rect, animation)| (*rect, animation.clone(), (usize::MAX, 0, 0)))
             .collect();
+        self.gpu_animator = self.atlas_texture.as_ref().and_then(|texture| {
+            super::animate::HudGpuAnimator::new(device, texture, &self.sprite_animations)
+        });
         self.set_text_shaders(device, &atlas.text_shaders);
         self.set_gui_shader(device, atlas.gui_shader.as_deref());
         self.set_blit_shader(device, atlas.blit_shader.as_deref());

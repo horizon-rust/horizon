@@ -17,6 +17,7 @@ use super::{
 use horizon_assets::resource_source::{Resource, ResourceSource};
 use horizon_client::{
     command::{Arg, Context},
+    crafting::mod_recipes::SkippedRecipes,
     creative::Creative,
     datapack::{self, DataPack, DataStore, Function},
     save,
@@ -276,6 +277,11 @@ pub(super) struct PackStack {
     pub(super) feature_flags: Box<[String]>,
     /// The predicate tags `PackStack::validate` bound (loading.rs).
     tags: std::sync::OnceLock<registry_graph::BoundTags>,
+    /// The content mods' invalid recipes `PackStack::validate` found (loading.rs): no table
+    /// built from this stack reads them.
+    skipped_recipes: std::sync::OnceLock<SkippedRecipes>,
+    /// The same for the mods' loot tables, predicates, advancements and the like.
+    skipped_files: std::sync::OnceLock<registry_graph::SkippedFiles>,
 }
 impl PackStack {
     /// The enabled packs in `enabled` (the selected) order, later overriding
@@ -314,6 +320,41 @@ impl PackStack {
         }
         below.push(&self.content);
         (below, above)
+    }
+    fn drop_skipped_recipes(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
+        if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
+            files.retain(|key, versions| skipped.retain(key, versions));
+        }
+    }
+
+    fn drop_skipped_files(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
+        self.drop_skipped_recipes(files);
+        if let Some(skipped) = self.skipped_files.get() {
+            skipped.take_out(files, &mut BTreeMap::new());
+        }
+    }
+
+    /// Takes the mods' invalid files out of the content tables' layers, `upper` lying over
+    /// `lower`: a skipped file goes from the layer that supplies it, so a good one under a mod's
+    /// own pack stays. Vanilla's own is read from the resource root, below them all.
+    fn drop_skipped_layers(
+        &self,
+        lower: &mut BTreeMap<String, Vec<Vec<u8>>>,
+        upper: &mut BTreeMap<String, Vec<Vec<u8>>>,
+    ) {
+        if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
+            lower.retain(|key, versions| {
+                let count = skipped
+                    .count(key)
+                    .saturating_sub(upper.get(key).map_or(0, Vec::len));
+                versions.truncate(versions.len().saturating_sub(count));
+                !versions.is_empty()
+            });
+        }
+        self.drop_skipped_recipes(upper);
+        if let Some(skipped) = self.skipped_files.get() {
+            skipped.take_out(lower, upper);
+        }
     }
 }
 pub(super) fn pack_stack(
@@ -365,6 +406,8 @@ pub(super) fn pack_stack_with(
         below_vanilla,
         feature_flags: enabled_features.into(),
         tags: Default::default(),
+        skipped_recipes: Default::default(),
+        skipped_files: Default::default(),
     }
 }
 
@@ -374,7 +417,9 @@ pub(super) fn pack_stack_with(
 pub(super) fn content_overlay(stack: &PackStack) -> Vec<(String, Vec<Vec<u8>>)> {
     let (mut packs, above) = stack.overlay_layers();
     packs.extend(above);
-    DataStore::load(&packs).files.into_iter().collect()
+    let mut files = DataStore::load(&packs).files;
+    stack.drop_skipped_files(&mut files);
+    files.into_iter().collect()
 }
 
 /// The files the content tables load from: the world's enabled packs'
@@ -397,6 +442,9 @@ pub(super) fn overlay_files(
     // retain the highest priority.
     let (base, above) = stack.overlay_layers();
     let mut files = DataStore::load(&base).files;
+    let mut store = DataStore::load(&above);
+    // Before the mods' files come between the two: `above` may supply the file to take out.
+    stack.drop_skipped_layers(&mut files, &mut store.files);
     for (path, bytes) in contributed {
         if let Err(e) = serde_json::from_slice::<Box<serde_json::value::RawValue>>(&bytes) {
             log::warn!("Horizon: a native mod's data pack file {path} is not JSON, skipped: {e}");
@@ -404,7 +452,6 @@ pub(super) fn overlay_files(
         }
         files.entry(path).or_default().push(bytes);
     }
-    let store = DataStore::load(&above);
     // The packs above the built-in pack hide what their filters match of
     // everything below them (the base layers and the mods' files), as of
     // each other's (`DataStore::load`). A pack below the built-in one hides
@@ -546,7 +593,7 @@ impl Game<'_> {
     ) -> Result<PackStack, ReloadStageError> {
         // Function admission parses commands immediately, including block arguments.
         // Populate static registries on first open; admission synchronizes pack IDs.
-        self.build_registries();
+        horizon_client::spans::startup::time("dp.registries", || self.build_registries());
         self.load_datapacks(enabled_features, PackLoad::OpenWorld)
             .inspect_err(|error| {
                 if let ReloadStageError::DataSource(reason) = error {
@@ -578,6 +625,7 @@ impl Game<'_> {
         enabled_features: &[String],
         mode: PackLoad,
     ) -> Result<PackStack, ReloadStageError> {
+        let jars_step = horizon_client::spans::startup::step("dp.check_jars");
         horizon_client::mod_content::check_jars(
             &self.options.resources,
             &horizon_client::logging::game_home().join("jars"),
@@ -588,6 +636,8 @@ impl Game<'_> {
                 crate::game::api_values::TryIntoApi::try_into_api(&error).unwrap(),
             )
         })?;
+        drop(jars_step);
+        let inventory_step = horizon_client::spans::startup::step("dp.inventory");
         let next_root = self
             .stage_condition_inventory(enabled_features)
             .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
@@ -606,6 +656,8 @@ impl Game<'_> {
         // A `/reload` keeps the built-in pack as the server has it; a world open takes it
         // from the world's selection.
         let reload = mode == PackLoad::Reload && self.fns.loaded;
+        drop(inventory_step);
+        let stack_step = horizon_client::spans::startup::step("dp.pack_stack");
         let mut stack = pack_stack_with(
             &self.world_root,
             &resources,
@@ -632,10 +684,15 @@ impl Game<'_> {
         // `ReloadableServerRegistries.reload`: the candidate's registry references bind and
         // validate before anything is published, so a refusal keeps the live library, tables
         // and timer queue.
-        let prepared = self.begin_condition_reload(&stack, &resources)?;
+        drop(stack_step);
+        let prepared = horizon_client::spans::startup::time("dp.conditions", || {
+            self.begin_condition_reload(&stack, &resources)
+        })?;
+        let context_step = horizon_client::spans::startup::step("dp.loop_context");
         let context = self
             .prepare_loop_context(&resources)
             .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
+        drop(context_step);
         let prepared = self.apply_server_reload_callbacks(prepared);
         let world = if mode == PackLoad::Reload && self.remote.is_none() {
             Some(
@@ -677,8 +734,10 @@ impl Game<'_> {
         // Explicit reloads and fresh world opens both bind the content tables
         // before admission. A library-only load keeps the caller's world tables.
         if mode == PackLoad::OpenWorld {
-            self.open_world_tables(&stack, &resources)
-                .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
+            horizon_client::spans::startup::time("dp.world_tables", || {
+                self.open_world_tables(&stack, &resources)
+            })
+            .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
         }
         self.fns.loaded = true;
         self.fns.load_pending = true;
@@ -689,9 +748,15 @@ impl Game<'_> {
                 self.refresh_creative_catalog();
             }
         }
-        self.build_native_commands(enabled_features);
-        self.apply_server_reload(prepared, &stack);
-        self.run_native_advancement_grants();
+        horizon_client::spans::startup::time("dp.native_commands", || {
+            self.build_native_commands(enabled_features)
+        });
+        horizon_client::spans::startup::time("dp.apply_reload", || {
+            self.apply_server_reload(prepared, &stack)
+        });
+        horizon_client::spans::startup::time("dp.advancement_grants", || {
+            self.run_native_advancement_grants()
+        });
         // The schedule is the world's live `TimerQueue` `SavedData`, not pack
         // content: firing an event (`TimerQueue.tick`) and `/schedule clear`
         // (`TimerQueue.remove`) drop it from the queue, and a reload only
@@ -699,7 +764,7 @@ impl Game<'_> {
         // data loads, then keep the queue as it is.
         if !self.fns.schedule_loaded {
             self.fns.schedule_loaded = true;
-            self.load_schedule();
+            horizon_client::spans::startup::time("dp.schedule", || self.load_schedule());
         }
         Ok(stack)
     }
@@ -727,10 +792,7 @@ impl Game<'_> {
         // are not in the live tables yet.
         let (mut registries, errors) = self.check_slot_sources(&store);
         if !errors.is_empty() {
-            log::error!(
-                "Horizon: slot sources changed after their check: {}",
-                errors.join("\n")
-            );
+            log::error!("Horizon: slot sources changed after their check: {errors:?}");
             return;
         }
         registries.permission = self.fns.command_level();
@@ -750,7 +812,9 @@ impl Game<'_> {
         registries.loot_tables.dedup();
         // The candidate's recipes and advancements (`/recipe`, `/advancement`
         // parse against them while their functions compile, as `ResourceArgument`
-        // resolves at parse in 26.4).
+        // resolves at parse in 26.4). `files` leaves out what only the built-in pack has,
+        // the mods' own ones among it.
+        let hidden = pack_filters(stack);
         for (field, kind) in [
             (&mut registries.recipes, "recipe/"),
             (&mut registries.advancements, "advancement/"),
@@ -761,6 +825,18 @@ impl Game<'_> {
                     .keys()
                     .filter_map(|id| id.strip_prefix(kind).map(str::to_owned)),
             );
+            let selected = |id: &String| {
+                let key = format!("{kind}{id}");
+                let skipped = stack.skipped_recipes.get();
+                let files = stack.skipped_files.get();
+                !skipped.is_some_and(|skipped| skipped.contains(&key))
+                    && !files.is_some_and(|files| files.contains(&key))
+                    && !hidden
+                        .iter()
+                        .any(|filter| datapack::hides_content(filter, &key))
+            };
+            let content = stack.content.ids(kind.trim_end_matches('/'));
+            field.extend(content.into_iter().filter(selected));
             field.sort();
             field.dedup();
         }
@@ -1211,10 +1287,13 @@ impl Game<'_> {
         // (`ExecutionContext.runCommandQueue`). Here each call is a native
         // frame, so `max_command_sequence_length` (up to `i32::MAX`) alone
         // could overflow the guest stack. One level (`run_function`,
-        // `execute_line`, `run_chain` and the `function` command) measured
-        // about 9.7 KiB in a debug build; at a 16 KiB budget the guest stack
-        // holds 8192 levels. A deeper call returns `NoReturn` and its body does
-        // not run.
+        // `execute_line`, `run_chain`, the `function` command and what calls
+        // it) measured at most 13.7 KiB in a release build, over a direct call,
+        // `execute ... run`, `execute if function`, `execute store`, `return
+        // run`, a macro and a tag; at a 16 KiB budget the guest stack holds
+        // 8192 levels. A deeper call returns `NoReturn` and its body does not
+        // run. A big function inlined into the cycle breaks the budget (hence
+        // the `inline(never)`s in `commands`), and only a release build shows it.
         const FUNCTION_CALL_STACK_BYTES: usize = 16 * 1024;
         const MAX_FUNCTION_DEPTH: usize =
             horizon_guest_stack::GUEST_STACK_BYTES / FUNCTION_CALL_STACK_BYTES;
@@ -1478,6 +1557,7 @@ impl Game<'_> {
     }
     /// `FunctionCommand.queueFunctionsNoReturn`: starts are emitted while the
     /// eligible direct plain-function calls are prepared, before their bodies.
+    #[inline(never)]
     pub(in crate::game) fn prepare_function_batch(
         &mut self,
         ctx: &Context,
@@ -4081,7 +4161,13 @@ mod required_tag_tests {
             let source = game.player_source();
             if let Err(error) = game.execute_line(line, source) {
                 assert!(line.contains("function #h145:"), "{line}: {error:?}");
-                assert_eq!(error.key, "commands.function.scheduled.no_functions");
+                // `FunctionArgument.getFunctionTag`: a tag that failed to load is unknown.
+                let key = if line.contains("#h145:empty") {
+                    "commands.function.scheduled.no_functions"
+                } else {
+                    "arguments.function.tag.unknown"
+                };
+                assert_eq!(error.key, key, "{line}");
             }
         };
         run(&mut game, "scoreboard objectives add h145 dummy");

@@ -141,6 +141,7 @@ fn particle_invalid_options(
                 ParticleType::DustColorTransition => "from_color",
                 ParticleType::SculkCharge => "roll",
                 ParticleType::Shriek => "delay",
+                ParticleType::CurrentDown => "radius",
                 _ => "",
             };
             if first.is_empty() {
@@ -174,6 +175,7 @@ fn particle_needs_options(ty: horizon_client::particles::ParticleType) -> bool {
             | ParticleType::Flash
             | ParticleType::SculkCharge
             | ParticleType::Shriek
+            | ParticleType::CurrentDown
     )
 }
 
@@ -367,7 +369,7 @@ impl Game<'_> {
             attack.player_uuid = self.player_uuid_of(guest);
         }
         // A projectile named as the direct entity lends its compound as a shot one does.
-        if let Some(shot @ (Target::Projectile(_) | Target::Trident(_))) = by {
+        if let Some(shot @ (Target::Projectile(_) | Target::Trident(_) | Target::Rocket(_))) = by {
             attack.direct_nbt = self
                 .predicate_nbt(|g| g.command_target_nbt(shot))
                 .map(std::sync::Arc::new);
@@ -419,7 +421,15 @@ impl Game<'_> {
             ) => {
                 attack.direct_is_living = true;
             }
-            Some(Target::Rocket(id) | Target::Hook(id)) => attack.projectile = Some(id as i32),
+            Some(target @ (Target::Rocket(id) | Target::Hook(id))) => {
+                let kind = if matches!(target, Target::Rocket(_)) {
+                    "minecraft:firework_rocket"
+                } else {
+                    "minecraft:fishing_bobber"
+                };
+                attack.projectile = Some(id as i32);
+                attack.projectile_entity = self.target_position(target).map(|at| (kind, at));
+            }
             Some(Target::Projectile(id)) => {
                 if let Some(shot) = self.creatures.projectiles.iter().find(|shot| shot.id == id) {
                     Self::set_projectile_attack(&mut attack, shot);
@@ -428,6 +438,10 @@ impl Game<'_> {
             Some(Target::Trident(id)) => {
                 if let Some(shot) = self.tridents.iter().find(|shot| shot.id == id) {
                     attack.projectile = Some(id as i32);
+                    attack.projectile_entity = Some((
+                        "minecraft:trident",
+                        [shot.position.x, shot.position.y, shot.position.z],
+                    ));
                     attack.projectile_is_arrow = true;
                     Self::set_projectile_weapon(&mut attack, Some(&shot.stack));
                 }
@@ -489,11 +503,6 @@ impl Game<'_> {
                 let attack = self.current_attack();
                 self.for_player(target, |g| {
                     g.with_attack(attack, |g| {
-                        // Player.hurtServer's `abilities.invulnerable`, which
-                        // `#bypasses_invulnerability` passes.
-                        if g.spectator() && !g.bypasses_invulnerability(ty) {
-                            return false;
-                        }
                         if let Some(name) = named {
                             g.note_direct_entity(ty, name);
                         }
@@ -988,10 +997,7 @@ impl Game<'_> {
         let Ok(namespaces) = std::fs::read_dir(&data) else {
             return out;
         };
-        let mut namespaces: Vec<_> = namespaces
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .collect();
+        let mut namespaces: Vec<_> = namespaces.flatten().filter(|e| e.path().is_dir()).collect();
         namespaces.sort_by_key(|e| e.file_name());
         for ns in namespaces {
             let ns = ns.file_name().to_string_lossy().into_owned();
@@ -1287,6 +1293,9 @@ impl Game<'_> {
                     Ok(_) => return Err(particle_invalid_options(&self.ui.registries, ty, &opts)),
                     Err(e) => return Err(e),
                 }
+            }
+            ParticleType::BubbleColumnUp if options_text.is_empty() => {
+                ParticleOptions::bubble_column_up(0.0)
             }
             // Every other type with options decodes its own codec
             // (`ParticleTypes.CODEC`): dust, spells, trail, vibration, sculk
@@ -1923,23 +1932,24 @@ impl Game<'_> {
         match target {
             Target::Mob(id) => {
                 let m = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
-                m.extra.live.read(
-                    &catalog,
-                    &m.kind.id,
-                    attribute,
-                    ValueKind::Base,
-                    || {
+                m.extra
+                    .live
+                    .read(&catalog, &m.kind.id, attribute, ValueKind::Base, || {
                         crate::entity_nbt::attribute_entries(m)
                             .into_iter()
                             .map(|(_, entry)| entry)
                             .collect()
-                    },
-                )
+                    })
             }
             Target::Stand(id) => {
                 let a = self.armor_stands.iter().find(|a| a.id == id)?;
-                a.live
-                    .read(&catalog, "minecraft:armor_stand", attribute, ValueKind::Base, Vec::new)
+                a.live.read(
+                    &catalog,
+                    "minecraft:armor_stand",
+                    attribute,
+                    ValueKind::Base,
+                    Vec::new,
+                )
             }
             _ => None,
         }
@@ -2145,8 +2155,7 @@ impl Game<'_> {
                 }
                 if removed != Some(true) {
                     if removed == Some(false) {
-                        let _ =
-                            self.write_attribute(target, attribute, AttributeWrite::Base(base));
+                        let _ = self.write_attribute(target, attribute, AttributeWrite::Base(base));
                     }
                     return Err(no_modifier());
                 }

@@ -32,7 +32,12 @@ fn a_queued_restore_is_done_before_the_next_start() {
     backup::create(&dir, &config, &name).unwrap();
     std::fs::write(world.join("level.dat"), b"after").unwrap();
     let shared = Shared::new(&dir);
-    *shared.restore.lock().unwrap() = Some((name, None));
+    let backups = backup::checked_directory(&dir, &config).unwrap().unwrap();
+    *shared.restore.lock().unwrap() = Some(crate::api::PendingRestore {
+        name,
+        dimension: None,
+        backups,
+    });
     assert!(apply_queued(&shared, &dir, &config).is_none());
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"before");
     assert!(shared.restore.lock().unwrap().is_none(), "no longer queued");
@@ -41,6 +46,41 @@ fn a_queued_restore_is_done_before_the_next_start() {
     assert!(apply_queued(&shared, &dir, &config).is_none());
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"again");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_queued_restore_keeps_the_folder_chosen_when_accepted() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-server-queued-folder-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("server");
+    let world = dir.join("world");
+    std::fs::create_dir_all(&world).unwrap();
+    let mut first = Config::default();
+    first.backups.path = "archive-a".into();
+    let t = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_792_000_700);
+    let name = backup::file_name(t, Some("requested")).unwrap();
+    std::fs::write(world.join("level.dat"), b"from-a").unwrap();
+    backup::create(&dir, &first, &name).unwrap();
+    let mut second = Config::default();
+    second.backups.path = "archive-b".into();
+    std::fs::write(world.join("level.dat"), b"from-b").unwrap();
+    backup::create(&dir, &second, &name).unwrap();
+    std::fs::write(world.join("level.dat"), b"current").unwrap();
+
+    let backups = backup::checked_directory(&dir, &first).unwrap().unwrap();
+    let shared = Shared::with_install(&dir, None);
+    *shared.restore.lock().unwrap() = Some(crate::api::PendingRestore {
+        name,
+        dimension: None,
+        backups,
+    });
+    // The setting now points at the other folder; the accepted restore still uses archive-a.
+    assert!(apply_queued(&shared, &dir, &second).is_none());
+    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"from-a");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -283,11 +323,24 @@ fn installed(name: &str, releases: &[(&str, i32)]) -> (Arc<Shared>, std::path::P
 fn a_switch_backs_up_then_rolls_back_world_and_release() {
     let (shared, dir) = installed("rollback", &[("v1", 0), ("v2", 0)]);
     let install = shared.install.clone().unwrap();
-    let config = Config::default();
+    // A backup drive outside the server folder when one is available here (`/dev/shm` is a
+    // separate filesystem on Linux, so the world move exercises the cross-device fallback).
+    let archive = if cfg!(target_os = "linux") && std::path::Path::new("/dev/shm").is_dir() {
+        let path = std::path::PathBuf::from(format!(
+            "/dev/shm/horizon-server-sw-rollback-archive-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        path
+    } else {
+        dir.join("archive")
+    };
+    let mut config = Config::default();
+    config.backups.path = archive.to_string_lossy().into_owned();
     let watch = switch(&shared, &dir, &config, "v2", Duration::from_secs(60)).unwrap();
     assert_eq!((watch.from.as_str(), watch.to.as_str()), ("v1", "v2"));
     assert!(watch.backup.ends_with("-before-v2.zip"), "{}", watch.backup);
-    assert!(dir.join(backup::DIR).join(&watch.backup).is_file());
+    assert!(archive.join(&watch.backup).is_file());
     assert_eq!(install.current().as_deref(), Some("v2"));
     assert_eq!(
         shared.update.lock().unwrap().busy.as_deref(),
@@ -322,6 +375,7 @@ fn a_switch_backs_up_then_rolls_back_world_and_release() {
         std::fs::read_to_string(Path::new(kept).join("level.dat")).unwrap(),
         "after"
     );
+    let _ = std::fs::remove_dir_all(&archive);
     std::fs::remove_dir_all(&install.root).unwrap();
 }
 
@@ -466,6 +520,7 @@ fn pump_waits_for_a_non_error_status_after_done() {
         pid,
         std::io::Cursor::new(b"[12:00:00] [Server thread/INFO]: Done (2.1s)!\n".to_vec()),
         false,
+        Default::default(),
     );
     error_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     assert_eq!(shared.phase(), Phase::Starting);
@@ -541,6 +596,7 @@ fn pump_does_not_mark_ready_after_a_seen_endpoint_disappears() {
         pid,
         std::io::Cursor::new(b"[12:00:00] [Server thread/INFO]: Done (2.1s)!\n".to_vec()),
         false,
+        Default::default(),
     );
     error_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     assert_eq!(shared.phase(), Phase::Starting);
@@ -584,6 +640,7 @@ fn pump_accepts_done_when_no_control_endpoint_exists() {
         pid,
         std::io::Cursor::new(b"[12:00:00] [Server thread/INFO]: Done (2.1s)!\n".to_vec()),
         false,
+        Default::default(),
     );
     let state = shared.state.lock().unwrap();
     let (state, timeout) = shared
@@ -614,6 +671,7 @@ fn pump_keeps_reading_after_a_line_that_is_not_utf8() {
         std::process::id(),
         std::io::Cursor::new(b"a\n\xff\xfe\nb\r\nc".to_vec()),
         true,
+        Default::default(),
     );
     let deadline = Instant::now() + Duration::from_secs(3);
     let lines = loop {
@@ -707,6 +765,7 @@ fn dispatch_after_done_waits_for_readiness_then_answers() {
         pid,
         std::io::Cursor::new(b"[12:00:00] [Server thread/INFO]: Done (2.1s)!\n".to_vec()),
         false,
+        Default::default(),
     );
     error_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     assert_eq!(shared.phase(), Phase::Starting);
@@ -768,6 +827,7 @@ fn dispatch_after_done_fails_when_the_run_ends_before_readiness() {
         pid,
         std::io::Cursor::new(b"[12:00:00] [Server thread/INFO]: Done (2.1s)!\n".to_vec()),
         false,
+        Default::default(),
     );
     error_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     assert_eq!(shared.phase(), Phase::Starting);
@@ -829,7 +889,11 @@ fn refusing_a_restart_cancels_the_queued_restore_and_finishes_the_update() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(config::FILE), "[server]\nport = 'bad'\n").unwrap();
     let shared = Shared::with_install(&dir, None);
-    *shared.restore.lock().unwrap() = Some(("backup.zip".into(), None));
+    *shared.restore.lock().unwrap() = Some(crate::api::PendingRestore {
+        name: "backup.zip".into(),
+        dimension: None,
+        backups: dir.join("backups"),
+    });
     {
         let mut update = shared.update.lock().unwrap();
         update.busy = Some("Restarting".into());

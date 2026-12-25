@@ -184,6 +184,7 @@ impl Title {
                 let lines = self.optimize_lines(atlas, w);
                 lines.len()
             }
+            Mode::GraphicsApi(prompt) => prompt.lines(atlas, w).1,
             Mode::LowDiskSpace { .. } => {
                 let lines = self.low_disk_lines(atlas, w);
                 lines.len()
@@ -796,6 +797,11 @@ impl Title {
                     centered(atlas, batch, line, top + 17.0 + i as f32 * 9.0, u32::MAX);
                 }
             }
+            Mode::GraphicsApi(prompt) => {
+                crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                phases(crate::screen_draw::RenderPhase::Background, batch);
+                self.draw_graphics_api(atlas, batch, (w, h), prompt)
+            }
             Mode::LowDiskSpace { .. } => {
                 crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
                 phases(crate::screen_draw::RenderPhase::Background, batch);
@@ -821,6 +827,11 @@ impl Title {
                 crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
                 phases(crate::screen_draw::RenderPhase::Background, batch);
                 self.draw_world_request(atlas, batch, (w, h), world, mods)
+            }
+            Mode::DatapackFailure { safe_failed, .. } => {
+                crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                phases(crate::screen_draw::RenderPhase::Background, batch);
+                self.draw_datapack_failure(atlas, batch, w, *safe_failed)
             }
             Mode::MissingBiomeRegions { missing, .. } => {
                 self.draw_missing_biome_regions(atlas, batch, (w, h), missing, phases)

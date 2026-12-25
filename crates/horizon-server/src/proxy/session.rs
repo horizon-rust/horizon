@@ -135,6 +135,8 @@ struct State {
     /// A game just logged into again: tell it the chat session when it starts play.
     replay_play: bool,
     held_since: Option<Instant>,
+    /// A newcomer's place among those waiting, until a game takes them.
+    waiting: Option<super::Place>,
     attaching: bool,
     /// The keep-alive sent to the held client and not answered: (id, when).
     keep_alive: Option<(i64, Instant)>,
@@ -179,6 +181,22 @@ pub(super) fn run(
     } else {
         None
     };
+    // The game's player limit can't apply while there is no game, so the proxy's own does.
+    let waiting = match game {
+        Some(_) => None,
+        None => match inner.waiting.take(peer) {
+            Some(place) => Some(place),
+            None => {
+                return refuse(
+                    &mut client,
+                    super::wire::translated_json(
+                        "multiplayer.disconnect.server_full",
+                        "The server is full!",
+                    ),
+                );
+            }
+        },
+    };
     if finish_login(inner, &mut client, &who).is_err() {
         return;
     }
@@ -215,6 +233,7 @@ pub(super) fn run(
             replay: Replay::default(),
             replay_play: false,
             held_since: Some(Instant::now()),
+            waiting,
             attaching: game.is_some(),
             keep_alive: None,
             last_keep_alive: Instant::now(),
@@ -258,6 +277,7 @@ fn finish_login(
     who: &Profile,
 ) -> Result<(), super::wire::Error> {
     let compress = inner.compression >= 0;
+    let legacy = client.older_client().is_some_and(|v| !v.is_pinned_layout());
     if compress {
         // The threshold is applied with the login finished packet's options.
         client.send(
@@ -266,6 +286,9 @@ fn finish_login(
             })
             .encode(),
         )?;
+    }
+    if compress && legacy {
+        client.set_compression(inner.compression);
     }
     client.send(
         &login::Clientbound::LoginFinished(login::LoginFinished {
@@ -282,7 +305,7 @@ fn finish_login(
     let (id, payload) = client.recv()?;
     match login::Serverbound::decode(id, &payload)? {
         login::Serverbound::LoginAcknowledged(_) => {
-            if compress {
+            if compress && !legacy {
                 client.set_compression(inner.compression);
             }
             Ok(())
@@ -352,6 +375,7 @@ impl Session {
             return None;
         }
         st.ended = true;
+        st.waiting = None;
         st.game = None;
         Some(st.game_closer.take())
     }
@@ -406,6 +430,7 @@ impl Session {
             st.game_closer = Some(closer);
             st.held = false;
             st.held_since = None;
+            st.waiting = None;
             st.replay_play = replay;
             (st.generation, packets)
         };

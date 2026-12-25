@@ -31,6 +31,7 @@ pub mod window;
 use horizon_core::geometry::Vec3;
 use record::{Change, ClientTick, KEPT, Record, Restart, Worn};
 
+use super::geysers::{self, Run};
 use super::guest::Guest;
 use crate::motion::PlayerMotion;
 use crate::sprint::Keys;
@@ -454,6 +455,15 @@ pub struct Replay {
     paid: Option<u64>,
     /// Client ticks left in which a push from the server still moves the player ([`SHOVED`]).
     shoved: u8,
+    /// The server ticks a lid near the client moved in lately ([`Record::lids`]), and the one of
+    /// the lids it met last.
+    lids: Option<(u64, u64)>,
+    lid_met: u64,
+    /// The last server tick the client had answered for at the end of the last tick played.
+    heard: Option<u64>,
+    /// The body's upward speed before the tick being played, had its client ticked the geysers
+    /// in another order than [`Replay::blow`].
+    blown: Vec<f64>,
     /// The last ticks played, oldest first, at most [`KEPT`].
     pub ticks: VecDeque<Played>,
 }
@@ -522,6 +532,10 @@ impl Replay {
             launch: None,
             held: None,
             seen_use: None,
+            lids: None,
+            lid_met: 0,
+            heard: None,
+            blown: Vec::new(),
             ticks: VecDeque::new(),
         }
     }
@@ -693,12 +707,16 @@ impl Replay {
     ) -> Option<Over> {
         let mut over = Over::default();
         self.boundaries.reported = None;
+        self.lids = record.lids;
         // A tick of this catch-up already counted: the client has been displaced by its lie, so a
         // tick that agrees from there must not replace the setback point (#5132).
         let mut counted = false;
         let mut changes = record.changes_since(self.applied)?.peekable();
         let new = usize::try_from(ended.saturating_sub(self.played)).ok()?;
         for tick in record.since(self.played)?.take(new) {
+            // Upward, without the geysers' push.
+            let mut plain = self.body.velocity.y;
+            self.blow(&record.geysers);
             while let Some(&&(sent, change)) = changes.peek()
                 && tick.seen.is_some_and(|seen| sent <= seen)
             {
@@ -710,9 +728,15 @@ impl Replay {
                     self.shoved = SHOVED;
                 }
                 self.apply(change, record.worn(self.applied, change), server);
+                match change {
+                    Change::Velocity(v) => plain = v[1],
+                    Change::Knockback(k) => plain += k[1],
+                    _ => {}
+                }
                 self.applied += 1;
                 changes.next();
             }
+            self.blow_otherwise(&record.geysers, plain, tick.seen);
             let agreed_before = self.agreed;
             let boundary_before = self.boundaries.agreed;
             let before_use = record.before_use(self.played);
@@ -917,6 +941,52 @@ impl Replay {
         Some(over)
     }
 
+    /// The geysers `runs` push the body after its last tick, as its client's did it: block entities
+    /// tick after the player (`Level.tickBlockEntities`), before the next packets are handled. A
+    /// teleport took the speed since.
+    fn blow(&mut self, runs: &[Run]) {
+        if runs.is_empty() || self.fresh {
+            return;
+        }
+        let up = self.body.velocity.y;
+        let heard = self.heard.unwrap_or(u64::MAX);
+        let (met, blown) = geysers::push(runs, heard, &self.body, up, false);
+        self.body.velocity.y = blown;
+        // Entity.checkFallDistanceAccumulation.
+        if met && up > -0.5 {
+            self.body.fall_distance = self.body.fall_distance.min(1.0);
+        }
+    }
+
+    /// The upward speeds the client may have had before the tick that heard server tick `seen`:
+    /// its block entities and packets needn't fall in the server's order. `plain` is the speed
+    /// without a push since the last tick.
+    fn blow_otherwise(&mut self, runs: &[Run], plain: f64, seen: Option<u64>) {
+        self.blown.clear();
+        let last = std::mem::replace(&mut self.heard, seen);
+        if runs.is_empty() {
+            return;
+        }
+        let own = self.body.velocity.y;
+        // What the server sent added to the speed, or replaced it (and any push before).
+        let heard = [last, seen].map(|tick| tick.unwrap_or(u64::MAX));
+        let (from, to) = (heard[0].min(heard[1]), heard[0].max(heard[1]));
+        let nearby = [
+            heard[0],
+            heard[1],
+            from.saturating_sub(1),
+            to.saturating_add(1),
+        ];
+        for tick in nearby {
+            for turned in [false, true] {
+                let (_, up) = geysers::push(runs, tick, &self.body, plain, turned);
+                if up != own && !self.blown.contains(&up) {
+                    self.blown.push(up);
+                }
+            }
+        }
+    }
+
     /// The share of the replay's move across that `played` went, where the client only fell
     /// short of it: at the same height, no farther than the replay the way it went (within
     /// `tolerance`), or not at all. None after a push from the server, where moving less is
@@ -1100,8 +1170,11 @@ impl Replay {
         // and the body spins as the client's does (`Player.startAutoSpinAttack`: a third as
         // tall, it passes under what the standing body would hit).
         let mut lifting = false;
-        if let Some((level, lift)) = tick.launch {
-            let launch = launch::Launch::new(level, tick.yaw, tick.pitch, lift);
+        if let Some((strength, lift)) = tick
+            .launch
+            .filter(|&(strength, _)| strength.is_finite() && strength > 0.0)
+        {
+            let launch = launch::Launch::new(strength, tick.yaw, tick.pitch, lift);
             let push = launch.push();
             self.body.velocity = self
                 .body
@@ -1198,6 +1271,8 @@ impl Replay {
         let rejoin = (self.steady == STEADY && keys.jump && tolerance.is_finite())
             .then(|| self.body.clone());
         let landing = offset;
+        let before_lids = self.lids.map(|span| (span, self.body.clone()));
+        let before_blown = (!self.blown.is_empty()).then(|| self.body.clone());
         let jump_unsure = self.jump_unsure > 0 && keys.jump;
         self.jump_unsure = self.jump_unsure.saturating_sub(1);
         let unknown = |candidate: u8| {
@@ -1273,6 +1348,43 @@ impl Replay {
                 }
             }
         };
+        // The client met the lids of its own boxes, which are behind the server's: an older place of
+        // theirs, and the push they gave on their way there. Never one before the last it met, and
+        // each push once.
+        let mut met = None;
+        if offset > AGREED
+            && let Some(((first, newest), before)) = before_lids
+        {
+            let heard = tick
+                .seen
+                .map_or(first, |seen| seen.saturating_sub(super::lids::EARLY));
+            for at in first.max(heard).max(self.lid_met)..=newest {
+                let mut body = before.clone();
+                body.lids = Some((at, at > self.lid_met));
+                if run(&mut body, keys, sprinting).is_ok() && landing(&body) <= AGREED {
+                    met = Some(landing(&body));
+                    self.lid_met = at;
+                    self.body = body;
+                    break;
+                }
+            }
+        }
+        // The geysers' push as the client's own had it.
+        if offset > AGREED
+            && met.is_none()
+            && let Some(before) = before_blown
+        {
+            for &up in &self.blown {
+                let mut body = before.clone();
+                body.velocity.y = up;
+                if run(&mut body, keys, sprinting).is_ok() && landing(&body) <= AGREED {
+                    met = Some(landing(&body));
+                    self.body = body;
+                    break;
+                }
+            }
+        }
+        let (offset, candidate) = met.map_or((offset, candidate), |off| (off, 0));
         let body = &mut self.body;
         let end = said.unwrap_or(last);
         // The replay's own velocity, before an excuse brings it to the client's.
@@ -2099,6 +2211,19 @@ mod tests {
         })
     }
 
+    fn initial_replay(
+        fixture: &crate::test_fixtures::Vanilla,
+        start: Vec3,
+    ) -> (PlayerMotion, PlayerMotion, Record, Replay) {
+        let mut client = PlayerMotion::new(&fixture.motion, start).unwrap();
+        client.client_side = true;
+        let server = PlayerMotion::new(&fixture.motion, start).unwrap();
+        let mut record = Record::default();
+        record.teleported([start.x, start.y, start.z], false);
+        let replay = Replay::new(&server, &record.take_restart().unwrap());
+        (client, server, record, replay)
+    }
+
     /// A knockback the server sent after a teleport and before it heard the client accept it (an
     /// explosion right after a setback or a `/home`): the client takes the teleport first, then the
     /// knockback, and flies from where the teleport put it. The replay does the same.
@@ -2109,12 +2234,7 @@ mod tests {
         };
         let mut scene = floor(fixture);
         let start = Vec3::new(20.5, 5.0, 12.5);
-        let mut client = PlayerMotion::new(&fixture.motion, start).unwrap();
-        client.client_side = true;
-        let server = PlayerMotion::new(&fixture.motion, start).unwrap();
-        let mut record = Record::default();
-        record.teleported([start.x, start.y, start.z], false);
-        let mut replay = Replay::new(&server, &record.take_restart().unwrap());
+        let (mut client, server, mut record, mut replay) = initial_replay(fixture, start);
         let (to, knockback) = (Vec3::new(20.5, 5.0, 30.5), [0.9, 0.5, -0.4]);
         let mut highest = 0.0_f64;
         for tick in 0..30u64 {
@@ -2178,12 +2298,7 @@ mod tests {
         for given in 8..22u64 {
             let mut scene = floor(fixture);
             let start = Vec3::new(20.5, 5.0, 12.5);
-            let mut client = PlayerMotion::new(&fixture.motion, start).unwrap();
-            client.client_side = true;
-            let mut server = PlayerMotion::new(&fixture.motion, start).unwrap();
-            let mut record = Record::default();
-            record.teleported([start.x, start.y, start.z], false);
-            let mut replay = Replay::new(&server, &record.take_restart().unwrap());
+            let (mut client, mut server, mut record, mut replay) = initial_replay(fixture, start);
             for tick in 0..40u64 {
                 for (at, boost) in [(given, Some(1)), (given + 2, None)] {
                     if tick == at {
@@ -2307,12 +2422,7 @@ mod tests {
         start: Vec3,
         teleport: impl Fn(u64, &PlayerMotion) -> Option<(Vec3, Option<[f64; 3]>)>,
     ) -> Vec<(Over, PlayerMotion)> {
-        let mut client = PlayerMotion::new(&fixture.motion, start).unwrap();
-        client.client_side = true;
-        let server = PlayerMotion::new(&fixture.motion, start).unwrap();
-        let mut record = Record::default();
-        record.teleported([start.x, start.y, start.z], false);
-        let mut replay = Replay::new(&server, &record.take_restart().unwrap());
+        let (mut client, server, mut record, mut replay) = initial_replay(fixture, start);
         let mut ticks = Vec::new();
         for tick in 0..60u64 {
             let teleport = teleport(tick, &client);
@@ -2418,12 +2528,7 @@ mod tests {
         };
         let mut scene = floor(fixture);
         let start = Vec3::new(20.5, 5.0, 12.5);
-        let mut client = PlayerMotion::new(&fixture.motion, start).unwrap();
-        client.client_side = true;
-        let server = PlayerMotion::new(&fixture.motion, start).unwrap();
-        let mut record = Record::default();
-        record.teleported([start.x, start.y, start.z], false);
-        let mut replay = Replay::new(&server, &record.take_restart().unwrap());
+        let (mut client, server, mut record, mut replay) = initial_replay(fixture, start);
         let (mut teleported, mut waited, mut highest) = (false, 0, 0.0_f64);
         for tick in 0..90u64 {
             // Forward, and from the stall on the jump key too.
@@ -2494,12 +2599,7 @@ mod tests {
         };
         let mut scene = floor(fixture);
         let start = Vec3::new(20.5, 5.0, 12.5);
-        let mut client = PlayerMotion::new(&fixture.motion, start).unwrap();
-        client.client_side = true;
-        let server = PlayerMotion::new(&fixture.motion, start).unwrap();
-        let mut record = Record::default();
-        record.teleported([start.x, start.y, start.z], false);
-        let mut replay = Replay::new(&server, &record.take_restart().unwrap());
+        let (mut client, server, mut record, mut replay) = initial_replay(fixture, start);
         let knockback = [0.9, 0.5, -0.4];
         let mut highest = 0.0_f64;
         for tick in 0..90u64 {
@@ -3936,8 +4036,11 @@ mod tests {
                     .filter(|(_, s)| s.over.ticks > 0)
                     .map(|(i, _)| i)
                     .collect();
+                // In water what is up or down has a slack of its own (`WATER_SLACK`), so only
+                // the part across counts: it passes the tolerance a tick later.
+                let latest = if water { 17 } else { 16 };
                 assert!(
-                    counted.first().is_some_and(|&i| (14..=16).contains(&i)),
+                    counted.first().is_some_and(|&i| (14..=latest).contains(&i)),
                     "{name}, water {water}: {counted:?}"
                 );
                 assert!(
@@ -4426,7 +4529,7 @@ mod tests {
             body.ground.on_ground = body.position.y <= at[1];
             Ok(())
         };
-        let push = launch::Launch::new(3, 0.0, -80.0, true).push();
+        let push = launch::Launch::new(3.0, 0.0, -80.0, true).push();
         // 0.7 of the lift, then the push's tick.
         let to = [at[0] + push[0], at[1] + 0.7 + push[1], at[2] + push[2]];
         for tolerance in [0.03, f64::INFINITY] {
@@ -4438,7 +4541,7 @@ mod tests {
             record.released();
             record.moved(Some(to), None, 0);
             record.tick_end(0, false);
-            record.launched(3, true);
+            record.launched(3.0, true);
             let over = replay
                 .catch_up_with(&record, &server, tolerance, 0.25, run)
                 .unwrap();
