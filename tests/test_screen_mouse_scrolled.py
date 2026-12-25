@@ -5,30 +5,21 @@ import subprocess
 import tempfile
 import unittest
 
+from test_world_input_capture import _block, method
+
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(source, start_text):
-    """Extract a Rust block, including its signature or condition."""
-    start = source.index(start_text)
-    opening = source.index("{", start)
-    depth, end = 1, opening + 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end]
 
 
 class ScreenMouseScrolledTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
     def test_pre_cancellation_and_post_scheduling(self):
         source = (ROOT / "crates/horizon-client/src/game.rs").read_text(encoding="utf-8")
-        dispatch = block(source, "if self.screen_mouse_hooks_input()\n                        && let Some(screen)")
+        dispatch = _block(method(source, "dispatch_wheel_input"), "if self.screen_mouse_hooks_input()")
         hooks = (ROOT / "crates/horizon-client/src/game/native_hooks/base.rs").read_text(encoding="utf-8")
-        pre = block(hooks, "    pub(in crate::game) fn native_screen_mouse_scrolled_pre(")
+        pre = _block(hooks, "pub(in crate::game) fn native_screen_mouse_scrolled_pre(")
         pre = pre.replace("pub(in crate::game) ", "")
         editor = (ROOT / "crates/horizon-client/src/game/interface/editor_overlay.rs").read_text(encoding="utf-8")
-        gate = block(editor, "    pub(super) fn screen_mouse_hooks_input(").replace("pub(super) ", "")
+        gate = method(editor, "screen_mouse_hooks_input")
         fixture = r"""
 use std::cell::RefCell;
 fn glfw_modifiers(bits: u32) -> u32 { bits }
@@ -57,7 +48,7 @@ impl Game {
         self.calls.borrow_mut().push("pre");
         *canceled = self.cancel;
     }
-    fn wheel(&mut self) -> Result<(), ()> {
+    fn wheel(&mut self) -> Result<Option<native_hooks::ScreenMousePost>, ()> {
         let (raw_x, raw_y) = (1.5, -1.0);
         let scaled = |v: f64| v * 2.0;
         let mut mouse_post = None;
@@ -69,7 +60,7 @@ impl Game {
         assert_eq!(mouse_post, if self.target.is_some() && self.screen_mouse_hooks_input() {
             Some(native_hooks::ScreenMousePost::Scroll([3.0, -2.0]))
         } else { None });
-        Ok(())
+        Ok(mouse_post)
     }
 }
 #[test]

@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_world_input_capture import gui_pointer_source, method
+from test_world_input_capture import _block, gui_pointer_source, method
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -15,10 +15,10 @@ class MouseScrollingHookTests(unittest.TestCase):
     def test_axes_accumulation_context_gates_and_cancellation(self):
         source = "".join((ROOT / "crates/horizon-client/src" / path).read_text(encoding="utf-8")
                          for path in ("game/interface/play_input.rs", "game/runtime/window_handler.rs", "game.rs"))
-        start = source.index("                    let (raw_x, raw_y) = match delta")
-        normalize = source[start:source.index("                    // ScreenEvent.MouseScrolled.Pre", start)]
-        start = source.index("                    if self.hotbar_takes_wheel()", start)
-        dispatch = source[start:source.index("                    if self.screen == Screen::Chat", start)]
+        wheel = method(source, "dispatch_wheel_input")
+        start = wheel.index("let (raw_x, raw_y) = match delta")
+        normalize = wheel[start:wheel.index("if self.screen_mouse_hooks_input()", start)]
+        dispatch = _block(wheel, "if self.hotbar_takes_wheel()")
         hotbar = "\n".join(method(source, name) for name in
                             ("hotbar_takes_wheel", "hotbar_scroll_canceled", "hotbar_wheel_step"))
         fixture = r"""
@@ -60,10 +60,10 @@ impl Game {
         self.calls.push((scroll, accumulated, buttons, cursor, modifiers)); *canceled = self.cancel;
     }
     HOTBAR
-    fn wheel(&mut self, delta: MouseScrollDelta) -> Result<(), ()> {
+    fn wheel(&mut self, delta: MouseScrollDelta) -> Result<Option<()>, ()> {
         NORMALIZE
         DISPATCH
-        Ok(())
+        Ok(mouse_post)
     }
 }
 #[test]

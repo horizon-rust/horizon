@@ -7,9 +7,15 @@ import unittest
 
 from native_hook_sources import native_hook_sources
 
-from test_world_input_capture import gui_pointer_source, method
+from test_world_input_capture import _block, gui_pointer_source, method
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def cursor_dispatch(source):
+    motion = method(source, "dispatch_cursor_motion")
+    start = motion.index("let previous = self.cursor;")
+    return motion[start:motion.index("if self.dialog_open()", start)]
 
 
 class ScreenMouseDraggedHookTests(unittest.TestCase):
@@ -19,11 +25,8 @@ class ScreenMouseDraggedHookTests(unittest.TestCase):
         hooks = native_hook_sources()
         track = method(hooks, "track_drag_button")
         dispatch = method(hooks, "screen_mouse_dragged")
-        start = source.index("                        let previous = self.cursor;", source.index("WindowEvent::CursorMoved { position"))
-        cursor_end = source.index("                        if self.dialog_open()", start)
-        cursor = source[start:cursor_end]
-        start = source.index("        if let WindowEvent::Focused(false)")
-        focus = source[start:source.index("        if let WindowEvent::ModifiersChanged", start)]
+        cursor = cursor_dispatch(source)
+        focus = _block(method(source, "observe_window_input"), "if let WindowEvent::Focused(false)")
         fixture = r"""
 use std::{cell::RefCell, collections::HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] enum MouseButton { Left, Right }
@@ -73,12 +76,12 @@ impl Game {
         self.calls.borrow_mut().push((button, delta, view.mouse)); *canceled = self.cancel;
     }
     TRACK
-    fn pointer(&mut self, position: Point) -> Result<(), ()> {
+    fn pointer(&mut self, position: Point) -> Result<Option<ScreenMousePost>, ()> {
         let b = Self::gui_metrics([1280, 720], GuiScale { requested: 2, unicode: false });
         let mut mouse_post = None;
         CURSOR
         self.posts += usize::from(mouse_post.is_some());
-        self.handled += 1; Ok(())
+        self.handled += 1; Ok(mouse_post)
     }
     fn focus(&mut self, event: WindowEvent) { FOCUS }
 }
@@ -150,9 +153,7 @@ fn lifecycle_and_cancellation() {
         drag = method(hooks, "screen_mouse_dragged")
         moved = method(hooks, "screen_mouse_moved_canceled")
         observe_drag = method(hooks, "screen_pointer_motion_drag")
-        start = source.index("                        let previous = self.cursor;", source.index("WindowEvent::CursorMoved { position"))
-        cursor_end = source.index("                        if self.dialog_open()", start)
-        cursor = source[start:cursor_end]
+        cursor = cursor_dispatch(source)
         fixture = r"""
 use std::{cell::RefCell, collections::HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] enum MouseButton { Left, Right }
@@ -216,13 +217,12 @@ impl Game {
         self.observed.borrow_mut().push((delta, view.mouse));
     }
     TRACK
-    fn pointer(&mut self, position: Point) -> Result<(), ()> {
+    fn pointer(&mut self, position: Point) -> Result<Option<ScreenMousePost>, ()> {
         let b = Self::gui_metrics([1280, 720], GuiScale { requested: 2, unicode: false });
         let mut mouse_post = None;
         CURSOR
-        let _ = mouse_post;
         self.handled += 1;
-        Ok(())
+        Ok(mouse_post)
     }
 }
 fn new_game() -> Game {

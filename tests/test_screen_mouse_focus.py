@@ -14,8 +14,9 @@ class ScreenMouseFocusTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
     def test_cancel_precedes_widget_focus(self):
         game = (ROOT / "crates/horizon-client/src/game.rs").read_text()
-        start = game.index("// ScreenEvent.MouseButtonPressed.Pre")
-        end = game.index("            match event {", start)
+        dispatch = method(game, "dispatch_window_event")
+        start = dispatch.index("let mut mouse_post:")
+        end = dispatch.index("match event {", start)
         focus = (next(ROOT.glob('crates/horizon-client/src/game/*/pad_menu/keys.rs'))).read_text()
         focus = focus.replace("pub(in crate::game) fn", "fn")
         fixture = r"""
@@ -61,13 +62,12 @@ impl Game {
     FOCUS
     fn press(&mut self) -> Option<native_hooks::ScreenMousePost> {
         let event = WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left };
-        let mut mouse_post = None;
-        let _: Result<(), ()> = (|| {
+        let result: Result<_, ()> = (|| {
             ROUTING
             self.handled = true;
-            Ok(())
+            Ok(mouse_post)
         })();
-        mouse_post
+        result.unwrap()
     }
 }
 #[test]
@@ -108,7 +108,7 @@ fn a_drawn_widget_can_consume_a_physical_or_synthetic_press() {
     }
 }
 
-""".replace("FOCUS", method(focus, "key_focus_mouse_press")).replace("ROUTING", game[start:end])
+""".replace("FOCUS", method(focus, "key_focus_mouse_press")).replace("ROUTING", dispatch[start:end])
         with tempfile.TemporaryDirectory() as folder:
             src = Path(folder) / "cancel.rs"
             exe = Path(folder) / "cancel.exe"

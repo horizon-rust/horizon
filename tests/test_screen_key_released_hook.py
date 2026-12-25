@@ -7,7 +7,7 @@ import unittest
 
 from native_hook_sources import native_hook_sources
 
-from test_world_input_capture import method
+from test_world_input_capture import _block, method
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,13 +21,10 @@ class ScreenKeyReleasedHookTests(unittest.TestCase):
         gate = method(hooks.replace("pub(super) fn", "fn"), "screen_key_released")
         mapping = method(source, "mapped_key_event")
         button = method(source.replace("pub(super) fn keyboard_button(", "    fn keyboard_button("), "keyboard_button")
-        start = source.index("            if let WindowEvent::KeyboardInput", source.index("let result: Result<()> = (|| {"))
-        opening = source.index("{", source.index("&& self.screen_key_released(key)", start))
-        end, depth = opening + 1, 1
-        while depth:
-            depth += (source[end] == "{") - (source[end] == "}")
-            end += 1
-        dispatch = source[start:end]
+        routing = method(source, "dispatch_window_event")
+        release = _block(routing, "&& self.screen_key_released(key)")
+        start = routing.rindex("if let WindowEvent::KeyboardInput", 0, routing.index(release))
+        dispatch = routing[start:routing.index(release) + len(release)]
         fixture = r"""
 use std::{cell::Cell, collections::HashSet};
 type KeyCode = i32;
@@ -73,9 +70,9 @@ impl Game {
     fn shader_pack_key_press(&mut self, _: &str) -> bool { panic!("release cannot toggle shaders") }
     GATE
     MAPPING
-    fn dispatch(&mut self, event: WindowEvent) -> Result<()> {
+    fn dispatch(&mut self, event: WindowEvent) -> Result<Option<()>> {
         DISPATCH
-        self.handled += 1; Ok(())
+        self.handled += 1; Ok(None)
     }
 }
 #[test]
