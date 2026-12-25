@@ -34,9 +34,8 @@ impl Game<'_> {
         server: Option<MemoryPart>,
         walk: Option<ColumnWalk>,
     ) {
-        let rows = horizon_client::spans::time("perf_memory", || {
-            self.capture_memory_rows(server, walk)
-        });
+        let rows =
+            horizon_client::spans::time("perf_memory", || self.capture_memory_rows(server, walk));
         self.profile.perf.memory_snapshot(t, label, &rows);
     }
 

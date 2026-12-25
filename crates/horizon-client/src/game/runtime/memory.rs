@@ -1067,9 +1067,9 @@ mod tests {
     use super::{
         ColumnWalk, FxHashSet, Players, World, biggest, flatten_report, heap_tag_rows, unattributed,
     };
+    use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
-    use serde_json::json;
 
     #[test]
     fn the_heap_report_keeps_tags_past_the_largest_sixty() {
