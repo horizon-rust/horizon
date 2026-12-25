@@ -1,9 +1,9 @@
 //! The `render_entity_flames_pre` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
 
 pub trait Hooks {
-    /// Before the flames on a burning entity are drawn: once a frame for each burning mob and
-    /// player (and a charged blaze) in view, this window's own player in third person and in the
-    /// inventory's preview, and each burning dropped item, arrow, trident and thrown item. `id` is
+    /// Before the flames on a burning entity are drawn: once a frame for each burning mob, armor
+    /// stand and player (and a charged blaze) in view, this window's own player in third person and
+    /// in the inventory's preview, and each burning dropped item, arrow, trident and thrown item. `id` is
     /// the entity's, `kind` its type (`minecraft:zombie`, `minecraft:player`). Set `canceled` to
     /// leave its flames out this frame, as a Java mod does by setting the render state's
     /// `displayFireAnimation` to false. Only the flames go: the entity and its shadow are drawn as

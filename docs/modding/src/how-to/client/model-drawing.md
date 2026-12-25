@@ -462,9 +462,9 @@ held item in addition to the arm you drew.
 
 ## Hiding an entity's flames
 
-`render_entity_flames_pre(id, kind, canceled)` is asked before the flames on a burning entity are drawn: mobs, players
-(this window's own in third person and in the inventory's preview too), dropped items, arrows, tridents and thrown
-items. Cancel it to leave them out, as a Java mod does with the render state's `displayFireAnimation`:
+`render_entity_flames_pre(id, kind, canceled)` is asked before the flames on a burning entity are drawn: mobs, armor
+stands, players (this window's own in third person and in the inventory's preview too), dropped items, arrows, tridents
+and thrown items. Cancel it to leave them out, as a Java mod does with the render state's `displayFireAnimation`:
 
 ```rust,ignore
 fn render_entity_flames_pre(&self, _: &dyn ClientHost, event: &mut RenderEntityFlamesPreEvent<'_>) -> Flow {
