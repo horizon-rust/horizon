@@ -219,7 +219,9 @@ impl Game<'_> {
     /// mod took it (the slot then holds what is left); false for every other click
     /// and for one no mod took, so the local routing runs as before.
     pub(in crate::game) fn owner_mod_quick_move(&mut self, game_slot: usize, button: i32) -> bool {
-        if self.remote.is_some() || self.mod_quick_move_declined == Some((game_slot, self.ticks)) {
+        if self.remote.is_some()
+            || self.inventory_clicks.mod_quick_move_declined == Some((game_slot, self.ticks))
+        {
             return false;
         }
         let Some(pos) = self.container else {
@@ -258,7 +260,7 @@ impl Game<'_> {
                 self.player_equipment_changed(&before);
             }
         } else {
-            self.mod_quick_move_declined = Some((game_slot, self.ticks));
+            self.inventory_clicks.mod_quick_move_declined = Some((game_slot, self.ticks));
         }
         taken
     }

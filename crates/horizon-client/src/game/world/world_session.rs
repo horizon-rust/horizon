@@ -246,7 +246,8 @@ impl Game<'_> {
         if let Some(window) = &self.window {
             horizon_client::telemetry::note_display(window);
         }
-        self.perf
+        self.performance
+            .perf
             .finish(&horizon_client::logging::game_home(), settings);
     }
 

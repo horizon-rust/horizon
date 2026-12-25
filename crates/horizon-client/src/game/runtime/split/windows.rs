@@ -72,7 +72,7 @@ pub(super) fn into_window(game: &mut Game<'_>, window: Arc<Window>) {
         .window
         .as_ref()
         .is_none_or(|old| old.id() != window.id());
-    if moved && game.captured {
+    if moved && game.pointer.captured {
         game.capture(false);
     }
     game.window = Some(window);
@@ -347,7 +347,7 @@ impl<'a> Split<'a> {
             if let Some(game) = self.game_mut(i) {
                 into_window(game, window.clone());
                 game.options.split_in_main_window = surface == 0;
-                game.view_at = at;
+                game.split_view.origin = at;
             }
             if moved && i == self.focus && before.get(i).is_some() {
                 window.focus_window();
@@ -443,7 +443,7 @@ impl<'a> Split<'a> {
         self.choose(i, next);
         self.put_at(i, k);
         if let Some(game) = self.game_mut(i) {
-            game.split_hud.place = Some(Place::now(shown, true));
+            game.split_view.hud.place = Some(Place::now(shown, true));
         }
     }
 

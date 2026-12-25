@@ -76,7 +76,7 @@ fn a_mouse_bound_fullbright_press_toggles_the_extra_and_keeps_the_buttons_mappin
         // The same button drives a vanilla mapping too: the press is the button's, not the key's.
         game.settings.keys.set("key.forward", "key.mouse.7");
         // In play the pointer is already grabbed; the first press only grabs it.
-        game.captured = true;
+        game.pointer.captured = true;
         let mouse = |state| WindowEvent::MouseInput {
             device_id: DeviceId::dummy(),
             state,

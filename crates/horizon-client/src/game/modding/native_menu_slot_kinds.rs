@@ -8,7 +8,7 @@ impl Game<'_> {
         let layout_screen = matches!(self.screen, Screen::Inventory | Screen::Creative)
             || (self.screen == Screen::Mod
                 && matches!(
-                    self.native_replaced_screen,
+                    self.native_screen.replaced,
                     Some(ReplacedScreen::Stock(Screen::Inventory | Screen::Creative))
                 ));
         if !layout_screen {

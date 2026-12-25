@@ -760,7 +760,7 @@ impl Game<'_> {
     pub(super) fn native_client_frame_stats(&self) -> Option<ClientFrameStats> {
         self.native_session()?;
         Some(ClientFrameStats {
-            fps: self.fps,
+            fps: self.performance.fps,
             rendered_frames: self.frames,
             frame_time_ns: self
                 .debug_charts
@@ -1660,7 +1660,7 @@ pub(super) mod tests {
                     .frame_time_ns,
                 None
             );
-            game.fps = 63.5;
+            game.performance.fps = 63.5;
             game.frames = 99;
             game.debug_charts.frame_times.log(15_432_123);
             assert_eq!(
@@ -1671,7 +1671,7 @@ pub(super) mod tests {
                     frame_time_ns: Some(15_432_123),
                 })
             );
-            game.fps = 59.0;
+            game.performance.fps = 59.0;
             game.frames = 100;
             game.debug_charts.frame_times.log(17_123_456);
             assert_eq!(

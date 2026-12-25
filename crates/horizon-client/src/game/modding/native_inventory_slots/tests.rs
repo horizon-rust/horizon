@@ -864,11 +864,16 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
             Some(INVENTORY_EXTRA_SLOT_BASE + 1),
         );
         game.note_extra_press(back);
-        game.inv_clicks
-            .press(&Target::of(back, false), Button::Left, false, false, false);
+        game.inventory_clicks.clicks.press(
+            &Target::of(back, false),
+            Button::Left,
+            false,
+            false,
+            false,
+        );
         game.note_extra_press(sidebar);
         assert!(game.extra_release_refused(sidebar, false));
-        game.inv_clicks.cancel_drag();
+        game.inventory_clicks.clicks.cancel_drag();
         // A vanilla drag still commits when the pointer ends over a mod slot.
         game.note_extra_press(Some(10));
         assert!(!game.extra_release_refused(back, true));

@@ -204,9 +204,9 @@ fn a_screen_moves_the_pointer_at_every_gui_scale() {
             let host = |game: &Game<'_>, at: [f32; 2]| (game as &dyn ClientHost).set_pointer(at);
             assert!(!host(game, [f32::NAN, 1.0]));
             // `capture` refuses to grab for a screen that keeps the pointer free, as this one does.
-            game.captured = true;
+            game.pointer.captured = true;
             assert!(!host(game, [10.0, 10.0]), "the pointer is grabbed");
-            game.captured = false;
+            game.pointer.captured = false;
             let moves = game_moves(game).len();
             let was = game.screen_mouse();
             assert!(host(game, [10.0, 10.0]));

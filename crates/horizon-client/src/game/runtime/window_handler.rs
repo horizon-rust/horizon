@@ -109,7 +109,7 @@ impl Game<'_> {
     /// These runs ask for their own frames. Benchmarks use the normal redraw loop.
     fn has_scripted_frames(&self) -> bool {
         self.export.is_some()
-            || self.screenshot_sequence.is_some()
+            || self.capture.screenshot_sequence.is_some()
             || self.tick_script.playing()
             || self.repro.replaying()
     }
@@ -287,8 +287,8 @@ impl Game<'_> {
         if !ours {
             return;
         }
-        if let Some(modifiers) = held_modifiers(origin, self.unclaimed_window, &event) {
-            self.unclaimed_modifiers = Some(modifiers);
+        if let Some(modifiers) = held_modifiers(origin, self.split_view.unclaimed_window, &event) {
+            self.split_view.unclaimed_modifiers = Some(modifiers);
         }
         let locked = locks_out(origin, self.scripted_run(), &event);
         if locked {
@@ -300,7 +300,7 @@ impl Game<'_> {
                 self.focus_after_run = Some(focused);
                 return;
             }
-            match at_unclaimed(origin, self.unclaimed_window, &event) {
+            match at_unclaimed(origin, self.split_view.unclaimed_window, &event) {
                 Unclaimed::Claims => self.claim_window(event_loop),
                 Unclaimed::Dropped => return,
                 Unclaimed::Passes => {}
@@ -312,15 +312,15 @@ impl Game<'_> {
         // events the loading-overlay preview then takes.
         if let WindowEvent::MouseInput { state, button, .. } = &event {
             if *state == ElementState::Pressed {
-                self.raw_physical_buttons.insert(*button);
+                self.physical.raw_buttons.insert(*button);
             } else {
-                self.raw_physical_buttons.remove(button);
+                self.physical.raw_buttons.remove(button);
             }
         }
         // MacosUtil.setCtrlClickEmulatesRightClick: Control + left click is a right click.
         if let WindowEvent::MouseInput { state, button, .. } = &mut event
             && *button == MouseButton::Left
-            && self.right_click_emulation.is_right_click(
+            && self.physical.right_click_emulation.is_right_click(
                 *state == ElementState::Pressed,
                 self.modifiers.control_key(),
                 cfg!(target_os = "macos") && self.settings.ctrl_click_emulates_right_click,
@@ -340,9 +340,9 @@ impl Game<'_> {
             && let PhysicalKey::Code(key) = event.physical_key
         {
             if event.state == ElementState::Pressed {
-                self.physical_keys.insert(key);
+                self.physical.keys.insert(key);
                 horizon_client::keybinds::learn_layout(event);
-            } else if self.physical_keys.remove(&key)
+            } else if self.physical.keys.remove(&key)
                 && locked
                 && let Some(export) = &mut self.export
             {
@@ -354,7 +354,7 @@ impl Game<'_> {
         if locked {
             // Only releases reach here. Keep the physical state current without dispatching clicks.
             if let WindowEvent::MouseInput { button, .. } = &event
-                && self.physical_buttons.remove(button)
+                && self.physical.buttons.remove(button)
                 && let Some(export) = &mut self.export
             {
                 export
@@ -375,9 +375,9 @@ impl Game<'_> {
         }
         if let WindowEvent::MouseInput { state, button, .. } = &event {
             if *state == ElementState::Pressed {
-                self.physical_buttons.insert(*button);
+                self.physical.buttons.insert(*button);
             } else {
-                self.physical_buttons.remove(button);
+                self.physical.buttons.remove(button);
             }
         }
         let mouse = if (!self.pad_synthetic_input() || self.pad_mod_screen_input())
@@ -665,7 +665,7 @@ impl ApplicationHandler for Game<'_> {
         // the person keeps their keyboard and pointer until they click it (`unclaimed_window`).
         // X11 activates it anyway, and Windows can too: the focus claims nothing.
         let agent_started = self.options.control.is_some();
-        self.unclaimed_window = agent_started && !self.options.offscreen;
+        self.split_view.unclaimed_window = agent_started && !self.options.offscreen;
         // `--offscreen` renders into a texture: its window would only show white.
         let window_step = startup::step("window.create");
         let window = match event_loop.create_window(
@@ -724,7 +724,7 @@ impl ApplicationHandler for Game<'_> {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
             && !self.scripted_run()
-            && !self.unclaimed_window
+            && !self.split_view.unclaimed_window
             && let WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -774,14 +774,14 @@ impl ApplicationHandler for Game<'_> {
         }
         // A mod's own screen that grabbed the pointer reads its motion itself.
         if !self.scripted_run()
-            && self.captured
+            && self.pointer.captured
             && self.focused
             && self.keyboard_mouse
             && self.screen == Screen::Mod
-            && self.native_screen_pointer.grab
+            && self.native_screen.pointer.grab
             && let DeviceEvent::MouseMotion { delta: (x, y) } = event
         {
-            self.native_screen_pointer.moved(x, y);
+            self.native_screen.pointer.moved(x, y);
             self.last_input = Instant::now();
             return;
         }
@@ -790,11 +790,11 @@ impl ApplicationHandler for Game<'_> {
         if self.pending_save.is_none()
             && !self.loading_overlay_preview_active()
             && !self.scripted_run()
-            && !self.unclaimed_window
-            && self.captured
+            && !self.split_view.unclaimed_window
+            && self.pointer.captured
             && self.focused
             && self.keyboard_mouse
-            && (!self.options.offscreen || self.split_window)
+            && (!self.options.offscreen || self.split_view.window)
             && self.screen == Screen::Playing
             && let DeviceEvent::MouseMotion { delta: (x, y) } = event
         {
@@ -1429,7 +1429,7 @@ mod tests {
             with_client_game(|game| {
                 let _event_loop = frame_scene(game);
                 game.title = None;
-                game.native_mod_screen = Some(PROBE.into());
+                game.native_screen.screen = Some(PROBE.into());
                 game.screen = Screen::Mod;
 
                 let loop_ctl = TestLoop::default();
@@ -1465,7 +1465,7 @@ mod tests {
                 game.idle(&loop_ctl);
                 assert!(heard.lock().unwrap().is_empty());
 
-                game.native_mod_screen = Some(PROBE.into());
+                game.native_screen.screen = Some(PROBE.into());
                 game.screen = Screen::Mod;
                 game.idle(&loop_ctl);
                 assert!(heard.lock().unwrap().is_empty());

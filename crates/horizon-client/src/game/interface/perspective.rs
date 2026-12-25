@@ -636,7 +636,7 @@ impl Game<'_> {
         let spectator = self.spectator();
         let ridden = self.ridden_body();
         if !self.right || self.screen != Screen::Playing || dead_or_dying {
-            self.legacy_block_suppressed = None;
+            self.physical.legacy_block_suppressed = None;
         }
         // Combat feel Legacy: mirror first-person 1.8.9 sword blocking in the local player's
         // third-person arm pose without altering gameplay `self.using`.

@@ -142,12 +142,12 @@ fn a_cancelled_repeat_keeps_the_hold_and_a_cancelled_first_press_is_never_held()
             game.screen = Screen::Playing;
             let space = KeyCode::Space;
             // The first down is allowed and held; its repeat is cancelled but the hold stays.
-            game.physical_keys.insert(space);
+            game.physical.keys.insert(space);
             assert!(!game.key_press_canceled(space, true, false));
-            game.physical_keys.insert(space);
+            game.physical.keys.insert(space);
             assert!(game.key_press_canceled(space, true, true));
-            assert!(game.physical_keys.contains(&space));
-            assert!(!game.rejected_keys.contains(&space));
+            assert!(game.physical.keys.contains(&space));
+            assert!(!game.physical.rejected_keys.contains(&space));
         });
     });
     let mods = vec![ModEntry::new(
@@ -161,15 +161,15 @@ fn a_cancelled_repeat_keeps_the_hold_and_a_cancelled_first_press_is_never_held()
             game.screen = Screen::Playing;
             let space = KeyCode::Space;
             // A cancelled first press is not held, and neither is its repeat.
-            game.physical_keys.insert(space);
+            game.physical.keys.insert(space);
             assert!(game.key_press_canceled(space, true, false));
-            assert!(!game.physical_keys.contains(&space));
-            game.physical_keys.insert(space);
+            assert!(!game.physical.keys.contains(&space));
+            game.physical.keys.insert(space);
             assert!(game.key_press_canceled(space, true, true));
-            assert!(!game.physical_keys.contains(&space));
+            assert!(!game.physical.keys.contains(&space));
             // Its release clears the rejection.
             assert!(!game.key_press_canceled(space, false, false));
-            assert!(!game.rejected_keys.contains(&space));
+            assert!(!game.physical.rejected_keys.contains(&space));
         });
     });
 }
@@ -1048,7 +1048,7 @@ fn client_gui_state_matches_screen_init_hook() {
                 "inventory"
             );
             game.open_screen_overlay("link_prompt", |game| {
-                game.link_prompt = Some("https://example.com".into());
+                game.links.link = Some("https://example.com".into());
             });
             assert_eq!(
                 mod_api::prelude::ScreensClientHost::observed_screen_id(game)
@@ -1080,10 +1080,10 @@ fn cancelling_opening_keeps_an_overlay_shut() {
         assert!(game.sign_edit.is_none());
         assert_eq!(take(log), ["opening playing->sign_editor"]);
         let opened = game.open_screen_overlay("link_prompt", |game| {
-            game.link_prompt = Some("https://example.com".into())
+            game.links.link = Some("https://example.com".into())
         });
         assert!(!opened);
-        assert!(game.link_prompt.is_none());
+        assert!(game.links.link.is_none());
         assert_eq!(take(log), ["opening playing->link_prompt"]);
     });
 }
@@ -1191,7 +1191,7 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
         game.set_screen(Screen::Playing);
         assert_eq!(game.screen, Screen::Inventory);
         assert!(game.capture_would_be_refused());
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         assert_eq!(
             take(&log),
             [
@@ -1247,7 +1247,7 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
         game.settings.chat_links = true;
         game.settings.chat_links_prompt = true;
         game.click_url("https://example.com".into());
-        assert_eq!(game.link_prompt.as_deref(), Some("https://example.com"));
+        assert_eq!(game.links.link.as_deref(), Some("https://example.com"));
         assert_eq!(game.screen, Screen::Playing);
         assert_eq!(
             take(&log),
@@ -1279,7 +1279,7 @@ fn a_chat_link_over_a_book_opens_its_prompt_not_vanilla_pause() {
         game.settings.chat_links = true;
         game.settings.chat_links_prompt = true;
         game.click_url("https://example.com".into());
-        assert_eq!(game.link_prompt.as_deref(), Some("https://example.com"));
+        assert_eq!(game.links.link.as_deref(), Some("https://example.com"));
         assert!(game.book.is_some());
         assert_eq!(game.screen, Screen::Playing);
         assert_eq!(take(log), ["opening playing->link_prompt"]);
@@ -1569,7 +1569,7 @@ fn a_mod_screen_over_a_menu_keeps_it_and_escape_returns_to_its_screen() {
         game.set_screen(Screen::Creative);
         assert!(!game.open_mod_screen_over_menu("sub"));
         game.set_screen(Screen::Playing);
-        game.native_mod_screen = Some("world_mod".into());
+        game.native_screen.screen = Some("world_mod".into());
         game.set_screen(Screen::Mod);
         assert!(!game.open_mod_screen_over_menu("sub"));
         game.close_mod_screen();
@@ -1593,9 +1593,9 @@ fn a_mod_screen_over_a_menu_keeps_it_and_escape_returns_to_its_screen() {
         assert_eq!(game.screen, Screen::Inventory);
 
         // Refused under a prompt overlay.
-        game.link_prompt = Some("https://example.com".into());
+        game.links.link = Some("https://example.com".into());
         assert!(!game.open_mod_screen_over_menu("sub"));
-        game.link_prompt = None;
+        game.links.link = None;
         assert!(take(log).is_empty());
 
         // Open the sub-screen over the chest: covered, not closed (no closing hook).
@@ -1709,7 +1709,7 @@ fn the_menu_closing_or_replacing_ends_a_mod_screen_over_it() {
             .unwrap();
         assert_eq!(game.screen, Screen::Playing);
         assert_eq!(game.mod_screen(), None);
-        assert_eq!(game.native_mod_screen_menu, None);
+        assert_eq!(game.native_screen.menu, None);
         assert!(
             !drain_sent(&mut reader)
                 .iter()
@@ -1723,7 +1723,7 @@ fn the_menu_closing_or_replacing_ends_a_mod_screen_over_it() {
         open_remote_menu(game, 9, "minecraft:furnace", "Furnace");
         assert_eq!(game.screen, Screen::Inventory);
         assert_eq!(game.mod_screen(), None);
-        assert_eq!(game.native_mod_screen_menu, None);
+        assert_eq!(game.native_screen.menu, None);
         assert_eq!(game.remote_menu(), (9, "minecraft:furnace".to_owned()));
 
         // 3. Death replaces the sub-screen with the death screen and closes the menu.
@@ -1737,7 +1737,7 @@ fn the_menu_closing_or_replacing_ends_a_mod_screen_over_it() {
         .unwrap();
         assert_eq!(game.screen, Screen::Dead);
         assert_eq!(game.mod_screen(), None);
-        assert_eq!(game.native_mod_screen_menu, None);
+        assert_eq!(game.native_screen.menu, None);
         assert_eq!(game.open_menu_key(), None);
         let close = drain_sent(&mut reader).into_iter().find_map(|p| match p {
             S::ContainerClose(c) => Some(c.container),
@@ -1767,7 +1767,7 @@ fn screen_opening_answer_decides_what_opens_over_a_menu() {
         assert!(!game.open_mod_screen_over_menu("sub"));
         assert_eq!(game.screen, Screen::Inventory);
         assert_eq!(game.mod_screen(), None);
-        assert_eq!(game.native_mod_screen_menu, None);
+        assert_eq!(game.native_screen.menu, None);
         assert_eq!(game.open_menu_key(), Some(menu_key));
         assert_eq!(take(log), ["opening inventory->mod"]);
 
@@ -2024,7 +2024,7 @@ fn title_and_pause_init_post_list_and_remove_own_controls() {
         assert_eq!(game.screen, Screen::Paused);
         game.pause_focus = Some(12);
         game.pause_key(winit::keyboard::KeyCode::Space).unwrap();
-        assert!(game.link_prompt.is_none());
+        assert!(game.links.link.is_none());
 
         // Re-init without removals clears pause removals too.
         remove.store(false, Ordering::Relaxed);

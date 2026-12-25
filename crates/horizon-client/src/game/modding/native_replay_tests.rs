@@ -690,10 +690,10 @@ fn a_replay_keeps_gameplay_input_off_and_leaves_mods_the_wheel() {
         game.handle_window_event_inner(&Loop, wheel());
         assert_eq!(game.selected, 1, "a screen over the replay takes the wheel");
         game.screen = crate::game::Screen::Playing;
-        game.link_prompt = Some("https://example.invalid".into());
+        game.links.link = Some("https://example.invalid".into());
         game.handle_window_event_inner(&Loop, wheel());
         assert_eq!(game.selected, 1, "a prompt over the replay takes the wheel");
-        game.link_prompt = None;
+        game.links.link = None;
     });
     assert_eq!(heard, ["wheel", "wheel", "wheel"]);
 }
@@ -877,13 +877,13 @@ fn a_replay_open_never_displaces_a_joining_or_multiplayer_session() {
         game.displace_pending_replay(ReplayError::Unavailable);
         assert!(game.pending_entry.is_none());
 
-        game.split_window = true;
+        game.split_view.window = true;
         assert_eq!(
             game.replay_open("trip"),
             Err(ReplayError::WorldBusy),
             "splitscreen"
         );
-        game.split_window = false;
+        game.split_view.window = false;
 
         // A world open to LAN, with nothing else that would refuse the open.
         crate::game::native_item_places::tests::open_to_lan(game);

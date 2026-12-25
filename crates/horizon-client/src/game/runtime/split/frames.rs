@@ -27,7 +27,7 @@ impl<'a> Split<'a> {
             turns + presents + wait + outside,
         );
         for (i, game) in games.enumerate() {
-            let s = game.frame_stats.summary();
+            let s = game.performance.frame_stats.summary();
             let ms = |k: &str| s[k]["avg_ms"].as_f64().unwrap_or(0.0);
             line += &format!(
                 "  P{}: {:.0} fps, cpu {:.2} ms (render {:.2} ms), gpu {:.2} ms",
@@ -37,7 +37,7 @@ impl<'a> Split<'a> {
                 s["phases_avg_ms"]["render"].as_f64().unwrap_or(0.0),
                 ms("gpu"),
             );
-            game.frame_stats.reset();
+            game.performance.frame_stats.reset();
         }
         log::info!("Horizon: splitscreen frames:{line}");
     }

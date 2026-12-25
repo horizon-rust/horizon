@@ -31,7 +31,7 @@ impl Game<'_> {
                 && self.settings.file.bool("horizonAllowModScreenReplacement") =>
             {
                 self.apply_screen_with_mod_book(Screen::Mod, Some(mod_id));
-                self.native_replaced_screen = Some(ReplacedScreen::Title(id));
+                self.native_screen.replaced = Some(ReplacedScreen::Title(id));
                 self.screen_state.observed = self.observed_now();
                 let view = self.screen_change_view(Screen::Mod);
                 self.native_screen_init_post(&view);

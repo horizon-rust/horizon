@@ -237,9 +237,9 @@ impl Game<'_> {
         self.last_server.realm = matches!(source, SessionSource::Live { realm: true, .. });
         // A new connection starts with no menu: a snapshot detached on a
         // previous one has nothing to serve here.
-        self.mod_screen_detached_menu = None;
+        self.native_screen.detached_menu = None;
         self.reset_tutorial();
-        self.perf.world_opening();
+        self.performance.perf.world_opening();
         // A server's own biomes come over the connection; the last local
         // world's packed table must not name its ids. The window's own
         // server thread keeps the one it just set.
@@ -575,7 +575,7 @@ impl Game<'_> {
         // The connection this detached menu belonged to is ending: it
         // must not be served again on a later connection, even if a
         // vetoed screen change below keeps a mod screen up meanwhile.
-        self.mod_screen_detached_menu = None;
+        self.native_screen.detached_menu = None;
         // DisconnectedScreen's title: where the connection was when it ended.
         let ended = self.remote.as_ref().map_or_else(Default::default, |r| {
             horizon_client::multiplayer::DisconnectTitle::after(
@@ -666,7 +666,7 @@ impl Game<'_> {
         } else {
             self.server_packs_disconnect();
         }
-        self.code_of_conduct = None;
+        self.links.code_of_conduct = None;
         self.reset_tutorial();
         self.close_dialogs();
         // Gui.setScreen -> KeyMapping.releaseAll: the title or disconnect
@@ -707,7 +707,7 @@ impl Game<'_> {
         self.score.board = Default::default();
         self.tab_list = Default::default();
         self.border = Default::default();
-        self.native_replaced_screen = None;
+        self.native_screen.replaced = None;
         self.set_screen(Screen::Playing);
         self.container = None;
         self.clear_lod();

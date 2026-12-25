@@ -147,7 +147,7 @@ impl Game<'_> {
         }
         self.open_screen_overlay("code_of_conduct", |game| {
             game.capture(false);
-            game.code_of_conduct = Some(Prompt {
+            game.links.code_of_conduct = Some(Prompt {
                 text,
                 hash,
                 stop_showing: false,
@@ -160,7 +160,7 @@ impl Game<'_> {
     /// ends the connection. The entry keeps the text only when it was
     /// accepted with the box ticked, else the stored text is cleared.
     fn answer_code_of_conduct(&mut self, accepted: bool) -> Result<()> {
-        let Some(prompt) = self.code_of_conduct.take() else {
+        let Some(prompt) = self.links.code_of_conduct.take() else {
             return Ok(());
         };
         if accepted {
@@ -186,7 +186,7 @@ impl Game<'_> {
     }
 
     pub(super) fn draw_code_of_conduct(&self, batch: &mut HudBatch) {
-        let Some(prompt) = &self.code_of_conduct else {
+        let Some(prompt) = &self.links.code_of_conduct else {
             return;
         };
         horizon_client::widgets::cover_frame();
@@ -281,7 +281,7 @@ impl Game<'_> {
     pub(super) fn code_of_conduct_click(&mut self) -> Result<()> {
         let size = self.gui_size();
         let cursor = self.cursor.input();
-        let Some(prompt) = self.code_of_conduct.as_mut() else {
+        let Some(prompt) = self.links.code_of_conduct.as_mut() else {
             return Ok(());
         };
         let layout = prompt.layout(&self.gui.atlas.font, size);
@@ -308,7 +308,7 @@ impl Game<'_> {
     /// The mouse wheel over the screen: the text scrolls 10 a step.
     pub(super) fn code_of_conduct_scroll(&mut self, delta: f32) {
         let size = self.gui_size();
-        let Some(prompt) = self.code_of_conduct.as_mut() else {
+        let Some(prompt) = self.links.code_of_conduct.as_mut() else {
             return;
         };
         let layout = prompt.layout(&self.gui.atlas.font, size);

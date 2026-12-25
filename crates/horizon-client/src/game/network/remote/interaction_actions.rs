@@ -24,7 +24,7 @@ impl Game<'_> {
             return;
         }
         if attempt == mod_api::InteractionAttempt::Press {
-            self.legacy_block_suppressed = None;
+            self.physical.legacy_block_suppressed = None;
         }
         // InputEvent.InteractionKeyMappingTriggered for the main hand: a cancel
         // ends the whole click, the off hand gets no turn.

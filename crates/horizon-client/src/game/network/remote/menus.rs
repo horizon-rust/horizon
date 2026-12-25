@@ -455,7 +455,7 @@ impl Game<'_> {
         {
             return None;
         }
-        self.mod_screen_detached_menu.as_ref()
+        self.native_screen.detached_menu.as_ref()
     }
     /// `LocalPlayer.clientSideCloseContainer`: the menu goes back to the
     /// inventory's (`Player.closeContainer`), then `Gui.setScreen(null)` takes
@@ -476,9 +476,9 @@ impl Game<'_> {
         // captured one is stored after it; a repeated close with no live
         // menu left keeps the snapshot already detached.
         let detached = self.detached_snapshot();
-        let prior = self.mod_screen_detached_menu.take();
+        let prior = self.native_screen.detached_menu.take();
         self.remote_close_local();
-        self.mod_screen_detached_menu = detached.or(prior);
+        self.native_screen.detached_menu = detached.or(prior);
         let before = self.screen;
         let overlay = self.screen_over_playing() || self.ui.chat_screen.is_some();
         if before == Screen::Playing && !overlay {
@@ -490,8 +490,8 @@ impl Game<'_> {
         // prompts (their callbacks don't run), a book or lectern, the sign
         // editor, and the chat a dialog or prompt opened over.
         self.close_dialogs();
-        self.link_prompt = None;
-        self.command_prompt = None;
+        self.links.link = None;
+        self.links.command = None;
         self.server_packs.prompt = None;
         self.book = None;
         if self.sign_edit.is_some() {
@@ -534,13 +534,13 @@ impl Game<'_> {
             Screen::BlockEditor => self.block_editor = None,
             Screen::DebugOptions => self.debug_options = None,
             Screen::Mod => {
-                self.native_mod_screen = None;
-                self.native_replaced_screen = None;
-                self.native_mod_screen_menu = None;
+                self.native_screen.screen = None;
+                self.native_screen.replaced = None;
+                self.native_screen.menu = None;
                 // The screen is actually removed now: its detached menu
                 // drops with it. (Kept by a veto, the early return above
                 // leaves both up until a later close removes them.)
-                self.mod_screen_detached_menu = None;
+                self.native_screen.detached_menu = None;
             }
             Screen::Overlay(id) => self.overlay_dismissed(id),
             Screen::HudEditor => {
@@ -578,11 +578,11 @@ impl Game<'_> {
         // Any menu detached for a shown mod screen is stale now: the
         // server-close path stores its fresh capture after this, every
         // other close or replacement leaves it dropped.
-        self.native_mod_screen_menu = None;
-        if self.native_replaced_screen == Some(ReplacedScreen::Stock(Screen::Inventory)) {
-            self.native_replaced_screen = None;
+        self.native_screen.menu = None;
+        if self.native_screen.replaced == Some(ReplacedScreen::Stock(Screen::Inventory)) {
+            self.native_screen.replaced = None;
         }
-        self.mod_screen_detached_menu = None;
+        self.native_screen.detached_menu = None;
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(None);
             r.menu_state.menu_state_id = 0;
@@ -880,8 +880,8 @@ impl Game<'_> {
         self.recipe_ui.reset_screen();
         // This path never calls `remote_close_local`, which drops a
         // detached menu; the mount menu replaces any prior one.
-        self.native_mod_screen_menu = None;
-        self.mod_screen_detached_menu = None;
+        self.native_screen.menu = None;
+        self.native_screen.detached_menu = None;
         self.station = None;
         self.book = None;
         self.mod_screen = None;

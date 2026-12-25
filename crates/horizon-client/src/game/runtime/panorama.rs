@@ -183,12 +183,12 @@ impl Game<'_> {
         if self.title.is_some() {
             return Err("no world open; use: open WORLD [SEED] [creative]".into());
         }
-        if self.panorama.is_some() || !self.panorama_writing.is_empty() {
+        if self.capture.panorama.is_some() || !self.capture.panorama_writing.is_empty() {
             return Err("a panorama is already pending".into());
         }
         renderer.start_cube_capture(size, self.yaw)?;
         renderer.hold_cube_capture(true);
-        self.panorama = Some(Capture {
+        self.capture.panorama = Some(Capture {
             path,
             root,
             format,
@@ -214,7 +214,7 @@ impl Game<'_> {
         if self.title.is_some() {
             return Err(R::NoWorld);
         }
-        if self.panorama.is_some() || !self.panorama_writing.is_empty() {
+        if self.capture.panorama.is_some() || !self.capture.panorama_writing.is_empty() {
             return Err(R::Busy);
         }
         let root = horizon_client::logging::player_dir()
@@ -227,15 +227,15 @@ impl Game<'_> {
         };
         // the ticket is issued only once the capture is admitted, so a refused request
         // pushes no finished ticket out
-        let ticket = self.panorama_tickets.next_ticket();
+        let ticket = self.capture.panorama_tickets.next_ticket();
         self.panorama_start(path, Some(root), request.size, format, Origin::Mod(ticket))
             .map_err(|e| R::Size(e.to_string()))?;
-        Ok(self.panorama_tickets.issue())
+        Ok(self.capture.panorama_tickets.issue())
     }
 
     /// `ClientHost::panorama_status`.
     pub(super) fn panorama_status(&self, ticket: u64) -> mod_api::PanoramaStatus {
-        self.panorama_tickets.status(ticket)
+        self.capture.panorama_tickets.status(ticket)
     }
 
     /// Lets the capture draw once the terrain it can see is there: after the camera jumps, what
@@ -245,7 +245,8 @@ impl Game<'_> {
         let waiting = !self.world.dirty_sections.is_empty()
             || self.streaming.is_meshing_any()
             || !self.pending_uploads.is_empty();
-        let (Some(capture), Some(renderer)) = (self.panorama.as_mut(), self.renderer.as_mut())
+        let (Some(capture), Some(renderer)) =
+            (self.capture.panorama.as_mut(), self.renderer.as_mut())
         else {
             return;
         };
@@ -267,7 +268,7 @@ impl Game<'_> {
     /// tells whoever asked about the capture that finished.
     pub(super) fn poll_panorama(&mut self) {
         self.release_panorama();
-        if self.panorama.is_some() {
+        if self.capture.panorama.is_some() {
             let finished = self
                 .renderer
                 .as_mut()
@@ -282,22 +283,22 @@ impl Game<'_> {
                 });
             match finished {
                 Some(Ok(faces)) => {
-                    if let Some(capture) = self.panorama.take() {
+                    if let Some(capture) = self.capture.panorama.take() {
                         self.panorama_write(capture, faces);
                     }
                 }
                 Some(Err(error)) => {
-                    if let Some(capture) = self.panorama.take() {
+                    if let Some(capture) = self.capture.panorama.take() {
                         self.panorama_finished(capture.origin, Err(error));
                     }
                 }
                 None => {}
             }
         }
-        for writing in std::mem::take(&mut self.panorama_writing) {
+        for writing in std::mem::take(&mut self.capture.panorama_writing) {
             let result = match writing.done.try_recv() {
                 Err(TryRecvError::Empty) => {
-                    self.panorama_writing.push(writing);
+                    self.capture.panorama_writing.push(writing);
                     continue;
                 }
                 Ok(result) => result,
@@ -335,7 +336,7 @@ impl Game<'_> {
                 let _ = sender.send(cube_capture::write(&faces, &path, format, root.as_deref()));
             });
         match worker {
-            Ok(_) => self.panorama_writing.push(Writing {
+            Ok(_) => self.capture.panorama_writing.push(Writing {
                 origin: capture.origin,
                 format,
                 size,
@@ -356,7 +357,7 @@ impl Game<'_> {
             Origin::Control(reply) => {
                 let _ = reply.send(result.unwrap_or_else(|e| json!({ "error": e })).to_string());
             }
-            Origin::Mod(ticket) => self.panorama_tickets.set(
+            Origin::Mod(ticket) => self.capture.panorama_tickets.set(
                 ticket,
                 match result {
                     Ok(v) => mod_api::PanoramaStatus::Done(

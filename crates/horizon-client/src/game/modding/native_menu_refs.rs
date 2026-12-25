@@ -64,7 +64,7 @@ impl Game<'_> {
         }
         self.close_container();
         // The menu is closed: a pending screen change must not close it again.
-        self.native_replaced_screen = None;
+        self.native_screen.replaced = None;
         self.set_screen(super::Screen::Playing);
         // A `screen_opening` Cancel keeps the replacement up; only grab the
         // pointer when play actually resumes.
@@ -177,7 +177,7 @@ impl Game<'_> {
     fn menu_screen_present(&self) -> bool {
         self.screen == super::Screen::Inventory
             || (self.screen == super::Screen::Mod
-                && self.native_replaced_screen
+                && self.native_screen.replaced
                     == Some(super::ReplacedScreen::Stock(super::Screen::Inventory)))
     }
 
@@ -233,7 +233,12 @@ impl Game<'_> {
         {
             return None;
         }
-        Some(self.inv_drag.as_ref().map_or(0, |(_, slots)| slots.len()))
+        Some(
+            self.inventory_clicks
+                .drag
+                .as_ref()
+                .map_or(0, |(_, slots)| slots.len()),
+        )
     }
 
     pub(super) fn menu_quick_move_landing(
@@ -258,7 +263,10 @@ impl Game<'_> {
         {
             return false;
         }
-        cancel_inventory_drag(&mut self.inv_drag, &mut self.inv_clicks)
+        cancel_inventory_drag(
+            &mut self.inventory_clicks.drag,
+            &mut self.inventory_clicks.clicks,
+        )
     }
 
     fn inventory_menu_hovered_slot(&self, menu: MenuRef, batch: &super::HudBatch) -> Option<usize> {
@@ -307,7 +315,7 @@ impl Game<'_> {
     ) -> Option<Vec<([f32; 4], Option<ItemStack>)>> {
         let creative_screen = self.screen == super::Screen::Creative
             || (self.screen == super::Screen::Mod
-                && self.native_replaced_screen
+                && self.native_screen.replaced
                     == Some(super::ReplacedScreen::Stock(super::Screen::Creative)));
         if !creative_screen {
             return None;
@@ -736,7 +744,7 @@ impl Game<'_> {
     pub(super) fn menu_destroy_carried(&mut self, menu: MenuRef) -> Option<bool> {
         let creative_screen = self.screen == super::Screen::Creative
             || (self.screen == super::Screen::Mod
-                && self.native_replaced_screen
+                && self.native_screen.replaced
                     == Some(super::ReplacedScreen::Stock(super::Screen::Creative)));
         if self.is_logical_server()
             || !creative_screen
@@ -745,8 +753,8 @@ impl Game<'_> {
             return None;
         }
         let had = self.carried.take().is_some_and(|stack| stack.count > 0);
-        self.inv_drag = None;
-        self.inv_clicks = Default::default();
+        self.inventory_clicks.drag = None;
+        self.inventory_clicks.clicks = Default::default();
         Some(had)
     }
 }
@@ -1214,25 +1222,33 @@ mod tests {
 
             // Single-slot drag: mod sees count 1 and can cancel cleanly.
             use horizon_client::container_screen::{Button, Release, Target};
-            game.inv_clicks
+            game.inventory_clicks
+                .clicks
                 .press(&Target::Slot(9), Button::Left, false, false, false);
-            game.inv_drag = Some((0, vec![9]));
+            game.inventory_clicks.drag = Some((0, vec![9]));
             assert_eq!(game.menu_quick_craft_slot_count(menu), Some(1));
             assert!(game.menu_cancel_quick_craft(menu));
             assert_eq!(game.menu_quick_craft_slot_count(menu), Some(0));
             assert!(!game.menu_cancel_quick_craft(menu));
 
             let outside = Target::<usize>::Outside;
-            game.inv_clicks
+            game.inventory_clicks
+                .clicks
                 .press(&outside, Button::Right, false, false, false);
             assert_eq!(
-                game.inv_clicks
-                    .release(&outside, Button::Right, false, false, false, false),
+                game.inventory_clicks.clicks.release(
+                    &outside,
+                    Button::Right,
+                    false,
+                    false,
+                    false,
+                    false
+                ),
                 Release::Click(Input::Pickup)
             );
 
             // Multi-slot split drag: mod sees count > 1 and leaves it alone.
-            game.inv_drag = Some((0, vec![9, 10]));
+            game.inventory_clicks.drag = Some((0, vec![9, 10]));
             assert_eq!(game.menu_quick_craft_slot_count(menu), Some(2));
 
             // Creative screen rejects both read and cancel.
@@ -1262,9 +1278,9 @@ mod tests {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
 
             game.screen = Screen::Mod;
-            game.native_replaced_screen =
+            game.native_screen.replaced =
                 Some(super::super::ReplacedScreen::Stock(Screen::Inventory));
-            game.native_mod_screen = Some("screens".into());
+            game.native_screen.screen = Some("screens".into());
             game.inventory[9] = Some(ItemStack::new("minecraft:stone", 10));
             game.inventory[0] = Some(ItemStack::new("minecraft:dirt", 5));
 
@@ -1409,7 +1425,7 @@ mod tests {
             assert!(game.menu_close(menu));
             assert_eq!(game.screen, Screen::Playing);
             assert!(game.carried.is_none());
-            assert!(game.native_replaced_screen.is_none());
+            assert!(game.native_screen.replaced.is_none());
         });
     }
 
@@ -1433,9 +1449,9 @@ mod tests {
 
             game.creative = true;
             game.screen = Screen::Mod;
-            game.native_replaced_screen =
+            game.native_screen.replaced =
                 Some(super::super::ReplacedScreen::Stock(Screen::Creative));
-            game.native_mod_screen = Some("screens".into());
+            game.native_screen.screen = Some("screens".into());
 
             let player = game.local_player().unwrap();
             let menu = game.player_container_menu(player).unwrap();
@@ -1443,10 +1459,10 @@ mod tests {
 
             let batch = HudBatch::new([800, 600], game.settings.gui_scale_inputs());
             assert!(game.creative_catalog_cells(menu, &batch).is_some());
-            game.native_replaced_screen =
+            game.native_screen.replaced =
                 Some(super::super::ReplacedScreen::Stock(Screen::Inventory));
             assert!(game.creative_catalog_cells(menu, &batch).is_none());
-            game.native_replaced_screen =
+            game.native_screen.replaced =
                 Some(super::super::ReplacedScreen::Stock(Screen::Creative));
 
             assert_eq!(

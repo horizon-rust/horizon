@@ -727,7 +727,7 @@ mod tests {
         let mut resources = None;
         let mut game = title_game(&mut resources);
         let original_title = game.title.as_ref().unwrap().screen_key();
-        assert!(!game.captured);
+        assert!(!game.pointer.captured);
         game.debug_key(KeyCode::F3, KeyAction::Press);
         game.debug_key(KeyCode::F6, KeyAction::Press);
         assert!(
@@ -780,7 +780,7 @@ mod tests {
         assert!(game.title.is_some() && game.debug_options.is_none());
         assert_eq!(game.title.as_ref().unwrap().screen_key(), original_title);
         assert!(
-            !game.captured,
+            !game.pointer.captured,
             "closing a title screen must not capture the pointer"
         );
         game.debug_key(KeyCode::F6, KeyAction::Release);
@@ -797,7 +797,7 @@ mod tests {
         game.debug_options_click();
         assert!(game.title.is_some() && game.debug_options.is_none());
         assert!(
-            !game.captured,
+            !game.pointer.captured,
             "Done also returns without grabbing the pointer"
         );
         assert!(game.screen == Screen::Playing);

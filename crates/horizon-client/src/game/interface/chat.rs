@@ -1685,7 +1685,7 @@ impl Game<'_> {
     }
     /// `ChatScreen.mouseDragged`: a drag that began in the input box moves its selection end.
     pub(super) fn chat_drag(&mut self) {
-        if self.drag_button != Some(MouseButton::Left) || self.prompt_open() {
+        if self.physical.drag_button != Some(MouseButton::Left) || self.prompt_open() {
             return;
         }
         let x = self.cursor.input().0 as f64;
@@ -1836,7 +1836,7 @@ impl Game<'_> {
         if self.settings.chat_links_prompt {
             self.open_screen_overlay("link_prompt", |game| {
                 game.keys.clear();
-                game.link_prompt = Some(url);
+                game.links.link = Some(url);
             });
         } else {
             super::packs::open_uri(&url);
@@ -1864,7 +1864,7 @@ impl Game<'_> {
         )
     }
     pub(super) fn draw_link_prompt(&self, batch: &mut HudBatch) {
-        let Some(url) = &self.link_prompt else {
+        let Some(url) = &self.links.link else {
             return;
         };
         horizon_client::widgets::cover_frame();
@@ -1891,7 +1891,7 @@ impl Game<'_> {
     }
     /// The prompt's answer: the link opens on yes; either way the screen underneath is back.
     pub(super) fn answer_link_prompt(&mut self, yes: bool) {
-        if let Some(url) = self.link_prompt.take()
+        if let Some(url) = self.links.link.take()
             && yes
         {
             super::packs::open_uri(&url);
@@ -1901,7 +1901,7 @@ impl Game<'_> {
         }
     }
     pub(super) fn link_prompt_click(&mut self) {
-        let Some(url) = self.link_prompt.clone() else {
+        let Some(url) = self.links.link.clone() else {
             return;
         };
         let pressed = self
@@ -2635,7 +2635,7 @@ impl Game<'_> {
     }
     /// F2: ScreenShot.grab into `screenshots/` with vanilla's file name.
     pub(super) fn take_screenshot(&mut self) -> Option<std::path::PathBuf> {
-        if self.screenshot_sequence.is_some() {
+        if self.capture.screenshot_sequence.is_some() {
             return None;
         }
         let dir = horizon_client::logging::player_dir().join("screenshots");

@@ -550,7 +550,7 @@ impl Game<'_> {
         self.pvp_legacy_look()
             && self.right
             && !pending_use
-            && (self.legacy_block_suppressed != Some(self.selected)
+            && (self.physical.legacy_block_suppressed != Some(self.selected)
                 || self.is_using_offhand_shield())
             && self.screen == Screen::Playing
             && self.sleeping.is_none()
@@ -581,7 +581,7 @@ impl Game<'_> {
     /// on the selected hotbar slot (e.g. after a block, entity, or non-shield item interaction
     /// consumed the click).
     pub(in crate::game) fn suppress_legacy_block(&mut self) {
-        self.legacy_block_suppressed = Some(self.selected);
+        self.physical.legacy_block_suppressed = Some(self.selected);
     }
 
     /// The frame's rain and snow columns: none where the level can't have weather; otherwise

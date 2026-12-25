@@ -50,7 +50,7 @@ impl Game<'_> {
         let held = shift.then(|| {
             horizon_client_input::modifiers::hold(
                 &mut self.modifiers,
-                &mut self.physical_keys,
+                &mut self.physical.keys,
                 KeyCode::ShiftLeft,
             )
         });
@@ -58,7 +58,7 @@ impl Game<'_> {
         if let Some(held) = held {
             horizon_client_input::modifiers::restore(
                 &mut self.modifiers,
-                &mut self.physical_keys,
+                &mut self.physical.keys,
                 held,
             );
         }
@@ -324,7 +324,7 @@ mod close_tests {
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.station = Some(Station::new_kind(Kind::Grindstone, [0, 64, 0]));
             game.set_screen(Screen::Inventory);
-            game.physical_keys.insert(KeyCode::KeyW);
+            game.physical.keys.insert(KeyCode::KeyW);
             let _ = game.key_pressed(KeyCode::Escape, KeyCode::Escape);
             assert_eq!(
                 game.screen,

@@ -436,7 +436,7 @@ impl Game<'_> {
             focus_navigation: self.pad_navigation_mode(),
             focused: self.focused,
             osk: self.pad_keyboard_captures(),
-            dialog: self.dialog_open() || self.code_of_conduct.is_some(),
+            dialog: self.dialog_open() || self.links.code_of_conduct.is_some(),
             enabled: self.settings.controller.enabled,
         }
     }
@@ -738,7 +738,7 @@ impl Game<'_> {
             self.pad.actions[button as usize].clear();
             return Ok(());
         }
-        if down && playing && !self.captured && self.focused {
+        if down && playing && !self.pointer.captured && self.focused {
             // Like a click into the window: take the pointer.
             self.capture(true);
         }
@@ -1164,7 +1164,7 @@ impl Game<'_> {
                 split("controller_disconnected.hint"),
             ),
         };
-        self.split_hud.notice.raise(notice);
+        self.split_view.hud.notice.raise(notice);
     }
 
     pub(super) fn pad_command(&mut self, words: &[&str]) -> Result<Value> {
@@ -1198,10 +1198,10 @@ impl Game<'_> {
                         "triggers": p.triggers, "ms": p.millis,
                     })),
                     "in_use": self.pad.in_use,
-                    "notice": self.split_hud.notice.showing().map(|(title, body)| {
+                    "notice": self.split_view.hud.notice.showing().map(|(title, body)| {
                         json!({ "title": title, "body": body })
                     }),
-                    "prompt": self.split_hud.asks(),
+                    "prompt": self.split_view.hud.asks(),
                     "menu": self.pad_menu_status(),
                     "radial": self.pad_radial_status(),
                     "guide": self.pad_guide_status(),

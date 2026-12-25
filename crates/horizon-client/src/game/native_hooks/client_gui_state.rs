@@ -82,7 +82,7 @@ impl Game<'_> {
         if self.screen != Screen::Mod {
             return None;
         }
-        let replaced = self.native_replaced_screen?;
+        let replaced = self.native_screen.replaced?;
         Some(mod_api::ScreenIdentity {
             id: replaced.id().to_owned(),
             menu: match replaced {

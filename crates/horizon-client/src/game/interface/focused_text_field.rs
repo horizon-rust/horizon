@@ -270,10 +270,10 @@ mod tests {
 
                 // A prompt over the screen keeps the box and the hook away.
                 game.screen = Screen::Social;
-                game.link_prompt = Some("https://example.com".into());
+                game.links.link = Some("https://example.com".into());
                 game.ime_commit("w");
                 assert_eq!(taken(), [""; 0]);
-                game.link_prompt = None;
+                game.links.link = None;
 
                 // The title's own field.
                 game.screen = Screen::Playing;

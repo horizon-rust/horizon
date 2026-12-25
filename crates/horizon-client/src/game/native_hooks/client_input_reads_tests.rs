@@ -46,7 +46,7 @@ mod tests {
             );
 
             // Default keyboard binding reads physical_keys.
-            game.physical_keys.insert(KeyCode::KeyW);
+            game.physical.keys.insert(KeyCode::KeyW);
             assert_eq!(
                 ClientInputClientHost::mapping_physical_down(game, "key.forward"),
                 Ok(Some(true))
@@ -58,15 +58,15 @@ mod tests {
                 ClientInputClientHost::mapping_physical_down(game, "key.forward"),
                 Ok(Some(false))
             );
-            game.physical_keys.insert(KeyCode::ArrowUp);
+            game.physical.keys.insert(KeyCode::ArrowUp);
             assert_eq!(
                 ClientInputClientHost::mapping_physical_down(game, "key.forward"),
                 Ok(Some(true))
             );
-            game.physical_keys.clear();
+            game.physical.keys.clear();
 
             // Mouse-bound mapping reads the raw button identity, including side and higher buttons.
-            game.raw_physical_buttons.insert(MouseButton::Left);
+            game.physical.raw_buttons.insert(MouseButton::Left);
             assert_eq!(
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(true))
@@ -79,7 +79,7 @@ mod tests {
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(false))
             );
-            game.raw_physical_buttons.insert(MouseButton::Back);
+            game.physical.raw_buttons.insert(MouseButton::Back);
             assert_eq!(
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(true))
@@ -91,7 +91,7 @@ mod tests {
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(false))
             );
-            game.raw_physical_buttons.insert(MouseButton::Other(5));
+            game.physical.raw_buttons.insert(MouseButton::Other(5));
             assert_eq!(
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(true))
@@ -103,9 +103,9 @@ mod tests {
 
             // A cancelled press (out of physical_keys) and inputs set aside
             // for the loading-overlay preview still read as physically held.
-            game.rejected_keys.insert(KeyCode::KeyW);
+            game.physical.rejected_keys.insert(KeyCode::KeyW);
             assert!(ScreensClientHost::is_key_down(game, "key.keyboard.w"));
-            game.rejected_keys.clear();
+            game.physical.rejected_keys.clear();
             game.pack_load.preview_input.keys.insert(KeyCode::KeyW);
             game.pack_load
                 .preview_input

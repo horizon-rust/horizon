@@ -75,7 +75,7 @@ impl Game<'_> {
             // the /list reply), however busy the machine, up to 15 s.
             let shown = self.remote.as_ref().map_or(0, |r| r.chat.len());
             let answered = shown > chat_at
-                || self.command_prompt.is_some()
+                || self.links.command.is_some()
                 || now - step_at > Duration::from_secs(15);
             match step {
                 0 if spawned_at.is_some()

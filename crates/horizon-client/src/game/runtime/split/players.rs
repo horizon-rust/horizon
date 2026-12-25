@@ -320,7 +320,7 @@ impl Split<'_> {
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case(&name))
             .cloned();
-        self.guests[i].game.split_auth = account.clone();
+        self.guests[i].game.split_view.auth = account.clone();
         if account.is_none() && horizon_client::split_profiles::valid_name(&name) {
             horizon_client::split_profiles::store::restore(&profiles, &name)?;
         }
@@ -571,7 +571,7 @@ impl Split<'_> {
         guest.window = Some(window);
         guest.world_renderer_ready = true;
         guest.keyboard_mouse = false;
-        guest.split_window = host.split_window;
+        guest.split_view.window = host.split_view.window;
         guest.apply_settings();
         // Its pad comes from the split (`route_pads`): it never opens the controllers itself.
         guest.pad.feed = Some(PadState::default());
@@ -588,7 +588,7 @@ impl Split<'_> {
             || (self.host.integrated.is_none() && self.host.remote.is_none());
         let before = self.guests.len();
         if p1_left {
-            self.host.split_hud.notice.clear();
+            self.host.split_view.hud.notice.clear();
         }
         for k in (0..self.guests.len()).rev() {
             let g = &mut self.guests[k];
@@ -604,7 +604,7 @@ impl Split<'_> {
                 .then(|| turned_away(&g.game))
                 .flatten();
             if let (true, Some(name), Some(why)) = (g.entered, &g.name, &why) {
-                self.host.split_hud.notice.raise(Notice::new(
+                self.host.split_view.hud.notice.raise(Notice::new(
                     NoticeId::PlayerLeft,
                     Priority::Attention,
                     horizon_client::lang::tr("horizon.splitscreen.could_not_stay", &[&name]),

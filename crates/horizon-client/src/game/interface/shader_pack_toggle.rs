@@ -360,7 +360,7 @@ mod toggle_tests {
             );
 
             // Captured, the press toggles and its mapping still runs.
-            game.captured = true;
+            game.pointer.captured = true;
             game.handle_window_event_inner(&Loop, mouse(ElementState::Pressed));
             assert!(
                 game.settings.horizon.shader_pack.is_empty(),

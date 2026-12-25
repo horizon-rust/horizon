@@ -270,9 +270,9 @@ mod client_screen_tests {
                 }))
                 .unwrap();
                 sample(game);
-                game.link_prompt = Some("https://example.com".into());
+                game.links.link = Some("https://example.com".into());
                 sample(game);
-                game.link_prompt = None;
+                game.links.link = None;
                 sample(game);
                 game.handle_packet(C::ClearDialog(horizon_protocol::packets::Empty))
                     .unwrap();
@@ -360,7 +360,7 @@ mod client_screen_tests {
             assert!(game.open_pause_screen());
             assert_eq!(game.screen, Screen::Paused);
             assert!(game.pause_menu, "PauseScreen(true) shows its buttons");
-            assert!(!game.captured, "the pointer is freed");
+            assert!(!game.pointer.captured, "the pointer is freed");
             assert!(
                 sent(&mut reader).is_empty(),
                 "the pause menu opens without telling the server"
@@ -486,10 +486,10 @@ mod client_screen_tests {
                 });
                 // A splitscreen player's pointer is let go without a window to ask.
                 game.keyboard_mouse = false;
-                game.captured = true;
+                game.pointer.captured = true;
                 assert!(!game.open_pause_screen());
                 assert_eq!(game.screen, Screen::Playing);
-                assert!(game.captured, "the kept screen keeps its pointer");
+                assert!(game.pointer.captured, "the kept screen keeps its pointer");
                 assert!(game.sign_editor().is_some());
                 assert!(sent(&mut reader).is_empty());
             });

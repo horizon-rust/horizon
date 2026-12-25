@@ -245,12 +245,12 @@ fn pad_number_actions_select_the_hotbar_as_their_keys_do() {
         // Second drain in the same tick must not consume the repeated Digit2 press.
         game.select_queued_hotbar();
         assert_eq!(game.selected, 6);
-        assert_eq!(game.physical_hotbar_presses.count(1), 1);
+        assert_eq!(game.hotbar.physical.count(1), 1);
         game.release_tick_targets();
         // Next tick consumes the retained repeat of Digit2.
         game.select_queued_hotbar();
         assert_eq!(game.selected, 1);
-        assert!(game.physical_hotbar_presses.is_empty());
+        assert!(game.hotbar.physical.is_empty());
         game.release_tick_targets();
 
         // Arrival order across sources: a mod click queued first does not override a physical
@@ -327,13 +327,13 @@ fn the_mouse_letting_go_leaves_what_the_pad_holds_and_back() {
         assert!(!game.left);
 
         // The other way round: the mouse button is physically down.
-        game.physical_buttons.insert(MouseButton::Right);
+        game.physical.buttons.insert(MouseButton::Right);
         game.mouse_mapping(MouseButton::Right, true, Source::Keyboard)
             .unwrap();
         pad_press(game, Button::LeftTrigger, "key.use");
         pad_release(game, Button::LeftTrigger);
         assert!(game.right, "the mouse still holds the use");
-        game.physical_buttons.remove(&MouseButton::Right);
+        game.physical.buttons.remove(&MouseButton::Right);
         game.mouse_mapping(MouseButton::Right, false, Source::Keyboard)
             .unwrap();
         assert!(!game.right);

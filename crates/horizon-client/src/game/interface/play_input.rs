@@ -125,7 +125,7 @@ impl Game<'_> {
     /// `KeyMapping.resetToggleKeys`: every toggle mapping up, and the latched sneak and sprint
     /// keys with it.
     pub(super) fn reset_toggle_keys(&mut self) {
-        self.agent_mouse_holds = [false; 2];
+        self.physical.agent_mouse_holds = [false; 2];
         for key in &mut self.toggles.0 {
             key.reset();
         }
@@ -161,7 +161,7 @@ impl Game<'_> {
         ];
         horizon_client_input::modifiers::reconcile(
             self.modifiers,
-            &mut self.physical_keys,
+            &mut self.physical.keys,
             &self.settings.keys,
             &mut self.toggles,
             [self.settings.toggle_crouch, self.settings.toggle_sprint],
@@ -197,22 +197,22 @@ impl Game<'_> {
         let (shift, control) = (self.modifiers.shift_key(), self.modifiers.control_key());
         if !shift {
             for key in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
-                self.physical_keys.remove(&key);
+                self.physical.keys.remove(&key);
             }
         }
         if !control {
             for key in [KeyCode::ControlLeft, KeyCode::ControlRight] {
-                self.physical_keys.remove(&key);
+                self.physical.keys.remove(&key);
             }
         }
         if !self.modifiers.alt_key() {
             for key in [KeyCode::AltLeft, KeyCode::AltRight] {
-                self.physical_keys.remove(&key);
+                self.physical.keys.remove(&key);
             }
         }
         if !self.modifiers.super_key() {
             for key in [KeyCode::SuperLeft, KeyCode::SuperRight] {
-                self.physical_keys.remove(&key);
+                self.physical.keys.remove(&key);
             }
         }
         for (slot, mapping, needs_toggle) in [
@@ -406,7 +406,7 @@ impl Game<'_> {
         if playing {
             self.toggles.screen_closed(options);
         } else {
-            self.agent_mouse_holds = [false; 2];
+            self.physical.agent_mouse_holds = [false; 2];
             self.toggles.screen_opened(options);
             // releaseAll lets go of keyDebugModifier too: a modifier held on a mouse
             // button whose release a sign, book or dialog then takes is not left down.
@@ -417,7 +417,7 @@ impl Game<'_> {
         self.left = self.toggles.is_down(2);
         self.right = self.toggles.is_down(3);
         if !self.right {
-            self.legacy_block_suppressed = None;
+            self.physical.legacy_block_suppressed = None;
         }
     }
     /// `MouseHandler.onScroll`: the hotbar (or the spectator menu) takes the wheel only when no
@@ -435,9 +435,9 @@ impl Game<'_> {
             scroll,
             steps,
             [
-                self.physical_buttons.contains(&MouseButton::Left),
-                self.physical_buttons.contains(&MouseButton::Middle),
-                self.physical_buttons.contains(&MouseButton::Right),
+                self.physical.buttons.contains(&MouseButton::Left),
+                self.physical.buttons.contains(&MouseButton::Middle),
+                self.physical.buttons.contains(&MouseButton::Right),
             ],
             [self.cursor.input().0, self.cursor.input().1],
             glfw_modifiers(self.modifiers),
@@ -470,7 +470,7 @@ impl Game<'_> {
             ) as usize;
             if next != self.selected {
                 self.selected = next;
-                self.legacy_block_suppressed = None;
+                self.physical.legacy_block_suppressed = None;
             }
         }
     }
@@ -507,10 +507,10 @@ impl Game<'_> {
     ) -> Result<()> {
         if let Some(slot) = mouse_hold_index(button) {
             if ![self.left, self.right][slot] {
-                self.agent_mouse_holds[slot] = false;
+                self.physical.agent_mouse_holds[slot] = false;
             }
             if source == Source::Agent {
-                self.agent_mouse_holds[slot] = pressed && self.sleeping.is_none();
+                self.physical.agent_mouse_holds[slot] = pressed && self.sleeping.is_none();
             }
         }
         if !pressed && self.mouse_mapping_held_elsewhere(button, source) {
@@ -536,11 +536,13 @@ impl Game<'_> {
 
     fn physical_input_holds(&self, mapping: std::result::Result<KeyCode, MouseButton>) -> bool {
         let keys = &self.settings.keys;
-        self.physical_buttons
+        self.physical
+            .buttons
             .iter()
             .any(|held| keys.translate_mouse_all(*held).contains(&mapping))
             || self
-                .physical_keys
+                .physical
+                .keys
                 .iter()
                 .any(|held| keys.translate_all(*held).contains(&mapping))
     }
@@ -559,10 +561,10 @@ impl Game<'_> {
         let held_elsewhere = [
             self.input_holds("key.sneak"),
             self.input_holds("key.sprint"),
-            self.agent_mouse_holds[0] || self.input_holds("key.attack"),
-            self.agent_mouse_holds[1] || self.input_holds("key.use"),
+            self.physical.agent_mouse_holds[0] || self.input_holds("key.attack"),
+            self.physical.agent_mouse_holds[1] || self.input_holds("key.use"),
         ];
-        release_export_modifiers(&mut self.modifiers, &self.physical_keys, &self.keys);
+        release_export_modifiers(&mut self.modifiers, &self.physical.keys, &self.keys);
         self.reconcile_export_mouse_buttons([held_elsewhere[2], held_elsewhere[3]]);
         for &mapping in released {
             if self.physical_input_holds(mapping) {
@@ -580,7 +582,7 @@ impl Game<'_> {
                 Some(3) => {
                     self.right &= self.toggles.is_down(3);
                     if !self.right {
-                        self.legacy_block_suppressed = None;
+                        self.physical.legacy_block_suppressed = None;
                     }
                 }
                 _ => {}
@@ -648,17 +650,17 @@ impl Game<'_> {
     /// press made.
     pub(super) fn key_press_canceled(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> bool {
         if !repeat {
-            self.rejected_keys.remove(&key);
+            self.physical.rejected_keys.remove(&key);
         }
         let name = horizon_client::keybinds::key_name(key);
         if !self.key_mapping_canceled(name, pressed) {
             return false;
         }
         if !repeat {
-            self.rejected_keys.insert(key);
+            self.physical.rejected_keys.insert(key);
         }
-        if self.rejected_keys.contains(&key) {
-            self.physical_keys.remove(&key);
+        if self.physical.rejected_keys.contains(&key) {
+            self.physical.keys.remove(&key);
         }
         true
     }

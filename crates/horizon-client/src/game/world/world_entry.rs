@@ -363,7 +363,7 @@ impl Game<'_> {
         if self.rest_loader.is_none() {
             return Ok(Some(entry));
         }
-        self.perf.world_opening();
+        self.performance.perf.world_opening();
         if self.title.is_none() {
             let saves = match std::env::current_dir() {
                 Ok(dir) => dir.join("saves"),

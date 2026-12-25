@@ -478,12 +478,12 @@ fn editor_overlays_dispatch_and_preserve_stock_interaction() {
                     Some(EditorOverlayView::Sign { lines, line: 1, .. }) if lines[0] == "XY"
                 ));
 
-                game.link_prompt = Some("https://example.com".into());
+                game.links.link = Some("https://example.com".into());
                 game.hud(SIZE);
                 wheel(game);
                 assert!(game.editor_overlay().is_none());
                 assert!(trace.lock().unwrap().events.is_empty());
-                game.link_prompt = None;
+                game.links.link = None;
 
                 game.pad_back().unwrap();
                 check_events(&trace, id, &["key"]);

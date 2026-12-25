@@ -667,7 +667,7 @@ impl Game<'_> {
     /// The pause menu's full-width rows above Options: Splitscreen's settings, then the pages
     /// crates registered for the pause menu (`horizon_hooks::pages`), by their title.
     fn pause_rows(&self) -> impl Iterator<Item = (&'static str, u8)> {
-        let split = self.options.split_guest || self.split_hud.menu;
+        let split = self.options.split_guest || self.split_view.hud.menu;
         let pages = horizon_hooks::pages::engine::all().iter().enumerate();
         let added = pages
             .filter(|(i, page)| {

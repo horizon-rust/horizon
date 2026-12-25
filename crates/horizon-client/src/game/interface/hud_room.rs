@@ -16,7 +16,7 @@ impl Game<'_> {
     pub(super) fn hud_clock(&self) -> Clock {
         let still = self.pause
             || self.clock.still()
-            || self.screenshot_sequence.is_some()
+            || self.capture.screenshot_sequence.is_some()
             || self.repro.recording_active()
             || self.repro.replaying();
         Clock::new(std::time::Instant::now(), still)

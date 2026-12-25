@@ -398,7 +398,7 @@ impl Game<'_> {
     /// player's badge in splitscreen with its name, and its own controller.
     fn controller_settings_context(&self) -> horizon_client::controller_ui::Context {
         let name = self.options.player_name();
-        let player = match &self.split_hud.badge {
+        let player = match &self.split_view.hud.badge {
             Some(badge) if *badge != name => format!("{badge} · {name}"),
             _ => name,
         };

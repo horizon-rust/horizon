@@ -168,8 +168,8 @@ impl Game<'_> {
         // A stale stock-inventory replacement identity must not carry into
         // the mount menu; `show_mount_menu` records a fresh one if the mount
         // screen itself is replaced.
-        if self.native_replaced_screen == Some(ReplacedScreen::Stock(Screen::Inventory)) {
-            self.native_replaced_screen = None;
+        if self.native_screen.replaced == Some(ReplacedScreen::Stock(Screen::Inventory)) {
+            self.native_screen.replaced = None;
         }
         let columns = columns.min(MAX_MOUNT_COLUMNS);
         self.mount_menu.open = Some(Open {

@@ -280,7 +280,7 @@ impl Game<'_> {
             });
             game.dialogs.waiting = None;
             game.keys.clear();
-            game.physical_keys.clear();
+            game.physical.keys.clear();
             game.left = false;
             game.right = false;
             game.capture(false);

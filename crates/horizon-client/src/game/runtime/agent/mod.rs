@@ -636,7 +636,7 @@ impl Game<'_> {
             "paused": self.pause,
             // Mouse movement turns the camera (`apply_mouse_look`): the real
             // pointer is grabbed, or an agent's `mouse-move` stands in for it.
-            "pointer_grabbed": self.captured || self.agent_pointer,
+            "pointer_grabbed": self.pointer.captured || self.agent_pointer,
             "player": player,
             "selected": self.selected + 1,
             "held": self.held().map(|s| self.stack_value(s)),
@@ -1071,7 +1071,7 @@ impl Game<'_> {
         if self.right {
             let _ = self.agent_mouse(MouseButton::Right, false);
         }
-        self.agent_mouse_holds = [false; 2];
+        self.physical.agent_mouse_holds = [false; 2];
     }
 
     /// Synthesize the pointer moving to GUI pixel (x, y) and a click there.

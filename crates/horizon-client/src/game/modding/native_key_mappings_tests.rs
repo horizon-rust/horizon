@@ -118,9 +118,9 @@ fn a_control_socket_key_counts_as_a_window_key() {
         // An overlay too.
         line(game, "key z tap");
         game.open_screen_overlay("link_prompt", |game| {
-            game.link_prompt = Some("https://example.com".into());
+            game.links.link = Some("https://example.com".into());
         });
-        game.link_prompt = None;
+        game.links.link = None;
         assert!(!click(game, "zoom"));
 
         // Shift + Z counts only with shift held; Z alone counts with it too.

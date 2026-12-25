@@ -223,13 +223,13 @@ impl Game<'_> {
             // A cancelled first press leaves `physical_keys` (gameplay must
             // not hold it) and a loading-overlay preview moves held keys
             // aside; both are still physically held until released.
-            self.physical_keys.contains(&code)
-                || self.rejected_keys.contains(&code)
+            self.physical.keys.contains(&code)
+                || self.physical.rejected_keys.contains(&code)
                 || self.pack_load.preview_input.keys.contains(&code)
         } else if let Some(button) = horizon_client::keybinds::mouse_button(key) {
             // Raw (pre-emulation) buttons, as for keys: a cancelled press
             // leaves `physical_buttons`, and the preview sets buttons aside.
-            self.raw_physical_buttons.contains(&button)
+            self.physical.raw_buttons.contains(&button)
                 || self.pack_load.preview_input.buttons.contains(&button)
         } else {
             false
@@ -247,11 +247,11 @@ mod tests {
         super::super::native_entity_refs::tests::with_client_game(|game| {
             use winit::keyboard::KeyCode;
 
-            game.physical_keys.insert(KeyCode::ShiftLeft);
+            game.physical.keys.insert(KeyCode::ShiftLeft);
             assert!(game.is_key_down("key.keyboard.left.shift"));
             assert!(!game.is_key_down("key.keyboard.right.shift"));
             assert!(!game.is_key_down("not-a-key"));
-            game.physical_keys.clear();
+            game.physical.keys.clear();
             assert!(!game.is_key_down("key.keyboard.left.shift"));
 
             let stack = EngineStack::new("minecraft:diamond", 5);

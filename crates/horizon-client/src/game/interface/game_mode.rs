@@ -699,23 +699,23 @@ mod tests {
         let mut abilities = PlayerAbilities::default();
         abilities.update_for_mode(1);
         game.acting_abilities = Some(abilities);
-        game.link_prompt = Some("https://example.invalid/".into());
+        game.links.link = Some("https://example.invalid/".into());
         let _ = game.tick();
         assert!(game.screen == Screen::Inventory, "no swap under a prompt");
-        game.link_prompt = None;
+        game.links.link = None;
         let _ = game.tick();
         assert!(
             game.screen == Screen::Creative,
             "the bare inventory swaps once the prompt closes"
         );
         game.acting_abilities.as_mut().unwrap().instabuild = false;
-        game.link_prompt = Some("https://example.invalid/".into());
+        game.links.link = Some("https://example.invalid/".into());
         let _ = game.tick();
         assert!(
             game.screen == Screen::Creative,
             "no swap back under a prompt"
         );
-        game.link_prompt = None;
+        game.links.link = None;
         let _ = game.tick();
         assert!(game.screen == Screen::Inventory);
     }

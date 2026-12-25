@@ -354,7 +354,7 @@ impl Game<'_> {
     /// so what is held is released (`KeyMapping.releaseAll`).
     pub(super) fn spawn_pack_reload(&mut self, kind: ReloadKind) -> std::io::Result<()> {
         self.keys.clear();
-        self.physical_keys.clear();
+        self.physical.keys.clear();
         self.left = false;
         self.right = false;
         let vanilla = self.vanilla_root();

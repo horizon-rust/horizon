@@ -703,8 +703,8 @@ impl Game<'_> {
         if self.export.is_some()
             || self.native_export.pending.is_some()
             || self.native_export.ending
-            || self.screenshot_sequence.is_some()
-            || self.pending_screenshot.is_some()
+            || self.capture.screenshot_sequence.is_some()
+            || self.capture.screenshot.is_some()
             || self.repro.replaying()
             || self.tick_script.playing()
         {

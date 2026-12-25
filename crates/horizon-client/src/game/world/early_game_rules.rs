@@ -8,7 +8,7 @@ impl Game<'_> {
         request: super::world_loading::WorldRequest,
     ) -> crate::Result<PreparedWorld> {
         self.join_world_rest()?;
-        self.perf.world_opening();
+        self.performance.perf.world_opening();
         let prepared = request.prepare(
             &self.res,
             &self.pack,

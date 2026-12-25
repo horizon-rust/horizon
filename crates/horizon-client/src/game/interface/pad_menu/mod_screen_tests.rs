@@ -331,7 +331,7 @@ fn a_controller_reaches_a_mod_screens_hooks_as_the_mouse_and_keyboard_do() {
         (
             "the pad's press that closed the screen",
             |game, _, row| {
-                game.native_mod_screen = Some(PROBE.into());
+                game.native_screen.screen = Some(PROBE.into());
                 game.screen = Screen::Mod;
                 game.pad_pointer_button(&NoEventLoop, false, true);
                 game.close_mod_screen();
@@ -356,7 +356,7 @@ fn a_controller_reaches_a_mod_screens_hooks_as_the_mouse_and_keyboard_do() {
                 )
                 .unwrap(),
             );
-            game.native_mod_screen = Some(PROBE.into());
+            game.native_screen.screen = Some(PROBE.into());
             game.screen = Screen::Mod;
             probe.take();
             for (row, act, expected) in rows {

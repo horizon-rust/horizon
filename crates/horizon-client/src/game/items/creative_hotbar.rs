@@ -16,7 +16,7 @@ impl Game<'_> {
     /// Whether the key bound to `mapping` is held, or the controller button bound to it.
     pub(super) fn mapped_key_down(&self, mapping: &str) -> bool {
         keybinds::key_code(self.settings.keys.get(mapping))
-            .is_some_and(|k| self.physical_keys.contains(&k))
+            .is_some_and(|k| self.physical.keys.contains(&k))
             || self.input_holds(mapping)
     }
 
