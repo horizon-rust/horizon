@@ -823,3 +823,63 @@ fn block_command_loads_only_the_name_and_lock_the_entity_supports() {
         }
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn command_copy_limits_base_containers_and_shelves() {
+    with_game(|game| {
+        assert!(game.run_command(
+            r#"setblock 8 200 4 chest{Items:[{Slot:0b,id:"minecraft:stone",count:99}]}"#
+        ));
+        for block in [
+            "chest",
+            "trapped_chest",
+            "barrel",
+            "shulker_box",
+            "dispenser",
+            "dropper",
+            "crafter",
+            "brewing_stand",
+            "oak_shelf",
+        ] {
+            assert!(game.run_command(&format!("setblock 4 200 4 {block}")));
+            assert!(game.run_command(
+                "item replace block 4 200 4 container.0 from block 8 200 4 container.0"
+            ));
+            let stored = game.slot_get(&Slot::Block([4, 200, 4], 0)).unwrap();
+            assert_eq!(stored.count, 64, "{block}");
+        }
+        assert_eq!(
+            game.slot_get(&Slot::Block([8, 200, 4], 0)).unwrap().count,
+            99
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn shelf_command_writes_post_an_activation_per_set_changed() {
+    use crate::game::sculk::TEST_POSTED_EVENTS;
+    with_game(|game| {
+        assert!(game.run_command("setblock 4 200 4 oak_shelf"));
+        let insert = r#"loot insert 4 200 4 loot {"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#;
+        // An empty slot calls setItem then blockDistribute's setChanged.
+        // Merging grows the existing stack and only calls the latter.
+        for (command, expected) in [
+            (insert, 2),
+            (insert, 1),
+            ("item replace block 4 200 4 container.0 with coal", 1),
+        ] {
+            TEST_POSTED_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
+            assert!(game.run_command(command));
+            let events = TEST_POSTED_EVENTS.with(|events| events.borrow_mut().take().unwrap());
+            let activations = events
+                .iter()
+                .filter(|(event, pos, _)| {
+                    *event == "minecraft:block_activate" && *pos == [4.5, 200.5, 4.5]
+                })
+                .count();
+            assert_eq!(activations, expected, "{command}");
+        }
+    });
+}

@@ -626,11 +626,7 @@ impl Game<'_> {
                     }
                     match self.slot_get(s) {
                         None => {
-                            if self.provenance_on() {
-                                self.slot_set_minted_by_command(s, Some(left.clone()), None);
-                            } else {
-                                self.slot_set(s, Some(left.clone()));
-                            }
+                            self.slot_set_minted_by_command(s, Some(left.clone()), None);
                             placed = true;
                             left.count = 0;
                             break;
@@ -667,7 +663,9 @@ impl Game<'_> {
                 if placed {
                     // LootCommand.blockDistribute calls setChanged after each
                     // inserted drop, even when setItem itself did not.
-                    self.container_changed_at((p[0], p[1], p[2]));
+                    let key = (p[0], p[1], p[2]);
+                    self.container_changed_at(key);
+                    self.post_shelf_activation(key);
                     used.push(d.clone());
                 }
             }

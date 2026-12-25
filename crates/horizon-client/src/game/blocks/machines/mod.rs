@@ -962,20 +962,22 @@ impl Game<'_> {
         }
         for &(pos, _) in &view.parts {
             self.container_changed(pos);
-            // `ShelfBlockEntity.setChanged()` (the no-argument override posts
-            // `BLOCK_ACTIVATE`): a container writing a shelf's slot is heard.
-            if matches!(
-                self.world.block_entities.get(&pos),
-                Some(BlockEntity::Shelf(_))
-            ) {
-                let state = self.world.block(pos.0, pos.1, pos.2);
-                self.post_block_game_event(
-                    "minecraft:block_activate",
-                    [pos.0, pos.1, pos.2],
-                    None,
-                    Some(state),
-                );
-            }
+            self.post_shelf_activation(pos);
+        }
+    }
+    /// `ShelfBlockEntity.setChanged` posts BLOCK_ACTIVATE for the no-argument call.
+    pub(super) fn post_shelf_activation(&mut self, pos: Pos) {
+        if matches!(
+            self.world.block_entities.get(&pos),
+            Some(BlockEntity::Shelf(_))
+        ) {
+            let state = self.world.block(pos.0, pos.1, pos.2);
+            self.post_block_game_event(
+                "minecraft:block_activate",
+                [pos.0, pos.1, pos.2],
+                None,
+                Some(state),
+            );
         }
     }
     pub(super) fn notify_contents_changed(&mut self, pos: Pos) {

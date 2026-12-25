@@ -1,0 +1,3 @@
+horizon-client game::commands::items::ender_mint_tests::a_chest_command_mint_records_the_capped_count lib daily resources
+horizon-client game::commands::terrain_cmds::loot_slot_tests::command_copy_limits_base_containers_and_shelves lib daily resources
+horizon-client game::commands::terrain_cmds::loot_slot_tests::shelf_command_writes_post_an_activation_per_set_changed lib daily resources
