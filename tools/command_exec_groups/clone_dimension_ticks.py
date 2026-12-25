@@ -10,7 +10,7 @@ def cases(cmd, setup):
     The player waits in the Nether, so that its chunk runs its ticks."""
     x0, y0, z0 = 9248, 250, 3232
     over, nether = 'execute in minecraft:overworld', 'execute in minecraft:the_nether'
-    lamp = 'minecraft:redstone_lamp[lit=true]'
+    lamp, off = 'minecraft:redstone_lamp[lit=true]', 'minecraft:redstone_lamp[lit=false]'
     source, still = f'{x0 + 4} {y0} {z0 + 4}', f'{x0 + 10} {y0} {z0 + 4}'
     copy, still_copy = f'{x0 + 4} {y0} {z0 + 9}', f'{x0 + 10} {y0} {z0 + 9}'
     chunk = {'op': 'wait_chunks', 'chunks': [[x0 >> 4, z0 >> 4]]}
@@ -22,9 +22,11 @@ def cases(cmd, setup):
            cmd(f'/{over} run clone {source} {source} {copy}', expect_result=1),
            cmd(f'/{over} run clone {source} {source} to minecraft:the_nether {copy}', expect_result=1),
            cmd(f'/{over} run clone {still} {still} to minecraft:the_nether {still_copy}', expect_result=1)]
-    reads = [cmd(f'/{over} if block {source} {lamp}'), cmd(f'/{over} if block {copy} {lamp}'),
-             cmd(f'/{nether} if block {copy} {lamp}'), cmd(f'/{nether} if block {still_copy} {lamp}')]
-    ops += [*reads, {'op': 'tick', 'n': 10}, *reads]
+    scheduled = [(over, source), (over, copy), (nether, copy)]
+    ops += [cmd(f'/{at} if block {pos} {lamp}', expect_result=1) for at, pos in [*scheduled, (nether, still_copy)]]
+    ops.append({'op': 'tick', 'n': 10})
+    ops += [cmd(f'/{at} if block {pos} {off}', expect_result=1) for at, pos in scheduled]
+    ops.append(cmd(f'/{nether} if block {still_copy} {lamp}', expect_result=1))
     clear = f'fill {x0} {y0} {z0} {x0 + 15} {y0} {z0 + 15} air'
     return ops + setup(f'/{over} run {clear}', f'/{nether} run {clear}', f'/{over} run tp @s 8.5 230 8.5 0 0',
                        f'/{over} run forceload remove {x0} {z0}')
