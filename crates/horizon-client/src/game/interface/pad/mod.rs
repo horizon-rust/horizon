@@ -434,12 +434,15 @@ impl Game<'_> {
     }
 
     fn pad_context(&self) -> Context {
+        let screen = self.key_screen();
         Context {
-            screen: self.key_screen(),
+            screen,
             inventory: matches!(self.screen, Screen::Inventory | Screen::Creative),
             focus_navigation: self.pad_navigation_mode(),
             focused: self.focused,
-            osk: self.pad_keyboard_captures(),
+            // A server close can leave the old screen's keyboard up until pad_menu_frame.
+            // Its cleanup must not cancel the inventory handoff again on the next poll.
+            osk: self.pad_keyboard_captures() && self.pad.menu.osk_screen == screen,
             dialog: self.dialog_open() || self.code_of_conduct.is_some(),
             enabled: self.settings.controller.enabled,
         }
