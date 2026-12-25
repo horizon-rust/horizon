@@ -68,15 +68,23 @@ pub(crate) fn side_by_side<I: Sync, T: Send>(
         }
     };
     let mut done = std::thread::scope(|scope| {
-        let threads = (0..reader_count().min(items.len()))
-            .map(|_| {
-                std::thread::Builder::new()
-                    .name("source reader".to_owned())
-                    .stack_size(READER_STACK)
-                    .spawn_scoped(scope, worker)
-                    .map_err(|e| format!("a source reader: {e}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut threads = Vec::new();
+        for _ in 0..reader_count().min(items.len()) {
+            let reader = std::thread::Builder::new()
+                .name("source reader".to_owned())
+                .stack_size(READER_STACK)
+                .spawn_scoped(scope, worker);
+            match reader {
+                Ok(thread) => threads.push(thread),
+                Err(error) => {
+                    // Joined here: the scope would panic over a reader's panic and lose the error.
+                    for thread in threads {
+                        let _ = thread.join();
+                    }
+                    return Err(format!("a source reader: {error}"));
+                }
+            }
+        }
         let mut done = Vec::with_capacity(items.len());
         for thread in threads {
             match thread.join() {

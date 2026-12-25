@@ -1,27 +1,38 @@
 //! A source with its function bodies emptied: what a reader of declarations parses.
 
-/// `source` with the body of every `fn` as `{}`. A trait keeps its default bodies, which its uses
-/// are read from, and a `const` or `static` its value. Lines move: spans into the result aren't
+/// `source` with the body of every declared `fn` as `{}`. A trait keeps its default bodies, which its
+/// uses are read from. A type, a value or a macro call is kept whole, with any `fn` inside it. Lines move: spans into the result aren't
 /// spans into the file. An error in a body goes unseen; the compiler reports it.
 pub(crate) fn outline(source: &str) -> String {
     let mut out = String::with_capacity(source.len() / 2);
     let (mut at, mut copied) = (0, 0);
     while at < source.len() {
         let end = token_end(source, at);
-        let word = &source[at..end];
-        at = end;
-        if !matches!(word, "fn" | "trait") || !names_an_item(source, end) {
-            continue;
-        }
-        let Some((open, close)) = body(source, end) else {
+        let body = match &source[at..end] {
+            "(" | "[" | "{" => {
+                at = group_end(source, at);
+                continue;
+            }
+            "fn" | "trait" | "mod" if !names_an_item(source, end) => None,
+            "fn" | "trait" | "mod" | "impl" => body(source, end),
+            "extern" => foreign_items(source, end),
+            _ => None,
+        };
+        let Some((open, close)) = body else {
+            at = end;
             continue;
         };
-        if word == "fn" {
-            out.push_str(&source[copied..open]);
-            out.push_str("{}");
-            copied = close;
-        }
-        at = close;
+        at = match &source[at..end] {
+            "fn" => {
+                out.push_str(&source[copied..open]);
+                out.push_str("{}");
+                copied = close;
+                close
+            }
+            "trait" => close,
+            // What this body holds is declared too.
+            _ => open + 1,
+        };
     }
     out.push_str(&source[copied..]);
     out
@@ -57,13 +68,24 @@ fn body(source: &str, mut at: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// The end of the braces that open at `at`.
+/// The braces of an `extern` block, whose ABI may follow at `at`; none for an `extern "C" fn`.
+fn foreign_items(source: &str, at: usize) -> Option<(usize, usize)> {
+    let mut open = significant(source, at);
+    if source[open..].starts_with(['"', 'r']) {
+        open = significant(source, token_end(source, open));
+    }
+    source[open..]
+        .starts_with('{')
+        .then(|| (open, group_end(source, open)))
+}
+
+/// The end of the group that opens at `at`.
 fn group_end(source: &str, mut at: usize) -> usize {
     let mut depth = 0_usize;
     while at < source.len() {
         match source.as_bytes()[at] {
-            b'{' => depth += 1,
-            b'}' => depth -= 1,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
             _ => {}
         }
         at = token_end(source, at);
@@ -88,8 +110,14 @@ fn significant(source: &str, mut at: usize) -> usize {
     }
 }
 
-fn is_word_char(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+/// Whether `c` may go on a name. Past ASCII that is all but Rust's white space: a name may hold
+/// marks that aren't alphanumeric.
+pub(crate) fn is_word_char(c: char) -> bool {
+    if c.is_ascii() {
+        c == '_' || c.is_ascii_alphanumeric()
+    } else {
+        !c.is_whitespace() && !matches!(c, '\u{200e}' | '\u{200f}')
+    }
 }
 
 /// The end of what starts at `at`: a comment, a literal, a word (`r#fn` is one), or one character.
@@ -226,6 +254,19 @@ mod tests {
                 "macro_rules! m { ($n:ident) => { fn $n() { x } } }",
                 "macro_rules! m { ($n:ident) => { fn $n() { x } } }",
             ),
+            (
+                "type C = [u8; { const fn n() -> usize { 4 } n() }]; fn f() { x }",
+                "type C = [u8; { const fn n() -> usize { 4 } n() }]; fn f() {}",
+            ),
+            (
+                "const C: u8 = { fn n() -> u8 { 4 } n() }; m!(fn a() { b });",
+                "const C: u8 = { fn n() -> u8 { 4 } n() }; m!(fn a() { b });",
+            ),
+            (
+                "mod a { impl<T> B for C<{ N }> { fn d() { e } } } extern \"C\" fn f() { g }",
+                "mod a { impl<T> B for C<{ N }> { fn d() {} } } extern \"C\" fn f() {}",
+            ),
+            ("fn q\u{301}fn() { x }", "fn q\u{301}fn() {}"),
             (
                 "fn é() { 'é'; \"é\" } const T: u8 = { 1 };",
                 "fn é() {} const T: u8 = { 1 };",

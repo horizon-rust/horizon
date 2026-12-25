@@ -1,5 +1,5 @@
 //! Physical game areas share one logical module scope; compiler and source tools use this list.
-use crate::catalog::Catalog;
+use crate::{catalog::Catalog, outline::is_word_char};
 use std::{cell::RefCell, collections::HashMap, fs, path::Path, rc::Rc};
 
 pub(crate) const INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/game_modules.rs\"));";
@@ -156,8 +156,10 @@ pub(crate) fn parse_outline(path: &Path, source: &str) -> Result<syn::File, Stri
 /// `#[cfg(test)]` one. A comment or a string that looks like one only costs a parse.
 fn may_shape_the_walk(source: &str) -> bool {
     let after = |at: usize, word: &str| source[at + word.len()..].trim_start();
-    let word_starts = |at: usize| !source[..at].ends_with(is_ident_char);
-    source.contains("#!")
+    let word_starts = |at: usize| !source[..at].ends_with(is_word_char);
+    source
+        .match_indices('#')
+        .any(|(at, hash)| after(at, hash).starts_with(['!', '/']))
         || source
             .match_indices("include")
             .any(|(at, word)| word_starts(at) && after(at, word).starts_with(['!', '/']))
@@ -166,15 +168,11 @@ fn may_shape_the_walk(source: &str) -> bool {
         })
 }
 
-fn is_ident_char(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
-}
-
 /// Whether `rest`, the text after a `mod`, goes on as a declaration (or with a comment that may
 /// hide one).
 fn names_a_module(rest: &str) -> bool {
     let name = rest.strip_prefix("r#").unwrap_or(rest);
-    let end = name.trim_start_matches(is_ident_char);
+    let end = name.trim_start_matches(is_word_char);
     rest.starts_with('/')
         || (end.len() < name.len() && end.trim_start().starts_with([';', '{', '/']))
 }
@@ -222,6 +220,9 @@ mod tests {
             "include!(\"a.rs\");",
             "include !(\"a.rs\");",
             "#![cfg(test)]\nfn f() {}",
+            "# ![cfg(test)]\nfn f() {}",
+            "# /* c */ ![cfg(test)]\nfn f() {}",
+            "#[path = \"child.rs\"] mod q\u{301};",
         ] {
             assert!(may_shape_the_walk(declaring), "{declaring}");
         }

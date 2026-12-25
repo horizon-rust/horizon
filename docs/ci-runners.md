@@ -106,7 +106,7 @@ or the event excludes that part. A failed or cancelled `verify-scope` fails `ver
 
 The sizes came from those lines and the step times of 39 pull requests' runs on 2026-11-20. A size halved halves a
 minute's price (Blacksmith bills by vCPU, 2 vCPU and 8 GB at a time; 4 vCPU has 16 GB, 8 vCPU 32 GB), and only the
-compiles in a part slow down on fewer cores. The sticky disks' keys don't name the size, so a resized part keeps its
+compiles in a part, and the mod API generator, slow down on fewer cores. The sticky disks' keys don't name the size, so a resized part keeps its
 build folder.
 
 Each Linux Rust job keeps its Cargo build folder between runs on a Blacksmith sticky disk, as the VPS keeps its own
