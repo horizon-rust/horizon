@@ -2697,9 +2697,26 @@ impl Accounts {
         }
     }
 
-    /// Sign out: the secrets leave the keychain, the account the list.
-    pub fn remove(&mut self, store: &dyn SecretStore, uuid: &str) -> Result<(), String> {
+    /// Sign out: the secrets leave the keychain, the account `accounts.json` as it is once the
+    /// accounts' lock is ours, so a sign-in or sign-out made during the wait stays. Returns the
+    /// list as saved. Waits for the lock: call off the UI thread.
+    pub fn sign_out(store: &dyn SecretStore, uuid: &str) -> Result<Self, String> {
+        Self::sign_out_from(store, uuid, &Self::path())
+    }
+    pub(crate) fn sign_out_from(
+        store: &dyn SecretStore,
+        uuid: &str,
+        path: &Path,
+    ) -> Result<Self, String> {
         let _operation = session::lock(store)?;
+        let mut accounts = Self::load_from(path);
+        accounts.remove(store, uuid)?;
+        accounts.save_to(path)?;
+        Ok(accounts)
+    }
+
+    /// [`Self::sign_out`]'s change to the list; the caller holds the accounts' lock.
+    fn remove(&mut self, store: &dyn SecretStore, uuid: &str) -> Result<(), String> {
         store.delete(uuid)?;
         self.accounts.retain(|a| a.uuid != uuid);
         if self.selected.as_deref() == Some(uuid) {

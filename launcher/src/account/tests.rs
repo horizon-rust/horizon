@@ -3001,7 +3001,14 @@ fn expiry_is_refreshable_and_a_missing_credential_needs_sign_in() {
 #[test]
 fn refresh_serializes_with_sign_out_and_cannot_restore_a_deleted_credential() {
     let store = Arc::new(MemoryStore::default());
-    let mut accounts = signed_in(&store, &secrets("old-minecraft", true));
+    let dir = std::env::temp_dir().join(format!(
+        "horizon-launcher-refresh-sign-out-{}",
+        std::process::id()
+    ));
+    let file = dir.join("accounts.json");
+    signed_in(&store, &secrets("old-minecraft", true))
+        .save_to(&file)
+        .unwrap();
     let (_, ep) = mock(|_| {});
     let refresh_store = store.clone();
     let refresh = std::thread::spawn(move || {
@@ -3013,9 +3020,59 @@ fn refresh_serializes_with_sign_out_and_cannot_restore_a_deleted_credential() {
             &nowhere(),
         )
     });
-    accounts.remove(&*store, UUID).unwrap();
+    Accounts::sign_out_from(&*store, UUID, &file).unwrap();
     let _ = refresh.join().unwrap();
     assert!(store.get(UUID).unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two sign-outs that both wait behind another account operation: both accounts are gone after,
+/// and the one that plays still does.
+#[test]
+fn sign_outs_waiting_on_the_lock_do_not_undo_each_other() {
+    let store = Arc::new(MemoryStore::default());
+    let dir = std::env::temp_dir().join(format!(
+        "horizon-launcher-two-sign-outs-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("accounts.json");
+    let mut accounts = signed_in(&store, &secrets("mc-token", true));
+    for uuid in ["first", "second"] {
+        store.set(uuid, "{}").unwrap();
+        accounts.accounts.push(Account {
+            uuid: uuid.into(),
+            ..notch()
+        });
+    }
+    accounts.save_to(&file).unwrap();
+
+    let holding = session::lock(&*store).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for uuid in ["first", "second"] {
+        let (tx, store, file) = (tx.clone(), store.clone(), file.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Accounts::sign_out_from(&*store, uuid, &file).map(|_| ()));
+        });
+    }
+    // Long enough for both to reach the lock.
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(500)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "a sign-out waits for the operation before it"
+    );
+    drop(holding);
+    for _ in 0..2 {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+    }
+
+    let saved = Accounts::load_from(&file);
+    let uuids: Vec<&str> = saved.accounts.iter().map(|a| a.uuid.as_str()).collect();
+    assert_eq!(uuids, [UUID]);
+    assert_eq!(saved.selected.as_deref(), Some(UUID));
+    assert_eq!(store.get("first").unwrap(), None);
+    assert_eq!(store.get("second").unwrap(), None);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A keyring that names an account lock file, as the system's does; what it keeps is in a file,
