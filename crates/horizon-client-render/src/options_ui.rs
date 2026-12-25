@@ -2054,6 +2054,7 @@ impl Default for OptionsUi {
             settings_search,
             native_box: None,
             native_typed: false,
+            native_drag: false,
             mod_browser: Default::default(),
             mod_project: String::new(),
             mods_note: None,
