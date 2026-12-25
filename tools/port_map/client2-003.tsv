@@ -100,5 +100,5 @@ CustomFeatureRenderer.buildGroup	skip:other		feature pass plumbing; Horizon has 
 FeatureRenderDispatcher.<init>	skip:other		feature dispatcher set-up; Horizon has no feature dispatcher
 FeatureRenderDispatcher.prepareFrame	skip:other		feature dispatcher; the frame's draw order is fixed in Renderer::draw_frame
 FeatureRenderDispatcher.prepareFrameWithContext	skip:other		feature dispatcher; the frame's draw order is fixed in Renderer::draw_frame
-FeatureRenderDispatcher.renderAllFeatures	port	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	draws the frame's passes; gap: minor: the order is fixed, not taken from a feature list
+FeatureRenderDispatcher.renderAllFeatures	port	crates/horizon-client-render/src/gfx/frame/world/chain.rs::Renderer::record_world_passes	draws the frame's passes; gap: minor: the order is fixed, not taken from a feature list
 FeatureRenderDispatcher.PhaseSubmitGrouper	skip:other		groups feature submissions per phase for vanilla's dispatcher; Horizon submits in fixed passes

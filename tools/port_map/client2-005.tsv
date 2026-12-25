@@ -8,15 +8,15 @@ OitRenderPassProvider.createRenderPass	inline	crates/horizon-client-render/src/g
 OitRenderPassProvider.createDepthBoundsPass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run_stages	DepthBounds arm: the bounds target cleared to -MAX as the colour, the world depth read only
 OitRenderPassProvider.createTransmittancePass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run_stages	Transmittance arm: the two coefficient targets cleared, the bounds texture bound as the sampler
 OitRenderPassProvider.createAccumulatePass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run_stages	Accumulate arm: the accumulation target cleared to transparent, the world depth read only
-PreparedRenderType.drawFromBufferOit	inline	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	the draw closure runs once per stage: flat draws take oit.flat, the rest oit.terrain
-PreparedRenderType.draw	inline	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	gap: minor: the frame passes issue indexed draws; RenderSetup scissor not seen
+PreparedRenderType.drawFromBufferOit	inline	crates/horizon-client-render/src/gfx/frame/world/translucent.rs::Renderer::record_oit	the draw closure runs once per stage: flat draws take oit.flat, the rest oit.terrain
+PreparedRenderType.draw	inline	crates/horizon-client-render/src/gfx/frame/world/chain.rs::Renderer::record_world_passes	gap: minor: the frame passes issue indexed draws; RenderSetup scissor not seen
 RenderSetup.toString	skip:debug
-RenderSetup.prepareTextures	inline	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	overlay and lightmap samplers are bound per pass in gfx/
+RenderSetup.prepareTextures	inline	crates/horizon-client-render/src/gfx/frame/world/chain.rs::Renderer::record_world_passes	overlay and lightmap samplers are bound per pass in gfx/
 RenderSetup.RenderSetupBuilder.withTexture	skip:java		builder
 RenderSetup.RenderSetupBuilder.setOutline	skip:java		builder setter; outline behaviour is in gfx/entity_outline.rs
 RenderSetup.RenderSetupBuilder.createRenderSetup	skip:java		builder
 RenderType.calculateHasBlending	skip:other		blend flag from the pipeline colour targets; Horizon picks blend per pipeline in gfx.rs
-RenderType.prepare	inline	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	gap: minor: texture and overlay/lightmap binding folded into the frame passes
+RenderType.prepare	inline	crates/horizon-client-render/src/gfx/frame/world/chain.rs::Renderer::record_world_passes	gap: minor: texture and overlay/lightmap binding folded into the frame passes
 RenderType.writeDynamicTransforms	inline	crates/horizon-client-render/src/gfx/frame/projection.rs::Renderer::project_frame	gap: minor: no per-render-type layering offset found (only perspective layering scale)
 RenderTypes.createMovingBlockSetup	inline	crates/horizon-client/src/game/blocks/moving_pistons.rs::Game::moving_piston_geometry	block atlas and lightmap for moving blocks; gap: minor: crumbling and outline flags not checked here
 RenderTypes.breezeWind	inline	crates/horizon-client/src/mobs/render.rs::layers	the breeze's wind layer scrolls by 0.02 of the texture a tick (scroll_offset, scroll_u)

@@ -54,13 +54,13 @@ ShaderManager.PostChainCache.close	skip:other		releases post chains; Horizon has
 Sheets.chooseSprite	port	crates/horizon-client-render/src/block_entity_render.rs::classify	gap: minor: the Christmas chest texture is picked outside this fn (block_entity_render.rs extended_christmas)
 SkyRenderer.<init>	inline	crates/horizon-client-render/src/gfx/pack_sky.rs::PackSky::new	gap: minor: builds the disc, sunset fan, stars and void up front; sun and moon quads are built per frame in game.rs celestial_geometry
 SkyRenderer.extractRenderState	port	crates/horizon-client-render/src/environment.rs::Environment::sample	gap: minor: the End flash state is read in game/world/end.rs (end_flash_sky)
-SkyRenderer.render	port	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	sky and dark-disc flags come from the frame; a deferred sky draws after terrain
+SkyRenderer.render	port	crates/horizon-client-render/src/gfx/frame/world/sky.rs::Renderer::begin_world_pass	sky and dark-disc flags come from the frame; a deferred sky draws after terrain
 SkyRenderer.renderSkyDisc	port	crates/horizon-client-render/src/gfx/pack_sky.rs::disc	top sky disc fan, sky colour from PackSky::prepare
-SkyRenderer.renderDarkDisc	inline	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	dark disc pipeline (fs_dark_disc) drawn when frame.dark_disc is set
+SkyRenderer.renderDarkDisc	inline	crates/horizon-client-render/src/gfx/frame/world/sky.rs::Renderer::begin_world_pass	dark disc pipeline (fs_dark_disc) drawn when frame.dark_disc is set
 SkyRenderer.renderSun	port	crates/horizon-client/src/game/interface/frame_geometry.rs::Game::celestial_geometry	sun body at size 30 on the sun angle, faded by rain (alpha 1-rain)
 SkyRenderer.renderMoon	port	crates/horizon-client/src/game/interface/frame_geometry.rs::Game::celestial_geometry	moon body at size 20 on the moon angle with the sprite of sky.moon_phase, faded by rain
 SkyRenderer.applyCelestialBodyTransform	inline	crates/horizon-client/src/game/interface/frame_geometry.rs::Game::celestial_geometry	the frame closure: rotate Y -90 then X by the body's angle, the quad at height 100 scaled by the body's size folded into its corners
-SkyRenderer.drawCelestialBody	inline	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	draws the body quads with the celestial pipeline
+SkyRenderer.drawCelestialBody	inline	crates/horizon-client-render/src/gfx/frame/world/sky.rs::Renderer::begin_world_pass	draws the body quads with the celestial pipeline
 SkyRenderer.renderSunriseAndSunset	port	crates/horizon-client-render/src/gfx/pack_sky.rs::PackSky::prepare	sunset fan turned to the sun's horizon and its alpha uploaded as sunrise
 SkyRenderer.renderEndSky	port	crates/horizon-client-render/src/gfx/end_sky.rs::EndSky::draw	End sky cube
 SkyRenderer.buildSunriseFan	port	crates/horizon-client-render/src/gfx/pack_sky.rs::PackSky::new	gap: minor: a unit 16-segment fan; the 120 and -40 block shape is not built here
@@ -120,7 +120,7 @@ SubmitNodeStorage.submitCrumblingOverlay	skip:other		submit wrapper; see SubmitN
 SubmitNodeStorage.submitBlockModel	skip:other		submit wrapper; see SubmitNodeCollection.submitBlockModel
 SubmitNodeStorage.submitShapeOutline	skip:other		submit wrapper; see SubmitNodeCollection.submitShapeOutline
 SubmitNodeStorage.submitItem	skip:other		submit wrapper; see SubmitNodeCollection.submitItem
-SubmitNodeStorage.drainPhases	inline	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	the pass order that draws each phase
+SubmitNodeStorage.drainPhases	inline	crates/horizon-client-render/src/gfx/frame/world/chain.rs::Renderer::record_world_passes	the pass order that draws each phase
 ViewArea.releaseAllBuffers	port	crates/horizon-client-render/src/gfx/section_store.rs::Renderer::clear_sections	drops every section's buffers
 ViewArea.repositionCamera	inline	crates/horizon-client-render/src/gfx/occlusion.rs::Occlusion::update	gap: minor: the occlusion graph restarts on a camera section change; sections are keyed by absolute position, nothing is re-centred
 WeatherEffectRenderer.renderWeather	inline	crates/horizon-client-render/src/gfx/weather.rs::Weather::draw	draws the rain and snow column ranges

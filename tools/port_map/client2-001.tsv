@@ -4,7 +4,7 @@ CloudRenderer.isNorthEmpty	inline	crates/horizon-client-render/src/clouds.rs::Me
 CloudRenderer.isEastEmpty	inline	crates/horizon-client-render/src/clouds.rs::Mesh::prepare	neighbour-empty flags passed to face_mask in N,E,S,W order
 CloudRenderer.isSouthEmpty	inline	crates/horizon-client-render/src/clouds.rs::Mesh::prepare	neighbour-empty flags passed to face_mask in N,E,S,W order
 CloudRenderer.isWestEmpty	inline	crates/horizon-client-render/src/clouds.rs::Mesh::prepare	neighbour-empty flags passed to face_mask in N,E,S,W order
-CloudRenderer.render	port	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	gap: minor: one cloud pipeline; fancy vs flat is chosen by the mesh fast flag, not by pipeline
+CloudRenderer.render	port	crates/horizon-client-render/src/gfx/frame/world/chain.rs::Renderer::record_world_passes	gap: minor: one cloud pipeline; fancy vs flat is chosen by the mesh fast flag, not by pipeline
 CloudRenderer.renderOit	port	crates/horizon-client-render/src/gfx/oit.rs::Oit::render_clouds	the clouds draw through the OIT pipeline there, with their own depth beside the world's; the draws are Renderer::draw_oit_clouds
 CloudRenderer.buildMesh	port	crates/horizon-client-render/src/clouds.rs::Mesh::prepare	cell ring walk via cells(radius), nearest first
 CloudRenderer.tryBuildCell	inline	crates/horizon-client-render/src/clouds.rs::Mesh::prepare	skip empty cells, then build the cell's faces
@@ -78,7 +78,7 @@ LevelEventHandler.stopJukeboxSong	port	crates/horizon-client/src/game/blocks/juk
 LevelRenderer.<init>	port	crates/horizon-client-render/src/gfx/setup.rs::Renderer::new	targets, pipelines and buffers built once
 LevelRenderer.submitFeatures	port	crates/horizon-client-render/src/gfx/frame/plan.rs::Renderer::prepare_world	entities, block entities, crumbling, particles, outline and gizmos are submitted and drawn in the frame
 LevelRenderer.repositionCamera	port	crates/horizon-client-render/src/gfx/resident.rs::camera_column	camera section column that the section grid is centred on; gap: minor: world border invalidation is not part of it
-LevelRenderer.addMainPass	port	crates/horizon-client-render/src/gfx/frame/world.rs::Renderer::record_world_passes	the Improved transparency targets are Oit::new's three stages (gfx/oit.rs: DepthBounds, Transmittance, Accumulate)
+LevelRenderer.addMainPass	port	crates/horizon-client-render/src/gfx/frame/world/chain.rs::Renderer::record_world_passes	the Improved transparency targets are Oit::new's three stages (gfx/oit.rs: DepthBounds, Transmittance, Accumulate)
 LevelRenderer.executeAlwaysOnTop	port	crates/horizon-client/src/game.rs::Game::render	always-on-top debug lines and crosshair drawn over the world
 LevelRenderer.executeSolid	port	crates/horizon-client-render/src/gfx/section_store.rs::Renderer::draw_sections_from	solid section draws in arena page order
 LevelRenderer.prepareTranslucents	port	crates/horizon-client-render/src/gfx/translucency.rs::Sorter::sort	translucent quads sorted from the camera each frame
