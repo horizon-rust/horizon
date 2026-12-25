@@ -240,7 +240,12 @@ impl Loading {
                             break;
                         };
                         let [w, h]: [u32; 2] = window.inner_size().into();
-                        let frame = painter.frame([w, h], volume, &root, &device);
+                        let logs = if cfg!(feature = "horizon-extras") {
+                            horizon_client::logging::recent_lines()
+                        } else {
+                            Vec::new()
+                        };
+                        let frame = painter.frame_with_logs([w, h], volume, &root, &device, &logs);
                         horizon_threads::boot_paint::paint(*hwnd, frame, w, h);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(16));

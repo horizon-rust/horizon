@@ -6222,9 +6222,12 @@ fn a_failed_record_leaves_the_written_chunks_with_their_poi() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("4,5"), "{error}");
-    // The writer keeps only the snapshot of the chunk it could not write.
-    let pending: Vec<_> = save.pending.lock().unwrap().keys().copied().collect();
-    assert_eq!(pending, [(Folder::Region, bad.0, bad.1)]);
+    // Only the failed chunk and its skipped POI remain pending.
+    let pending: HashSet<_> = save.pending.lock().unwrap().keys().copied().collect();
+    assert_eq!(
+        pending,
+        HashSet::from([(Folder::Region, bad.0, bad.1), (Folder::Poi, bad.0, bad.1)])
+    );
     // A fresh folder reads the disk only: the failed chunk's snapshot stays
     // readable in `save`.
     let on_disk = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
@@ -6236,6 +6239,48 @@ fn a_failed_record_leaves_the_written_chunks_with_their_poi() {
         assert_eq!(on_disk.read_record("poi", key.0, key.1).is_some(), written);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_skipped_poi_snapshot_stays_pending_until_the_pair_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
+    let save = open();
+    let record = |value| {
+        Record::Tag(Arc::new(NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("version", value)]),
+        }))
+    };
+    let write = |terrain, poi| {
+        save.queue_with_poi(
+            Folder::Region,
+            vec![((3, 5), record(terrain))],
+            vec![record(Tag::Int(poi))],
+            true,
+        )
+    };
+    let read = |source: &SaveDir, folder| {
+        source
+            .try_read_record_raw(folder, 3, 5)
+            .unwrap()
+            .unwrap()
+            .tag
+            .get("version")
+            .unwrap()
+            .clone()
+    };
+    write(Tag::Int(1), 1).unwrap();
+    assert!(write(Tag::List(vec![Tag::End]), 2).is_err());
+    let disk = open();
+    assert_eq!(read(&disk, "region"), Tag::Int(1));
+    assert_eq!(read(&disk, "poi"), Tag::Int(1));
+    assert_eq!(read(&save, "poi"), Tag::Int(2));
+    write(Tag::Int(2), 2).unwrap();
+    save.flush_durable().unwrap();
+    let disk = open();
+    assert_eq!(read(&disk, "region"), Tag::Int(2));
+    assert_eq!(read(&disk, "poi"), Tag::Int(2));
 }
 
 #[test]
@@ -7559,4 +7604,39 @@ fn saved_chunk_positions_reads_anvil_region_headers_across_positive_and_negative
         .collect();
     let want: BTreeSet<(i32, i32)> = expected.into_iter().map(|p| (p.x, p.z)).collect();
     assert_eq!(got, want);
+}
+
+#[test]
+fn dropping_an_accepted_terrain_batch_reports_a_stopped_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = Arc::new(SaveDir::new(dir.path().into(), LevelShape::OVERWORLD));
+    let (send, receive) = std::sync::mpsc::channel();
+    *save.writer.lock().unwrap() = Some(writes::Writer {
+        send,
+        thread: std::thread::spawn(|| {}),
+    });
+    save.queue(Folder::Region, vec![((3, 5), Record::Delete)], false)
+        .unwrap();
+    assert!(!save.writes_finished().unwrap());
+    assert_eq!(save.active_chunk_writes(), 1);
+    let (waiting, started) = mpsc::channel();
+    save.outstanding.before_flush_wait.set(waiting).unwrap();
+    let (done, result) = mpsc::channel();
+    let reader = save.clone();
+    let waiter = std::thread::spawn(move || {
+        done.send(reader.flush().map_err(|e| e.to_string()))
+            .unwrap();
+    });
+    let limit = std::time::Duration::from_secs(5);
+    // The signal is sent with the count locked. Dropping the receipt
+    // cannot take that lock until the waiter enters the condition wait.
+    started.recv_timeout(limit).unwrap();
+    drop(receive);
+    assert_eq!(
+        result.recv_timeout(limit).unwrap().unwrap_err(),
+        "the region writer stopped"
+    );
+    waiter.join().unwrap();
+    assert_eq!(save.active_chunk_writes(), 0);
+    assert!(save.writes_finished().is_err());
 }

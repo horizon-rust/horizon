@@ -445,6 +445,7 @@
   "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers.": "和其他启动器一样，Horizon 需要一个拥有 Minecraft: Java Edition 的 Microsoft 账户。",
   "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers. It also plays online servers with your name and skin.": "和其他启动器一样，Horizon 需要一个拥有 Minecraft: Java Edition 的 Microsoft 账户。你也可以使用自己的名称和皮肤游玩在线服务器。",
   "Horizon never turns on Funnel: the server isn't put on the public internet, only shared with the people you invite.": "Horizon 绝不会开启 Funnel：服务器不会暴露在公共互联网上，仅与受邀好友共享。",
+  "Horizon options require a Horizon instance. {name} plays Minecraft {version} (Java Edition).": "Horizon 选项仅适用于 Horizon 实例。{name} 运行的是 Minecraft {version}（Java 版）。",
   "Horizon runs a data pack's functions, function tags, predicates, item modifiers, recipes, loot tables, advancements, villager trades, damage types, most tags and most worldgen (biomes, features, structures, dimensions). Other files, such as world presets, are not read yet.": "Horizon 会运行数据包中的函数、函数标签、谓词、物品修饰器、配方、战利品表、进度、村民交易、伤害类型、大部分标签以及大部分世界生成内容（生物群系、地物、结构、维度）。世界预设等其他文件暂时还不会读取。",
   "Horizon runs from a disk image: move it to Applications first.": "Horizon 正在从磁盘映像运行：请先将其移到“应用程序”文件夹。",
   "Horizon sets up the command line tool automatically.": "Horizon 会自动设置命令行工具。",

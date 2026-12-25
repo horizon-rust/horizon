@@ -2331,8 +2331,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
         }
         AccountCmd::SignOut { who } => {
             let a = find(&accounts, &who)?;
-            accounts.remove(account::store(), &a.uuid)?;
-            accounts.save()?;
+            Accounts::sign_out(account::store(), &a.uuid)?;
             println!("Signed out {}.", a.name);
         }
         AccountCmd::Select { who } => {

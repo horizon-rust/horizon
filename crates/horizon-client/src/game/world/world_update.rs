@@ -14,6 +14,8 @@ use super::*;
 
 /// How long the unloads after a render distance shrink must stay over before the memory is released.
 const RELEASE_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
+/// How often [`Game::trim_room`] looks for room a peak left behind.
+const TRIM_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Whether a pending release (`pending`) is due at `now`: armed by an unload (`last_unload`), and
 /// [`RELEASE_QUIET`] has passed since the last one. Without an unload nothing was freed yet, so
@@ -1093,6 +1095,10 @@ impl Game<'_> {
             horizon_threads::release_everywhere();
             log::info!("{}", horizon_threads::release_summary());
         }
+        if now.duration_since(self.trimmed_at) >= TRIM_EVERY {
+            self.trimmed_at = now;
+            horizon_client::spans::time("trim_room", || self.trim_room());
+        }
         if self.renderer.is_none() && self.remote.is_none() && self.level_pass.first {
             prune_server_lod_decoded_periodically(&self.save, &self.levels, now);
         }
@@ -1110,6 +1116,31 @@ impl Game<'_> {
         self.portals.travel_sections.shrink_to_fit();
         self.mobs.shrink_to_fit();
         self.spawners.shrink_to_fit();
+    }
+    /// A list or table keeps the room of its fullest moment: a crowd that has left, or players who
+    /// spread out and logged off, held that memory until a restart. Give back what is far above the
+    /// need ([`horizon_core::room`]); anything in ordinary use keeps its room.
+    fn trim_room(&mut self) {
+        levels::trim_entity_lists!(
+            self,
+            creatures.projectiles,
+            resident_entities.knots,
+            resident_entities.general
+        );
+        self.block_ticks.trim();
+        self.world.block_entities.trim();
+        self.random_tick_sections.trim();
+        self.portals.sections.trim();
+        self.portals.travel_sections.trim();
+        for level in self.levels.parked.values_mut() {
+            level.trim_room();
+        }
+        // One set of mob buffers serves every level in turn, so the busiest level sizes them.
+        let parked = self.levels.parked.values().map(|level| level.mobs.len());
+        let mobs = parked.fold(self.mobs.len(), usize::max);
+        self.creatures.trim_scratch(mobs);
+        self.particles.trim();
+        self.resident_entities.table.get_mut().trim();
     }
     /// Run `f` inside a local player block-edit scope so writes record `World::immediate_sections`.
     pub(in crate::game) fn with_player_block_edit<T>(

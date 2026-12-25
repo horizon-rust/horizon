@@ -6637,6 +6637,12 @@ impl Renderer {
         if let Some(quads) = &mut self.quad_cull {
             quads.remake();
         }
+        if let Some(skin) = &mut self.entity_skin {
+            skin.forget_uploads();
+        }
+        if let Some(rt) = &mut self.ray_scene {
+            rt.forget(&self.device);
+        }
         for section in self.sections.values_mut() {
             section.sort.forget();
         }
@@ -8201,6 +8207,9 @@ impl Renderer {
         }
         if std::mem::take(&mut self.frame_lost) {
             self.upload_again();
+        }
+        if let Some(rt) = &mut self.ray_scene {
+            rt.begin_frame();
         }
         // A GUI-only interval interrupts world history even if the surface refuses its frame.
         if frame.gui_only && !self.gui_only {

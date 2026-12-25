@@ -298,9 +298,11 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     save.flush().unwrap();
     assert!(save.writes_finished().unwrap());
     let error = save.ensure_durable().unwrap_err().to_string();
-    assert!(error.contains("region record 1,0"), "{error}");
+    assert_eq!(error.matches("region record 1,0").count(), 1, "{error}");
     assert_eq!(save.failed_chunk_writes(), HashSet::from([(1, 0)]));
-    assert_eq!(save.pending_writes(), 1);
+    assert_eq!(save.pending_writes(), 2);
+    let pending_poi = save.read_record("poi", 1, 0).unwrap();
+    assert_ne!(pending_poi, old_poi);
     let on_disk = open();
     assert_eq!(on_disk.read_record("poi", 1, 0).unwrap(), old_poi);
     for x in [0, 1, 2] {
@@ -321,7 +323,7 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     let reopened = open();
     let stored = reopened.load(1, 0, registry(), biomes()).unwrap();
     assert_eq!(stored.get(1, 70, 2), 1);
-    assert_ne!(reopened.read_record("poi", 1, 0).unwrap(), old_poi);
+    assert_eq!(reopened.read_record("poi", 1, 0).unwrap(), pending_poi);
 }
 
 #[test]

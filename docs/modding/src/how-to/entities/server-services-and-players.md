@@ -286,12 +286,6 @@ number of `target`'s score in the objective shown in `slot` (`DisplaySlot::List`
 `player.show_block_entity(host, pos, state, nbt)` is `show_block` with a block entity's data for the
 client to draw (a sign's text, a banner, a skull), refusing `NoBlockEntity` for a state without one.
 
-To show an entity to one player only, spawn it with `player.spawn_viewer_entity(host, kind, pos)`.
-Its `AddEntity` goes to that client alone; the level does not hold it, and the other players do not
-see it. Move it with `player.move_viewer_entity(host, id, pos)` and remove it with
-`player.remove_viewer_entity(host, id)`. It has the type's default metadata only, and it is gone
-when the viewer leaves, so a mod that wants it kept re-spawns it on the next join.
-
 To show one player something nobody else sees, `viewer.spawn_client_entity(host, spec)` spawns
 an entity on that client alone (a text display for a name tag, say) and returns its id;
 `viewer.move_client_entity(host, id, position, yaw, pitch)` moves it and `viewer.remove_client_entity(host, id)`
@@ -303,7 +297,7 @@ respawns or leaves. Refusals are `ClientEntityRefusal`: `Client`, `Stale`, `NoCo
 `UnknownKind`, `InvalidData`, `UnknownEntity` and `TooMany`.
 
 `player.send_entity_data` changes one viewer's view of a real entity once; the game's next data
-change for that entity replaces it. `host.player_watch_entity_data(viewer, entity, Some(data))`
+change for that entity replaces it. `viewer.watch_entity_data(host, entity, Some(data))`
 keeps the view: it is put over every data packet the game sends that viewer for the entity (and
 over its pairing), so a glow bit only teammates see survives the entity's own flag changes (a
 sneak). The whole flags byte is replaced, so the mod sends the bits it wants kept. `None` lets go
