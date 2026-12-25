@@ -2938,19 +2938,22 @@ mod tests {
         assert!(!enemy(true, false, true), "playing dead");
     }
     /// `OwnerHurtByTargetGoal` and `OwnerHurtTargetGoal` never take an
-    /// invulnerable mob, and `TargetGoal.canContinueToUse` drops a target
-    /// that becomes invulnerable: all three end in `LivingEntity.canAttack`.
+    /// invulnerable mob or an axolotl playing dead, and
+    /// `TargetGoal.canContinueToUse` drops a target that becomes either: all
+    /// three end in `LivingEntity.canAttack`.
     #[test]
     #[ignore = "daily"]
-    fn a_pet_leaves_an_invulnerable_mob_alone() {
+    fn a_pet_leaves_an_invulnerable_or_playing_dead_mob_alone() {
         use crate::health::TestLevel;
         use crate::mobs::goals::Cx;
         use crate::mobs::world::{test_player, with_test_world};
         let mut outcomes = Vec::new();
         if !with_test_world(&[], |w, _| {
-            for hurt_by in [true, false] {
-                // Whether the cow is invulnerable at each of the wolf's two goal ticks.
-                for invulnerable in [[false, false], [false, true], [true, true]] {
+            for case in 0..4 {
+                let (hurt_by, axolotl) = (case < 2, case % 2 == 1);
+                // Whether the cow is invulnerable, or the axolotl playing dead, at each of the
+                // wolf's two goal ticks.
+                for spared in [[false, false], [false, true], [true, true]] {
                     let mut owner = test_player(Vec3::new(1.5, 64.0, 0.5));
                     let record = Some((HurtWho::Mob(2), 5));
                     let mut wolf_kind = (*kind()).clone();
@@ -2973,11 +2976,19 @@ mod tests {
                         };
                         wolf.ai.targets.add(1, goal);
                     }
-                    let mut cow = Mob::new(2, kind(), Vec3::new(2.5, 64.0, 0.5), 0.0);
+                    let mut prey_kind = (*kind()).clone();
+                    if axolotl {
+                        prey_kind.species = Species::Axolotl;
+                    }
+                    let mut prey = Mob::new(2, Arc::new(prey_kind), Vec3::new(2.5, 64.0, 0.5), 0.0);
                     let mut goals = std::mem::take(&mut wolf.ai.targets);
-                    outcomes.push(invulnerable.map(|flag| {
-                        cow.invulnerable_flag = flag;
-                        let seen = [cow.seen(None, &crate::items::Items::empty())];
+                    outcomes.push(spared.map(|flag| {
+                        if axolotl {
+                            prey.extra.axolotl.playing_dead = flag;
+                        } else {
+                            prey.invulnerable_flag = flag;
+                        }
+                        let seen = [prey.seen(None, &crate::items::Items::empty())];
                         let world = crate::mobs::MobWorld {
                             others: &seen,
                             player: Some(owner.clone()),
@@ -2998,9 +3009,9 @@ mod tests {
         }) {
             return;
         }
-        let cow = Some(Who::Mob(2));
-        let expected = [[cow, cow], [cow, None], [None, None]];
-        assert_eq!(outcomes, [expected, expected].concat());
+        let prey = Some(Who::Mob(2));
+        let expected = [[prey, prey], [prey, None], [None, None]];
+        assert_eq!(outcomes, [expected; 4].concat());
     }
     /// `Wolf.wantsToAttack` refuses a tamed `AbstractHorse` of every kind
     /// (undead horses, camels and trader llamas included) and any other
