@@ -526,7 +526,7 @@ impl Game<'_> {
             Slot::Armor(i) => self.armor.get(*i).cloned().flatten(),
             Slot::Offhand => self.offhand.clone(),
             Slot::Equipment(i) => self.equipment.get(*i).cloned(),
-            Slot::Ender(i) => self.ender_items.get(*i).cloned().flatten(),
+            Slot::Ender(i) => self.live_ender_items().get(*i).cloned().flatten(),
             Slot::Mob(id, key) => {
                 let m = self.mobs.iter().find(|m| m.id == *id)?;
                 m.equipment_stacks()[mob_slot(key)?].clone()
