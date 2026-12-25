@@ -7,6 +7,9 @@
     python3 tools/pr_ready.py --harnesses           # also run the affected vanilla harnesses here
     python3 tools/pr_ready.py --quick               # never run the vanilla harnesses
     python3 tools/pr_ready.py --timings             # also report each cargo step's slowest compile units
+    python3 tools/pr_ready.py --list-parts          # the parts this change needs, for side-by-side machines
+    python3 tools/pr_ready.py --part clippy --results DIR   # one part's checks, its results kept in DIR
+    python3 tools/pr_ready.py --merge DIR           # the block of a run made of parts
 
 From the files the branch changes since its merge base with --base (committed or not) it decides what to run:
 rustfmt, and clippy with warnings denied exactly as CI's verify job runs it (the whole workspace with the game's code
@@ -20,6 +23,10 @@ runner; otherwise they are listed and left to parity-main, which runs them on ma
 Harnesses run where the vanilla data is (a prepared .local/ here, or the Mac mini); elsewhere they are listed for CI.
 Tests select library, binary and integration targets explicitly, followed by doc tests, so unrelated example
 executables are not built and linked again.
+
+--part runs one part of the same checks, so machines side by side finish in the time of the slowest part
+(.github/workflows/self-check.yml does this on a fork's free runners). Together the parts are the whole run: every
+check belongs to exactly one, and --merge fails a check whose part left no result for this commit.
 
 --timings additionally runs each cargo step with `--timings`: each report is kept as
 `cargo-timing-<step>.html` under that step's own Cargo target directory (its cargo-timings folder, wherever
@@ -597,7 +604,8 @@ def is_cargo_step(step):
     name = step.name
     return (name in ("holder actor", "tokens.css up to date", "doc tests", "content root tests", "launcher tests",
                      "dispatch tests tests", "mod registry tests tests")
-            or name.startswith("tests:") or name.endswith("clippy"))
+            or name.startswith("tests:") or name.endswith("clippy")
+            or name in SPLIT_TESTS)
 
 
 def timings_report_dir(step):
@@ -721,6 +729,105 @@ CONTENT_ROOT_TESTS = "cargo test --locked -p horizon-client-lib --lib mod_conten
 HOLDER_ACTOR = "cargo build --locked -p horizon-mod-package --features runtime-process --example holder_actor"
 
 
+# --part: the checks of each part. A cold 4-core, 16 GB runner finishes each in under 10 minutes; the client's unit
+# tests are alone because compiling them takes nearly all of its memory. split_steps makes the names here that
+# plan() doesn't.
+PARTS = {
+    "rules": ("Cargo.lock", "Public tree", "Repository hygiene", "Layers", "Health", "Addresses", "Export lists",
+              "Test stand-ins", "Scoped review records", "rustfmt", "launcher rustfmt"),
+    "python": ("Python tests",),
+    "clippy": ("clippy",),
+    "server-clippy": ("server clippy",),
+    "client-tests": ("client unit tests",),
+    # The content root tests run from the client library's unit test binary, so they come after it.
+    "client-lib-tests": ("client library tests", "content root tests", "tokens.css up to date"),
+    # The holder actor first: horizon-mod-package's tests start it.
+    "mod-tests": ("holder actor", "mod tests"),
+    "other-tests": ("other tests",),
+    # Both need the client's library and little else.
+    "doc-tests": ("doc tests", "client integration tests"),
+    "mod-tools": ("dispatch tests clippy", "dispatch tests tests", "mod registry tests clippy",
+                  "mod registry tests tests"),
+    "launcher-clippy": ("launcher clippy",),
+    "launcher-tests": ("launcher tests",),
+    "parity": ("Parity",),
+}
+# What split_steps makes of the one `tests` step.
+SPLIT_TESTS = ("client unit tests", "client library tests", "client integration tests", "mod tests", "other tests")
+CLIENT_LIBRARIES = ("horizon-client-lib", "horizon-client-render")
+# Cargo turns features on for the packages selected, so a part alone would build and test its crates with fewer than
+# `--workspace` does. This resolver mode (unstable, so with the bootstrap switch) gives every selection the workspace's.
+WORKSPACE_FEATURES = ("RUSTC_BOOTSTRAP=1 CARGO_UNSTABLE_FEATURE_UNIFICATION=true "
+                      "CARGO_RESOLVER_FEATURE_UNIFICATION=workspace ")
+
+
+def split_steps(steps, crates, members):
+    """plan()'s steps with clippy and the tests cut where parts divide them; together they check the same."""
+    def tests(name, selection):
+        command = f"{WORKSPACE_FEATURES}cargo test --locked {selection}" if selection else None
+        return Step(name, command, skip=None if selection else "no crate touched", summary=tests_passed)
+
+    def packages_of(names):
+        return " ".join(f"-p {shlex.quote(name)}" for name in names)
+
+    left = sorted(members) if crates is None else list(crates)
+
+    def take(wanted):
+        """The crates still left that `wanted` accepts; what no part takes stays for the other tests."""
+        taken = [name for name in left if wanted(name)]
+        left[:] = [name for name in left if name not in taken]
+        return taken
+
+    client = take(lambda name: name == "horizon-client")
+    libraries = take(lambda name: name in CLIENT_LIBRARIES)
+    mods = take(lambda name: name.startswith(("horizon-mod-", "cargo-horizon-mod")))
+    split = []
+    for step in steps:
+        if step.name == "clippy":
+            server = step.skip or (None if CI_CLIPPY_SERVER in step.command else "game untouched")
+            split += [Step("clippy", CI_CLIPPY, skip=step.skip),
+                      Step("server clippy", CI_CLIPPY_SERVER, skip=server)]
+        elif step.name == "tests" or step.name.startswith("tests:"):
+            split += [tests("client unit tests", "-p horizon-client --lib --bins" if client else ""),
+                      tests("client library tests", libraries and f"{packages_of(libraries)} --tests"),
+                      tests("client integration tests", "-p horizon-client --test '*'" if client else ""),
+                      tests("mod tests", mods and f"{packages_of(mods)} --tests"),
+                      tests("other tests", left and f"{packages_of(left)} --tests")]
+        else:
+            if step.name in ("holder actor", "content root tests", "tokens.css up to date", "doc tests"):
+                step.command = WORKSPACE_FEATURES + step.command  # reuse what the part's other steps built
+            split.append(step)
+    return split
+
+
+def part_of(step):
+    return next(part for part, names in PARTS.items() if step.name in names)
+
+
+def save_results(directory, part, revision, seconds, steps):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{part}.json").write_text(json.dumps({
+        "part": part, "commit": revision[0], "dirty": bool(revision[1]), "seconds": seconds,
+        "steps": {step.name: [step.status, step.detail, step.seconds] for step in steps}}), encoding="utf-8")
+
+
+def merge_results(directory, revision, steps):
+    """Fill the steps from the parts' result files; returns the slowest part's seconds. A check that should have run
+    but has no result for this very commit fails: a part that crashed or never started must not read as passed."""
+    results, slowest = {}, 0
+    for path in sorted(directory.rglob("*.json")):
+        found = json.loads(path.read_text(encoding="utf-8"))
+        if found["commit"] == revision[0] and not found["dirty"]:
+            results.update(found["steps"])
+            slowest = max(slowest, found["seconds"])
+    for step in steps:
+        if step.name in results:
+            step.status, step.detail, step.seconds = results[step.name]
+        elif step.status is None:
+            step.status, step.detail = "fail", f"no result from the {part_of(step)} part"
+    return slowest
+
+
 def plan(args, base, changed, crates_of, libraries, dependencies, review_base=None):
     """The checks for these changed files, in the order they run."""
     rust = any(workspace_rust(path) for path in changed)
@@ -841,6 +948,8 @@ PARITY_HOSTS= python3 tools/parity.py --changed-files "$RUNNER_TEMP/changed" --t
         if harness.command:
             harness.command += ' --exclude datafix'
     steps.append(harness)
+    if any(getattr(args, name, None) for name in ("part", "list_parts", "merge")):
+        steps = split_steps(steps, crates, crates_of)
     if getattr(args, "timings", False):
         mark_timings(steps)
     return steps
@@ -1374,10 +1483,12 @@ def gpu_backend():
 
 def block(args, base, merge_base, changed, counts, steps, label, elapsed, revision, changed_during_run=False,
           skipped=(0, 0)):
-    where = socket.gethostname().split(".")[0] if args.host == "local" else args.host
+    where = "parts side by side" if getattr(args, "merge", None) else \
+        socket.gethostname().split(".")[0] if args.host == "local" else args.host
     head, status, _ = revision
     dirty = bool(status)
     flags = "".join(f" --{flag}" for flag in ("quick", "harnesses", "timings") if getattr(args, flag, False)) + \
+        (f" --part {args.part}" if getattr(args, "part", None) else " --merge" if getattr(args, "merge", None) else "") + \
         (" --serial-python-tests" if getattr(args, "serial_python_tests", False) else "") + \
         ("" if args.host == "local" else f" --host {args.host}") + ("" if base == "origin/main" else f" --base {base}")
     added, removed = (sum(count[i] for count in counts.values()) for i in (0, 1))
@@ -1399,7 +1510,7 @@ def block(args, base, merge_base, changed, counts, steps, label, elapsed, revisi
         lines.append(f"| {step.name} | {MARK[step.status]}{detail}{took} |")
     # A GPU test without an adapter returns early, and Cargo counts it as passed.
     if (args.host == "local" and sys.platform != "win32" and gpu_backend() == "dx12"
-            and any(step.name.startswith("tests") and step.status != "skip" for step in steps)):
+            and any((step.name.startswith("tests") or step.name in SPLIT_TESTS) and step.status != "skip" for step in steps)):
         lines.append("| GPU tests | skipped, though counted as passed above: WGPU_BACKEND=dx12 has no adapter here |")
     content = next((step for step in steps if step.name == "content root tests"), None)
     resource_override = os.environ.get("HORIZON_TEST_RESOURCES")
@@ -1446,7 +1557,16 @@ def main():
     parser.add_argument('--datafix', action='store_true', help='opt in to datafix parity downloads in a private HORIZON_DATAFIX_ROOT')
     parser.add_argument("--timings", action="store_true",
                         help="run cargo steps with --timings and add each step's slowest units to the printed block")
+    parts = parser.add_mutually_exclusive_group()
+    parts.add_argument("--list-parts", action="store_true", help="print the parts with checks to run, as JSON, and stop")
+    parts.add_argument("--part", choices=PARTS, help="run only this part's checks")
+    parts.add_argument("--merge", type=Path, metavar="DIR", help="run nothing: print the block from the parts' results in DIR")
+    parser.add_argument("--results", type=Path, metavar="DIR", help="with --part: keep its results in DIR for --merge")
     args = parser.parse_args()
+    if args.part and (os.name == "nt" or args.host != "local"):
+        parser.error("--part runs on this machine, with a Unix shell")
+    if args.results and not args.part:
+        parser.error("--results goes with --part")
     if args.host != "local" and not RBUILD.exists():
         parser.error(f"--host {args.host} needs {RBUILD}; without the fleet, run it here (no --host)")
     started = time.monotonic()
@@ -1459,18 +1579,32 @@ def main():
     skipped = skipped_in_branch(merge_base, changed)
     crates_of, libraries, dependencies = packages() if any(workspace_rust(p) for p in changed) else ({}, set(), {})
     steps = plan(args, args.base, changed, crates_of, libraries, dependencies, review_base=merge_base)
-    print(f"pr_ready: {len(changed)} files changed since {args.base}; checks on {args.host}", file=sys.stderr, flush=True)
+    if args.list_parts:
+        due = {part_of(step) for step in steps if step.status is None}
+        print(json.dumps([part for part in PARTS if part in due]))
+        return 0
+    if args.part:
+        steps = [step for step in steps if part_of(step) == args.part]
+    print(f"pr_ready: {len(changed)} files changed since {args.base}; "
+          + ("merging the parts' results" if args.merge else f"checks on {args.host}"), file=sys.stderr, flush=True)
 
-    lock = steps[0]
+    if args.merge:
+        slowest = merge_results(args.merge, revision, steps)
+        print(block(args, args.base, merge_base, sorted(changed), counts, steps,
+                    suggested_label(changed, release_train.exporters()), slowest, revision, skipped=skipped))
+        return 1 if any(step.status == "fail" for step in steps) else 0
     problem = lock_problem(changed)
-    lock.status, lock.detail = ("fail", problem) if problem else ("pass", "unchanged" if not any(
-        p.endswith("Cargo.lock") for p in changed) else "changes with a Cargo.toml")
+    for lock in (step for step in steps if step.name == "Cargo.lock"):  # not in every part
+        lock.status, lock.detail = ("fail", problem) if problem else ("pass", "unchanged" if not any(
+            p.endswith("Cargo.lock") for p in changed) else "changes with a Cargo.toml")
     run_checks(steps, args.host, args.verbose)
     warning = old_rust(rust_version(), datetime.date.today()) if args.host == "local" else None
     if warning and any(step.name.endswith("clippy") and step.skip is None for step in steps):
         print(f"pr_ready: Rust {warning}", file=sys.stderr)
     mark_old_rust(steps, warning)
 
+    if args.results:
+        save_results(args.results, args.part, revision_state(), time.monotonic() - started, steps)
     label = suggested_label(changed, release_train.exporters())
     print(block(args, args.base, merge_base, sorted(changed), counts, steps, label,
                 time.monotonic() - started, revision, revision_state() != revision, skipped))

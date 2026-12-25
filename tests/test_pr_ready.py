@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import shlex
 import socket
@@ -428,6 +429,54 @@ class PrReadyTests(unittest.TestCase):
         by_name = {step.name: step for step in steps}
         for name in ("launcher rustfmt", "launcher clippy", "launcher tests"):
             self.assertIsNone(by_name[name].skip)
+
+    def split_plan(self, changed, crates=PACKAGES, **options):
+        options = argparse.Namespace(**vars(args(quick=True)), **{"part": None, "list_parts": True, "merge": None, **options})
+        with mock.patch.object(pr_ready, "affected_here", return_value=[]):
+            return pr_ready.plan(options, "origin/main", changed, crates, LIBRARIES, DEPENDENCIES)
+
+    def test_every_check_belongs_to_exactly_one_part(self):
+        names = [name for part in pr_ready.PARTS.values() for name in part]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(sorted(step.name for step in self.split_plan({"Cargo.lock"})), sorted(names))
+
+    def test_the_split_tests_cover_each_selected_crate_once(self):
+        crates = {name: f"crates/{name}" for name in (
+            "horizon-client", "horizon-client-lib", "horizon-client-render", "horizon-mod-wasm", "cargo-horizon-mod",
+            "horizon-world")}
+        for changed, expected in (({"Cargo.lock"}, sorted(crates)),
+                                  ({"crates/horizon-world/src/lib.rs", "crates/horizon-client/src/game.rs"},
+                                   ["horizon-client", "horizon-world"])):
+            with self.subTest(changed=changed):
+                steps = {step.name: step for step in self.split_plan(changed, crates)}
+                tested = {name: re.findall(r"-p (\S+)", steps[name].command or "") for name in pr_ready.SPLIT_TESTS}
+                self.assertEqual(tested.pop("client integration tests"), ["horizon-client"])
+                self.assertEqual(sorted(sum(tested.values(), [])), expected)
+
+    def test_split_clippy_keeps_the_server_build(self):
+        steps = {step.name: step for step in self.split_plan({"crates/horizon-client/src/game.rs"})}
+        self.assertIn("--workspace --all-targets", steps["clippy"].command)
+        self.assertIn("--no-default-features", steps["server clippy"].command)
+        self.assertEqual({step.skip for step in self.split_plan({"docs/a.md"}) if "clippy" in step.name} & {None}, set())
+
+    def test_merging_fails_a_check_without_a_result_for_this_commit(self):
+        def steps():
+            return self.split_plan({"crates/horizon-client/src/game.rs"})
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            for part in pr_ready.PARTS:
+                mine = [step for step in steps() if pr_ready.part_of(step) == part]
+                for step in mine:
+                    if step.status is None:
+                        step.status, step.seconds = "pass", 5
+                commit = "old" if part == "python" else "head"
+                if part != "clippy":
+                    pr_ready.save_results(folder, part, (commit, "", ""), 7, mine)
+            merged = steps()
+            self.assertEqual(pr_ready.merge_results(folder, ("head", "", ""), merged), 7)
+        failed = {step.name: step.detail for step in merged if step.status == "fail"}
+        self.assertEqual(failed, {"clippy": "no result from the clippy part",
+                                  "Python tests": "no result from the python part"})
 
     @unittest.skipUnless(os.name == "nt", "the Windows runner's own jobs")
     def test_a_windows_check_ends_what_it_left_running(self):

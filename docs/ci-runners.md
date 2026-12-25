@@ -476,6 +476,12 @@ disks, which it cannot write ([above](#verify-on-blacksmith)). It ran on the CI 
 2026-11-17, and waited there 30 to 150 minutes when the VPS's two checks runners ran back to back. `mod-registry` and
 `telemetry-server` check the head repository and run a fork's on Blacksmith's.
 
+Before a pull request, a fork can run the self-check on its own GitHub runners: `self-check.yml`, by hand and in forks
+only. It runs `tools/pr_ready.py --part` once per part of `PARTS` that the branch needs, side by side on 4-core
+`ubuntu-24.04` runners, and `--merge` prints one block from the parts' results; a check whose part left no result for
+that commit fails. Each test part builds its crates with the whole workspace's features, so together they build and run
+what `--workspace` would. The parts keep third-party crates in the fork's Actions cache.
+
 `SELF_HOSTED_CI` cannot move a fork's run (it sees no repository variable): with `all`, its `verify` still runs on
 Blacksmith's. When our checks runners are off or paused, jobs waiting for them wait until they are back. `runner-watch.yml` opens an issue when no checks runner takes jobs
 ([below](#when-our-runners-are-offline)).
