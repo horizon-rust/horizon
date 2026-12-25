@@ -2069,13 +2069,7 @@ impl Game<'_> {
         };
         let taken = self
             .as_guest(conn, |g| {
-                let Some(from) = g.player.as_ref().and_then(|pl| {
-                    horizon_client::projectiles::owner_can_take_pearl(
-                        !pl.health.dead_or_dying(),
-                        g.sleeping.is_some(),
-                    )
-                    .then_some(pl.position)
-                }) else {
+                let Some(from) = g.player.as_ref().map(|pl| pl.position) else {
                     return false;
                 };
                 let mut damage = 5.0;
@@ -2088,13 +2082,7 @@ impl Game<'_> {
                     if cancel
                         || g.dim != before
                         || g.native_acting_player().map(|p| p.entity()) != Some(owner)
-                        || g.player.as_ref().is_none_or(|p| {
-                            p.position != from
-                                || !horizon_client::projectiles::owner_can_take_pearl(
-                                    !p.health.dead_or_dying(),
-                                    g.sleeping.is_some(),
-                                )
-                        })
+                        || g.player.as_ref().is_none_or(|p| p.position != from)
                     {
                         return false;
                     }
@@ -2102,6 +2090,14 @@ impl Game<'_> {
                         to = Vec3::new(target[0], target[1], target[2]);
                     }
                     damage = amount;
+                }
+                if !g.player.as_ref().is_some_and(|p| {
+                    horizon_client::projectiles::owner_can_take_pearl(
+                        !p.health.dead_or_dying(),
+                        g.sleeping.is_some(),
+                    )
+                }) {
+                    return false;
                 }
                 if g.world.random.next_float() < 0.05
                     && g.ui

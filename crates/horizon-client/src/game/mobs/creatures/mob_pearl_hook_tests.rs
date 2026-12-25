@@ -72,6 +72,10 @@ impl Hooks for PlayerPearlProbe {
         );
         match self.0.load(Ordering::SeqCst) {
             0 => return Flow::Cancel,
+            3 => {
+                self.0.store(4, Ordering::SeqCst);
+                return Flow::Continue;
+            }
             2 => assert!(event.owner.teleport_to(host, [3.0, 70.0, 3.0], None)),
             _ => {}
         }
@@ -292,7 +296,15 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
             let mut pearl = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Player));
             pearl.id = 70;
             pearl.previous = at;
-            for (step, want) in [(0, [3.0, 64.0, 5.0]), (1, [12.0, 80.0, -4.0])] {
+            for (step, want) in [
+                (0, [3.0, 64.0, 5.0]),
+                (1, [12.0, 80.0, -4.0]),
+                (3, [12.0, 80.0, -4.0]),
+            ] {
+                if step == 3 {
+                    game.as_guest(12, |g| g.sleeping = Some([12, 80, -4]))
+                        .unwrap();
+                }
                 mode.store(step, Ordering::SeqCst);
                 game.land_far_pearl(
                     &pearl,
@@ -305,6 +317,9 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
                 )
                 .unwrap();
                 game.run_region_tasks();
+                if step == 3 {
+                    assert_eq!(mode.load(Ordering::SeqCst), 4, "sleeping thrower's hook");
+                }
                 let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
                 assert_eq!(guest.position, want);
                 assert_eq!(guest.motion.as_ref().unwrap().health.health(), 20.0);
