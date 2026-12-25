@@ -56,7 +56,7 @@ use proc_macro::{Delimiter, Group, TokenStream, TokenTree};
 /// ```test_harness
 /// #[horizon_test_macros::test]
 /// #[ignore = "daily"]
-/// fn returns_a_result() -> Result<(), String> {
+/// fn returns_an_impl_trait() -> Result<impl std::process::Termination, String> {
 ///     Ok(())
 /// }
 /// ```
@@ -76,10 +76,9 @@ fn parsed(source: &str) -> TokenStream {
     source.parse().expect("valid tokens")
 }
 
-/// For an `item` with `#[ignore = "daily"]`: an ignored test with its signature that holds it as an unused function, and
-/// fails. The standard `#[test]` checks that signature.
+/// For an `item` with `#[ignore = "daily"]`: an ignored test of its name that holds it as an unused function, and fails.
 ///
-/// Only for a plain `fn name()`, with any return type and no attributes but those named below. The rest is `None`, so
+/// Only for a plain `fn name() {}` with no attributes but those named below, as nearly all are. The rest is `None`, so
 /// that the standard `#[test]` accepts or refuses it: a daily test built for nothing is better than one judged
 /// differently here.
 fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
@@ -110,26 +109,24 @@ fn daily_stand_in(item: TokenStream) -> Option<TokenStream> {
         return None;
     }
     let function: Vec<TokenTree> = tokens.collect();
-    let [signature @ .., TokenTree::Group(body)] = function.as_slice() else {
-        return None;
-    };
     let [
         TokenTree::Ident(keyword),
-        TokenTree::Ident(_),
-        TokenTree::Group(arguments),
-        ..,
-    ] = signature
+        name @ TokenTree::Ident(_),
+        arguments @ TokenTree::Group(list),
+        TokenTree::Group(body),
+    ] = function.as_slice()
     else {
         return None;
     };
     if keyword.to_string() != "fn"
-        || arguments.delimiter() != Delimiter::Parenthesis
-        || !arguments.stream().is_empty()
+        || list.delimiter() != Delimiter::Parenthesis
+        || !list.stream().is_empty()
         || body.delimiter() != Delimiter::Brace
     {
         return None;
     }
-    out.extend(signature.iter().cloned());
+    out.extend(parsed("fn"));
+    out.extend([name.clone(), arguments.clone()]);
 
     let mut held = parsed("#[allow(dead_code)]");
     held.extend(function);

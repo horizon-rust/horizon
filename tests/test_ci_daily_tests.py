@@ -83,8 +83,8 @@ class DailyTestsWorkflowTests(unittest.TestCase):
         name = "HORIZON_SKIP_DAILY_TESTS"
         verify = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))["jobs"]["verify-test"]
         self.assertEqual(verify["env"][name], "1")
-        # The testbox mounts verify-test's build folder.
-        self.assertIn(f'{name} = "1"', (workflows / "testbox.yml").read_text(encoding="utf-8"))
+        # A testbox runs any command, those that need the daily tests too.
+        self.assertNotIn(f"{name} =", (workflows / "testbox.yml").read_text(encoding="utf-8"))
         self.assertNotIn(name, self.text)
         with mock.patch.dict("os.environ", {name: "1"}), \
                 mock.patch.object(daily_each.subprocess, "run") as run:

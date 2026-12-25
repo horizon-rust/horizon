@@ -715,8 +715,7 @@ def mod_features(crates):
 CONTENT_ROOT = ("crates/horizon-client/src/mod_content", "crates/horizon-client-render/src/assets.rs", "crates/horizon-items/",
                 "crates/horizon-mod-package/", "crates/horizon-assets/")
 # As ci.yml's verify-test: horizon-client's daily tests, which no step here runs, are type-checked but not built
-# (crates/horizon-test-macros). The parity harnesses run some of them, so that step builds them: 0, not
-# unset, which a testbox's Cargo config would turn back into 1.
+# (crates/horizon-test-macros). The parity harnesses run some of them, so that step builds them.
 SKIP_DAILY = "HORIZON_SKIP_DAILY_TESTS"
 CONTENT_ROOT_TESTS = "cargo test --locked -p horizon-client-lib --lib mod_content::tests:: -- --ignored"
 
