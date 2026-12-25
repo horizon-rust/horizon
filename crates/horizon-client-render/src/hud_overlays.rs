@@ -1134,7 +1134,7 @@ pub fn camera_overlays(w: i32, h: i32, i: &CameraOverlays, scope_scale: &mut f32
 }
 
 /// [`camera_overlays`], asking `ask` about each overlay. The spyglass is left to whoever draws
-/// it on the HUD, and the nausea swirl is not asked about.
+/// it on the HUD, and the nausea swirl is not one `ask` hears of (`nausea_distortion_pre` is its).
 pub fn camera_overlays_asked(
     w: i32,
     h: i32,
@@ -1201,14 +1201,18 @@ pub fn camera_overlays_asked(
         ) {
             out.push(portal_blit(w, h, alpha, &i.portal_sprite));
         }
-    } else if i.nausea > 0.0 && i.screen_effect_scale < 1.0 {
-        out.extend(confusion_overlay(
-            w,
-            h,
-            i.nausea * (1.0 - i.screen_effect_scale),
-        ));
+    } else if let Some(strength) = confusion_strength(i) {
+        out.extend(confusion_overlay(w, h, strength));
     }
     out
+}
+
+/// The strength of the Nausea swirl [`camera_overlays`] draws: `None` when it draws none, a
+/// portal's overlay showing or Distortion Effects at 100% included.
+pub fn confusion_strength(i: &CameraOverlays) -> Option<f32> {
+    let portal = i.portal[0] + i.partial * (i.portal[1] - i.portal[0]);
+    (portal <= 0.0 && i.nausea > 0.0 && i.screen_effect_scale < 1.0)
+        .then_some(i.nausea * (1.0 - i.screen_effect_scale))
 }
 
 /// `Hud.extractSleepOverlay`.

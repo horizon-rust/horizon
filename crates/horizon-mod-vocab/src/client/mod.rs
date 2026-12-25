@@ -61,6 +61,7 @@ pub(crate) mod model_loader;
 #[doc(hidden)]
 pub mod music;
 pub(crate) mod narration;
+pub(crate) mod nausea_distortion;
 pub(crate) mod pack_finders;
 pub(crate) mod panorama;
 pub(crate) mod particle_keys;
