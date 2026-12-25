@@ -388,6 +388,86 @@ fn load_conditions_registration_refuses_duplicates_and_foreign_namespace_even_if
 }
 
 #[test]
+fn initial_recipes_use_the_owning_loads_conditions() {
+    use crate::game::{mods::ModsState, world_rest};
+    use horizon_items::recipe_sources::{invalid_files, sources};
+    use horizon_mod_package::{enabled, manifest::Side};
+    use horizon_world::loot::PackOverlay;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    std::fs::create_dir_all(root.join("data/minecraft/recipe")).unwrap();
+    let inventory = enabled::EnabledMods::new([("testmod".into(), Side::Both)]);
+    std::fs::write(
+        root.join(enabled::MARKER),
+        serde_json::to_vec(&inventory).unwrap(),
+    )
+    .unwrap();
+    let mut recipe = json!({
+        "type":"minecraft:crafting_shapeless", "ingredients":["minecraft:stone"],
+        "result":{"id":"minecraft:stick","count":1}
+    });
+    let file = |name: &str, doc: &Value| {
+        (
+            format!("recipe/testmod:{name}"),
+            vec![serde_json::to_vec(doc).unwrap()],
+        )
+    };
+    let plain = file("plain", &recipe);
+    recipe["neoforge:conditions"] = json!([{"type":"testmod:flag","value":true}]);
+    let yes = file("yes", &recipe);
+    recipe["neoforge:conditions"][0]["value"] = json!(false);
+    let no = file("no", &recipe);
+    let files = [plain, yes, no];
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new(
+            "testmod",
+            Box::new(Registrant {
+                count: Arc::default(),
+                mode: Arc::default(),
+            }),
+        )]
+        .into(),
+        || {
+            let mods = ModsState::default();
+            let conditions = world_rest::initial_conditions(root, &mods).unwrap().recipes;
+            let overlay = PackOverlay {
+                conditions: &conditions,
+                files: &files,
+                hidden: &[],
+            };
+            let invalid = invalid_files(root, &overlay, |_| true, |_, _| Ok(())).unwrap();
+            assert!(invalid.is_empty(), "{invalid:?}");
+            let ids = |overlay: &PackOverlay| {
+                sources(root, overlay)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids(&overlay), ["testmod:plain", "testmod:yes"]);
+            assert!(mod_api::__private::set_mod_enabled("testmod", false));
+            let next = world_rest::initial_conditions(root, &mods).unwrap().recipes;
+            let disabled = PackOverlay {
+                conditions: &next,
+                ..overlay
+            };
+            assert_eq!(ids(&disabled), ["testmod:plain"]);
+            assert_eq!(ids(&overlay), ["testmod:plain", "testmod:yes"]);
+            assert!(mod_api::__private::set_mod_enabled("testmod", true));
+            recipe["neoforge:conditions"][0]["type"] = json!("testmod:missing");
+            let unknown = PackOverlay {
+                files: &[file("unknown", &recipe)],
+                ..overlay
+            };
+            let errors = invalid_files(root, &unknown, |_| true, |_, _| Ok(())).unwrap();
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].1.contains("testmod:missing"));
+        },
+    );
+}
+
+#[test]
 fn load_conditions_disabled_owner_does_not_execute_registered_handler() {
     let count = Arc::new(AtomicUsize::new(0));
     mod_platform::testing::with_mods(
