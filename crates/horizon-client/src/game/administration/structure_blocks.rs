@@ -74,9 +74,23 @@ fn write_template_file(
         .join(ns)
         .join("structures")
         .join(format!("{path}.nbt"));
-    let written = template
-        .stored()
-        .and_then(|bytes| save::replace_file_fenced(&file, &bytes, abandoned));
+    // The folders this save creates, each to be synced into its own parent.
+    let created: Vec<&Path> = (file.ancestors().skip(1))
+        .take_while(|dir| !dir.exists())
+        .collect();
+    let written = template.stored().and_then(|bytes| {
+        // A rename would replace a write-protected file, which vanilla fails to write.
+        match std::fs::OpenOptions::new().write(true).open(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let replaced = save::replace_file_fenced(&file, &bytes, abandoned)?;
+        if !matches!(replaced, save::Replaced::Durable) {
+            return Ok(replaced);
+        }
+        Ok((created.iter().try_for_each(|dir| save::sync_folder(dir)))
+            .map_or_else(save::Replaced::Unsynced, |()| replaced))
+    });
     match written {
         Ok(save::Replaced::Durable) => true,
         Ok(save::Replaced::Unsynced(e)) => {
@@ -939,31 +953,78 @@ mod tests {
         assert_eq!(width(&file), [2, 1, 1]);
     }
 
-    /// In a folder that can be written but not listed, the new file takes the old one's place and
-    /// then can't be synced: it is saved, and said to be.
     #[cfg(unix)]
-    #[test]
-    fn a_structure_in_place_but_not_synced_counts_as_saved() {
+    fn set_mode(path: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
-        let world = tempfile::tempdir().unwrap();
-        let folder = world.path().join("generated/demo/structures");
-        std::fs::create_dir_all(&folder).unwrap();
-        let mode = |mode| {
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        mode(0o300);
-        // Root lists it all the same.
-        let listed = std::fs::File::open(&folder).is_ok();
-        let size = Tag::List(vec![Tag::Int(1); 3]);
-        let template = TemplateFile::save(&NamedTag {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn sized_template(width: i32) -> TemplateFile {
+        let size = Tag::List(vec![Tag::Int(width), Tag::Int(1), Tag::Int(1)]);
+        TemplateFile::save(&NamedTag {
             name: "".into(),
             tag: Tag::compound([("size", size)]),
         })
-        .unwrap();
-        let saved = listed || write_template_file(world.path(), "demo:small", &template, None);
-        mode(0o700);
-        assert!(saved);
-        assert!(listed || folder.join("small.nbt").exists());
+        .unwrap()
+    }
+
+    /// In a folder that can be written but not listed, the new file takes the old one's place and
+    /// then can't be synced: it is saved, and said to be. The first save of a region's game, which
+    /// looks for leftovers, is no exception.
+    #[cfg(unix)]
+    #[test]
+    fn a_structure_in_place_but_not_synced_counts_as_saved() {
+        let live = AtomicBool::new(false);
+        for abandoned in [None, Some(&live)] {
+            let world = tempfile::tempdir().unwrap();
+            let folder = world.path().join("generated/demo/structures");
+            std::fs::create_dir_all(&folder).unwrap();
+            set_mode(&folder, 0o300);
+            // Root lists it all the same.
+            let listed = std::fs::File::open(&folder).is_ok();
+            let save = |width| {
+                write_template_file(
+                    world.path(),
+                    "demo:small",
+                    &sized_template(width),
+                    abandoned,
+                )
+            };
+            let saved = [save(1), save(2)];
+            let direct = save::replace_file_fenced(&folder.join("direct"), b"", abandoned);
+            set_mode(&folder, 0o700);
+            assert_eq!(saved, [true; 2]);
+            let small = TemplateFile::read(&folder.join("small.nbt")).unwrap();
+            assert_eq!(template_size(&small.tag().unwrap()), [2, 1, 1]);
+            let durable = matches!(direct, Ok(save::Replaced::Durable));
+            let unsynced = matches!(direct, Ok(save::Replaced::Unsynced(_)));
+            assert_eq!((durable, unsynced), (listed, !listed), "{direct:?}");
+        }
+    }
+
+    /// A structure's file keeps who may read it, and one nobody may write is not saved over.
+    #[cfg(unix)]
+    #[test]
+    fn saving_a_structure_again_respects_its_files_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let world = tempfile::tempdir().unwrap();
+        let file = world.path().join("generated/demo/structures/small.nbt");
+        let save =
+            |width| write_template_file(world.path(), "demo:small", &sized_template(width), None);
+        let width = || template_size(&TemplateFile::read(&file).unwrap().tag().unwrap())[0];
+        assert!(save(1));
+        set_mode(&file, 0o600);
+        assert!(save(2));
+        assert_eq!(width(), 2);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        set_mode(&file, 0o400);
+        // Root may write it all the same.
+        let writable = std::fs::OpenOptions::new().write(true).open(&file).is_ok();
+        assert_eq!(save(3), writable);
+        assert_eq!(width(), if writable { 3 } else { 2 });
     }
 
     #[test]

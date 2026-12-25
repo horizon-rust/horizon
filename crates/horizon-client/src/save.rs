@@ -6285,7 +6285,8 @@ fn own_staging(path: &Path) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let first = (CLEANED.lock().unwrap_or_else(|e| e.into_inner())).insert(dir.to_path_buf());
     if first {
-        for entry in fs::read_dir(dir)?.flatten() {
+        // A folder that can't be listed can still be written: nothing is removed from it.
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let left = name.to_str().and_then(|n| n.rsplit_once("_new-"));
             if left.is_some_and(|(file, number)| {
@@ -6652,6 +6653,13 @@ fn write_durable_at(
 ) -> std::io::Result<Replaced> {
     use std::io::Write;
     let mut file = horizon_core::no_follow::create(temporary)?;
+    // The new file is open to the same accounts as the one it replaces.
+    #[cfg(unix)]
+    if let Ok(old) = fs::symlink_metadata(path)
+        && old.is_file()
+    {
+        let _ = file.set_permissions(old.permissions());
+    }
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let placed = written.and_then(|()| {
@@ -6674,7 +6682,7 @@ fn write_durable_at(
 
 /// The folder of `path` synced, so that a rename into it is on the disk (POSIX; Windows has
 /// no folder handle to sync, and its rename is journaled by NTFS).
-fn sync_folder(path: &Path) -> std::io::Result<()> {
+pub fn sync_folder(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         // A bare file name's parent is "": the working directory.
