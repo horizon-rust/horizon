@@ -86,7 +86,7 @@ pub fn evaluate_level_check(
     let Some(level) = place.and_then(|place| place.level.as_ref()) else {
         return false;
     };
-    if c["type"].as_str() == Some("minecraft:weather_check") {
+    if c["type"].as_str().map(full).as_deref() == Some("minecraft:weather_check") {
         return weather_check(c, level.raining, level.thundering);
     }
     let Some(clock) = checked_clock(c) else {
@@ -229,5 +229,10 @@ mod tests {
         assert!(!holds(check(json!({"raining": false})), rain()));
         assert!(!holds(check(json!({"thundering": true})), rain()));
         assert!(!holds(check(json!({"raining": true})), None), "no level");
+        // The type may leave its namespace out.
+        assert!(holds(
+            json!({"type": "weather_check", "raining": true}),
+            rain()
+        ));
     }
 }
