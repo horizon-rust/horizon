@@ -3550,9 +3550,13 @@ impl Renderer {
 
     /// Whether blocks staged as instances are drawn like their vertices in the entity stream:
     /// not while something reads that stream's vertices for motion (frame generation, the
-    /// motion guide) or a resource pack's own entity shaders draw it.
+    /// motion guide), a resource pack's own entity shaders draw it, or
+    /// [`BlockInstances::usable`] says no.
     pub fn instances_blocks(&self) -> bool {
-        self.core_models.is_none() && !self.frame_gen.on && !self.draws_motion_guide()
+        self.core_models.is_none()
+            && !self.frame_gen.on
+            && !self.draws_motion_guide()
+            && BlockInstances::usable(&self.device.limits())
     }
 
     /// This frame's blocks drawn as instances, their runs among the prepared draws. Leaves
@@ -10592,9 +10596,9 @@ impl Renderer {
                 &self.entity_batch.combined[..((entity_quads * 4 - posed) as usize)],
             );
         }
-        if self.block_draws.is_some() || !self.block_instances.is_empty() {
-            self.block_draws
-                .get_or_insert_with(|| {
+        if self.block_draws.is_none() && !self.block_instances.is_empty() {
+            self.block_draws =
+                frame_targets::made(&self.device, frame_targets::Kind::Buffers, || {
                     block_instances::BlockDraws::new(
                         &self.device,
                         &self.reuse,
@@ -10602,13 +10606,25 @@ impl Renderer {
                         self.output.frame.format,
                         self.output.frame.linear_light,
                     )
-                })
-                .upload(
-                    &self.device,
-                    &mut self.uploads,
-                    &mut encoder,
-                    &mut self.block_instances,
-                );
+                });
+        }
+        let uploaded = match &mut self.block_draws {
+            Some(draws) => draws.upload(
+                &self.device,
+                &mut self.uploads,
+                &mut encoder,
+                &mut self.block_instances,
+            ),
+            None => self.block_instances.is_empty(),
+        };
+        if !uploaded {
+            return self.abandon_frame(frame_targets::Abandoned::grown(
+                encoder,
+                copies,
+                surface_frame,
+                fg_frames,
+                backstop,
+            ));
         }
         let prepared_count = self.prepared_draws.len() as u64;
         let stride = std::mem::size_of::<PreparedModelInstance>() as u64;

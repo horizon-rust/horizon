@@ -5,14 +5,15 @@
 
 use super::{
     EntityPipelineOptions, PreparedModelDraw, PreparedModelInstance, entity_pipeline_factory,
-    entity_shader,
+    entity_shader, frame_targets,
 };
-use crate::mesher::Vertex;
+use crate::{mesher::Vertex, render_slots};
 use bytemuck::Zeroable;
 
 /// [`PreparedModelDraw::generation`] of a run of blocks; its `slot` numbers the run.
 const RUN: u64 = u64::MAX;
-/// The models one frame can hold: a 49,152-byte uniform, within every device's limit.
+/// The models one frame can hold: a 49,152-byte uniform, more than the 16,384 bytes Vulkan
+/// promises, so [`BlockInstances::usable`] asks the device.
 const MESHES: usize = 64;
 /// A full cube's: six faces.
 const VERTICES: usize = 24;
@@ -43,6 +44,14 @@ pub struct BlockInstances {
 }
 
 impl BlockInstances {
+    /// Whether a device of `limits` can bind the frame's models, and no mod reads the entity
+    /// stream the blocks then stay out of (its spans, or `world_drawn`'s entities).
+    pub fn usable(limits: &wgpu::Limits) -> bool {
+        limits.max_uniform_buffer_binding_size >= MESH_BYTES
+            && !render_slots::needs().entity_spans
+            && !render_slots::world_drawn_hooked()
+    }
+
     pub fn clear(&mut self) {
         self.meshes.clear();
         self.keys.clear();
@@ -209,22 +218,30 @@ impl BlockDraws {
         }
     }
 
-    /// Takes the frame's blocks and copies them to the GPU, leaving `staged` the last frame's room.
+    /// Takes the frame's blocks and copies them to the GPU, leaving `staged` the last frame's
+    /// room. False where there was no video memory for them.
+    #[must_use]
     pub(super) fn upload(
         &mut self,
         device: &wgpu::Device,
         uploads: &mut super::upload::Uploads,
         encoder: &mut wgpu::CommandEncoder,
         staged: &mut BlockInstances,
-    ) {
+    ) -> bool {
         std::mem::swap(&mut self.runs, &mut staged.runs);
         if staged.instances.is_empty() {
-            return;
+            return true;
         }
         let bytes: &[u8] = bytemuck::cast_slice(&staged.instances);
         if bytes.len() as u64 > self.instances.size() {
             let count = staged.instances.len().next_power_of_two();
-            self.instances = instance_buffer(device, count);
+            let made = frame_targets::made(device, frame_targets::Kind::Buffers, || {
+                instance_buffer(device, count)
+            });
+            let Some(buffer) = made else {
+                return false;
+            };
+            self.instances = buffer;
         }
         uploads.buffer(encoder, &self.instances, 0, bytes);
         uploads.buffer(
@@ -233,6 +250,7 @@ impl BlockDraws {
             0,
             bytemuck::cast_slice(&staged.meshes),
         );
+        true
     }
 
     /// Draws `draw`'s run, if it is one of blocks.
