@@ -663,6 +663,9 @@ impl Game<'_> {
                     }
                 }
                 if placed {
+                    // LootCommand.blockDistribute calls setChanged after each
+                    // inserted drop, even when setItem itself did not.
+                    self.container_changed_at((p[0], p[1], p[2]));
                     used.push(d.clone());
                 }
             }

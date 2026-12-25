@@ -1,0 +1,4 @@
+horizon-client game::commands::terrain_cmds::loot_slot_tests::block_command_campfire_and_jukebox_discard_name_and_lock lib daily resources
+horizon-client game::commands::terrain_cmds::loot_slot_tests::block_command_hopper_replacement_leaves_comparator_asleep lib daily resources
+horizon-client game::commands::terrain_cmds::loot_slot_tests::block_command_loot_insert_wakes_furnace_comparator lib daily resources
+horizon-client game::commands::terrain_cmds::loot_slot_tests::block_command_same_furnace_input_leaves_comparator_asleep lib daily resources

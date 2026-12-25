@@ -687,3 +687,66 @@ fn item_replace_into_a_stands_armor_star_reaches_the_head() {
         );
     });
 }
+
+fn comparator_pending(game: &Game<'_>) -> bool {
+    use horizon_core::{position::BlockPos, ticks::TickTypeId};
+    let state = game.world.block(5, 200, 4);
+    let kind = TickTypeId(u32::from(game.res.behaviours().block(state).0));
+    game.block_ticks.blocks.has_scheduled(BlockPos::new(5, 200, 4), kind)
+}
+
+fn beside_comparator(game: &mut Game<'_>, block: &str) {
+    assert!(game.run_command("setblock 5 199 4 stone"));
+    assert!(game.run_command(&format!("setblock 4 200 4 {block}")));
+    assert!(game.run_command("setblock 5 200 4 comparator[facing=west]"));
+    assert!(!comparator_pending(game));
+}
+
+#[test]
+#[ignore = "daily"]
+fn block_command_hopper_replacement_leaves_comparator_asleep() {
+    with_game(|game| {
+        beside_comparator(game, "hopper");
+        assert!(game.run_command("item replace block 4 200 4 container.0 with stone 64"));
+        assert_eq!(game.slot_get(&Slot::Block([4, 200, 4], 0)).unwrap().count, 64);
+        assert!(!comparator_pending(game));
+    });
+}
+
+const LOADED_FURNACE: &str = r#"furnace{Items:[{Slot:0b,id:"minecraft:stone",count:1}]}"#;
+
+#[test]
+#[ignore = "daily"]
+fn block_command_same_furnace_input_leaves_comparator_asleep() {
+    with_game(|game| {
+        beside_comparator(game, LOADED_FURNACE);
+        assert!(game.run_command("item replace block 4 200 4 container.0 with stone 64"));
+        assert_eq!(game.slot_get(&Slot::Block([4, 200, 4], 0)).unwrap().count, 64);
+        assert!(!comparator_pending(game));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn block_command_loot_insert_wakes_furnace_comparator() {
+    with_game(|game| {
+        beside_comparator(game, LOADED_FURNACE);
+        assert!(game.run_command(r#"loot insert 4 200 4 loot {"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:coal"}]}]}"#));
+        let fuel = game.slot_get(&Slot::Block([4, 200, 4], 1)).unwrap();
+        assert_eq!(fuel.item.as_ref(), "minecraft:coal");
+        assert!(comparator_pending(game));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn block_command_campfire_and_jukebox_discard_name_and_lock() {
+    with_game(|game| {
+        for block in ["campfire", "jukebox"] {
+            assert!(game.run_command(&format!("setblock 4 200 4 {block}")));
+            assert!(game.run_command(r#"data merge block 4 200 4 {CustomName:"Test",lock:{items:"minecraft:stick"}}"#));
+            let tag = game.block_entity_nbt([4, 200, 4]).unwrap();
+            assert!(tag.get("CustomName").is_none() && tag.get("lock").is_none(), "{block}: {tag:?}");
+        }
+    });
+}

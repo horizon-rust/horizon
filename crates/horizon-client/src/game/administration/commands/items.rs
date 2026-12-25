@@ -6,7 +6,7 @@ use horizon_client::{
         CommandError,
         args::{ItemInput, slot_range_ids},
     },
-    containers::BlockEntity,
+    containers::{BlockEntity, HOPPER_SLOTS},
     furnace::FurnaceCooking,
     items::ItemStack,
     scoreboard_cmd::{Holder, Tracker},
@@ -598,6 +598,7 @@ impl Game<'_> {
         };
         (size > 0).then_some(size)
     }
+    /// `Container.setItem`: each container decides whether to call `setChanged`.
     fn block_slot_set(&mut self, p: [i32; 3], i: usize, mut stack: Option<ItemStack>) -> bool {
         let key = (p[0], p[1], p[2]);
         let Some(size) = self.block_container_size(p).filter(|&size| i < size) else {
@@ -615,9 +616,15 @@ impl Game<'_> {
         // `ChiseledBookShelfBlockEntity.setItem`: the slot written is the one
         // `updateState` takes, even when its occupancy does not change.
         let mut shelf_slot = None;
+        let mut notify = true;
         match self.world.block_entities.get_mut(&key) {
             Some(BlockEntity::Furnace(f)) if i == 0 => {
-                f.set_input(&self.loop_context, recipes, items, stack)
+                notify = f.set_input(&self.loop_context, recipes, items, stack);
+            }
+            // HopperBlockEntity.setItem stores the stack without setChanged.
+            Some(BlockEntity::Chest(slots)) if slots.len() == HOPPER_SLOTS => {
+                slots[i] = stack;
+                notify = false;
             }
             Some(BlockEntity::Furnace(f)) => {
                 // `AbstractFurnaceBlockEntity.setItem` limits every slot it
@@ -669,7 +676,11 @@ impl Game<'_> {
         if let Some(slot) = shelf_slot {
             self.chiseled_bookshelf_update_state(p, slot);
         }
-        self.container_changed(key);
+        if notify {
+            self.container_changed(key);
+        } else {
+            self.container_written_without_signal(key);
+        }
         true
     }
     /// `LivingEntity.createEquipmentSlotAccess`'s predicate for the slots of a
