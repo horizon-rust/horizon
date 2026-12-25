@@ -2021,6 +2021,16 @@ impl AnimatedTickCache {
     }
 }
 
+/// Whether `hand_in_world` clears the depth with a render pass of the hand's own instead of
+/// drawing over the whole screen. A desktop GPU clears a depth attachment for next to
+/// nothing, while the draw fills every pixel. A tile-based GPU (phones, Apple) loads and
+/// stores the colour for each pass, so there the draw stays.
+const HAND_DEPTH_CLEARS_IN_A_PASS: bool = cfg!(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_os = "android"),
+    not(target_vendor = "apple"),
+));
+
 /// Pins a clip-space projection matrix to reversed-Z `z = 0.0` (the cleared
 /// far plane) while keeping `x`, `y` and `w` bit-identical so sky geometry
 /// drawn after solid terrain passes `CompareFunction::Equal` only on pixels
@@ -2233,7 +2243,8 @@ pub struct Renderer {
     dark_disc: wgpu::RenderPipeline,
     dark_disc_after_solid: wgpu::RenderPipeline,
     /// Clears the world pass's depth to the far plane so the first-person hand draws in the
-    /// same pass (`hand_in_world`), as the hand's own pass would clear it.
+    /// same pass (`hand_in_world`), where a pass of its own would cost more
+    /// (`HAND_DEPTH_CLEARS_IN_A_PASS`).
     depth_reset: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     lines_secondary: wgpu::RenderPipeline,
@@ -11313,9 +11324,9 @@ impl Renderer {
         {
             cull.bind_depth(&self.device, world_depth);
         }
-        // The hand draws at the end of the world pass, after a depth reset, when nothing runs
-        // between them (a scaled world's post pass, HDR's world copy, a native mod's
-        // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
+        // The hand draws right after the world, into its targets and over a reset depth, when
+        // nothing runs between them (a scaled world's post pass, HDR's world copy, a native
+        // mod's `world_drawn`). `HAND_DEPTH_CLEARS_IN_A_PASS` says how the depth is reset.
         let hand_in_world = (frame.hand.len() / 4) > 0
             && !pack_draws_hand
             && scaled.is_none()
@@ -13074,7 +13085,39 @@ impl Renderer {
                     world_primitives::STAGES - 1,
                 );
             }
-            if hand_in_world {
+            if hand_in_world && HAND_DEPTH_CLEARS_IN_A_PASS {
+                // The attachment's clear leaves the depth the reset below would write,
+                // without filling every pixel.
+                drop(pass);
+                let hand = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("First-person hand"),
+                    timestamp_writes: self.own_timing.as_mut().and_then(|t| t.writes("Hand")),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: world_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: world_depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.0),
+                            store: match keep_depth {
+                                true => wgpu::StoreOp::Store,
+                                false => wgpu::StoreOp::Discard,
+                            },
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                let mut hand =
+                    pack_timing::counted(self.own_timing.as_mut(), hand, world_pixels, "hand");
+                self.draw_hand(&mut hand, hand_quads, world_quads + additive_quads);
+            } else if hand_in_world {
                 pass.stage(self.own_timing.as_mut(), "hand");
                 pass.set_pipeline(&self.depth_reset);
                 pass.set_bind_group(0, &self.group, &[]);
