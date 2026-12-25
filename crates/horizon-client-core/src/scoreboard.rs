@@ -629,6 +629,18 @@ mod kept_names {
         }
     }
 
+    /// [`fits`] for what `text` draws, hovers included: a short translation can repeat its
+    /// arguments into far more than its component's size.
+    fn drawn_fits(text: &Text, left: &mut usize) -> bool {
+        text.spans.iter().all(|span| {
+            let Some(rest) = left.checked_sub(32 + span.text.len()) else {
+                return false;
+            };
+            *left = rest;
+            (span.style.hover.as_deref()).is_none_or(|hover| drawn_fits(hover, left))
+        })
+    }
+
     /// Whether `c` draws the same whenever it is read.
     fn literal(c: &Comp) -> bool {
         match c {
@@ -678,10 +690,11 @@ mod kept_names {
                 return k.formatted.clone();
             }
             let formatted = team.format_name(member.clone());
-            let mut left = LARGEST;
+            let (mut left, mut drawn_left) = (LARGEST, LARGEST);
             if fits(&team.prefix, &mut left)
                 && fits(&team.suffix, &mut left)
                 && fits(&member.component_view(), &mut left)
+                && drawn_fits(&formatted, &mut drawn_left)
                 && literal(&team.prefix)
                 && literal(&team.suffix)
             {
@@ -1928,6 +1941,19 @@ mod tests {
         let long = Text::untrusted("y".repeat(5000));
         team.formatted_name(long.clone());
         assert!(!kept_names::keeps(team, &long));
+        // A small component that draws far more than its size.
+        let mut nested = serde_json::json!("0123456789");
+        for _ in 0..3 {
+            nested = serde_json::json!({
+                "translate": "plugin.no.such.key",
+                "fallback": "%1$s%1$s%1$s%1$s%1$s%1$s%1$s%1$s%1$s%1$s",
+                "with": [nested],
+            });
+        }
+        let wide = comp_text(&nested);
+        assert!(wide.spans.iter().map(|s| s.text.len()).sum::<usize>() >= 10_000);
+        team.formatted_name(wide.clone());
+        assert!(!kept_names::keeps(team, &wide));
     }
 
     #[test]
