@@ -124,6 +124,19 @@ impl HudBatch {
         self.triangle_shaded(white(atlas), corners, colors);
     }
 
+    /// A textured triangle (GUI px corners, normalised sprite/texture UVs, packed RGBA tint per
+    /// corner, any winding).
+    pub fn textured_triangle(
+        &mut self,
+        corners: [[f32; 2]; 3],
+        uvs: [[f32; 2]; 3],
+        colors: [u32; 3],
+    ) {
+        for i in 0..3 {
+            self.flat(corners[i], uvs[i], colors[i]);
+        }
+    }
+
     /// A triangle in one colour (GUI px corners, any winding).
     pub fn fill_triangle(&mut self, atlas: &HudAtlas, corners: [[f32; 2]; 3], color: u32) {
         self.fill_triangle_shaded(atlas, corners, [color; 3]);
@@ -513,5 +526,24 @@ mod tests {
         assert_eq!(b.vertices[start].pos, [13.0, 8.0]);
         // The colour itself stays.
         assert_eq!(b.vertices[start].color & 0x00FF_FFFF, 0x00FF_FFFF);
+    }
+
+    #[test]
+    fn textured_triangle_emits_positions_uvs_and_colors() {
+        let mut b = batch();
+        let corners = [[1.0, 2.0], [10.0, 2.0], [1.0, 12.0]];
+        let uvs = [[0.0, 0.25], [0.5, 0.25], [0.0, 0.75]];
+        let colors = [
+            rgba(255, 0, 0, 255),
+            rgba(0, 255, 0, 128),
+            rgba(0, 0, 255, 64),
+        ];
+        b.textured_triangle(corners, uvs, colors);
+        assert_eq!(b.vertices.len(), 3);
+        for i in 0..3 {
+            assert_eq!(b.vertices[i].pos, corners[i]);
+            assert_eq!(b.vertices[i].uv, uvs[i]);
+            assert_eq!(b.vertices[i].color, colors[i]);
+        }
     }
 }
