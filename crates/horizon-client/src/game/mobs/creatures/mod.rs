@@ -6146,10 +6146,13 @@ impl Game<'_> {
                 }
                 Some(conn)
                     if p.owner == Some(Who::Player)
-                        && matches!(p.kind, ProjectileKind::Arrow { .. })
-                        && !self.secondary_hit_on_host_allowed(conn) =>
+                        && matches!(
+                            p.kind,
+                            ProjectileKind::Arrow { .. } | ProjectileKind::IceBall
+                        )
+                        && !self.projectile_hit_on_host_allowed(conn) =>
                 {
-                    // Let the usual refused-hit path handle the arrow's bounce.
+                    // Refuse damage while the arrow bounces or the ice ball breaks.
                     let saved = std::mem::replace(&mut self.combat.refuse_player_hit, true);
                     let result = self.projectile_hit(&p, hit);
                     self.combat.refuse_player_hit = saved;
@@ -6165,6 +6168,18 @@ impl Game<'_> {
         self.flush_lan_explosions();
         self.flush_wind_bursts()
     }
+
+    /// `ServerPlayer.hurtServer` checks the shooter's team before projectile damage.
+    fn projectile_hit_on_host_allowed(&mut self, shooter: u32) -> bool {
+        let attacker = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guest(shooter))
+            .and_then(|g| self.score.board.players_team(&g.name));
+        self.player_may_harm(self.player_team(), attacker)
+            && self.secondary_hit_on_host_allowed(shooter)
+    }
+
     /// `LivingEntity.hurtServer`'s `setLastHurtByPlayer` for a projectile a
     /// player owns (a fireball they turned back): the kill is theirs, so a
     /// guest's (the host on its server thread too) reaches their statistics

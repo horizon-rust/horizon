@@ -280,6 +280,11 @@ impl Game<'_> {
             .as_ref()
             .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
         let tables = &self.pack.context.tables;
+        // Nor as instances when a mod hooks the draw or an entity's outline is drawn.
+        let instanced = self.instances_blocks()
+            && !super::native_thing_draw::pre_listened()
+            && !super::native_thing_draw::post_listened()
+            && !self.remote.as_ref().is_some_and(|r| !r.glowing.is_empty());
         let falling_forward = self.camera_orientation() * -glam::Vec3::Z;
         move |f, out| {
             let p = f.model_origin(alpha, |state, x, z| tables.offset(state, x, z)) - camera;
@@ -323,6 +328,11 @@ impl Game<'_> {
             };
             let light = self.world.light(x, y + 1, z);
             let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+            let tint = horizon_client::mobs::render::abgr(tint);
+            if instanced && self.instance_falling_block(f.state, f.start_pos, tint, o, packed, out)
+            {
+                return;
+            }
             self.mark_motion(out.len(), Self::MOTION_OBJECT | u64::from(f.id));
             if !self.mod_entity_pre(camera, out, || {
                 super::native_thing_draw::Thing::new(
@@ -341,7 +351,6 @@ impl Game<'_> {
             let start = out.len();
             self.mark_entity(start, "minecraft:falling_block");
             self.falling_model_vertices(f.state, f.start_pos, o, packed, out);
-            let tint = horizon_client::mobs::render::abgr(tint);
             for vertex in &mut out[start..] {
                 vertex.color = horizon_client::hud_layout::multiply(vertex.color, tint);
             }
