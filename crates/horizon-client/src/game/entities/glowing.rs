@@ -79,7 +79,7 @@ impl Game<'_> {
     /// alpha kept (`OutlineBufferSource`'s team-coloured copy of each draw).
     pub(super) fn mark_outline(&self, vertices: &[Vertex], rgb: u32) {
         let color = horizon_client::mobs::render::abgr(rgb);
-        self.glowing_vertices.borrow_mut().extend(
+        self.entity_frame.glowing_vertices.borrow_mut().extend(
             vertices
                 .iter()
                 .filter(|v| v.layer & 0xffff != horizon_client::mobs::render::ARMOR_GLINT_ONLY)

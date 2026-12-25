@@ -1406,7 +1406,7 @@ impl Game<'_> {
         swap(&mut self.fangs, &mut p.fangs);
         swap(&mut self.boats, &mut p.boats);
         swap(&mut self.carts, &mut p.carts);
-        swap(&mut self.jukebox_sounds, &mut p.jukebox_sounds);
+        swap(&mut self.sound_loops.jukeboxes, &mut p.jukebox_sounds);
         swap(&mut self.bolts, &mut p.bolts);
         swap(&mut self.crystals, &mut p.crystals);
         swap(&mut self.dragon, &mut p.dragon);
@@ -1457,7 +1457,7 @@ impl Game<'_> {
         swap(&mut self.sleep_seen, &mut p.sleep_seen);
         // What only the client draws starts over.
         self.clear_client_particles();
-        self.native_camera_frame = None;
+        self.pose.native = None;
     }
 
     /// Put `target`'s level in place, opening it first if it is not loaded.

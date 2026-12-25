@@ -42,7 +42,7 @@ fn culling_with_views(setting: EntityCullingMode, world_views: bool) -> EntityCu
 impl Game<'_> {
     /// `settings.horizon.entity_culling` for this frame (`culling_with_views`).
     pub(super) fn entity_culling_mode(&self) -> EntityCullingMode {
-        let views = self.view_frustum.is_some_and(|f| f.has_views());
+        let views = self.visibility.frustum.is_some_and(|f| f.has_views());
         culling_with_views(self.settings.horizon.entity_culling, views)
     }
 
@@ -54,17 +54,20 @@ impl Game<'_> {
         self.native_shaders.ray_runs.get_mut().clear();
         // The mods' render hooks: whether any listens this frame, and no entity canceled yet.
         super::native_mob_draw::begin_entity_frame();
-        self.occlusion
-            .prepare_shadow_casters(self.renderer.as_ref(), self.pack_ids.is_some());
+        self.visibility
+            .occlusion
+            .prepare_shadow_casters(self.renderer.as_ref(), self.entity_frame.pack_ids.is_some());
     }
 
     pub(super) fn cull_entity_vertices(&self, vertices: &mut Vec<Vertex>, start: usize) -> bool {
         let mode = self.entity_culling_mode();
         let hidden = self.occlusion_hidden(Some(vertices), start, None);
         if hidden
-            && !(self.occlusion.shadow_casters.0 && self.hide_spans_from(start, vertices.len()))
+            && !(self.visibility.occlusion.shadow_casters.0
+                && self.hide_spans_from(start, vertices.len()))
         {
-            self.occlusion
+            self.visibility
+                .occlusion
                 .record_vertices_culled(mode, vertices.len().saturating_sub(start));
             self.drop_culled(vertices, start);
         }
@@ -141,7 +144,8 @@ impl Game<'_> {
 
     pub(super) fn cull_entity_camera_bounds(&self, lo: glam::Vec3, hi: glam::Vec3) -> bool {
         if self.occlusion_hidden_camera_bounds(lo, hi) {
-            self.occlusion
+            self.visibility
+                .occlusion
                 .record_vertices_culled(self.entity_culling_mode(), 2);
             return true;
         }
@@ -150,12 +154,14 @@ impl Game<'_> {
 
     fn occlusion_hidden_camera_bounds(&self, lo: glam::Vec3, hi: glam::Vec3) -> bool {
         let mode = self.entity_culling_mode();
-        self.occlusion
+        self.visibility
+            .occlusion
             .hidden_camera_bounds(section_scene!(self), self, mode, lo, hi)
     }
 
     fn entity_hidden_sync_camera_bounds(&self, lo: glam::Vec3, hi: glam::Vec3) -> bool {
-        self.occlusion
+        self.visibility
+            .occlusion
             .hidden_sync_camera_bounds(section_scene!(self), lo, hi)
     }
 
@@ -181,10 +187,10 @@ impl Game<'_> {
         render_bounds: Aabb,
     ) -> EntityCullDecision {
         let mode = self.entity_culling_mode();
-        if self.occlusion.bypasses(mode) || entity.render_glowing(self) {
+        if self.visibility.occlusion.bypasses(mode) || entity.render_glowing(self) {
             return EntityCullDecision::Bypass;
         }
-        self.occlusion.decide(
+        self.visibility.occlusion.decide(
             section_scene!(self),
             self,
             mode,
@@ -202,7 +208,7 @@ impl Game<'_> {
         start: usize,
     ) {
         if decision.checks_vertices()
-            && !self.occlusion.shadow_casters.0
+            && !self.visibility.occlusion.shadow_casters.0
             && !entity.render_glowing(self)
         {
             self.cull_entity_vertices(vertices, start);
@@ -212,7 +218,8 @@ impl Game<'_> {
     /// Reject entities whose padded render bounds lie entirely in sections the
     /// terrain visibility graph cannot reach. Unknown graph cells fail open.
     pub(super) fn terrain_sections_occlude(&self, bounds: Aabb) -> bool {
-        self.occlusion
+        self.visibility
+            .occlusion
             .terrain_sections_occlude(section_scene!(self), bounds)
     }
 
@@ -223,7 +230,8 @@ impl Game<'_> {
         bounds: Option<Aabb>,
     ) -> bool {
         let mode = self.entity_culling_mode();
-        self.occlusion
+        self.visibility
+            .occlusion
             .hidden(section_scene!(self), self, mode, vertices, start, bounds)
     }
 
@@ -233,7 +241,8 @@ impl Game<'_> {
         start: usize,
         bounds: Option<Aabb>,
     ) -> bool {
-        self.occlusion
+        self.visibility
+            .occlusion
             .hidden_sync(section_scene!(self), vertices, start, bounds)
     }
 }
@@ -294,7 +303,8 @@ impl Game<'_> {
     /// reach while it is on. `None` when neither does.
     pub(super) fn sight(&self, lo: glam::Vec3, hi: glam::Vec3) -> Option<Sight> {
         let camera = self
-            .view_frustum
+            .visibility
+            .frustum
             .as_ref()
             .is_none_or(|v| v.intersects(lo, hi));
         let reach = self.native_shaders.ray_reach.as_ref();
@@ -360,12 +370,17 @@ impl Game<'_> {
             && self.player.is_some()
             && !self.spectator();
         let cave_culling = self.settings.horizon.cave_culling;
-        self.occlusion
-            .prepare(section_scene!(self), mode, camera, eligible, cave_culling);
+        self.visibility.occlusion.prepare(
+            section_scene!(self),
+            mode,
+            camera,
+            eligible,
+            cave_culling,
+        );
     }
 
     pub(super) fn finish_async_occlusion_culling(&mut self) {
-        self.occlusion.finish_async(section_scene!(self));
+        self.visibility.occlusion.finish_async(section_scene!(self));
     }
 }
 

@@ -237,7 +237,7 @@ impl Game<'_> {
             KeyCode::F1 if self.screen == Screen::Playing => self.toggle_hide_gui(),
             // With the debug modifier down, vanilla's handleGlobalKeyPress returns before
             // keyFullscreen, so F3+F11 does nothing.
-            KeyCode::F11 if !self.debug_keys.modifier_down => self.toggle_fullscreen(),
+            KeyCode::F11 if !self.diagnostics.keys.modifier_down => self.toggle_fullscreen(),
             // key.toggleSpectatorShaderEffects (Minecraft.handleKeybinds): a spectated
             // creeper's, spider's or enderman's view shader off and on. F3+F4 never gets here
             // (`debug_key` takes it for the game mode switcher).
@@ -333,7 +333,7 @@ impl Game<'_> {
     /// very binding a press would set, screenshot does not.
     /// Returns whether the press was taken.
     pub(super) fn global_mouse_press(&mut self, button: MouseButton) -> bool {
-        if self.debug_keys.modifier_down {
+        if self.diagnostics.keys.modifier_down {
             return false;
         }
         let name = horizon_client::keybinds::mouse_name(button);
@@ -658,7 +658,7 @@ mod global_mouse_tests {
                 game.global_mouse_press(MouseButton::Other(7)),
                 "a mouse-bound screenshot press is taken"
             );
-            game.debug_keys.modifier_down = true;
+            game.diagnostics.keys.modifier_down = true;
             assert!(
                 !game.global_mouse_press(MouseButton::Other(7)),
                 "the debug modifier suppresses the screenshot"
@@ -669,7 +669,7 @@ mod global_mouse_tests {
                 "the debug modifier suppresses fullscreen too"
             );
             assert_eq!(game.settings.fullscreen, was);
-            game.debug_keys.modifier_down = false;
+            game.diagnostics.keys.modifier_down = false;
             assert!(
                 !game.global_mouse_press(MouseButton::Other(5)),
                 "an unbound button is no global key"
@@ -833,7 +833,7 @@ mod global_mouse_tests {
                 mouse(ElementState::Pressed, MouseButton::Other(3)),
             );
             assert!(
-                game.debug_keys.modifier_down,
+                game.diagnostics.keys.modifier_down,
                 "the modifier press registers above the pending-entry gate"
             );
             game.handle_window_event_inner(
@@ -850,7 +850,7 @@ mod global_mouse_tests {
                 mouse(ElementState::Released, MouseButton::Other(3)),
             );
             assert!(
-                !game.debug_keys.modifier_down,
+                !game.diagnostics.keys.modifier_down,
                 "the modifier release registers above the gate"
             );
             game.handle_window_event_inner(

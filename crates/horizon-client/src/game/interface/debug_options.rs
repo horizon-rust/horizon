@@ -103,7 +103,8 @@ impl Game<'_> {
     pub(in crate::game) fn debug_overlay_visible(&self) -> bool {
         let screen_open = self.title.is_some() || self.screen != Screen::Playing;
         let reduced = self.reduced_debug_info();
-        self.debug_entries.any_enabled(self.debug, reduced) && !(self.ui.hide_gui && !screen_open)
+        self.diagnostics.entries.any_enabled(self.debug, reduced)
+            && !(self.ui.hide_gui && !screen_open)
     }
     /// `KeyboardHandler`'s F3+F6: closes the screen if it is open, else opens
     /// it over whatever screen yields (`canInterruptScreen`), closing that
@@ -119,7 +120,7 @@ impl Game<'_> {
         self.close_screen_behind_debug_options();
         let mut search = EditBox::new(0.0, 0.0, (ROW_WIDTH / 3.0).floor(), 20.0);
         search.max_length = 32;
-        self.debug_options = Some(DebugOptionsUi {
+        self.diagnostics.options = Some(DebugOptionsUi {
             search,
             scroll: Scroll::default(),
         });
@@ -152,7 +153,7 @@ impl Game<'_> {
     }
     /// `Screen.onClose`: back to the title when no level is open, otherwise the game.
     pub(super) fn close_debug_options(&mut self) {
-        self.debug_options = None;
+        self.diagnostics.options = None;
         self.set_screen(Screen::Playing);
         self.capture(self.title.is_none());
     }
@@ -208,7 +209,7 @@ impl Game<'_> {
     }
     pub(super) fn draw_debug_options(&mut self, batch: &mut HudBatch) {
         let cursor = self.cursor.pixel();
-        let Some(s) = self.debug_options.as_ref() else {
+        let Some(s) = self.diagnostics.options.as_ref() else {
             self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
             self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
             return;
@@ -227,7 +228,8 @@ impl Game<'_> {
         let rows = rows(&s.search.value);
         let (top, bottom) = (HEADER, h - FOOTER);
         let content = content_height(rows.len());
-        self.debug_options
+        self.diagnostics
+            .options
             .as_mut()
             .unwrap()
             .scroll
@@ -238,7 +240,7 @@ impl Game<'_> {
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
         let (title_x, header_top, lines) = self.debug_options_header(w);
         let gui_scale_label = self.debug_gui_scale_label();
-        let s = self.debug_options.as_mut().unwrap();
+        let s = self.diagnostics.options.as_mut().unwrap();
         let first = batch.vertices.len();
         let left = row_left(w);
         let inside = cursor.1 >= top && cursor.1 < bottom;
@@ -267,7 +269,7 @@ impl Game<'_> {
                     };
                     batch.text_styled(atlas, &name, cx, cy + 5.0, u32::MAX, true);
                     let xs = button_xs(cx);
-                    let status = self.debug_entries.status(entry.path);
+                    let status = self.diagnostics.entries.status(entry.path);
                     for ((status_of, key, color), x) in BUTTONS.into_iter().zip(xs) {
                         let selected = status == status_of;
                         let label = Text::translate(key, &[]).with_color(if selected {
@@ -327,8 +329,11 @@ impl Game<'_> {
             Text::translate("gui.done", &[]),
         ];
         let active = [
-            !self.debug_entries.is_using_profile(Profile::Default),
-            !self.debug_entries.is_using_profile(Profile::Performance),
+            !self.diagnostics.entries.is_using_profile(Profile::Default),
+            !self
+                .diagnostics
+                .entries
+                .is_using_profile(Profile::Performance),
             true,
             true,
         ];
@@ -365,7 +370,7 @@ impl Game<'_> {
     /// A left click: a status button, the search box, a footer button.
     pub(super) fn debug_options_click(&mut self) {
         let cursor = self.cursor.input();
-        let Some(mut s) = self.debug_options.take() else {
+        let Some(mut s) = self.diagnostics.options.take() else {
             return;
         };
         let (w, h) = self.gui_size();
@@ -380,7 +385,7 @@ impl Game<'_> {
             bottom,
             content_height(rows.len()),
         ) {
-            self.debug_options = Some(s);
+            self.diagnostics.options = Some(s);
             return;
         }
         let shift = self.has_shift_down();
@@ -400,7 +405,7 @@ impl Game<'_> {
             for (i, row) in rows.iter().enumerate() {
                 let Row::Option(entry) = row else { continue };
                 let cy = top + 2.0 - s.scroll.amount.trunc() + i as f32 * ITEM + 2.0;
-                let status = self.debug_entries.status(entry.path);
+                let status = self.diagnostics.entries.status(entry.path);
                 for ((status_of, _, _), x) in BUTTONS.into_iter().zip(button_xs(left + 2.0)) {
                     if status != status_of && ui::hovered(cursor, x, cy, BUTTON, 16.0) {
                         clicked = Some((entry.path, status_of));
@@ -408,11 +413,11 @@ impl Game<'_> {
                 }
             }
         }
-        self.debug_options = Some(s);
+        self.diagnostics.options = Some(s);
         if let Some((path, status)) = clicked {
             // OptionEntry.setValue.
             self.audio.play_button_click();
-            self.debug_entries.set_status(path, status);
+            self.diagnostics.entries.set_status(path, status);
             return;
         }
         let (xs, fy) = footer(w, h);
@@ -427,11 +432,11 @@ impl Game<'_> {
                 } else {
                     Profile::Performance
                 };
-                if self.debug_entries.is_using_profile(profile) {
+                if self.diagnostics.entries.is_using_profile(profile) {
                     return;
                 }
                 self.audio.play_button_click();
-                self.debug_entries.load_profile(profile);
+                self.diagnostics.entries.load_profile(profile);
             }
             2 => {
                 self.audio.play_button_click();
@@ -446,7 +451,7 @@ impl Game<'_> {
     /// The mouse wheel over the list (`scrollRate`: half a row).
     pub(super) fn debug_options_scroll(&mut self, delta: f32) {
         let (_, h) = self.gui_size();
-        if let Some(s) = &mut self.debug_options {
+        if let Some(s) = &mut self.diagnostics.options {
             let content = content_height(rows(&s.search.value).len());
             s.scroll
                 .wheel(delta, ITEM / 2.0, HEADER, h - FOOTER, content);
@@ -456,7 +461,7 @@ impl Game<'_> {
     pub(super) fn debug_options_drag(&mut self) {
         let (_, h) = self.gui_size();
         let y = self.cursor.input().1;
-        if let Some(s) = &mut self.debug_options
+        if let Some(s) = &mut self.diagnostics.options
             && s.scroll.held()
         {
             let content = content_height(rows(&s.search.value).len());
@@ -465,7 +470,7 @@ impl Game<'_> {
     }
     /// The button came up: the scrollbar lets go.
     pub(super) fn debug_options_release(&mut self) {
-        if let Some(s) = &mut self.debug_options {
+        if let Some(s) = &mut self.diagnostics.options {
             s.scroll.release();
         }
     }
@@ -485,7 +490,7 @@ impl Game<'_> {
         let ctrl = self.has_control_down_with_quirk();
         let shift = self.has_shift_down();
         let types_text = self.types_text();
-        let Some(s) = &mut self.debug_options else {
+        let Some(s) = &mut self.diagnostics.options else {
             return;
         };
         if !s.search.focused {
@@ -502,7 +507,7 @@ impl Game<'_> {
     }
     /// One character off the search box, for the controller's on-screen keyboard.
     pub(super) fn debug_options_backspace(&mut self) {
-        if let Some(s) = &mut self.debug_options
+        if let Some(s) = &mut self.diagnostics.options
             && s.search.focused
         {
             s.search.key(KeyCode::Backspace, false, false);
@@ -514,7 +519,7 @@ impl Game<'_> {
             .chars()
             .filter(|&c| c != '\u{a7}' && c >= ' ' && c != '\u{7f}')
             .collect();
-        if let Some(s) = &mut self.debug_options
+        if let Some(s) = &mut self.diagnostics.options
             && s.search.focused
             && !allowed.is_empty()
         {
@@ -716,7 +721,7 @@ mod tests {
         assert!(!game.debug);
         assert!(!ClientViewClientHost::debug_overlay_visible(&game));
         // An always-on debug entry keeps the overlay visible even with F3 off.
-        game.debug_entries.set_status("fps", Status::AlwaysOn);
+        game.diagnostics.entries.set_status("fps", Status::AlwaysOn);
         assert!(ClientViewClientHost::debug_overlay_visible(&game));
     }
 
@@ -734,7 +739,7 @@ mod tests {
             game.screen == Screen::DebugOptions,
             "F3+F6 must open over the title"
         );
-        assert!(game.debug_options.is_some());
+        assert!(game.diagnostics.options.is_some());
         // RedrawRequested only updates the world, spawns a player and ticks
         // gameplay when title.is_none(). Keep that no-level sentinel intact.
         assert!(
@@ -766,18 +771,21 @@ mod tests {
             }),
             "debug options buttons, rather than title buttons, must be visible"
         );
-        game.debug_options.as_mut().unwrap().search.focused = true;
+        game.diagnostics.options.as_mut().unwrap().search.focused = true;
         assert!(
             game.text_field_focused(),
             "the covered title must not hide search focus"
         );
         game.ime_commit("fps");
-        assert_eq!(game.debug_options.as_ref().unwrap().search.value, "fps");
-        game.debug_options.as_mut().unwrap().search.focused = false;
+        assert_eq!(
+            game.diagnostics.options.as_ref().unwrap().search.value,
+            "fps"
+        );
+        game.diagnostics.options.as_mut().unwrap().search.focused = false;
         game.debug_key(KeyCode::F6, KeyAction::Release);
         game.debug_key(KeyCode::F6, KeyAction::Press);
         assert!(game.screen == Screen::Playing);
-        assert!(game.title.is_some() && game.debug_options.is_none());
+        assert!(game.title.is_some() && game.diagnostics.options.is_none());
         assert_eq!(game.title.as_ref().unwrap().screen_key(), original_title);
         assert!(
             !game.pointer.captured,
@@ -795,7 +803,7 @@ mod tests {
         let (xs, y) = footer(w, h);
         game.cursor = (xs[3] + 1.0, y + 1.0).into();
         game.debug_options_click();
-        assert!(game.title.is_some() && game.debug_options.is_none());
+        assert!(game.title.is_some() && game.diagnostics.options.is_none());
         assert!(
             !game.pointer.captured,
             "Done also returns without grabbing the pointer"
@@ -808,7 +816,7 @@ mod tests {
         let selection = game.title.as_ref().unwrap().screen_key();
         game.debug_key(KeyCode::F6, KeyAction::Release);
         game.debug_key(KeyCode::F6, KeyAction::Press);
-        assert!(game.debug_options.is_none());
+        assert!(game.diagnostics.options.is_none());
         assert_eq!(game.title.as_ref().unwrap().screen_key(), selection);
     }
 }

@@ -642,7 +642,7 @@ fn entity_bodies_reach_the_pack_in_level_insertion_order() {
             .zip(ids)
             .map(|(name, id)| format!("entity.{id}=minecraft:{name}\n"))
             .collect();
-        game.pack_ids = Some(PackIds {
+        game.entity_frame.pack_ids = Some(PackIds {
             entities: BlockIds::parse_kind(
                 &Properties::parse(&entity_properties, &Macros::standard()),
                 "entity",
@@ -664,8 +664,8 @@ fn entity_bodies_reach_the_pack_in_level_insertion_order() {
                 !additive.is_empty(),
                 "the dragon's eyes keep their additive pass"
             );
-            let spans = game.entity_spans.borrow();
-            let motion = game.entity_motion.borrow();
+            let spans = game.entity_frame.spans.borrow();
+            let motion = game.entity_frame.motion.borrow();
             let drawn: Vec<_> = spans
                 .iter()
                 .filter(|s| (s.start as usize) < out.len())
@@ -822,7 +822,7 @@ impl Game<'_> {
         if self.native_shaders.picked != picked {
             self.native_shaders.select(&picked);
             self.set_translucent_layers(Vec::new());
-            self.pack_ids = None;
+            self.entity_frame.pack_ids = None;
             if let Some(renderer) = &mut self.renderer {
                 renderer.drop_shader_packs();
             }
@@ -1037,7 +1037,7 @@ impl Game<'_> {
                             block_states: RefCell::default(),
                         };
                         pack_ids.bind_plain_tags(world, synced);
-                        self.pack_ids = Some(pack_ids);
+                        self.entity_frame.pack_ids = Some(pack_ids);
                         let started_ids = std::time::Instant::now();
                         let table = terrain_state_ids(self.pack.assets.registry, &ids);
                         log::info!(
@@ -1058,7 +1058,7 @@ impl Game<'_> {
                     }
                     Err(e) => {
                         remember(&path, fingerprint(&path), false);
-                        self.pack_ids = None;
+                        self.entity_frame.pack_ids = None;
                         log::warn!("shader pack {name}: {e}");
                         // Without a pack this can't fail.
                         let _ = renderer.set_shader_pack(dimension, None, &[]);
@@ -1236,7 +1236,7 @@ impl Game<'_> {
     /// reload queues one remesh, or none when it meshes as before. A worker keeps its
     /// immutable table snapshot; changing it invalidates resident and pending meshes.
     fn sync_block_layers(&mut self) {
-        let ids = self.pack_ids.as_ref();
+        let ids = self.entity_frame.pack_ids.as_ref();
         let lighting = ids.is_some_and(|ids| !ids.old_lighting);
         let shader_pack = ids.is_some();
         let separate_ao = ids.is_some_and(|ids| ids.separate_ao);
@@ -1272,7 +1272,7 @@ impl Game<'_> {
         {
             self.native_shaders.retag();
         }
-        if let Some(ids) = &mut self.pack_ids {
+        if let Some(ids) = &mut self.entity_frame.pack_ids {
             ids.retag = ids.tagged.is_some();
             // Only uniforms change: no GPU tables or pipelines to invalidate. (A pack that
             // names block tags is compared next frame, and loads again if they differ.)
@@ -1289,7 +1289,12 @@ impl Game<'_> {
     /// differ from those it took. The same ones, as after an `UpdateTags` for items only, keep
     /// it running: unloading it would drop every mesh laid out for its programs.
     fn drop_retagged_ids(&mut self) {
-        if !self.pack_ids.as_ref().is_some_and(|ids| ids.retag) {
+        if !self
+            .entity_frame
+            .pack_ids
+            .as_ref()
+            .is_some_and(|ids| ids.retag)
+        {
             return;
         }
         let now = std::time::Instant::now();
@@ -1311,13 +1316,13 @@ impl Game<'_> {
             .iter()
             .map(|b| b.name.clone())
             .collect();
-        let ids = self.pack_ids.as_ref().unwrap();
+        let ids = self.entity_frame.pack_ids.as_ref().unwrap();
         if ids.tagged.as_ref() == Some(&TaggedInputs::of(&ids.tag_names, &world, biomes)) {
-            self.pack_ids.as_mut().unwrap().retag = false;
+            self.entity_frame.pack_ids.as_mut().unwrap().retag = false;
             return;
         }
         self.native_shaders.classic_retagged_at = Some(now);
-        self.pack_ids = None;
+        self.entity_frame.pack_ids = None;
         if let Some(renderer) = &mut self.renderer {
             renderer.unload_shader_pack();
         }
@@ -1339,7 +1344,7 @@ impl Game<'_> {
             return;
         };
         write_shader_options(&options);
-        self.pack_ids = None;
+        self.entity_frame.pack_ids = None;
         if let Some(renderer) = &mut self.renderer {
             // The block atlases stay: no option of the pack changes them.
             renderer.unload_shader_pack();
@@ -1363,7 +1368,7 @@ impl Game<'_> {
     /// video memory is freed, it is no longer the picked pack, and the chat says `said`.
     fn shader_pack_off(&mut self, name: &str, dimension: i32, error: &str, said: String) {
         log::error!("shader pack {name}: turned off: {error}");
-        self.pack_ids = None;
+        self.entity_frame.pack_ids = None;
         if let Some(renderer) = &mut self.renderer {
             // Marks this dimension as loaded, without a pack, so it is not tried again (without
             // a pack this can't fail).
@@ -1378,12 +1383,17 @@ impl Game<'_> {
 
     /// Whether the game's vignette draws: the option, unless the loaded pack turns it off.
     pub(super) fn vignette_shown(&self) -> bool {
-        self.settings.vignette && self.pack_ids.as_ref().is_none_or(|ids| ids.vignette)
+        self.settings.vignette
+            && self
+                .entity_frame
+                .pack_ids
+                .as_ref()
+                .is_none_or(|ids| ids.vignette)
     }
 
     /// `currentRenderedItemId` of a held `item`, [`rendered_item_id`]'s; 0 without a pack.
     pub(super) fn rendered_item_id(&self, item: &str) -> i32 {
-        self.pack_ids.as_ref().map_or(0, |ids| {
+        self.entity_frame.pack_ids.as_ref().map_or(0, |ids| {
             rendered_item_id(
                 ids.block_items.get(item).copied(),
                 ids.items.id(item),
@@ -1407,11 +1417,11 @@ impl Game<'_> {
 
     /// `heldItemId(2)` and `heldBlockLightValue(2)`: main hand, then off hand (5.2, 5.3).
     fn held_for_pack(&mut self) -> ([i32; 2], [i32; 2]) {
-        if self.pack_ids.is_none() {
+        if self.entity_frame.pack_ids.is_none() {
             return ([0; 2], [0; 2]);
         }
         let lum = self.luminance();
-        let Some(ids) = &self.pack_ids else {
+        let Some(ids) = &self.entity_frame.pack_ids else {
             return ([0; 2], [0; 2]);
         };
         let hands = [self.selected, super::shield::OFFHAND_SLOT].map(|slot| {
@@ -1445,15 +1455,15 @@ impl Game<'_> {
 
     fn mark_entity_part(&self, start: usize, name: &str, translucent: bool) {
         self.mark_entity_material(start, name, false);
-        let id = match &self.pack_ids {
+        let id = match &self.entity_frame.pack_ids {
             Some(ids) => ids.entities.id(name).unwrap_or(ids.missing_entity),
             None if native_spans() => name_id(name),
             None => return,
         };
         self.push_span(start, "ENTITIES", id);
-        if let Some(last) = self.entity_spans.borrow_mut().last_mut() {
+        if let Some(last) = self.entity_frame.spans.borrow_mut().last_mut() {
             last.translucent = translucent;
-            if let Some(gpu) = self.skin_frame.borrow_mut().spans.last_mut() {
+            if let Some(gpu) = self.entity_frame.skin_frame.borrow_mut().spans.last_mut() {
                 gpu.translucent = translucent;
             }
         }
@@ -1469,7 +1479,7 @@ impl Game<'_> {
         if let Some(block) = block {
             self.mark_entity_material(start, &block.name, true);
         }
-        let Some(ids) = &self.pack_ids else {
+        let Some(ids) = &self.entity_frame.pack_ids else {
             if native_spans() {
                 self.push_span(start, "BLOCK_ENTITIES", state as i32);
             }
@@ -1495,9 +1505,9 @@ impl Game<'_> {
             .facts()
             .get(horizon_world::registry::BlockStateId(state))
             .emission;
-        if let Some(last) = self.entity_spans.borrow_mut().last_mut() {
+        if let Some(last) = self.entity_frame.spans.borrow_mut().last_mut() {
             last.emissive = emission > 0;
-            if let Some(gpu) = self.skin_frame.borrow_mut().spans.last_mut() {
+            if let Some(gpu) = self.entity_frame.skin_frame.borrow_mut().spans.last_mut() {
                 gpu.emissive = emission > 0;
             }
         }
@@ -1507,7 +1517,7 @@ impl Game<'_> {
     /// pack: block entities, as `BlockEntityDrawContext::model` draws the same model, with the
     /// id of a block the pack doesn't list, since no block owns them. Nothing without a pack.
     pub(super) fn mark_model_copies(&self, start: usize) {
-        if let Some(ids) = &self.pack_ids {
+        if let Some(ids) = &self.entity_frame.pack_ids {
             self.push_span(start, "BLOCK_ENTITIES", ids.missing_block);
         }
     }
@@ -1516,12 +1526,12 @@ impl Game<'_> {
     /// pack's shadow pass draws it.
     pub(super) fn mark_player(&self, start: usize, hidden: bool) {
         self.mark_entity(start, "minecraft:player");
-        if (self.pack_ids.is_some() || native_spans())
-            && let Some(last) = self.entity_spans.borrow_mut().last_mut()
+        if (self.entity_frame.pack_ids.is_some() || native_spans())
+            && let Some(last) = self.entity_frame.spans.borrow_mut().last_mut()
         {
             last.player = true;
             last.hidden = hidden;
-            if let Some(gpu) = self.skin_frame.borrow_mut().spans.last_mut() {
+            if let Some(gpu) = self.entity_frame.skin_frame.borrow_mut().spans.last_mut() {
                 gpu.player = true;
                 gpu.hidden = hidden;
             }
@@ -1531,35 +1541,35 @@ impl Game<'_> {
     /// Marks vertices `start..end` (one entity) as hidden from the camera, for an entity
     /// Horizon's culling would drop but a pack's shadow pass still draws (`EntitySpan::hide`).
     pub(super) fn hide_spans_from(&self, start: usize, end: usize) -> bool {
-        EntitySpan::hide(&mut self.entity_spans.borrow_mut(), start, end)
+        EntitySpan::hide(&mut self.entity_frame.spans.borrow_mut(), start, end)
     }
 
     /// Starts a span of geometry that is not an entity (`PARTICLES`, `DESTROY`...).
     pub(super) fn mark_stage(&self, start: usize, stage: &str) {
-        if self.pack_ids.is_some() || native_spans() {
+        if self.entity_frame.pack_ids.is_some() || native_spans() {
             self.push_span(start, stage, 0);
         }
     }
 
     /// Forgets the last frame's marks.
     pub(super) fn clear_entity_marks(&self) {
-        self.entity_spans.borrow_mut().clear();
-        self.entity_motion.borrow_mut().clear();
-        self.entity_motion_posed.borrow_mut().clear();
+        self.entity_frame.spans.borrow_mut().clear();
+        self.entity_frame.motion.borrow_mut().clear();
+        self.entity_frame.motion_posed.borrow_mut().clear();
         self.native_shaders.entity_runs.borrow_mut().clear();
         self.native_shaders.posed_runs.borrow_mut().clear();
     }
 
     fn push_span(&self, start: usize, stage: &str, id: i32) {
-        let mut spans = self.entity_spans.borrow_mut();
+        let mut spans = self.entity_frame.spans.borrow_mut();
         let span = EntitySpan {
             start: start as u32,
             stage: horizon_shaders::render_stage(stage),
             id,
             ..Default::default()
         };
-        if self.pack_ids.is_some() && self.skinning() {
-            let mut skin = self.skin_frame.borrow_mut();
+        if self.entity_frame.pack_ids.is_some() && self.skinning() {
+            let mut skin = self.entity_frame.skin_frame.borrow_mut();
             let gpu = EntitySpan {
                 start: skin.vertices,
                 ..span

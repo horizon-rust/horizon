@@ -395,7 +395,9 @@ impl Game<'_> {
         let tick_ms = self
             .integrated
             .as_ref()
-            .map_or(self.debug_charts.smoothed_tick_ms, |s| s.smoothed_tick_ms());
+            .map_or(self.diagnostics.charts.smoothed_tick_ms, |s| {
+                s.smoothed_tick_ms()
+            });
         let Some(flight) = self.flight.as_mut() else {
             return;
         };
@@ -492,7 +494,7 @@ impl Game<'_> {
     }
 
     fn add_async_occlusion_stats(&self, summary: &mut Value) {
-        if let Some(culler) = self.occlusion.asynchronous() {
+        if let Some(culler) = self.visibility.occlusion.asynchronous() {
             summary["async_occlusion_culling"] = culler.stats_value();
         }
     }
@@ -522,7 +524,7 @@ impl Game<'_> {
         if let Some(r) = self.renderer.as_mut() {
             r.reset_pass_times();
         }
-        if let Some(culler) = self.occlusion.asynchronous() {
+        if let Some(culler) = self.visibility.occlusion.asynchronous() {
             culler.reset_stats();
         }
     }

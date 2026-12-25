@@ -242,7 +242,7 @@ impl Game<'_> {
                 )
             });
         // A same-level respawn may replace the type without changing the clock or rain.
-        self.sky_darken_memo.set(None);
+        self.visibility.sky_darken_memo.set(None);
         r.dimension = dimension;
         r.resolve_clocks();
         self.world.day_time = r.clock_time(r.time.default_clock);

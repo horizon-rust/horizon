@@ -114,8 +114,8 @@ impl Game<'_> {
             [cx >> 3, top >> 3, cz >> 3],
             self.world.game_time.div_euclid(100),
         );
-        if self.water_plane_scan.replace(Some(scan)) == Some(scan) {
-            return self.water_plane_memo.get();
+        if self.visibility.water_plane_scan.replace(Some(scan)) == Some(scan) {
+            return self.visibility.water_plane_memo.get();
         }
         let mut heights = Vec::with_capacity(625);
         for x in (cx - RADIUS..=cx + RADIUS).step_by(STEP) {
@@ -136,13 +136,13 @@ impl Game<'_> {
             }
         }
         if heights.is_empty() {
-            return self.water_plane_memo.get();
+            return self.visibility.water_plane_memo.get();
         }
         heights.sort_by(f32::total_cmp);
         let found = heights[heights.len() / 2];
         // The plane in use stays while a quarter of the columns are still on it, so two
         // lakes at different heights do not make the mirror flicker between them.
-        let plane = match self.water_plane_memo.get() {
+        let plane = match self.visibility.water_plane_memo.get() {
             Some(last)
                 if 4 * heights.iter().filter(|h| (*h - last).abs() < 0.05).count()
                     >= heights.len() =>
@@ -151,7 +151,7 @@ impl Game<'_> {
             }
             _ => found,
         };
-        self.water_plane_memo.set(Some(plane));
+        self.visibility.water_plane_memo.set(Some(plane));
         Some(plane)
     }
     /// `FluidState.getHeight` and whether it is a source, for `fluid` or,
@@ -1504,7 +1504,8 @@ impl Game<'_> {
         any_boat_wood(&stack.item)?;
         let kind = self.vehicle_item_type(stack)?;
         let (wood, chest) = any_boat_wood(&kind)?;
-        self.boat_models
+        self.models
+            .boats
             .has(wood, chest)
             .then(|| (Arc::from(wood), chest))
     }
@@ -1960,9 +1961,9 @@ impl Game<'_> {
             }
             let entity_start = out.len();
             let models = if b.chest {
-                &self.boat_models.chest_models
+                &self.models.boats.chest_models
             } else {
-                &self.boat_models.models
+                &self.models.boats.models
             };
             let Some(model) = models.get(&*b.wood) else {
                 return;
@@ -2041,7 +2042,7 @@ impl Game<'_> {
             );
             // BoatRenderer.submitTypeAdditions: the water patch hides the water
             // inside the hull unless the boat is under water (RaftRenderer has none).
-            if let Some(patch) = self.boat_models.water_patch.as_ref()
+            if let Some(patch) = self.models.boats.water_patch.as_ref()
                 && &*b.wood != "bamboo"
                 && !matches!(b.status, Status::UnderWater | Status::UnderFlowingWater)
             {

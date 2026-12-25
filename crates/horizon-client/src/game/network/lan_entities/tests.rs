@@ -300,7 +300,7 @@ fn glowing_display_metadata_reaches_the_model_silhouettes() {
                     .unwrap();
             };
             let draw = |game: &mut Game<'_>, visible: bool, color: Option<u32>| {
-                game.glowing_vertices.borrow_mut().clear();
+                game.entity_frame.glowing_vertices.borrow_mut().clear();
                 let mut model = Vec::new();
                 game.block_item_display_geometry(camera, 0.0, &mut model);
                 game.text_display_geometry(camera, 0.0, &mut model, &mut Vec::new());
@@ -321,7 +321,7 @@ fn glowing_display_metadata_reaches_the_model_silhouettes() {
                         }
                     }
                 }
-                let outline = game.glowing_vertices.borrow();
+                let outline = game.entity_frame.glowing_vertices.borrow();
                 if let Some(color) = color.filter(|_| kind != "minecraft:text_display") {
                     assert_eq!(outline.len(), model.len(), "{kind}");
                     for (outline, model) in outline.iter().zip(&model) {

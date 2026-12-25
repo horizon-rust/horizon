@@ -124,7 +124,7 @@ impl Game<'_> {
     pub(super) fn apply_remove_entities_packet(&mut self, p: &play::RemoveEntities) {
         for &id in &p.ids {
             // ClientLevel.removeEntity: ClientDebugSubscriber.dropEntity.
-            self.debug_subscriber.drop_entity(id);
+            self.diagnostics.subscriber.drop_entity(id);
             self.forget_remote_entity_construction(id);
             if let Some(r) = self.remote.as_mut() {
                 if let Some(uuid) = r.roster.players.remove(&id) {

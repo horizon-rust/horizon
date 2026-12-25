@@ -268,7 +268,7 @@ fn sprint_hit_on_boat_cart_crystal_or_shulker_bullet_slows_attacker() {
             ("shulker_bullet", 804, true),
             ("primed_tnt", tnt_id, false),
         ] {
-            game.hand_strength.ticker = 20;
+            game.hand_render.strength.ticker = 20;
             let p = game.player.as_mut().unwrap();
             p.sprinting = true;
             p.velocity = Vec3::new(1.0, 0.25, -0.5);

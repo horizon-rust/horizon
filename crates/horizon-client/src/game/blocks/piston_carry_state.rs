@@ -115,7 +115,7 @@ impl Game<'_> {
                         self.test_world.highlights.remove(&at);
                     }
                     self.mod_container_viewers.retain(|(_, at), _| *at != from);
-                    if self.jukebox_sounds.contains_key(&from)
+                    if self.sound_loops.jukeboxes.contains_key(&from)
                         || self
                             .world
                             .block_entities

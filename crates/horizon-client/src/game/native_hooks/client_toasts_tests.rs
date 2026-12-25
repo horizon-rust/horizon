@@ -155,16 +155,16 @@ fn a_mods_toast_is_admitted_next_frame_and_a_server_has_none() {
             for title in ["cancel", "edit", "again"] {
                 add(game, title).unwrap();
             }
-            assert!(game.mod_toasts.titles().is_empty(), "only queued");
+            assert!(game.toasts.mods.titles().is_empty(), "only queued");
             let mut batch = HudBatch::scratch([1000, 500]);
             game.draw_mod_toasts(&mut batch);
-            assert_eq!(game.mod_toasts.titles(), ["edited", "again"]);
-            assert_eq!(game.mod_toasts.shown(), [Some(0), Some(1)]);
+            assert_eq!(game.toasts.mods.titles(), ["edited", "again"]);
+            assert_eq!(game.toasts.mods.shown(), [Some(0), Some(1)]);
             assert_eq!(game.toast_slots_used(), 0b11);
             // Added inside `toast_add`: the frame after.
             game.draw_mod_toasts(&mut batch);
             assert_eq!(
-                game.mod_toasts.titles(),
+                game.toasts.mods.titles(),
                 ["edited", "again", "from the hook"]
             );
         });
@@ -195,11 +195,11 @@ fn a_mod_turned_off_loses_the_toasts_not_on_screen_yet() {
                 add(game, title);
             }
             game.draw_mod_toasts(&mut batch);
-            assert_eq!(game.mod_toasts.titles().len(), 6);
+            assert_eq!(game.toasts.mods.titles().len(), 6);
             add(game, "pending");
             assert!(mod_api::__private::set_mod_enabled("quiet", false));
             game.draw_mod_toasts(&mut batch);
-            assert_eq!(game.mod_toasts.titles(), ["0", "1", "2", "3", "4"]);
+            assert_eq!(game.toasts.mods.titles(), ["0", "1", "2", "3", "4"]);
         });
     });
 }

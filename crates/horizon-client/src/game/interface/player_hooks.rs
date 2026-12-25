@@ -142,7 +142,7 @@ impl Sprites for HookSprites<'_, '_> {
         let at = location(id, &mut buf);
         let r = self.0.gui.atlas.sprites.get(at)?;
         // Kept this frame (`skin_slots.next_frame`).
-        self.0.skin_downloads.borrow_mut().drawn(at);
+        self.0.skins.downloads.borrow_mut().drawn(at);
         Some([r.u0, r.v0, r.u1, r.v1])
     }
 }
@@ -370,8 +370,8 @@ impl PlayerDraw for DrawPlayer<'_, '_> {
             return;
         }
         if self.gpu {
-            let mut models = self.game.skin_models.borrow_mut();
-            let mut frame = self.game.skin_frame.borrow_mut();
+            let mut models = self.game.entity_frame.skin_models.borrow_mut();
+            let mut frame = self.game.entity_frame.skin_frame.borrow_mut();
             let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
             skin.bounds = self.bounds;
             let paint = horizon_client::mobs::skin::Paint {

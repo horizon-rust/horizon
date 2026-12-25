@@ -2238,7 +2238,7 @@ impl Game<'_> {
     /// WORLD_CLOCK element and tick ticks them all) when `advance_time` allows
     /// it: each at its own rate, unless paused. The active clock's total is World.day_time.
     pub(super) fn advance_clock(&mut self) {
-        self.sky_darken_memo.set(None);
+        self.visibility.sky_darken_memo.set(None);
         if !self
             .ui
             .rules
@@ -2383,7 +2383,7 @@ impl Game<'_> {
     /// publication to each audience, partial resets included — the jump threshold
     /// in `sync_world` alone would swallow a reset whose total barely moved.
     pub(in crate::game) fn note_clock_mutation(&mut self) {
-        self.sky_darken_memo.set(None);
+        self.visibility.sky_darken_memo.set(None);
         self.sync_hub_clocks();
         if let Some(host) = self.lan.as_mut() {
             host.hub.clock_revision = host.hub.clock_revision.wrapping_add(1);
@@ -2674,7 +2674,7 @@ impl Game<'_> {
     /// key.screenshot from any device: not while F3 is down, where F3+F2 is a
     /// debug key.
     pub(super) fn screenshot_action(&mut self) -> bool {
-        if self.debug_keys.modifier_down {
+        if self.diagnostics.keys.modifier_down {
             return false;
         }
         let _ = self.take_screenshot();

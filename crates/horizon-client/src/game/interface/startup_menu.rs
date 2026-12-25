@@ -200,7 +200,7 @@ impl StartupMenu {
         game.physical.keys = std::mem::take(&mut self.physical_keys);
         game.clipboard = std::mem::take(&mut self.clipboard);
         game.text_selection = std::mem::take(&mut self.selection);
-        game.narrator_toast = self
+        game.toasts.narrator = self
             .pending_narrator_toast
             .take()
             .and_then(|toast| game.add_system_toast(toast));

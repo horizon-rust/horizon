@@ -583,7 +583,7 @@ impl Game<'_> {
         self.clock.set_frozen_ticks_to_run(0);
         self.adv = Default::default();
         self.stats = Default::default();
-        self.post_effects = Vec::new();
+        self.post.effects = Vec::new();
         self.cooldowns = Default::default();
         self.sleeping = None;
         self.sleep_timer = 0;

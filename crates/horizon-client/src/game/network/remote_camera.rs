@@ -655,12 +655,12 @@ impl Game<'_> {
         // Seed the retained view with the packet itself, so an entity
         // removed in the same tick (or any later one) keeps its view;
         // naming the player clears it.
-        self.spectated_camera_last.set(seeded_camera_last(
+        self.post.last_camera.set(seeded_camera_last(
             id,
             view,
             in_level,
             player,
-            self.spectated_camera_last.get(),
+            self.post.last_camera.get(),
         ));
         // Minecraft.setCameraEntity, for an entity the level holds.
         if in_level || player {
@@ -670,22 +670,21 @@ impl Game<'_> {
     /// `GameRenderer.checkEntityPostEffect` for the camera entity, or for none
     /// (`first_person` false: the third-person view clears it).
     pub(super) fn check_entity_post_effect(&mut self, first_person: bool) {
-        self.spectated_post_effect = self
+        self.post.spectated = self
             .camera_mob()
             .filter(|_| first_person)
             .and_then(|m| entity_post_effect(&m.kind.id));
         // setSpectatedEntityPostEffect turns the effect on, clearSpectatedEntityPostEffect off.
-        self.spectated_effect_active = self.spectated_post_effect.is_some();
+        self.post.spectated_active = self.post.spectated.is_some();
     }
     /// `GameRenderer.toggleSpectatorPostEffect`, for `key.toggleSpectatorShaderEffects`.
     pub(in crate::game) fn toggle_spectator_post_effect(&mut self) {
-        self.spectated_effect_active = !self.spectated_effect_active;
+        self.post.spectated_active = !self.post.spectated_active;
     }
     /// The spectated entity's chain while it is on (`GameRenderer.update`'s
     /// `requestedPostEffects`).
     pub(in crate::game) fn active_spectated_post_effect(&self) -> Option<&'static str> {
-        self.spectated_post_effect
-            .filter(|_| self.spectated_effect_active)
+        self.post.spectated.filter(|_| self.post.spectated_active)
     }
     /// The entity a server attached the view to, when it is not the player.
     pub(in crate::game) fn remote_camera_id(&self) -> Option<u32> {
@@ -714,9 +713,9 @@ impl Game<'_> {
         let id = self.remote_camera_id()?;
         let view = self.camera_entities().view(id);
         if let Some(v) = view {
-            self.spectated_camera_last.set(Some((id, v)));
+            self.post.last_camera.set(Some((id, v)));
         }
-        retained_spectated_camera(id, view, self.spectated_camera_last.get())
+        retained_spectated_camera(id, view, self.post.last_camera.get())
     }
     /// The level's entities a server camera may name.
     pub(in crate::game) fn camera_entities(&self) -> CameraEntities<'_> {

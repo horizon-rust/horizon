@@ -645,7 +645,7 @@ impl Game<'_> {
         }
         // A successful Item.use always drops the hand (LocalPlayer.itemUsed).
         if self.remote_use_item(Hand::Main) {
-            self.heights.item_used(Hand::Main);
+            self.hand_render.heights.item_used(Hand::Main);
             self.suppress_legacy_block();
             return;
         }
@@ -673,7 +673,7 @@ impl Game<'_> {
             self.native_right_click_empty(Hand::Off);
         }
         if self.remote_use_item(Hand::Off) {
-            self.heights.item_used(Hand::Off);
+            self.hand_render.heights.item_used(Hand::Off);
             if !self.is_using_offhand_shield() {
                 self.suppress_legacy_block();
             }

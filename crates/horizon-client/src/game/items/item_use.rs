@@ -1162,14 +1162,14 @@ mod tests {
                     UseAnimation::Drink
                 );
                 assert_eq!(calls.load(Ordering::Relaxed), 10);
-                game.visible_hands[0].1 = game.inventory[game.selected].clone();
+                game.hand_render.visible[0].1 = game.inventory[game.selected].clone();
                 game.use_duration = 72_000;
                 let (overridden, _) = game.hand_geometry(0.0);
                 assert_eq!(calls.load(Ordering::Relaxed), 11);
                 // A scoped spear override on a component-patched ordinary item
                 // must reach hand geometry without the old whitelist panic.
                 game.inventory[game.selected] = Some(kinetic_stick);
-                game.visible_hands[0].1 = game.inventory[game.selected].clone();
+                game.hand_render.visible[0].1 = game.inventory[game.selected].clone();
                 let (kinetic_geometry, _) = game.hand_geometry(0.0);
                 assert!(!kinetic_geometry.is_empty());
                 overridden_geometry = Some(overridden);
@@ -1189,7 +1189,7 @@ mod tests {
                 Some(horizon_client::items::ItemStack::new("minecraft:bow", 1));
             game.using = Some((game.selected, 0));
             game.tick_player_model();
-            game.visible_hands[0].1 = game.inventory[game.selected].clone();
+            game.hand_render.visible[0].1 = game.inventory[game.selected].clone();
             game.use_duration = 72_000;
             let (vanilla, _) = game.hand_geometry(0.0);
             let overridden = overridden_geometry.unwrap();
@@ -1261,7 +1261,7 @@ mod tests {
                 1,
             ));
             game.tick_player_model();
-            game.visible_hands[0].1 = game.inventory[game.selected].clone();
+            game.hand_render.visible[0].1 = game.inventory[game.selected].clone();
         }
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1374,8 +1374,8 @@ mod tests {
                 let stack = horizon_client::items::ItemStack::new("minecraft:iron_sword", 1);
                 game.inventory[game.selected] = Some(stack.clone());
                 game.offhand = Some(stack.clone());
-                game.visible_hands[0].1 = Some(stack.clone());
-                game.visible_hands[1].1 = Some(stack);
+                game.hand_render.visible[0].1 = Some(stack.clone());
+                game.hand_render.visible[1].1 = Some(stack);
                 game.tick_player_model();
                 let model = game.player_model.as_mut().unwrap();
                 model.skin = Some(ALEX.into());

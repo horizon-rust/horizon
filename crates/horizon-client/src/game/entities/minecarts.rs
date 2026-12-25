@@ -1875,19 +1875,20 @@ impl Game<'_> {
                 speed: (c.velocity.x * c.velocity.x + c.velocity.z * c.velocity.z).sqrt(),
             })
             .collect();
-        self.cart_sounds
+        self.sound_loops
+            .carts
             .retain(|id| carts.iter().any(|c| c.id == *id));
         for cart in &carts {
-            if !self.cart_sounds.contains(&cart.id) {
+            if !self.sound_loops.carts.contains(&cart.id) {
                 let instance = SoundInstance::minecart(cart, random_source::create());
                 let (_, res) = self.audio.play_instance(instance, false);
                 if res != PlayResult::NotStarted {
-                    self.cart_sounds.insert(cart.id);
+                    self.sound_loops.carts.insert(cart.id);
                 }
             }
         }
         let vehicle = self.riding.filter(|id| carts.iter().any(|c| c.id == *id));
-        if vehicle != self.riding_cart_sounds
+        if vehicle != self.sound_loops.riding_cart
             && let Some(cart) = carts.iter().find(|c| Some(c.id) == vehicle)
         {
             let mut started = true;
@@ -1900,10 +1901,10 @@ impl Game<'_> {
                 }
             }
             if started {
-                self.riding_cart_sounds = vehicle;
+                self.sound_loops.riding_cart = vehicle;
             }
         } else if vehicle.is_none() {
-            self.riding_cart_sounds = None;
+            self.sound_loops.riding_cart = None;
         }
         (vehicle, carts)
     }
@@ -2522,7 +2523,7 @@ impl Game<'_> {
         let range = (WIDTH + HEIGHT + WIDTH) / 3.0 * 64.0 * self.view_scale();
         move |c, out| {
             let Some(uv) = uv else { return };
-            let Some(model) = self.cart_models.models.get(&c.kind) else {
+            let Some(model) = self.models.carts.models.get(&c.kind) else {
                 return;
             };
             let lerp = self.remote_minecart_lerp(c.id, a);
@@ -2727,7 +2728,10 @@ impl Game<'_> {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|c| self.gui.atlas.glyph_cell(c),
-            glyphs: (self.gui.atlas.font.epoch(), horizon_client::lang::generation()),
+            glyphs: (
+                self.gui.atlas.font.epoch(),
+                horizon_client::lang::generation(),
+            ),
             font: Some(&self.gui.atlas.font),
             dynamic_visible: None,
             simple_from: 0,

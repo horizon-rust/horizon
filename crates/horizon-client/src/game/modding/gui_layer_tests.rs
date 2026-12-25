@@ -224,7 +224,7 @@ static HIDDEN: Mutex<Vec<&str>> = Mutex::new(Vec::new());
 fn pass(game: &mut super::Game<'_>, hidden: &[&'static str], drawn: &[&'static str]) -> Vec<f32> {
     *HIDDEN.lock().unwrap() = hidden.to_vec();
     let mut batch = HudBatch::new([320, 240], game.settings.gui_scale_inputs());
-    game.hud_layers_drawn.next_frame();
+    game.hud_render.layers_drawn.next_frame();
     game.begin_hud_layers(true);
     for (n, id) in drawn.iter().enumerate() {
         game.gui_layer(id, &mut batch, |g, batch| {
@@ -235,7 +235,7 @@ fn pass(game: &mut super::Game<'_>, hidden: &[&'static str], drawn: &[&'static s
     }
     game.end_hud_layers(&mut batch);
     game.settle_hud_elements(&mut batch);
-    game.hud_layers_drawn.next_frame();
+    game.hud_render.layers_drawn.next_frame();
     batch
         .vertices
         .chunks(6)

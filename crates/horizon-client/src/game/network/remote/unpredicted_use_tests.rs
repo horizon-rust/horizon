@@ -27,12 +27,12 @@ fn height_after_use(game: &mut Game<'_>, item: &str) -> f32 {
     for _ in 0..20 {
         game.tick_hand();
     }
-    assert_eq!(game.heights.main, 1.0, "{item} settles up");
+    assert_eq!(game.hand_render.heights.main, 1.0, "{item} settles up");
     game.remote_use_item(Hand::Main);
     set_slot(game, item, 15);
     game.tick_hand();
     game.tick_hand();
-    game.heights.main
+    game.hand_render.heights.main
 }
 
 #[test]

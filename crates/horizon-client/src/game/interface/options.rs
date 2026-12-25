@@ -209,7 +209,7 @@ impl Game<'_> {
         let reduced = self.settings.reduced_debug_info;
         self.settings = next;
         if self.settings.reduced_debug_info != reduced {
-            self.debug_entries.invalidate();
+            self.diagnostics.entries.invalidate();
         }
         // As the options screen applies a change (OptionInstance.set runs the
         // narrator's onValueUpdate for a new value only).
@@ -593,7 +593,7 @@ impl Game<'_> {
                         self.apply_settings();
                     }
                 }
-                Event::DebugEntriesChanged => self.debug_entries.invalidate(),
+                Event::DebugEntriesChanged => self.diagnostics.entries.invalidate(),
                 Event::Changed => {
                     self.settings.save(&Self::options_path());
                     self.settings.keys.sync_action_bindings();

@@ -138,7 +138,7 @@ mod tests {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let size = [1280, 720];
             let fresh = |game: &mut Game<'_>| {
-                game.hotbar_items = HotbarItems::default();
+                game.hud_render.hotbar_items = HotbarItems::default();
                 game.hud_layers(size)
             };
             let steps: [fn(&mut Game<'_>); 5] = [
@@ -160,7 +160,7 @@ mod tests {
                 let second = game.hud_layers(size);
                 if game.inventory[0].is_some() {
                     assert!(
-                        game.hotbar_items.0[0].is_some(),
+                        game.hud_render.hotbar_items.0[0].is_some(),
                         "the apples are remembered"
                     );
                 }

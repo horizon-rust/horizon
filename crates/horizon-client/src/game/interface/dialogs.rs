@@ -313,7 +313,7 @@ impl Game<'_> {
             // sound tick would not pause again (`pause`/`sound_paused` are
             // already true). The book's own close resumes instead.
             self.audio.resume();
-            self.sound_paused = self.pause;
+            self.sound_loops.paused = self.pause;
             self.capture(true);
         }
     }

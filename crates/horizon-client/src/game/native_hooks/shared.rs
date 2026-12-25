@@ -439,7 +439,7 @@ impl Game<'_> {
             // `pause != sound_paused`, and the next tick's rising edge would
             // pause again with no later resume. Vanilla's rising-edge check
             // runs after the close, when the pause has already fallen.
-            self.sound_paused = self.pause;
+            self.sound_loops.paused = self.pause;
         }
         if let Some(owner) = owner {
             self.native_screen.screen = Some(owner.to_owned());
@@ -2956,21 +2956,21 @@ impl Game<'_> {
     }
     /// Starts the HUD pass for the mods' layers and elements; none draw while the HUD is hidden.
     pub(super) fn begin_hud_layers(&mut self, show_hud: bool) {
-        self.hud_layer_next = show_hud.then_some(0);
-        self.hud_pass.begin();
+        self.hud_render.next_layer = show_hud.then_some(0);
+        self.hud_render.pass.begin();
     }
     /// Draws the mod layers above the last vanilla layer drawn.
     pub(super) fn end_hud_layers(&mut self, batch: &mut HudBatch) {
         self.draw_mod_gui_layers(None, batch);
-        self.hud_layer_next = None;
+        self.hud_render.next_layer = None;
     }
     /// Takes back what the elements drew whose parent drew nothing this frame
     /// (`register_hud_elements`), once the open screen drew: the chat screen draws the chat layer.
     pub(super) fn settle_hud_elements(&mut self, batch: &mut HudBatch) {
         let order = horizon_client::gui_layers::order();
-        for (element, vertices) in self.hud_pass.hidden(order) {
+        for (element, vertices) in self.hud_render.pass.hidden(order) {
             batch.remove(vertices);
-            self.hud_layers_drawn.forget(element);
+            self.hud_render.layers_drawn.forget(element);
         }
     }
     /// Draws one vanilla HUD layer between the mods' hooks: first the mods' layers
@@ -2989,13 +2989,13 @@ impl Game<'_> {
         let start = batch.vertices.len();
         let drawn = (!canceled).then(|| draw(self, batch));
         let vertices = batch.vertices.get(start..).unwrap_or_default();
-        self.hud_layers_drawn.record(layer, vertices);
+        self.hud_render.layers_drawn.record(layer, vertices);
         let order = horizon_client::gui_layers::order();
         if order.has_elements()
             && !vertices.is_empty()
             && let Some(at) = order.position(layer)
         {
-            self.hud_pass.drew(at);
+            self.hud_render.pass.drew(at);
         }
         self.native_gui_layer_post(layer, batch);
         drawn
@@ -3009,7 +3009,11 @@ impl Game<'_> {
     /// when no mod registered a layer.
     pub(super) fn draw_mod_gui_layers(&mut self, until: Option<&str>, batch: &mut HudBatch) {
         let order = horizon_client::gui_layers::order();
-        let Some(next) = self.hud_layer_next.filter(|_| order.has_mod_layers()) else {
+        let Some(next) = self
+            .hud_render
+            .next_layer
+            .filter(|_| order.has_mod_layers())
+        else {
             return;
         };
         let end = match until {
@@ -3030,22 +3034,27 @@ impl Game<'_> {
                 let start = batch.vertices.len();
                 self.native_gui_layer_draw(layer, batch);
                 let vertices = batch.vertices.get(start..).unwrap_or_default();
-                self.hud_layers_drawn.record(layer, vertices);
+                self.hud_render.layers_drawn.record(layer, vertices);
                 if !vertices.is_empty() {
-                    self.hud_pass.drew(at);
+                    self.hud_render.pass.drew(at);
                 }
             }
             self.native_gui_layer_post(layer, batch);
-            self.hud_pass.added(order, at, first..batch.vertices.len());
+            self.hud_render
+                .pass
+                .added(order, at, first..batch.vertices.len());
         }
         // Past `until` itself: it is drawn next, by `gui_layer`.
-        self.hud_layer_next = Some(next.max(end + usize::from(until.is_some())));
+        self.hud_render.next_layer = Some(next.max(end + usize::from(until.is_some())));
     }
     /// Whether a box in `corner` shows: F3's debug screen takes both top
     /// corners (its left and right columns), and a bottom corner while one
     /// of its charts is drawn there.
     pub(in crate::game) fn native_corner_shown(&self, corner: Corner) -> bool {
-        let charts = self.debug_charts.corners(!self.has_singleplayer_server());
+        let charts = self
+            .diagnostics
+            .charts
+            .corners(!self.has_singleplayer_server());
         !debug_takes(corner, self.debug, charts)
     }
     /// A mod's own screen closes (Escape, or `mod_screen_close`).
@@ -7026,7 +7035,7 @@ pub(super) mod particle_count_tests {
                 let previous = out.len();
                 assert!(previous > 0);
                 let positions: Vec<_> = out.iter().map(|v| v.pos).collect();
-                let motion = game.entity_motion.borrow().clone();
+                let motion = game.entity_frame.motion.borrow().clone();
                 // An actual picked-up item resolves a conditional model while the
                 // preceding ordinary-particle pass has already produced geometry.
                 std::sync::Arc::get_mut(&mut game.pack.item_renderer)
@@ -7057,7 +7066,7 @@ pub(super) mod particle_count_tests {
                 game.client_particle_geometry(camera, 0.0, 70.0, &mut out);
                 assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
                 assert_eq!(out.iter().map(|v| v.pos).collect::<Vec<_>>(), positions);
-                assert_eq!(&game.entity_motion.borrow()[..motion.len()], &motion);
+                assert_eq!(&game.entity_frame.motion.borrow()[..motion.len()], &motion);
                 assert_eq!(game.client_particle_count(), 0);
                 game.tick_particles();
                 assert_eq!(game.client_particle_count(), 0);

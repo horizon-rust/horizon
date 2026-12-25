@@ -217,14 +217,14 @@ impl Game<'_> {
             self.sound_entity_state(id)
         });
 
-        if pause_edge && paused != self.sound_paused {
+        if pause_edge && paused != self.sound_loops.paused {
             if paused {
                 self.audio.pause();
             }
-            self.sound_paused = paused;
+            self.sound_loops.paused = paused;
         }
-        if self.mod_sounds_paused != self.audio.engine.all_paused() {
-            self.audio.set_all_paused(self.mod_sounds_paused);
+        if self.sound_loops.mods_paused != self.audio.engine.all_paused() {
+            self.audio.set_all_paused(self.sound_loops.mods_paused);
         }
         let (vehicle, carts) = self.start_cart_sounds();
         let mobs = self.start_mob_sounds();
@@ -240,11 +240,11 @@ impl Game<'_> {
             });
         // LocalPlayer.onSyncedDataUpdated: starting to glide starts the
         // elytra's flying sound.
-        if player_fall_flying && !self.was_fall_flying {
+        if player_fall_flying && !self.sound_loops.was_fall_flying {
             let instance = SoundInstance::elytra(player_position, random_source::create());
             self.audio.play_instance(instance, false);
         }
-        self.was_fall_flying = player_fall_flying;
+        self.sound_loops.was_fall_flying = player_fall_flying;
         let ctx = TickContext {
             player_underwater: self.ambience.was_underwater(),
             player_removed: self.player.is_none(),

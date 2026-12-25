@@ -1099,10 +1099,10 @@ impl Game<'_> {
     /// store any finished skin downloads into the atlas.
     pub(super) fn flush_skin_atlas(&mut self) {
         let (ready, drawn) = {
-            let mut downloads = self.skin_downloads.borrow_mut();
+            let mut downloads = self.skins.downloads.borrow_mut();
             (downloads.take_ready(), downloads.take_drawn())
         };
-        self.skin_slots.next_frame(drawn);
+        self.skins.slots.next_frame(drawn);
         for (location, rgba) in ready {
             self.store_skin(location, rgba);
         }

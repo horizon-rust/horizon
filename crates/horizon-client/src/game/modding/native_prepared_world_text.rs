@@ -137,7 +137,7 @@ impl Game<'_> {
     ) -> Result<PreparedWorldTextRef, PreparedWorldTextError> {
         let epoch = self.prepared_world_text_epoch();
         let owner = mod_api::content::crash::current_native_mod();
-        let mut storage = self.prepared_world_texts.borrow_mut();
+        let mut storage = self.render_cache.prepared_world_texts.borrow_mut();
         storage.purge_stale_epoch(epoch);
 
         let mut mod_lines = 0usize;
@@ -177,7 +177,10 @@ impl Game<'_> {
         );
         // Glyphs new to the atlas upload with this frame (`Game::text_patches`), accepted or not:
         // the glyph cache already counts them as uploaded.
-        self.text_patches.borrow_mut().extend(batch.patches);
+        self.render_cache
+            .text_patches
+            .borrow_mut()
+            .extend(batch.patches);
 
         let bounds = compute_bounds(width, &batch.vertices);
         if mod_quads + bounds.quads as usize > MAX_QUADS_PER_MOD {
@@ -217,7 +220,7 @@ impl Game<'_> {
         handle: PreparedWorldTextRef,
     ) -> Result<PreparedWorldTextBounds, PreparedWorldTextError> {
         let epoch = self.prepared_world_text_epoch();
-        let storage = self.prepared_world_texts.borrow();
+        let storage = self.render_cache.prepared_world_texts.borrow();
         Ok(storage.get(handle, epoch)?.bounds)
     }
 
@@ -226,7 +229,8 @@ impl Game<'_> {
         handle: PreparedWorldTextRef,
     ) -> Result<(), PreparedWorldTextError> {
         let epoch = self.prepared_world_text_epoch();
-        self.prepared_world_texts
+        self.render_cache
+            .prepared_world_texts
             .borrow_mut()
             .destroy(handle, epoch)
     }
@@ -238,7 +242,7 @@ impl Game<'_> {
         placement: &WorldTextPlacement,
     ) -> Result<(), PreparedWorldTextError> {
         let epoch = self.prepared_world_text_epoch();
-        let storage = self.prepared_world_texts.borrow();
+        let storage = self.render_cache.prepared_world_texts.borrow();
         let entry = storage.get(handle, epoch)?;
 
         let offset = DVec3::from(placement.at) - DVec3::from(draw.camera());
@@ -486,7 +490,7 @@ mod tests {
             let handle = game
                 .prepare_world_text("Reload me", 0xFFFF_FFFF, true)
                 .unwrap();
-            game.prepared_world_texts.borrow_mut().clear();
+            game.render_cache.prepared_world_texts.borrow_mut().clear();
             let mut draw = WorldGeometry::default();
             draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
             let mut ctx = super::super::host::draw::GameWorldDrawContext::new(game, &mut draw);
@@ -503,12 +507,12 @@ mod tests {
             assert_ne!(fresh, handle);
             assert_eq!(handle.bounds(game), Err(PreparedWorldTextError::Stale));
             assert!(fresh.bounds(game).is_ok());
-            let original = game.prepared_world_texts.take();
+            let original = game.render_cache.prepared_world_texts.take();
             let guest = game
                 .prepare_world_text("Guest", 0xFFFF_FFFF, false)
                 .unwrap();
             assert_eq!(fresh.bounds(game), Err(PreparedWorldTextError::Stale));
-            game.prepared_world_texts.replace(original);
+            game.render_cache.prepared_world_texts.replace(original);
             assert_eq!(guest.destroy(game), Err(PreparedWorldTextError::Stale));
             fresh.destroy(game).unwrap();
 

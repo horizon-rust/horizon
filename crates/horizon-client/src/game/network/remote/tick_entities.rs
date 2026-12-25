@@ -126,7 +126,7 @@ impl Game<'_> {
                 p.position.z,
             ]
         });
-        let mut looks = std::mem::take(&mut self.guardian_look_scratch);
+        let mut looks = std::mem::take(&mut self.sound_loops.guardian_look_scratch);
         looks.clear();
         looks.extend(
             self.mobs
@@ -150,7 +150,7 @@ impl Game<'_> {
         for &(i, look) in &looks {
             guardian::look_at(&mut self.mobs[i], look);
         }
-        self.guardian_look_scratch = looks;
+        self.sound_loops.guardian_look_scratch = looks;
     }
     /// Humanoid held arm poses, once the tick has set equipment and use state.
     pub(super) fn extract_remote_arm_poses_body(&mut self) {

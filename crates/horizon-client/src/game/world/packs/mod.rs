@@ -558,13 +558,13 @@ impl Game<'_> {
         };
         // Everything loaded: switch over.
         [
-            self.frame_model,
-            self.glow_frame_model,
-            self.map_frame_model,
-            self.glow_map_frame_model,
+            self.models.frame,
+            self.models.glow_frame,
+            self.models.map_frame,
+            self.models.glow_map_frame,
         ] = frame_models;
         self.waypoint_styles = waypoint_styles;
-        self.armor_stand_assets.apply_resources(armor_stand_assets);
+        self.models.armor_stand.apply_resources(armor_stand_assets);
         self.random_tick_sections.clear();
         self.portals.sections.clear();
         self.portals.travel_sections.clear();
@@ -595,14 +595,15 @@ impl Game<'_> {
         self.gui = gui.with_splashes(&self.pack.source, &self.vanilla_root(), skip);
         self.gui.atlas.dynamic_sprites = dynamic_sprites;
         self.standalone_geometry = standalone_geometry;
-        self.instance_groups.borrow_mut().clear();
+        self.render_cache.instance_groups.borrow_mut().clear();
         self.forget_atlas_slots();
-        self.skin_downloads
+        self.skins
+            .downloads
             .borrow_mut()
             .set_resource_root(self.pack.source.clone());
         // A kept scene names the old atlas's sprites and the old registry's states.
-        self.live_scenes.get_mut().clear();
-        self.scene_world_cache.get_mut().clear();
+        self.render_cache.live_scenes.get_mut().clear();
+        self.render_cache.world.get_mut().clear();
         self.mod_view_distances.take();
         // The atlas's sprites moved: the particle engine re-reads every rect
         // and the packs' sprite sets, or every particle draws a stale region.

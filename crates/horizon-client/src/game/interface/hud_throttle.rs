@@ -70,7 +70,7 @@ impl Game<'_> {
     /// this frame adds (the patches below it are drained again).
     pub(super) fn reuse_hud(&mut self, hud: &mut HudBatch, size: [u32; 2]) -> bool {
         let key = BatchKey::new(size, hud, self.gui.atlas.font.epoch());
-        let reuse = self.hud_throttle.may_reuse(Instant::now(), key) && self.hud_reusable();
+        let reuse = self.hud_render.throttle.may_reuse(Instant::now(), key) && self.hud_reusable();
         if reuse {
             // The geometry can wait, but the clock's delta is replaced every frame.
             self.advance_spyglass();
@@ -84,7 +84,7 @@ impl Game<'_> {
     pub(super) fn hud_built(&mut self, hud: &HudBatch, size: [u32; 2], cacheable: bool) {
         let key = (cacheable && self.hud_reusable())
             .then(|| BatchKey::new(size, hud, self.gui.atlas.font.epoch()));
-        self.hud_throttle.record(key);
+        self.hud_render.throttle.record(key);
     }
 
     /// Whether the HUD may be held over: playing in a world with nothing in front of it, no

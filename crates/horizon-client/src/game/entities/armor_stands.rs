@@ -449,7 +449,7 @@ impl Game<'_> {
         &self,
         m: &Mob,
     ) -> horizon_client::mobs::render::WornArmor<'_> {
-        worn_equipment_layers(m, self.res.items(), &self.armor_stand_assets)
+        worn_equipment_layers(m, self.res.items(), &self.models.armor_stand)
     }
     /// The layers of the armour items `worn` (with their stacks when known,
     /// for trims and CIT armour rules), head to feet.
@@ -457,7 +457,7 @@ impl Game<'_> {
         &self,
         worn: [Option<(&str, Option<&ItemStack>)>; 4],
     ) -> Vec<(&Part, [f32; 4], u32, u32, bool)> {
-        let assets = &self.armor_stand_assets;
+        let assets = &self.models.armor_stand;
         let emissive = self
             .res
             .mob_data()
@@ -603,7 +603,7 @@ impl Game<'_> {
     /// goes into an atlas trim slot, a free one, else the least recently
     /// drawn. Reuse the completed preparation while the requests and atlas stay the same.
     pub(super) fn prepare_trims(&mut self) {
-        let assets = &self.armor_stand_assets;
+        let assets = &self.models.armor_stand;
         let items = self.items();
         let mut wanted: Vec<TrimTexture> = Vec::new();
         let guests = self.lan.iter().flat_map(|host| host.hub.guests.iter());
@@ -2901,14 +2901,14 @@ impl Game<'_> {
             let packed = a.render_light(light);
             let at = p.as_vec3();
             // Simple Distant Decorations: past it the hands are empty.
-            let far = self.distant_entities.borrow_mut().is_far(
+            let far = self.entity_frame.distant_entities.borrow_mut().is_far(
                 a.id,
                 p.length_squared(),
                 self.settings.horizon.simple_distant_decorations,
             );
             let skinned = if let Some(epoch) = &epoch {
-                let mut models = self.skin_models.borrow_mut();
-                let mut frame = self.skin_frame.borrow_mut();
+                let mut models = self.entity_frame.skin_models.borrow_mut();
+                let mut frame = self.entity_frame.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
                 self.kept_armor_stand(a, (at, local), packed, far, epoch, &mut skin, out);
@@ -2961,7 +2961,7 @@ impl Game<'_> {
 
     /// The stand's body model, when it and its texture are there to draw.
     fn stand_model(&self, a: &ArmorStand) -> Option<&Arc<Part>> {
-        let assets = &self.armor_stand_assets;
+        let assets = &self.models.armor_stand;
         self.gui
             .atlas
             .sprites
@@ -2988,7 +2988,7 @@ impl Game<'_> {
         let Some(model) = self.stand_model(a) else {
             return;
         };
-        let mut draws = self.stand_draws.borrow_mut();
+        let mut draws = self.entity_frame.stand_draws.borrow_mut();
         let kept = match draws.entry(a.id) {
             Entry::Occupied(e) if e.get().key.matches(a, local, packed, epoch) => e.into_mut(),
             entry => {
@@ -3052,7 +3052,7 @@ impl Game<'_> {
     /// Lets go of kept draws no frame will push again: all of them without the
     /// GPU path, the removed stands' once they pile up.
     pub(in crate::game) fn prune_stand_draws(&self) {
-        let mut draws = self.stand_draws.borrow_mut();
+        let mut draws = self.entity_frame.stand_draws.borrow_mut();
         if !self.skinning() || self.armor_stands.is_empty() {
             *draws = Default::default();
         } else if draws.len() > self.armor_stands.len() * 2 + 16 {
@@ -3064,7 +3064,7 @@ impl Game<'_> {
     /// What every kept stand draw was made from, besides the stand itself.
     fn stand_epoch(&self) -> StandEpoch {
         StandEpoch {
-            assets: self.armor_stand_assets.generation,
+            assets: self.models.armor_stand.generation,
             atlas: self.gui.atlas.revision,
             sprites: self.gui.atlas.sprites.len(),
             trims: self.trim_slots.generation,
@@ -3075,7 +3075,7 @@ impl Game<'_> {
                 .cit
                 .as_ref()
                 .map_or(0, |cit| std::ptr::from_ref(cit) as usize),
-            models: self.skin_models.borrow().generation(),
+            models: self.entity_frame.skin_models.borrow().generation(),
         }
     }
 
@@ -3151,7 +3151,7 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) {
         use horizon_client::mobs::render::put;
-        let assets = &self.armor_stand_assets;
+        let assets = &self.models.armor_stand;
         let sprites = &self.gui.atlas.sprites;
         let uv_of = |name: &str| sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         // A texture's OptiFine emissive overlay. The lock is read per lookup and let go:
@@ -3917,7 +3917,7 @@ impl Game<'_> {
                 .extra
                 .as_deref()
                 .and_then(|d| d.other.iter().find(|(k, _)| k == "minecraft:profile"))
-                .map(|(_, t)| self.skin_profiles.borrow_mut().head_profile_nbt(t))
+                .map(|(_, t)| self.skins.profiles.borrow_mut().head_profile_nbt(t))
                 .unwrap_or_else(|| std::sync::Arc::new(serde_json::Value::Null));
             self.pack.item_renderer.submit_special(
                 &special,

@@ -52,7 +52,7 @@ fn what_the_camera_drops_within_reach_goes_to_the_layer_and_nothing_else_changes
     let mut resources = None;
     let mut game = game(&mut resources);
     // The camera's view: everything toward -z. A box in front, one behind, one far behind.
-    game.view_frustum =
+    game.visibility.frustum =
         Some(Frustum::boxed(glam::Vec3::splat(-64.0), glam::Vec3::new(64.0, 64.0, 0.0)).into());
     let at = |z: f32| {
         (

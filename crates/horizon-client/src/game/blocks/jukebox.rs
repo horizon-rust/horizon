@@ -388,7 +388,7 @@ impl Game<'_> {
     fn play_song(&mut self, pos: [i32; 3], s: &Song) {
         self.stop_sound(pos);
         let id = self.audio.play_jukebox_song(&s.sound, pos);
-        self.jukebox_sounds.insert(
+        self.sound_loops.jukeboxes.insert(
             (pos[0], pos[1], pos[2]),
             PlayingSong {
                 id,
@@ -469,7 +469,7 @@ impl Game<'_> {
         }
     }
     fn stop_sound(&mut self, pos: [i32; 3]) {
-        if let Some(song) = self.jukebox_sounds.remove(&(pos[0], pos[1], pos[2])) {
+        if let Some(song) = self.sound_loops.jukeboxes.remove(&(pos[0], pos[1], pos[2])) {
             self.audio.stop_and_release(song.id);
         }
     }
@@ -706,7 +706,7 @@ impl Game<'_> {
             if let Some(BlockEntity::Jukebox(j)) = self.world.block_entities.get_mut(&key) {
                 j.loaded_clock = false;
             }
-        } else if !self.jukebox_sounds.contains_key(&key) && ticks == 0 {
+        } else if !self.sound_loops.jukeboxes.contains_key(&key) && ticks == 0 {
             self.start_song(pos, &song);
         }
         if ticks % 20 == 0 {
@@ -735,7 +735,7 @@ impl Game<'_> {
     /// stop a song earlier; a registry replacement must not retime it.
     pub(super) fn tick_remote_songs(&mut self) {
         let mut ended = Vec::new();
-        for (&(x, y, z), song) in &mut self.jukebox_sounds {
+        for (&(x, y, z), song) in &mut self.sound_loops.jukeboxes {
             song.ticks_left -= 1;
             if song.ticks_left <= 0 {
                 ended.push([x, y, z]);
@@ -749,7 +749,7 @@ impl Game<'_> {
     /// Let go of songs that ended or whose jukebox stopped.
     pub(super) fn update_song_volumes(&mut self) {
         let remote = self.remote.is_some();
-        self.jukebox_sounds.retain(|k, song| {
+        self.sound_loops.jukeboxes.retain(|k, song| {
             // A missing sound file or muted channel must not cancel the
             // remote countdown: its expiry also stops nearby parrots dancing.
             let active = if remote {

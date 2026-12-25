@@ -114,7 +114,7 @@ fn the_renderer_list_refreshes_with_the_selection_and_leaves_nothing_behind() {
             );
         }
         // Not tied to a file: the statuses below stay out of `debug-profile.json`.
-        game.debug_entries = DebugEntries::default();
+        game.diagnostics.entries = DebugEntries::default();
         game.title = None;
         let mut draw = WorldGeometry::default();
         let none = (Vec::new(), Vec::new());
@@ -128,7 +128,7 @@ fn the_renderer_list_refreshes_with_the_selection_and_leaves_nothing_behind() {
 
         // Selected: one refresh, only that renderer is asked, and its marker is at the world
         // position.
-        game.debug_entries.set_status(SHOWN, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(SHOWN, Status::AlwaysOn);
         let marker = vec![[0.25, 0.0, -1.0, 1.0, 0.0, -1.0]];
         let shown = (marker.clone(), vec![SHOWN.to_owned()]);
         assert_eq!(frame(game, &mut draw), shown);
@@ -138,7 +138,9 @@ fn the_renderer_list_refreshes_with_the_selection_and_leaves_nothing_behind() {
         assert_eq!(refreshes(), 0);
 
         // The overlay changes the selection both ways.
-        game.debug_entries.set_status(SHOWN, Status::InOverlay);
+        game.diagnostics
+            .entries
+            .set_status(SHOWN, Status::InOverlay);
         assert_eq!(frame(game, &mut draw), none);
         assert_eq!(refreshes(), 1);
         toggle_overlay(game);
@@ -149,7 +151,7 @@ fn the_renderer_list_refreshes_with_the_selection_and_leaves_nothing_behind() {
         assert_eq!(refreshes(), 1);
 
         // So does reduced debug info, which hides a renderer.
-        game.debug_entries.set_status(SHOWN, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(SHOWN, Status::AlwaysOn);
         assert_eq!(frame(game, &mut draw), shown);
         assert_eq!(refreshes(), 1);
         game.options_control(
@@ -168,38 +170,38 @@ fn the_renderer_list_refreshes_with_the_selection_and_leaves_nothing_behind() {
         assert_eq!(refreshes(), 1);
 
         // A built-in profile leaves it out.
-        game.debug_entries.load_profile(Profile::Default);
+        game.diagnostics.entries.load_profile(Profile::Default);
         assert_eq!(frame(game, &mut draw), none);
         assert_eq!(refreshes(), 1);
 
         // What a mod stops pushing stays until the next refresh, then nothing of it is left. The
         // renderer with no entry is never asked.
-        game.debug_entries.set_status(SHOWN, Status::AlwaysOn);
-        game.debug_entries.set_status(OTHER, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(SHOWN, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(OTHER, Status::AlwaysOn);
         let both = vec![SHOWN.to_owned(), OTHER.to_owned()];
         assert_eq!(frame(game, &mut draw).1, both);
         assert_eq!(refreshes(), 1);
         push(&[OTHER]);
         assert_eq!(frame(game, &mut draw).1, both);
         assert_eq!(refreshes(), 0);
-        game.debug_entries.set_status(SHOWN, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(SHOWN, Status::AlwaysOn);
         assert_eq!(frame(game, &mut draw).1, [OTHER]);
         assert_eq!(refreshes(), 1);
         push(&[SHOWN]);
 
         // Disabled: the marker goes with the next frame.
-        game.debug_entries.set_status(OTHER, Status::Never);
-        game.debug_entries.set_status(SHOWN, Status::Never);
+        game.diagnostics.entries.set_status(OTHER, Status::Never);
+        game.diagnostics.entries.set_status(SHOWN, Status::Never);
         assert_eq!(frame(game, &mut draw), none);
         assert_eq!(refreshes(), 1);
 
         // Leaving the world with it on: the title frame asks nothing and shows nothing, and
         // refreshes nothing, as it has no `emitGizmos`.
-        game.debug_entries.set_status(SHOWN, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(SHOWN, Status::AlwaysOn);
         assert_eq!(frame(game, &mut draw), shown);
         assert_eq!(refreshes(), 1);
         game.leave_server(None).unwrap();
-        game.debug_entries.set_status(SHOWN, Status::Never);
+        game.diagnostics.entries.set_status(SHOWN, Status::Never);
         assert_eq!(frame(game, &mut draw), none);
         assert_eq!(refreshes(), 0);
 
@@ -269,13 +271,13 @@ fn invalidation_refreshes(expected: &[&str], change: impl FnOnce(&mut super::Gam
     with_client_game(|game| {
         mod_platform::__private::install(vec![ModEntry::new("marker", Box::new(Marker))].into());
         mods::register_debug_entries(ExecutionRole::Client);
-        game.debug_entries = DebugEntries::default();
+        game.diagnostics.entries = DebugEntries::default();
         game.title = None;
         let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
         game.connect_local(pipe, "Steve").unwrap();
         game.handle_packet(login()).unwrap();
-        game.debug_entries.set_status(SHOWN, Status::AlwaysOn);
-        game.debug_entries.set_status(OTHER, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(SHOWN, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(OTHER, Status::AlwaysOn);
         let mut draw = WorldGeometry::default();
         push(&[SHOWN]);
         game.fill_world_geometry(
@@ -592,8 +594,9 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
             .unwrap();
         potion.position.x = 103.0;
 
-        game.debug_entries = DebugEntries::default();
-        game.debug_entries
+        game.diagnostics.entries = DebugEntries::default();
+        game.diagnostics
+            .entries
             .set_status("chunk_borders", Status::AlwaysOn);
         let mut draw = WorldGeometry::default();
         let render = |game: &mut super::Game<'_>, draw: &mut WorldGeometry| {
@@ -601,7 +604,8 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
         };
         let borders = render(game, &mut draw);
         assert!(!borders.lines.is_empty());
-        game.debug_entries
+        game.diagnostics
+            .entries
             .set_status("entity_hitboxes", Status::AlwaysOn);
         let baseline = render(game, &mut draw);
         assert!(baseline.lines.starts_with(&borders.lines));
@@ -619,7 +623,7 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
         );
         push(&[SHOWN]);
         mods::register_debug_entries(ExecutionRole::Client);
-        game.debug_entries.set_status(SHOWN, Status::AlwaysOn);
+        game.diagnostics.entries.set_status(SHOWN, Status::AlwaysOn);
         let unchanged = render(game, &mut draw);
         assert_eq!(unchanged.lines, baseline.lines);
         assert_eq!(unchanged.on_top, baseline.on_top);
@@ -634,7 +638,8 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
         let starts: Vec<_> = draw.batch().lines.iter().map(|line| line[0]).collect();
         assert_eq!(starts, [0.5, 0.25], "replacement and independent mod lines");
 
-        game.debug_entries
+        game.diagnostics
+            .entries
             .set_status("entity_hitboxes", Status::Never);
         assert_eq!(render(game, &mut draw).lines, borders.lines);
         assert_eq!(later.load(Ordering::Relaxed), 1);

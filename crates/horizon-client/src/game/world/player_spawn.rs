@@ -120,7 +120,7 @@ impl Game<'_> {
         self.player = Some(player);
         self.bind_local_player_residency();
         self.input_player_replaced();
-        self.sway = Default::default();
+        self.hand_render.sway = Default::default();
         self.apply_equipment();
         self.eye = 1.62;
         self.previous_eye = 1.62;

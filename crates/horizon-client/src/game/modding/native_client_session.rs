@@ -254,7 +254,8 @@ impl Game<'_> {
     pub(super) fn local_attack_strength_scale(&self, partial: f32) -> Option<f32> {
         self.native_local_player_present()?;
         partial.is_finite().then(|| {
-            self.hand_strength
+            self.hand_render
+                .strength
                 .scale(partial, self.main_hand_attack_speed())
         })
     }
@@ -763,7 +764,8 @@ impl Game<'_> {
             fps: self.performance.fps,
             rendered_frames: self.frames,
             frame_time_ns: self
-                .debug_charts
+                .diagnostics
+                .charts
                 .frame_times
                 .latest()
                 .and_then(|time| u64::try_from(time).ok()),
@@ -1652,7 +1654,7 @@ pub(super) mod tests {
                     Some("es_es")
                 );
             });
-            game.debug_charts.frame_times.reset();
+            game.diagnostics.charts.frame_times.reset();
             assert_eq!(
                 game.client_session()
                     .client_frame_stats()
@@ -1662,7 +1664,7 @@ pub(super) mod tests {
             );
             game.performance.fps = 63.5;
             game.frames = 99;
-            game.debug_charts.frame_times.log(15_432_123);
+            game.diagnostics.charts.frame_times.log(15_432_123);
             assert_eq!(
                 game.client_session().client_frame_stats(),
                 Some(ClientFrameStats {
@@ -1673,7 +1675,7 @@ pub(super) mod tests {
             );
             game.performance.fps = 59.0;
             game.frames = 100;
-            game.debug_charts.frame_times.log(17_123_456);
+            game.diagnostics.charts.frame_times.log(17_123_456);
             assert_eq!(
                 game.client_session().client_frame_stats(),
                 Some(ClientFrameStats {

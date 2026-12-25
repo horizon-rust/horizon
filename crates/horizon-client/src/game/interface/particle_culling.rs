@@ -36,14 +36,15 @@ impl Game<'_> {
             };
         ParticleOcclusionContext::new(
             section_scene!(self),
-            &self.async_particle_culler,
+            &self.visibility.particle_culler,
             mode,
             camera,
         )
     }
 
     pub(super) fn finish_async_particle_culling(&self) {
-        self.async_particle_culler
+        self.visibility
+            .particle_culler
             .borrow_mut()
             .finish_frame(&self.world, self.res.facts());
     }

@@ -204,11 +204,11 @@ impl Game<'_> {
     }
     /// The narrator option changed, on the options screen or by its hotkey.
     pub(super) fn narrator_status_changed(&mut self) {
-        let mut toast = self.narrator_toast.take();
+        let mut toast = self.toasts.narrator.take();
         update_status(self.settings.narrator(), &mut toast, |toast| {
             self.add_system_toast(toast)
         });
-        self.narrator_toast = toast;
+        self.toasts.narrator = toast;
     }
     /// The narrator hotkey on a key press or repeat, before the screen or
     /// the game takes the key (it doesn't consume it): the next status,
@@ -284,7 +284,7 @@ impl Game<'_> {
         let used = self.toast_slots_used() | u32::from(title);
         let multiplier = f64::from(self.settings.notification_display_time);
         let sound = draw_toast(
-            &mut self.narrator_toast,
+            &mut self.toasts.narrator,
             used,
             multiplier,
             &self.gui.atlas,

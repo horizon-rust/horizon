@@ -120,7 +120,7 @@ fn a_client_plays_the_current_synced_song() {
             ),
         );
         send(game, 1010, 0);
-        let id = game.jukebox_sounds[&pos].id;
+        let id = game.sound_loops.jukeboxes[&pos].id;
         assert_eq!(
             game.audio.engine.instance(id).unwrap().identifier,
             "pack:sunset"
@@ -129,20 +129,23 @@ fn a_client_plays_the_current_synced_song() {
         assert!(overlay.contains("Dusk"));
         replace_song(game, "minecraft:cat", Some("{}"));
         send(game, 1010, 0);
-        assert_eq!(game.jukebox_sounds[&pos].id, id, "no local substitution");
+        assert_eq!(
+            game.sound_loops.jukeboxes[&pos].id, id,
+            "no local substitution"
+        );
         replace_song(game, "minecraft:cat", None);
         for _ in 0..40 {
             game.tick_remote_songs();
         }
-        assert!(!game.jukebox_sounds.contains_key(&pos));
+        assert!(!game.sound_loops.jukeboxes.contains_key(&pos));
         send(game, 1010, 0);
-        let id = game.jukebox_sounds[&pos].id;
+        let id = game.sound_loops.jukeboxes[&pos].id;
         assert_eq!(
             game.audio.engine.instance(id).unwrap().identifier,
             "minecraft:music_disc.cat"
         );
         send(game, 1011, 0);
-        assert!(!game.jukebox_sounds.contains_key(&pos));
+        assert!(!game.sound_loops.jukeboxes.contains_key(&pos));
 
         // A server can define a song without providing the client sound.
         // No audio channel starts, but the start and stop notifications still
@@ -163,7 +166,7 @@ fn a_client_plays_the_current_synced_song() {
             ),
         );
         send(game, 1010, 0);
-        let id = game.jukebox_sounds[&pos].id;
+        let id = game.sound_loops.jukeboxes[&pos].id;
         assert!(!game.audio.engine.is_active(id));
         assert_eq!(game.mobs[0].extra.party_jukebox, Some([0, 64, 0]));
         for _ in 0..39 {
@@ -172,7 +175,7 @@ fn a_client_plays_the_current_synced_song() {
         assert_eq!(game.mobs[0].extra.party_jukebox, Some([0, 64, 0]));
         game.tick_remote_songs();
         assert_eq!(game.mobs[0].extra.party_jukebox, None);
-        assert!(!game.jukebox_sounds.contains_key(&pos));
+        assert!(!game.sound_loops.jukeboxes.contains_key(&pos));
         assert!(game.audio.engine.instance(id).is_none());
 
         let Some(reference) = std::env::var_os("HORIZON_JUKEBOX_REFERENCE") else {
@@ -185,11 +188,11 @@ fn a_client_plays_the_current_synced_song() {
             game.titles.overlay = None;
             send(game, 1010, 0);
             let Some(sound) = row["sound"].as_str() else {
-                assert!(!game.jukebox_sounds.contains_key(&pos), "{row}");
+                assert!(!game.sound_loops.jukeboxes.contains_key(&pos), "{row}");
                 assert!(game.titles.overlay.is_none(), "{row}");
                 continue;
             };
-            let id = game.jukebox_sounds[&pos].id;
+            let id = game.sound_loops.jukeboxes[&pos].id;
             let instance = game.audio.engine.instance(id).unwrap();
             assert_eq!(instance.identifier, sound);
             assert_eq!(game.mobs[0].extra.party_jukebox, Some([0, 64, 0]));
@@ -203,19 +206,19 @@ fn a_client_plays_the_current_synced_song() {
             assert_eq!(song.comparator, row["comparator"]);
             // Invalid ids must not silence an already playing song.
             send(game, 1010, -1);
-            assert_eq!(game.jukebox_sounds[&pos].id, id);
+            assert_eq!(game.sound_loops.jukeboxes[&pos].id, id);
             for _ in 1..row["end"].as_i64().unwrap() {
                 game.tick_remote_songs();
             }
-            assert_eq!(game.jukebox_sounds[&pos].id, id);
+            assert_eq!(game.sound_loops.jukeboxes[&pos].id, id);
             game.tick_remote_songs();
-            assert!(!game.jukebox_sounds.contains_key(&pos));
+            assert!(!game.sound_loops.jukeboxes.contains_key(&pos));
             assert_eq!(game.mobs[0].extra.party_jukebox, None);
             send(game, 1010, 0);
-            assert!(game.jukebox_sounds.contains_key(&pos));
+            assert!(game.sound_loops.jukeboxes.contains_key(&pos));
             assert_eq!(game.mobs[0].extra.party_jukebox, Some([0, 64, 0]));
             send(game, 1011, 0);
-            assert!(!game.jukebox_sounds.contains_key(&pos));
+            assert!(!game.sound_loops.jukeboxes.contains_key(&pos));
             assert_eq!(game.mobs[0].extra.party_jukebox, None);
         }
         println!("Matched {} synced jukebox reference cases", rows.len());
@@ -459,9 +462,9 @@ fn a_client_stops_a_jukebox_song_when_its_column_unloads() {
             .insert((0, 64, 0), BlockEntity::Jukebox(Jukebox::default()));
         replace_song(game, "minecraft:cat", None);
         send(game, 1010, 0);
-        assert!(game.jukebox_sounds.contains_key(&(0, 64, 0)));
+        assert!(game.sound_loops.jukeboxes.contains_key(&(0, 64, 0)));
         game.client_chunk_unload(0, 0, true);
-        assert!(!game.jukebox_sounds.contains_key(&(0, 64, 0)));
+        assert!(!game.sound_loops.jukeboxes.contains_key(&(0, 64, 0)));
     });
 }
 

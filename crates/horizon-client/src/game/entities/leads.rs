@@ -1290,7 +1290,7 @@ impl Game<'_> {
         if knots.is_empty() {
             return;
         }
-        let Some(model) = self.entity_models.leash_knot.as_ref() else {
+        let Some(model) = self.models.entities.leash_knot.as_ref() else {
             return;
         };
         let Some(r) = atlas.sprites.get("entity/lead_knot/lead_knot").copied() else {

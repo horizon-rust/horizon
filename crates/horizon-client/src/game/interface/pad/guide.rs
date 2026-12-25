@@ -68,7 +68,7 @@ impl Game<'_> {
             && self.sleeping.is_none()
             && self.player.is_some()
             && !self
-                .debug_entries
+                .diagnostics.entries
                 .any_enabled(self.debug, self.reduced_debug_info())
     }
 

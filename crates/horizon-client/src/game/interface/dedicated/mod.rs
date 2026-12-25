@@ -2551,11 +2551,11 @@ impl Game<'_> {
             // Logging is disabled, but vanilla still advances the full-tick
             // clock (`logFullTickTime`'s `lastTickNanos`), so the next
             // subscribed sample does not span the whole unsubscribed gap.
-            self.debug_charts.note_tick(started);
+            self.diagnostics.charts.note_tick(started);
             return;
         }
-        self.debug_charts.log_tick(started, method);
-        let Some(sample) = self.debug_charts.tick_times.latest_sample() else {
+        self.diagnostics.charts.log_tick(started, method);
+        let Some(sample) = self.diagnostics.charts.tick_times.latest_sample() else {
             return;
         };
         let packet = horizon_protocol::packets::play::Clientbound::DebugSample(

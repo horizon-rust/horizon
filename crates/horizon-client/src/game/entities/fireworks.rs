@@ -1076,10 +1076,10 @@ mod tests {
         let id = super::Game::MOTION_OBJECT | 77;
         // One frame's motion runs: the rocket's vertices open a run under its own id, and
         // a camera-only run (id 0) closes it so nothing drawn after takes its motion.
-        game.entity_motion.borrow_mut().clear();
+        game.entity_frame.motion.borrow_mut().clear();
         let mut out = Vec::new();
         game.joined_geometry(camera, 1.0, None, &mut out, &mut Vec::new());
-        let marks = game.entity_motion.borrow().clone();
+        let marks = game.entity_frame.motion.borrow().clone();
         let at = marks
             .iter()
             .position(|m| m.1 == id)

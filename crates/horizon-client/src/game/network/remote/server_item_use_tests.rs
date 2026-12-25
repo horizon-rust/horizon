@@ -53,11 +53,14 @@ fn right_click(
     game.handle_packet(C::SetPlayerInventory(SetPlayerInventory { slot: 0, item }))
         .unwrap();
     game.using = None;
-    game.heights.main = 1.0;
+    game.hand_render.heights.main = 1.0;
     if !game.remote_use_block(Hand::Main) {
         game.remote_use_hands(mod_api::InteractionAttempt::Press);
     }
-    (game.heights.main < 1.0, game.using.map(|(slot, _)| slot))
+    (
+        game.hand_render.heights.main < 1.0,
+        game.using.map(|(slot, _)| slot),
+    )
 }
 
 #[test]

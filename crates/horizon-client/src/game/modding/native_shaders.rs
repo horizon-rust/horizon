@@ -267,7 +267,7 @@ impl Game<'_> {
         let stage = self.renderer.as_ref();
         if stage.is_some_and(|r| r.names_entity_runs()) {
             self.native_shaders.entity_runs.borrow_mut().push(run, kind);
-            let posed = posed as usize..self.skin_frame.borrow().vertices as usize;
+            let posed = posed as usize..self.entity_frame.skin_frame.borrow().vertices as usize;
             self.native_shaders
                 .posed_runs
                 .borrow_mut()
@@ -306,7 +306,7 @@ impl Game<'_> {
 
     /// Where the next run's posed vertices start (`lit_posed_entity`).
     pub(super) fn posed_vertices(&self) -> u32 {
-        self.skin_frame.borrow().vertices
+        self.entity_frame.skin_frame.borrow().vertices
     }
 
     /// Vertices `run` are an entity's model: a mob's or a player's with what it holds and
@@ -404,7 +404,7 @@ impl Game<'_> {
         if self.native_shaders.picked != picked {
             self.native_shaders.select(&picked);
             self.set_translucent_layers(Vec::new());
-            self.pack_ids = None;
+            self.entity_frame.pack_ids = None;
             if let Some(renderer) = &mut self.renderer {
                 renderer.drop_shader_packs();
             }

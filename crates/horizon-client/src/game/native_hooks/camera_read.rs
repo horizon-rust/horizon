@@ -30,35 +30,33 @@ impl Game<'_> {
         view_effects: glam::Mat4,
     ) {
         let mods_read_camera = !mod_api::__private::mods().is_empty();
-        self.native_camera_frame =
-            (mods_read_camera && world_camera_active).then(|| mod_api::Camera {
-                position: camera.to_array(),
-                eye_height: self.view.eye_height_old
-                    + (self.view.eye_height - self.view.eye_height_old) * partial,
-                partial_tick: partial,
-                yaw,
-                pitch,
-                fov_degrees,
-                near: 0.05,
-                far: depth_far,
-                view: (view_effects * horizon_client::camera::view_matrix(yaw, pitch))
-                    .to_cols_array(),
-                projection: glam::Mat4::perspective_rh(
-                    fov_degrees.to_radians(),
-                    size[0] as f32 / size[1].max(1) as f32,
-                    depth_far,
-                    0.05,
-                )
-                .to_cols_array(),
-                dimension: self.dim.id().to_string(),
-            });
+        self.pose.native = (mods_read_camera && world_camera_active).then(|| mod_api::Camera {
+            position: camera.to_array(),
+            eye_height: self.view.eye_height_old
+                + (self.view.eye_height - self.view.eye_height_old) * partial,
+            partial_tick: partial,
+            yaw,
+            pitch,
+            fov_degrees,
+            near: 0.05,
+            far: depth_far,
+            view: (view_effects * horizon_client::camera::view_matrix(yaw, pitch)).to_cols_array(),
+            projection: glam::Mat4::perspective_rh(
+                fov_degrees.to_radians(),
+                size[0] as f32 / size[1].max(1) as f32,
+                depth_far,
+                0.05,
+            )
+            .to_cols_array(),
+            dimension: self.dim.id().to_string(),
+        });
     }
     fn native_camera(&self) -> Option<&mod_api::Camera> {
         if !self.native_window() || self.title.is_some() {
             return None;
         }
         self.player.as_ref()?;
-        self.native_camera_frame.as_ref()
+        self.pose.native.as_ref()
     }
     /// The most recently extracted world frame's camera, if one exists.
     /// During GUI rendering this is the current frame, including bob/spin and FOV.
@@ -77,7 +75,7 @@ impl Game<'_> {
             camera.position,
             camera.yaw,
             camera.pitch,
-            self.posed_roll,
+            self.pose.roll,
             at,
         )
     }
@@ -173,9 +171,9 @@ mod camera_read_tests {
                 }
 
                 // Leave world to title: native_camera_frame clears and both reads return None.
-                let stale = game.native_camera_frame.clone().unwrap();
+                let stale = game.pose.native.clone().unwrap();
                 game.finish_close_world().unwrap();
-                assert!(game.native_camera_frame.is_none());
+                assert!(game.pose.native.is_none());
                 assert!(game.title.is_some());
                 assert!(game.player.is_none());
                 {
@@ -187,14 +185,14 @@ mod camera_read_tests {
 
                 // Even if a stale snapshot were present without a loaded player or on title,
                 // both camera() and project() refuse to expose it.
-                game.native_camera_frame = Some(stale);
+                game.pose.native = Some(stale);
                 {
                     let _frame = game.activate_projection_frame();
                     let host: &dyn ClientHost = game;
                     assert!(host.camera().is_none());
                     assert!(host.project(ahead1).is_none());
                 }
-                game.native_camera_frame = None;
+                game.pose.native = None;
 
                 // World 2: before first frame extraction, camera/project stay None;
                 // once extracted, they reflect the new world's camera.

@@ -251,7 +251,8 @@ impl Profiles for Game<'_> {
     fn resolve_name(&mut self, name: &str) -> ProfileResolution {
         mod_api::__private::check_access("resolve_name", mod_api::__private::LoadAccess::WorldOnly);
         profile_resolution(
-            self.skin_profiles
+            self.skins
+                .profiles
                 .borrow_mut()
                 .state(&horizon_client::skins::NameOrId::Name(name.to_owned())),
         )
@@ -259,7 +260,8 @@ impl Profiles for Game<'_> {
     fn resolve_id(&mut self, id: u128) -> ProfileResolution {
         mod_api::__private::check_access("resolve_id", mod_api::__private::LoadAccess::WorldOnly);
         profile_resolution(
-            self.skin_profiles
+            self.skins
+                .profiles
                 .borrow_mut()
                 .state(&horizon_client::skins::NameOrId::Id(id)),
         )

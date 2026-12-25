@@ -1776,7 +1776,7 @@ impl Game<'_> {
             .and_then(|e| self.gui.atlas.sprites.get(e))
             .map(|r| [r.u0, r.v0, r.u1, r.v1]);
         move |t, at, seen, out| {
-            let (Some(model), Some(uv)) = (&self.trident_model, uv) else {
+            let (Some(model), Some(uv)) = (&self.models.trident, uv) else {
                 return;
             };
             let p = glam::DVec3::from_array(at) - camera;

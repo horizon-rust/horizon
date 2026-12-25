@@ -52,7 +52,7 @@ impl Game<'_> {
         self.ui.room = horizon_client::hud_kit::room::Room::new(gui.width, gui.height);
         // What the HUD layers draw now is what mods read from the next frame on
         // (`frame_start` at the top of `render_with`).
-        self.hud_layers_drawn.begin_hud();
+        self.hud_render.layers_drawn.begin_hud();
         // The pack prompt replaces the connecting screen (setScreen), but
         // in game it opens over the world.
         if (self.server_packs.prompt.is_some()
@@ -320,8 +320,8 @@ impl Game<'_> {
         self.begin_hud_layers(show_hud);
         self.ui.room = self.hud_room(w, h, show_hud);
         let mut guide_from = 0;
-        let mut draws = std::mem::take(&mut self.hud_draws);
-        let mut glyph_scratch = std::mem::take(&mut self.hud_glyph_scratch);
+        let mut draws = std::mem::take(&mut self.hud_render.draws);
+        let mut glyph_scratch = std::mem::take(&mut self.hud_render.glyph_scratch);
         if show_hud {
             self.draw_spyglass(batch);
             guide_from = batch.vertices.len();
@@ -334,7 +334,10 @@ impl Game<'_> {
                 self.settings.attack_indicator
             };
             let delay = horizon_client::attack_strength::delay(self.main_hand_attack_speed());
-            let strength = self.hand_strength.scale(0.0, self.main_hand_attack_speed());
+            let strength = self
+                .hand_render
+                .strength
+                .scale(0.0, self.main_hand_attack_speed());
             // The 3D crosshair (F3) takes the 2D one's place.
             // Hud.extractCrosshair: a spectator only sees it over something to open.
             if self.camera_type.is_first_person()
@@ -400,7 +403,7 @@ impl Game<'_> {
                     batch.stock_hotbar_origin =
                         Some(hud_layout::hotbar_origin(wi, hi).map(|v| v as f32));
                     hud_layout::paint_with_scratch(batch, &g.gui.atlas, &draws, &mut glyph_scratch);
-                    let mut items = std::mem::take(&mut g.hotbar_items);
+                    let mut items = std::mem::take(&mut g.hud_render.hotbar_items);
                     for d in &draws {
                         if let hud_layout::GuiDraw::Item { slot, x, y, .. } = *d {
                             let stack = if slot == 40 {
@@ -415,7 +418,7 @@ impl Game<'_> {
                             }
                         }
                     }
-                    g.hotbar_items = items;
+                    g.hud_render.hotbar_items = items;
                 }
             });
             batch.stock_hotbar_origin = None;
@@ -597,7 +600,7 @@ impl Game<'_> {
             }
         }
         draws.clear();
-        self.hud_draws = draws;
+        self.hud_render.draws = draws;
         // Hud.extractSleepOverlay: over all health/food bars, under titles and chat.
         let draws = hud_overlays::sleep_overlay(wi, hi, self.sleep_timer as i32);
         self.gui_layer("minecraft:sleep_overlay", batch, |g, batch| {
@@ -738,7 +741,7 @@ impl Game<'_> {
         }
         self.settle_hud_elements(batch);
         glyph_scratch.clear();
-        self.hud_glyph_scratch = glyph_scratch;
+        self.hud_render.glyph_scratch = glyph_scratch;
         // An ordinary screen's Post follows its tooltips. Gameplay editors
         // own a separate boundary below, at the point they actually draw.
         if !dialog {
