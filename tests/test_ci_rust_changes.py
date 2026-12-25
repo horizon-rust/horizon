@@ -23,6 +23,11 @@ class RustChangesTests(unittest.TestCase):
         self.assertTrue(needs_wgpu_hal([("?", UNKNOWN_CHANGE)]))
         self.assertFalse(needs_wgpu_hal([("M", "Cargo.lock"), ("A", "third_party/wgpu-hal-extra/lib.rs")]))
 
+    def test_removing_the_vendored_crate_skips_its_tests(self):
+        changes = [("D", "third_party/wgpu-hal/src/lib.rs"), ("M", "Cargo.toml")]
+        self.assertTrue(needs_wgpu_hal(changes))
+        self.assertFalse(needs_wgpu_hal([*changes, ("D", "third_party/wgpu-hal/Cargo.toml")]))
+
     def test_only_content_changes_skip_rust(self):
         self.assertFalse(needs_rust([]))
         self.assertFalse(needs_rust([

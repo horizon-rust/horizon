@@ -1182,6 +1182,14 @@ class VerifyGateTests(unittest.TestCase):
             with self.subTest(answers=answers):
                 self.assertNotEqual(self.answer(*answers)[0], 0)
 
+    def test_vendored_tests_run_after_even_a_failed_workspace_suite(self):
+        steps = self.jobs["verify-test"]["steps"]
+        workspace = next(i for i, step in enumerate(steps) if "--workspace --lib --bins --tests" in step.get("run", ""))
+        vendored = next(i for i, step in enumerate(steps) if step.get("id") == "wgpu_hal")
+        self.assertLess(workspace, vendored)
+        self.assertEqual(steps[vendored]["if"],
+                         "!cancelled() && github.event_name == 'pull_request' && needs.verify-scope.outputs.wgpu_hal != 'false'")
+
     def test_selected_vendored_tests_must_finish_on_pull_requests(self):
         for result in ("skipped", "failure", "cancelled", ""):
             self.assertFalse(self.passes(WGPU_HAL=result))

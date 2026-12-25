@@ -549,11 +549,6 @@ jobs:
       - name: Link with mold
         if: startsWith(runner.name, 'blacksmith-')
         run: echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker-features=-lld -C link-arg=-fuse-ld=mold -Zthreads=8" >> "$GITHUB_ENV"
-      # This patched dependency is excluded from the workspace, so --workspace misses its own tests.
-      - name: Test vendored wgpu-hal
-        id: wgpu_hal
-        if: github.event_name == 'pull_request' && needs.verify-scope.outputs.wgpu_hal != 'false'
-        run: cargo test --locked --manifest-path third_party/wgpu-hal/Cargo.toml --features vulkan --lib
       # Libraries, binaries and integration tests, then doc tests: not the ~275 examples, which verify-lint's clippy
       # type-checks and the parity job builds and runs (they were most of this step's build and link time).
       # cargo test --locked, not nextest: nextest's process per test reloads each binary's shared tables for every test, and on
@@ -608,6 +603,11 @@ jobs:
             fi
           done
           exit $status
+      # This patched dependency is excluded from the workspace, so --workspace misses its own tests.
+      - name: Test vendored wgpu-hal
+        id: wgpu_hal
+        if: "!cancelled() && github.event_name == 'pull_request' && needs.verify-scope.outputs.wgpu_hal != 'false'"
+        run: cargo test --locked --manifest-path third_party/wgpu-hal/Cargo.toml --features vulkan,gles --lib
       - name: Upload the cargo build timings
         # Also after a failed test: the build, and so its timings, finished before the tests ran.
         if: "!cancelled() && github.ref == 'refs/heads/main'"

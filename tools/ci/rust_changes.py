@@ -61,6 +61,9 @@ def needs_rust(paths):
 
 
 def needs_wgpu_hal(changes):
+    # Dropping the patch deletes the manifest too. Other deletions still need the crate's tests.
+    if ("D", WGPU_HAL + "Cargo.toml") in changes:
+        return False
     # A missing diff has status "?" and a synthetic Cargo.lock path.
     return any(status == "?" or path.startswith(WGPU_HAL) for status, path in changes)
 
