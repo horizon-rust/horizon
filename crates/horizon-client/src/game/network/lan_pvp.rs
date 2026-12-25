@@ -436,14 +436,6 @@ impl Game<'_> {
         let Some(p) = self.player.as_ref() else {
             return true;
         };
-        let attacker = self
-            .lan
-            .as_ref()
-            .and_then(|host| host.hub.guest(shooter))
-            .and_then(|g| self.score.board.players_team(&g.name));
-        if !self.player_may_harm(self.player_team(), attacker) {
-            return false;
-        }
         let at = p.position;
         self.secondary_attack_allowed(
             Some(shooter),
