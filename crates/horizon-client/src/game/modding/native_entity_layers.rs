@@ -301,7 +301,7 @@ impl LayerTable {
         let resolved = |layers: Vec<RegisteredLayer>| -> Option<Layers> {
             (!layers.is_empty()).then(|| layers.into())
         };
-        let stand = registration.entity.remove(STAND).and_then(&resolved);
+        let stand = registration.entity.remove(STAND).and_then(resolved);
         let mut mobs: FxHashMap<usize, TargetLayers> = FxHashMap::default();
         for (id, layers) in registration.entity {
             let Some(kind) = mob_types.get(&id) else {

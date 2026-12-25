@@ -101,14 +101,14 @@ impl Game<'_> {
     pub(super) fn stand_hooks(&self) -> StandHooks {
         let hooks = self.mob_render_listened();
         StandHooks {
-            pre: hooks.living_pre(),
-            post: hooks.living_post(),
+            pre: hooks.asks_living_pre(),
+            post: hooks.asks_living_post(),
             layers: self.stand_layers(),
         }
     }
 
     /// Asks `render_living_pre` about stand `a`: the parts it hid, or None when it canceled the
-    /// stand's own drawing this frame, its name tag and leash included ([`Game::render_canceled`]).
+    /// stand's own drawing this frame, its name tag included ([`Game::render_canceled`]).
     pub(super) fn mod_stand_pre(
         &self,
         hooks: &StandHooks,

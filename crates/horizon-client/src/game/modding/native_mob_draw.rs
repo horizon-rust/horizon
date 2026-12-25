@@ -42,11 +42,11 @@ impl MobRenderHooks {
         self.living_post || self.player_post
     }
     #[inline]
-    pub(in crate::game) fn living_pre(self) -> bool {
+    pub(in crate::game) fn asks_living_pre(self) -> bool {
         self.living_pre
     }
     #[inline]
-    pub(in crate::game) fn living_post(self) -> bool {
+    pub(in crate::game) fn asks_living_post(self) -> bool {
         self.living_post
     }
     #[inline]
