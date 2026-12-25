@@ -1811,6 +1811,10 @@ struct Game<'a> {
     /// How many blocks `BlockItem.place` has set, for whoever ran a use to tell a placement from
     /// a block the use changed.
     blocks_placed: u32,
+    /// How the main and off hand swing for a click (`swing_arm`): their stacks'
+    /// `interact_animation` during a right click, else the default. None during a
+    /// guest's attack, whose Punch swings the arm.
+    click_animations: Option<[horizon_client::first_person::SwingAnimation; 2]>,
     /// The first-person equip heights and the items the hands show (with
     /// the slot each came from).
     heights: horizon_client::first_person::HandHeights,
@@ -12350,6 +12354,7 @@ impl<'a> Game<'a> {
             host_swings_sent: 0,
             predicted_swings: 0,
             blocks_placed: 0,
+            click_animations: Some(Default::default()),
             heights: Default::default(),
             sway: Default::default(),
             visible_hands: [(0, None), (0, None)],

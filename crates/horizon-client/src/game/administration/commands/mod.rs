@@ -2538,6 +2538,26 @@ impl Game<'_> {
                     .item_in_tag("minecraft:dampens_vibrations", &i.stack.item)
             });
         }
+        // `Entity.setRemoved` gets the passengers off a killed vehicle at once.
+        // A mob keeps them until its death ends, and `kill_vehicle_object`
+        // sees to a boat's and a minecart's.
+        let vehicle = (!matches!(
+            t,
+            Target::Player
+                | Target::Guest(_)
+                | Target::Mob(_)
+                | Target::Dragon(_)
+                | Target::General(_)
+                | Target::Boat(_)
+                | Target::Cart(_)
+                | Target::Knot(_)
+                | Target::DragonPart(_)
+        ))
+        .then(|| {
+            let id = crate::game::native_entities::target_id(t)?;
+            Some((id, self.target_position(t)?[1]))
+        })
+        .flatten();
         match t {
             // Stage 3's insertion joins live rows; there is nothing to kill.
             Target::General(_) => {}
@@ -2659,6 +2679,9 @@ impl Game<'_> {
             Target::Knot(_) => {}
             // No command names a part, and `kill` on one would not stop its dragon.
             Target::DragonPart(_) => {}
+        }
+        if let Some((id, y)) = vehicle {
+            self.dismount_removed_passengers(id, Some(y));
         }
         if let Some(at) = died {
             self.post_game_event("minecraft:entity_die", at, context);
