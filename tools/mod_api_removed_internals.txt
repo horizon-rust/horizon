@@ -162,6 +162,7 @@ horizon_client_render::sprites::Sprites::decode_file_data  kind=method  #20091
 horizon_client::game::Game<'_>::block_reach  kind=field  #23127
 horizon_client::game::Game<'_>::entity_reach  kind=field  #23127
 horizon_client::game::hand::Game<'_>::update_interaction_ranges  kind=method  #23127
+horizon_client::game::hand::GameHands<'_,'_>::attack_kinetic  #28730
 horizon_client::game::lan_actions::GuestSwap::block_reach  kind=field  #23127
 horizon_client::game::lan_actions::GuestSwap::entity_reach  kind=field  #23127
 # The displaced player of a guest turn waits in `lan_outer_players`, where a hit can lend their body.
@@ -990,3 +991,4 @@ horizon_client_render::gfx::prepass_tune  #28818
 horizon_client_render::gfx::prepass_tune::Key  #28818
 horizon_client_render::gfx::prepass_tune::PrepassTune  #28818
 horizon_client_render::gfx::prepass_tune::Trial  #28818
+horizon_client::game::memory::shared  #28806
