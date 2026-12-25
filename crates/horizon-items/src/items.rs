@@ -2651,11 +2651,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                         min + random.next_float() * (max - min)
                     }
                 }
-                "minecraft:binomial" => {
-                    let n = Self::number(o.get("n").unwrap_or(&Value::Null), random) as u32;
-                    let p = Self::number(o.get("p").unwrap_or(&Value::Null), random);
-                    (0..n).filter(|_| random.next_float() < p).count() as f32
-                }
+                "minecraft:binomial" => Self::int_number(v, random) as f32,
                 // An unknown type gives 0, as in loot.rs `int` and `float`.
                 _ => 0.0,
             },
@@ -2675,6 +2671,16 @@ impl<R: RandomSource> LootContext<'_, R> {
             } else {
                 min + random.next_int_bound(max - min + 1).unwrap_or(0)
             };
+        }
+        // `BinomialDistributionGenerator.getIntUnsafe`: `n` is an int provider, `p` a float one.
+        if let Value::Object(o) = v
+            && o.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| full(kind) == "minecraft:binomial")
+        {
+            let n = Self::int_number(o.get("n").unwrap_or(&Value::Null), random);
+            let p = Self::number(o.get("p").unwrap_or(&Value::Null), random);
+            return (0..n).filter(|_| random.next_float() < p).count() as i32;
         }
         // An int provider's constant goes through Codec.INT, which takes
         // `Number.intValue`: 2.5 is 2 and -2.5 is -2, not rounded.
@@ -4397,6 +4403,25 @@ mod tests {
     use super::*;
     use horizon_core::random::LegacyRandom;
     use serde_json::json;
+
+    /// `BinomialDistributionGenerator.getIntUnsafe` reads `n` as an int: a uniform 0 to 1 is `Mth.nextInt`'s,
+    /// which gives both. A chance of 1 makes every trial count, so the result is `n`.
+    #[test]
+    fn a_binomial_count_draws_its_trials_as_an_integer() {
+        let count = json!({"type":"minecraft:binomial","n":{"type":"minecraft:uniform","min":0,"max":1},"p":1.0});
+        let mut random = LegacyRandom::new(7);
+        let mut vanilla = LegacyRandom::new(7);
+        let mut seen = [0; 2];
+        for roll in 0..32 {
+            let trials = vanilla.next_int_bound(2).unwrap();
+            for _ in 0..trials {
+                vanilla.next_float();
+            }
+            assert_eq!(int_provider(&count, &mut random), trials, "roll {roll}");
+            seen[trials as usize] += 1;
+        }
+        assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+    }
 
     /// `Instrument.DIRECT_CODEC` reads `durability_damage` as a non-negative
     /// int that defaults to 0: the built-in instruments leave it out, and a
