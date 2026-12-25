@@ -1285,55 +1285,15 @@ pub const DYE_COLORS: [&str; 16] = [
 /// the vanilla entity types a mod's type may copy: thrown item
 /// projectiles (`ThrowableItemProjectile`), then living mobs
 /// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 47] = [
-    "minecraft:snowball",
-    "minecraft:blaze",
-    "minecraft:bogged",
-    "minecraft:breeze",
-    "minecraft:cat",
-    "minecraft:cave_spider",
-    "minecraft:creaking",
-    "minecraft:creeper",
-    "minecraft:drowned",
-    "minecraft:elder_guardian",
-    "minecraft:enderman",
-    "minecraft:endermite",
-    "minecraft:evoker",
-    "minecraft:frostbite",
-    "minecraft:ghast",
-    "minecraft:giant",
-    "minecraft:guardian",
-    "minecraft:hoglin",
-    "minecraft:husk",
-    "minecraft:illusioner",
-    "minecraft:magma_cube",
-    "minecraft:parched",
-    "minecraft:parrot",
-    "minecraft:phantom",
-    "minecraft:piglin",
-    "minecraft:piglin_brute",
-    "minecraft:pillager",
-    "minecraft:ravager",
-    "minecraft:shulker",
-    "minecraft:silverfish",
-    "minecraft:skeleton",
-    "minecraft:slime",
-    "minecraft:spider",
-    "minecraft:stray",
-    "minecraft:vex",
-    "minecraft:villager",
-    "minecraft:vindicator",
-    "minecraft:wandering_trader",
-    "minecraft:warden",
-    "minecraft:witch",
-    "minecraft:wither",
-    "minecraft:wither_skeleton",
-    "minecraft:wolf",
-    "minecraft:zoglin",
-    "minecraft:zombie",
-    "minecraft:zombie_villager",
-    "minecraft:zombified_piglin",
-];
+pub const ENTITY_TEMPLATES: [&str; 47] = {
+    let mut templates = ["minecraft:snowball"; LIVING_TEMPLATES.len() + 1];
+    let mut i = 0;
+    while i < LIVING_TEMPLATES.len() {
+        templates[i + 1] = LIVING_TEMPLATES[i];
+        i += 1;
+    }
+    templates
+};
 
 /// the [`ENTITY_TEMPLATES`] that are living mobs: a type copying one is a mob
 /// of its template's class (NeoForge's `EntityType.Builder.of(Zombie::new,
@@ -4015,6 +3975,28 @@ capabilities = ["registries"]
             let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
             assert!(e.contains(why), "{case}: {e}");
         }
+    }
+
+    #[test]
+    fn entity_template_registry_keeps_projectiles_out_of_the_mob_order() {
+        let expected = "snowball blaze bogged breeze cat cave_spider creaking creeper drowned \
+            elder_guardian enderman endermite evoker frostbite ghast giant guardian hoglin husk \
+            illusioner magma_cube parched parrot phantom piglin piglin_brute pillager ravager \
+            shulker silverfish skeleton slime spider stray vex villager vindicator wandering_trader \
+            warden witch wither wither_skeleton wolf zoglin zombie zombie_villager zombified_piglin";
+        let names = |id: &'static str| id.strip_prefix("minecraft:").unwrap();
+        assert!(
+            ENTITY_TEMPLATES
+                .into_iter()
+                .map(names)
+                .eq(expected.split_whitespace())
+        );
+        assert!(
+            LIVING_TEMPLATES
+                .into_iter()
+                .map(names)
+                .eq(expected.split_whitespace().skip(1))
+        );
     }
 
     #[test]

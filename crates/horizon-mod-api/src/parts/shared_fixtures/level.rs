@@ -11,14 +11,10 @@ impl LevelHost for Level {
     }
     fn state_block(&self, state: BlockState) -> Option<&str> {
         let metadata = crate::__private::block_definitions()?;
-        let slot = mod_vocab::__private::parts_installation::block_key_slot(state.block()) as usize;
-        if u32::from(state.ordinal()) >= metadata.definitions.get(slot)?.state_count() {
+        let slot = mod_vocab::__private::parts_installation::block_key_slot(state.block());
+        if u32::from(state.ordinal()) >= metadata.definitions.get(slot as usize)?.state_count() {
             return None;
         }
-        metadata
-            .names
-            .entries
-            .get(slot)
-            .map(|entry| entry.id.as_str())
+        metadata.names.id(slot)
     }
 }

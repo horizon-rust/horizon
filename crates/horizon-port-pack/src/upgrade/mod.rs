@@ -111,7 +111,7 @@ pub fn upgrade_pack(files: &BTreeMap<String, Vec<u8>>) -> (BTreeMap<String, Vec<
             .unwrap_or_else(|| path.clone());
         match upgraded {
             Some(u) => {
-                *report.upgraded.entry(file.registry.clone()).or_default() += 1;
+                *report.upgraded.entry(file.registry).or_default() += 1;
                 written.insert(path, u);
             }
             None => {

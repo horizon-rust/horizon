@@ -261,8 +261,7 @@ impl Source {
             return false;
         };
         let dir = lib.parent().expect("a source file has a folder").to_owned();
-        let Ok(files) = crate::source::module_files(krate.to_owned(), lib.clone(), dir, false)
-        else {
+        let Ok(files) = crate::source::module_files(krate.to_owned(), lib, dir, false) else {
             return false;
         };
         let mut exported = BTreeSet::new();
@@ -953,8 +952,8 @@ pub fn generate(
                     None => (
                         format_ident!("__Fnr_{}_{}", owner_name, name),
                         format_ident!("__fnr_install_{}_{}", owner_name, name),
-                        name.clone(),
-                        constructor.clone(),
+                        name,
+                        constructor,
                     ),
                 };
                 sig.ident = method.clone();
@@ -1915,7 +1914,7 @@ fn bridge_trait(
                 }
             }
         }
-        sig.ident = method.clone();
+        sig.ident = method;
         sized_self(&mut sig);
         invoker_self_items(&mut sig, owner).map_err(|why| ("E_MIXIN_BRIDGE_TARGET", why))?;
         let call = match &owner.trait_ {

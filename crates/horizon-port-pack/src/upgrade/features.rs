@@ -91,7 +91,7 @@ fn placement(m: &mut Value) {
     if kind(m) == Some("random_offset") {
         let xz = m.get("xz_spread").cloned().unwrap_or(json!(0));
         let y = m.get("y_spread").cloned().unwrap_or(json!(0));
-        *m = json!({"type": "minecraft:offset", "x": xz.clone(), "y": y, "z": xz});
+        *m = json!({"type": "minecraft:offset", "x": xz, "y": y, "z": xz});
     }
 }
 

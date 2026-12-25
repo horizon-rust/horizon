@@ -1458,7 +1458,7 @@ impl WasmMod {
                 Some((other, calls)) if *calls != table => {
                     return Err(Refusal::MixedGroup {
                         first: other.clone(),
-                        second: name.clone(),
+                        second: name,
                     });
                 }
                 Some(_) => {}

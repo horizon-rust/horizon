@@ -381,7 +381,7 @@ impl Hook {
         let isolate = api.isolate.unwrap_or(false);
         if isolate && (api.contract != Contract::Cancel || scope.is_some()) {
             return Err(CatalogError::InvalidHook {
-                hook: name.clone(),
+                hook: name,
                 error: "isolate is for a global cancel hook".into(),
             });
         }
@@ -395,7 +395,7 @@ impl Hook {
                 || entry.context == Some(PhaseContext::Worldgen))
         {
             return Err(CatalogError::InvalidHook {
-                hook: name.clone(),
+                hook: name,
                 error: "part = \"item\" requires a non-worldgen plain global cancel hook".into(),
             });
         }

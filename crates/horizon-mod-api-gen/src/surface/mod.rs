@@ -1303,7 +1303,7 @@ fn manifest_capabilities(root: &Path, notes: &mut Vec<String>) -> Vec<Capability
                 (None, Some("kebab-case")) => heck::ToKebabCase::to_kebab_case(ident.as_str()),
                 (None, Some("snake_case")) => heck::ToSnakeCase::to_snake_case(ident.as_str()),
                 (None, Some("lowercase")) => ident.to_lowercase(),
-                (None, None) => ident.clone(),
+                (None, None) => ident,
                 (None, Some(other)) => {
                     notes.push(format!(
                         "manifest capability {ident}: serde rename_all {other:?} is not read, not recorded"

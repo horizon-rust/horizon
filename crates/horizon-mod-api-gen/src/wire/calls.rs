@@ -680,7 +680,6 @@ pub(super) fn snapshot(types: &Types<'_>, ty: &Ty, place: &str) -> Option<String
                 .map(|f| snapshot(types, &f.ty, &format!("({place}).{}", f.rust)))
                 .collect::<Option<Vec<_>>>()?
                 .join("")
-                .to_string()
         }
         Ty::Ref(t, _) => snapshot(types, t, &format!("*({place})"))?,
         Ty::Option(t) => format!(

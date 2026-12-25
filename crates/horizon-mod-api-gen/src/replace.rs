@@ -926,12 +926,8 @@ pub(crate) fn marked(root: &Path) -> Result<Vec<MarkedFunction>, String> {
         if !lib.exists() {
             continue;
         }
-        for file in source::module_files(
-            name.clone(),
-            lib.clone(),
-            lib.parent().unwrap().to_owned(),
-            true,
-        )? {
+        for file in source::module_files(name, lib.clone(), lib.parent().unwrap().to_owned(), true)?
+        {
             let text = fs::read_to_string(&file.path).map_err(|e| e.to_string())?;
             if !text.contains("replaceable") {
                 continue;
@@ -1197,7 +1193,7 @@ fn rewrite(
         }
         let scope = match function.owner {
             Some(block) => format!("{}::{installer}", source::owner(&block.self_ty)),
-            None => name.clone(),
+            None => name,
         };
         if !names.insert((function.module.clone(), scope)) {
             return Err(format!(

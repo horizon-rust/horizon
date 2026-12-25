@@ -605,7 +605,7 @@ pub fn release_version(entry: &Entry, r: &Release, path: &Path) -> Result<Versio
     }
     let v = EntryVersion {
         native_binaries: Vec::new(),
-        game: facts.game.clone().unwrap_or_else(|| r.game.to_owned()),
+        game: facts.game.unwrap_or_else(|| r.game.to_owned()),
         file: r.asset.to_owned(),
         sha256: super::sha256_file(path)?,
         signature: r

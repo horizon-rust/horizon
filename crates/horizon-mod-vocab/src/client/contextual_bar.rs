@@ -57,6 +57,37 @@ mod tests {
     use super::ContextualBar as B;
 
     #[test]
+    fn contextual_bar_truth_table() {
+        use B::{Empty as E, Experience as X, JumpableVehicle as J, Locator as L};
+
+        // Rows: waypoints, mount, jumping. Columns: has XP, recent XP, pin.
+        // Each group is a three-bit binary number, most significant flag first.
+        let expected = [
+            [E, E, E, E, X, X, X, X],
+            [E, E, E, E, X, X, X, X],
+            [J, J, J, J, J, J, J, J],
+            [J, J, J, J, J, J, J, J],
+            [L, L, L, L, L, X, X, X],
+            [L, L, L, L, L, X, X, X],
+            [L, L, L, L, L, L, X, X],
+            [J, J, J, J, J, J, J, J],
+        ];
+        for (row, choices) in expected.into_iter().enumerate() {
+            for (col, choice) in choices.into_iter().enumerate() {
+                let actual = B::next(
+                    row & 4 != 0,
+                    row & 2 != 0,
+                    row & 1 != 0,
+                    col & 4 != 0,
+                    col & 2 != 0,
+                    col & 1 != 0,
+                );
+                assert_eq!(actual, choice, "flags {row:03b} {col:03b}");
+            }
+        }
+    }
+
+    #[test]
     fn next_respects_experience_pin() {
         // Survival with waypoints, not jumpable, not recent, pinned -> Experience.
         assert_eq!(

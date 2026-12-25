@@ -788,7 +788,7 @@ pub(super) fn emit<'a>(
                     .collect::<Vec<_>>()
                     .join(", ");
                 fills.push(Fill {
-                    native: native.clone(),
+                    native,
                     call: format!("self.fire_{name}({passed});"),
                 });
             }

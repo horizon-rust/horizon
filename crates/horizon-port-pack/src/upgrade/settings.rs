@@ -72,15 +72,15 @@ impl Context<'_> {
             // 26.2's deep dark test (`OverworldBiomeBuilder.deepDarkRegion` in 26.3): no aquifer
             // where erosion < -0.225 and depth > 0.9 (positive excludes).
             let exclusion = json!({"type": "minecraft:min",
-                "left": {"type": "minecraft:sub", "left": -0.225, "right": erosion.clone()},
+                "left": {"type": "minecraft:sub", "left": -0.225, "right": erosion},
                 "right": {"type": "minecraft:max",
-                    "left": {"type": "minecraft:sub", "left": depth.clone(), "right": 0.9},
+                    "left": {"type": "minecraft:sub", "left": depth, "right": 0.9},
                     "right": 0.0}});
             n.insert(
                 "aquifers".into(),
                 json!({"barrier": barrier, "exclusion": exclusion,
                     "fluid_level_floodedness": floodedness, "fluid_level_spread": spread,
-                    "lava": lava, "surface_level": surface.clone()}),
+                    "lava": lava, "surface_level": surface}),
             );
         }
         let mut rule = o.get("surface_rule").cloned().unwrap_or(json!({

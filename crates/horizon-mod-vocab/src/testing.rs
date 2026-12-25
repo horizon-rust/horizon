@@ -252,12 +252,7 @@ impl FakeHost {
                 crate::__private::parts_installation::InstalledInput::default(),
             );
         }
-        let mut ids: Vec<_> = crate::parts::requested_keys()
-            .entity_types
-            .entries
-            .iter()
-            .map(|entry| entry.id.as_str())
-            .collect();
+        let mut ids: Vec<_> = crate::parts::requested_keys().entity_types.ids().collect();
         ids.push("minecraft:player");
         ids.extend(
             self.level
