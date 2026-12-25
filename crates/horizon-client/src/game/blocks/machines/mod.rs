@@ -978,7 +978,7 @@ impl Game<'_> {
             }
         }
     }
-    fn notify_contents_changed(&mut self, pos: Pos) {
+    pub(super) fn notify_contents_changed(&mut self, pos: Pos) {
         if mod_api::__private::has_scoped_hook(mod_api::HookId::ContentsChanged)
             && let Some(level) = self.native_level_here()
         {

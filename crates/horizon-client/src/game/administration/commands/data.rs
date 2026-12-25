@@ -1352,19 +1352,18 @@ impl Game<'_> {
             save::normalize_block_entity_components(tag, &self.ui.registries);
         }
     }
+    /// `BlockEntity.loadWithComponents` reads only the fields supported by
+    /// the live block entity, regardless of the id supplied by the command.
     fn normalize_command_block_data(&self, pos: [i32; 3], tag: &mut Tag) {
         let key = (pos[0], pos[1], pos[2]);
-        let entity = self.world.block_entities.get(&key);
-        if matches!(entity, Some(BlockEntity::Mod(_))) {
-            return;
-        }
-        // CampfireBlockEntity and JukeboxBlockEntity extend BlockEntity
-        // directly, so BaseContainerBlockEntity.loadAdditional never runs.
-        if matches!(entity, Some(BlockEntity::Campfire(_) | BlockEntity::Jukebox(_)))
-            && let Tag::Compound(fields) = tag
+        if let Some(entity) = self.world.block_entities.get(&key)
+            && !matches!(entity, BlockEntity::Mod(_))
+            && (tag.get("CustomName").is_some() || tag.get("lock").is_some())
         {
-            fields.remove(&"CustomName".into());
-            fields.remove(&"lock".into());
+            let state = self.world.block(pos[0], pos[1], pos[2]);
+            let name = &self.res.facts().get(state).name;
+            let id = save::block_entity_id(entity, name);
+            horizon_client::block_entity_item::filter_name_and_lock(id, tag);
         }
         self.normalize_command_block_components(pos, tag);
     }

@@ -372,6 +372,22 @@ fn parts(id: &str) -> &'static [Part] {
     }
 }
 
+/// The same keys in `parts` are read by `BaseContainerBlockEntity.loadAdditional`
+/// and `BeaconBlockEntity.loadAdditional` (both), `BannerBlockEntity.loadAdditional`,
+/// `EnchantingTableBlockEntity.loadAdditional` and `BaseCommandBlock.load` (name
+/// only). `SkullBlockEntity.loadAdditional` reads lowercase `custom_name` instead.
+pub fn filter_name_and_lock(id: &str, tag: &mut Tag) {
+    let Tag::Compound(fields) = tag else { return };
+    for key in ["CustomName", "lock"] {
+        if !parts(id)
+            .iter()
+            .any(|part| matches!(part, Part::Same(k, _) if *k == key))
+        {
+            fields.remove(&JavaString::from(key));
+        }
+    }
+}
+
 /// The component a part reads, and what it holds for `tag` (None: unset).
 fn collect(part: Part, tag: &Tag) -> Option<(&'static str, Option<Tag>)> {
     Some(match part {
