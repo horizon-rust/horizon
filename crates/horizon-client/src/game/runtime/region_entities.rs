@@ -831,25 +831,11 @@ impl Game<'_> {
         let mut columns = FxHashMap::default();
         let mut prepare = |game: &mut Game<'_>, index: usize| {
             game.adopt_parcels_for_terminal_write();
-            // The file may have become readable since admission. Give the
-            // usual loader first say on UUIDs before planning any handoff.
-            for chunk in game.world.chunks.values_mut() {
-                if chunk.entity_read == horizon_client::chunk::EntityRead::Unreadable
-                    && let Ok(trees) = game.save.try_load_entities(chunk.x, chunk.z)
-                {
-                    let key = (chunk.x, chunk.z);
-                    std::sync::Arc::make_mut(chunk).entity_read =
-                        horizon_client::chunk::EntityRead::Ready;
-                    game.world
-                        .loaded_entities
-                        .push((key, trees.into_iter().map(Into::into).collect()));
-                }
-            }
             game.spawn_loaded_entities();
             game.sweep_removals_before_save();
             game.keep_terminal_references();
             for &key in game.world.chunks.keys() {
-                columns.insert(key, (index, game.world.chunks[&key].entity_read));
+                columns.insert(key, index);
             }
         };
         prepare(self, 0);
@@ -890,7 +876,15 @@ impl Game<'_> {
             let mut plans = Vec::new();
             let mut register = |game: &mut Game<'_>, index: usize| {
                 let indexed = game.begin_save_index();
-                let root = |id| super::persist::root_vehicle(id, |v| game.save_vehicle_of(v));
+                let root = |id| {
+                    super::persist::root_vehicle(id, |v| {
+                        if game.persist.off_level.contains_key(&v) {
+                            game.passenger_object_vehicle(v)
+                        } else {
+                            game.save_vehicle_of(v)
+                        }
+                    })
+                };
                 let ridden: FxHashSet<_> = game
                     .lan
                     .as_ref()
@@ -899,34 +893,41 @@ impl Game<'_> {
                     .map(root)
                     .collect();
                 let mut plan = Vec::new();
-                for entity in game.collect_save_entity_inventory() {
-                    if !entity.saveable {
+                // The root decides whether and where the whole tree saves.
+                // Its passengers need neither a chunk save of their own nor residency.
+                let inventory = game.collect_save_entity_inventory();
+                let saveable: FxHashMap<_, _> = inventory
+                    .iter()
+                    .filter(|e| e.saveable)
+                    .map(|e| (e.id, e))
+                    .collect();
+                for id in inventory
+                    .iter()
+                    .map(|e| e.id)
+                    .chain(game.persist.off_level.keys().copied())
+                {
+                    let vehicle = root(id);
+                    let Some(entity) = saveable.get(&vehicle) else {
                         continue;
-                    }
+                    };
                     let key = game.world.chunks.canonical(entity.chunk);
-                    let (to, read) = if let Some(&held) = columns.get(&key) {
-                        held
-                    } else if let Some(to) = writer(key, index) {
-                        (to, horizon_client::chunk::EntityRead::Ready)
-                    } else {
+                    let Some(to) = columns.get(&key).copied().or_else(|| writer(key, index)) else {
                         log::error!(
                             "regions: no writer at stop for {} {} in unloaded chunk {:?} of {}",
                             entity.kind,
-                            entity.id,
+                            vehicle,
                             key,
                             game.dim.id()
                         );
                         continue;
                     };
-                    let uuid = game.persist.uuids.get(&entity.id).copied();
-                    // A player's ride belongs in the player file even when
-                    // the vehicle has already crossed into another column.
-                    if to == index || (!ridden.is_empty() && ridden.contains(&root(entity.id))) {
+                    let uuid = game.persist.uuids.get(&id).copied();
+                    if to == index || ridden.contains(&vehicle) {
                         if let Some(uuid) = uuid {
                             present.insert((to, uuid));
                         }
                     } else {
-                        plan.push((key, entity, uuid, to, read));
+                        plan.push((id, uuid, to));
                     }
                 }
                 game.end_save_index(indexed);
@@ -943,23 +944,15 @@ impl Game<'_> {
             for plan in plans {
                 let mut dest = FxHashMap::default();
                 let mut rejected = FxHashMap::default();
-                for (key, entity, uuid, to, read) in plan {
+                for (id, uuid, to) in plan {
                     if let Some(uuid) = uuid
                         && !present.insert((to, uuid))
                     {
                         log::warn!("regions: the destination already has UUID {uuid:?} at stop");
-                        rejected.insert(entity.id, to);
-                        continue;
-                    } else if read == horizon_client::chunk::EntityRead::Unreadable {
-                        log::error!(
-                            "regions: {} {} cannot be saved in unreadable chunk {:?} of {}",
-                            entity.kind,
-                            entity.id,
-                            key,
-                            self.dim.id()
-                        );
+                        rejected.insert(id, to);
+                    } else {
+                        dest.insert(id, to);
                     }
-                    dest.insert(entity.id, to);
                 }
                 routes.push((dest, rejected));
             }
@@ -1065,29 +1058,51 @@ impl Game<'_> {
     ) -> usize {
         let mut rejected = FxHashSet::default();
         let mut parcels: FxHashMap<usize, Parcel> = FxHashMap::default();
-        // A passenger refused level residency still belongs to the saved
-        // tree. Keep it out of the resident lists in the receiving game too.
-        if moving.is_some() && !self.persist.off_level.is_empty() {
-            let indexed = self.begin_save_index();
-            let riders: Vec<_> = self
+        if !self.persist.off_level.is_empty() {
+            // Recover a retained rider before deleting the vehicle's slots.
+            // The next pass routes it by its own position.
+            if moving.is_none() {
+                let indexed = self.begin_save_index();
+                let detached: Vec<_> = self
+                    .persist
+                    .off_level
+                    .keys()
+                    .copied()
+                    .filter(|id| {
+                        !dest.contains_key(id)
+                            && self
+                                .passenger_object_vehicle(*id)
+                                .is_some_and(|v| dest.contains_key(&v))
+                    })
+                    .collect();
+                self.end_save_index(indexed);
+                for id in detached {
+                    use super::persist::OffLevel;
+                    match self.persist.off_level.remove(&id).unwrap() {
+                        OffLevel::Mob(mut mob) => {
+                            mob.extra.mount = None;
+                            self.mobs.push(mob);
+                        }
+                        OffLevel::Boat(boat) => self.boats.push(boat),
+                        OffLevel::Cart(cart) => self.carts.push(cart),
+                    }
+                }
+            }
+            for (id, object) in self
                 .persist
                 .off_level
-                .keys()
-                .filter_map(|&id| {
-                    let root =
-                        super::persist::root_vehicle(id, |v| self.passenger_object_vehicle(v));
-                    dest.get(&root).map(|&to| (id, to))
-                })
-                .collect();
-            self.end_save_index(indexed);
-            for (id, to) in riders {
-                let object = self.persist.off_level.remove(&id).unwrap();
-                parcels
-                    .entry(to)
-                    .or_default()
-                    .memory
-                    .off_level
-                    .push((id, object));
+                .extract_if(|id, _| dest.contains_key(id))
+            {
+                if moving.is_none() {
+                    rejected.insert(id);
+                } else {
+                    parcels
+                        .entry(dest[&id])
+                        .or_default()
+                        .memory
+                        .off_level
+                        .push((id, object));
+                }
             }
         }
         macro_rules! take {
@@ -1606,7 +1621,8 @@ impl Game<'_> {
         for (kind, at, tag) in anon {
             self.persist
                 .anon
-                .insert(super::persist::anon_key(kind, at), (at, tag));
+                .entry(super::persist::anon_key(kind, at))
+                .or_insert((at, tag));
         }
         self.entity_attachments.extend(attachments);
         if !general.is_empty() {

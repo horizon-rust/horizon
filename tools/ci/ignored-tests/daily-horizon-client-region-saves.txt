@@ -28,3 +28,6 @@ horizon-client game::region_entities_tests::terminal_handoff_keeps_the_primer_of
 horizon-client game::region_entities_tests::terminal_handoff_keeps_the_attacker_of_a_mob_that_stays lib daily resources
 horizon-client game::region_entities_tests::terminal_handoff_keeps_anger_at_a_mob_in_another_game lib daily resources
 horizon-client game::region_entities_tests::a_crossed_crystal_keeps_its_progress_when_its_region_absorbs_the_sender lib daily resources
+horizon-client game::region_entities_tests::terminal_handoff_keeps_an_unsaved_rider_in_the_vehicle_tree lib daily resources
+horizon-client game::region_entities_tests::terminal_handoff_detaches_a_retained_rider_from_a_rejected_boat lib daily resources
+horizon-client game::region_entities_tests::terminal_handoff_keeps_anger_at_a_guest_who_stays lib daily resources

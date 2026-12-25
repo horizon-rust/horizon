@@ -957,6 +957,7 @@ impl Game<'_> {
             let mob = self.mob_at(object);
             let angry = mob.extra.angry_at.and_then(|who| match who {
                 Who::Mob(id) if id != 0 => self.persist.uuid_of(id),
+                Who::Player => self.angry_guest_uuid(mob.id),
                 _ => None,
             });
             let attacker = match mob.ai.last_hurt_by {
