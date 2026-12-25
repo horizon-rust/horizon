@@ -660,8 +660,35 @@ impl Enchantments {
         &self,
         entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
     ) -> crate::Result<Option<Self>> {
-        let mut table = None::<Self>;
+        self.with_entries_and_tags(entries, None)
+    }
+    /// Apply synced definitions against the server's enchantment tags from the
+    /// same snapshot (`None` keeps this table's tags). Overrides of known ids
+    /// that cannot be parsed keep their local definitions instead of aborting
+    /// the registry sync; unknown invalid ids still return an error.
+    pub fn with_entries_and_tags<'a>(
+        &self,
+        entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
+        tags: Option<HashMap<String, Vec<Arc<str>>>>,
+    ) -> crate::Result<Option<Self>> {
+        let mut table = tags
+            .filter(|server_tags| server_tags != &self.tags)
+            .map(|server_tags| {
+                let mut t = self.clone();
+                t.tags = server_tags;
+                t
+            });
         for (id, v) in entries {
+            let known = self.index.contains_key(id);
+            let active_tags = table.as_ref().map_or(&self.tags, |t| &t.tags);
+            let e = match parse_entry(id, v, active_tags, &self.lang) {
+                Ok(e) => e,
+                Err(error) if known => {
+                    eprintln!("synced enchantment {id}: {error}; keeping local definition");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let nodes = match resolve_damage_effects(
                 &v["effects"],
                 DAMAGE_EFFECT_IDS.get().map_or(&[], Vec::as_slice),
@@ -673,7 +700,6 @@ impl Enchantments {
                 }
             };
             let t = table.get_or_insert_with(|| self.clone());
-            let e = parse_entry(id, v, &t.tags, &t.lang)?;
             if let Some(nodes) = nodes {
                 t.custom_damage.insert(e.id.clone(), nodes);
             } else {
@@ -3166,6 +3192,76 @@ pub mod tests {
         assert_eq!(synced.list.len(), local.list.len());
         assert_eq!(local.get(id).unwrap().max_level, 5);
         assert_eq!(local.full_name(id, 1).0, "sharpness I");
+    }
+
+    #[test]
+    fn synced_overrides_bind_exclusive_sets_to_server_tags() {
+        let local = sample();
+        let server_tag = "horizon:enchantment/minecraft/sharpness/exclusive_set";
+        let sharpness = json!({
+            "description": "Sharpness",
+            "max_level": 10,
+            "exclusive_set": format!("#{server_tag}"),
+        });
+        let smite = json!({"description": "Smite", "max_level": 5});
+        let server_tags =
+            HashMap::from([(server_tag.to_owned(), vec![Arc::from("minecraft:smite")])]);
+        let synced = local
+            .with_entries_and_tags(
+                [
+                    ("minecraft:sharpness", &sharpness),
+                    ("minecraft:smite", &smite),
+                ],
+                Some(server_tags),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!synced.compatible("minecraft:sharpness", "minecraft:smite"));
+        assert!(synced.compatible("minecraft:sharpness", "minecraft:unbreaking"));
+        assert!(!synced.in_tag("minecraft:curse", "minecraft:sharpness"));
+
+        // Without the server tag entry, the same override leaves the pair compatible.
+        let cleared = local
+            .with_entries_and_tags(
+                [
+                    ("minecraft:sharpness", &sharpness),
+                    ("minecraft:smite", &smite),
+                ],
+                Some(HashMap::new()),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(cleared.compatible("minecraft:sharpness", "minecraft:smite"));
+    }
+
+    #[test]
+    fn invalid_override_for_known_id_keeps_local_definition() {
+        let mut local = sample();
+        local
+            .custom_damage
+            .insert(Arc::from("minecraft:sharpness"), vec![]);
+        let invalid = json!({"exclusive_set": {"type": "neoforge:any"}});
+        let valid = json!({"description": "Smite II", "max_level": 7});
+        assert!(
+            local
+                .with_entries([("minecraft:sharpness", &invalid)])
+                .unwrap()
+                .is_none()
+        );
+
+        let synced = local
+            .with_entries([
+                ("minecraft:sharpness", &invalid),
+                ("minecraft:smite", &valid),
+            ])
+            .unwrap()
+            .unwrap();
+        assert_eq!(synced.get("minecraft:sharpness").unwrap().max_level, 5);
+        assert!(synced.custom_damage.contains_key("minecraft:sharpness"));
+        assert_eq!(synced.get("minecraft:smite").unwrap().max_level, 7);
+
+        let unknown = local.with_entries([("example:invalid", &invalid)]);
+        assert!(unknown.is_err());
     }
 
     /// The enchantment's name and its level come from the selected language,
