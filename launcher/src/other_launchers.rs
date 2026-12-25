@@ -609,10 +609,13 @@ pub fn copy_game(found: &Found, to: &Path) -> std::io::Result<()> {
         ));
     }
     fs::create_dir_all(to)?;
-    let Ok(entries) = fs::read_dir(&found.game) else {
-        return Ok(());
+    let entries = match fs::read_dir(&found.game) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
     };
     let target = fs::canonicalize(to)?;
+    let saves = found.game.join("saves");
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
@@ -630,6 +633,7 @@ pub fn copy_game(found: &Found, to: &Path) -> std::io::Result<()> {
             &to.join(name.as_ref()),
             entry.file_type()?,
             &target,
+            &saves,
         )?;
     }
     Ok(())
@@ -639,7 +643,13 @@ pub fn copy_game(found: &Found, to: &Path) -> std::io::Result<()> {
 /// come from an archive, and a link in it could carry a file of the player's from elsewhere
 /// into the new instance (and from there into an export). A folder holding `target`, the new
 /// instance's folder, is left out too: copying it would copy what it copies, without end.
-fn copy_entry(from: &Path, to: &Path, kind: fs::FileType, target: &Path) -> std::io::Result<()> {
+fn copy_entry(
+    from: &Path,
+    to: &Path,
+    kind: fs::FileType,
+    target: &Path,
+    saves: &Path,
+) -> std::io::Result<()> {
     if kind.is_symlink() {
         return Ok(());
     }
@@ -647,14 +657,25 @@ fn copy_entry(from: &Path, to: &Path, kind: fs::FileType, target: &Path) -> std:
         if fs::canonicalize(from).is_ok_and(|from| target.starts_with(from)) {
             return Ok(());
         }
+        let world = from.parent() == Some(saves);
+        let _lock = if world {
+            crate::worlds::lock_existing_world(from)
+                .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", from.display())))?
+        } else {
+            None
+        };
         fs::create_dir_all(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
+            if world && entry.file_name() == crate::worlds::LOCK {
+                continue;
+            }
             copy_entry(
                 &entry.path(),
                 &to.join(entry.file_name()),
                 entry.file_type()?,
                 target,
+                saves,
             )?;
         }
     } else {
