@@ -5041,7 +5041,7 @@ impl Game<'_> {
             // `ServerPlayerGameMode.destroyBlock` calls `mineBlock` for a block already
             // gone too. A block a mod's part kept is not one.
             let gone = matches!(
-                facts.name.as_str(),
+                &*facts.name,
                 "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
             );
             if removed || gone {
