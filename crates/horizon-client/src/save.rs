@@ -5358,7 +5358,13 @@ impl SaveDir {
                 self.region_path(folder, 0, 0)
                     .with_file_name(format!("c.{x}.{z}.mcc"))
             }));
-            for file in files.into_iter().filter(|f| f.is_file()) {
+            for file in files {
+                match fs::metadata(&file) {
+                    Ok(meta) if !meta.is_file() => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                    Ok(_) => {}
+                }
                 let dir = target.join(folder);
                 fs::create_dir_all(&dir)?;
                 let name = file.file_name().ok_or("a region file without a name")?;
