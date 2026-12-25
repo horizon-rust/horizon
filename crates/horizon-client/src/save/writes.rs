@@ -665,6 +665,8 @@ impl SaveDir {
         }
         let mut errors: Vec<_> = rejected.values().map(|r| r.error.as_str()).collect();
         errors.sort_unstable();
+        // A skipped POI write carries its terrain's error.
+        errors.dedup();
         Err(format!("unsaved {}", errors.join("; ")).into())
     }
 

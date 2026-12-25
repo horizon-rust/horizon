@@ -298,7 +298,7 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     save.flush().unwrap();
     assert!(save.writes_finished().unwrap());
     let error = save.ensure_durable().unwrap_err().to_string();
-    assert!(error.contains("region record 1,0"), "{error}");
+    assert_eq!(error.matches("region record 1,0").count(), 1, "{error}");
     assert_eq!(save.failed_chunk_writes(), HashSet::from([(1, 0)]));
     assert_eq!(save.pending_writes(), 2);
     let pending_poi = save.read_record("poi", 1, 0).unwrap();
