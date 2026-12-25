@@ -115,6 +115,37 @@ fn a_block_beyond_the_border_is_not_used() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn a_block_placed_during_a_swing_drops_the_hand() {
+    with_client_game(|game| {
+        let (_reader, _server) = scene(game);
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        game.world.set(0, 64, 2, stone).unwrap();
+        hold(game);
+        for y in [65, 66] {
+            // A swing on its first tick may restart; one tick later it may not.
+            game.tick_hand();
+            game.heights.main = 1.0;
+            game.forced_hit = Some(crate::game::Hit {
+                pos: [0, y - 1, 2],
+                face: [0, 1, 0],
+                point: [0.5, f64::from(y), 2.5],
+                inside: false,
+            });
+            game.tick_hit.set(None);
+            game.remote_use(mod_api::InteractionAttempt::Press);
+            assert_eq!(game.world.block(0, y, 2), stone);
+            assert_eq!(game.heights.main, 0.0);
+        }
+    });
+}
+
 /// A zombie two blocks south, its feet at z = 2.5: with the border's south edge at z = 2
 /// the click ends before Interact (no item use, no off-hand turn); at z = 3 it is sent.
 #[test]

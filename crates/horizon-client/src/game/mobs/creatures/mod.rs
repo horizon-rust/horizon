@@ -5726,7 +5726,7 @@ impl Game<'_> {
                     }
                     // The projectile as it was, to fly on if a mod cancels its impact.
                     let before = (hear && !p.stuck).then(|| p.clone());
-                    let wind_before = vehicle_winds.before(p);
+                    let wind_before = vehicle_winds.before(p, &self.crystals);
                     let mob_shot = !matches!(p.owner, Some(Who::Player));
                     // A player's arrows, snowballs and eggs meet every player; a
                     // guest's flies from that guest (Projectile.getOwner), not
@@ -5924,7 +5924,7 @@ impl Game<'_> {
                         keep_flags[i] = false;
                         return;
                     }
-                    vehicle_winds.met(wind_before, hit);
+                    vehicle_winds.met(p.id, wind_before, hit, &self.crystals);
                     if hit != Hit::None {
                         if let Some(before) = before {
                             impacts.push(Impact {
@@ -6911,7 +6911,13 @@ impl Game<'_> {
     }
     /// `ThrownEnderpearl.onHit` for a living non-player owner: the same hook,
     /// then the normal entity teleport, without a player's endermite roll or damage.
-    fn mob_pearl_teleport(&mut self, pearl: &Projectile, id: u32, hit: Hit) {
+    fn mob_pearl_teleport(
+        &mut self,
+        pearl: &Projectile,
+        id: u32,
+        hit: Hit,
+        impact: Option<super::native_projectiles::PearlImpact>,
+    ) {
         let Some(owner) = self.entity(id) else { return };
         let Some(from) = self
             .mobs
@@ -6928,8 +6934,11 @@ impl Game<'_> {
         };
         let dimension = self.dim;
         let _: std::result::Result<(), ()> = mod_api::run_transaction(self, |game, _| {
-            let (mut target, _, cancel) =
-                game.native_pearl_teleport(owner, pearl.id, from, pearl.previous, 0.0, hit);
+            let (mut target, _, cancel) = if let Some(impact) = impact {
+                game.pearl_teleport_event(owner, impact, from, pearl.previous, 0.0)
+            } else {
+                game.native_pearl_teleport(owner, pearl.id, from, pearl.previous, 0.0, hit)
+            };
             // Listener writes stay in the transaction; never overwrite a changed,
             // dead, sleeping or removed owner using the old decision.
             if cancel
@@ -7021,6 +7030,13 @@ impl Game<'_> {
         self.settle_hurt_teleports()
     }
     fn projectile_hit_landed(&mut self, p: &Projectile, hit: Hit) -> Result<()> {
+        // A crystal's hit slot is invalid once the impact destroys it. The
+        // far-owner path already captures its own impact before landing here.
+        let mut pearl_impact = (p.kind == ProjectileKind::EnderPearl
+            && p.owner.is_some()
+            && matches!(hit, Hit::Entity { who: Who::Mob(id), .. } if id >= super::dragon::CRYSTAL_IDS)
+            && mod_api::__private::listened(mod_api::HookId::EnderPearlTeleport))
+        .then(|| self.pearl_impact(p.id, hit));
         // Projectile.onHitBlock: BlockState.onProjectileHit, for every
         // projectile (a wind charge out of the world's top has no face).
         if let Hit::Block { pos, at, face } = hit
@@ -7756,8 +7772,11 @@ impl Game<'_> {
                 {
                     let dimension = self.dim;
                     let target;
-                    (target, damage, cancel) =
-                        self.native_pearl_teleport(owner, p.id, from, to, damage, hit);
+                    (target, damage, cancel) = if let Some(impact) = pearl_impact.take() {
+                        self.pearl_teleport_event(owner, impact, from, to, damage)
+                    } else {
+                        self.native_pearl_teleport(owner, p.id, from, to, damage, hit)
+                    };
                     cancel |= self.dim != dimension
                         || self.player.as_ref().is_none_or(|pl| pl.position != from)
                         || self.native_acting_player().map(|player| player.entity()) != Some(owner);
@@ -7837,7 +7856,7 @@ impl Game<'_> {
                     self.pearl_takes_owner(to, damage);
                 }
                 if let Some(Who::Mob(id)) = p.owner {
-                    self.mob_pearl_teleport(p, id, hit);
+                    self.mob_pearl_teleport(p, id, hit, pearl_impact);
                 }
             }
             (ProjectileKind::SmallFireball, hit) => match hit {

@@ -761,6 +761,13 @@ impl Game<'_> {
                             };
                             self.slots_named(&o, &name).first().cloned()
                         }
+                        // Slot id 499: a mount's chest, then what it holds (500 on).
+                        None if i > 0
+                            && matches!(slot_name.as_str(), "horse.chest" | "player.cursor") =>
+                        {
+                            let name = format!("horse.{}", i - 1);
+                            self.slots_named(&o, &name).first().cloned()
+                        }
                         None => first.first().cloned().filter(|_| i == 0),
                     };
                     let Some(slot) = slot else { continue };

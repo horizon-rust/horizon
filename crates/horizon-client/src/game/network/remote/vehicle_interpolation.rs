@@ -173,9 +173,11 @@ impl Game<'_> {
             m.velocity = motion;
             m.on_ground = p.on_ground;
             if interpolate {
+                let pace = interpolation_pace(r.session.server_version());
                 let h = r.stepped.entry(p.id).or_insert_with(|| {
-                    SteppedInterpolation::new(
+                    SteppedInterpolation::paced(
                         horizon_client::lan::tracking::settings(&m.kind.id).1 as i32,
+                        pace,
                     )
                 });
                 match h.interpolate_to(
