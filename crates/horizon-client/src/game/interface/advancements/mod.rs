@@ -396,17 +396,15 @@ impl adv::World for View<'_, '_> {
         (!values.is_empty()).then(|| values.into_iter().map(str::to_owned).collect())
     }
     fn fluid(&self, p: [i32; 3]) -> Option<String> {
-        match self
-            .0
-            .res
-            .facts()
-            .get(self.0.world.block(p[0], p[1], p[2]))
-            .fluid
-        {
-            horizon_client::blocks::Fluid::Water => Some("minecraft:water".into()),
-            horizon_client::blocks::Fluid::Lava => Some("minecraft:lava".into()),
-            _ => None,
-        }
+        let loaded = self.0.world.is_loaded_at(p[0], p[1], p[2]);
+        loaded.then(|| self.0.fluid_state(p).0)
+    }
+    fn fluid_properties(&self, p: [i32; 3]) -> BTreeMap<String, String> {
+        let (_, properties) = self.0.fluid_state(p);
+        properties
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect()
     }
     /// `Level.canSeeSky`: sky light 15 at the position, whatever stands
     /// above it, as `MobWorld` reads it for the spawn rules.
@@ -438,6 +436,7 @@ impl adv::World for View<'_, '_> {
         let items = self.0.items();
         match registry {
             "item" => items.item_in_tag(tag, id),
+            "fluid" => items.fluid_in_tag(tag, id),
             "block" => items.block_in_tag(tag, id),
             "entity_type" => self.0.entity_type_is(tag, id),
             "worldgen/biome" => self.0.res.mob_data().biome_has(tag, id),
@@ -544,6 +543,9 @@ impl adv::World for CachedView<'_, '_> {
     }
     fn fluid(&self, p: [i32; 3]) -> Option<String> {
         View(self.game).fluid(p)
+    }
+    fn fluid_properties(&self, p: [i32; 3]) -> BTreeMap<String, String> {
+        View(self.game).fluid_properties(p)
     }
     fn can_see_sky(&self, p: [i32; 3]) -> bool {
         View(self.game).can_see_sky(p)

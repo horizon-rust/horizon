@@ -333,6 +333,98 @@ impl World for Flat {
                 && matches!(id, "minecraft:fireball" | "minecraft:arrow"))
     }
 }
+/// `FluidPredicate.matches` tests the fluid state: `fluids`, a tag too, and
+/// `state`. A dry block holds the empty fluid; an unloaded one fails.
+#[test]
+fn a_locations_fluid_tests_tags_state_and_the_empty_fluid() {
+    /// Source water at x 0, a flow of level 5 at x 1, dry at x 2, unloaded past it.
+    struct Pool;
+    impl World for Pool {
+        fn dimension(&self) -> &str {
+            Flat.dimension()
+        }
+        fn weather(&self) -> (bool, bool) {
+            Flat.weather()
+        }
+        fn biome(&self, p: [i32; 3]) -> String {
+            Flat.biome(p)
+        }
+        fn structures(&self, p: [i32; 3]) -> Vec<String> {
+            Flat.structures(p)
+        }
+        fn block(&self, p: [i32; 3]) -> (String, BTreeMap<String, String>) {
+            Flat.block(p)
+        }
+        fn fluid(&self, [x, ..]: [i32; 3]) -> Option<String> {
+            match x {
+                0 | 1 => Some("minecraft:water".into()),
+                2 => Some("minecraft:empty".into()),
+                _ => None,
+            }
+        }
+        fn fluid_properties(&self, [x, ..]: [i32; 3]) -> BTreeMap<String, String> {
+            let (source, level) = match x {
+                0 => ("true", "8"),
+                1 => ("false", "5"),
+                _ => return BTreeMap::new(),
+            };
+            [("source", source), ("level", level)]
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .into()
+        }
+        fn can_see_sky(&self, p: [i32; 3]) -> bool {
+            Flat.can_see_sky(p)
+        }
+        fn light(&self, p: [i32; 3]) -> i32 {
+            Flat.light(p)
+        }
+        fn smokey(&self, p: [i32; 3]) -> bool {
+            Flat.smokey(p)
+        }
+        fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
+            (registry, tag, id) == ("fluid", "minecraft:water", "minecraft:water")
+        }
+    }
+    // Which of the source, the flow, the dry block and the unloaded one match.
+    for (fluid, expected) in [
+        (json!({}), [true, true, true, false]),
+        (json!({"fluids": "water"}), [true, true, false, false]),
+        (
+            json!({"fluids": "#minecraft:water"}),
+            [true, true, false, false],
+        ),
+        (
+            json!({"fluids": "minecraft:empty"}),
+            [false, false, true, false],
+        ),
+        (
+            json!({"state": {"source": "true"}}),
+            [true, false, false, false],
+        ),
+        (
+            json!({"state": {"level": "5"}}),
+            [false, true, false, false],
+        ),
+        (
+            json!({"state": {"level": {"min": "6"}}}),
+            [true, false, false, false],
+        ),
+        (
+            json!({"state": {"level": {"max": "7"}}}),
+            [false, true, false, false],
+        ),
+        (json!({"state": {"depth": {"min": "1"}}}), [false; 4]),
+    ] {
+        let at = |x: i32| {
+            location(
+                &json!({"fluid": fluid}),
+                [f64::from(x) + 0.5, 64.0, 0.5],
+                &Pool,
+            )
+        };
+        assert_eq!([0, 1, 2, 3].map(at), expected, "{fluid}");
+    }
+}
 /// `BlockPredicate.matchesBlockEntity`: an `nbt` test needs a block
 /// entity whose `saveWithFullMetadata` contains the pattern
 /// (`NbtPredicate.matches`), so it never matches a plain block.
