@@ -804,27 +804,51 @@ def part_of(step):
     return next(part for part, names in PARTS.items() if step.name in names)
 
 
-def save_results(directory, part, revision, seconds, steps):
+def check_of(step):
+    """What a step checks, to tell whether a saved result answers it; --timings doesn't change that."""
+    return [step.command and step.command.replace(" --timings", ""), step.skip]
+
+
+def save_results(directory, part, base, revision, changed_during_run, seconds, steps):
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{part}.json").write_text(json.dumps({
-        "part": part, "commit": revision[0], "dirty": bool(revision[1]), "seconds": seconds,
-        "steps": {step.name: [step.status, step.detail, step.seconds] for step in steps}}), encoding="utf-8")
+    path = directory / f"{part}.json"
+    # Written aside and renamed: --merge never meets half a file.
+    path.with_suffix(".tmp").write_text(json.dumps({
+        "part": part, "commit": revision[0], "base": base, "clean": not revision[1],
+        "changed_during_run": changed_during_run, "seconds": seconds,
+        "steps": {step.name: {"check": check_of(step), "status": step.status, "detail": step.detail,
+                              "seconds": step.seconds, "timings": step.timings_lines} for step in steps}}), encoding="utf-8")
+    path.with_suffix(".tmp").replace(path)
 
 
-def merge_results(directory, revision, steps):
+def merge_results(directory, base, revision, steps):
     """Fill the steps from the parts' result files; returns the slowest part's seconds. A check that should have run
-    but has no result for this very commit fails: a part that crashed or never started must not read as passed."""
-    results, slowest = {}, 0
+    fails unless a part ran that very check on this clean commit, against this base: a part that crashed, never started
+    or checked something else must not read as passed."""
+    results, changed, slowest = {}, set(), 0
     for path in sorted(directory.rglob("*.json")):
-        found = json.loads(path.read_text(encoding="utf-8"))
-        if found["commit"] == revision[0] and not found["dirty"]:
+        try:
+            found = json.loads(path.read_text(encoding="utf-8"))
+            if (found["commit"], found["base"], found["clean"]) != (revision[0], base, True) or revision[1]:
+                continue
+            if found["changed_during_run"]:
+                changed.add(found["part"])
+                continue
             results.update(found["steps"])
             slowest = max(slowest, found["seconds"])
+        except (ValueError, KeyError, TypeError) as error:
+            print(f"pr_ready: {path} is no part's result: {error!r}", file=sys.stderr)
     for step in steps:
-        if step.name in results:
-            step.status, step.detail, step.seconds = results[step.name]
-        elif step.status is None:
-            step.status, step.detail = "fail", f"no result from the {part_of(step)} part"
+        if step.status is not None:
+            continue
+        found, part = results.get(step.name), part_of(step)
+        if found and found["check"] == check_of(step):
+            step.status, step.detail, step.seconds = found["status"], found["detail"], found["seconds"]
+            step.timings_lines = found["timings"]
+        else:
+            step.status = "fail"
+            step.detail = (f"the checkout changed while the {part} part ran" if part in changed else
+                           f"no result from the {part} part for this commit, base and selection")
     return slowest
 
 
@@ -1574,7 +1598,10 @@ def main():
     changed = parity.changed_files(args.base)
     if changed is None:
         parser.error(f"no merge base with {args.base} (git fetch?)")
+    if args.results and revision[1]:
+        parser.error("--results needs a clean checkout: its results stand for a commit")
     merge_base = git("merge-base", "HEAD", args.base).strip()
+    base_commit = git("rev-parse", f"{args.base}^{{commit}}").strip()
     counts = line_counts(merge_base, changed)
     skipped = skipped_in_branch(merge_base, changed)
     crates_of, libraries, dependencies = packages() if any(workspace_rust(p) for p in changed) else ({}, set(), {})
@@ -1589,7 +1616,7 @@ def main():
           + ("merging the parts' results" if args.merge else f"checks on {args.host}"), file=sys.stderr, flush=True)
 
     if args.merge:
-        slowest = merge_results(args.merge, revision, steps)
+        slowest = merge_results(args.merge, base_commit, revision, steps)
         print(block(args, args.base, merge_base, sorted(changed), counts, steps,
                     suggested_label(changed, release_train.exporters()), slowest, revision, skipped=skipped))
         return 1 if any(step.status == "fail" for step in steps) else 0
@@ -1603,11 +1630,12 @@ def main():
         print(f"pr_ready: Rust {warning}", file=sys.stderr)
     mark_old_rust(steps, warning)
 
+    changed_during_run = revision_state() != revision
     if args.results:
-        save_results(args.results, args.part, revision_state(), time.monotonic() - started, steps)
+        save_results(args.results, args.part, base_commit, revision, changed_during_run, time.monotonic() - started, steps)
     label = suggested_label(changed, release_train.exporters())
     print(block(args, args.base, merge_base, sorted(changed), counts, steps, label,
-                time.monotonic() - started, revision, revision_state() != revision, skipped))
+                time.monotonic() - started, revision, changed_during_run, skipped))
     return 1 if any(step.status == "fail" for step in steps) else 0
 
 

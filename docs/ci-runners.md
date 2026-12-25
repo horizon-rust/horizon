@@ -478,8 +478,8 @@ disks, which it cannot write ([above](#verify-on-blacksmith)). It ran on the CI 
 
 Before a pull request, a fork can run the self-check on its own GitHub runners: `self-check.yml`, by hand and in forks
 only. It runs `tools/pr_ready.py --part` once per part of `PARTS` that the branch needs, side by side on 4-core
-`ubuntu-24.04` runners, and `--merge` prints one block from the parts' results; a check whose part left no result for
-that commit fails. Each test part builds its crates with the whole workspace's features, so together they build and run
+`ubuntu-24.04` runners, and `--merge` prints one block from the parts' results; a check fails unless its
+part ran that very check on that clean commit, against the same base. Each test part builds its crates with the whole workspace's features, so together they build and run
 what `--workspace` would. The parts keep third-party crates in the fork's Actions cache.
 
 `SELF_HOSTED_CI` cannot move a fork's run (it sees no repository variable): with `all`, its `verify` still runs on
