@@ -9,6 +9,8 @@ use wgpu_sync::{Lazy, MappedMutexGuard, Mutex, MutexGuard, RwLock};
 const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
 
 const EGL_CONTEXT_FLAGS_KHR: i32 = 0x30FC;
+const EGL_CONTEXT_RELEASE_BEHAVIOR_KHR: i32 = 0x2097;
+const EGL_CONTEXT_RELEASE_BEHAVIOR_NONE_KHR: i32 = 0;
 const EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR: i32 = 0x0001;
 const EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT: i32 = 0x30BF;
 const EGL_PLATFORM_WAYLAND_KHR: u32 = 0x31D8;
@@ -531,6 +533,14 @@ impl Inner {
             } else {
                 log::debug!("\tEGL context: -debug");
             }
+        }
+
+        // Horizon patch: the context is released after every use, and by default each
+        // release flushes. There is one context, so its commands stay in order, and submit
+        // and present flush on their own.
+        if display_extensions.contains("EGL_KHR_context_flush_control") {
+            context_attributes.push(EGL_CONTEXT_RELEASE_BEHAVIOR_KHR);
+            context_attributes.push(EGL_CONTEXT_RELEASE_BEHAVIOR_NONE_KHR);
         }
 
         if khr_context_flags != 0 {
