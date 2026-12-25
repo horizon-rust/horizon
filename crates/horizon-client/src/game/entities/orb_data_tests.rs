@@ -311,3 +311,24 @@ fn a_summoned_portal_cooldown_is_saved_for_an_orb_and_an_arrow() {
         assert_eq!(saved.get("PortalCooldown"), Some(&Tag::Int(120)));
     });
 }
+
+/// `new ExperienceOrb(level, pos, roughly, value)` gives the orb a random yaw
+/// (`setYRot(random.nextFloat() * 360)`) and leaves its pitch at 0.
+#[test]
+#[ignore = "daily"]
+fn a_dropped_orb_faces_a_random_way() {
+    game(|game| {
+        for _ in 0..8 {
+            game.add_orb([4.5, 100.0, 4.5], 1);
+        }
+        let turns: Vec<[f32; 2]> = game.orbs.iter().map(|o| o.rotation).collect();
+        assert_eq!(turns.len(), 8);
+        assert!(
+            turns
+                .iter()
+                .all(|&[y, x]| (0.0..360.0).contains(&y) && x == 0.0),
+            "{turns:?}"
+        );
+        assert!(turns.iter().any(|t| t[0] != turns[0][0]), "{turns:?}");
+    });
+}
