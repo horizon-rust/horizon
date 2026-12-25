@@ -125,6 +125,9 @@ pub(super) struct Parcel {
     rockets: Vec<super::fireworks::Rocket>,
     ominous_spawners: Vec<super::ominous_item_spawner::OminousItemSpawner>,
     tnts: Vec<super::tnt::PrimedTnt>,
+    paintings: Vec<horizon_client::entities::Painting>,
+    item_frames: Vec<horizon_client::entities::ItemFrame>,
+    fangs: Vec<super::fangs::Fangs>,
     memory: Memory,
     far: Vec<Far>,
 }
@@ -251,6 +254,9 @@ impl Parcel {
             + self.rockets.len()
             + self.ominous_spawners.len()
             + self.tnts.len()
+            + self.paintings.len()
+            + self.item_frames.len()
+            + self.fangs.len()
             + self
                 .memory
                 .gateway_arrivals
@@ -279,6 +285,9 @@ impl Parcel {
         ids.extend(self.rockets.iter().map(|r| r.id));
         ids.extend(self.ominous_spawners.iter().map(|o| o.id));
         ids.extend(self.tnts.iter().map(|t| t.id));
+        ids.extend(self.paintings.iter().map(|p| p.id));
+        ids.extend(self.item_frames.iter().map(|f| f.id));
+        ids.extend(self.fangs.iter().map(|f| f.id));
         ids.extend(
             self.memory
                 .gateway_arrivals
@@ -810,6 +819,232 @@ impl Game<'_> {
         }
     }
 
+    /// All games have parked. A vehicle the player takes on leaving has
+    /// to stay with that player until the player file has been written.
+    pub(super) fn stop_handover(&mut self, workers: &mut [&mut Game<'static>]) {
+        let mut columns = FxHashMap::default();
+        let mut prepare = |game: &mut Game<'_>, index: usize| {
+            game.adopt_parcels_for_terminal_write();
+            game.spawn_loaded_entities();
+            game.sweep_removals_before_save();
+            game.keep_terminal_leashes();
+            for &key in game.world.chunks.keys() {
+                columns.insert(key, (index, game.world.chunks[&key].entity_read));
+            }
+        };
+        prepare(self, 0);
+        for (index, w) in workers.iter_mut().enumerate() {
+            prepare(w, index + 1);
+        }
+
+        let mut moving = Vec::new();
+        loop {
+            let mut present = FxHashSet::default();
+            let mut plans = Vec::new();
+            let mut register = |game: &mut Game<'_>, index: usize| {
+                let indexed = game.begin_save_index();
+                let root = |id| super::persist::root_vehicle(id, |v| game.save_vehicle_of(v));
+                let ridden: FxHashSet<_> = game
+                    .lan
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|h| game.ridden_by_others(&h.hub.guests, game.dim.id(), None, true))
+                    .map(root)
+                    .collect();
+                let mut plan = Vec::new();
+                for entity in game.collect_save_entity_inventory() {
+                    if !entity.saveable {
+                        continue;
+                    }
+                    let key = game.world.chunks.canonical(entity.chunk);
+                    let Some(&(to, read)) = columns.get(&key) else {
+                        continue;
+                    };
+                    let uuid = game.persist.uuids.get(&entity.id).copied();
+                    // A player's ride belongs in the player file even when
+                    // the vehicle has already crossed into another column.
+                    if to == index || (!ridden.is_empty() && ridden.contains(&root(entity.id))) {
+                        if let Some(uuid) = uuid {
+                            present.insert((to, uuid));
+                        }
+                    } else {
+                        plan.push((key, entity, uuid, to, read));
+                    }
+                }
+                game.end_save_index(indexed);
+                plans.push(plan);
+            };
+            register(self, 0);
+            for (index, w) in workers.iter_mut().enumerate() {
+                register(w, index + 1);
+            }
+
+            // Reject before moving anything. A detached rider may now be
+            // rooted in another column, so build a fresh inventory on conflict.
+            let mut routes = Vec::new();
+            for plan in plans {
+                let mut dest = FxHashMap::default();
+                let mut rejected = FxHashMap::default();
+                for (key, entity, uuid, to, read) in plan {
+                    if let Some(uuid) = uuid
+                        && !present.insert((to, uuid))
+                    {
+                        log::warn!("regions: the destination already has UUID {uuid:?} at stop");
+                        rejected.insert(entity.id, to);
+                        continue;
+                    } else if read == horizon_client::chunk::EntityRead::Unreadable {
+                        log::error!(
+                            "regions: {} {} cannot be saved in unreadable chunk {:?} of {}",
+                            entity.kind,
+                            entity.id,
+                            key,
+                            self.dim.id()
+                        );
+                    }
+                    dest.insert(entity.id, to);
+                }
+                routes.push((dest, rejected));
+            }
+            let mut removed = false;
+            let mut unresolved = false;
+            for (index, (_, conflicts)) in routes.iter().enumerate() {
+                if conflicts.is_empty() {
+                    continue;
+                }
+                let count = if index == 0 {
+                    self.take_terminal_trees(conflicts, None)
+                } else {
+                    workers[index - 1].take_terminal_trees(conflicts, None)
+                };
+                removed |= count != 0;
+                unresolved |= count != conflicts.len();
+            }
+            if removed {
+                continue;
+            }
+            if unresolved {
+                log::warn!(
+                    "regions: leaving conflicting entities that could not be taken in their original game"
+                );
+            }
+            for (index, (dest, _)) in routes.iter().enumerate() {
+                if !dest.is_empty() {
+                    if index == 0 {
+                        self.take_terminal_trees(dest, Some(&mut moving));
+                    } else {
+                        workers[index - 1].take_terminal_trees(dest, Some(&mut moving));
+                    }
+                }
+            }
+            break;
+        }
+        for (index, parcel) in moving {
+            if index == 0 {
+                self.adopt_parcel_now(parcel);
+            } else {
+                workers[index - 1].adopt_parcel_now(parcel);
+            }
+        }
+    }
+
+    /// Either end can move. Resolve both while the original game still
+    /// knows the UUIDs, including those of holders that will be rejected.
+    fn keep_terminal_leashes(&mut self) {
+        for i in 0..self.mobs.len() {
+            if let Some(Holder::Mob(id) | Holder::Boat(id)) = self.mobs[i].extra.leash {
+                let uuid = self.uuid_for(id);
+                let mob = &mut self.mobs[i];
+                mob.extra.leash = None;
+                mob.extra.leash_pending = Some(Pending::Uuid(uuid));
+            }
+        }
+        for i in 0..self.boats.len() {
+            if let Some(Holder::Mob(id) | Holder::Boat(id)) = self.boats[i].leash {
+                let uuid = self.uuid_for(id);
+                self.boats.update(i, |boat| {
+                    boat.leash = None;
+                    boat.leash_pending = Some(Pending::Uuid(uuid));
+                });
+            }
+        }
+    }
+
+    fn take_terminal_trees(
+        &mut self,
+        dest: &FxHashMap<u32, usize>,
+        moving: Option<&mut Vec<(usize, Parcel)>>,
+    ) -> usize {
+        let mut rejected = FxHashSet::default();
+        let mut parcels: FxHashMap<usize, Parcel> = FxHashMap::default();
+        macro_rules! take {
+            ($list:ident) => {
+                take!($list, self.$list)
+            };
+            ($field:ident, $list:expr) => {
+                for item in $list.extract_if(|item| dest.contains_key(&item.id)) {
+                    if moving.is_none() {
+                        rejected.insert(item.id);
+                    } else {
+                        parcels.entry(dest[&item.id]).or_default().$field.push(item);
+                    }
+                }
+            };
+        }
+        take!(mobs);
+        take!(dropped);
+        take!(orbs);
+        take!(projectiles, self.creatures.projectiles);
+        take!(falling);
+        take!(armor_stands);
+        take!(cushions);
+        take!(others);
+        take!(general, self.resident_entities.general.rows);
+        take!(boats);
+        take!(carts);
+        take!(crystals);
+        take!(dragons, self.dragon);
+        take!(breath_clouds);
+        take!(tridents);
+        take!(rockets);
+        take!(ominous_spawners);
+        take!(tnts);
+        take!(paintings);
+        take!(item_frames);
+        take!(fangs, self.fangs.list);
+        // The holder keeps its own entity. A passenger whose parent
+        // was rejected travels as a root, retaining any riders of its own.
+        if !rejected.is_empty() {
+            for mob in self.mobs.iter_mut() {
+                if mob.extra.mount.is_some_and(|id| rejected.contains(&id)) {
+                    mob.extra.mount = None;
+                }
+            }
+            for stand in self.armor_stands.iter_mut() {
+                if stand.vehicle.is_some_and(|id| rejected.contains(&id)) {
+                    stand.vehicle = None;
+                }
+            }
+            for row in self.resident_entities.general.rows.iter_mut() {
+                if row.mount.is_some_and(|id| rejected.contains(&id)) {
+                    row.mount = None;
+                }
+            }
+            for &id in &rejected {
+                self.unlink_passenger(id);
+                self.persist.passenger_slots.remove(&id);
+                self.forget_entity(id);
+            }
+        }
+        if let Some(moving) = moving {
+            for parcel in parcels.values_mut() {
+                self.pack_memory(parcel);
+            }
+            moving.extend(parcels);
+        }
+        self.bind_lan_residents();
+        rejected.len()
+    }
+
     /// Takes out of this game every entity that stands in a chunk it does not hold and another region (`owner`)
     /// owns, one parcel per region. `held` is this game's own chunks.
     fn take_strays(
@@ -1163,6 +1398,9 @@ impl Game<'_> {
             rockets,
             ominous_spawners,
             tnts,
+            paintings,
+            item_frames,
+            fangs,
             memory,
             far,
             dim: _,
@@ -1192,6 +1430,9 @@ impl Game<'_> {
         self.ominous_spawners
             .append(&mut ominous_spawners.into_iter().collect());
         self.tnts.extend(tnts);
+        self.paintings.extend(paintings);
+        self.item_frames.extend(item_frames);
+        self.fangs.list.append(&mut fangs.into_iter().collect());
         let Memory {
             mut stored_items,
             attachments,

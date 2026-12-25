@@ -1646,3 +1646,282 @@ fn an_ender_pearl_goes_on_ticking_past_a_region_border_with_nobody_near() {
         });
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn parcel_in_a_server_held_chunk_survives_both_terminal_writes() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, shared, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.regions.worker = true;
+            b.save = std::sync::Arc::clone(&a.save);
+            b.world_root = a.world_root.clone();
+            // The server still has this column when B claims its section.
+            let key = (301, 0);
+            let column = b.world.chunks.remove(&key).unwrap();
+            shared.set_server_held([key].into_iter());
+            assert!(shared.server_holds(key));
+            assert!(!b.chunk_owned_by_other_region(key));
+            a.take_save_ask((1, 1));
+            a.save_region_if_due();
+            b.take_save_ask((1, 1));
+            let uuid = [85, 6, 9, 1];
+            let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
+            a.mobs
+                .push(Mob::new(901, cow, Vec3::new(4.5, 64.0, 4.5), 0.0));
+            a.persist.uuids.insert(901, uuid);
+            cross(a, &mut b, FAR + 16., &[901]);
+            assert!(!mob_ids(a).contains(&901));
+            // Reuse the sender as the server, with the column it held before the claim.
+            a.regions.worker = false;
+            a.regions.link = None;
+            let uid = b.queue_id();
+            a.regions.resident.insert(
+                a.dim,
+                super::regions::ResidentSet {
+                    games: vec![super::regions::Slot::new(b, uid)],
+                    lent: Default::default(),
+                    shared,
+                },
+            );
+            a.world.chunks.insert(key, column);
+            assert!(!a.chunk_owned_by_other_region(key));
+            a.stop_regions();
+            let slot = &a.regions.resident[&a.dim].games[0];
+            assert!(slot.stopped);
+            assert!(!mob_ids(slot.game.as_deref().unwrap()).contains(&901));
+            assert!(mob_ids(a).contains(&901));
+            a.save_entities_with(true, true).unwrap();
+            assert_eq!(saved_copies_in(a, uuid, &[key]), 1);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn two_parked_regions_save_passengers_with_the_holder_of_the_column() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|server, mut first, _, _| {
+            let mut second = super::regions::tests::spare_game(server);
+            let mut holder = super::regions::tests::spare_game(server);
+            let key = (20, 0);
+            let pos = Vec3::new(322.5, 64., 4.);
+            let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+            for w in [&mut first, &mut second, &mut holder] {
+                w.regions.worker = true;
+                w.save = server.save.clone();
+                w.world_root = server.world_root.clone();
+            }
+            holder.world.chunks.insert(
+                key,
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(key.0, key.1)),
+            );
+            holder.mobs.push(Mob::new(920, cow.clone(), pos, 0.));
+            holder.persist.uuids.insert(920, [9, 2, 0, 0]);
+            first
+                .boats
+                .push(super::boats::Boat::new(910, "oak".into(), pos, 0.));
+            first.persist.uuids.insert(910, [9, 1, 0, 0]);
+            let mut rider = Mob::new(911, cow.clone(), pos, 0.);
+            rider.extra.mount = Some(910);
+            first.mobs.push(rider);
+            first.persist.uuids.insert(911, [9, 1, 1, 0]);
+            second.mobs.push(Mob::new(921, cow.clone(), pos, 0.));
+            second.persist.uuids.insert(921, [9, 2, 1, 0]);
+            second.mobs.push(Mob::new(922, cow, pos, 0.));
+            second.persist.uuids.insert(922, [9, 2, 0, 0]);
+            server.stop_handover(&mut [&mut holder, &mut first, &mut second]);
+            assert!(first.boats.is_empty() && first.mobs.is_empty() && second.mobs.is_empty());
+            assert_eq!(mob_ids(&holder), [911, 920, 921]);
+            holder.save_entities_with(true, true).unwrap();
+            let open = horizon_client::save::SaveDir::new(
+                server.save.root.clone(),
+                horizon_client::save::LevelShape::OVERWORLD,
+            );
+            let trees = open.try_load_entities(key.0, key.1).unwrap();
+            use horizon_core::nbt::Tag;
+            let ids = |t: &Tag| t.get("UUID").cloned();
+            assert_eq!(trees.len(), 3);
+            let boat = trees
+                .iter()
+                .find(|t| ids(t) == Some(Tag::IntArray(vec![9, 1, 0, 0])))
+                .unwrap();
+            let Some(Tag::List(riders)) = boat.get("Passengers") else {
+                panic!("missing rider")
+            };
+            assert_eq!(
+                riders.iter().map(ids).collect::<Vec<_>>(),
+                [Some(Tag::IntArray(vec![9, 1, 1, 0]))]
+            );
+            assert_eq!(saved_copies_in(&holder, [9, 2, 0, 0], &[key]), 1);
+            assert_eq!(saved_copies_in(&holder, [9, 2, 1, 0], &[key]), 1);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_uses_the_cows_chunk_not_its_leash_anchor() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|server, mut w, _, _| {
+            let at = Vec3::new(15.5, 64., 4.);
+            let mut cow = Mob::new(
+                931,
+                server.res.mob_types().get("minecraft:cow").unwrap().clone(),
+                at,
+                0.,
+            );
+            cow.extra.leash = Some(Holder::Knot([16, 64, 4]));
+            w.mobs.push(cow);
+            w.persist.uuids.insert(931, [9, 3, 1, 0]);
+            let column = server.world.chunks.remove(&(1, 0)).unwrap();
+            w.world.chunks.insert((1, 0), column);
+            server.stop_handover(&mut [&mut w]);
+            server.save_entities_with(true, true).unwrap();
+            assert_eq!(saved_copies_in(server, [9, 3, 1, 0], &[(0, 0)]), 1);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_keeps_unique_riders_and_skips_discarded_boats() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|server, mut w, _, _| {
+            let at = Vec3::new(5.5, 64., 4.);
+            let cow = server.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let boat = |id| super::boats::Boat::new(id, "oak".into(), at, 0.);
+            server.boats.push(boat(940));
+            server.persist.uuids.insert(940, [9, 4, 0, 0]);
+            server.mobs.push(Mob::new(943, cow.clone(), at, 0.));
+            server.persist.uuids.insert(943, [9, 4, 3, 0]);
+            w.save = server.save.clone();
+            w.world
+                .chunks
+                .insert((1, 0), server.world.chunks.remove(&(1, 0)).unwrap());
+            for (id, root, rider) in [(950, 0, 1), (952, 2, 3)] {
+                w.boats.push(boat(id));
+                w.persist.uuids.insert(id, [9, 4, root, 0]);
+                let mut m = Mob::new(id + 1, cow.clone(), at, 0.);
+                m.extra.mount = Some(id);
+                if id == 950 {
+                    m.position.x = 16.1;
+                }
+                w.mobs.push(m);
+                w.persist.uuids.insert(id + 1, [9, 4, rider, 0]);
+            }
+            w.boats.push(boat(954));
+            w.persist.uuids.insert(954, [9, 4, 4, 0]);
+            w.persist.removals.push(super::commands::Target::Boat(954));
+            server.stop_handover(&mut [&mut w]);
+            let unique = w.mobs.iter().find(|m| m.id == 951).unwrap();
+            assert_eq!(unique.extra.mount, None);
+            assert!(!server.boats.iter().any(|b| b.id == 954));
+            server.save_entities_with(true, true).unwrap();
+            w.save_entities_with(true, true).unwrap();
+            for id in 0..5 {
+                assert_eq!(
+                    saved_copies_in(server, [9, 4, id, 0], &[(i32::from(id == 1), 0)]),
+                    usize::from(id != 4)
+                );
+            }
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_leaves_the_ridden_boat_in_the_player_file() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|game, mut holder, _, _| {
+            game.world_root = game.save.root.clone();
+            holder.save = game.save.clone();
+            let key = (1, 0);
+            holder
+                .world
+                .chunks
+                .insert(key, game.world.chunks.remove(&key).unwrap());
+            let conn = guest_conns(game)[0];
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            let player = hub.guest(conn).unwrap().uuid;
+            hub.update_guest(conn, |g| g.vehicle = Some(970)).unwrap();
+            let uuid = [9, 7, 0, 0];
+            game.boats.push(super::boats::Boat::new(
+                970,
+                "oak".into(),
+                Vec3::new(16.1, 64., 4.),
+                0.,
+            ));
+            game.persist.uuids.insert(970, uuid);
+            let mut stray = super::regions::tests::spare_game(game);
+            stray.boats.push(super::boats::Boat::new(
+                971,
+                "oak".into(),
+                Vec3::new(16.1, 64., 4.),
+                0.,
+            ));
+            stray.persist.uuids.insert(971, uuid);
+            game.stop_handover(&mut [&mut holder, &mut stray]);
+            game.stop_players.get_or_insert_default();
+            game.save_leaving_guests();
+            holder.save_entities_with(true, true).unwrap();
+            let file = horizon_client::lan::playerdata::path(&game.world_root, player);
+            let saved = horizon_client::save::read_dat(&file).unwrap();
+            assert_eq!(
+                saved
+                    .get("RootVehicle")
+                    .and_then(|v| v.get("Entity"))
+                    .and_then(|e| e.get("UUID")),
+                Some(&horizon_core::nbt::Tag::IntArray(uuid.to_vec()))
+            );
+            assert_eq!(saved_copies_in(game, uuid, &[key]), 0);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn terminal_handoff_keeps_leash_uuids_on_both_sides() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|game, mut holder, _, _| {
+            holder.save = game.save.clone();
+            holder
+                .world
+                .chunks
+                .insert((1, 0), game.world.chunks.remove(&(1, 0)).unwrap());
+            let mut boat = super::boats::Boat::new(980, "oak".into(), Vec3::new(16.1, 64., 4.), 0.);
+            boat.leash = Some(Holder::Mob(101));
+            game.boats.push(boat);
+            game.persist.uuids.insert(980, [9, 8, 0, 0]);
+            game.persist.uuids.insert(101, [1, 0, 1, 0]);
+            let mut cow = Mob::new(
+                981,
+                game.res.mob_types().get("minecraft:cow").unwrap().clone(),
+                Vec3::new(15.9, 64., 4.),
+                0.,
+            );
+            cow.extra.leash = Some(Holder::Boat(980));
+            game.mobs.push(cow);
+            game.persist.uuids.insert(981, [9, 8, 1, 0]);
+            game.stop_handover(&mut [&mut holder]);
+            holder.save_entities_with(true, true).unwrap();
+            game.save_entities_with(true, true).unwrap();
+            for (x, id, lead) in [
+                (0, [9, 8, 1, 0], [9, 8, 0, 0]),
+                (1, [9, 8, 0, 0], [1, 0, 1, 0]),
+            ] {
+                use horizon_core::nbt::Tag;
+                let tags = game.save.try_load_entities(x, 0).unwrap();
+                let tag = tags
+                    .iter()
+                    .find(|t| t.get("UUID") == Some(&Tag::IntArray(id.to_vec())))
+                    .unwrap();
+                assert_eq!(
+                    tag.get("leash").and_then(|l| l.get("UUID")),
+                    Some(&Tag::IntArray(lead.to_vec()))
+                );
+            }
+        });
+    });
+}
