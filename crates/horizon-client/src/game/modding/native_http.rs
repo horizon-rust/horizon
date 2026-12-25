@@ -509,10 +509,10 @@ impl Game<'_> {
             );
             return Err(HttpRefusal::NotPermitted);
         }
-        let result = self
-            .native_lifecycle
-            .client_http
-            .start_public(owner, url, token, max_body_kib);
+        let result =
+            self.native_lifecycle
+                .client_http
+                .start_public(owner, url, token, max_body_kib);
         if let Err(refusal) = &result {
             log::warn!("mod {owner}: client http_get: refused ({refusal:?})");
         }
@@ -749,9 +749,7 @@ mod tests {
         let mut queue = HttpQueue::default();
         let url = format!("http://127.0.0.1:{port}/");
         for max_body_kib in [1024, 8192] {
-            queue
-                .start_public("mod_a", &url, 1, max_body_kib)
-                .unwrap();
+            queue.start_public("mod_a", &url, 1, max_body_kib).unwrap();
             let done = wait(&mut queue);
             assert!(listener.accept().is_err(), "a connection was made");
             assert_eq!(done.outcome, HttpOutcome::Failed(HttpFailure::Connection));
