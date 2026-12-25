@@ -192,6 +192,10 @@ name = "distant_mesh_bench"
 path = "../horizon-client/examples/distant_mesh_bench.rs"
 
 [[example]]
+name = "far_terrain_bench"
+path = "../horizon-client/examples/far_terrain_bench.rs"
+
+[[example]]
 name = "streaming_churn_bench"
 path = "../horizon-client/examples/streaming_churn_bench.rs"
 
