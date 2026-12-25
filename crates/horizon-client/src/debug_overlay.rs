@@ -563,7 +563,11 @@ pub fn memory_facts(d: &mut Displayer, m: ProcessMemory, _rate: i64) {
         .text("% ")
         .value(mib(m.allocated))
         .text("MiB");
-    d.fact(Group::Memory, "Resident memory (RSS)", allocated);
+    d.fact(
+        Group::Memory,
+        crate::lang::get("horizon.debug.memory.resident"),
+        allocated,
+    );
 }
 
 #[cfg(test)]
@@ -799,7 +803,10 @@ mod tests {
             allocated: 900 * mib,
             max: 16384 * mib,
         };
-        memory_facts(&mut d, memory, 40 * mib as i64);
+        let (_, missed) = crate::lang::scoped(crate::lang::Language::load(&[], "en_us"), || {
+            memory_facts(&mut d, memory, 40 * mib as i64);
+        });
+        assert!(missed.is_empty(), "{missed:?}");
         assert_eq!(
             d.facts_of(Group::Memory),
             [
