@@ -240,11 +240,15 @@ status reply. If a proxy echoes the client's protocol, Horizon can still
 recognize an exact release name like `26.3` in the reply. A log entry like
 `Joining <address> as a 26.3 server` confirms which adapter Horizon selected.
 
-If detection fails and you know the server runs 26.3, add
-`HORIZON_SERVER_PROTOCOL=777` under **Instance settings → Launch commands →
-Environment variables** in the launcher. Save and restart the game. This
-overrides detection for other servers too. Remove the variable and restart
-to restore automatic detection.
+If detection fails and you know the server runs 26.3, open the launch
+options for your instance in the launcher.
+
+- **Glass** — Open **Instance settings → Launch commands**.
+- **Blocks** (including Nord) — On **Home**, select **Launch…** in the **Instance** row.
+
+Add `HORIZON_SERVER_PROTOCOL=777` to **Environment variables**, save and restart the game.
+This overrides detection for other servers in that instance too. Remove the
+variable and restart to restore automatic detection.
 
 To disable older-server support entirely, including the override, set
 `HORIZON_OLDER_SERVERS=0` before starting the game. For one run from a checkout:
