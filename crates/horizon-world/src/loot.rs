@@ -1736,6 +1736,7 @@ mod load_resources;
 mod stack_components;
 use crate::item_predicate::{ItemLookup, int_of, matches_stack, tag_str, unsigned_byte_of};
 pub mod nesting;
+pub mod number_math;
 #[cfg(test)]
 mod roll_depth_tests;
 use load_resources::{hash_files, load_kind};
@@ -2788,7 +2789,8 @@ impl<R: RandomSource> Context<'_, '_, R> {
                 "minecraft:enchantment_level" => {
                     horizon_core::jmath::round_f32(level_value(&v["amount"], self.enchant_level))
                 }
-                _ => 0,
+                "minecraft:from_float" => number_math::from_float(self.float(&v["input"])),
+                _ => number_math::int(v, |x| self.int(x)).unwrap_or(0),
             },
             _ => 0,
         }
@@ -2852,7 +2854,8 @@ impl<R: RandomSource> Context<'_, '_, R> {
                 // `EnchantmentLevelProvider`: its amount at the level the
                 // evaluated enchantment carries as ENCHANTMENT_LEVEL.
                 "minecraft:enchantment_level" => level_value(&v["amount"], self.enchant_level),
-                _ => 0.,
+                "minecraft:from_int" => self.int(&v["input"]) as f32,
+                _ => number_math::float(v, |x| self.float(x)).unwrap_or(0.),
             },
             _ => 0.,
         }
@@ -6589,6 +6592,21 @@ mod native_kinds_tests {
                 "active={active}"
             );
         }
+    }
+
+    /// A count may be computed from other providers.
+    #[test]
+    fn a_count_reads_an_arithmetic_provider() {
+        let data = table(
+            "number_math",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+                "modifier":{"type":"minecraft:set_count","count":
+                    {"type":"minecraft:add","inputs":[2,{"type":"minecraft:from_float","input":
+                        {"type":"minecraft:mul","inputs":[1.5,3.0]}}]}}}]}]}"#,
+        );
+        let mut random = LegacyRandom::new(1);
+        let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+        assert_eq!(items[0].count, 6);
     }
 
     /// An unclaimed condition fails (the pool drops nothing) and an
