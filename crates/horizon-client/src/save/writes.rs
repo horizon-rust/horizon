@@ -11,6 +11,31 @@ pub(super) struct Submission {
     pub(super) reply: Option<mpsc::Sender<Vec<String>>>,
     /// Edits of entity records, written with nothing else.
     pub(super) together: Option<super::together::Running>,
+    pub(super) receipt: Option<Receipt>,
+}
+
+/// Last out of a submission, even when the channel drops queued work.
+pub(super) struct Receipt {
+    outstanding: Arc<Outstanding>,
+    jobs: usize,
+    chunks: usize,
+    complete: bool,
+}
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        if self.jobs == 0 {
+            return;
+        }
+        let out = &self.outstanding;
+        let mut count = out.count.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.complete {
+            *out.error.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some("the region writer stopped".into());
+        }
+        out.chunks.fetch_sub(self.chunks, Ordering::Release);
+        *count -= self.jobs;
+        out.done.notify_all();
+    }
 }
 
 /// Returned when a fenced region save is rejected because the region was abandoned before its
@@ -312,9 +337,10 @@ impl SaveDir {
             poi,
             reply: None,
             together: None,
+            receipt: None,
         })
     }
-    pub(super) fn submit(&self, submission: Submission) -> Result<()> {
+    pub(super) fn submit(&self, mut submission: Submission) -> Result<()> {
         // The increment and clearing the reported mark under the one lock, before
         // the batch is sent (so the writer cannot drain it first): this drain
         // still owes its final stats line, and no poll can mistake the gap
@@ -329,8 +355,6 @@ impl SaveDir {
             .final_reported
             .store(false, Ordering::Relaxed);
         drop(count);
-        let mut writer = self.writer.lock().map_err(|_| "writer poisoned")?;
-        let writer = writer.get_or_insert_with(|| self.start_writer());
         let (kind, batch) = &submission.batch;
         let chunks = if *kind == Folder::Region {
             batch.len()
@@ -338,19 +362,15 @@ impl SaveDir {
             0
         };
         self.outstanding.chunks.fetch_add(chunks, Ordering::Release);
+        submission.receipt = Some(Receipt {
+            outstanding: self.outstanding.clone(),
+            jobs: 1,
+            chunks,
+            complete: false,
+        });
+        let mut writer = self.writer.lock().map_err(|_| "writer poisoned")?;
+        let writer = writer.get_or_insert_with(|| self.start_writer());
         if writer.send.send(submission).is_err() {
-            self.outstanding.chunks.fetch_sub(chunks, Ordering::Release);
-            *self
-                .outstanding
-                .error
-                .lock()
-                .map_err(|_| "writer poisoned")? = Some("the region writer stopped".into());
-            *self
-                .outstanding
-                .count
-                .lock()
-                .map_err(|_| "writer poisoned")? -= 1;
-            self.outstanding.done.notify_all();
             return Err("the region writer stopped".into());
         }
         Ok(())
@@ -383,6 +403,7 @@ impl SaveDir {
                     mut poi,
                     reply,
                     mut together,
+                    receipt,
                 } = if let Some(next) = buffer.pop_front() {
                     next
                 } else {
@@ -401,7 +422,7 @@ impl SaveDir {
                     queue: &pending,
                     outstanding: &outstanding,
                 };
-                let mut batch_count = 1;
+                let mut receipt = receipt.expect("submitted batch");
                 while reply.is_none()
                     && together.is_none()
                     && batch.len() < MAX_BATCH_CHUNKS
@@ -414,7 +435,9 @@ impl SaveDir {
                     {
                         batch.extend(next.batch.1);
                         poi.extend(next.poi);
-                        batch_count += 1;
+                        let mut merged = next.receipt.expect("submitted batch");
+                        receipt.jobs += std::mem::take(&mut merged.jobs);
+                        receipt.chunks += merged.chunks;
                     } else {
                         buffer.push_back(next);
                         break;
@@ -618,13 +641,8 @@ impl SaveDir {
                         log::warn!("Horizon: an edit of entity records panicked");
                     }
                 }
-                if kind == Folder::Region {
-                    outstanding.chunks.fetch_sub(batch.len(), Ordering::Release);
-                }
-                if let Ok(mut count) = outstanding.count.lock() {
-                    *count -= batch_count;
-                    outstanding.done.notify_all();
-                }
+                receipt.complete = true;
+                drop(receipt);
             }
         })
         .expect("spawn region writer");

@@ -7560,3 +7560,20 @@ fn saved_chunk_positions_reads_anvil_region_headers_across_positive_and_negative
     let want: BTreeSet<(i32, i32)> = expected.into_iter().map(|p| (p.x, p.z)).collect();
     assert_eq!(got, want);
 }
+
+#[test]
+fn dropping_an_accepted_terrain_batch_reports_a_stopped_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
+    let (send, receive) = std::sync::mpsc::channel();
+    *save.writer.lock().unwrap() = Some(writes::Writer {
+        send,
+        thread: std::thread::spawn(|| {}),
+    });
+    save.queue(Folder::Region, vec![((3, 5), Record::Delete)], false)
+        .unwrap();
+    assert!(!save.writes_finished().unwrap());
+    drop(receive);
+    assert!(save.writes_finished().is_err());
+    assert!(save.flush().is_err());
+}

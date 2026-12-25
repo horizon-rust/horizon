@@ -804,6 +804,7 @@ impl SaveDir {
             })),
         };
         let write = writes::Submission {
+            receipt: None,
             batch: (Folder::Entities, Vec::new()),
             poi: Vec::new(),
             reply: None,
