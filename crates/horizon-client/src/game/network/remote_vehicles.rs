@@ -496,6 +496,7 @@ impl Game<'_> {
             }
             r.passenger_vehicles
                 .retain(|_, seat| seat.vehicle != old_u32);
+            r.refresh_passenger_index();
             for tracked in r.entities.values_mut() {
                 if tracked.vehicle == Some(old_u32) {
                     tracked.vehicle = None;
@@ -1291,6 +1292,9 @@ mod boat_boarding_tests;
 #[cfg(test)]
 #[path = "remote_vehicles/correction_tests.rs"]
 mod correction_tests;
+#[cfg(test)]
+#[path = "remote_vehicles/first_passenger_tests.rs"]
+mod first_passenger_tests;
 
 /// Avatar's VEHICLE attachment scales independently of the vehicle's seat.
 fn generic_player_seat(at: glam::DVec3, before: glam::DVec3, scale: f32) -> (Vec3, Vec3) {

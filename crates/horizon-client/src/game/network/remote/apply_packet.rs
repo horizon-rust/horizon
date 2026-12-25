@@ -545,6 +545,29 @@ impl Game<'_> {
                     );
                     return Ok(());
                 }
+                // EntityLookup.add: an entity whose UUID another one holds never gets its id,
+                // so no later packet finds it (SetPassengers seats the others without it).
+                // ClientLevel.addEntity has removed the id's old entity by then.
+                // shortcut: vanilla's copy still ticks and collides in its section, unseen;
+                // keep it apart from `entities` if a server ever relies on that.
+                let duplicate = self.remote.as_ref().is_some_and(|r| {
+                    r.entity_id_by_uuid(p.uuid).is_some_and(|holder| {
+                        holder != p.id as u32 && !r.discarded.contains(&(holder as i32))
+                    })
+                });
+                if duplicate {
+                    log::warn!(
+                        "Duplicate entity UUID {}: {kind} {}",
+                        horizon_protocol::crypto::uuid_string(p.uuid),
+                        p.id
+                    );
+                    if self.tracks_remote_entity(p.id) {
+                        return self.apply_packet_body(C::RemoveEntities(play::RemoveEntities {
+                            ids: vec![p.id],
+                        }));
+                    }
+                    return Ok(());
+                }
                 self.audio.remove_sound_entity(p.id as u32);
                 let rotation =
                     [p.yaw, p.pitch, p.head_yaw].map(horizon_protocol::buf::unpack_degrees);
