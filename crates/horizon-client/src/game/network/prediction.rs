@@ -219,6 +219,7 @@ impl Game<'_> {
                     motion.item_use_speed = item_use.map(|(speed, _)| speed);
                     motion.item_use_slows_sprint = item_use.is_some_and(|(_, slows)| slows);
                 }
+                let dripstone = g.sees_icicles_as_dripstone();
                 let run = |body: &mut PlayerMotion, keys, sprinting| {
                     let met = body.lids.take();
                     let shown = met.map(|(at, _)| lids.show(&mut self.world, at));
@@ -235,20 +236,26 @@ impl Game<'_> {
                         tag_items: Some(world_items!(self)),
                         block_registries: Some(&self.pack.block_registries),
                     };
-                    let mut pushed = Ok(());
-                    for push in met
-                        .into_iter()
-                        .filter(|m| m.1)
-                        .flat_map(|m| lids.pushes(m.0))
-                    {
-                        if pushed.is_ok() && motion.player.bounds().intersects(push.area) {
-                            pushed = motion.replayed_lid_push(push.step);
-                        }
-                    }
-                    // Game.sync_player_body's part that depends on the blocks.
-                    motion.player.nudge =
-                        super::closest_space_nudge(motion.player, motion.scene, suffocation);
-                    let played = pushed.and_then(|()| motion.replayed_tick(keys, sprinting));
+                    let played =
+                        horizon_world::dynamic_support::with_icicle_as_dripstone(dripstone, || {
+                            let mut pushed = Ok(());
+                            for push in met
+                                .into_iter()
+                                .filter(|m| m.1)
+                                .flat_map(|m| lids.pushes(m.0))
+                            {
+                                if pushed.is_ok() && motion.player.bounds().intersects(push.area) {
+                                    pushed = motion.replayed_lid_push(push.step);
+                                }
+                            }
+                            // Game.sync_player_body's part that depends on the blocks.
+                            motion.player.nudge = super::closest_space_nudge(
+                                motion.player,
+                                motion.scene,
+                                suffocation,
+                            );
+                            pushed.and_then(|()| motion.replayed_tick(keys, sprinting))
+                        });
                     if let Some(shown) = shown {
                         Near::restore(&mut self.world, shown);
                     }

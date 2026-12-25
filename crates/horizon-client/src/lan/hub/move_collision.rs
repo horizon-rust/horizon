@@ -24,6 +24,19 @@ pub(super) struct MoveCheck {
     pub(super) vertical_collision: Option<(bool, bool)>,
 }
 
+impl Guest {
+    pub fn sees_icicles_as_dripstone(&self) -> bool {
+        self.sender.older_client == Some(horizon_protocol::adapter::ServerVersion::V26_3)
+    }
+
+    fn with_client_collisions<T>(&self, run: impl FnOnce() -> T) -> T {
+        horizon_world::dynamic_support::with_icicle_as_dripstone(
+            self.sees_icicles_as_dripstone(),
+            run,
+        )
+    }
+}
+
 impl Hub {
     /// The collision part of handlePlayerPositionChange: whether the move
     /// counts as moved wrongly (logged), and what refused it, if anything (the
@@ -40,7 +53,7 @@ impl Hub {
     }
 
     pub(super) fn collide_move(&self, i: usize, to: [f64; 3], ctx: &TickCtx) -> MoveCheck {
-        let mut check = self.collide_shapes(i, to, ctx);
+        let mut check = self.guests[i].with_client_collisions(|| self.collide_shapes(i, to, ctx));
         let g = &self.guests[i];
         if check.refusal.is_none()
             && !g.spectator()
@@ -185,18 +198,20 @@ impl Hub {
             binding,
             subject: None,
         };
-        if g.collision_exclusions.is_empty() {
-            return rests(g, at, &mut scene);
-        }
-        let boxes = g.collision_exclusions.boxes();
-        rests(
-            g,
-            at,
-            &mut Excluding {
-                world: &mut scene,
-                boxes,
-            },
-        )
+        g.with_client_collisions(|| {
+            if g.collision_exclusions.is_empty() {
+                return rests(g, at, &mut scene);
+            }
+            let boxes = g.collision_exclusions.boxes();
+            rests(
+                g,
+                at,
+                &mut Excluding {
+                    world: &mut scene,
+                    boxes,
+                },
+            )
+        })
     }
 
     /// A relative teleport by `delta` to `to`, keeping the player's rotation and motion
@@ -294,11 +309,14 @@ impl Hub {
             entities: &self.entity_colliders,
             border: Some((border, [x, z])),
         };
-        let mut check =
-            check_scene_move(g, to, requested, requested, false, &|_| false, &[], scene);
-        if check.refusal.is_none() && enters_a_base(g, to, world, binding) {
-            check.refusal = Some(Cause::Block);
-        }
+        let check = g.with_client_collisions(|| {
+            let mut check =
+                check_scene_move(g, to, requested, requested, false, &|_| false, &[], scene);
+            if check.refusal.is_none() && enters_a_base(g, to, world, binding) {
+                check.refusal = Some(Cause::Block);
+            }
+            check
+        });
         self.guests.update(i, |g| {
             if let Some(pending) = g.pending_move.as_mut() {
                 if check.refusal.is_some() {
