@@ -1030,31 +1030,65 @@ fn wrapping_lines(ui: &Ui, face: Face, size: f32, text: &str, max_w: f32) -> Vec
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split(' ') {
+        let candidate = if line.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{line} {word}")
+        };
+        if ui.measure(face, size, &candidate) <= max_w {
+            line = candidate;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+            if ui.measure(face, size, word) <= max_w {
+                line = word.to_owned();
+                continue;
+            }
+        }
+        // For a token whose width grows monotonically, stop measuring at each next row boundary
+        // rather than laying out its entire remaining suffix again. Pack fallback can change scale
+        // with the surrounding text, so preserve the full-width check for it and formatted text.
+        let bounded_prefixes = with_cache(ui.atlas, |cache| {
+            let Some(fonts) = &cache.fonts else {
+                return false;
+            };
+            let px = (size * ui.density * 4.0).round() / 4.0;
+            let font = fonts.face(face);
+            let scaled = font.as_scaled(fonts.scale(face, px));
+            let mut prev = None;
+            word.chars().all(|ch| {
+                let id = font.glyph_id(ch);
+                if ch == '§' || id.0 == 0 {
+                    return false;
+                }
+                let advance = scaled.h_advance(id);
+                let step = advance + prev.map_or(0.0, |p| scaled.kern(p, id));
+                prev = Some(id);
+                advance >= 0.0 && step >= 0.0
+            })
+        });
         let mut word = word;
         loop {
-            let candidate = if line.is_empty() {
-                word.to_owned()
-            } else {
-                format!("{line} {word}")
-            };
-            if ui.measure(face, size, &candidate) <= max_w {
-                line = candidate;
+            if !bounded_prefixes && ui.measure(face, size, word) <= max_w {
+                line = word.to_owned();
                 break;
             }
-            if line.is_empty() {
-                let mut end = 0;
-                for (i, ch) in word.char_indices() {
-                    let next = i + ch.len_utf8();
-                    if i > 0 && ui.measure(face, size, &word[..next]) > max_w {
-                        break;
-                    }
-                    end = next;
+            let mut end = 0;
+            for (i, ch) in word.char_indices() {
+                let next = i + ch.len_utf8();
+                if i > 0 && ui.measure(face, size, &word[..next]) > max_w {
+                    break;
                 }
-                lines.push(word[..end].to_owned());
-                word = &word[end..];
-            } else {
-                lines.push(std::mem::take(&mut line));
+                end = next;
             }
+            if end == word.len() && ui.measure(face, size, word) <= max_w {
+                // The final partial row can still take the next word.
+                line = word.to_owned();
+                break;
+            }
+            lines.push(word[..end].to_owned());
+            word = &word[end..];
         }
     }
     if !line.is_empty() {
@@ -1276,6 +1310,31 @@ mod tests {
             one,
             frame(&["ready: device created".to_owned()]),
             "the rendered console changes with the live line"
+        );
+        reset_atlas();
+    }
+
+    #[test]
+    fn boot_console_wraps_long_utf8_tokens_and_keeps_the_final_partial_row() {
+        reset_atlas();
+        let atlas = HudAtlas::boot();
+        let mut batch = HudBatch::scratch([1280, 720]);
+        let ui = Ui::new(&atlas, &mut batch, (0.0, 0.0));
+        let size = micro();
+        let room = ui.measure(Face::Mono, size, "abcd") + 0.25;
+        assert_eq!(
+            wrapping_lines(&ui, Face::Mono, size, "abcdefghij z", room),
+            ["abcd", "efgh", "ij z"]
+        );
+        let room = ui.measure(Face::Mono, size, "éééé") + 0.25;
+        assert_eq!(
+            wrapping_lines(&ui, Face::Mono, size, "éééééééééé z", room),
+            ["éééé", "éééé", "éé z"]
+        );
+        assert_eq!(
+            wrapping_lines(&ui, Face::Mono, size, "éé z", 0.1),
+            ["é", "é", "z"],
+            "even a glyph wider than the row is emitted and makes progress"
         );
         reset_atlas();
     }
