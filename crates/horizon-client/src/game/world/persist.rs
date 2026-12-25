@@ -481,7 +481,7 @@ fn take_fresh(tag: &mut Tag) -> bool {
     }
 }
 
-fn anon_key(kind: &str, p: Vec3) -> (String, [u64; 3]) {
+pub(super) fn anon_key(kind: &str, p: Vec3) -> (String, [u64; 3]) {
     (
         kind.to_owned(),
         [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
@@ -2745,16 +2745,16 @@ impl Game<'_> {
         keys.retain(|key| {
             self.world.chunks[key].entity_read != horizon_client::chunk::EntityRead::Unreadable
         });
-        let mut extra_unheld: HashSet<(i32, i32)> = HashSet::new();
+        let mut merge_keys: HashSet<(i32, i32)> = HashSet::new();
         if terminal {
             for e in &inventory {
                 let stored = self.world.chunks.canonical(e.chunk);
                 if e.saveable
-                    && !held_keys.contains(&stored)
+                    && !keys.contains(&stored)
                     && !self.chunk_owned_by_other_region(stored)
                 {
                     keys.insert(stored);
-                    extra_unheld.insert(stored);
+                    merge_keys.insert(stored);
                 }
             }
         }
@@ -2767,26 +2767,34 @@ impl Game<'_> {
         };
         self.end_save_index(indexed);
         let mut limbo_read_failures: Vec<(i32, i32)> = Vec::new();
-        if !extra_unheld.is_empty() {
-            // Never delete or clobber existing on-disk entities in chunks that were not loaded in
-            // `world.chunks`: drop empty unheld chunks, and merge non-duplicate existing on-disk
-            // entities into non-empty unheld chunks.
-            chunks.retain(|(key, tags)| !extra_unheld.contains(key) || !tags.is_empty());
+        if !merge_keys.is_empty() {
+            // A held column unreadable at admission also has no loaded trees.
+            // Merge its stored NBT at stop without spawning or assigning live ids.
+            chunks.retain(|(key, tags)| !merge_keys.contains(key) || !tags.is_empty());
             // A chunk whose record does not read keeps it
             // and is dropped from this batch; healthy chunks still save below before returning an
             // error for the unpersisted limbo chunks.
             limbo_read_failures = stored_tree::merge(
                 &mut chunks,
-                &extra_unheld,
+                &merge_keys,
+                &held_keys,
                 |(x, z)| self.save.try_load_entities(x, z),
                 |_| false,
             );
-            written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
+            written_ids.retain(|id, root_chunk| {
+                let failed = limbo_read_failures.contains(root_chunk);
+                if failed && held_keys.contains(root_chunk) {
+                    log::error!("regions: entity {id} cannot be saved in unreadable chunk {root_chunk:?} of {}", self.dim.id());
+                }
+                !failed
+            });
+            // Held read failures already protect their record. Only failed
+            // unloaded merges are fatal to the terminal save.
+            limbo_read_failures.retain(|key| !held_keys.contains(key));
         }
-        if !extra_unheld.is_empty()
+        if !merge_keys.is_empty()
             && let Some(census) = census.as_mut()
-            && let Some(mut merged) =
-                self.collect_limbo_entity_provenance(&mut chunks, &extra_unheld)
+            && let Some(mut merged) = self.collect_limbo_entity_provenance(&mut chunks, &merge_keys)
         {
             for (place, held) in census.iter_mut() {
                 if let horizon_core::provenance::Place::EntityChunk { cx, cz, .. } = *place
@@ -3053,6 +3061,9 @@ impl Game<'_> {
             .iter()
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
+        // Retire every holder removed from memory, even if its record is
+        // protected or a neighbour fails. Unloading is not a deletion.
+        self.note_entities_stored(&keys);
         Self::select_unload(unloaded, &mut keys, &mut chunks, &mut written);
         let fence = self.regions.abandoned.as_deref();
         let saved = if census.is_some() {
@@ -3071,9 +3082,6 @@ impl Game<'_> {
                 self.publish_provenance_census(Pass::Save, &written);
             }
             self.publish_provenance_census(Pass::Unload, &census);
-        }
-        if saved.is_ok() {
-            self.note_entities_stored(&keys);
         }
         for (chunk, count) in counts {
             self.native_entities_unload(self.dim.id(), [chunk.0, chunk.1], count);

@@ -79,9 +79,9 @@ per part, side by side, each on a size that fits it:
 | --- | --- | --- |
 | `verify (which parts run)` (`verify-scope`): `tools/ci/rust_changes.py`'s answers for the launcher and Rust parts, so a change that doesn't reach a part never starts its runner | 2 vCPU | yes |
 | `verify (tree and Python tests)` (`verify-tree`) | 8 vCPU: the Python tests run one module per process (`tools/ci/unittest_parallel.py`) | yes |
-| `verify (format and lint)` (`verify-lint`), when `verify-scope` finds a Rust change (always on main's pushes) | 16 vCPU: clippy keeps them busy | yes, without Clippy's own lints; `QUEUE_LINT=off` leaves it out |
+| `verify (format and lint)` (`verify-lint`), when `verify-scope` finds a Rust change (always on main's pushes) | 8 vCPU: clippy kept 16% of 16 busy | yes, without Clippy's own lints; `QUEUE_LINT=off` leaves it out |
 | `verify (server build lint)` (`verify-server`), when `verify-scope` finds a Rust change | 4 vCPU: its clippy keeps about two cores busy | no |
-| `verify (launcher)` (`verify-launcher`), when `verify-scope` (`rust_changes.py --launcher`) says the change reaches it | 8 vCPU | yes, its tests |
+| `verify (launcher)` (`verify-launcher`), when `verify-scope` (`rust_changes.py --launcher`) says the change reaches it | 4 vCPU: it kept 29% of 8 busy | yes, its tests |
 | `verify (Rust tests)` (`verify-test`), when `verify-scope` finds a Rust change | 16 vCPU: a cold build folder compiles the workspace | yes |
 | `verify (mod API)` (`verify-mod-api`), when `verify-scope` says the change can reach the mod API: the comparison and the surface report run on pull requests only; elsewhere it builds the generator to warm its disk | 4 vCPU: the generator and the comparison use one core; only its compiles use more (8 vCPU ran at ~13%) | yes |
 | `verify (native and wasm mods)` (`verify-extension-pair`), runs a wasm mod beside a native one (`tools/ci/extension_pair.sh`) on main's pushes and try runs. Pull requests use the separate `extension_pair` selector in `rust_changes.py` for the mod crates, `cargo horizon-mod`, guest stack, selected core files and build inputs. A client hook can select `mod_api` alone. | 8 vCPU | no |
@@ -202,6 +202,9 @@ otherwise rewrite, and so date now, every file whose restored date the index did
 A session ends after its idle timeout or at the job's 120-minute limit, whichever comes first. The idle timeout
 (`--idle-timeout`) counts minutes with neither a `testbox run` nor an open SSH connection to the runner: a command
 still running, a copy over SSH or a forgotten interactive session keeps the session alive, and billed, until the limit.
+`testbox.yml` caps it at 10 minutes, whatever the command asked for: a session left idle for longer costs more than
+warming up a new one, which starts from main's build again.
+A job left in the background (`nohup`) does not count as activity: keep its `testbox run` open.
 Billing stops with the session, so the limit costs nothing in normal use and only caps a session that keeps running.
 It is 120 rather than 60 because a release build starts cold (verify-test's disk holds only the test build): a cold
 release build of the game, the server and the bots took 9 minutes on 2026-11-22, and comparing a branch with its base

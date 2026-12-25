@@ -1307,6 +1307,7 @@ fn a_discarded_failure_after_a_limbo_merge_does_not_skip_the_save() {
     let failed = stored_tree::merge(
         &mut batch,
         &HashSet::from([(0, 0)]),
+        &HashSet::new(),
         |(x, z)| save.try_load_entities(x, z),
         |_| false,
     );

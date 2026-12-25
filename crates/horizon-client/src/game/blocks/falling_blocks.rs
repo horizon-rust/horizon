@@ -23,14 +23,14 @@ fn one_column(bounds: Aabb) -> Option<BlockPos> {
 }
 
 impl Game<'_> {
-    /// The cached vertices at the origin of the model a falling `state` shows that started at
+    /// The cached model a falling `state` shows that started at
     /// `start_pos`, given to `with` along with which of the state's cached models it is (None
     /// past the cache's caps). Cache only model-dependent work, never an entity's seed, light or pose.
     fn falling_mesh<R>(
         &self,
         state: BlockStateId,
         start_pos: BlockPos,
-        with: impl FnOnce(Option<usize>, &[Vertex]) -> R,
+        with: impl FnOnce(Option<usize>, &FallingModel) -> R,
     ) -> Option<R> {
         // `FallingBlockRenderer`: the model is picked by the block's starting position.
         // The slot list is written into the reused scratch, so a cache hit
@@ -48,23 +48,22 @@ impl Game<'_> {
         // not stored, so the cache stays bounded however many states and
         // variants a server sends falling blocks of.
         let mut cache = self.falling_vertices.borrow_mut();
-        let hit = cache.entries.get(&state).and_then(|entries| {
-            entries
-                .iter()
-                .position(|(key, _)| key.as_slice() == slots.as_slice())
-        });
+        let hit = cache
+            .entries
+            .get(&state)
+            .and_then(|entries| entries.iter().position(|model| model.slots == *slots));
         if let Some(i) = hit {
-            return Some(with(Some(i), &cache.entries.get(&state)?[i].1));
+            return Some(with(Some(i), &cache.entries.get(&state)?[i]));
         }
-        let vertices = self.falling_model_uncached(state, seed);
+        let model = self.falling_model_uncached(state, seed, slots.clone());
         let per_state = cache.entries.get(&state).map_or(0, Vec::len);
         if per_state < FALLING_CACHE_PER_STATE && cache.total < FALLING_CACHE_TOTAL {
             cache.total += 1;
             let entry = cache.entries.entry(state).or_default();
-            entry.push((slots.clone(), vertices));
-            Some(with(Some(per_state), &entry.last()?.1))
+            entry.push(model);
+            Some(with(Some(per_state), entry.last()?))
         } else {
-            Some(with(None, &vertices))
+            Some(with(None, &model))
         }
     }
 
@@ -77,8 +76,8 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) {
         let start = out.len();
-        self.falling_mesh(state, start_pos, |_, vertices| {
-            out.extend_from_slice(vertices)
+        self.falling_mesh(state, start_pos, |_, model| {
+            out.extend_from_slice(&model.vertices)
         });
         let matrix = glam::Mat4::from_translation(origin);
         for vertex in &mut out[start..] {
@@ -99,42 +98,20 @@ impl Game<'_> {
         origin: glam::Vec3,
         out: &[Vertex],
     ) -> bool {
-        let seed = horizon_core::random::position_seed(pos);
-        let Ok(models) = self.pack.render.model_catalog.collect_seeded(state, seed) else {
-            return false;
-        };
         let tables = &self.pack.context.tables;
-        let mut lights = [0; 6];
-        // The faces the mesh has, in its order.
-        let drawn = models
-            .iter()
-            .flat_map(|(_, model)| &model.faces)
-            .filter(|face| {
-                self.pack
-                    .layer_names
-                    .get(&face.layer)
-                    .is_some_and(|name| self.gui.atlas.sprites.contains_key(name))
-            });
-        for (index, face) in drawn.enumerate() {
-            if face.quad.tint_index >= 0 || index == lights.len() {
-                return false;
-            }
-            let coords = tables.flat_light(state, [pos.x, pos.y, pos.z], &face.quad, |p| {
-                self.world.light(p[0], p[1], p[2])
-            });
-            // Light coords (block << 4 | sky << 20) as the vertex packs them.
-            lights[index] = ((coords >> 16 & 0xF0) | ((coords & 0xF0) << 8)) as u16;
-        }
         let mut blocks = self.block_instances.borrow_mut();
-        let mesh = self.falling_mesh(state, pos, |entry, vertices| {
+        let mut lights = [0; 6];
+        let mesh = self.falling_mesh(state, pos, |entry, model| {
+            for (light, quad) in lights.iter_mut().zip(model.faces.as_ref()?) {
+                let coords = tables.flat_light(state, [pos.x, pos.y, pos.z], quad, |p| {
+                    self.world.light(p[0], p[1], p[2])
+                });
+                // Light coords (block << 4 | sky << 20) as the vertex packs them.
+                *light = ((coords >> 16 & 0xF0) | ((coords & 0xF0) << 8)) as u16;
+            }
             // Keys of their own: a falling block's mesh carries the entity's tint.
             let key = (u64::from(state.0) << 32) | 1 << 31 | entry? as u64;
-            blocks.mesh(key, || {
-                let blended = models
-                    .iter()
-                    .any(|(_, model)| model.faces.iter().any(|face| face.translucent));
-                (!blended).then(|| vertices.to_vec())
-            })
+            blocks.mesh(key, || Some(model.vertices.clone()))
         });
         let Some(Some(mesh)) = mesh else {
             return false;
@@ -170,18 +147,12 @@ impl Game<'_> {
         out: &[Vertex],
     ) -> bool {
         let mut blocks = self.block_instances.borrow_mut();
-        let mesh = self.falling_mesh(state, start_pos, |entry, vertices| {
+        let mesh = self.falling_mesh(state, start_pos, |entry, model| {
             let key = (u64::from(state.0) << 32) | entry? as u64;
             blocks.mesh(key, || {
                 // Blended faces are sorted with the rest of the frame's from the stream.
-                let seed = horizon_core::random::position_seed(start_pos);
-                let models = self.pack.render.model_catalog.collect_seeded(state, seed);
-                let blended = models
-                    .ok()?
-                    .iter()
-                    .any(|(_, model)| model.faces.iter().any(|face| face.translucent));
-                (!blended).then(|| {
-                    let mut vertices = vertices.to_vec();
+                (!model.blended).then(|| {
+                    let mut vertices = model.vertices.clone();
                     for v in &mut vertices {
                         v.color = horizon_client::hud_layout::multiply(v.color, tint);
                     }
@@ -202,33 +173,53 @@ impl Game<'_> {
         true
     }
 
-    /// One falling model's vertices at the origin, as the cache builds them
+    /// One falling model, as the cache builds it
     /// on a miss: the seeded models' faces in order, at their own untransformed
     /// positions.
-    fn falling_model_uncached(&self, state: BlockStateId, seed: i64) -> Vec<Vertex> {
+    fn falling_model_uncached(
+        &self,
+        state: BlockStateId,
+        seed: i64,
+        slots: Vec<u32>,
+    ) -> FallingModel {
         let Ok(models) = self.pack.render.model_catalog.collect_seeded(state, seed) else {
-            return Vec::new();
+            return FallingModel {
+                slots,
+                vertices: Vec::new(),
+                blended: false,
+                faces: None,
+            };
         };
         let mut vertices = Vec::new();
         self.block_model_vertices(state, seed, glam::Mat4::IDENTITY, 0, false, &mut vertices);
         // Preserve the original coordinates, including signed zero, rather
         // than composing an identity transform with the frame's translation.
-        let positions = models.iter().flat_map(|(_, model)| {
-            model
-                .faces
-                .iter()
-                .filter(|face| {
-                    self.pack
-                        .layer_names
-                        .get(&face.layer)
-                        .is_some_and(|name| self.gui.atlas.sprites.contains_key(name))
-                })
-                .flat_map(|face| face.quad.positions)
-        });
+        let drawn: Vec<_> = models
+            .iter()
+            .flat_map(|(_, model)| &model.faces)
+            .filter(|face| {
+                self.pack
+                    .layer_names
+                    .get(&face.layer)
+                    .is_some_and(|name| self.gui.atlas.sprites.contains_key(name))
+            })
+            .collect();
+        let positions = drawn.iter().flat_map(|face| face.quad.positions);
         for (vertex, pos) in vertices.iter_mut().zip(positions) {
             vertex.pos = pos;
         }
-        vertices
+        let blended = models
+            .iter()
+            .any(|(_, model)| model.faces.iter().any(|face| face.translucent));
+        let faces =
+            (!blended && drawn.len() <= 6 && drawn.iter().all(|face| face.quad.tint_index < 0))
+                .then(|| drawn.iter().map(|face| face.quad.clone()).collect());
+        FallingModel {
+            slots,
+            vertices,
+            blended,
+            faces,
+        }
     }
     /// Whether every cell inside `bounds` holds air: no fluid or `entityInside`.
     /// Cells it only touches don't count (`checkInsideBlocks` deflates the box).
@@ -605,9 +596,9 @@ impl Game<'_> {
                         Inside::Cobweb
                     } else if name == "minecraft:lava_cauldron" {
                         Inside::LavaCauldron
-                    } else if let Some(column) =
-                        horizon_client::motion::bubble_column_at(world, registry, facts, collision, p)
-                    {
+                    } else if let Some(column) = horizon_client::motion::bubble_column_at(
+                        world, registry, facts, collision, p,
+                    ) {
                         Inside::BubbleColumn(column)
                     } else {
                         Inside::Nothing
