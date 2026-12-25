@@ -6528,6 +6528,28 @@ fn a_chunk_from_before_1_17_loads_the_entities_it_keeps() {
     assert_eq!(ids, [Some("minecraft:minecart".to_owned())]);
     // There is no `entities/` record for it: these are all it has.
     assert!(save.load_entities(0, 0).is_empty());
+    // A damaged separate record must not displace the inline minecart at admission.
+    write_old_record(
+        &save,
+        "entities",
+        Tag::compound([("DataVersion", Tag::Int(WORLD_DATA_VERSION))]),
+    );
+    let save = Arc::new(save);
+    let mut chunk = chunk;
+    save.read_chunk_entities(&mut chunk);
+    assert!(chunk.entity_read == crate::chunk::EntityRead::Damaged);
+    super::backend_tests::streaming(save.clone()).save_finished(chunk);
+    save.flush().unwrap();
+    let reopened = SaveDir::new(save.root.clone(), LevelShape::OVERWORLD);
+    assert_eq!(
+        reopened
+            .try_load_entities(0, 0)
+            .unwrap()
+            .iter()
+            .map(id)
+            .collect::<Vec<_>>(),
+        ids
+    );
     let _ = std::fs::remove_dir_all(&world);
 }
 

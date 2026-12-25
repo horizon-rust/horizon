@@ -4986,7 +4986,11 @@ impl SaveDir {
         match self.load_entities_from(x, z, Some(&mut chunk.entity_read), || {
             self.try_read_record("entities", x, z)
         }) {
-            Ok(trees) => chunk.entities.extend(trees),
+            Ok(trees) if chunk.entity_read == crate::chunk::EntityRead::Ready => {
+                chunk.entities.extend(trees)
+            }
+            // Edits over a damaged record come from the admission read.
+            Ok(_) => (),
             Err(_) => chunk.entity_read = crate::chunk::EntityRead::Unreadable,
         }
     }
@@ -8744,8 +8748,8 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         use crate::chunk::EntityRead;
         if chunk.entity_read != EntityRead::Ready {
             // A deletion or replacement can land while this result waits for
-            // admission. Keep generated trees and refresh only the stored ones.
-            chunk.entities.truncate(chunk.generated_entities);
+            // admission. This rare retry is deliberately synchronous. Append
+            // to any generated or legacy inline trees the terrain already had.
             match self.save.try_load_entities(chunk.x, chunk.z) {
                 Ok(trees) => {
                     chunk.entities.extend(trees);
