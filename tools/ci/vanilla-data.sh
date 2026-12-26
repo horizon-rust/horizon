@@ -23,7 +23,65 @@ mkdir -p .local "$shared/prepared"
 
 # HORIZON_PREPARE_KEY: the same key, computed where the Git history is (tools/pr_ready.py on another machine).
 sha256() { if command -v shasum > /dev/null; then shasum -a 256; else sha256sum; fi; }
-key=${HORIZON_PREPARE_KEY:-$(git ls-files -s crates/horizon-prepare mods/horizon/src/test/java research-lock.json tools/ci/vanilla-data.sh tools/ci/seed_prepared_extras.py tools/ci/prepare_vanilla_extras.py tools/ci/preparation_step.py tools/prepare_output.py | sha256 | cut -c1-16)}
+prepare_inputs=(
+  crates/horizon-prepare
+  mods/horizon/src/test/java
+  research-lock.json
+  tools/ci/vanilla-data.sh
+  tools/ci/seed_prepared_extras.py
+  tools/ci/prepare_vanilla_extras.py
+  tools/ci/preparation_step.py
+  tools/prepare_output.py
+)
+prepare_key() {
+  (
+    set -euo pipefail
+    local dirty_file check_exec status prev="" has_prev=0 path target mode digest
+    dirty_file=$(mktemp)
+    trap 'rm -f "$dirty_file"' EXIT
+    {
+      git diff-files --name-only -z -- "${prepare_inputs[@]}"
+      git ls-files --others --exclude-standard -z -- "${prepare_inputs[@]}"
+    } | LC_ALL=C sort -z > "$dirty_file"
+    if [ ! -s "$dirty_file" ]; then
+      git ls-files -s -- "${prepare_inputs[@]}" | sha256 | cut -c1-16
+      exit 0
+    fi
+    if check_exec=$(git config --bool core.fileMode 2>/dev/null); then
+      :
+    else
+      status=$?
+      [ "$status" -eq 1 ] || exit "$status"
+      check_exec=true
+    fi
+    {
+      git ls-files -s -- "${prepare_inputs[@]}"
+      printf '\0--worktree--\0'
+      while IFS= read -r -d '' path; do
+        if [ "$has_prev" -eq 1 ] && [ "$path" = "$prev" ]; then continue; fi
+        prev="$path"
+        has_prev=1
+        if [ -L "$path" ]; then
+          target=$(readlink -- "$path" && printf x)
+          target=${target%x}
+          target=${target%$'\n'}
+          digest=$(printf '%s' "$target" | sha256 | cut -c1-64)
+          printf '120000\0%s\0%s\0' "$path" "$digest"
+        elif [ ! -e "$path" ]; then
+          printf 'deleted\0%s\0' "$path"
+        elif [ -f "$path" ]; then
+          mode=100644
+          if [ "$check_exec" = true ] && [ -x "$path" ]; then mode=100755; fi
+          digest=$(sha256 < "$path" | cut -c1-64)
+          printf '%s\0%s\0%s\0' "$mode" "$path" "$digest"
+        else
+          printf 'other\0%s\0' "$path"
+        fi
+      done < "$dirty_file"
+    } | sha256 | cut -c1-16
+  )
+}
+key=${HORIZON_PREPARE_KEY:-$(prepare_key)}
 prepared="$shared/prepared/$key"
 # .entries stores output names only, not a digest of the preparation that made them.
 # The directory name is the expected lookup key, not independent found-key evidence.
