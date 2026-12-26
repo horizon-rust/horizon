@@ -144,38 +144,10 @@ pub fn rename_noreplace(
                 Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
             ) =>
         {
-            // FreeBSD before 15.1 has no `renameat2`. A hard link adds the new name only if it
-            // is free; remove the staged name once the destination name exists.
-            // SAFETY: both descriptors are borrowed for the call, and `name` is a NUL-terminated
-            // single component that lives for the whole call.
-            let linked = unsafe {
-                libc::linkat(
-                    source.as_fd().as_raw_fd(),
-                    name.as_ptr(),
-                    target.as_fd().as_raw_fd(),
-                    name.as_ptr(),
-                    0,
-                )
-            };
-            if linked == 0 {
-                // SAFETY: as above; the target link has been created.
-                let unlinked =
-                    unsafe { libc::unlinkat(source.as_fd().as_raw_fd(), name.as_ptr(), 0) };
-                if unlinked == 0 {
-                    Ok(())
-                } else {
-                    Err(io::Error::last_os_error())
-                }
-            } else {
-                let error = io::Error::last_os_error();
-                match error.raw_os_error() {
-                    Some(libc::ENOSYS | libc::ENOTSUP) => Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "renameat2 and hard-link no-replace rename are unavailable",
-                    )),
-                    _ => Err(error),
-                }
-            }
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "export filesystem does not support atomic no-replace rename",
+            ))
         }
         Err(error) => Err(error),
     }
