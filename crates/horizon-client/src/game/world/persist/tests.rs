@@ -646,6 +646,55 @@ fn only_mobs_and_boats_keep_a_leash_tag() {
 fn entity(kind: &str) -> Tag {
     Tag::compound([("id", Tag::String(kind.into()))])
 }
+
+#[test]
+#[ignore = "daily"]
+fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        for (cured, pickup) in [(true, false), (true, true), (false, false), (false, true)] {
+            let gossips = if cured {
+                Tag::List(vec![Tag::compound([
+                    ("Type", Tag::String("major_positive".into())),
+                    ("Value", Tag::Int(20)),
+                    ("Target", Tag::IntArray(vec![1, 2, 3, 4])),
+                ])])
+            } else {
+                Tag::List(Vec::new())
+            };
+            let flag = Tag::Byte(i8::from(pickup));
+            let tag = Tag::compound([
+                ("id", Tag::String("minecraft:villager".into())),
+                ("UUID", Tag::IntArray(vec![1, 2, 3, 5])),
+                ("CanPickUpLoot", flag.clone()),
+                ("Gossips", gossips.clone()),
+            ]);
+            let id = crate::game::persist::loaded_pass::restore_disk_entities(true, || {
+                game.load_mob(tag, None)
+            })
+            .unwrap();
+            let index = game.mobs.iter().position(|m| m.id == id).unwrap();
+            let expected = pickup || cured;
+            assert_eq!(game.mobs[index].extra.pick_up_loot, expected);
+            let saved = game.mob_object_nbt(MobObject::Resident(index));
+            let expected_flag = Tag::Byte(i8::from(expected));
+            assert_eq!(saved.get("CanPickUpLoot"), Some(&expected_flag));
+            assert_eq!(saved.get("Gossips"), Some(&gossips));
+            game.remove_vehicle_tree(id);
+
+            let id = crate::game::persist::loaded_pass::restore_disk_entities(true, || {
+                game.load_mob(saved, None)
+            })
+            .unwrap();
+            let index = game.mobs.iter().position(|m| m.id == id).unwrap();
+            assert_eq!(game.mobs[index].extra.pick_up_loot, expected);
+            let restored = game.mob_object_nbt(MobObject::Resident(index));
+            assert_eq!(restored.get("CanPickUpLoot"), Some(&expected_flag));
+            assert_eq!(restored.get("Gossips"), Some(&gossips));
+            game.remove_vehicle_tree(id);
+        }
+    });
+}
+
 fn passengers(tag: &Tag) -> Vec<String> {
     match tag.get("Passengers") {
         Some(Tag::List(l)) => l.iter().filter_map(entity_nbt::kind).collect(),

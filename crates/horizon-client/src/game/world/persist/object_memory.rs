@@ -1,5 +1,5 @@
 //! Object-owned passenger memory and typed transfer loading.
-use super::{loaded_pass::decode_disk_entity, *};
+use super::{loaded_pass::{decode_disk_entity, disk_entity_load_active}, *};
 
 fn decode_saved_mob(
     tag: &Tag,
@@ -11,6 +11,21 @@ fn decode_saved_mob(
 ) -> Option<Mob> {
     decode_disk_entity(|| {
         let mut mob = entity_nbt::mob_from_nbt_with_random(tag, types, id, registry, random)?;
+        // Horizon before the CanPickUpLoot conversion fix saved cured villagers
+        // with the zombie villager's usually-false flag. Vanilla's cure gossip
+        // is the durable marker that distinguishes those old saves from a
+        // villager deliberately saved with pickup disabled.
+        if disk_entity_load_active()
+            && mob.species() == horizon_client::mobs::Species::Villager
+            && !mob.extra.pick_up_loot
+            && horizon_client::mobs::villager::ext(&mob).is_some_and(|e| {
+                e.gossips.entries().any(|(_, kind, value)| {
+                    kind == horizon_client::gossip::GossipType::MajorPositive && value > 0
+                })
+            })
+        {
+            mob.extra.pick_up_loot = true;
+        }
         mob.clean_saved_stacks(tag, prototypes);
         Some(mob)
     })
