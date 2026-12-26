@@ -558,7 +558,10 @@ microsoft.com/link, and the launcher checks that the account owns the game. It a
 Play, with the token renewal; with no network the last answer stands, and a "doesn't own" blocks
 at once. The account that plays must own the game itself, and it plays online-mode servers under
 your own name and skin, LAN and offline-mode servers too. The game binary started directly (`horizon-client`,
-`horizon-ctl launch`), the harnesses and the servers don't go through this check. Tokens live in the system keychain (Keychain,
+`horizon-ctl launch`), the harnesses and the servers don't go through this check. On Linux, **Settings → Accounts → Save for Game Mode** keeps the selected sign-in in the
+encrypted file across sessions until sign-out or **Use keyring**. Other apps running as you can
+read it. See [Game Mode](../docs/microsoft-account.md#steam-deck-game-mode).
+By default, tokens live in the system keychain (Keychain,
 Credential Manager, or the Secret Service on Linux), never in a log or the command line;
 `accounts.json` in the data folder keeps only names and UUIDs. On Linux without a keychain they go
 to `account-secrets.json` in the data folder, encrypted and readable by you only, and back to the keychain once it
