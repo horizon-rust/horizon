@@ -906,3 +906,499 @@ fn negative_parent_clips_chunks_without_internal_piece_walls() {
         "cut faces keep finite voxel bounds"
     );
 }
+#[test]
+fn flat_plains_keep_ao_one_and_merge_to_single_top_quad() {
+    let mut columns = columns();
+    for column in &mut columns {
+        column.spans = vec![span(0, 64, 1)].into();
+    }
+    let mesh = mesh(&columns);
+    let tops: Vec<_> = mesh
+        .solid
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|q| normal(q).y > 0.0)
+        .collect();
+    assert_eq!(tops.len(), 1, "flat open plain merges into one top quad");
+    assert_eq!(tops[0][0].color, u32::MAX);
+}
+#[test]
+fn recessed_top_faces_darken_progressively_and_pack_narrow() {
+    let mut columns = columns();
+    for column in &mut columns {
+        column.spans = vec![span(0, 4, 1)].into();
+    }
+    // Cell (4, 4): open flat -> step 0 (1.00)
+    // Cell (8, 4): 1 taller cardinal neighbor (8, 3) -> step 1 (0.88)
+    columns[3 * CELLS + 8].spans = vec![span(0, 8, 1)].into();
+    // Cell (4, 8): 2 taller cardinal neighbors (3, 8) and (4, 7) -> step 2 (0.76)
+    columns[8 * CELLS + 3].spans = vec![span(0, 8, 1)].into();
+    columns[7 * CELLS + 4].spans = vec![span(0, 8, 1)].into();
+    // Cell (12, 12): 3 taller cardinal neighbors -> step 3 (0.64)
+    columns[12 * CELLS + 11].spans = vec![span(0, 8, 1)].into();
+    columns[12 * CELLS + 13].spans = vec![span(0, 8, 1)].into();
+    columns[11 * CELLS + 12].spans = vec![span(0, 8, 1)].into();
+
+    let mesh = mesh(&columns);
+    let top_color_at = |x: f32, z: f32| {
+        mesh.solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|q| {
+                if normal(q).y <= 0.0 {
+                    return false;
+                }
+                let lo_x = q.iter().map(|v| v.pos[0]).fold(f32::INFINITY, f32::min);
+                let hi_x = q.iter().map(|v| v.pos[0]).fold(f32::NEG_INFINITY, f32::max);
+                let lo_z = q.iter().map(|v| v.pos[2]).fold(f32::INFINITY, f32::min);
+                let hi_z = q.iter().map(|v| v.pos[2]).fold(f32::NEG_INFINITY, f32::max);
+                let plane = q[0].pos[1];
+                (plane - 4.0).abs() < 0.01 && x >= lo_x && x < hi_x && z >= lo_z && z < hi_z
+            })
+            .expect("top face at cell")[0]
+            .color
+    };
+    let c0 = top_color_at(4.5, 4.5) & 255;
+    let c1 = top_color_at(8.5, 4.5) & 255;
+    let c2 = top_color_at(4.5, 8.5) & 255;
+    let c3 = top_color_at(12.5, 12.5) & 255;
+    assert_eq!(c0, 255);
+    assert_eq!(c1, 224);
+    assert_eq!(c2, 193);
+    assert_eq!(c3, 163);
+    assert!(c0 > c1 && c1 > c2 && c2 > c3);
+
+    // Every AO-shaded quad still packs cleanly into `lod::packed::narrow()`.
+    let mut layout = crate::lod::packed::layout(&mesh.solid);
+    let quad_count = mesh.solid.len() / 4;
+    assert!(crate::lod::packed::narrow(&mut layout, quad_count));
+    assert!(!layout.is_empty());
+    // And coarser tiles (level > AO_MAX_LEVEL) skip AO completely.
+    let coarse = mesh_columns(
+        TileKey {
+            x: 0,
+            z: 0,
+            level: AO_MAX_LEVEL + 1,
+        },
+        &columns,
+        &FxHashSet::default(),
+        None,
+        material,
+    );
+    let coarse_tops_at_4: Vec<_> = coarse
+        .solid
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|q| normal(q).y > 0.0 && (q[0].pos[1] - 4.0).abs() < 0.01)
+        .collect();
+    assert!(
+        coarse_tops_at_4.iter().all(|q| q[0].color == u32::MAX),
+        "level > AO_MAX_LEVEL must skip per-cell AO"
+    );
+}
+#[test]
+fn apply_ao_preserves_alpha_and_leaves_fluids_untouched() {
+    let solid = Material::<()> {
+        faces: [
+            Some(Paint {
+                layer: 1,
+                light: 240,
+                color: crate::mesher::giving_off(0xffc8_6432, 9),
+                translucent: false,
+                look: (),
+            }),
+            None,
+        ],
+        fluid: 0,
+        opaque: true,
+    };
+    let shaded = apply_ao(solid, AO_STEPS[2], false).faces[0].unwrap();
+    assert_eq!(
+        shaded.color & 0xff00_0000,
+        solid.faces[0].unwrap().color & 0xff00_0000
+    );
+    assert!((shaded.color & 255) < (solid.faces[0].unwrap().color & 255));
+
+    let water = Material::<()> {
+        fluid: 1,
+        opaque: false,
+        ..solid
+    };
+    assert_eq!(
+        apply_ao(water, 0.64, false).faces[0].unwrap().color,
+        water.faces[0].unwrap().color
+    );
+}
+#[test]
+fn smooth_lighting_off_disables_ao_on_all_faces() {
+    let mut columns = columns();
+    for column in &mut columns {
+        column.spans = vec![span(0, 4, 1)].into();
+    }
+    // Surround cell (4, 4) with taller cardinal walls on 3 sides.
+    columns[4 * CELLS + 3].spans = vec![span(0, 8, 1)].into();
+    columns[4 * CELLS + 5].spans = vec![span(0, 8, 1)].into();
+    columns[3 * CELLS + 4].spans = vec![span(0, 8, 1)].into();
+    let refs: Vec<&[Span]> = columns.iter().map(|c| c.spans.as_slice()).collect();
+    let no_edges = std::array::from_fn(|_| Vec::new());
+    let key = TileKey {
+        x: 0,
+        z: 0,
+        level: 0,
+    };
+    let mesh = mesh_columns_with_ao(
+        key,
+        &refs,
+        (&FxHashSet::default(), None),
+        &no_edges,
+        &[],
+        AoMode::from_settings(key.level, false, false),
+        material,
+    );
+    assert!(
+        mesh.solid.iter().all(|v| v.color == u32::MAX),
+        "smooth_lighting=false must emit un-occluded vertex colors on all faces"
+    );
+}
+#[test]
+fn separate_ao_keeps_rgb_clean_and_carries_ao_in_alpha() {
+    let solid = Material::<()> {
+        faces: [
+            Some(Paint {
+                layer: 1,
+                light: 240,
+                color: 0xffc8_6432,
+                translucent: false,
+                look: (),
+            }),
+            None,
+        ],
+        fluid: 0,
+        opaque: true,
+    };
+    let ao = AO_STEPS[2];
+    let shaded = apply_ao(solid, ao, true).faces[0].unwrap();
+    assert_eq!(shaded.color & 0x00ff_ffff, 0x00c8_6432);
+    assert_eq!(shaded.color >> 24, 194);
+
+    // Emissive faces keep their emission byte, while fluids use opaque AO alpha.
+    let emissive = Material::<()> {
+        faces: [
+            Some(Paint {
+                layer: 1,
+                light: 240,
+                color: 0x35c8_6432,
+                translucent: false,
+                look: (),
+            }),
+            None,
+        ],
+        fluid: MATERIAL_EMISSIVE,
+        opaque: true,
+    };
+    let unoccluded = apply_ao(emissive, 1.0, true).faces[0].unwrap();
+    assert_eq!(unoccluded.color, 0x35c8_6432);
+    let occluded = apply_ao(emissive, AO_STEPS[2], true).faces[0].unwrap();
+    assert_eq!(occluded.color, 0x35c8_6432);
+    let fluid = Material::<()> {
+        fluid: 1,
+        opaque: false,
+        ..emissive
+    };
+    let fluid_out = apply_ao(fluid, AO_STEPS[3], true).faces[0].unwrap();
+    assert_eq!(fluid_out.color, 0xffc8_6432);
+
+    let mut columns = columns();
+    for column in &mut columns {
+        column.spans = vec![span(0, 4, 1)].into();
+    }
+    columns[3 * CELLS + 8].spans = vec![span(0, 8, 1)].into();
+    let refs: Vec<&[Span]> = columns.iter().map(|c| c.spans.as_slice()).collect();
+    let no_edges = std::array::from_fn(|_| Vec::new());
+    let key = TileKey {
+        x: 0,
+        z: 0,
+        level: 0,
+    };
+    let mesh = mesh_columns_with_ao(
+        key,
+        &refs,
+        (&FxHashSet::default(), None),
+        &no_edges,
+        &[],
+        AoMode::from_settings(key.level, true, true),
+        material,
+    );
+    let top = mesh
+        .solid
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .find(|q| {
+            normal(q).y > 0.0
+                && (q[0].pos[1] - 4.0).abs() < 0.01
+                && q.iter().any(|v| (v.pos[0] - 8.0).abs() < 0.01)
+                && q.iter().any(|v| (v.pos[2] - 4.0).abs() < 0.01)
+        })
+        .expect("recessed top face")[0];
+    assert_eq!(top.color & 0x00ff_ffff, 0x00ff_ffff);
+    assert_eq!(top.color >> 24, 224);
+}
+
+#[test]
+fn emissive_lod_faces_skip_ao_in_vertex_colors() {
+    let mut columns = columns();
+    for column in &mut columns {
+        column.spans = vec![span(0, 4, 1)].into();
+    }
+    // The west neighbour is tall enough to occlude the top of the centre cell.
+    columns[4 * CELLS + 3].spans = vec![span(0, 8, 1)].into();
+
+    let mesh_for = |emissive| {
+        let mut columns = columns.clone();
+        if emissive {
+            columns[4 * CELLS + 4].spans = vec![span(0, 4, 3)].into();
+        }
+        let refs: Vec<&[Span]> = columns
+            .iter()
+            .map(|column| column.spans.as_slice())
+            .collect();
+        let no_edges = std::array::from_fn(|_| Vec::new());
+        mesh_columns_with_ao(
+            TileKey {
+                x: 0,
+                z: 0,
+                level: 0,
+            },
+            &refs,
+            (&FxHashSet::default(), None),
+            &no_edges,
+            &[],
+            AoMode::from_settings(0, true, true),
+            |span, direction, at| {
+                let mut material = material(span, direction, at);
+                if span.state.0 == 3 {
+                    material.fluid |= MATERIAL_EMISSIVE;
+                }
+                material
+            },
+        )
+    };
+    let centre_top = |mesh: &SectionMesh| {
+        mesh.solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|quad| {
+                normal(quad).y > 0.0
+                    && quad.iter().all(|vertex| (vertex.pos[1] - 4.0).abs() < 0.01)
+                    && {
+                        let x = quad.iter().map(|vertex| vertex.pos[0]).sum::<f32>() / 4.0;
+                        let z = quad.iter().map(|vertex| vertex.pos[2]).sum::<f32>() / 4.0;
+                        x > 3.9 && x < 5.1 && z > 3.9 && z < 5.1
+                    }
+            })
+            .copied()
+    };
+
+    let ordinary = centre_top(&mesh_for(false)).expect("ordinary centre top");
+    assert_eq!(ordinary[0].color >> 24, 224);
+    let emissive = centre_top(&mesh_for(true)).expect("emissive centre top");
+    assert!(emissive.iter().all(|vertex| vertex.color == u32::MAX));
+}
+
+#[test]
+fn top_ao_matches_between_tile_corner_and_interior_with_diagonal_neighbor() {
+    let mut columns = columns();
+    for column in &mut columns {
+        column.spans = vec![span(0, 4, 1)].into();
+    }
+    // Cell (0, 0) is a tile corner with no edge strips (missing (-1, -1)).
+    // Cell (8, 8) is an interior cell with a taller diagonal neighbor (7, 7) only.
+    columns[7 * CELLS + 7].spans = vec![span(0, 8, 1)].into();
+    let mesh = mesh(&columns);
+    let top_color_at = |x: f32, z: f32| {
+        mesh.solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|q| {
+                if normal(q).y <= 0.0 {
+                    return false;
+                }
+                let lo_x = q.iter().map(|v| v.pos[0]).fold(f32::INFINITY, f32::min);
+                let hi_x = q.iter().map(|v| v.pos[0]).fold(f32::NEG_INFINITY, f32::max);
+                let lo_z = q.iter().map(|v| v.pos[2]).fold(f32::INFINITY, f32::min);
+                let hi_z = q.iter().map(|v| v.pos[2]).fold(f32::NEG_INFINITY, f32::max);
+                (q[0].pos[1] - 4.0).abs() < 0.01 && x >= lo_x && x < hi_x && z >= lo_z && z < hi_z
+            })
+            .expect("top face at cell")[0]
+            .color
+    };
+    assert_eq!(top_color_at(0.5, 0.5), u32::MAX);
+    assert_eq!(top_color_at(8.5, 8.5), u32::MAX);
+}
+#[test]
+fn l2_tapers_ao_to_half_strength_before_l3_cutoff() {
+    let mut columns = columns();
+    for column in &mut columns {
+        column.spans = vec![span(0, 4, 1)].into();
+    }
+    columns[3 * CELLS + 8].spans = vec![span(0, 8, 1)].into();
+    let color_at_level = |level: u8| {
+        let key = TileKey { x: 0, z: 0, level };
+        let stride = key.size() as f32 / CELLS as f32;
+        let mesh = mesh_columns(key, &columns, &FxHashSet::default(), None, material);
+        mesh.solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|q| {
+                if normal(q).y <= 0.0 {
+                    return false;
+                }
+                let lo_x = q.iter().map(|v| v.pos[0]).fold(f32::INFINITY, f32::min);
+                let hi_x = q.iter().map(|v| v.pos[0]).fold(f32::NEG_INFINITY, f32::max);
+                let lo_z = q.iter().map(|v| v.pos[2]).fold(f32::INFINITY, f32::min);
+                let hi_z = q.iter().map(|v| v.pos[2]).fold(f32::NEG_INFINITY, f32::max);
+                (q[0].pos[1] - 4.0).abs() < 0.01
+                    && 8.5 * stride >= lo_x
+                    && 8.5 * stride < hi_x
+                    && 4.5 * stride >= lo_z
+                    && 4.5 * stride < hi_z
+            })
+            .expect("top face at (8, 4)")[0]
+            .color
+            & 255
+    };
+    let l1 = color_at_level(1);
+    let l2 = color_at_level(2);
+    let l3 = color_at_level(3);
+    assert_eq!(l1, 224);
+    assert_eq!(l2, 239);
+    assert_eq!(l3, 255);
+    assert!(l1 < l2 && l2 < l3);
+}
+#[test]
+fn look_with_ao_updates_real_quad_look_and_preserves_synthetic_tags() {
+    let real = [0x01_ff_ff_ff, u32::MAX];
+    let shaded = real.with_ao(0.76);
+    assert_eq!(shaded[0], real[0]);
+    assert_eq!(shaded[1], 194 * 0x0101_0101);
+    assert_eq!(real.with_ao(1.0), real);
+
+    let synthetic = [1, 2];
+    assert_eq!(synthetic.with_ao(0.64), synthetic);
+}
+#[test]
+fn detached_bridge_above_grass_does_not_darken_while_touching_wall_does() {
+    let top_color_at = |mesh: &SectionMesh, x: f32, z: f32, y: f32| {
+        mesh.solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|q| {
+                if normal(q).y <= 0.0 {
+                    return false;
+                }
+                let lo_x = q.iter().map(|v| v.pos[0]).fold(f32::INFINITY, f32::min);
+                let hi_x = q.iter().map(|v| v.pos[0]).fold(f32::NEG_INFINITY, f32::max);
+                let lo_z = q.iter().map(|v| v.pos[2]).fold(f32::INFINITY, f32::min);
+                let hi_z = q.iter().map(|v| v.pos[2]).fold(f32::NEG_INFINITY, f32::max);
+                (q[0].pos[1] - y).abs() < 0.01 && x >= lo_x && x < hi_x && z >= lo_z && z < hi_z
+            })
+            .expect("top face at cell")[0]
+            .color
+    };
+
+    let mesh_with_neighbor = |neighbor: Vec<Span>| {
+        let mut cols = columns();
+        for column in &mut cols {
+            column.spans = vec![span(0, 4, 1)].into();
+        }
+        cols[3 * CELLS + 8].spans = neighbor.into();
+        mesh(&cols)
+    };
+
+    // High floating bridge with an 8-block air gap above flat grass.
+    let high_bridge = mesh_with_neighbor(vec![span(0, 4, 1), span(12, 13, 1)]);
+    assert_eq!(
+        top_color_at(&high_bridge, 8.5, 4.5, 4.0),
+        u32::MAX,
+        "ground beside high bridge must stay at AO 1.00"
+    );
+    assert_eq!(
+        top_color_at(&high_bridge, 8.5, 3.5, 4.0),
+        u32::MAX,
+        "ground directly beneath high bridge must stay at AO 1.00"
+    );
+
+    // Floating span with just a 1-block air gap above flat grass.
+    let one_block_gap = mesh_with_neighbor(vec![span(0, 4, 1), span(5, 6, 1)]);
+    assert_eq!(
+        top_color_at(&one_block_gap, 8.5, 4.5, 4.0),
+        u32::MAX,
+        "detached span with 1-block air gap must stay at AO 1.00"
+    );
+    assert_eq!(
+        top_color_at(&one_block_gap, 8.5, 3.5, 4.0),
+        u32::MAX,
+        "ground beneath detached span must stay at AO 1.00"
+    );
+
+    // Touching 1-block wall step at the same X/Z still darkens the adjacent ground.
+    let touching_wall = mesh_with_neighbor(vec![span(0, 5, 1)]);
+    assert_eq!(
+        top_color_at(&touching_wall, 8.5, 4.5, 4.0) & 255,
+        224,
+        "touching 1-block wall step must darken adjacent ground"
+    );
+
+    // Span resting directly on the face plane also counts as contacting it.
+    let resting_block = mesh_with_neighbor(vec![span(0, 4, 1), span(4, 5, 1)]);
+    assert_eq!(
+        top_color_at(&resting_block, 8.5, 4.5, 4.0) & 255,
+        224,
+        "adjacent block resting on plane must darken adjacent ground"
+    );
+
+    // Side faces follow the same contact rule (no false darkening from a detached bridge).
+    let mesh_side_case = |neighbor: Vec<Span>| {
+        let mut cols = columns();
+        for column in &mut cols {
+            column.spans = vec![span(0, 4, 1)].into();
+        }
+        cols[4 * CELLS + 8].spans = vec![span(0, 6, 1)].into();
+        cols[3 * CELLS + 8].spans = neighbor.into();
+        mesh(&cols)
+    };
+    let side_color_facing_north = |mesh: &SectionMesh| {
+        mesh.solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|q| {
+                normal(q).z < 0.0
+                    && q.iter().all(|v| (v.pos[2] - 4.0).abs() < 0.01)
+                    && q.iter().any(|v| (v.pos[0] - 8.0).abs() < 0.01)
+                    && q.iter().any(|v| (v.pos[1] - 6.0).abs() < 0.01)
+            })
+            .expect("north-facing side face at (8, 4)")[0]
+            .color
+    };
+    let side_with_bridge = mesh_side_case(vec![span(0, 4, 1), span(12, 13, 1)]);
+    assert_eq!(
+        side_color_facing_north(&side_with_bridge),
+        u32::MAX,
+        "side face below a detached bridge must stay at AO 1.00"
+    );
+    let side_with_overhang = mesh_side_case(vec![span(0, 4, 1), span(6, 7, 1)]);
+    assert_eq!(
+        side_color_facing_north(&side_with_overhang) & 255,
+        224,
+        "side face touching an overhanging block at its top edge must darken"
+    );
+}

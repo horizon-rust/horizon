@@ -3179,6 +3179,10 @@ struct Shared {
     looks: std::sync::atomic::AtomicU8,
     /// A `shaders/` pack draws the terrain: `mesh::Mesher::shader_pack`.
     shader_pack: AtomicBool,
+    /// Whether Smooth Lighting is enabled: `mesh::Mesher::smooth_lighting`.
+    smooth_lighting: AtomicBool,
+    /// Whether the active shader pack requests `separateAo`: `mesh::Mesher::separate_ao`.
+    separate_ao: AtomicBool,
     /// The reduction levels `Lod::apply_detail` reads, one bit each (level
     /// `i` is a cell `2 << i` blocks wide), so the far terrain thread builds
     /// them before it sends a chunk's columns on.
@@ -3493,6 +3497,20 @@ impl Lod {
     pub fn set_shader_pack(&self, on: bool) {
         self.shared.shader_pack.store(on, Ordering::Relaxed);
     }
+    /// Tiles apply per-cell AO only when Smooth Lighting is on. A change remeshes
+    /// every active tile so a running world cannot keep the old setting's colors.
+    pub fn set_smooth_lighting(&mut self, on: bool) {
+        if self.shared.smooth_lighting.swap(on, Ordering::Relaxed) != on {
+            self.invalidate_meshes();
+        }
+    }
+    /// Tiles keep RGB clean and carry AO in alpha when `separateAo` is active.
+    /// A change remeshes every active tile so a running world cannot mix encodings.
+    pub fn set_separate_ao(&mut self, on: bool) {
+        if self.shared.separate_ao.swap(on, Ordering::Relaxed) != on {
+            self.invalidate_meshes();
+        }
+    }
     pub fn new(source: Arc<dyn LodSource>, context: Arc<WorkerContext>) -> Self {
         Self::assemble(Some(source), Some(context), true)
     }
@@ -3535,6 +3553,8 @@ impl Lod {
             approximate: AtomicBool::new(false),
             looks: Default::default(),
             shader_pack: AtomicBool::new(false),
+            smooth_lighting: AtomicBool::new(true),
+            separate_ao: AtomicBool::new(false),
             detail_widths: std::sync::atomic::AtomicU8::new(0),
             mesh_held: AtomicBool::new(false),
             near_loading: AtomicBool::new(false),
@@ -3587,6 +3607,9 @@ impl Lod {
                                 let edges = input.edges();
                                 mesher.looks = shared.looks.load(Ordering::Relaxed);
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
+                                mesher.smooth_lighting =
+                                    shared.smooth_lighting.load(Ordering::Relaxed);
+                                mesher.separate_ao = shared.separate_ao.load(Ordering::Relaxed);
                                 let mut mesh = mesher.mesh(
                                     job.key,
                                     &columns,
@@ -4025,6 +4048,16 @@ impl Lod {
         }
         self.meshed.remove(&key);
         self.unmeshed.insert(key);
+    }
+    /// Marks all currently drawn far tiles for a mesh with the latest settings.
+    /// The sampled columns and tile selection stay valid, so this avoids a costly
+    /// resample while replacing every mesh that carries the changed encoding.
+    fn invalidate_meshes(&mut self) {
+        let keys: Vec<_> = self.active.iter().copied().collect();
+        for key in keys {
+            self.mark_mesh(key);
+        }
+        self.shared.mesh_wake.notify_all();
     }
     /// The tile's selection changed: its own mesh, every selected fallback
     /// ancestor that clips around its footprint, and its face neighbours.
@@ -9938,6 +9971,28 @@ mod tests {
                 "level {level}: not sampled again on the way back"
             );
         }
+    }
+    #[test]
+    fn changing_far_lighting_settings_remeshes_active_tiles_once() {
+        let key = TileKey {
+            x: 0,
+            z: 0,
+            level: 2,
+        };
+        let mut lod = Lod::scheduler_for_test();
+        lod.active.insert(key);
+
+        lod.set_smooth_lighting(false);
+        assert!(lod.dirty.contains_key(&key));
+        lod.dirty.clear();
+        lod.set_smooth_lighting(false);
+        assert!(lod.dirty.is_empty(), "same Smooth Lighting value remeshed");
+
+        lod.set_separate_ao(true);
+        assert!(lod.dirty.contains_key(&key));
+        lod.dirty.clear();
+        lod.set_separate_ao(true);
+        assert!(lod.dirty.is_empty(), "same separateAo value remeshed");
     }
     #[test]
     fn tile_columns_preserve_spans_surface_and_shrink_heap_bytes() {
