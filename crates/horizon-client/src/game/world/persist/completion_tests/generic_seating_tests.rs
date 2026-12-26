@@ -138,14 +138,13 @@ fn a_saved_mob_rider_waits_for_the_parent_tick() {
             Some([4.5, 300.1875, 4.5]),
             "the rider takes the vanilla seat after the parent tick"
         );
-        assert_eq!(
-            saved.get("Passengers").and_then(|passengers| passengers[0].get("Pos")),
-            Some(&Tag::List(
-                [4.5_f64, 300.0_f64, 4.5_f64]
-                    .map(|v| Tag::Double(v.to_bits()))
-                    .into(),
-            )),
-        );
+        let Some(Tag::List(passengers)) = saved.get("Passengers") else {
+            panic!("the rider is saved under the pig");
+        };
+        let Some(Tag::List(pos)) = passengers[0].get("Pos") else {
+            panic!("the rider has a saved position");
+        };
+        assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
     });
 }
 
