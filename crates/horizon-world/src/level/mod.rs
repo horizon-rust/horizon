@@ -1606,6 +1606,8 @@ pub struct Behaviours {
     dynamic: HashMap<BlockStateId, crate::dynamic_support::DynamicSupport>,
     occlusion_cache: RwLock<HashMap<(i32, i32, u8), bool>>,
     growth: growth::Growth,
+    /// `quiet_shape_update`'s rows, made when world generation first asks.
+    quiet_shapes: std::sync::OnceLock<Box<[shapes::QuietShape]>>,
     /// The open world's NeoForge block data maps.
     block_maps: block_maps::Slot,
 }
