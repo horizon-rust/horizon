@@ -2069,16 +2069,14 @@ impl Game<'_> {
         CartKind::from_id(&stack.item)?;
         CartKind::from_id(&self.vehicle_item_type(stack)?)
     }
-    /// `MinecartItem.useOn`: a cart on the clicked rail. An item that makes no cart is its
-    /// FAIL there, which ends the click, so the off hand gets no turn.
+    /// `MinecartItem.useOn`: a cart on the clicked rail. Another block, or an item that makes
+    /// no cart, is its FAIL, which ends the click, so the off hand gets no turn.
     pub(super) fn place_minecart(&mut self, hit: &Hit, stack: &ItemStack) -> bool {
         if CartKind::from_id(&stack.item).is_none() {
             return false;
         }
-        let Some(rail) = self.rail(None, hit.pos[0], hit.pos[1], hit.pos[2]) else {
-            return false;
-        };
-        let Some(kind) = self.cart_item_kind(stack) else {
+        let rail = self.rail(None, hit.pos[0], hit.pos[1], hit.pos[2]);
+        let (Some(rail), Some(kind)) = (rail, self.cart_item_kind(stack)) else {
             self.use_failed = true;
             return true;
         };
