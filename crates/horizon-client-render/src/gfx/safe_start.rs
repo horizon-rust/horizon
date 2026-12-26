@@ -130,7 +130,7 @@ fn take_watchdog_with_env(
     );
     g.watchdog_api = Some(next);
     g.watchdog_driver = None;
-    if std::fs::write(&file, g.serialize()).is_ok() {
+    if horizon_core::settings_file::write(&file, &g.serialize()).is_ok() {
         let _ = std::fs::remove_file(&marker);
     }
     Some(next)
@@ -202,7 +202,7 @@ pub fn take(dir: &std::path::Path) -> Option<String> {
     );
     let mut g = Graphics::parse(&settings);
     g.safe_start = Some(loss.driver.clone());
-    if std::fs::write(&file, g.serialize()).is_ok() {
+    if horizon_core::settings_file::write(&file, &g.serialize()).is_ok() {
         let _ = std::fs::remove_file(&marker);
     }
     Some(loss.driver)

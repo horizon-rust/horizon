@@ -148,9 +148,10 @@ pub(super) fn write_potion(value: &Component, w: &mut Writer) -> Result<()> {
     else {
         return Err(Error::new("potion has no decoded value"));
     };
+    let potion = potion.and_then(ids::potion_down);
     w.bool(potion.is_some());
     if let Some(id) = potion {
-        w.varint(*id);
+        w.varint(id);
     }
     w.bool(color.is_some());
     if let Some(color) = color {
