@@ -89,7 +89,6 @@ fn johnny_target_goal() -> NearestTarget {
     NearestTarget::new(Prey::Filter(|_| true), true)
         .interval(0)
         .when(|m, _| m.extra.johnny)
-        .spare_illager_allies()
 }
 /// `Vindicator.customServerAiStep`: its navigation opens doors while a raid
 /// is at its position.

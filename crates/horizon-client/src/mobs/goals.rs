@@ -1900,25 +1900,26 @@ fn illager_spares(attacker: Species, target: &Seen) -> bool {
     ) && target.baby
         && matches!(target.species, Species::Villager | Species::WanderingTrader)
 }
-/// `LivingEntity.isAlliedTo`: scoreboard teams, plus `AbstractIllager.considersEntityAsAlly`'s
-/// data-driven illager-friends tag when the attacker is an illager.
+/// `Entity.isAlliedTo`: scoreboard teams and the two-way ally hooks used by illagers.
 fn target_is_ally(
     w: &MobWorld,
-    attacker: Who,
-    attacker_species: Species,
-    target: Who,
+    attacker_team: Option<&crate::scoreboard::Team>,
+    attacker_is_illager: bool,
+    attacker_is_illager_friend: bool,
+    target_team: Option<&crate::scoreboard::Team>,
     target_seen: Option<&Seen>,
 ) -> bool {
-    let teams = &w.teams;
-    let scoreboard_ally = teams
-        .of(attacker)
-        .is_some_and(|own| crate::scoreboard::teams_allied(Some(own), teams.of(target)));
-    let illager_ally = matches!(
-        attacker_species,
-        Species::Pillager | Species::Vindicator | Species::Evoker | Species::Illusioner
-    ) && teams.of(attacker).is_none()
-        && teams.of(target).is_none()
-        && target_seen.is_some_and(|s| w.entity_type_is("minecraft:illager_friends", &s.kind.id));
+    let scoreboard_ally =
+        attacker_team.is_some_and(|own| crate::scoreboard::teams_allied(Some(own), target_team));
+    let illager_ally = attacker_team.is_none()
+        && target_team.is_none()
+        && ((attacker_is_illager
+            && target_seen
+                .is_some_and(|s| w.entity_type_is("minecraft:illager_friends", &s.kind.id)))
+            // `Entity.isAlliedTo` asks both entities, so a data-pack illager in the
+            // friends tag is allied to a target that is itself an illager.
+            || (attacker_is_illager_friend
+                && target_seen.is_some_and(crate::mobs::llama::is_illager)));
     scoreboard_ally || illager_ally
 }
 /// `Mob.canAttackType` (`IronGolem.canAttackType`): a Ghast is never a mob's target, and a
@@ -1935,9 +1936,12 @@ pub fn target_continue(st: &mut TargetState, must_see: bool, m: &mut Mob, cx: &m
         Who::Mob(id) => cx.w.seen(id),
         Who::Player => None,
     };
-    if target_seen.is_some_and(|s| illager_spares(m.species(), s))
-        || target_is_ally(cx.w, Who::Mob(m.id), m.species(), who, target_seen)
-    {
+    if target_seen.is_some_and(|s| illager_spares(m.species(), s)) {
+        return false;
+    }
+    // `TargetGoal.canContinueToUse` drops targets on the mob's own team.
+    let own = cx.w.teams.of(Who::Mob(m.id));
+    if own.is_some() && crate::scoreboard::teams_allied(own, cx.w.teams.of(who)) {
         return false;
     }
     let Some(t) = cx.w.target_info(who) else {
@@ -2014,8 +2018,15 @@ impl Goal for NearestTarget {
                 let pos = Vec3::new(m.position.x, m.eye_y(), m.position.z);
                 let id = m.id;
                 let attacker = m.species();
+                let attacker_is_illager = matches!(
+                    attacker,
+                    Species::Pillager | Species::Vindicator | Species::Evoker | Species::Illusioner
+                );
                 let area = self.area.map(|f| f(m, range));
                 let w = cx.w;
+                let own = w.teams.of(Who::Mob(id));
+                let attacker_is_illager_friend =
+                    w.entity_type_is("minecraft:illager_friends", &m.kind.id);
                 let accepts = move |s: &Seen| {
                     s.id != id
                         && s.targetable
@@ -2023,7 +2034,6 @@ impl Goal for NearestTarget {
                         && !illager_spares(attacker, s)
                         && !refuses_attack_type(attacker, s.species)
                         && area.is_none_or(|a| s.bounds.intersects(a))
-                        && !target_is_ally(w, Who::Mob(id), attacker, Who::Mob(s.id), Some(s))
                         && match prey {
                             Prey::Species(list) | Prey::PlayerOrSpecies(list) => {
                                 list.contains(&s.species)
@@ -2040,6 +2050,14 @@ impl Goal for NearestTarget {
                             accepts(s)
                                 && m.distance_sqr(cpos) <= w.reach_sqr(s.id, m, range)
                                 && !self.beyond_sqr.is_some_and(|d| m.distance_sqr(cpos) <= d)
+                                && !target_is_ally(
+                                    w,
+                                    own,
+                                    attacker_is_illager,
+                                    attacker_is_illager_friend,
+                                    w.teams.of(Who::Mob(s.id)),
+                                    Some(s),
+                                )
                                 && m.sees(w, Who::Mob(s.id))
                         })
                     }
@@ -2048,6 +2066,14 @@ impl Goal for NearestTarget {
                         accepts(s)
                             && m.distance_sqr(cpos) <= w.reach_sqr(s.id, m, range)
                             && !self.beyond_sqr.is_some_and(|d| m.distance_sqr(cpos) <= d)
+                            && !target_is_ally(
+                                w,
+                                own,
+                                attacker_is_illager,
+                                attacker_is_illager_friend,
+                                w.teams.of(Who::Mob(s.id)),
+                                Some(s),
+                            )
                             && m.sees(w, Who::Mob(s.id))
                     }),
                 };
@@ -2181,7 +2207,20 @@ impl Goal for HurtByTarget {
             Who::Mob(id) => cx.w.seen(id),
             Who::Player => None,
         };
-        if target_is_ally(cx.w, Who::Mob(m.id), m.species(), by, target_seen) {
+        let attacker_is_illager = matches!(
+            m.species(),
+            Species::Pillager | Species::Vindicator | Species::Evoker | Species::Illusioner
+        );
+        let attacker_is_illager_friend =
+            cx.w.entity_type_is("minecraft:illager_friends", &m.kind.id);
+        if target_is_ally(
+            cx.w,
+            cx.w.teams.of(Who::Mob(m.id)),
+            attacker_is_illager,
+            attacker_is_illager_friend,
+            cx.w.teams.of(by),
+            target_seen,
+        ) {
             return false;
         }
         let Some(t) = cx.w.target_info(by) else {
