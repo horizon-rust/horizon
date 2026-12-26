@@ -5,7 +5,7 @@ use serde_json::Value;
 
 /// `effects` with the ids of its components, of the kinds of effects, requirements and numbers
 /// in them, and of the attributes, entity types and damage tags they name in full.
-pub(super) fn effects(effects: &Value) -> Value {
+pub fn effects(effects: &Value) -> Value {
     match effects {
         Value::Object(components) => components
             .iter()
@@ -96,9 +96,7 @@ fn entity(predicate: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{EffectContext, tests::sample};
     use super::*;
-    use horizon_core::random::LegacyRandom;
     use serde_json::json;
 
     #[test]
@@ -129,31 +127,5 @@ mod tests {
         });
         assert_eq!(effects(&short), long);
         assert_eq!(effects(&long), long);
-    }
-
-    /// Vanilla 26.4.1 takes the damage of a fall off in the harness group
-    /// `enchantment short names`.
-    #[test]
-    fn an_enchantment_with_short_names_has_its_effect() {
-        let cost = json!({"base": 1, "per_level_above_first": 0});
-        let guard = json!({"description": "Guard", "supported_items": "minecraft:iron_boots",
-            "weight": 1, "max_level": 1, "min_cost": cost, "max_cost": cost, "anvil_cost": 1,
-            "slots": ["armor"], "effects": {"damage_protection": [{
-                "effect": {"type": "add", "value": 5},
-                "requirements": {"type": "damage_source_properties",
-                    "predicate": {"tags": [{"id": "#is_fall", "expected": true}]}}}]}});
-        let table = sample().with_entries([("test:guard", &guard)]);
-        let table = table.unwrap().unwrap();
-        let protection = |damage_type| {
-            let ctx = EffectContext {
-                damage_type: Some(damage_type),
-                ..Default::default()
-            };
-            let mut random = LegacyRandom::new(0);
-            let part = "minecraft:damage_protection";
-            table.modify_value_with("test:guard", 1, part, &ctx, &mut random, 0.0)
-        };
-        assert_eq!(protection("minecraft:fall"), 5.0);
-        assert_eq!(protection("minecraft:lava"), 0.0);
     }
 }

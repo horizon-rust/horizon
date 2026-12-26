@@ -1831,7 +1831,7 @@ impl LootData {
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect(),
-                    effects: e["effects"].clone(),
+                    effects: crate::enchantment_ids::effects(&e["effects"]),
                 }
             })
             .collect();
@@ -7763,6 +7763,43 @@ mod damage_context_tests {
         assert_eq!(chance(&data, Some([0.5, 64.0, 0.5])), 0.75);
         assert_eq!(chance(&data, Some([0.5, 0.0, 0.5])), 0.25);
         assert_eq!(chance(&data, None), 0.25);
+    }
+
+    /// `Identifier.parse` reads an id without a namespace as Minecraft's, in the effects that
+    /// decide a mob's drops too.
+    #[test]
+    fn drop_effects_with_short_names_count() {
+        let root = std::env::temp_dir().join(format!("loot-short-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = [
+            ("items.json", r#"{"minecraft:diamond_sword": {}}"#),
+            (
+                "data/minecraft/loot_table/test.json",
+                r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+            ),
+            (
+                "data/minecraft/enchantment/test_drop.json",
+                r#"{"supported_items":"minecraft:diamond_sword","max_level":3,
+                    "slots":["mainhand"],
+                    "effects":{"prevent_equipment_drop":{},"equipment_drops":[
+                      {"effect":{"type":"add","value":0.5},"enchanted":"attacker",
+                       "requirements":{"type":"entity_properties","entity":"this",
+                         "predicate":{"entity_type":"zombie"}}}
+                    ]}}"#,
+            ),
+        ];
+        for (name, text) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let defaults = crate::item_defaults::read(&root).unwrap();
+        let data = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(chance(&data, None), 0.5);
+        let mut sword = LootStack::new("minecraft:diamond_sword");
+        sword.enchantments = vec![("minecraft:test_drop".to_owned(), 1)];
+        assert!(data.prevents_equipment_drop(&sword));
     }
 
     /// A `time_check` bound of `enchantment_level` in an equipment-drop

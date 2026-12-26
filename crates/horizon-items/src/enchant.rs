@@ -3,7 +3,6 @@
 //! rules used by the enchanting table, display names, and evaluation of the
 //! value/attribute effect components (`LevelBasedValue`, `EnchantmentValueEffect`
 //! and the loot-condition subset that enchantment requirements use).
-mod full_ids;
 mod holder_sets;
 use crate::item_data::Levels;
 use crate::items::{ItemStack, Items};
@@ -12,6 +11,7 @@ use horizon_client_core::{lang, text::Text};
 use horizon_core::identifier::full;
 use horizon_core::nbt::Tag;
 use horizon_core::random::{InvalidBound, LegacyRandom, RandomSource};
+use horizon_world::enchantment_ids;
 use horizon_world::tag_layers::TagLayers;
 use serde_json::Value;
 use std::{
@@ -422,7 +422,7 @@ fn parse_entry(
         )
         .into());
     }
-    let effects = full_ids::effects(&v["effects"]);
+    let effects = enchantment_ids::effects(&v["effects"]);
     let native_post_attack = effects["minecraft:post_attack"]
         .as_array()
         .into_iter()
@@ -591,7 +591,7 @@ impl Enchantments {
             .iter()
             .filter_map(|(id, v)| {
                 match resolve_damage_effects(
-                    &full_ids::effects(&v["effects"]),
+                    &enchantment_ids::effects(&v["effects"]),
                     DAMAGE_EFFECT_IDS.get().map_or(&[], Vec::as_slice),
                 ) {
                     Ok(Some(nodes)) => {
@@ -2641,6 +2641,32 @@ pub mod tests {
                 .contains("example:invalid")
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Vanilla 26.4.1 takes the damage of a fall off in the harness group
+    /// `enchantment short names`.
+    #[test]
+    fn an_enchantment_with_short_names_has_its_effect() {
+        let cost = json!({"base": 1, "per_level_above_first": 0});
+        let guard = json!({"description": "Guard", "supported_items": "minecraft:iron_boots",
+            "weight": 1, "max_level": 1, "min_cost": cost, "max_cost": cost, "anvil_cost": 1,
+            "slots": ["armor"], "effects": {"damage_protection": [{
+                "effect": {"type": "add", "value": 5},
+                "requirements": {"type": "damage_source_properties",
+                    "predicate": {"tags": [{"id": "#is_fall", "expected": true}]}}}]}});
+        let table = sample().with_entries([("test:guard", &guard)]);
+        let table = table.unwrap().unwrap();
+        let protection = |damage_type| {
+            let ctx = EffectContext {
+                damage_type: Some(damage_type),
+                ..Default::default()
+            };
+            let mut random = LegacyRandom::new(0);
+            let part = "minecraft:damage_protection";
+            table.modify_value_with("test:guard", 1, part, &ctx, &mut random, 0.0)
+        };
+        assert_eq!(protection("minecraft:fall"), 5.0);
+        assert_eq!(protection("minecraft:lava"), 0.0);
     }
 
     /// A small registry built from literal JSON matching the vanilla files.

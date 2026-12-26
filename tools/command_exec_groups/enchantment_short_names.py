@@ -33,6 +33,9 @@ ENCHANTMENTS = {
         {'effect': {}, 'requirements': _damage_source('#is_fire')}]}),
     'strong': _enchantment('#enchantable/armor', 'armor', {'attributes': [
         {'id': 'strong', 'attribute': 'max_health', 'amount': 6, 'operation': 'add_value'}]}),
+    'vanishing': _enchantment('#enchantable/armor', 'armor', {'prevent_equipment_drop': {}}),
+    'spoils': _enchantment('stick', 'mainhand', {'equipment_drops': [
+        {'enchanted': 'attacker', 'effect': {'type': 'add', 'value': 1}}]}),
     'volley': _enchantment('crossbow', 'hand', {
         'crossbow_charge_time': {'type': 'set', 'value': 0.125},
         'projectile_count': [{'effect': {'type': 'set', 'value': 4}}]}),
@@ -61,6 +64,21 @@ def cases(cmd, setup):
                 cmd(f'/damage {target} 10 minecraft:{damage}'),
                 cmd(f'/data get entity {target} Health 100', expect_result=health),
                 *setup(f'/tp {target} 6 -400 6', f'/kill {target}')]
+    # `prevent_equipment_drop` holds a certain drop back; the killer's `equipment_drops` makes an unlikely one certain.
+    ops += setup('/gamerule mob_drops true')
+    for name, chance, weapon, test in (
+            ('guard', '2', 'stick', 'if'), ('vanishing', '2', 'stick', 'unless'), ('guard', '0.000001', 'stick', 'unless'),
+            ('guard', '0.000001', 'stick[enchantments={"short_names:spoils":1}]', 'if')):
+        ops += [*setup(f'/item replace entity @s weapon.mainhand with minecraft:{weapon}'),
+                cmd('/summon minecraft:zombie 6.5 205 6.5 {Tags:["probe"],NoAI:1b,NoGravity:1b,drop_chances:{chest:'
+                    f'{chance}f}},equipment:{{chest:{{id:"minecraft:leather_chestplate",components:{{enchantments:'
+                    f'{{"short_names:{name}":1}}}}}}}}}}', expect_result=1),
+                {'op': 'tick', 'n': 2},
+                cmd('/damage @e[type=minecraft:zombie,tag=probe,limit=1] 1000 minecraft:player_attack by @s'),
+                {'op': 'tick', 'n': 1},
+                cmd(f'/execute {test} entity @e[type=minecraft:item,x=6.5,y=205,z=6.5,distance=..4,'
+                    'nbt={Item:{id:"minecraft:leather_chestplate"}}]', expect_result=1),
+                *setup('/kill @e[type=minecraft:item]', '/kill @e[type=minecraft:experience_orb]')]
     # A mob's armor only counts the vanilla protection enchantments in Horizon, so the player wears these.
     ops += setup('/gamemode survival @s', '/gamerule natural_health_regeneration false')
     for name, damage, health in (
