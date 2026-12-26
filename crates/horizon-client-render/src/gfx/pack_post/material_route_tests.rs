@@ -363,7 +363,11 @@ fn outline_is_four_pixels_wide(lines: &str) {
     for row in pixels.as_chunks::<{ SIZE[0] as usize }>().0 {
         let edge: String = row
             .iter()
-            .map(|p| if p[0] > 128 { 'r' } else { 'b' })
+            .map(|p| match (p[0] > 128, p[2] > 128) {
+                (true, _) => 'r',
+                (_, true) => 'b',
+                _ => '.', // no wall
+            })
             .collect();
         assert_eq!(edge, "bbbbbbrrrrbbbbbb");
     }
