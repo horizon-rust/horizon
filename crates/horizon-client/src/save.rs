@@ -4213,6 +4213,7 @@ impl SaveDir {
             outstanding: Default::default(),
             tables: OnceLock::new(),
             inactive_mod_tickets: Mutex::new(None),
+            attachments_blocked: Mutex::new(false),
             professions: Default::default(),
             poi_taken: Default::default(),
             trusted_fluid_load: false,
