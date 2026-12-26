@@ -51,6 +51,7 @@ def gui_pointer_source():
         # Only the OS position type is supplied by the fixture.
         r"""
 extern crate self as winit;
+extern crate self as horizon_client;
 pub mod dpi {
     #[derive(Clone, Copy)]
     pub struct PhysicalPosition<T> { pub x: T, pub y: T }
@@ -58,6 +59,14 @@ pub mod dpi {
     impl<T> From<(T, T)> for PhysicalPosition<T> {
         fn from((x, y): (T, T)) -> Self { Self { x, y } }
     }
+}
+pub mod window {
+    #[derive(Clone, Copy)]
+    pub enum CursorIcon { Default, Pointer, Text, NotAllowed, NsResize, EwResize, Move, Crosshair }
+}
+pub mod widgets {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Cursor { Arrow, PointingHand, Ibeam, NotAllowed, ResizeNs, ResizeEw, ResizeAll, Crosshair }
 }
 """,
         "mod horizon_client_render { pub mod hud {", _block(hud, "pub struct GuiScale {"), "} }",
@@ -173,6 +182,7 @@ impl Default for Game {
 }
 HELPER
 impl Game {
+    fn apply_native_cursor(&self, _: &Window) {}
     fn stop_mining(&mut self) { self.mining = false; }
     fn reset_inventory_clicks(&mut self) {}
     fn restore_held_keys(&mut self) {}
