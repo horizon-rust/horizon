@@ -1735,10 +1735,12 @@ impl PostEffects {
                     buffer
                 }
                 Block::Dynamic(name, buffer) => {
+                    let mut block = [0; UNIFORM_BYTES as usize];
                     if let Some(bytes) = extras.and_then(|e| e.blocks.get(name)) {
-                        let n = bytes.len().min(UNIFORM_BYTES as usize) & !3;
-                        self.uploads.buffer(encoder, buffer, 0, &bytes[..n]);
+                        let n = bytes.len().min(block.len()) & !3;
+                        block[..n].copy_from_slice(&bytes[..n]);
                     }
+                    self.uploads.buffer(encoder, buffer, 0, &block);
                     buffer
                 }
             };
@@ -2599,7 +2601,7 @@ mod tests {
             .insert(ids[1].clone(), [1.0, 0.0, 0.0, 0.0]);
         other.blocks.insert(
             "Tint".into(),
-            bytemuck::bytes_of(&[0.4f32, 0.0, 0.0, 0.0]).to_vec(),
+            bytemuck::bytes_of(&[0.4f32, 0.2, 0.0, 0.0]).to_vec(),
         );
         let [first, second] = run_views(
             &device,
@@ -2608,16 +2610,29 @@ mod tests {
             &source,
             [(&ids[..], Some(&extras)), (&ids[1..], Some(&other))],
         );
-        let [later, omitted] = run_views(
+        let mut short = Extras::default();
+        short
+            .blocks
+            .insert("Tint".into(), 0.2f32.to_le_bytes().to_vec());
+        short
+            .mod_effects
+            .insert(ids[1].clone(), [1.0, 0.0, 0.0, 0.0]);
+        extras.blocks.clear();
+        let [partial, later, omitted] = run_views(
             &device,
             &queue,
             &mut post,
             &source,
-            [(&ids[1..], Some(&extras)), (&[], Some(&extras))],
+            [
+                (&ids[1..], Some(&short)),
+                (&ids[1..], Some(&extras)),
+                (&[], Some(&extras)),
+            ],
         );
         for ((ran, px), expected) in [
             (first, [77u8, 102, 128, 255]),
-            (second, [153, 102, 153, 255]),
+            (second, [153, 153, 153, 255]),
+            (partial, [102, 102, 153, 255]),
             (later, [102, 153, 204, 255]),
         ] {
             assert!(
