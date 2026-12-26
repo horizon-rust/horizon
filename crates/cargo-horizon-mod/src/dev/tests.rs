@@ -216,6 +216,8 @@ fn assemble_run_plan_stages_native_mods_json_and_scratch_dirs() {
     write_native_project(&mod_dir, "", "");
     fs::create_dir_all(mod_dir.join("assets/greeter")).unwrap();
     fs::write(mod_dir.join("assets/greeter/test.txt"), "hello").unwrap();
+    let icon = include_bytes!("../../../horizon-theme/icons/horizon-64.png");
+    fs::write(mod_dir.join("icon.png"), icon).unwrap();
 
     let out_dir = mod_dir.join("target/out");
     fs::create_dir_all(&out_dir).unwrap();
@@ -252,6 +254,7 @@ fn assemble_run_plan_stages_native_mods_json_and_scratch_dirs() {
         "// mod root\n"
     );
     assert!(package.path.join("assets/greeter/test.txt").is_file());
+    assert_eq!(package.icon.as_ref().map(|i| i.bytes()), Some(&icon[..]));
     assert!(!package.path.join("target").exists());
 
     let record: serde_json::Value =

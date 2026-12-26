@@ -4260,9 +4260,14 @@ impl OptionsUi {
     fn mods_page(&mut self, s: &Settings, size: (f32, f32)) -> &mut crate::mods_screen::ModsScreen {
         let (w, h) = (size.0 as i32, size.1 as i32);
         let in_world = self.in_world;
-        let screen = self
-            .mods_screen
-            .get_or_insert_with(|| crate::mods_screen::ModsScreen::new(w, h, in_world, &s.mods));
+        let screen = self.mods_screen.get_or_insert_with(|| {
+            let mut screen = crate::mods_screen::ModsScreen::new(w, h, in_world, &s.mods);
+            let vanilla = self.pack_infos.iter().find(|p| p.id == "vanilla");
+            screen.set_icon("minecraft", vanilla.and_then(|p| p.icon.clone()));
+            let horizon = crate::window::icon_png().and_then(crate::pack_screen::load_icon);
+            screen.set_icon("horizon", horizon);
+            screen
+        });
         if screen.width != w || screen.height != h {
             screen.resize(w, h);
         }
