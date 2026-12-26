@@ -430,7 +430,7 @@ fn initial_recipes_use_the_owning_loads_conditions() {
         .into(),
         || {
             let mods = ModsState::default();
-            let conditions = world_rest::initial_conditions(root, &mods).unwrap();
+            let conditions = world_rest::initial_conditions(root, Some(&mods)).unwrap();
             let base = PackOverlay::new(&files);
             let overlay = conditions.recipe_overlay(&base);
             let invalid = invalid_files(root, &overlay, |_| true, |_, _| Ok(())).unwrap();
@@ -444,7 +444,7 @@ fn initial_recipes_use_the_owning_loads_conditions() {
             };
             assert_eq!(ids(&overlay), ["testmod:plain", "testmod:yes"]);
             assert!(mod_api::__private::set_mod_enabled("testmod", false));
-            let next = world_rest::initial_conditions(root, &mods).unwrap();
+            let next = world_rest::initial_conditions(root, Some(&mods)).unwrap();
             let disabled = next.recipe_overlay(&base);
             assert_eq!(ids(&disabled), ["testmod:plain"]);
             assert_eq!(ids(&overlay), ["testmod:plain", "testmod:yes"]);
@@ -457,6 +457,40 @@ fn initial_recipes_use_the_owning_loads_conditions() {
             let errors = invalid_files(root, &unknown, |_| true, |_, _| Ok(())).unwrap();
             assert_eq!(errors.len(), 1);
             assert!(errors[0].1.contains("testmod:missing"));
+        },
+    );
+}
+
+#[test]
+fn prepared_root_without_an_owner_does_not_repeat_registration() {
+    use crate::game::{mods::ModsState, world_rest};
+
+    struct Counter(Arc<AtomicUsize>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Counter {
+        fn register_load_conditions(
+            &self,
+            _: &RegistrationContext,
+            _: &mut RegisterLoadConditionsEvent<'_>,
+        ) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new("testmod", Box::new(Counter(calls.clone())))].into(),
+        || {
+            let owner = ModsState::default();
+            for _ in 0..2 {
+                world_rest::initial_conditions(scratch.path(), None).unwrap();
+                assert_eq!(calls.load(Ordering::SeqCst), 0);
+            }
+            world_rest::initial_conditions(scratch.path(), Some(&owner)).unwrap();
+            world_rest::initial_conditions(scratch.path(), None).unwrap();
+            world_rest::initial_conditions(scratch.path(), Some(&owner)).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
         },
     );
 }

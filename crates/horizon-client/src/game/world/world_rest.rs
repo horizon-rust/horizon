@@ -54,13 +54,16 @@ impl InitialConditions {
 
 pub(super) fn initial_conditions(
     root: &std::path::Path,
-    mods: &mods::ModsState,
+    mods: Option<&mods::ModsState>,
 ) -> Result<InitialConditions> {
     let inventory = horizon_mod_package::enabled::EnabledMods::read(root)?;
-    Ok(InitialConditions {
-        tables: horizon_world::conditions::LoadConditions::new(inventory.server_ids()),
-        recipes: load_conditions::conditions_for_mods(mods, &inventory, None)?,
-    })
+    let tables = horizon_world::conditions::LoadConditions::new(inventory.server_ids());
+    let recipes = match mods {
+        Some(owner) => load_conditions::conditions_for_mods(owner, &inventory, None)?,
+        // A prepared root alone has no registration lifetime. Keep inventory-only lookup.
+        None => tables.clone(),
+    };
+    Ok(InitialConditions { tables, recipes })
 }
 
 pub(super) fn load_world_rest(

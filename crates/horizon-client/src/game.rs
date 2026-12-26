@@ -13069,7 +13069,7 @@ pub(crate) fn run_with(
     let prepared = selected_root.prepared().to_path_buf();
     let mut loaded = resource_load::load_resources_with_source(
         selected_root,
-        &options.mods,
+        Some(&options.mods),
         pack_finders::data_packs(&options.mods),
         world.as_deref(),
         &vanilla_root,

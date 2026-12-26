@@ -631,7 +631,7 @@ pub(super) fn load_resources(
 ) -> Result<Loaded> {
     load_resources_with_source(
         resolved,
-        &mods::ModsState::default(),
+        None,
         additional_data,
         launch_world,
         vanilla_root,
@@ -683,7 +683,7 @@ fn persistent_registry_namespaces<'a>(
 /// the launch opens, whose data is preloaded meanwhile.
 pub(super) fn load_resources_with_source(
     mut resolved: horizon_assets::resource_source::ResourceRoot,
-    mod_sources: &mods::ModsState,
+    mod_sources: Option<&mods::ModsState>,
     additional_data: Vec<Arc<horizon_client::datapack::DataPack>>,
     launch_world: Option<&str>,
     vanilla_root: &std::path::Path,
@@ -1192,7 +1192,7 @@ pub(super) fn prepare_caches(
             .or_else(|_| mods::content_root(&vanilla_root, &options.mods))?;
     let loaded = load_resources_with_source(
         selected_root,
-        &options.mods,
+        Some(&options.mods),
         pack_finders::data_packs(&options.mods),
         None,
         &vanilla_root,
