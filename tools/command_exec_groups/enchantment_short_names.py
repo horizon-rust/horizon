@@ -80,7 +80,7 @@ def cases(cmd, setup):
                     'nbt={Item:{id:"minecraft:leather_chestplate"}}]', expect_result=1),
                 *setup('/kill @e[type=minecraft:item]', '/kill @e[type=minecraft:experience_orb]')]
     # A mob's armor only counts the vanilla protection enchantments in Horizon, so the player wears these.
-    ops += setup('/gamemode survival @s', '/gamerule natural_health_regeneration false')
+    ops += setup('/gamerule mob_drops false', '/gamemode survival @s', '/gamerule natural_health_regeneration false')
     for name, damage, health in (
             ('guard', 'fall', 1400), ('guard', 'generic', 1000), ('chain', 'generic', 1480),
             ('player_guard', 'generic', 1400), ('husk_guard', 'generic', 1000)):
