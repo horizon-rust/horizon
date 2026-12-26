@@ -216,7 +216,8 @@ fn assemble_run_plan_stages_native_mods_json_and_scratch_dirs() {
     write_native_project(&mod_dir, "", "");
     fs::create_dir_all(mod_dir.join("assets/greeter")).unwrap();
     fs::write(mod_dir.join("assets/greeter/test.txt"), "hello").unwrap();
-    let icon = include_bytes!("../../../horizon-theme/icons/horizon-64.png");
+    // The smallest valid icon: one pixel.
+    let icon = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\xdac`\0\0\0\x02\0\x01\xe5'\xde\xfc\0\0\0\0IEND\xaeB`\x82";
     fs::write(mod_dir.join("icon.png"), icon).unwrap();
 
     let out_dir = mod_dir.join("target/out");

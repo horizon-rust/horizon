@@ -1701,7 +1701,7 @@ pub(super) fn list_menu_mods(
             native: Some(NativePage::default()),
         });
     }
-    super::mods::list_not_built(&dir.join(NATIVE_DIR), native.built(), mods);
+    super::mods::not_built(&dir.join(NATIVE_DIR), native.built(), mods);
 }
 
 #[cfg(test)]

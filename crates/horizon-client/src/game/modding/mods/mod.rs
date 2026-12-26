@@ -1824,7 +1824,7 @@ fn live_switch_of(
 
 /// Lists the native mods installed in `dir` but not compiled into this executable, each with a
 /// row saying so.
-pub(super) fn list_not_built(
+pub(super) fn not_built(
     dir: &std::path::Path,
     built: &[mod_api::__private::native::BuiltMod],
     mods: &mut mod_list::ModList,
@@ -2033,7 +2033,7 @@ impl Game<'_> {
         }
 
         let native_dir = Self::game_dir().join(mod_list::NATIVE_DIR);
-        list_not_built(&native_dir, built, &mut self.settings.mods);
+        not_built(&native_dir, built, &mut self.settings.mods);
         self.mods.report_refusals(&mut self.settings.mods.installed);
         self.settings
             .mods
@@ -3252,8 +3252,8 @@ mod tests {
         );
     }
 
-    /// Any valid icon.
-    const ICON: &[u8] = include_bytes!("../../../../../horizon-theme/icons/horizon-64.png");
+    /// The smallest valid icon: one pixel.
+    const ICON: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\xdac`\0\0\0\x02\0\x01\xe5'\xde\xfc\0\0\0\0IEND\xaeB`\x82";
 
     fn hmod(dir: &std::path::Path, id: &str) {
         let manifest = format!(
@@ -3707,7 +3707,7 @@ mod tests {
                 installed,
                 ..Default::default()
             };
-            list_not_built(dir, built, &mut mods);
+            not_built(dir, built, &mut mods);
             mods
         };
         let mods = list(&f.0, &[], Vec::new());
