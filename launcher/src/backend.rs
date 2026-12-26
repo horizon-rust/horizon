@@ -8999,7 +8999,11 @@ pub fn {f}("
                 &manifest.to_string(),
             );
             for name in REQUIRED_RUNTIME_REPORTS {
-                write(tag, &format!(".local/horizon-client/{minecraft}/{name}"), "{}");
+                write(
+                    tag,
+                    &format!(".local/horizon-client/{minecraft}/{name}"),
+                    "{}",
+                );
             }
             write(
                 tag,
