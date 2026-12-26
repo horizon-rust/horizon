@@ -101,7 +101,8 @@ pub struct TickFilter {
     pub requires_on_fire: bool,
     pub requires_vehicle: bool,
     pub requires_effects: bool,
-    /// Bitmask over `[mainhand, offhand, head, chest, legs, feet]`.
+    /// Bitmask over `[mainhand, offhand, head, chest, legs, feet]`: the slots that must hold an
+    /// item.
     pub requires_equipment_mask: u8,
     pub requires_location_block: Option<String>,
 }
@@ -1249,10 +1250,13 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
     {
         return false;
     }
-    if let Some(d) = keyed(comps, "minecraft:damage").and_then(Value::as_u64)
-        && u64::from(it.damage) != d
-    {
-        return false;
+    if let Some(d) = keyed(comps, "minecraft:damage").and_then(Value::as_u64) {
+        // Only a stack that takes damage has the component: an empty slot and a stone have none.
+        let known = it.count == 0 || it.prototype.is_some();
+        let lacks = known && it.damage == 0 && it.component("minecraft:damage").is_none();
+        if lacks || u64::from(it.damage) != d {
+            return false;
+        }
     }
     // `DataComponentExactPredicate.test`: every other listed component equals
     // the stack's, both read the way a `set_components` patch is.
@@ -2225,7 +2229,7 @@ fn collect_entity_filter(predicate: &Value, filter: &mut TickFilter) {
             "minecraft:equipment" => {
                 const SLOTS: [&str; 6] = ["mainhand", "offhand", "head", "chest", "legs", "feet"];
                 for (bit, slot) in SLOTS.iter().enumerate() {
-                    if !p[*slot].is_null() {
+                    if !p[*slot].is_null() && !may_match_empty(&p[*slot]) {
                         filter.requires_equipment_mask |= 1 << bit;
                     }
                 }
@@ -2240,6 +2244,21 @@ fn collect_entity_filter(predicate: &Value, filter: &mut TickFilter) {
             _ => {}
         }
     }
+}
+
+/// Whether the `ItemPredicate` `p` may match `ItemStack.EMPTY`: it takes a count of 0 and names no
+/// `items`, or air among them (any tag may hold it).
+fn may_match_empty(p: &Value) -> bool {
+    let air = |id: &Value| {
+        id.as_str()
+            .is_some_and(|id| id.starts_with('#') || full(id) == "minecraft:air")
+    };
+    range_i(&p["count"], 0)
+        && match &p["items"] {
+            Value::Null => true,
+            Value::Array(ids) => ids.iter().any(air),
+            id => air(id),
+        }
 }
 
 fn has_string_reference(v: &Value) -> bool {

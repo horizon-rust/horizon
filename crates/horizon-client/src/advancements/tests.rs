@@ -1019,7 +1019,10 @@ fn item_damage_predicate_reads_durability_and_needs_the_component() {
     };
     let sword = json!({"minecraft:max_damage": 250, "minecraft:damage": 0});
     let new = view(json!({}), sword.clone());
-    let worn = view(json!({"minecraft:damage": 200}), sword);
+    let worn = ItemView {
+        damage: 200,
+        ..view(json!({"minecraft:damage": 200}), sword)
+    };
     let stone = view(json!({}), json!({"minecraft:max_stack_size": 64}));
     let test = |p: serde_json::Value, it| item(&json!({"predicates": {"damage": p}}), it, &Flat);
     assert!(test(json!({"durability": 250}), &new));
@@ -1031,6 +1034,14 @@ fn item_damage_predicate_reads_durability_and_needs_the_component() {
         !test(json!({"damage": {"max": 3}}), &stone),
         "stone takes no damage"
     );
+    let exact = |damage: u32, it| item(&json!({"components": {"damage": damage}}), it, &Flat);
+    assert!(exact(0, &new) && exact(200, &worn));
+    assert!(!exact(1, &new) && !exact(0, &worn));
+    let empty = ItemView {
+        id: "minecraft:air".into(),
+        ..Default::default()
+    };
+    assert!(!exact(0, &stone) && !exact(0, &empty));
 }
 /// `PassengerPredicate.matches`: ride_a_boat_with_a_goat's vehicle holds a goat.
 #[test]
@@ -3040,7 +3051,6 @@ fn unsupported_chance_shapes_keep_prior_false_without_a_draw() {
 #[cfg(test)]
 mod movement_model_tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn added_model_movement_units_exact_bounds_and_squared_bounds() {
@@ -3494,4 +3504,33 @@ fn an_endless_predicate_chain_is_refused() {
     let holds = |id: &str| conditions(&Value::String(id.into()), &ctx, &world);
     assert!(holds("minecraft:99900"));
     assert!(!holds("minecraft:0"));
+}
+
+/// `ItemPredicate.test` passes `ItemStack.EMPTY` for a count of 0: a `tick` criterion that asks for
+/// it is not skipped while the slot is empty.
+#[test]
+fn a_tick_filter_keeps_criteria_that_ask_for_an_empty_slot() {
+    let mask = |item: &Value| {
+        let mut filter = TickFilter::default();
+        collect_tick_player_filter(&json!({"equipment": {"mainhand": item}}), &mut filter);
+        filter.requires_equipment_mask
+    };
+    for item in [
+        json!({}),
+        json!({"count": 0}),
+        json!({"count": {"max": 0}}),
+        json!({"items": "air"}),
+        json!({"items": ["minecraft:stick", "minecraft:air"]}),
+        json!({"items": "#probe:any"}),
+    ] {
+        assert_eq!(mask(&item), 0, "{item}");
+    }
+    for item in [
+        json!({"count": {"min": 1}}),
+        json!({"items": "minecraft:stick"}),
+        json!({"items": ["minecraft:stick", "minecraft:stone"]}),
+        json!({"items": "minecraft:air", "count": 1}),
+    ] {
+        assert_eq!(mask(&item), 1, "{item}");
+    }
 }

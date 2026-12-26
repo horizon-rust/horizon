@@ -1422,7 +1422,7 @@ impl Game<'_> {
             Value::Array(_) => modifier.elements().fold(stack, |s, f| {
                 self.apply_item_modifier(f, s, rng, this, origin, depth + 1)
             }),
-            Value::String(id) => match self.fns.store.item_modifiers.get(id).cloned() {
+            Value::String(id) => match self.fns.store.item_modifiers.get(&*full(id)).cloned() {
                 Some(f) => self.apply_item_modifier(
                     ItemModifier {
                         json: &f,
@@ -1612,7 +1612,7 @@ impl Game<'_> {
                             std::sync::Arc::make_mut(
                                 stack.extra.get_or_insert_with(Default::default),
                             )
-                            .potion = Some(p.into());
+                            .potion = Some(full(p).into());
                         }
                     }
                     "minecraft:set_lore" => {
@@ -1768,11 +1768,7 @@ impl Game<'_> {
                 .map_err(|e| err("argument.nbt.invalid", &[&e]))?;
             return Ok((horizon_client::scoreboard::tag_to_json(&tag), Some(tag)));
         }
-        let id = if raw.contains(':') {
-            raw
-        } else {
-            format!("minecraft:{raw}")
-        };
+        let id = horizon_core::identifier::full(&raw).into_owned();
         self.fns
             .store
             .item_modifiers
