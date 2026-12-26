@@ -741,7 +741,7 @@ mod tests {
         ];
         for (run, clock) in clocks.into_iter().enumerate() {
             let mut exporter = folder.start_at(clock);
-            let mut store = CaseStore::numbered_by_time(clock, exporter.last_case_id());
+            let mut store = CaseStore::numbered_from(clock(), exporter.last_case_id());
             for player in 0..3u128 {
                 let player_id = run as u128 * 10 + player;
                 let ctx = FlagContext {
