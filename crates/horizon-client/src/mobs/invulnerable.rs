@@ -99,15 +99,19 @@ impl Mob {
             None => None,
         };
         let is_direct = hurt.causing == hurt.direct;
+        let projectile = attack
+            .projectile_entity
+            .filter(|_| hurt.direct != 0 && attack.projectile == Some(hurt.direct))
+            .map(|(kind, _)| kind);
         crate::enchant::EffectContext {
             items: Some(items),
             damage_type: Some(hurt.damage_type),
             is_direct,
             this: Some(&self.kind.id),
             attacker,
-            // A projectile's own type is not known here; the attacker is the
-            // direct one of a melee blow.
-            direct_attacker: attacker.filter(|_| is_direct),
+            this_motion: Some((self.fall_distance, self.extra.fall_flying)),
+            // The projectile that hit, or the attacker of a melee blow.
+            direct_attacker: projectile.or(attacker.filter(|_| is_direct)),
             origin: Some([self.position.x, self.position.y, self.position.z]),
             ..Default::default()
         }
@@ -328,6 +332,99 @@ mod tests {
                 (taken - left).abs() < 1e-5,
                 "{id} {enchantment_level} in slot {slot} against {kind:?} let {taken} through"
             );
+        }
+    }
+
+    /// `Enchantment.damageContext`: a requirement can ask whether the mob glides and which
+    /// projectile hit it, so its opposite does not hold by accident.
+    #[test]
+    fn protection_requirements_see_the_mobs_flight_and_the_projectile() {
+        let guard = |requirements: serde_json::Value| {
+            serde_json::json!({
+                "slots": ["armor"],
+                "effects": {"minecraft:damage_protection": [{
+                    "effect": {"type": "minecraft:add", "value": 10},
+                    "requirements": requirements
+                }]}
+            })
+        };
+        let grounded = serde_json::json!({
+            "type": "minecraft:entity_properties", "entity": "this",
+            "predicate": {"minecraft:flags": {"is_flying": false}}
+        });
+        let by_arrow = serde_json::json!({
+            "type": "minecraft:damage_source_properties",
+            "predicate": {"direct_entity": {"minecraft:entity_type": "minecraft:arrow"}}
+        });
+        let not = |term: &serde_json::Value| {
+            guard(serde_json::json!({"type": "minecraft:inverted", "term": term}))
+        };
+        let mut items = crate::items::Items::empty();
+        items.enchantments = Arc::new(
+            crate::enchant::Enchantments::default()
+                .with_entries([
+                    ("test:grounded", &guard(grounded.clone())),
+                    ("test:not_grounded", &not(&grounded)),
+                    ("test:by_arrow", &guard(by_arrow.clone())),
+                    ("test:not_by_arrow", &not(&by_arrow)),
+                ])
+                .unwrap()
+                .unwrap(),
+        );
+        let arrow = Attack {
+            projectile: Some(7),
+            projectile_entity: Some(("minecraft:arrow", [0.0; 3])),
+            ..Attack::default()
+        };
+        let mut level = crate::health::TestLevel::new(0);
+        for (id, kind, left) in [
+            ("test:grounded", DamageKind::Generic, 0.6),
+            ("test:not_grounded", DamageKind::Generic, 1.0),
+            ("test:by_arrow", DamageKind::Arrow, 0.6),
+            ("test:not_by_arrow", DamageKind::Arrow, 1.0),
+            // This source has no direct entity, even while the arrow is known.
+            ("test:by_arrow", DamageKind::Generic, 1.0),
+            ("test:not_by_arrow", DamageKind::Generic, 0.6),
+        ] {
+            let mut mob = zombie();
+            let mut stack = crate::items::ItemStack::new("minecraft:stick", 1);
+            stack.data_mut().enchantments = vec![(Arc::from(id), 1)];
+            crate::mobs::finalize::set_item_stack(&mut mob, crate::mobs::finalize::CHEST, stack);
+            let health = mob.health;
+            let mut level = level.level_with(&items).attacked_by(&arrow);
+            assert!(mob.damage(&mut level, 1.0, Damage::of(kind)));
+            let taken = health - mob.health;
+            assert!(
+                (taken - left).abs() < 1e-5,
+                "{id} against {kind:?} let {taken} through"
+            );
+        }
+    }
+
+    /// A hit that skips the enchantment step (`#bypasses_effects`, `#bypasses_enchantments`)
+    /// skips what a hook adds to that step too.
+    #[test]
+    fn a_hooks_enchantment_reduction_needs_the_enchantment_step() {
+        use horizon_world::living_damage::{Reduction, ReductionChange};
+        let hooks = crate::health::DamageHooks {
+            incoming: Some(|_, _, _, container| {
+                container
+                    .add_reduction_modifier(Reduction::Enchantments, ReductionChange::Add(0.4));
+                false
+            }),
+            ..crate::health::DamageHooks::NONE
+        };
+        let mut level = crate::health::TestLevel::with_hooks(0, hooks);
+        for (kind, left) in [
+            (DamageKind::Generic, 0.6),
+            (DamageKind::Starve, 1.0),
+            (DamageKind::SonicBoom, 1.0),
+        ] {
+            let mut mob = zombie();
+            let health = mob.health;
+            assert!(mob.damage(&mut level.level(), 1.0, Damage::of(kind)));
+            let taken = health - mob.health;
+            assert!((taken - left).abs() < 1e-5, "{kind:?} let {taken} through");
         }
     }
 }

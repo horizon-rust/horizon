@@ -30,6 +30,10 @@ def _above(y):
 
 _FIRE = {'type': 'minecraft:damage_source_properties', 'predicate': {
     'tags': [{'expected': True, 'id': '#minecraft:is_fire'}]}}
+_GROUNDED = {'type': 'minecraft:entity_properties', 'entity': 'this',
+             'predicate': {'minecraft:flags': {'is_flying': False}}}
+_BY_ARROW = {'type': 'minecraft:damage_source_properties', 'predicate': {
+    'direct_entity': {'minecraft:entity_type': 'minecraft:arrow'}}}
 _MULTIPLY = {'type': 'minecraft:multiply', 'factor': 3}
 
 ENCHANTMENTS = {
@@ -48,6 +52,10 @@ ENCHANTMENTS = {
     'high': _enchantment('armor', (_add(10), _above(200))),
     'higher': _enchantment('armor', (_add(10), _above(210))),
     'always': _enchantment('armor', (_add(10), {'type': 'minecraft:random_chance', 'chance': 1})),
+    'grounded': _enchantment('armor', (_add(10), _GROUNDED)),
+    'not_grounded': _enchantment('armor', (_add(10), {'type': 'minecraft:inverted', 'term': _GROUNDED})),
+    'by_arrow': _enchantment('armor', (_add(10), _BY_ARROW)),
+    'not_by_arrow': _enchantment('armor', (_add(10), {'type': 'minecraft:inverted', 'term': _BY_ARROW})),
     'never': _enchantment('armor', (_add(10), {'type': 'minecraft:random_chance', 'chance': 0})),
 }
 
@@ -70,7 +78,8 @@ def cases(cmd, setup):
     20 points, off 10 damage that skips the armor of a mob with 20 health.
     A husk, because a zombie burns in daylight."""
     chest = 'leather_chestplate'
-    ops = []
+    arrow = '@e[type=minecraft:arrow,tag=shot,limit=1]'
+    ops = [cmd('/summon minecraft:arrow 2.5 230 2.5 {Tags:["shot"],NoGravity:1b}', expect_result=1)]
     for kind, equipment, damage, health in (
             # The level, the cap, a value effect of several, and pieces that share one value from the feet up.
             ('husk', [('chest', {}, chest)], 'generic', 1000),
@@ -104,6 +113,11 @@ def cases(cmd, setup):
             ('husk', [('chest', {'player_hit': 1}, chest)], 'magic', 1000),
             ('husk', [('chest', {'high': 1}, chest)], 'generic', 1400),
             ('husk', [('chest', {'higher': 1}, chest)], 'generic', 1000),
+            ('husk', [('chest', {'grounded': 1}, chest)], 'generic', 1400),
+            ('husk', [('chest', {'not_grounded': 1}, chest)], 'generic', 1000),
+            ('husk', [('chest', {'by_arrow': 1}, chest)], f'generic by {arrow}', 1400),
+            ('husk', [('chest', {'not_by_arrow': 1}, chest)], f'generic by {arrow}', 1000),
+            ('husk', [('chest', {'not_by_arrow': 1}, chest)], 'generic', 1400),
             ('husk', [('chest', {'always': 1}, chest)], 'generic', 1400),
             ('husk', [('chest', {'never': 1}, chest)], 'generic', 1000)):
         target = f'@e[type=minecraft:{kind},tag=probe,limit=1]'
@@ -114,4 +128,4 @@ def cases(cmd, setup):
                 cmd(f'/damage {target} 10 minecraft:{damage}'),
                 cmd(f'/data get entity {target} Health 100', expect_result=health),
                 *setup(f'/tp {target} 6 -400 6', f'/kill {target}')]
-    return ops
+    return [*ops, *setup(f'/kill {arrow}')]

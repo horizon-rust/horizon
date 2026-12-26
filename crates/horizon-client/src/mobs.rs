@@ -5045,8 +5045,9 @@ impl Mob {
         // ... then, with damage left and outside `#bypasses_enchantments` (a
         // warden's sonic boom), CombatRules.getDamageAfterMagicAbsorb's
         // enchantment protection (#11308), which `#bypasses_effects` skips too.
-        let enchanted = amount > 0.0 && !source.kind.bypasses_enchantments();
-        if enchanted && !source.kind.bypasses_effects() {
+        let enchanted =
+            amount > 0.0 && !source.kind.bypasses_enchantments() && !source.kind.bypasses_effects();
+        if enchanted {
             let epf = match level.tags() {
                 Some(items) => {
                     let attack = level.attack();
