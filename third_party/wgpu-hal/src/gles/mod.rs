@@ -152,7 +152,7 @@ unsafe fn load_glow(
 }
 
 /// Horizon patch: desktop GL core versions to ask for, newest first.
-#[cfg(all(not(webgl), native))]
+#[cfg(not(webgl))]
 const GL_VERSIONS: [(i32, i32); 8] = [
     (4, 6),
     (4, 5),
