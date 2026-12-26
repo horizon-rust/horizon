@@ -220,6 +220,9 @@ use {
 
 /// A frame's finished meshes up to this many upload at once, unqueued.
 const AUTO_UPLOADS_AT_ONCE: usize = 8;
+/// Limit automatic replacements of already drawn terrain, never a section’s first mesh.
+/// A section larger than this still uploads by itself so the queue always makes progress.
+const AUTO_UPLOAD_BYTES: u64 = 4 << 20;
 #[cfg(test)]
 thread_local! {
     /// A test sets this to run `Game::with_level_at_class` as plain `with_level`, the reference its

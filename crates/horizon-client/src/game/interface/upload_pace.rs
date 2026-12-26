@@ -27,6 +27,9 @@ const BACKLOG_STEP: usize = 256;
 #[derive(Default)]
 pub struct UploadPace {
     frame: Option<Duration>,
+    /// All queued uploads had a resident section when enqueued. A mixed queue keeps
+    /// its existing time budget until drained so first meshes never hit the byte cap.
+    pub replacements_only: bool,
 }
 
 impl UploadPace {

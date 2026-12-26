@@ -72,6 +72,47 @@ fn prune_server_lod_decoded_periodically(save: &SaveDir, levels: &levels::Levels
     }
 }
 
+/// Keep the first mesh eligible even when it alone exceeds the frame's byte budget.
+fn next_upload(
+    pending: &mut horizon_client::streaming::PendingUploads,
+    budget: u64,
+    bytes: &mut u64,
+) -> Option<((i32, i32, i32), horizon_client::mesher::SectionMesh)> {
+    let (_, mesh) = pending.peek_nearest()?;
+    let total = bytes.saturating_add(horizon_client::streaming::upload_mesh_bytes(mesh));
+    if budget > 0 && *bytes > 0 && total > budget {
+        return None;
+    }
+    *bytes = total;
+    pending.pop_nearest()
+}
+
+#[test]
+fn a_dense_replacement_burst_drains_even_with_an_oversized_mesh() {
+    use horizon_client::{mesher::SectionMesh, streaming::PendingUploads};
+    let mut pending = PendingUploads::new();
+    let uploads = (0..17)
+        .map(|x| {
+            // Sixteen 1.5 MiB meshes, then one 6 MiB mesh.
+            let records = if x == 16 { 262_144 } else { 65_536 };
+            let mut mesh = SectionMesh::default();
+            mesh.packed.resize(records, [0; 6]);
+            ((x, 0, 0), mesh)
+        })
+        .collect();
+    pending.push_batch(uploads, |_| true, ((0, 0), 0), false, &mut Vec::new());
+    let mut seen = Vec::new();
+    for frame in 0..9 {
+        let mut bytes = 0;
+        while let Some(((x, _, _), _)) = next_upload(&mut pending, AUTO_UPLOAD_BYTES, &mut bytes) {
+            seen.push(x);
+        }
+        assert_eq!(bytes, if frame == 8 { 6 << 20 } else { 3 << 20 });
+    }
+    assert!(pending.is_empty());
+    assert_eq!(seen, (0..17).collect::<Vec<_>>());
+}
+
 /// Meshes a streaming commit hands to the presentation phase.
 type Uploads = Vec<((i32, i32, i32), horizon_client::mesher::SectionMesh)>;
 
@@ -936,9 +977,22 @@ impl Game<'_> {
         if let Some(renderer) = self.renderer.as_mut() {
             let g = &self.settings.horizon;
             let budgeted = g.chunk_updates > 0 || g.upload_budget_kib > 0;
-            // The meshes, once copied, are freed by a worker (`Streaming::free`).
-            if !budgeted && self.pending_uploads.is_empty() && uploads.len() <= AUTO_UPLOADS_AT_ONCE
-            {
+            let pending = &mut self.pending_uploads;
+            let small = !budgeted && uploads.len() <= AUTO_UPLOADS_AT_ONCE;
+            // Keep the unqueued path for ordinary frames without probing the resident set.
+            let direct = small && pending.is_empty();
+            let behind_replacements = !pending.is_empty() && self.upload_pace.replacements_only;
+            let replacements_only = !budgeted
+                && !arriving
+                && (pending.is_empty() || behind_replacements)
+                && (!direct
+                    || uploads
+                        .iter()
+                        .map(|(_, mesh)| horizon_client::streaming::upload_mesh_bytes(mesh))
+                        .fold(0u64, u64::saturating_add)
+                        > AUTO_UPLOAD_BYTES)
+                && uploads.iter().all(|(key, _)| renderer.has_section(*key));
+            if direct && !replacements_only {
                 horizon_client::spans::time("upload", || {
                     for (key, mesh) in &uploads {
                         renderer.upload(*key, mesh);
@@ -950,7 +1004,6 @@ impl Game<'_> {
                 // sections go first, the rest wait for later frames; a newer
                 // mesh of a waiting section replaces it, and sections of
                 // chunks no longer loaded are dropped.
-                let pending = &mut self.pending_uploads;
                 let chunks = &self.world.chunks;
                 let mut spent = Vec::new();
                 let centre = self.streaming.center;
@@ -960,15 +1013,33 @@ impl Game<'_> {
                     .player
                     .as_ref()
                     .map_or(4, |p| ((p.position.y - bottom) / 16.0).floor() as i32);
+                // A burst of replacements can leave a queue where the next small batch
+                // would otherwise upload immediately. Let its first meshes pass and discard
+                // older queued versions of the same keys before draining the rest.
+                let bypass = small && behind_replacements && !replacements_only;
+                let uploads = if bypass {
+                    pending.remove_keys(uploads.iter().map(|(key, _)| *key), &mut spent);
+                    for (key, mesh) in &uploads {
+                        renderer.upload(*key, mesh);
+                    }
+                    self.streaming.free(uploads);
+                    Vec::new()
+                } else {
+                    uploads
+                };
+                self.upload_pace.replacements_only = replacements_only || bypass;
                 pending.push_batch_for_chunks(uploads, chunks, (centre, cam_y), &mut spent);
                 let (limit, budget) = if budgeted {
                     (
                         g.chunk_updates as usize,
                         u64::from(g.upload_budget_kib) * 1024,
                     )
+                } else if replacements_only {
+                    (0, AUTO_UPLOAD_BYTES)
                 } else {
                     (0, 0)
                 };
+                let discarded = spent.len();
                 let (mut count, mut bytes) = (0, 0u64);
                 // Without the player's budgets, uploads stop once they took this
                 // frame's share (`UploadPace::budget`: a quarter of the recent frame
@@ -979,23 +1050,19 @@ impl Game<'_> {
                 let upload_span = horizon_client::spans::guard("upload_queue");
                 while !pending.is_empty() {
                     if (limit > 0 && count >= limit)
-                        || auto.is_some_and(|time| !spent.is_empty() && started.elapsed() >= time)
+                        || auto.is_some_and(|time| {
+                            spent.len() > discarded && started.elapsed() >= time
+                        })
                     {
                         break;
                     }
-                    let Some((_, mesh)) = pending.peek_nearest() else {
+                    let Some((key, mesh)) = next_upload(pending, budget, &mut bytes) else {
                         break;
                     };
-                    let size = horizon_client::streaming::upload_mesh_bytes(mesh);
-                    if budget > 0 && bytes > 0 && bytes + size > budget {
-                        break;
-                    }
-                    let (key, mesh) = pending.pop_nearest().expect("checked above");
                     renderer.upload(key, &mesh);
                     // A deferred section uploads nothing: not a chunk update.
                     count += usize::from(!mesh.deferred);
                     spent.push((key, mesh));
-                    bytes += size;
                 }
                 drop(upload_span);
                 self.streaming.free(spent);
