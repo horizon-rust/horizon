@@ -685,10 +685,17 @@ impl crate::BoolGameRuleKey {
     #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn from_slot(slot: u32) -> Result<Self, &'static str> {
         let known = crate::parts::registration_membership(
-            crate::parts::RegistrationKeyKind::GameRule,
+            crate::parts::RegistrationKeyKind::GameRule(
+                horizon_mod_runtime::registry_keys::GameRuleKind::Bool,
+            ),
             slot,
         )
-        .unwrap_or_else(|| crate::parts::requested_keys().game_rules.id(slot).is_some());
+        .unwrap_or_else(|| {
+            crate::parts::requested_keys().is_game_rule(
+                slot,
+                horizon_mod_runtime::registry_keys::GameRuleKind::Bool,
+            )
+        });
         known.then_some(Self(slot)).ok_or("unknown bool rule slot")
     }
 }
@@ -697,10 +704,17 @@ impl crate::IntGameRuleKey {
     #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn from_slot(slot: u32) -> Result<Self, &'static str> {
         let known = crate::parts::registration_membership(
-            crate::parts::RegistrationKeyKind::GameRule,
+            crate::parts::RegistrationKeyKind::GameRule(
+                horizon_mod_runtime::registry_keys::GameRuleKind::Int,
+            ),
             slot,
         )
-        .unwrap_or_else(|| crate::parts::requested_keys().game_rules.id(slot).is_some());
+        .unwrap_or_else(|| {
+            crate::parts::requested_keys().is_game_rule(
+                slot,
+                horizon_mod_runtime::registry_keys::GameRuleKind::Int,
+            )
+        });
         known.then_some(Self(slot)).ok_or("unknown int rule slot")
     }
 }
@@ -768,6 +782,40 @@ mod tests {
             .identifiers
             .get(id)
             .copied()
+    }
+
+    #[test]
+    fn game_rule_slot_decodes_only_as_its_declared_kind() {
+        use horizon_mod_runtime::registry_keys::{GameRuleKind, Requests};
+        let mut requests = Requests::default();
+        let bool_slot = requests
+            .request_game_rule("example", "example:active", GameRuleKind::Bool)
+            .unwrap();
+        let int_slot = requests
+            .request_game_rule("example", "example:cap", GameRuleKind::Int)
+            .unwrap();
+        let previous = crate::parts::REGISTERING_KEYS.with(|keys| {
+            keys.replace(Some(std::rc::Rc::new(std::cell::RefCell::new(requests))))
+        });
+        let decoded_bool =
+            crate::wire::Reader::decode::<crate::BoolGameRuleKey>(&bool_slot.to_le_bytes());
+        let cross_bool =
+            crate::wire::Reader::decode::<crate::BoolGameRuleKey>(&int_slot.to_le_bytes());
+        let decoded_int =
+            crate::wire::Reader::decode::<crate::IntGameRuleKey>(&int_slot.to_le_bytes());
+        let cross_int =
+            crate::wire::Reader::decode::<crate::IntGameRuleKey>(&bool_slot.to_le_bytes());
+        crate::parts::REGISTERING_KEYS.with(|keys| keys.replace(previous));
+        assert_eq!(decoded_bool.unwrap().0, bool_slot);
+        assert!(matches!(
+            cross_bool,
+            Err(crate::wire::WireError::Invalid("unknown bool rule slot"))
+        ));
+        assert_eq!(decoded_int.unwrap().0, int_slot);
+        assert!(matches!(
+            cross_int,
+            Err(crate::wire::WireError::Invalid("unknown int rule slot"))
+        ));
     }
 
     #[test]

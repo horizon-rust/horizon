@@ -546,7 +546,11 @@ impl Game<'_> {
                 // anything is removed, sounded or spawned. The gate is the
                 // roster entry alone (`tab_players`, vanilla's
                 // `playerInfoMap`): a known-but-unlisted player still spawns.
+                // A recording strips other profiles and randomizes the spawn UUID.
+                // Only its own synthetic session can use that UUID alone: the
+                // nameless level player below wears its default skin, off the list.
                 if kind == "minecraft:player"
+                    && !self.replay.owns_session()
                     && self
                         .remote
                         .as_ref()

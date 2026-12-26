@@ -1428,8 +1428,8 @@ impl Game<'_> {
             ..Default::default()
         }
     }
-    /// `Entity.get`: the mob's live custom-name component and type variants,
-    /// alongside the other state the entity predicate asks for.
+    /// `Entity.get`: the mob's live custom-name component, type variants, colours
+    /// and sound variant, alongside the other state the entity predicate asks for.
     pub(super) fn mob_entity(&self, m: &horizon_client::mobs::Mob) -> EntityView {
         // mainhand, offhand, head, chest, legs, feet. Built from the stored stacks, not
         // bare ids, so a removed or patched-over component on the held stack reads as
@@ -1538,7 +1538,8 @@ impl Game<'_> {
             movement,
             kind: m.kind.id.clone(),
             position: [m.position.x, m.position.y, m.position.z],
-            on_fire: m.fire_ticks > 0,
+            on_fire: m.is_on_fire_by_type(),
+            sneaking: m.is_crouching(),
             baby: m.is_baby(),
             on_ground: m.on_ground,
             supporting_block: m.supporting,
@@ -1591,9 +1592,9 @@ impl Game<'_> {
                     table[m.extra.variant as usize % table.len()]
                 )
             }),
-            components: horizon_client::mobs::finalize::variant_component(m)
-                .map(|(id, value)| (id.to_owned(), value))
+            components: horizon_client::mobs::entity_components::reported(m)
                 .into_iter()
+                .map(|(id, value)| (id.to_owned(), value))
                 .collect(),
             entity_tags: Some(
                 self.tags_of(super::commands::Target::Mob(m.id))
@@ -4085,6 +4086,47 @@ mod tests {
         }
     }
 
+    /// `Sheep.get`, `Wolf.get`, `Villager.get`: `components` reads a mob's colour, sound variant
+    /// and villager type.
+    #[test]
+    #[ignore = "daily"]
+    fn mob_components_read_colours_sounds_and_types() {
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        game.build_registries();
+        game.set_allow_commands(true);
+        for (kind, data, id, value, other) in [
+            ("sheep", "Color:14b", "sheep/color", "red", "white"),
+            ("wolf", "CollarColor:11b", "wolf/collar", "blue", "red"),
+            (
+                "pig",
+                r#"sound_variant:"minecraft:big""#,
+                "pig/sound_variant",
+                "minecraft:big",
+                "minecraft:mini",
+            ),
+            (
+                "villager",
+                r#"VillagerData:{type:"minecraft:desert",profession:"minecraft:farmer",level:2}"#,
+                "villager/variant",
+                "desert",
+                "snow",
+            ),
+        ] {
+            let summon = format!("summon {kind} 4.5 200 4.5 {{NoAI:1b,NoGravity:1b,{data}}}");
+            assert!(game.run_command(&summon), "{summon}");
+            let mob = game.mobs.last().unwrap().id;
+            let view = game.entity_view_of(crate::game::commands::Target::Mob(mob));
+            for (value, holds) in [(value, true), (other, false)] {
+                let mut wanted = serde_json::Map::new();
+                wanted.insert(format!("minecraft:{id}"), value.into());
+                let predicate = serde_json::json!({"components": wanted});
+                let found = adv::entity(&predicate, &view, &View(&game), view.position);
+                assert_eq!(found, holds, "{predicate}");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn mob_predicate_view_reads_active_effect_instances() {
@@ -4292,6 +4334,44 @@ mod tests {
                 Some(([0.25, 0.0, 0.0], 1.5)),
                 "the uncontrolled mount's own velocity"
             );
+        });
+    }
+
+    /// `EntityFlagsPredicate` asks the entity itself: a charged blaze is on
+    /// fire though it is fire-immune, a fox crouches by its own flag and any
+    /// other mob by its pose. A loot table's condition sees the same fire.
+    #[test]
+    #[ignore = "daily"]
+    fn fire_and_sneaking_conditions_follow_the_mobs_own_answer() {
+        use horizon_client::mobs::{Mob, drops, fox, sync};
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let mob =
+                |kind: &str| Mob::new(32430, game.res.mob_types()[kind].clone(), Vec3::ZERO, 0.0);
+            let flags = |m: &Mob| {
+                let view = game.mob_entity(m);
+                let flag = |name: &str| {
+                    let predicate = serde_json::json!({"minecraft:flags": {name: true}});
+                    adv::entity(&predicate, &view, &View(game), view.position)
+                };
+                let loot = drops::loot_entity(m, None);
+                (flag("is_on_fire"), loot.on_fire, flag("is_sneaking"))
+            };
+            let mut blaze = mob("minecraft:blaze");
+            blaze.fire_ticks = 100;
+            assert_eq!(flags(&blaze), (false, false, false));
+            blaze.fire_ticks = 0;
+            blaze.extra.flag = true;
+            assert_eq!(flags(&blaze), (true, true, false));
+            let mut fox = mob("minecraft:fox");
+            fox.fire_ticks = 100;
+            assert_eq!(flags(&fox), (true, true, false));
+            fox.fire_ticks = 0;
+            fox.extra.ints[0] |= fox::CROUCHING;
+            assert_eq!(flags(&fox), (false, false, true));
+            let mut cat = mob("minecraft:cat");
+            assert_eq!(flags(&cat), (false, false, false));
+            cat.extra.pose = sync::CROUCHING;
+            assert_eq!(flags(&cat), (false, false, true));
         });
     }
 
@@ -5243,7 +5323,6 @@ mod slots_tests {
 mod item_predicate_tests {
     use super::*;
     use serde_json::json;
-    use std::collections::BTreeMap;
 
     struct Nowhere;
     impl adv::World for Nowhere {
