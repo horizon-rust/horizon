@@ -108,67 +108,44 @@ fn generic_root_moves_specialized_vehicle_before_its_mob() {
 
 #[test]
 #[ignore = "daily"]
-fn a_saved_cart_rider_uses_the_minecart_seat_height() {
+fn a_saved_mob_rider_waits_for_the_parent_tick() {
     with_game(|g| {
         assert!(g.run_command(
-            r#"summon minecraft:minecart 4.5 300 4.5 {UUID:[I;161,26,3,1200],NoGravity:1b,Passengers:[{id:"minecraft:pig",UUID:[I;161,26,3,1201],NoAI:1b,NoGravity:1b}]}"#
+            r#"summon minecraft:pig 4.5 300 4.5 {UUID:[I;161,26,3,1200],NoAI:1b,NoGravity:1b,Passengers:[{id:"minecraft:pig",UUID:[I;161,26,3,1201],NoAI:1b,NoGravity:1b}]}"#
         ));
-        let cart = id(g, 1200).unwrap();
-        let saved = g.vehicle_tree_nbt(cart).expect("cart tree saves before a tick");
-        let Some(Tag::List(passengers)) = saved.get("Passengers") else {
-            panic!("the rider is saved under the cart");
-        };
-        let Some(Tag::List(pos)) = passengers[0].get("Pos") else {
-            panic!("the rider has a saved position");
-        };
-        assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
-
-        let (wrapper, _, attach) = g.parent_vehicle_tag(Some(cart), &[]).unwrap();
-        g.remove_vehicle_tree(cart);
+        let root = id(g, 1200).unwrap();
+        let saved = g.vehicle_tree_nbt(root).expect("pig tree saves before a tick");
+        let (wrapper, _, attach) = g.parent_vehicle_tag(Some(root), &[]).unwrap();
+        g.remove_vehicle_tree(root);
         let restored = match g.restore_saved_vehicle(
             attach,
             Some(&Tag::compound([("RootVehicle", wrapper)])),
         ) {
             crate::game::persist::SavedVehicle::Restored(id) => id,
-            other => panic!("cart tree restores: {other:?}"),
+            other => panic!("pig tree restores: {other:?}"),
         };
-        let restored_cart = id(g, 1200).expect("reloaded cart");
-        assert_eq!(restored, restored_cart);
-        // The reload boundary clears the vehicle's current-tick marker. The
-        // retained passenger must keep its saved position until the cart's
-        // first tick, matching passenger_tree seed 19.
-        let cart_index = g
-            .carts
-            .iter()
-            .position(|cart| cart.id == restored_cart)
-            .expect("reloaded cart object");
-        g.carts.update(cart_index, |cart| cart.last_tick = None);
+        assert_eq!(restored, root);
+        let rider = id(g, 1201).expect("reloaded pig rider");
+        assert_eq!(
+            g.target_position(Target::Mob(rider)),
+            Some([4.5, 300.0, 4.5]),
+            "the retained rider keeps its saved position before the parent tick"
+        );
+        g.creatures.ticked.insert(restored);
         g.position_saved_passengers();
-        let before_tick = g
-            .vehicle_tree_nbt(restored_cart)
-            .expect("cart tree saves before tick");
-        let Tag::List(passengers) = before_tick.get("Passengers").unwrap() else {
-            panic!("the rider is saved under the cart before tick");
-        };
-        let Tag::List(pos) = passengers[0].get("Pos").unwrap() else {
-            panic!("the rider has a saved position before tick");
-        };
-        assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
-
-        // `tickPassenger` -> `rideTick` -> `positionRider` seats the rider
-        // before a subsequent save.
-        g.tick_carts();
-        g.position_saved_passengers();
-        let saved_after_tick = g
-            .vehicle_tree_nbt(restored_cart)
-            .expect("cart tree saves after tick");
-        let Tag::List(passengers) = saved_after_tick.get("Passengers").unwrap() else {
-            panic!("the rider is saved under the cart after tick");
-        };
-        let Tag::List(pos) = passengers[0].get("Pos").unwrap() else {
-            panic!("the rider has a saved position after tick");
-        };
-        assert_eq!(pos[1], Tag::Double(300.1875_f64.to_bits()));
+        assert_eq!(
+            g.target_position(Target::Mob(rider)),
+            Some([4.5, 300.1875, 4.5]),
+            "the rider takes the vanilla seat after the parent tick"
+        );
+        assert_eq!(
+            saved.get("Passengers").and_then(|passengers| passengers[0].get("Pos")),
+            Some(&Tag::List(
+                [4.5_f64, 300.0_f64, 4.5_f64]
+                    .map(|v| Tag::Double(v.to_bits()))
+                    .into(),
+            )),
+        );
     });
 }
 
