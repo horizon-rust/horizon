@@ -133,6 +133,10 @@ impl Replay {
     pub(super) fn playing(&self) -> bool {
         self.driver.is_some()
     }
+    /// A replay on its own synthetic connection, until that session is replaced.
+    pub(super) fn owns_session(&self) -> bool {
+        self.standalone && self.playing() && self.connection == self.connections
+    }
     /// How far the replay's player is between its last two ticks, while a replay plays: it
     /// moves on the replay's clock, not the game's.
     pub(super) fn player_alpha(&self) -> Option<f64> {
