@@ -255,7 +255,7 @@ impl App {
     }
 
     /// Opens the reports whose issue isn't open yet (the upkeep calls it off the async workers; it blocks).
-    /// Stops at the first failure: GitHub is down or the token is wrong, the next round tries again.
+    /// Skip individual claim errors, but stop on a GitHub failure until the next round.
     pub fn file_pending(&self) {
         let Some(filer) = &self.filer else { return };
         let since = (self.today)().saturating_sub(RETRY_DAYS);
@@ -267,13 +267,8 @@ impl App {
             }
         };
         for (id, kind, fields) in pending {
-            match self.file_report(filer.as_ref(), id, &kind, &fields) {
-                Ok(Filing::Opened(_) | Filing::Busy) => {}
-                Ok(Filing::Failed) => return,
-                Err(e) => {
-                    eprintln!("horizon-telemetry-server: could not file report {id}: {e}");
-                    return;
-                }
+            if let Filing::Failed = self.file_report(filer.as_ref(), id, &kind, &fields) {
+                return;
             }
         }
     }
@@ -286,9 +281,14 @@ impl App {
         id: i64,
         kind: &str,
         fields: &Map<String, Value>,
-    ) -> rusqlite::Result<Filing> {
-        if !self.store().claim(id)? {
-            return Ok(Filing::Busy);
+    ) -> Filing {
+        match self.store().claim(id) {
+            Ok(true) => {}
+            Ok(false) => return Filing::Skipped,
+            Err(e) => {
+                eprintln!("horizon-telemetry-server: could not claim report {id}: {e}");
+                return Filing::Skipped;
+            }
         }
         let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             filer(&issue_for(kind, fields))
@@ -302,12 +302,14 @@ impl App {
                         "horizon-telemetry-server: report {id} opened as {url}, not marked: {e}"
                     );
                 }
-                Ok(Filing::Opened(url))
+                Filing::Opened(url)
             }
             Err(e) => {
                 eprintln!("horizon-telemetry-server: report {id} not opened yet: {e}");
-                self.store().release(id)?;
-                Ok(Filing::Failed)
+                if let Err(e) = self.store().release(id) {
+                    eprintln!("horizon-telemetry-server: could not release report {id}: {e}");
+                }
+                Filing::Failed
             }
         }
     }
@@ -351,7 +353,7 @@ impl ReportsSent {
 
 enum Filing {
     Opened(String),
-    Busy,
+    Skipped,
     Failed,
 }
 
@@ -434,7 +436,7 @@ async fn open(app: Arc<App>, req: Request, intake: Intake) -> Response {
     let result = crate::blocking(&app, move |app| {
         let (id, mut issue) = app.queue_report(kind, intake.per_day, address, &fields)?;
         if issue.is_none()
-            && let Filing::Opened(url) = app.file_report(filer.as_ref(), id, kind, &fields)?
+            && let Filing::Opened(url) = app.file_report(filer.as_ref(), id, kind, &fields)
         {
             issue = Some(url);
         }

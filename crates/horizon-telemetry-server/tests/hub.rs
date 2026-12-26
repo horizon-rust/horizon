@@ -325,6 +325,29 @@ async fn queue_errors_ask_for_a_retry_and_spend_no_address_quota() {
     assert_eq!(hub.post("/hub/report", bug).await.0, StatusCode::CREATED);
 }
 
+#[tokio::test]
+async fn a_failed_claim_does_not_reject_committed_reports_or_block_later_rows() {
+    let path = "file:hub_claim_errors?mode=memory&cache=shared";
+    let hub = hub_with_store(config(), Store::open(path).unwrap());
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_claim BEFORE UPDATE ON hub_queue
+         WHEN NEW.state = 'filing' AND OLD.id = 1
+         BEGIN SELECT RAISE(ABORT, 'claim unavailable'); END",
+    )
+    .unwrap();
+    *hub.github.down.lock().unwrap() = true;
+    for title in ["Crash when opening a chest", "Crash when breaking a block"] {
+        let (status, _) = hub.post("/hub/report", report(title)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+    *hub.github.down.lock().unwrap() = false;
+    hub.app.file_pending();
+    let opened = hub.github.opened.lock().unwrap();
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].title.contains("breaking a block"));
+}
+
 /// One address can't use up the day's reports for everyone: past its own 3 it is refused while
 /// the day still has room, another address still gets through, and the next day it may send
 /// again. Sending the same report twice (a double click, a retry) is answered with the first
