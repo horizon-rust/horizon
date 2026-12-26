@@ -745,8 +745,9 @@ impl Game<'_> {
         match vehicle {
             Target::Boat(id) => {
                 let index = self.boats.iter().position(|b| b.id == id)?;
-                if self.boat_passengers(id) >= self.boats[index].max_passengers()
-                    || (!force && self.boats[index].under_water())
+                if !force
+                    && (self.boat_passengers(id) >= self.boats[index].max_passengers()
+                        || self.boats[index].under_water())
                 {
                     return None;
                 }
@@ -843,8 +844,8 @@ impl Game<'_> {
     /// unsupported entity pairs, stale or held-out handles, a full stored
     /// vehicle, a cycle, or a canceled mount or dismount. Normal mob capacity
     /// follows its species and is bypassed by force; minecarts store one passenger and boats store one
-    /// mob and up to two passengers in total. Generic seats admit one passenger unless forced.
-    /// `force` bypasses normal admission checks, not these storage limits.
+    /// mob and up to two passengers in total for ordinary boarding. Generic seats admit one passenger
+    /// unless forced. `force` bypasses normal admission checks, including vehicle capacity.
     /// Player boarding cooldown and the strider's
     /// eye-in-lava admission check are not yet represented by the game.
     pub(super) fn entity_start_riding(
@@ -1138,7 +1139,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn forced_ride_keeps_mount_order_and_bypasses_cart_capacity() {
+    fn forced_ride_keeps_mount_order_and_bypasses_vehicle_capacity() {
         use super::super::{
             boats::Boat,
             minecarts::{CartKind, Minecart},
@@ -1166,6 +1167,21 @@ mod tests {
                     })
                     .collect::<Vec<_>>(),
                 [71, 72]
+            );
+            // `Entity.startRiding(force = true)` skips AbstractBoat's
+            // canAddPassenger capacity check. The attachment lookup clamps a
+            // passenger past the last defined boat seat to that last seat,
+            // while the saved and network passenger order keeps all riders.
+            assert!(game.ride_mount(Target::Mob(74), Target::Boat(70)).is_ok());
+            assert_eq!(
+                game.ordered_passenger_slots(70)
+                    .into_iter()
+                    .filter_map(|slot| match slot {
+                        crate::game::persist::PassengerSlot::Live(id) => Some(id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                [71, 72, 74]
             );
 
             game.carts
@@ -1219,12 +1235,19 @@ mod tests {
                     let vehicle = game.entity(id).unwrap();
                     assert!(!game.entity_start_riding(rider, vehicle, false));
                 }
-                // Boats keep their storage limit even for commands and forced handles.
-                assert!(!game.run_command(boat));
+                // `/ride` uses `startRiding(force = true)`, so a full boat still
+                // accepts a passenger. Its existing passengers remain in order.
+                assert!(game.run_command(boat));
+                assert_eq!(game.mobs[0].extra.mount, Some(44));
                 let vehicle = game.entity(44).unwrap();
-                assert!(!game.entity_start_riding(rider, vehicle, true));
-                assert!(events.lock().unwrap().is_empty());
+                let extra = game.entity(42).unwrap();
+                events.lock().unwrap().clear();
+                assert!(game.entity_start_riding(extra, vehicle, true));
+                assert_eq!(game.mobs[2].extra.mount, Some(44));
+                assert_eq!(*events.lock().unwrap(), [true]);
                 // /ride forces mob boarding: capacity alone must not suppress its hook.
+                game.mobs[0].extra.mount = None;
+                events.lock().unwrap().clear();
                 assert!(game.run_command(pig));
                 assert_eq!(*events.lock().unwrap(), [true]);
                 assert_eq!(game.mobs[0].extra.mount, Some(41));
