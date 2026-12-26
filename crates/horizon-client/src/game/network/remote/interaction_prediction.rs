@@ -549,20 +549,6 @@ impl Game<'_> {
                     self.with_hand(hand, Game::swing_arm);
                 }
                 return true;
-            } else if item_used
-                && held.as_ref().is_some_and(|s| {
-                    world_items!(self)
-                        .get(&s.item)
-                        .is_some_and(|i| i.cushion_color.is_some())
-                })
-            {
-                // CushionItem.useOn on a client level: SUCCESS (swing) once
-                // `canBePlacedAt` holds, before the server's own checks, else
-                // FAIL. Either ends the click.
-                if self.cushion_spawn(&hit).is_some() {
-                    self.with_hand(hand, Game::swing_arm);
-                }
-                return true;
             } else if let Some(stack) = held.as_ref().filter(|_| item_used).filter(|s| {
                 horizon_client::block_entity_item::is_spawn_egg(s, world_items!(self).get(&s.item))
             }) {
@@ -608,6 +594,20 @@ impl Game<'_> {
                 // `use_tool` returns PASS and the click falls through to other
                 // item handlers, block placement, or the off hand.
                 self.with_hand(hand, Game::swing_arm);
+                return true;
+            } else if item_used
+                && held.as_ref().is_some_and(|s| {
+                    world_items!(self)
+                        .get(&s.item)
+                        .is_some_and(|i| i.cushion_color.is_some())
+                })
+            {
+                // CushionItem.useOn on a client level: SUCCESS (swing) once
+                // `canBePlacedAt` holds, before the server's own checks, else
+                // FAIL. Either ends the click.
+                if self.cushion_spawn(&hit).is_some() {
+                    self.with_hand(hand, Game::swing_arm);
+                }
                 return true;
             } else if let Some(stack) = held.as_ref().filter(|_| item_used)
                 && &*stack.item == "minecraft:potion"
