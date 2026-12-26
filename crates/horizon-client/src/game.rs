@@ -8,9 +8,10 @@ use loading_screen::{
     App, Loading, leave_fullscreen_after, missing_resources, run_event_loop, unclean_start_recovery,
 };
 use motion_ids::{motion_at, motion_block_entity};
+#[cfg(any(test, feature = "commands-bench", feature = "mob-tick-bench"))]
+use resource_load::load_resources;
 use resource_load::{
-    Progress, launch_world, load_resources, named_scope, owns_device_loss_marker,
-    synchronous_startup,
+    Progress, launch_world, named_scope, owns_device_loss_marker, synchronous_startup,
 };
 /// The content tables the world plays with, as field-level borrows: the
 /// world's data packs' over the game's own. The `Game::items`/`recipes`/
@@ -447,6 +448,8 @@ struct GameLevel<'w> {
     /// The named clocks' total ticks this tick (`ClockManager.getTotalTicks`),
     /// for the level's timeline environment attributes.
     clock_times: Vec<(&'w str, i64)>,
+    /// The int providers a loot roll's `time_check` may name.
+    int_providers: Arc<HashMap<String, serde_json::Value>>,
     raining: bool,
     thundering: bool,
     /// The world's enabled feature flags as this side knows them (`LevelReader.enabledFeatures`).
@@ -3211,6 +3214,8 @@ impl Game<'_> {
                 day_time: self.world.day_time,
                 raining: weather && rain > 0.2,
                 thundering: weather && thunder > 0.9,
+                clocks: self.loot_clocks(),
+                int_providers: world_providers!(self).shared_ints(),
             }),
             // `Level.getBiome` at ORIGIN: the chunk holds the biome even
             // outside the build height, so only a missing chunk has none.
@@ -3674,6 +3679,7 @@ impl Game<'_> {
             darken,
             environment,
             clock_times,
+            int_providers: world_providers!(self).shared_ints(),
             raining: rain > 0.2,
             thundering: thunder > 0.9,
             enabled_features: self
@@ -5057,7 +5063,15 @@ impl Game<'_> {
         if !creative {
             // The stack as the removal left it: a listener may have swapped it.
             let held = self.held().cloned();
-            if removed {
+            // `ServerPlayerGameMode.destroyBlock` calls `mineBlock` for a block already
+            // gone too, also when a `break_block` listener took it. A block a mod's part
+            // kept is still there.
+            let there = self.world.block(pos[0], pos[1], pos[2]);
+            let gone = matches!(
+                &*self.res.facts().get(there).name,
+                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+            );
+            if removed || gone {
                 self.mine_block_with_held(&facts.name, facts.hardness);
             }
             if removed && harvest {
@@ -6294,7 +6308,7 @@ impl Game<'_> {
         self.transient_block_geometry(camera, &mut out);
         // Beams: `gbuffers_beaconbeam`, not a block entity's program (5.4 has no stage for them).
         self.mark_stage(out.len(), "NONE");
-        self.beacon_geometry(camera, alpha, &mut out);
+        self.beacon_geometry(camera, alpha, billboard_frustum, &mut out);
         // Breaking progress overlays (destroy_stage_0..9): ours and the other players'.
         self.mark_stage(out.len(), "DESTROY");
         for &(pos, stage) in &cracks {
@@ -7321,6 +7335,17 @@ impl Game<'_> {
             .transformers()
             .apply(self.items(), registry, id, face_name, &around)
             .map(|(_, t, state)| (t, state))
+            .or_else(|| {
+                // `DataMapHooks.appendDatamapTransformers`: appenders after the
+                // transformer's own list, then transformables.
+                self.block_transform_appenders()?.apply(
+                    self.items(),
+                    registry,
+                    id,
+                    face_name,
+                    &around,
+                )
+            })
             .or_else(|| {
                 // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
                 self.transformables()?
@@ -13066,8 +13091,9 @@ pub(crate) fn run_with(
         dedicated::preload_provenance(std::path::Path::new(dir));
     }
     let prepared = selected_root.prepared().to_path_buf();
-    let mut loaded = load_resources(
+    let mut loaded = resource_load::load_resources_with_source(
         selected_root,
+        Some(&options.mods),
         pack_finders::data_packs(&options.mods),
         world.as_deref(),
         &vanilla_root,
@@ -13076,7 +13102,7 @@ pub(crate) fn run_with(
         false,
         mods::LoadRole::startup(options.execution_role),
         &Progress::new(),
-        &mut |_, _| {},
+        &mut |_, _, _| {},
     )
     .map_err(|error| {
         horizon_client::mod_content::discard_if_named(&prepared, &error.to_string())

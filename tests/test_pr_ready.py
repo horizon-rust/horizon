@@ -255,6 +255,18 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["CARGO_BUILD_JOBS"], "4")
         self.assertEqual(step.status, "pass")
 
+    def test_only_the_parity_step_may_build_the_daily_tests(self):
+        # The harnesses run daily tests of horizon-client; no other step does (crates/horizon-test-macros).
+        probe = "import os; print(os.getenv('HORIZON_SKIP_DAILY_TESTS'))"
+        runners = [lambda steps: pr_ready.run_windows(steps, False)]
+        if os.name != "nt":
+            runners.append(lambda steps: pr_ready.run_script(steps, "local", verbose=False))
+        for run in runners:
+            steps = [pr_ready.Step(name, shlex.join([sys.executable, "-c", probe]))
+                     for name in ("tests: horizon-client", "Parity")]
+            run(steps)
+            self.assertEqual([step.output.strip() for step in steps], ["1", "0"])
+
     def test_windows_cargo_tests_default_to_the_fixture_stack_size(self):
         probe = "import os; print(os.getenv('RUST_MIN_STACK'), os.getenv('HORIZON_TEST_RESOURCES'))"
         for supplied, expected in ((None, "16777216"), ("33554432", "33554432")):

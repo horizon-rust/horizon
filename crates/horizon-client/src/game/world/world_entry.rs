@@ -768,6 +768,7 @@ impl Game<'_> {
             hidden: &filters,
         };
         let mut data_map_types: Vec<_> = transformables::map_type(&overlay).into_iter().collect();
+        data_map_types.extend(block_transform_appenders::map_type(&overlay));
         self.native_data_map_types(&mut data_map_types);
         let base = if reload {
             &self.health_resources
@@ -993,6 +994,9 @@ impl Game<'_> {
         let data_maps = native_data_maps::DataMaps::load(&data_map_types, &overlay, &registries)
             .with_builtins(builtin)
             .bind_transformables(self.pack.assets.registry, &bound.files, |sound| {
+                sounds.iter().any(|known| known == sound)
+            })
+            .bind_block_transform_appenders(self.pack.assets.registry, &bound.files, |sound| {
                 sounds.iter().any(|known| known == sound)
             })
             .prepare_sync()?

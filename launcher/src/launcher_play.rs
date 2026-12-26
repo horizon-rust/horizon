@@ -419,7 +419,7 @@ impl Launcher {
         };
         self.installed = installed;
         if self.settings_save_error.is_none() {
-            self.settings.selection_from(&Settings::load());
+            self.use_saved_selection(&Settings::load());
         }
         self.settings.keep_installed_selection(&self.installed);
         backend::forget_prepared();

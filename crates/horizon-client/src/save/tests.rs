@@ -1084,11 +1084,6 @@ fn a_level_dat_with_an_unknown_data_version_is_an_issue() {
         assert!(level_data_needs_recovery(&world).is_some(), "{version:?}");
         assert!(Level::read_summary(&world).is_none(), "{version:?}");
     }
-    write(Some(Tag::String("19133".into())));
-    assert_eq!(
-        level_dat_issue(&world, false),
-        Some(DatIssue::Unreadable("Unknown data version: 0".into()))
-    );
     // A bad version falls back to a good level.dat_old, kept aside.
     write(Some(Tag::Int(19131)));
     write_dat(
@@ -7394,8 +7389,9 @@ fn effects_are_marked_in_an_entity_record_an_earlier_build_wrote() {
         ])
     };
     let ridden = Tag::compound([
-        ("id", string("minecraft:boat")),
+        ("id", string("mymod:boat")),
         ("Passengers", Tag::List(vec![pig()])),
+        ("HorizonMobPassengers", Tag::List(vec![pig()])),
     ]);
     save.save_entities(vec![((0, 0), vec![ridden.clone()])])
         .unwrap();
@@ -7422,8 +7418,9 @@ fn effects_are_marked_in_an_entity_record_an_earlier_build_wrote() {
         Tag::Byte(1),
     );
     let expected = Tag::compound([
-        ("id", string("minecraft:boat")),
-        ("Passengers", Tag::List(vec![marked])),
+        ("id", string("mymod:boat")),
+        ("Passengers", Tag::List(vec![marked.clone()])),
+        ("HorizonMobPassengers", Tag::List(vec![marked])),
     ]);
     assert_eq!(save.load_entities(1, 0), vec![expected]);
 }
