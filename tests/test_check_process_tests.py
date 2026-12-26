@@ -1,6 +1,8 @@
 """tools/ci/check_process_tests.py: an unignored test may not start a child process."""
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -138,6 +140,210 @@ class ProcessTests(unittest.TestCase):
             """
         self.assertEqual(names(source, ["isolated_test", "fixture::cached_answer"]),
                          [("by_alias", "isolated"), ("by_path", "fixture::cached_answer")])
+
+    def test_cli_flags_process_command_aliases_and_ignores_unrelated_status_calls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            tools = root / "tools/ci"
+            tools.mkdir(parents=True)
+            for name in ("check_process_tests.py", "check_game_boot_tests.py", "rust_tests.py", "process-spawns.txt"):
+                shutil.copyfile(ROOT / "tools/ci" / name, tools / name)
+            layering = root / "tools/layering"
+            layering.mkdir()
+            shutil.copyfile(ROOT / "tools/layering/rust_text.py", layering / "rust_text.py")
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/fixture"]\n', encoding="utf-8")
+            package = root / "crates/fixture"
+            (package / "src").mkdir(parents=True)
+            (package / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\n', encoding="utf-8")
+            rust = package / "src/lib.rs"
+            rust.write_text(textwrap.dedent("""\
+                use std::process::Command as ChildCommand;
+                use std::process::{Stdio, Command as GroupedCommand};
+                use std::{process::{Command as NestedCommand}};
+                use crate::ui::Command as UiCommand;
+
+                mod ui {
+                    pub struct Command;
+                    impl Command {
+                        pub fn new() -> Self { Self }
+                        pub fn status(&self) {}
+                    }
+                }
+
+                #[test] fn direct() { std::process::Command::new("not-run").status().unwrap(); }
+                #[test] fn alias_status() { ChildCommand::new("not-run").status().unwrap(); }
+                #[test] fn alias_output() { GroupedCommand::new("not-run").output().unwrap(); }
+                #[test] fn alias_nested() { NestedCommand::new("not-run").status().unwrap(); }
+                #[test] fn alias_local() {
+                    let mut builder = ChildCommand::new("not-run");
+                    builder.status().unwrap();
+                }
+                #[test] fn borrowed_builder() {
+                    let mut builder = ChildCommand::new("not-run");
+                    builder.arg("unused");
+                    (&mut builder).status().unwrap();
+                }
+                #[test] fn grouped_constructor() {
+                    (ChildCommand::new("not-run").arg("unused")).status().unwrap();
+                }
+                #[test] fn nested_constructor() {
+                    ((ChildCommand::new("not-run")).arg("unused")).output().unwrap();
+                }
+                #[test] fn grouped_binding() {
+                    let mut builder = (ChildCommand::new("not-run"));
+                    builder.status().unwrap();
+                }
+                struct Reply;
+                impl Reply { fn status(&self) {} }
+                #[test] fn loop_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    for builder in [Reply] { builder.status(); }
+                    drop(builder);
+                }
+                #[test] fn match_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    match Some(Reply) { Some(builder) => builder.status(), None => {} }
+                    drop(builder);
+                }
+                #[test] fn match_guard_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(builder) if { builder.status(); true } => {},
+                        _ => {}
+                    }
+                }
+                #[test] fn loop_pattern_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    for (ref builder, _) in [(Reply, 0)] { (&builder).status(); }
+                }
+                #[test] fn loop_restores_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    for builder in [Reply] { builder.status(); }
+                    builder.status().unwrap();
+                }
+                #[test] fn independent_block_after_loop() {
+                    let mut builder = ChildCommand::new("not-run");
+                    for builder in [Reply] { builder.status(); }
+                    { builder.status().unwrap(); }
+                }
+                #[test] fn loop_unrelated_pattern() {
+                    let mut builder = ChildCommand::new("not-run");
+                    for reply in [Reply] { builder.status().unwrap(); }
+                }
+                #[test] fn match_restores_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match Some(Reply) { Some(builder) => builder.status(), None => {} }
+                    builder.status().unwrap();
+                }
+                #[test] fn match_other_arm_uses_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(builder) => { builder.status(); }
+                        None => { builder.status().unwrap(); }
+                    }
+                }
+                #[test] fn loop_iterable_uses_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    for builder in { builder.status().unwrap(); [Reply] } { builder.status(); }
+                }
+                #[test] fn match_scrutinee_uses_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match { builder.status().unwrap(); Some(Reply) } {
+                        Some(builder) => builder.status(), None => {}
+                    }
+                }
+                struct Container { builder: Reply }
+                #[test] fn field_name_does_not_shadow_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match (Container { builder: Reply }) {
+                        Container { builder: reply } => { builder.status().unwrap(); reply.status(); }
+                    }
+                }
+                #[test] fn nested_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(builder) => {
+                            for builder in [Reply] { builder.status(); }
+                            builder.status();
+                        }
+                        None => {}
+                    }
+                }
+                #[test] fn guard_uses_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(reply) if { builder.status().unwrap(); true } => reply.status(),
+                        _ => {}
+                    }
+                }
+                #[test] fn local_inside_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(builder) => {
+                            let mut builder = ChildCommand::new("not-run");
+                            builder.status().unwrap();
+                        }
+                        None => {}
+                    }
+                }
+                #[test] fn builder_only() {
+                    let _builder = ChildCommand::new("not-run");
+                    UiCommand::new().status();
+                }
+                fn ui_command(_: &mut ChildCommand) -> UiCommand { UiCommand::new() }
+
+                #[test] fn borrow_passed_to_unrelated_call() {
+                    let mut builder = ChildCommand::new("not-run");
+                    builder.arg("unused");
+                    ui_command(&mut builder).status();
+                }
+                #[test] fn grouped_argument_to_unrelated_call() {
+                    ui_command((ChildCommand::new("not-run").arg("unused"))).status();
+                }
+                #[test] fn configured_builder_only() {
+                    let mut builder = ChildCommand::new("not-run");
+                    builder.arg("unused");
+                    UiCommand::new().status();
+                }
+                #[test] fn shadowed_alias() {
+                    use crate::ui::Command as ChildCommand;
+                    ChildCommand::new().status();
+                }
+                #[test] fn rebound_builder() {
+                    let builder = ChildCommand::new("not-run");
+                    let builder = UiCommand::new();
+                    builder.status();
+                }
+                mod process_support {
+                    use std::process::Command as Builder;
+                    #[test] fn module_alias() { Builder::new("not-run").status().unwrap(); }
+                }
+                mod sibling {
+                    type Builder = crate::ui::Command;
+                    #[test] fn different_builder() { Builder::new().status(); }
+                }
+                #[test] fn ui_status() {
+                    // use std::process::Command as UiCommand;
+                    let _example = "use std::process::Command as UiCommand;";
+                    UiCommand::new().status();
+                }
+                """), encoding="utf-8")
+            subprocess.run(["git", "add", "--", rust.relative_to(root).as_posix()], cwd=root, check=True)
+            result = subprocess.run(
+                [sys.executable, str(tools / "check_process_tests.py")],
+                cwd=root, capture_output=True, encoding="utf-8", timeout=15,
+            )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("20 unignored tests start a process", result.stdout)
+        for name in ("direct", "alias_status", "alias_output", "alias_nested",
+                     "alias_local", "borrowed_builder", "grouped_constructor", "nested_constructor",
+                     "grouped_binding", "module_alias", "loop_restores_outer", "loop_unrelated_pattern",
+                     "match_restores_outer", "match_other_arm_uses_outer", "local_inside_shadow",
+                     "loop_iterable_uses_outer", "match_scrutinee_uses_outer",
+                     "field_name_does_not_shadow_outer", "guard_uses_outer", "independent_block_after_loop"):
+            self.assertIn(f"test `{name}` starts a process (runs a Command)", result.stdout)
 
     def test_the_committed_tree_has_no_process_starting_unit_test(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools/ci/check_process_tests.py")],
