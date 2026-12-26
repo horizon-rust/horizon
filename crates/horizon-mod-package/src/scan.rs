@@ -5,48 +5,10 @@ use mod_surface::uses::{Entry, Origin, Used, Uses, game_fn_id, game_internal_id,
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn production_roots(root: &Path, manifest: &Manifest) -> (Vec<String>, bool) {
-    let mut roots = Vec::new();
-    if let Some(native) = &manifest.native {
-        roots.extend(native.mixin.iter().map(|row| row.helper.clone()));
-        roots.extend(native.r#loop.iter().map(|row| row.helper.clone()));
-        roots.extend(native.module.iter().map(|row| row.source.clone()));
-    }
-    let cargo = root.join("Cargo.toml");
-    if !cargo.is_file() {
-        return (roots, false);
-    }
-    let text = match std::fs::read_to_string(cargo) {
-        Ok(text) => text,
-        Err(_) => return (roots, true),
-    };
-    let table: toml::Value = match toml::from_str(&text) {
-        Ok(table) => table,
-        Err(_) => return (roots, true),
-    };
-    let Some(lib) = table.get("lib") else {
-        return (roots, false);
-    };
-    let Some(lib) = lib.as_table() else {
-        return (roots, true);
-    };
-    let Some(path) = lib.get("path") else {
-        return (roots, false);
-    };
-    let Some(path) = path.as_str() else {
-        return (roots, true);
-    };
-    if path != "src/lib.rs" {
-        roots.push(path.replace('\\', "/"));
-    }
-    (roots, false)
-}
-
 /// Read the mod's sources and manifest, refusing exact-build-only declarations.
 pub fn read_mod_input(root: &Path) -> Result<ModInput, ReadError> {
     mod_uses::read_with_manifest(root, |path| {
         let manifest = Manifest::read_file(path).map_err(ReadError::Manifest)?;
-        let (production_roots, production_roots_unclear) = production_roots(root, &manifest);
         if let Some(why) = manifest.exact_build_reason() {
             return Err(ReadError::Exact(why));
         }
@@ -72,8 +34,6 @@ pub fn read_mod_input(root: &Path) -> Result<ModInput, ReadError> {
                 .map(ToString::to_string)
                 .collect(),
             game_code,
-            production_roots,
-            production_roots_unclear,
         })
     })
 }

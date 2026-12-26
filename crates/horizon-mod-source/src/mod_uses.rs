@@ -1,6 +1,5 @@
 //! A mod folder as `horizon-stage uses` scans it: its Rust sources and what its manifest names.
 use mod_surface::scan::{Token, tokens};
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The largest Rust source file read, in bytes; a larger one is refused, never truncated.
@@ -36,10 +35,6 @@ pub struct ManifestUses {
     pub manifest_names: Vec<String>,
     /// Declared mixins, loops and internals from `horizon-mod.toml`.
     pub game_code: DeclaredGameCode,
-    /// Rust files named by package metadata as production roots.
-    pub production_roots: Vec<String>,
-    /// Whether package metadata was too unclear to identify production roots.
-    pub production_roots_unclear: bool,
 }
 
 /// What [`read_with_manifest`] found in a mod folder.
@@ -51,8 +46,6 @@ pub struct ModInput {
     pub manifest_names: Vec<String>,
     /// Declared mixins, loops and internals from `horizon-mod.toml`.
     pub game_code: DeclaredGameCode,
-    /// Rust files named by package metadata as production roots.
-    pub production_roots: Vec<String>,
 }
 
 /// Why a mod folder cannot be judged.
@@ -362,190 +355,6 @@ pub fn read_sources(dir: &Path) -> Result<Vec<(String, String)>, ReadError> {
     Ok(sources)
 }
 
-fn module_base(path: &str) -> String {
-    let path = Path::new(path);
-    let parent = path.parent().and_then(Path::to_str).unwrap_or("");
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("");
-    if matches!(stem, "lib" | "main" | "mod") {
-        parent.to_owned()
-    } else {
-        format!("{parent}/{stem}")
-            .trim_start_matches('/')
-            .to_owned()
-    }
-}
-
-fn ordinary_module(
-    files: &BTreeSet<String>,
-    roots: &BTreeSet<String>,
-    source: &str,
-    name: &str,
-) -> Option<String> {
-    let base = if roots.contains(source) {
-        Path::new(source)
-            .parent()
-            .and_then(Path::to_str)
-            .unwrap_or("")
-            .to_owned()
-    } else {
-        module_base(source)
-    };
-    let base = format!("{base}/{name}").trim_start_matches('/').to_owned();
-    let file = format!("{base}.rs");
-    let directory = format!("{base}/mod.rs");
-    match (files.contains(&file), files.contains(&directory)) {
-        (true, false) => Some(file),
-        (false, true) => Some(directory),
-        _ => None,
-    }
-}
-
-#[derive(Default)]
-struct ModuleWords {
-    declarations: Vec<(String, bool, bool)>,
-    unclear: bool,
-}
-
-fn cfg_test(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path().is_ident("cfg")
-            && matches!(&attr.meta, syn::Meta::List(list) if list.tokens.to_string() == "test")
-    })
-}
-
-fn collect_module_words(items: &[syn::Item], words: &mut ModuleWords) {
-    for item in items {
-        let syn::Item::Mod(module) = item else {
-            continue;
-        };
-        let test = cfg_test(&module.attrs);
-        let unknown = module.attrs.iter().any(|attr| {
-            !(attr.path().is_ident("cfg")
-                && matches!(&attr.meta, syn::Meta::List(list) if list.tokens.to_string() == "test"))
-        });
-        words.unclear |= unknown;
-        if module.content.is_none() {
-            words
-                .declarations
-                .push((module.ident.to_string(), test, unknown));
-        } else if let Some((_, nested)) = &module.content {
-            collect_module_words(nested, words);
-        }
-    }
-}
-
-fn modules(text: &str) -> Result<ModuleWords, ()> {
-    if !text.contains("mod") {
-        return Ok(ModuleWords::default());
-    }
-    let file = syn::parse_file(text).map_err(|_| ())?;
-    let mut words = ModuleWords::default();
-    collect_module_words(&file.items, &mut words);
-    Ok(words)
-}
-
-fn word_count(sources: &[(String, String)], name: &str) -> usize {
-    sources
-        .iter()
-        .map(|(_, text)| {
-            tokens(text)
-                .filter(|(token, _)| match token {
-                    Token::Ident(word) => *word == name,
-                    Token::Literal(literal) => literal.contains(name),
-                    _ => false,
-                })
-                .count()
-        })
-        .sum()
-}
-
-/// Keeps every source except a uniquely named ordinary module that is proven to be test-only.
-/// Unknown attributes, roots, paths and repeated plain words all retain the source conservatively.
-fn without_cfg_test_modules(
-    sources: Vec<(String, String)>,
-    declared_roots: &[String],
-    roots_unclear: bool,
-) -> Vec<(String, String)> {
-    if roots_unclear {
-        return sources;
-    }
-    let files: BTreeSet<_> = sources.iter().map(|(path, _)| path.clone()).collect();
-    let mut roots: BTreeSet<String> = ["src/lib.rs", "src/main.rs"]
-        .into_iter()
-        .filter(|path| files.contains(*path))
-        .map(str::to_owned)
-        .collect();
-    for root in declared_roots {
-        if !files.contains(root) {
-            return sources;
-        }
-        roots.insert(root.clone());
-    }
-
-    let mut known = roots.clone();
-    let mut scanned = BTreeSet::new();
-    while let Some(source) = known.iter().find(|path| !scanned.contains(*path)).cloned() {
-        scanned.insert(source.clone());
-        let text = sources
-            .iter()
-            .find(|(path, _)| path == &source)
-            .unwrap()
-            .1
-            .as_str();
-        let Ok(words) = modules(text) else {
-            return sources;
-        };
-        if words.unclear {
-            return sources;
-        }
-        for (name, test, unknown) in words.declarations {
-            if test || unknown {
-                continue;
-            }
-            let Some(target) = ordinary_module(&files, &roots, &source, &name) else {
-                return sources;
-            };
-            known.insert(target);
-        }
-    }
-
-    let mut candidates = BTreeMap::<String, (String, usize)>::new();
-    for source in &known {
-        let text = sources
-            .iter()
-            .find(|(path, _)| path == source)
-            .unwrap()
-            .1
-            .as_str();
-        let Ok(words) = modules(text) else {
-            return sources;
-        };
-        for (name, test, unknown) in words.declarations {
-            if !test || unknown {
-                continue;
-            }
-            let Some(target) = ordinary_module(&files, &roots, source, &name) else {
-                continue;
-            };
-            let entry = candidates.entry(target).or_insert((name, 0));
-            entry.1 += 1;
-        }
-    }
-    let remove: BTreeSet<_> = candidates
-        .into_iter()
-        .filter_map(|(target, (name, count))| {
-            (count == 1 && word_count(&sources, &name) == 1).then_some(target)
-        })
-        .collect();
-    sources
-        .into_iter()
-        .filter(|(path, _)| !remove.contains(path))
-        .collect()
-}
-
 /// Reads `dir`: every `.rs` file outside the mod's `target/` and hidden folders, and
 /// `horizon-mod.toml` when there is one via `read_manifest`.
 pub fn read_with_manifest(
@@ -560,16 +369,8 @@ pub fn read_with_manifest(
     let manifest = dir.join("horizon-mod.toml");
     if manifest.is_file() {
         let parsed = read_manifest(&manifest)?;
-        input.sources = without_cfg_test_modules(
-            input.sources,
-            &parsed.production_roots,
-            parsed.production_roots_unclear,
-        );
         input.manifest_names = parsed.manifest_names;
         input.game_code = parsed.game_code;
-        input.production_roots = parsed.production_roots;
-    } else {
-        input.sources = without_cfg_test_modules(input.sources, &[], false);
     }
     Ok(input)
 }
@@ -605,7 +406,6 @@ mod tests {
             Ok(ManifestUses {
                 manifest_names: vec!["registries".into()],
                 game_code: DeclaredGameCode::default(),
-                ..ManifestUses::default()
             })
         })
         .unwrap();
@@ -738,121 +538,6 @@ mod tests {
                 target: "a computed path".into()
             }
         );
-    }
-
-    #[test]
-    fn omits_a_unique_cfg_test_module_from_a_known_root() {
-        let sources = vec![
-            ("src/lib.rs".into(), "#[cfg(test)] mod only;".into()),
-            (
-                "src/only.rs".into(),
-                "fn test_only(value: mod_api::ScreenSlot) {}".into(),
-            ),
-        ];
-        assert_eq!(
-            paths_from_sources(without_cfg_test_modules(sources, &[], false)),
-            vec!["src/lib.rs"]
-        );
-    }
-
-    #[test]
-    fn keeps_a_path_target_when_its_file_has_a_plain_module() {
-        let sources = vec![
-            ("src/lib.rs".into(), "#[cfg(test)] mod shared;\n".into()),
-            (
-                "src/shared.rs".into(),
-                "#[path = \"shared.rs\"] mod renamed; mod a;".into(),
-            ),
-            (
-                "src/a.rs".into(),
-                "fn a(value: mod_api::ScreenSlot) {}".into(),
-            ),
-        ];
-        assert_eq!(
-            paths_from_sources(without_cfg_test_modules(sources, &[], false)),
-            vec!["src/a.rs", "src/lib.rs", "src/shared.rs"]
-        );
-    }
-
-    #[test]
-    fn keeps_a_custom_lib_root_and_its_children() {
-        let sources = vec![
-            ("src/lib.rs".into(), "#[cfg(test)] mod a;".into()),
-            ("src/entry.rs".into(), "mod a;".into()),
-            (
-                "src/a.rs".into(),
-                "fn a(value: mod_api::ScreenSlot) {}".into(),
-            ),
-        ];
-        assert_eq!(
-            paths_from_sources(without_cfg_test_modules(
-                sources,
-                &["src/entry.rs".into()],
-                false
-            )),
-            vec!["src/a.rs", "src/entry.rs", "src/lib.rs"]
-        );
-    }
-
-    #[test]
-    fn uses_the_parent_of_a_nested_lib_root() {
-        let sources = vec![
-            ("src/lib.rs".into(), "#[cfg(test)] mod x;".into()),
-            ("src/foo/lib.rs".into(), "mod x;".into()),
-            (
-                "src/foo/x.rs".into(),
-                "fn x(value: mod_api::ScreenSlot) {}".into(),
-            ),
-        ];
-        assert_eq!(
-            paths_from_sources(without_cfg_test_modules(
-                sources,
-                &["src/foo/lib.rs".into()],
-                false
-            )),
-            vec!["src/foo/lib.rs", "src/foo/x.rs", "src/lib.rs"]
-        );
-    }
-
-    #[test]
-    fn keeps_sources_when_a_module_has_an_unknown_attribute() {
-        let sources = vec![
-            (
-                "src/lib.rs".into(),
-                "#[cfg(test)] mod x;\n#[generated] mod y;".into(),
-            ),
-            (
-                "src/x.rs".into(),
-                "fn x(value: mod_api::ScreenSlot) {}".into(),
-            ),
-            ("src/y.rs".into(), "fn y() {}".into()),
-        ];
-        assert_eq!(
-            paths_from_sources(without_cfg_test_modules(sources, &[], false)),
-            vec!["src/lib.rs", "src/x.rs", "src/y.rs"]
-        );
-    }
-
-    #[test]
-    fn keeps_bin_sources_without_treating_them_as_roots() {
-        let sources = vec![
-            ("src/lib.rs".into(), "pub fn library() {}".into()),
-            ("src/bin/tool.rs".into(), "#[cfg(test)] mod x;".into()),
-            (
-                "src/bin/x.rs".into(),
-                "fn x(value: mod_api::ScreenSlot) {}".into(),
-            ),
-        ];
-        assert_eq!(
-            paths_from_sources(without_cfg_test_modules(sources, &[], false)),
-            vec!["src/bin/tool.rs", "src/bin/x.rs", "src/lib.rs"]
-        );
-    }
-
-    fn paths_from_sources(sources: Vec<(String, String)>) -> Vec<String> {
-        let mut paths: Vec<_> = sources.into_iter().map(|(path, _)| path).collect();
-        paths.sort();
-        paths
     }
 
     #[test]
