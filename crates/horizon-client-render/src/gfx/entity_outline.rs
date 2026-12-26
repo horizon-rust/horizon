@@ -4,6 +4,7 @@
 //! `entity_outline_box_blur` across and up), and `LevelRenderer.blitEntityOutline` onto
 //! the frame after the hand.
 use super::Vertex;
+use horizon_assets::resource_source::ResourceSource;
 
 /// `entityOutlineTarget`'s `GpuFormat.RGBA8_UNORM`.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -35,6 +36,8 @@ pub(super) struct EntityOutline {
     /// The size its targets had no room at (#13624): not tried again there until no entity
     /// glows.
     no_room: Option<[u32; 2]>,
+    /// Whether the resources seen last replace the chain ([`Self::packed`]).
+    pack: Option<(ResourceSource, bool)>,
 }
 
 impl EntityOutline {
@@ -167,6 +170,7 @@ impl EntityOutline {
             posed: (0, 0),
             targets: None,
             no_room: None,
+            pack: None,
         }
     }
 
@@ -294,6 +298,7 @@ impl EntityOutline {
     }
 
     /// `LevelRenderer.executeOutline`, the post chain and `blitEntityOutline` onto `frame`.
+    /// With `packed` a pack's chain already ran over the silhouettes, and only the blit is left.
     pub(super) fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -301,37 +306,28 @@ impl EntityOutline {
         entity_group: &wgpu::BindGroup,
         indices: &wgpu::Buffer,
         entities: &wgpu::Buffer,
+        packed: bool,
         mut timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
-        let Some(t) = self
-            .targets
-            .as_ref()
-            .filter(|_| self.quads > 0 || self.posed.1 > 0)
-        else {
+        let Some(t) = self.targets.as_ref().filter(|_| self.drawn()) else {
             return;
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        {
-            let mut pass = begin(
-                encoder,
-                "Entity outline",
-                &t.outline,
-                clear,
-                timing.as_deref_mut(),
-            );
-            pass.set_pipeline(&self.silhouette);
-            pass.set_bind_group(0, entity_group, &[]);
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            if self.quads > 0 {
-                pass.set_vertex_buffer(0, self.vertices.slice(..));
-                pass.draw_indexed(0..self.quads * 6, 0, 0..1);
-            }
-            let (first, quads) = self.posed;
-            if quads > 0 {
-                pass.set_vertex_buffer(0, entities.slice(..));
-                pass.draw_indexed(0..quads * 6, first as i32, 0..1);
-            }
+        if packed {
+            let load = wgpu::LoadOp::Load;
+            let mut pass = begin(encoder, "Entity outline blit", frame, load, timing);
+            pass.set_pipeline(&self.passes[3]);
+            pass.set_bind_group(0, &t.groups[0], &[]);
+            pass.draw(0..3, 0..1);
+            return;
         }
+        self.silhouettes(
+            encoder,
+            entity_group,
+            indices,
+            entities,
+            timing.as_deref_mut(),
+        );
         // post_effect/entity_outline.json; its last pass only copies swap back to the
         // outline target, so the blit reads swap.
         let steps = [
@@ -346,6 +342,56 @@ impl EntityOutline {
             pass.set_bind_group(0, &t.groups[i], &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+
+    /// Whether this frame outlines anything (`FeatureFrame.hasAnyOutline`).
+    fn drawn(&self) -> bool {
+        self.quads > 0 || self.posed.1 > 0
+    }
+
+    /// Whether this frame's outline goes through a pack's chain, not `entity_outline.wgsl`.
+    pub(super) fn packed(&mut self, root: &ResourceSource) -> bool {
+        if self.targets.is_none() || !self.drawn() {
+            return false;
+        }
+        match &self.pack {
+            Some((seen, replaced)) if seen.same_generation(root) => *replaced,
+            _ => {
+                let replaced = crate::post_chain::pack_replaces_outline(root);
+                self.pack = Some((root.clone(), replaced));
+                replaced
+            }
+        }
+    }
+
+    /// `LevelRenderer.executeOutline`: the silhouettes on the outline target. Returns that
+    /// target and its format.
+    pub(super) fn silhouettes(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        entity_group: &wgpu::BindGroup,
+        indices: &wgpu::Buffer,
+        entities: &wgpu::Buffer,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) -> Option<(&wgpu::TextureView, wgpu::TextureFormat)> {
+        let t = self.targets.as_ref().filter(|_| self.drawn())?;
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        {
+            let mut pass = begin(encoder, "Entity outline", &t.outline, clear, timing);
+            pass.set_pipeline(&self.silhouette);
+            pass.set_bind_group(0, entity_group, &[]);
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            if self.quads > 0 {
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                pass.draw_indexed(0..self.quads * 6, 0, 0..1);
+            }
+            let (first, quads) = self.posed;
+            if quads > 0 {
+                pass.set_vertex_buffer(0, entities.slice(..));
+                pass.draw_indexed(0..quads * 6, first as i32, 0..1);
+            }
+        }
+        Some((&t.outline, FORMAT))
     }
 }
 
