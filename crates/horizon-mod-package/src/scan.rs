@@ -112,6 +112,52 @@ pub fn read_mod_input(root: &Path) -> Result<ModInput, ReadError> {
     })
 }
 
+/// Include the declared game code using the selected build’s fingerprints.
+pub fn attach_game_code(
+    uses: &mut Uses,
+    game_code: &DeclaredGameCode,
+    game_fingerprints: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if game_code.is_empty() {
+        return Ok(());
+    }
+    let required_ids = game_code
+        .functions
+        .iter()
+        .map(|target| game_fn_id(target))
+        .chain(game_code.loops.iter().map(|name| game_loop_id(name)))
+        .chain(
+            game_code
+                .internals
+                .iter()
+                .map(|(kind, path)| game_internal_id(kind.as_deref().unwrap_or("any"), path)),
+        );
+    for id in required_ids {
+        let Some(hash) = game_fingerprints.get(&id) else {
+            return Err(format!("missing game-code fingerprint for {id}"));
+        };
+        uses.items.push(Used {
+            entry: Entry {
+                id,
+                hash: hash.clone(),
+                impls: Vec::new(),
+                built: None,
+                fields_hash: None,
+                fields: Vec::new(),
+                built_at: None,
+                paths: Vec::new(),
+                reached_from: Vec::new(),
+                version: None,
+            },
+            origin: Origin::Manifest,
+            note: None,
+        });
+    }
+    uses.items.sort_by(|a, b| a.entry.id.cmp(&b.entry.id));
+    uses.items.dedup_by(|a, b| a.entry.id == b.entry.id);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,50 +222,4 @@ mod tests {
             .collect();
         assert_eq!(paths, ["src/entry.rs", "src/lib.rs"]);
     }
-}
-
-/// Include the declared game code using the selected build’s fingerprints.
-pub fn attach_game_code(
-    uses: &mut Uses,
-    game_code: &DeclaredGameCode,
-    game_fingerprints: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    if game_code.is_empty() {
-        return Ok(());
-    }
-    let required_ids = game_code
-        .functions
-        .iter()
-        .map(|target| game_fn_id(target))
-        .chain(game_code.loops.iter().map(|name| game_loop_id(name)))
-        .chain(
-            game_code
-                .internals
-                .iter()
-                .map(|(kind, path)| game_internal_id(kind.as_deref().unwrap_or("any"), path)),
-        );
-    for id in required_ids {
-        let Some(hash) = game_fingerprints.get(&id) else {
-            return Err(format!("missing game-code fingerprint for {id}"));
-        };
-        uses.items.push(Used {
-            entry: Entry {
-                id,
-                hash: hash.clone(),
-                impls: Vec::new(),
-                built: None,
-                fields_hash: None,
-                fields: Vec::new(),
-                built_at: None,
-                paths: Vec::new(),
-                reached_from: Vec::new(),
-                version: None,
-            },
-            origin: Origin::Manifest,
-            note: None,
-        });
-    }
-    uses.items.sort_by(|a, b| a.entry.id.cmp(&b.entry.id));
-    uses.items.dedup_by(|a, b| a.entry.id == b.entry.id);
-    Ok(())
 }
