@@ -275,8 +275,10 @@ impl Game<'_> {
     }
 }
 
-/// `Mob.convertTo` (`ConversionType.SINGLE`, keeping equipment and the
-/// pick-up-loot flag): what any converted mob carries over.
+/// `Mob.convertTo` (`ConversionType.SINGLE`, keeping equipment): what a
+/// converted mob carries over. Zombification sets the pick-up-loot flag from
+/// its villager source after this common state is copied. Curing keeps the
+/// fresh villager's spawn-time value.
 ///
 /// `copy_unfinalized_data` distinguishes vanilla's two conversion directions:
 /// - Zombification (`Zombie.killedEntity`) copies `VillagerDataFinalized`
@@ -307,7 +309,6 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
     to.custom_name_text = from.custom_name_text.clone();
     to.name_visible = from.name_visible;
     to.invisible = from.invisible;
-    to.extra.pick_up_loot = from.extra.pick_up_loot;
     // ConversionType.convertCommon: the flags a converted mob keeps.
     to.extra.left_handed = from.extra.left_handed;
     to.no_ai = from.no_ai;
@@ -374,6 +375,7 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
 /// stays a baby for good).
 pub(super) fn convert_to_zombie_villager(from: &Mob, to: &mut Mob) {
     carry_over(from, to, true);
+    to.extra.pick_up_loot = from.extra.pick_up_loot;
     to.extra.age = if from.is_baby() { i32::MIN / 2 } else { 0 };
 }
 /// A cured zombie villager becomes a villager again, queasy for 10 seconds
@@ -678,6 +680,7 @@ mod tests {
         villager.no_ai = true;
         villager.no_gravity = true;
         villager.invulnerable_flag = true;
+        villager.extra.pick_up_loot = false;
         villager.extra.left_handed = true;
         villager.extra.mount = Some(99);
         villager.extra.passenger = true;
@@ -690,15 +693,19 @@ mod tests {
         assert!(zombie.no_ai);
         assert!(zombie.no_gravity);
         assert!(zombie.invulnerable_flag);
+        assert!(!zombie.extra.pick_up_loot);
         assert!(zombie.extra.left_handed);
         assert_eq!(zombie.extra.mount, Some(99));
         assert!(zombie.extra.passenger);
         let mut cured = mob(3, Species::Villager, "minecraft:villager");
+        // A fresh villager has already received its spawn-time loot flag.
+        cured.extra.pick_up_loot = true;
         convert_to_villager(&zombie, &mut cured, true, &Enchantments::default());
         assert!(cured.silent);
         assert!(cured.no_ai);
         assert!(cured.no_gravity);
         assert!(cured.invulnerable_flag);
+        assert!(cured.extra.pick_up_loot);
         assert!(cured.extra.left_handed);
         assert_eq!(cured.extra.mount, Some(99));
         assert!(cured.extra.passenger);
