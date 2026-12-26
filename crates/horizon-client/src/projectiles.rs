@@ -1616,6 +1616,44 @@ impl Projectile {
         stack.count = 1;
         self.item = Some(stack);
     }
+    /// The item of the projectile's one slot: `AbstractArrow.getSlot(0)`, the stack picking it up
+    /// gives, and `Fireball.getSlot(0)`, the item it is drawn as. None for the other projectiles,
+    /// which have no slot.
+    pub fn slot_item(&self) -> Option<&crate::items::ItemStack> {
+        if self.kind.is_item_fireball() {
+            return self.item.as_ref();
+        }
+        self.arrow.as_deref().map(|a| &a.pickup_item)
+    }
+    /// Sets [`Self::slot_item`]; false when it has no slot. `Fireball.setItem`, and
+    /// `AbstractArrow.setPickupItemStack`: an empty stack puts the entity type's own item back
+    /// (`getDefaultPickupItem`), and the arrow keeps its type, whatever it holds. `effect` is the
+    /// tipped arrow's lasting effect from its item.
+    pub fn set_slot_item(
+        &mut self,
+        stack: Option<crate::items::ItemStack>,
+        effect: impl FnOnce(&crate::items::ItemStack) -> Option<(&'static str, i32)>,
+    ) -> bool {
+        if self.slot_item().is_none() {
+            return false;
+        }
+        if self.kind.is_item_fireball() {
+            self.set_item(
+                stack.unwrap_or_else(|| crate::items::ItemStack::new("minecraft:air", 0)),
+            );
+            return true;
+        }
+        let spectral = self.is_spectral_arrow();
+        let stack = stack.unwrap_or_else(|| crate::items::ItemStack::new(self.entity_type(), 1));
+        if let ProjectileKind::Arrow { effect: held, .. } = &mut self.kind {
+            *held = effect(&stack);
+        }
+        if let Some(a) = self.arrow.as_mut() {
+            a.spectral = spectral;
+            a.pickup_item = stack;
+        }
+        true
+    }
     /// The angles along the motion as `Projectile.shoot` sets them:
     /// `(float)(Mth.atan2(..) * Mth.RAD_TO_DEG)`, the table `Mth.atan2` and the
     /// float `180 / pi`, not the exact ones.

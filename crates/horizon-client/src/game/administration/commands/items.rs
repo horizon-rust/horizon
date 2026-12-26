@@ -47,6 +47,11 @@ pub(in crate::game) enum Slot {
     Frame(u32),
     /// An item display's item: `ItemDisplay.getSlot(0)`.
     Display(u32),
+    /// The item an arrow is picked up as or a fireball is drawn as:
+    /// `AbstractArrow.getSlot(0)`, `Fireball.getSlot(0)`.
+    Projectile(u32),
+    /// A thrown trident's stack, `AbstractArrow.getSlot(0)` too.
+    Trident(u32),
     /// A dropped item's stack: `ItemEntity.getSlot(0)`, the `contents` slot.
     Item(u32),
     /// A chest or hopper minecart's slot (`ContainerEntity.getChestVehicleSlot`).
@@ -341,6 +346,20 @@ impl Game<'_> {
                     add(Slot::Display(*id));
                 }
             }
+            // `AbstractArrow.getSlot(0)` and `Fireball.getSlot(0)`; no other projectile has a slot.
+            Owner::Entity(Target::Projectile(id)) => {
+                let mut projectiles = self.creatures.projectiles.iter();
+                if projectiles.any(|p| p.id == *id && p.slot_item().is_some())
+                    && container_slots(name, 1).next().is_some()
+                {
+                    add(Slot::Projectile(*id));
+                }
+            }
+            Owner::Entity(Target::Trident(id)) => {
+                if container_slots(name, 1).next().is_some() {
+                    add(Slot::Trident(*id));
+                }
+            }
             // `ItemEntity.getSlot(0)`: `contents`, `container.0` and `hotbar.0`
             // are all slot 0 (`SlotRanges`), and it holds the stack.
             Owner::Entity(Target::Item(id)) => {
@@ -601,6 +620,14 @@ impl Game<'_> {
                 horizon_client::lan::provenance::maybe_disk_codec(self.provenance_on(), || {
                     horizon_client::save::item_from_nbt(item)
                 })
+            }
+            Slot::Projectile(id) => {
+                let mut projectiles = self.creatures.projectiles.iter();
+                projectiles.find(|p| p.id == *id)?.slot_item().cloned()
+            }
+            Slot::Trident(id) => {
+                let trident = self.tridents.iter().find(|t| t.id == *id)?;
+                Some(trident.stack.clone())
             }
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| slots.get(*i).cloned().flatten())
@@ -1192,6 +1219,24 @@ impl Game<'_> {
                 }
                 true
             }
+            Slot::Projectile(id) => {
+                let projectiles = &mut self.creatures.projectiles;
+                let Some(i) = projectiles.iter().position(|p| p.id == *id) else {
+                    return false;
+                };
+                projectiles.update(i, |p| {
+                    p.set_slot_item(stack, crate::game::dispenser::tipped_effect)
+                })
+            }
+            // `AbstractArrow.setPickupItemStack`: empty puts `ThrownTrident.getDefaultPickupItem`
+            // back. The synced loyalty is not read again.
+            Slot::Trident(id) => match self.tridents.iter_mut().find(|t| t.id == *id) {
+                Some(trident) => {
+                    trident.stack = stack.unwrap_or_else(|| ItemStack::new("minecraft:trident", 1));
+                    true
+                }
+                None => false,
+            },
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| match slots.get_mut(*i) {
                     Some(slot) => {
@@ -4090,6 +4135,9 @@ mod container_slots_tests {
 
 #[cfg(test)]
 mod mount_chest_tests;
+
+#[cfg(test)]
+mod projectile_slot_tests;
 
 #[cfg(test)]
 mod set_enchantments_tests;
