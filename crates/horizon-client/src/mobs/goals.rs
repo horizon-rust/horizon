@@ -2005,6 +2005,8 @@ impl Goal for NearestTarget {
                 let accepts = move |s: &Seen| {
                     s.id != id
                         && s.targetable
+                        // `LivingEntity.canBeSeenAsEnemy`.
+                        && !s.invulnerable
                         && !s.playing_dead
                         && !illager_spares(attacker, s)
                         && !refuses_attack_type(attacker, s.species)
@@ -2331,6 +2333,7 @@ impl AvoidEntity {
         let seen_when = self.seen_when;
         let hit = cx.w.nearest_species(m.position, max, list, move |s| {
             s.id != id
+                && !s.invulnerable
                 && list.contains(&s.species)
                 && seen_when.is_none_or(|f| f(s))
                 && (s.position.y - y).abs() <= 3.0 + max
@@ -4221,6 +4224,77 @@ mod peaceful_targets_tests {
             }),
             "vanilla data is missing"
         );
+    }
+
+    /// `TargetingConditions.forCombat().test` asks `LivingEntity.canAttack`, which refuses a mob
+    /// that is `Entity.isInvulnerable`: `NearestAttackableTargetGoal` and `HurtByTargetGoal`
+    /// never take one, `TargetGoal.canContinueToUse` drops a target that becomes one, and
+    /// `AvoidEntityGoal` does not flee one.
+    #[test]
+    #[ignore = "daily"]
+    fn goals_leave_an_invulnerable_mob_alone() {
+        let mut targets = Vec::new();
+        let mut flees = Vec::new();
+        let ran = with_test_world(&[], |w, types| {
+            let mob = |id: u32, name: &str, x: f64| {
+                let kind = Arc::new(types.types[name].clone());
+                Mob::new(id, kind, Vec3::new(x, 64.0, 0.5), 0.0)
+            };
+            let mut level = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            for hurt_by in [false, true] {
+                // Whether the cow is invulnerable at each of the zombie's two goal ticks.
+                for flags in [[false, false], [false, true], [true, true]] {
+                    let mut zombie = mob(1, "minecraft:zombie", 0.5);
+                    let mut goals = GoalSelector::default();
+                    if hurt_by {
+                        zombie.ai.last_hurt_by = Some(Who::Mob(2));
+                        zombie.ai.last_hurt_by_time = 5;
+                        goals.add(1, HurtByTarget::default());
+                    } else {
+                        goals.add(1, NearestTarget::species(&[Species::Cow], true).interval(0));
+                    }
+                    let mut cow = mob(2, "minecraft:cow", 2.5);
+                    targets.push(flags.map(|invulnerable| {
+                        cow.invulnerable_flag = invulnerable;
+                        let seen = [cow.seen(None, &crate::items::Items::empty())];
+                        let world = MobWorld {
+                            others: &seen,
+                            ..w.clone()
+                        };
+                        let mut cx = Cx {
+                            w: &world,
+                            level: &mut level.level(),
+                            events: &mut events,
+                        };
+                        goals.tick(&mut zombie, &mut cx);
+                        zombie.ai.target
+                    }));
+                }
+            }
+            for invulnerable in [false, true] {
+                let mut creeper = mob(1, "minecraft:creeper", 0.5);
+                let mut cat = mob(2, "minecraft:cat", 2.5);
+                cat.invulnerable_flag = invulnerable;
+                let seen = [cat.seen(None, &crate::items::Items::empty())];
+                let world = MobWorld {
+                    others: &seen,
+                    ..w.clone()
+                };
+                let mut cx = Cx {
+                    w: &world,
+                    level: &mut level.level(),
+                    events: &mut events,
+                };
+                let mut goal = AvoidEntity::new(Avoid::Species(vec![Species::Cat]), 6.0, 1.0, 1.2);
+                flees.push(goal.avoid_target(&mut creeper, &mut cx).is_some());
+            }
+        });
+        assert!(ran, "vanilla data is missing");
+        let cow = Some(Who::Mob(2));
+        let expected = [[cow, cow], [cow, None], [None, None]];
+        assert_eq!(targets, [expected; 2].concat());
+        assert_eq!(flees, [true, false]);
     }
 
     /// `Mob.canAttack` refuses a Ghast, and `HurtByTargetGoal.canUse` ends
