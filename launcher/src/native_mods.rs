@@ -2343,13 +2343,11 @@ fn check_mod_consents(mods: &[(String, Option<String>)]) -> Result<(), Failed> {
     if mods.is_empty() {
         return Ok(());
     }
-    let mut settings = backend::Settings::load();
     // The migration must be durable before this build relies on it: a failed save would
     // leave the disk saying it never ran, and the next run would grandfather mods turned
     // on since. Refuse the build instead.
-    if crate::native_status::migrate_native_consents(&mut settings) {
-        settings.save().map_err(Failed::Other)?;
-    }
+    crate::native_status::migrate_native_consents_on_disk().map_err(Failed::Other)?;
+    let mut settings = backend::Settings::load();
     let consented: Vec<(String, String)> = mods
         .iter()
         .filter_map(|(id, digest)| digest.clone().map(|digest| (id.clone(), digest)))
@@ -7096,6 +7094,7 @@ pub(crate) mod tests {
         let mut cleared = backend::Settings::load();
         cleared.native_mod_consents.remove("hello");
         cleared.native_consents_migrated = true;
+        cleared.save().unwrap();
         cleared.allow_native_mods().unwrap();
         let folder = dir("consent-per-mod");
         write_bundle(&folder, "hello", "fn hook() {}");

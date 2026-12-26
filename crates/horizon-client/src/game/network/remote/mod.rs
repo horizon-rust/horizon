@@ -81,7 +81,7 @@ use {
     horizon_world::{
         level::InteractionResult,
         registry::BlockStateId,
-        stepped_interpolation::{Path, PosRot, Start, SteppedInterpolation},
+        stepped_interpolation::{Pace, Path, PosRot, Start, SteppedInterpolation},
     },
 };
 
@@ -439,6 +439,17 @@ impl CartLerp {
         c.yaw = yaw;
         c.pitch = pitch;
         true
+    }
+}
+
+fn interpolation_pace(version: horizon_protocol::adapter::ServerVersion) -> Pace {
+    use horizon_protocol::adapter::ServerVersion;
+    if version.is_pinned_layout() {
+        Pace::Weighted
+    } else if version == ServerVersion::V26_3 {
+        Pace::Eased
+    } else {
+        Pace::Linear
     }
 }
 

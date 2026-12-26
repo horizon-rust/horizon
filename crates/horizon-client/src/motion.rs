@@ -952,7 +952,10 @@ impl PlayerMotion {
         present: bool,
     ) -> Result<()> {
         self.set_modifier_unclamped(attribute, id, amount, operation, present)?;
-        if attribute == "minecraft:max_health" {
+        if matches!(
+            attribute,
+            "minecraft:max_health" | "minecraft:max_absorption"
+        ) {
             self.clamp_health_to_max()?;
         }
         Ok(())
@@ -977,13 +980,18 @@ impl PlayerMotion {
             present,
         )
     }
-    /// `LivingEntity.onAttributeUpdated` for `max_health`: a health above the
-    /// new maximum drops to it (#8573: health_boost ending at 24/24 leaves 20).
+    /// `LivingEntity.onAttributeUpdated`: a health above the new `max_health`
+    /// drops to it (#8573: health_boost ending at 24/24 leaves 20), and golden
+    /// hearts above the new `max_absorption` drop to that. Without anything
+    /// that raises it that maximum is 0, so Absorption takes its hearts along.
     pub fn clamp_health_to_max(&mut self) -> Result<()> {
         let max = self.attribute("minecraft:max_health")? as f32;
-        let health = self.health.health();
-        if health > max {
+        if self.health.health() > max {
             self.set_health(max, false)?;
+        }
+        let max = self.attribute("minecraft:max_absorption")? as f32;
+        if self.health.absorption() > max {
+            self.set_health(max, true)?;
         }
         Ok(())
     }
