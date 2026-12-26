@@ -3983,7 +3983,11 @@ impl Audio {
             f64::from(pos[2]) + 0.5,
         ];
         let event = crate::sound_events::normalize_cow(event);
-        let instance = SoundInstance::for_jukebox_song(&event, at, crate::random_source::create());
+        // Keep the sound's random stream inside the audio engine. Allocating a
+        // new RandomSource here runs on the game thread and shifts entity
+        // RandomSource.create() draws in local parity runs.
+        let instance =
+            SoundInstance::for_jukebox_song(&event, at, LegacyRandom::new(self.random.next_long()));
         self.play_instance(instance, true).0
     }
     /// Stop and drop a held instance.
