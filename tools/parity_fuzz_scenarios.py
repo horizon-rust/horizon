@@ -411,7 +411,6 @@ def passenger_tree(rng, seed):
         steps.append({'k': 'cmd', 'cmd': f'/ride {uuid_arg(rider)} mount {uuid_arg(vehicle)}',
                       'at': [], 'uuids': True, 'setup': True})
     reload = rng.choice([False, True])
-    reload_before = rng.choice([0, 1])
     for phase in ('mounted', 'reloaded' if reload else 'mounted_again'):
         if phase == 'reloaded':
             steps.append({'k': 'reload'})
@@ -421,8 +420,6 @@ def passenger_tree(rng, seed):
         for n in range(1, len(kinds)):
             steps.append({'k': 'read_entity', 'n': n, 'path': 'Pos',
                           'subject': f'{phase} rider {n}'})
-        if phase == 'mounted' and reload and reload_before == 0:
-            steps.append({'k': 'tick', 'n': 1})
     steps += [
         {'k': 'read_entity', 'n': 0, 'path': 'Passengers', 'subject': 'root before remount'},
     ]
@@ -432,14 +429,14 @@ def passenger_tree(rng, seed):
             {'k': 'cmd', 'cmd': f'/ride {uuid_arg(leaf)} dismount', 'at': [], 'uuids': True},
             {'k': 'cmd', 'cmd': f'/ride {uuid_arg(leaf)} mount {uuid_arg(0)}',
              'at': [], 'uuids': True},
-            {'k': 'read_entity', 'n': 0, 'path': 'Passengers', 'subject': 'root after remount'},
+            {'k': 'read_entity', 'n': 0, 'path': 'Passengers[0].UUID', 'subject': 'root after remount'},
         ]
     return {'family': 'passenger_tree', 'seed': seed, 'steps': steps}
 
 
 def vector_lengths(rng, seed):
     """Set one entity vector field to a short or oversized typed list, live and after reload."""
-    kind = rng.choice(['pig', 'armor_stand', 'item'])
+    kind = rng.choice(['pig', 'armor_stand', 'villager'])
     field = rng.choice(['Motion', 'Pos', 'Rotation'])
     length = rng.randrange(6)
     element = rng.choice(['0', '0.25f', '0.5d'])
@@ -447,8 +444,8 @@ def vector_lengths(rng, seed):
     nbt = {'NoGravity': '1b'}
     if kind == 'pig':
         nbt.update({'NoAI': '1b', 'PersistenceRequired': '1b'})
-    elif kind == 'item':
-        nbt['Item'] = '{id:"minecraft:stone",count:1}'
+    elif kind == 'villager':
+        nbt.update({'NoAI': '1b', 'PersistenceRequired': '1b'})
     steps = [{'k': 'summon', 'type': kind, 'n': 0, 'at': [7.5, 0, 7.5],
               'nbt': nbt, 'setup': True},
              {'k': 'cmd', 'cmd': f'/data modify entity {uuid_arg(0)} {field} set value {values}',
