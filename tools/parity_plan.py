@@ -176,7 +176,14 @@ def dealt_by_name(members, shards_count):
         base, _, entry = name.partition("#")
         order = sorted(range(shards_count), key=lambda index: hashlib.sha256(f"{base} {index}".encode()).digest())
         first = int(entry or 0) % shards_count
-        next(shards[index] for index in order[first:] + order[:first] if len(shards[index]) < room).append(name)
+        rotated = order[first:] + order[:first]
+        available = [index for index in rotated if len(shards[index]) < room]
+        # Keep sibling chunks on different workers whenever capacity permits. The fallback preserves the stable
+        # assignment when a base has more chunks than workers or the other harnesses filled all distinct slots.
+        siblings = {index for index, shard in enumerate(shards)
+                    if any(existing.partition("#")[0] == base for existing in shard)}
+        target = next((index for index in available if index not in siblings), available[0])
+        shards[target].append(name)
     return [[name for name in members if name in set(shard)] for shard in shards]
 
 

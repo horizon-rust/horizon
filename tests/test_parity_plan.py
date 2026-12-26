@@ -86,6 +86,18 @@ class PlanTests(unittest.TestCase):
                          for chosen in (names, more))
         self.assertLess(sum(before[name] != after[name] for name in names), 10)
 
+    def test_sharded_harnesses_prefer_distinct_workers_when_capacity_allows(self):
+        names = [f"datafix#{index}" for index in range(1, 7)] + \
+            [f"redstone_catalog#{index}" for index in range(1, 4)] + \
+            [f"world_spawn#{index}" for index in range(1, 5)]
+        groups = dict.fromkeys(names, "other")
+        shards = parity_plan.plan(names, groups, 5)
+        holding = {base: [index for index, (_, harnesses) in enumerate(shards)
+                          if any(name.startswith(base + "#") for name in harnesses)]
+                   for base in ("datafix", "redstone_catalog", "world_spawn")}
+        self.assertEqual(len(set(holding["world_spawn"])), 4)
+        self.assertEqual(sorted(name for _, harnesses in shards for name in harnesses), sorted(names))
+
     def test_a_sharded_harnesss_entries_spread_over_its_groups_shards(self):
         shards = parity_plan.plan(self.names, self.groups, 6)
         holding = [index for index, (_, harnesses) in enumerate(shards) for name in harnesses if name.startswith("spawn")]
