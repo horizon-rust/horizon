@@ -213,8 +213,10 @@ fall) and says how many the replay catches. A build reads only its own window fo
 
 `/anticheat cases [check]` lists the cases, most serious first; `/anticheat case <id>` shows one, with what its check
 measured, and `/anticheat case <id> samples` the moves before its flag (at most 16). `/anticheat history <player>`,
-`/anticheat spectate <id>` and `/anticheat label <id> <cheat|legit|unsure> [note]` follow them up. The numbers go up
-over a restart, by the seconds since 2026 or by one, so a number in the export is always the same case.
+`/anticheat spectate <id>` and `/anticheat label <id> <cheat|legit|unsure> [note]` follow them up. The numbers go on
+over a restart, with a gap: `anticheat-last-case.txt` in the server's folder holds the last one that may be in use, with
+or without the export. So a number in a log, an alert or the export is always the same case. Without the file they start
+at the seconds since 2026.
 
 `[anticheat.export]` writes every flag, label and breaker trip to a JSONL file. An event it can't take (its queue is
 full, or the file can't be written) is counted in `/anticheat status`, and an `events_lost` record with the count

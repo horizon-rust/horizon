@@ -190,8 +190,7 @@ impl Anticheat {
             Box::new(recorder)
         });
         let exporter = Exporter::new(config.export.clone());
-        let cases =
-            CaseStore::numbered_by_time(horizon_anticheat::unix_ms, exporter.last_case_id());
+        let cases = CaseStore::numbered_from(horizon_anticheat::unix_ms(), exporter.last_case_id());
         let anticheat = Self {
             recorder,
             config,
@@ -635,6 +634,16 @@ impl Hub {
                 ac.test_now_ms = clock.1;
             }
         }
+    }
+
+    /// Keeps the case numbers of this server apart over restarts, by a file in `folder`, whether or
+    /// not the export is on.
+    pub fn keep_anticheat_case_numbers(&mut self, folder: &Path) -> std::io::Result<()> {
+        let Some(ac) = self.anticheat.as_ref() else {
+            return Ok(());
+        };
+        let mut cases = ac.cases.lock().unwrap_or_else(PoisonError::into_inner);
+        cases.keep_numbers(&folder.join(CASE_NUMBERS_FILE))
     }
 
     /// The start of a server tick (or of a resident region's): updates wall-clock time and
@@ -1695,7 +1704,7 @@ impl Hub {
         };
         let (case_id, alert_decision) = if effective_mode.records_case() {
             let mut cases = ac.cases.lock().unwrap_or_else(PoisonError::into_inner);
-            cases.record_flag(FlagReport {
+            let recorded = cases.record_flag(FlagReport {
                 player_id: uuid,
                 player_name: &name,
                 check,
@@ -1718,7 +1727,13 @@ impl Hub {
                 dimension: &dim,
                 evidence,
                 samples,
-            })
+            });
+            if let Some(error) = cases.take_number_failure() {
+                events.push(HostEvent::Warn(format!(
+                    "[Anticheat] a restart may use case numbers again: {error}"
+                )));
+            }
+            recorded
         } else {
             (0, AlertDecision::First)
         };
@@ -1879,6 +1894,9 @@ impl Drop for ExportWriter {
         }
     }
 }
+
+/// The last case number the server may have used ([`CaseStore::keep_numbers`]).
+const CASE_NUMBERS_FILE: &str = "anticheat-last-case.txt";
 
 /// Maximum size of `anticheat.log` before rotating to `anticheat.log.1` (50 MiB).
 const ANTICHEAT_LOG_MAX_BYTES: u64 = 50 * 1024 * 1024;

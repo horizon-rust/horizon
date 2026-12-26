@@ -3,6 +3,8 @@
 use crate::{Check, RuledOutFactors, Severity};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
 
 /// Compact snapshot of one tick of player state, stored in a fixed per-player ring buffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -327,8 +329,8 @@ pub enum AlertDecision {
 #[derive(Debug)]
 pub struct CaseStore {
     next_id: u64,
-    /// Milliseconds since 1970, when the numbers follow the time.
-    clock: Option<fn() -> u64>,
+    /// The file that keeps the numbers apart over restarts ([`Self::keep_numbers`]).
+    numbers: Option<NumberFile>,
     cases: VecDeque<Case>,
     profiles: HashMap<u128, PlayerProfile>,
     alert_agg: HashMap<(u128, usize), AlertAgg>,
@@ -340,7 +342,7 @@ impl Default for CaseStore {
     fn default() -> Self {
         Self {
             next_id: 1,
-            clock: None,
+            numbers: None,
             cases: VecDeque::with_capacity(MAX_CASES),
             profiles: HashMap::new(),
             alert_agg: HashMap::new(),
@@ -350,25 +352,75 @@ impl Default for CaseStore {
     }
 }
 
+/// Every number up to `reserved` may have been given out: the next run starts above it.
+#[derive(Debug)]
+struct NumberFile {
+    path: PathBuf,
+    reserved: u64,
+    failure: Option<io::Error>,
+}
+
+/// How many case numbers one write to the file reserves.
+const RESERVED_AT_ONCE: u64 = 1000;
+
+impl NumberFile {
+    /// Reserves the numbers from `next` on. The old file stays until the new one is whole.
+    fn reserve(&mut self, next: u64) -> io::Result<()> {
+        let reserved = next.saturating_add(RESERVED_AT_ONCE - 1);
+        let new = self.path.with_extension("tmp");
+        std::fs::write(&new, format!("{reserved}\n"))?;
+        std::fs::rename(&new, &self.path)?;
+        self.reserved = reserved;
+        Ok(())
+    }
+}
+
 /// 2026-01-01T00:00:00Z.
 const FIRST_CASE_MS: u64 = 1_767_225_600_000;
 
 impl CaseStore {
-    /// A store whose numbers no other run of the server used: each is at least the seconds since
-    /// 2026 (an int until 2094, as the commands take), above the one before it and above
-    /// `last_id`, the last one in the export.
-    pub fn numbered_by_time(clock: fn() -> u64, last_id: u64) -> Self {
+    /// A store that starts at the seconds since 2026 at `now_ms` (since 1970; an int until 2094, as
+    /// the commands take), or above `last_id`, the last number in the export. Only
+    /// [`Self::keep_numbers`] rules out a number of an earlier run.
+    pub fn numbered_from(now_ms: u64, last_id: u64) -> Self {
+        let seconds = now_ms.saturating_sub(FIRST_CASE_MS) / 1000;
         Self {
-            next_id: last_id.saturating_add(1),
-            clock: Some(clock),
+            next_id: seconds.max(last_id.saturating_add(1)),
             ..Self::default()
         }
     }
 
+    /// Starts above every number an earlier run gave out, by the file at `path`, and keeps it for
+    /// the next run. It is written now and once in [`RESERVED_AT_ONCE`] cases.
+    pub fn keep_numbers(&mut self, path: &Path) -> io::Result<()> {
+        let kept = match std::fs::read_to_string(path) {
+            Ok(text) => (text.trim().parse::<u64>())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        };
+        self.next_id = (self.next_id).max(kept.as_ref().map_or(0, |last| last.saturating_add(1)));
+        let mut numbers = NumberFile {
+            path: path.to_owned(),
+            reserved: 0,
+            failure: None,
+        };
+        let written = numbers.reserve(self.next_id);
+        self.numbers = Some(numbers);
+        kept.and(written)
+    }
+
+    /// Why the file of [`Self::keep_numbers`] could not be written for a case since the last call.
+    pub fn take_number_failure(&mut self) -> Option<io::Error> {
+        self.numbers.as_mut()?.failure.take()
+    }
+
     fn new_id(&mut self) -> u64 {
-        let seconds = (self.clock).map_or(0, |now| now().saturating_sub(FIRST_CASE_MS) / 1000);
-        let id = self.next_id.max(seconds);
+        let id = self.next_id;
         self.next_id = id.saturating_add(1);
+        if let Some(numbers) = self.numbers.as_mut().filter(|n| id > n.reserved) {
+            numbers.failure = numbers.reserve(id).err();
+        }
         id
     }
 
@@ -632,6 +684,39 @@ impl CaseStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No export, and each run starts with the clock behind the numbers of the one before.
+    #[test]
+    fn a_restart_after_a_burst_reuses_no_number_without_an_export() {
+        let dir = std::env::temp_dir().join(format!("horizon-ac-cases-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("last-case");
+        let _ = std::fs::remove_file(&file);
+        let burst = RESERVED_AT_ONCE * 2 + 20;
+        let mut used = std::collections::HashSet::new();
+        for (now_s, cases) in [(100, burst), (105, 20), (0, 1), (110, 20)] {
+            let mut store = CaseStore::numbered_from(FIRST_CASE_MS + now_s * 1000, 0);
+            store.keep_numbers(&file).unwrap();
+            for _ in 0..cases {
+                let id = store.new_id();
+                assert!(used.insert(id), "{id} at {now_s} s names two cases");
+            }
+            assert!(store.take_number_failure().is_none());
+        }
+        // A file that can't be read is told, and written anew.
+        std::fs::write(&file, "?").unwrap();
+        let mut store = CaseStore::numbered_from(FIRST_CASE_MS, 0);
+        assert!(store.keep_numbers(&file).is_err());
+        assert!(store.keep_numbers(&file).is_ok());
+        // One that can't be written is told for the case that needed it.
+        std::fs::remove_dir_all(&dir).unwrap();
+        for _ in 0..RESERVED_AT_ONCE {
+            store.new_id();
+        }
+        assert!(store.take_number_failure().is_none());
+        store.new_id();
+        assert!(store.take_number_failure().is_some());
+    }
 
     #[test]
     fn groups_related_flags_and_supports_moderator_labeling() {
