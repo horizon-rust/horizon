@@ -645,6 +645,12 @@ impl Game<'_> {
             Target::Mob(id) => {
                 horizon_client::mobs::riders::link(&mut self.mobs, id, vehicle_id);
                 self.seat_mob(id);
+                // Keep the command's forced mount order with object-backed riders.
+                self.persist
+                    .passenger_slots
+                    .entry(vehicle_id)
+                    .or_default()
+                    .push(super::super::persist::PassengerSlot::Live(id));
                 // `Mob.startRiding`: `dropLeash()`, before the rider is seated.
                 self.break_leash(id, true, false);
             }
@@ -738,7 +744,9 @@ impl Game<'_> {
                 }
             }
             Target::Cart(id) => {
-                if !self.carts.iter().any(|cart| cart.id == id) || self.seat_counts(id).0 != 0 {
+                if !self.carts.iter().any(|cart| cart.id == id)
+                    || (!force && self.seat_counts(id).0 != 0)
+                {
                     return None;
                 }
             }
@@ -1117,6 +1125,46 @@ mod tests {
                 assert_eq!(game.mobs[0].extra.mount, Some(41));
                 assert_eq!(*events.lock().unwrap(), [true, true, false]);
             });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn forced_ride_keeps_mount_order_and_bypasses_cart_capacity() {
+        use super::super::{
+            boats::Boat,
+            minecarts::{CartKind, Minecart},
+        };
+
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+            game.mobs.push(Mob::new(71, pig.clone(), Vec3::ZERO, 0.0));
+            game.mobs.push(Mob::new(73, pig, Vec3::ZERO, 0.0));
+            game.mobs.push(Mob::new(74, cow, Vec3::ZERO, 0.0));
+            game.boats
+                .push(Boat::new(70, "oak".into(), Vec3::ZERO, 0.0));
+            game.carts
+                .push(Minecart::new(72, CartKind::Rideable, Vec3::ZERO));
+            assert!(game.ride_mount(Target::Mob(71), Target::Boat(70)).is_ok());
+            assert!(game.ride_mount(Target::Cart(72), Target::Boat(70)).is_ok());
+            assert_eq!(
+                game.ordered_passenger_slots(70)
+                    .into_iter()
+                    .filter_map(|slot| match slot {
+                        super::super::persist::PassengerSlot::Live(id) => Some(id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                [71, 72]
+            );
+
+            game.carts
+                .push(Minecart::new(80, CartKind::Rideable, Vec3::ZERO));
+            assert!(game.ride_mount(Target::Mob(73), Target::Cart(80)).is_ok());
+            assert!(game.ride_mount(Target::Mob(74), Target::Cart(80)).is_ok());
+            assert_eq!(game.seat_counts(80).0, 2);
         });
     }
 
