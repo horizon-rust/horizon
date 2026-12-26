@@ -235,8 +235,13 @@ struct Inner {
     far: Padded<AtomicUsize>,
     /// Workers that freed their buffers and took no job since.
     released: Padded<AtomicUsize>,
-    /// The most workers the pool runs at once.
-    max: usize,
+    /// The most workers the pool can run at once: its size, and one more where it has a core to
+    /// lend ([`Pool::lend_core`]).
+    slots: usize,
+    /// Its size without that one.
+    own: usize,
+    /// The most it runs at once now.
+    max: Padded<AtomicUsize>,
     /// How many may run jobs at once now (`MIN_TARGET.min(max)..=max`), and
     /// how many do.
     target: Padded<AtomicUsize>,
@@ -336,8 +341,10 @@ pub fn pool() -> &'static Pool {
                 0 => default_threads(),
                 n => n,
             });
+        // Only the automatic count leaves a core free to lend; any other count is a cap.
+        let spare = threads == default_threads() && threads < crate::usable_cores();
         // The name the crash reports know a worker by (vanilla's `Util` workers).
-        Pool::new(threads, "horizon-worker")
+        Pool::with_spare(threads, spare, "horizon-worker", IDLE_RELEASE, IDLE_RETIRE)
     })
 }
 
@@ -362,42 +369,61 @@ impl Pool {
         idle_release: Duration,
         idle_retire: Duration,
     ) -> Self {
+        Self::with_spare(threads, false, name, idle_release, idle_retire)
+    }
+
+    /// [`Pool::with_idle_times`], with one more worker for [`Pool::lend_core`] if `spare`.
+    fn with_spare(
+        threads: usize,
+        spare: bool,
+        name: &str,
+        idle_release: Duration,
+        idle_retire: Duration,
+    ) -> Self {
         let name = name.to_owned();
-        Self::with_spawner(threads, idle_release, idle_retire, move |worker, i| {
-            // A worker started by another (a burst's wake-up) inherits its
-            // lowered priority, and lowering it again from there would put it
-            // in the idle class on Linux, where a thread's nice is its own.
-            let lowered = IN_POOL.get();
-            horizon_guest_stack::builder()
-                .name(format!("{name}-{i}"))
-                .spawn(move || {
-                    IN_POOL.set(true);
-                    if lowered {
-                        // Windows does not inherit the caller's priority, so a
-                        // child started here begins at normal priority and
-                        // must lower itself; `leave_reserved` only adjusts
-                        // CPU placement. Elsewhere the lowered priority is
-                        // inherited, and lowering again would overdo it.
-                        #[cfg(windows)]
-                        crate::behind_server();
-                        #[cfg(not(windows))]
-                        crate::server_core::leave_reserved();
-                    } else {
-                        crate::behind_server();
-                    }
-                    work(&worker, i);
-                })
-                .map(|_| ())
-        })
+        Self::with_spawner(
+            threads,
+            spare,
+            idle_release,
+            idle_retire,
+            move |worker, i| {
+                // A worker started by another (a burst's wake-up) inherits its
+                // lowered priority, and lowering it again from there would put it
+                // in the idle class on Linux, where a thread's nice is its own.
+                let lowered = IN_POOL.get();
+                horizon_guest_stack::builder()
+                    .name(format!("{name}-{i}"))
+                    .spawn(move || {
+                        IN_POOL.set(true);
+                        if lowered {
+                            // Windows does not inherit the caller's priority, so a
+                            // child started here begins at normal priority and
+                            // must lower itself; `leave_reserved` only adjusts
+                            // CPU placement. Elsewhere the lowered priority is
+                            // inherited, and lowering again would overdo it.
+                            #[cfg(windows)]
+                            crate::behind_server();
+                            #[cfg(not(windows))]
+                            crate::server_core::leave_reserved();
+                        } else {
+                            crate::behind_server();
+                        }
+                        work(&worker, i);
+                    })
+                    .map(|_| ())
+            },
+        )
     }
 
     fn with_spawner(
         threads: usize,
+        spare: bool,
         idle_release: Duration,
         idle_retire: Duration,
         spawn: impl Fn(Arc<Inner>, usize) -> std::io::Result<()> + Send + Sync + 'static,
     ) -> Self {
         let max = threads.max(1);
+        let slots = max + usize::from(spare);
         let idle_release_nanos = idle_release.as_nanos().min(u64::MAX as u128) as u64;
         let quiet_check_nanos = Duration::from_secs(1)
             .min(idle_release / 2)
@@ -410,10 +436,10 @@ impl Pool {
             sleepers: Padded::new(AtomicUsize::new(0)),
             live: Padded::new(AtomicUsize::new(0)),
             sched: Mutex::new(Sched {
-                idle: Vec::with_capacity(max),
-                live: vec![false; max],
+                idle: Vec::with_capacity(slots),
+                live: vec![false; slots],
             }),
-            parkers: (0..max)
+            parkers: (0..slots)
                 .map(|_| {
                     Padded::new(Parker {
                         woken: Mutex::new(false),
@@ -425,7 +451,9 @@ impl Pool {
             done: Mutex::new(()),
             far: Padded::new(AtomicUsize::new(0)),
             released: Padded::new(AtomicUsize::new(0)),
-            max,
+            slots,
+            own: max,
+            max: Padded::new(AtomicUsize::new(max)),
             target: Padded::new(AtomicUsize::new(MIN_TARGET.min(max))),
             running: Padded::new(AtomicUsize::new(0)),
             starved_at: Padded::new(AtomicU64::new(0)),
@@ -457,17 +485,28 @@ impl Pool {
         Self { inner }
     }
 
-    /// The most workers the pool runs at once: the size of a source's
+    /// The most workers the pool can run at once: the size of a source's
     /// [`PerWorker`] and of the work it keeps queued.
     pub fn threads(&self) -> usize {
-        self.inner.max
+        self.inner.slots
+    }
+
+    /// Lend the pool the core its automatic size leaves to the render and server threads, or
+    /// take it back: for a server that only generates chunks, with nobody on it to notice a
+    /// late tick. A pool of any other size has none to lend.
+    pub fn lend_core(&self, lend: bool) {
+        let inner = &self.inner;
+        let max = if lend { inner.slots } else { inner.own };
+        if inner.max.swap(max, Ordering::SeqCst) > max {
+            inner.target.fetch_min(max, Ordering::SeqCst);
+        }
     }
 
     /// What the pool has done so far.
     pub fn stats(&self) -> PoolStats {
         let inner = &self.inner;
         PoolStats {
-            max: inner.max,
+            max: inner.max.load(Ordering::Relaxed),
             target: inner.target.load(Ordering::Relaxed),
             live: inner.live.load(Ordering::SeqCst),
             peak_live: inner.peak_live.load(Ordering::Relaxed),
@@ -553,7 +592,8 @@ impl Inner {
                 return true;
             }
         }
-        self.live.load(Ordering::SeqCst) < self.max && self.start_worker().is_ok()
+        self.live.load(Ordering::SeqCst) < self.max.load(Ordering::SeqCst)
+            && self.start_worker().is_ok()
     }
 
     fn nanos_at(&self, now: Instant) -> u64 {
@@ -597,7 +637,7 @@ impl Inner {
             grew = self
                 .target
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |t| {
-                    (t < self.max).then_some(t + 1)
+                    (t < self.max.load(Ordering::SeqCst)).then_some(t + 1)
                 })
                 .is_ok();
         }
@@ -614,7 +654,7 @@ impl Inner {
             // Workers busy on average over the period, with half again and
             // one more for the bursts within it.
             let busy = busy.saturating_sub(before) as f64 / period as f64;
-            let wanted = ((busy * 1.5).ceil() as usize + 1).max(MIN_TARGET.min(self.max));
+            let wanted = ((busy * 1.5).ceil() as usize + 1).max(MIN_TARGET.min(self.own));
             let _ = self
                 .target
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |t| {
@@ -894,7 +934,7 @@ fn choose_job(inner: &Inner) -> JobChoice {
             JobChoice::Empty
         };
     }
-    let more = inner.max > 1 && (ready > 1 || entry.source.queued() > 1);
+    let more = inner.slots > 1 && (ready > 1 || entry.source.queued() > 1);
     entry.running.fetch_add(1, Ordering::SeqCst);
     JobChoice::Job(entry.clone(), far, more)
 }
@@ -940,7 +980,7 @@ fn release_quiet_sources(inner: &Inner, now_nanos: u64) {
         if entry.quiet.swap(true, Ordering::SeqCst) {
             continue;
         }
-        for worker in 0..inner.max {
+        for worker in 0..inner.slots {
             let _ = catch_unwind(AssertUnwindSafe(|| entry.source.idle(worker)));
         }
         let _ = catch_unwind(AssertUnwindSafe(|| entry.source.all_idle()));

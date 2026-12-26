@@ -2104,6 +2104,9 @@ impl Game<'_> {
         next: &mut Instant,
         paused: bool,
     ) -> Option<Duration> {
+        if self.is_dedicated_server() {
+            horizon_threads::jobs::pool().lend_core(self.pregenerates_unwatched());
+        }
         let now = Instant::now();
         if !paused && self.clock.sprinting() {
             *next = now;
