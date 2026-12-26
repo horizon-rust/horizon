@@ -56,18 +56,33 @@ impl Game<'_> {
             }
         }
         let result = self.player_autosaves.writes_finished();
-        if self.pending_autosave_notification && !matches!(result, Ok(false)) {
-            self.pending_autosave_notification = false;
-            // A storage failure latched while this batch was queued (the
-            // asynchronous chunk flush) must not be announced as saved.
-            if matches!(result, Ok(true))
-                && self.save.check_storage().is_ok()
-                && self.check_player_saves().is_ok()
-            {
-                self.notify_game_saved(false);
-            }
+        if std::mem::take(&mut self.pending_autosave_notification) {
+            return self.complete_autosave(result?, wait);
         }
         result
+    }
+
+    /// The initial poll and later ticks judge the same batch. Only unfinished work arms
+    /// another poll: neither a failure nor a success can be announced by a later tick.
+    /// Chunks may still be queued; this is not a durability barrier for the region writers.
+    fn complete_autosave(&mut self, players_finished: bool, wait: bool) -> Result<bool> {
+        let metadata_finished = if wait {
+            self.world_writes.flush()?;
+            true
+        } else {
+            self.world_writes.writes_finished()?
+        };
+        // A failed quarantine has no metadata completion, and can already be known
+        // while the player or level.dat writer is still running.
+        self.check_portal_arrivals_saved()?;
+        if !players_finished || !metadata_finished {
+            arm_autosave_notification(&self.save, &mut self.pending_autosave_notification)?;
+            return Ok(false);
+        }
+        self.save.check_storage()?;
+        self.check_player_saves()?;
+        self.notify_game_saved(false);
+        Ok(true)
     }
 
     // Completion errors are consumed once, including by tick polling. A later save
@@ -113,6 +128,8 @@ impl Game<'_> {
     /// write of it is waited for. The autosave queues the tag its tick built and lets the
     /// metadata writer put the file in place.
     pub(super) fn save_game_metadata(&mut self, wait: bool) -> Result<()> {
+        // A closing or control save also supersedes any deferred announcement.
+        self.pending_autosave_notification = false;
         self.save.check_storage()?;
         // An earlier autosave's `level.dat` may still be in flight: it goes before this
         // tick's, so the tag built below and any synchronous write cannot be overtaken.
@@ -136,11 +153,6 @@ impl Game<'_> {
         self.sync_level();
         // Finish the previous batch before replacing the owner file or starting
         // a retry. Check outstanding failures after the newer snapshots land.
-        // Take any deferred notification first: announcing the previous save
-        // here would interleave its "saved" between this save's "saving" and
-        // "saved". This save announces itself (or defers its own), so a drained
-        // batch's notification is superseded (a waiting finish drains every write).
-        self.pending_autosave_notification = false;
         let previous = self.finish_player_autosaves(true);
         if let Err(error) = previous {
             log::warn!("Horizon: previous player save failed: {error}");
@@ -281,6 +293,8 @@ impl Game<'_> {
         if self.remote.is_some() {
             return Ok(());
         }
+        // Supersede the old announcement even if this save fails before reaching metadata.
+        self.pending_autosave_notification = false;
         self.admit_level_save()?;
         // `DedicatedServer.saveAllChunks` tells the management protocol's clients when a save starts and when
         // it ends without failing, for every save: the command, the autosave, the pause.
@@ -328,13 +342,6 @@ impl Game<'_> {
         // A chunk whose stored entities do not read holds up nobody who landed elsewhere.
         self.arrivals_saved_here(arrivals, region_round.unwrap_or(0));
         startup::quiet_time("save.metadata", || self.save_game_metadata(wait))?;
-        // A limbo-read failure fails this save below, after metadata and
-        // players, so it must not fire the deferred "saved" notification.
-        // Take the flag so `finish_player_autosaves` cannot notify: below, the
-        // notification fires only after `check_storage` and the limbo check
-        // pass. An unfinished batch restores it for the tick poll.
-        let notify_when_saved = !wait && limbo_error.is_none();
-        self.pending_autosave_notification = false;
         let players = startup::quiet_time("save.players", || self.finish_player_autosaves(wait));
         if wait {
             let players_finished = match (players, &limbo_error) {
@@ -377,36 +384,25 @@ impl Game<'_> {
             {
                 sink.flush(horizon_core::provenance::Flush::Save);
             }
-        } else if let Err(error) = players {
-            // Taken by `writes_finished`: not a success the caller may count.
-            if let Some(partial) = limbo_error {
-                log::error!("the save also failed in part: {partial}");
+        } else {
+            let players_finished = players.inspect_err(|_| {
+                if let Some(partial) = &limbo_error {
+                    log::error!("the save also failed in part: {partial}");
+                }
+            })?;
+            if players_finished {
+                let pending = std::mem::take(&mut self.pending_provenance_saves);
+                self.publish_provenance_census(horizon_core::provenance::Pass::Save, &pending);
             }
-            return Err(error);
-        } else if matches!(players, Ok(true)) {
-            // Publish the held census and flush its seals, then announce:
-            // after `check_storage` and the limbo check above, never before.
-            let pending = std::mem::take(&mut self.pending_provenance_saves);
-            self.publish_provenance_census(horizon_core::provenance::Pass::Save, &pending);
-            self.save.check_storage()?;
             if let Some(error) = limbo_error {
                 return Err(error);
             }
-            // As the waiting save: a covered player's missing write fails this save (no
-            // announcement, no seals), rather than being swallowed.
-            self.check_player_saves()?;
-            if notify_when_saved {
-                self.notify_game_saved(false);
-            }
-            if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
+            self.complete_autosave(players_finished, false)?;
+            if players_finished
+                && let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance())
+            {
                 sink.flush(horizon_core::provenance::Flush::Save);
             }
-        } else if matches!(players, Ok(false)) {
-            // A failed save must not arm the tick poll's notification.
-            if let Some(error) = limbo_error {
-                return Err(error);
-            }
-            arm_autosave_notification(&self.save, &mut self.pending_autosave_notification)?;
         }
         Ok(())
     }
@@ -582,6 +578,76 @@ mod tests {
                 .unwrap()
                 .push(format!("world_saved:{}", event.wait));
         }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_failed_new_save_supersedes_a_pending_autosave_announcement() {
+        use horizon_client::join_seq::visibility::{PassLease, PassOwner};
+        let dir = tempfile::tempdir().unwrap();
+        visibility_unwind_tests::with_save_game(dir.path(), |game| {
+            let owner = PassOwner::default();
+            let _scope = owner.scope();
+            game.message = None;
+            assert!(!game.complete_autosave(false, false).unwrap());
+            let lease = PassLease::enter();
+            game.save_game().unwrap_err();
+            drop(lease);
+            game.finish_player_autosaves(true).unwrap();
+            assert!(game.message.is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn failed_arrivals_cancel_immediate_and_deferred_autosave_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        visibility_unwind_tests::with_save_game(dir.path(), |game| {
+            let mods: Mods = vec![ModEntry::new(
+                "save-order-probe",
+                Box::new(SaveOrderProbe {
+                    events: events.clone(),
+                    marker_path: dir.path().join("mod_before_save.txt"),
+                }),
+            )]
+            .into();
+            mod_platform::testing::with_mods(mods, || {
+                mod_api::__private::mark_game_thread();
+                game.message = None;
+                game.load_portal_arrivals();
+                let path = dir.path().join("data/horizon_portal_arrivals.dat");
+                let blocker = path.with_extension("dat_new");
+                std::fs::create_dir_all(&blocker).unwrap();
+                // Players still in flight on the first poll. Finish the real metadata
+                // write before draining players, independent of worker scheduling.
+                assert!(!game.complete_autosave(false, false).unwrap());
+                game.regions.tasks.arrivals.clear();
+                game.save_portal_arrivals(false);
+                game.world_writes.flush().unwrap_err();
+                game.finish_player_autosaves(false).unwrap_err();
+                assert!(!game.pending_autosave_notification);
+                // The same failure with players already finished must not announce either.
+                game.complete_autosave(true, false).unwrap_err();
+                assert!(game.message.is_none());
+                assert!(events.lock().unwrap().is_empty());
+
+                std::fs::remove_dir(blocker).unwrap();
+                game.save_game_with(false).unwrap();
+                game.finish_player_autosaves(true).unwrap();
+                game.finish_player_autosaves(false).unwrap();
+                assert!(path.is_file());
+                assert!(game.message.is_some());
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    vec![
+                        "world_save_start:false",
+                        "level_save:minecraft:overworld",
+                        "world_saved:false",
+                    ]
+                );
+            });
+        });
     }
 
     #[test]
