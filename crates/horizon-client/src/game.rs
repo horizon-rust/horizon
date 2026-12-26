@@ -447,6 +447,8 @@ struct GameLevel<'w> {
     /// The named clocks' total ticks this tick (`ClockManager.getTotalTicks`),
     /// for the level's timeline environment attributes.
     clock_times: Vec<(&'w str, i64)>,
+    /// The int providers a loot roll's `time_check` may name.
+    int_providers: Arc<HashMap<String, serde_json::Value>>,
     raining: bool,
     thundering: bool,
     /// The world's enabled feature flags as this side knows them (`LevelReader.enabledFeatures`).
@@ -1808,6 +1810,7 @@ struct Game<'a> {
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
     swings_started: u32,
+    swings_asked: u32,
     /// The host's own swings already broadcast to the LAN guests
     /// (`LivingEntity.swing` to the tracking players): `swings_started`
     /// minus this is what the next flush sends.
@@ -3210,6 +3213,8 @@ impl Game<'_> {
                 day_time: self.world.day_time,
                 raining: weather && rain > 0.2,
                 thundering: weather && thunder > 0.9,
+                clocks: self.loot_clocks(),
+                int_providers: world_providers!(self).shared_ints(),
             }),
             // `Level.getBiome` at ORIGIN: the chunk holds the biome even
             // outside the build height, so only a missing chunk has none.
@@ -3673,6 +3678,7 @@ impl Game<'_> {
             darken,
             environment,
             clock_times,
+            int_providers: world_providers!(self).shared_ints(),
             raining: rain > 0.2,
             thundering: thunder > 0.9,
             enabled_features: self
@@ -5056,7 +5062,15 @@ impl Game<'_> {
         if !creative {
             // The stack as the removal left it: a listener may have swapped it.
             let held = self.held().cloned();
-            if removed {
+            // `ServerPlayerGameMode.destroyBlock` calls `mineBlock` for a block already
+            // gone too, also when a `break_block` listener took it. A block a mod's part
+            // kept is still there.
+            let there = self.world.block(pos[0], pos[1], pos[2]);
+            let gone = matches!(
+                &*self.res.facts().get(there).name,
+                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+            );
+            if removed || gone {
                 self.mine_block_with_held(&facts.name, facts.hardness);
             }
             if removed && harvest {
@@ -6293,7 +6307,7 @@ impl Game<'_> {
         self.transient_block_geometry(camera, &mut out);
         // Beams: `gbuffers_beaconbeam`, not a block entity's program (5.4 has no stage for them).
         self.mark_stage(out.len(), "NONE");
-        self.beacon_geometry(camera, alpha, &mut out);
+        self.beacon_geometry(camera, alpha, billboard_frustum, &mut out);
         // Breaking progress overlays (destroy_stage_0..9): ours and the other players'.
         self.mark_stage(out.len(), "DESTROY");
         for &(pos, stage) in &cracks {
@@ -6596,17 +6610,13 @@ impl Game<'_> {
         &self,
         chunks: impl IntoIterator<Item = &'a Arc<horizon_client::chunk::Chunk>>,
     ) -> Vec<Arc<horizon_client::chunk::Chunk>> {
-        horizon_client::save::chunks_with_revised_block_entities(
+        let mut chunks = horizon_client::save::chunks_with_revised_block_entities(
             chunks,
             &self.world.block_entities,
             &self.world.block_names,
-        )
-        .into_iter()
-        .map(|mut c| {
-            self.attach_save_data(&mut c);
-            Arc::new(c)
-        })
-        .collect()
+        );
+        self.attach_save_data_batch(&mut chunks);
+        chunks.into_iter().map(Arc::new).collect()
     }
     fn tick_mobs(&mut self) -> Result<()> {
         self.sync_mob_death_protection();
@@ -7324,6 +7334,17 @@ impl Game<'_> {
             .transformers()
             .apply(self.items(), registry, id, face_name, &around)
             .map(|(_, t, state)| (t, state))
+            .or_else(|| {
+                // `DataMapHooks.appendDatamapTransformers`: appenders after the
+                // transformer's own list, then transformables.
+                self.block_transform_appenders()?.apply(
+                    self.items(),
+                    registry,
+                    id,
+                    face_name,
+                    &around,
+                )
+            })
             .or_else(|| {
                 // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
                 self.transformables()?
@@ -12362,6 +12383,7 @@ impl<'a> Game<'a> {
             level_up_sound: Default::default(),
             swing: Default::default(),
             swings_started: 0,
+            swings_asked: 0,
             host_swings_sent: 0,
             predicted_swings: 0,
             click_animations: Some(Default::default()),

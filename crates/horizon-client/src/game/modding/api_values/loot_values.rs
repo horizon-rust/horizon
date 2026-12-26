@@ -145,6 +145,7 @@ mod tests {
                     day_time: -3,
                     raining: true,
                     thundering: false,
+                    ..Default::default()
                 }),
                 ..Default::default()
             })),

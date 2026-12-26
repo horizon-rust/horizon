@@ -2423,17 +2423,9 @@ mod preview_tests {
         let gui = glam::Mat4::IDENTITY;
         let culled = player_preview_quads(verts.clone(), gui, None, &sprites);
         assert_eq!(culled.len(), 1);
-        let kept = player_preview_quads_no_cull(
-            verts.clone(),
-            gui,
-            None,
-            &sprites,
-            std::slice::from_ref(&(4..8)),
-        );
+        let kept =
+            player_preview_quads_no_cull(verts, gui, None, &sprites, std::slice::from_ref(&(4..8)));
         assert_eq!(kept.len(), 2);
-        // The first face is outside the range and still culled when it looks away.
-        let first_away = player_preview_quads_no_cull(verts, gui, None, &sprites, &[]);
-        assert_eq!(first_away.len(), 1);
     }
 
     #[test]

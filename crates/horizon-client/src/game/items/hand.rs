@@ -341,6 +341,7 @@ impl Game<'_> {
         if self.native_entity_swing_event(hand) {
             return false;
         }
+        self.swings_asked += 1;
         let effects = &self.potions.effects;
         let dig_speed = effects
             .amplifier("haste")
@@ -980,7 +981,7 @@ impl Game<'_> {
             return Ok(());
         }
         let before = [self.stack_in(self.selected).cloned(), self.offhand.clone()];
-        let swings = self.swings_started;
+        let swings = self.swings_asked;
         let using = self.using.is_some();
         let Some(hand) = self.use_item()? else {
             return Ok(());
@@ -992,7 +993,7 @@ impl Game<'_> {
             Hand::Main => (&before[0], self.stack_in(self.selected).cloned()),
             Hand::Off => (&before[1], self.offhand.clone()),
         };
-        let swung = self.swings_started != swings;
+        let swung = self.swings_asked != swings;
         let spent = match (before, &after) {
             (Some(a), Some(b)) => a.count != b.count || a.item != b.item || self.creative,
             _ => false,

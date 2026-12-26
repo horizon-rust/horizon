@@ -725,14 +725,17 @@ impl GameLevel<'_> {
         state: BlockStateId,
         table: &'static str,
     ) {
-        let drops = self.items.interact_loot(
-            table,
-            self.registry,
-            state,
-            &mut self.world.random,
-            self.rand_sequences,
-            self.seed,
-        );
+        let place = self.block_loot_place(pos, state);
+        let drops = horizon_world::loot::with_native_loot_place(place, || {
+            self.items.interact_loot(
+                table,
+                self.registry,
+                state,
+                &mut self.world.random,
+                self.rand_sequences,
+                self.seed,
+            )
+        });
         let start = self.spill.spawns.len();
         for stack in drops {
             if &*stack.item != "minecraft:air" && stack.count > 0 {

@@ -16,6 +16,8 @@ pub use fill::ContainerLootContext;
 #[path = "loot/modifiers.rs"]
 pub mod modifiers;
 pub use modifiers::{GlobalLootModifiers, load as load_global_loot_modifiers};
+#[path = "loot/level_checks.rs"]
+pub mod level_checks;
 #[path = "loot/tags.rs"]
 mod loot_tags;
 use horizon_core::random::{InvalidBound, LegacyRandom, RandomSource};
@@ -288,6 +290,11 @@ pub struct LootLevel {
     pub raining: bool,
     /// `Level.isThundering`.
     pub thundering: bool,
+    /// `ClockManager.getTotalTicks` of the clocks the world has met, by id
+    /// (`TimeCheck` names one).
+    pub clocks: Vec<(String, i64)>,
+    /// `Registries.CONTEXT_INT_PROVIDER`: the providers a `time_check` may name.
+    pub int_providers: Arc<HashMap<String, Value>>,
 }
 
 thread_local! {
@@ -1729,6 +1736,7 @@ mod load_resources;
 mod stack_components;
 use crate::item_predicate::{ItemLookup, int_of, matches_stack, tag_str, unsigned_byte_of};
 pub mod nesting;
+pub mod number_math;
 #[cfg(test)]
 mod roll_depth_tests;
 use load_resources::{hash_files, load_kind};
@@ -2777,7 +2785,12 @@ impl<R: RandomSource> Context<'_, '_, R> {
                     let p = self.float(&v["p"]);
                     (0..n).filter(|_| self.random.next_float() < p).count() as i32
                 }
-                _ => 0,
+                // `EnchantmentLevelProvider`, rounded as `Math.round` does.
+                "minecraft:enchantment_level" => {
+                    horizon_core::jmath::round_f32(level_value(&v["amount"], self.enchant_level))
+                }
+                "minecraft:from_float" => number_math::from_float(self.float(&v["input"])),
+                _ => number_math::int(v, |x| self.int(x)).unwrap_or(0),
             },
             _ => 0,
         }
@@ -2841,7 +2854,8 @@ impl<R: RandomSource> Context<'_, '_, R> {
                 // `EnchantmentLevelProvider`: its amount at the level the
                 // evaluated enchantment carries as ENCHANTMENT_LEVEL.
                 "minecraft:enchantment_level" => level_value(&v["amount"], self.enchant_level),
-                _ => 0.,
+                "minecraft:from_int" => self.int(&v["input"]) as f32,
+                _ => number_math::float(v, |x| self.float(x)).unwrap_or(0.),
             },
             _ => 0.,
         }
@@ -2950,6 +2964,12 @@ impl<R: RandomSource> Context<'_, '_, R> {
                 // EXPLOSION_RADIUS, and without one it always holds.
                 "minecraft:survives_explosion" => true,
                 "minecraft:location_check" => self.location_matches(c),
+                "minecraft:time_check" | "minecraft:weather_check" => {
+                    let place = current_native_loot_place();
+                    level_checks::evaluate_level_check(c, place.as_deref(), &mut |v| {
+                        Some(self.int(v))
+                    })
+                }
                 // `EnchantmentActiveCheck.test`: the ENCHANTMENT_ACTIVE
                 // parameter, absent from every loot context vanilla builds
                 // (only `Enchantment.locationContext` sets it), and absent
@@ -6574,6 +6594,21 @@ mod native_kinds_tests {
         }
     }
 
+    /// A count may be computed from other providers.
+    #[test]
+    fn a_count_reads_an_arithmetic_provider() {
+        let data = table(
+            "number_math",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+                "modifier":{"type":"minecraft:set_count","count":
+                    {"type":"minecraft:add","inputs":[2,{"type":"minecraft:from_float","input":
+                        {"type":"minecraft:mul","inputs":[1.5,3.0]}}]}}}]}]}"#,
+        );
+        let mut random = LegacyRandom::new(1);
+        let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+        assert_eq!(items[0].count, 6);
+    }
+
     /// An unclaimed condition fails (the pool drops nothing) and an
     /// unclaimed function leaves the stack's count as it was.
     #[test]
@@ -7616,6 +7651,52 @@ mod damage_context_tests {
         assert_eq!(chance(&data, Some([0.5, 64.0, 0.5])), 0.75);
         assert_eq!(chance(&data, Some([0.5, 0.0, 0.5])), 0.25);
         assert_eq!(chance(&data, None), 0.25);
+    }
+
+    /// A `time_check` bound of `enchantment_level` in an equipment-drop
+    /// requirement reads the effect's level: 5 at level 3, not 0.
+    #[test]
+    fn a_time_bound_reads_the_enchantment_level() {
+        let root = std::env::temp_dir().join(format!("loot-time-level-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = [
+            ("items.json", r#"{"minecraft:diamond_sword": {}}"#),
+            (
+                "data/minecraft/loot_table/test.json",
+                r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+            ),
+            (
+                "data/minecraft/enchantment/test_drop.json",
+                r#"{"supported_items":"minecraft:diamond_sword","max_level":3,
+                    "slots":["mainhand"],
+                    "effects":{"minecraft:equipment_drops":[
+                      {"effect":{"type":"minecraft:add","value":0.5},"enchanted":"attacker",
+                       "requirements":{"type":"minecraft:time_check","clock":"minecraft:overworld",
+                         "value":{"min":{"type":"minecraft:enchantment_level",
+                           "amount":{"type":"minecraft:linear","base":1.0,"per_level_above_first":2.0}}}}}
+                    ]}}"#,
+            ),
+        ];
+        for (name, text) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let defaults = crate::item_defaults::read(&root).unwrap();
+        let data = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let at = |time: i64| {
+            let place = LootPlace {
+                level: Some(LootLevel {
+                    clocks: vec![("minecraft:overworld".to_owned(), time)],
+                    ..LootLevel::default()
+                }),
+                ..LootPlace::default()
+            };
+            with_native_loot_place(place, || chance(&data, None))
+        };
+        assert_eq!(at(3), 0.0, "before the bound");
+        assert_eq!(at(5), 0.5, "at the bound");
     }
 
     #[test]
