@@ -230,6 +230,32 @@ fn anticheat_alerts_route_across_regions_without_double_sending() {
     assert!(decode_system_chats(&server_hidden_op_rx).is_empty());
 }
 
+/// The flag that trips the circuit breaker says the check is wrong: it kicks nobody. Without the
+/// breaker the same flag does.
+#[test]
+fn the_flag_that_trips_the_breaker_does_not_kick() {
+    let kicks = |breaker: bool| {
+        let (mut hub, _rx) = hub_with_a_guest();
+        let mut config = lag_test_config();
+        config.punishment.allow_auto_kick = true;
+        config.combat.auto_kick = true;
+        config.combat.kick_vl = 1.0;
+        config.combat.kick_min_confidence = 0.0;
+        config.combat.kick_min_signals = 1;
+        config.circuit_breaker.enabled = breaker;
+        config.circuit_breaker.max_distinct_players = 1;
+        hub.set_anticheat(config);
+        hub.anticheat_tick(20.0);
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            hub.flag(0, Check::Combat, 5.0, "test", &mut events);
+        }
+        !hub.guests[0].left_reason.is_empty()
+    };
+    assert!(kicks(false));
+    assert!(!kicks(true));
+}
+
 /// `/anticheat alerts off` holds for the session: a moderator who comes back gets the alerts again.
 #[test]
 fn alerts_off_ends_when_the_moderator_leaves() {

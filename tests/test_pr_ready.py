@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import shlex
 import socket
@@ -255,6 +256,18 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["CARGO_BUILD_JOBS"], "4")
         self.assertEqual(step.status, "pass")
 
+    def test_only_the_parity_step_may_build_the_daily_tests(self):
+        # The harnesses run daily tests of horizon-client; no other step does (crates/horizon-test-macros).
+        probe = "import os; print(os.getenv('HORIZON_SKIP_DAILY_TESTS'))"
+        runners = [lambda steps: pr_ready.run_windows(steps, False)]
+        if os.name != "nt":
+            runners.append(lambda steps: pr_ready.run_script(steps, "local", verbose=False))
+        for run in runners:
+            steps = [pr_ready.Step(name, shlex.join([sys.executable, "-c", probe]))
+                     for name in ("tests: horizon-client", "Parity")]
+            run(steps)
+            self.assertEqual([step.output.strip() for step in steps], ["1", "0"])
+
     def test_windows_cargo_tests_default_to_the_fixture_stack_size(self):
         probe = "import os; print(os.getenv('RUST_MIN_STACK'), os.getenv('HORIZON_TEST_RESOURCES'))"
         for supplied, expected in ((None, "16777216"), ("33554432", "33554432")):
@@ -429,6 +442,222 @@ class PrReadyTests(unittest.TestCase):
         for name in ("launcher rustfmt", "launcher clippy", "launcher tests"):
             self.assertIsNone(by_name[name].skip)
         self.assertIn("cargo test --locked --lib --bins --tests", by_name["launcher tests"].command)
+
+    def split_plan(self, changed, crates=PACKAGES, **options):
+        options = argparse.Namespace(**{**vars(args(quick=True)), "part": None, "list_parts": True, "merge": None, **options})
+        with mock.patch.object(pr_ready, "affected_here", return_value=[]):
+            return pr_ready.plan(options, "origin/main", changed, crates, LIBRARIES, DEPENDENCIES)
+
+    def test_every_check_belongs_to_exactly_one_part(self):
+        names = [name for part in pr_ready.PARTS.values() for name in part]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(sorted(step.name for step in self.split_plan({"Cargo.lock"})), sorted(names))
+
+    def test_the_split_tests_cover_each_selected_crate_once(self):
+        crates = {name: f"crates/{name}" for name in (
+            "horizon-client", "horizon-client-lib", "horizon-client-render", "horizon-mod-wasm", "cargo-horizon-mod",
+            "horizon-world")}
+        for changed, expected in (({"Cargo.lock"}, sorted(crates)),
+                                  ({"crates/horizon-world/src/lib.rs", "crates/horizon-client/src/game.rs"},
+                                   ["horizon-client", "horizon-world"])):
+            with self.subTest(changed=changed):
+                steps = {step.name: step for step in self.split_plan(changed, crates)}
+                tested = {name: re.findall(r"-p (\S+)", steps[name].command or "") for name in pr_ready.SPLIT_TESTS}
+                self.assertEqual(tested.pop("client integration tests"), ["horizon-client"])
+                self.assertEqual(sorted(sum(tested.values(), [])), expected)
+
+    def test_split_clippy_keeps_the_server_build(self):
+        steps = {step.name: step for step in self.split_plan({"crates/horizon-client/src/game.rs"})}
+        self.assertIn("--workspace --all-targets", steps["clippy"].command)
+        self.assertIn("--no-default-features", steps["server clippy"].command)
+        self.assertEqual({step.skip for step in self.split_plan({"docs/a.md"}) if "clippy" in step.name} & {None}, set())
+
+    def saved_parts(self, folder, changed, base="base", revision=("head", "", ""), changed_during_run=False, **options):
+        """Every part's results for these changed files, all passed."""
+        steps = self.split_plan(changed, **options)
+        for step in steps:
+            if step.status is None:
+                step.status, step.seconds, step.timings_lines = "pass", 5, ["slow unit"] if step.timings else []
+        for part in pr_ready.PARTS:
+            pr_ready.save_results(folder, part, base, revision, changed_during_run, 7,
+                                  [step for step in steps if pr_ready.part_of(step) == part])
+
+    def merged(self, folder, changed, revision=("head", "", ""), **options):
+        steps = self.split_plan(changed, **options)
+        due = {step.name for step in steps if step.status is None}
+        with contextlib.redirect_stderr(io.StringIO()):
+            pr_ready.merge_results(folder, "base", revision, steps)
+        return due, {step.name: step for step in steps}
+
+    def test_merging_fails_a_check_without_a_result(self):
+        changed = {"crates/horizon-client/src/game.rs"}
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            self.saved_parts(folder, changed)
+            saved = json.loads((folder / "clippy.json").read_text(encoding="utf-8"))
+            clippy = saved["steps"]["clippy"]
+            (folder / "clippy.json").unlink()
+            (folder / "python.json").write_text('{"part": "pyt', encoding="utf-8")
+            (folder / "unreadable.json").mkdir()
+            for name, broken in (("steps", {"steps": None}), ("fields", {"steps": {"clippy": {"status": "pass"}}}),
+                                 ("seconds", {"seconds": None}), ("machine", {"machine": "vm"}),
+                                 ("detail", {"steps": {"clippy": {**clippy, "detail": 1}}}),
+                                 ("status", {"steps": {"clippy": {**clippy, "status": "skip"}}}),
+                                 ("timings", {"steps": {"clippy": {**clippy, "timings": 1}}}),
+                                 ("timing lines", {"steps": {"clippy": {**clippy, "timings": [1]}}}),
+                                 ("datafix", {"steps": {"clippy": {**clippy, "datafix": "false"}}})):
+                (folder / f"broken-{name}.json").write_text(json.dumps({**saved, **broken}), encoding="utf-8")
+            _, steps = self.merged(folder, changed)
+        self.assertEqual({name for name, step in steps.items() if step.status == "fail"},
+                         {"clippy", "Python tests"})
+        self.assertEqual(steps["client unit tests"].status, "pass")
+
+    def test_merging_refuses_results_of_another_checkout(self):
+        changed = {"crates/horizon-client/src/game.rs"}
+        dirty = ("head", " M tools/pr_ready.py", "diff")
+        for saved, merging in (({"revision": ("old", "", "")}, {}), ({"base": "older base"}, {}), ({"revision": dirty}, {}),
+                               ({"changed_during_run": True}, {}), ({}, {"revision": dirty})):
+            with self.subTest(saved=saved, merging=merging), tempfile.TemporaryDirectory() as folder:
+                self.saved_parts(Path(folder), changed, **saved)
+                due, steps = self.merged(Path(folder), changed, **merging)
+                self.assertEqual({name for name, step in steps.items() if step.status == "fail"}, due)
+
+    def test_merging_keeps_a_parity_run_that_this_machine_can_only_list(self):
+        changed = {"crates/horizon-client/src/game.rs"}
+        for status in ("pass", "fail"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                parity = pr_ready.Step("Parity", "python3 tools/parity.py --changed base")
+                parity.status, parity.detail = status, "1 affected"
+                pr_ready.save_results(Path(folder), "parity", "base", ("head", "", ""), False, 7, [parity])
+                _, steps = self.merged(Path(folder), changed)
+                self.assertEqual((steps["Parity"].status, steps["Parity"].detail),
+                                 (status, "1 affected; as selected on the machine that ran it"))
+
+    def test_merging_with_datafix_refuses_a_parity_run_without_it(self):
+        changed = {"crates/horizon-client/src/game.rs"}
+        for ran, status in ((False, "list"), (True, "pass")):
+            with self.subTest(ran=ran), tempfile.TemporaryDirectory() as folder:
+                parity = pr_ready.Step("Parity", "python3 tools/parity.py --changed base")
+                parity.status, parity.detail, parity.datafix_selected = "pass", "1 affected", ran
+                pr_ready.save_results(Path(folder), "parity", "base", ("head", "", ""), False, 7, [parity])
+                _, steps = self.merged(Path(folder), changed, datafix=True)
+                self.assertEqual(steps["Parity"].status, status)
+
+    def test_a_parity_failure_shows_where_this_machine_selects_no_harness(self):
+        for ran, expected in (("fail", ("fail", "1 failed; as selected on the machine that ran it")),
+                              ("pass", ("pass", "no harness affected"))):
+            with self.subTest(ran=ran), tempfile.TemporaryDirectory() as folder:
+                parity = pr_ready.Step("Parity", "python3 tools/parity.py --changed base")
+                parity.status, parity.detail = ran, "1 failed"
+                pr_ready.save_results(Path(folder), "parity", "base", ("head", "", ""), False, 7, [parity])
+                planned = pr_ready.Step("Parity")
+                planned.status, planned.detail = "pass", "no harness affected"
+                pr_ready.merge_results(Path(folder), "base", ("head", "", ""), [planned])
+                self.assertEqual((planned.status, planned.detail), expected)
+
+    def test_an_untouched_content_root_is_not_blamed_on_missing_data(self):
+        content = pr_ready.Step("content root tests", "cargo test", skip="content root untouched")
+        with mock.patch.object(pr_ready, "machine_facts",
+                               return_value={"gpu_tests_skipped": False, "prepared_data": False}):
+            block = pr_ready.block(args(), "origin/main", "abcdef123", [], {}, [content], "skip-release", 0, ("head", "", ""))
+        self.assertIn("data-backed tests not run: content root untouched", block)
+
+    def test_merging_refuses_a_result_for_other_crates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.saved_parts(Path(folder), {"crates/horizon-world/src/lib.rs"})
+            _, steps = self.merged(Path(folder), {"crates/horizon-world/src/lib.rs", "crates/horizon-core/src/lib.rs"})
+        self.assertEqual(steps["other tests"].status, "fail")
+        self.assertEqual(steps["Python tests"].status, "pass")
+
+    def test_the_merged_block_describes_the_machines_that_ran_the_parts(self):
+        gpu, no_data = "| GPU tests | skipped", "data-backed tests not run: no prepared data here"
+
+        @contextlib.contextmanager
+        def machine(backend, prepared):
+            with tempfile.TemporaryDirectory() as resources, \
+                    patched_environment({"WGPU_BACKEND": backend, "HORIZON_TEST_RESOURCES": resources}), \
+                    mock.patch.object(pr_ready.sys, "platform", "linux"):
+                if prepared:
+                    (Path(resources) / "gameplay-facts.json").write_text("{}", encoding="utf-8")
+                yield
+        bare, full = ("dx12", False), ("vulkan", True)
+        for worker, merger, shown in ((bare, full, True), (full, bare, False)):
+            with self.subTest(worker=worker), tempfile.TemporaryDirectory() as folder:
+                with machine(*worker):
+                    self.saved_parts(Path(folder), {"Cargo.lock"})
+                with machine(*merger):
+                    _, steps = self.merged(Path(folder), {"Cargo.lock"})
+                    block = pr_ready.block(args(), "origin/main", "abcdef123", [], {}, list(steps.values()), "skip-release", 0,
+                                           ("head", "", ""))
+                self.assertEqual((gpu in block, no_data in block), (shown, shown), block)
+
+    def test_listing_the_parts_prints_only_json(self):
+        def noisy(_changed):
+            print("a note of the parity runner")
+            return []
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["pr_ready.py", "--base", "HEAD", "--list-parts"]), \
+                mock.patch.object(pr_ready.parity, "changed_files", return_value=set()), \
+                mock.patch.object(pr_ready, "affected_here", side_effect=noisy), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            pr_ready.main()
+        self.assertIn("rules", json.loads(out.getvalue()))
+
+    @unittest.skipIf(os.name == "nt", "--part needs a Unix shell")
+    def test_a_part_keeps_results_only_for_the_commit_it_checked(self):
+        clean, dirty, other = ("head", "", ""), ("head", " M a", "diff"), ("other", "", "")
+
+        def passes(steps, *_):
+            # The base by its commit, not by a name that can move to another one meanwhile.
+            self.assertNotIn("--base HEAD", " ".join(step.command or "" for step in steps))
+            for step in steps:
+                step.status = step.status or "pass"
+
+        def run(folder, *states):
+            with mock.patch.object(sys, "argv", ["pr_ready.py", "--base", "HEAD", "--part", "rules", "--results", folder]), \
+                    mock.patch.object(pr_ready, "revision_state", side_effect=states), \
+                    mock.patch.object(pr_ready.parity, "changed_files", return_value=set()), \
+                    mock.patch.object(pr_ready, "run_checks", side_effect=passes), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                pr_ready.main()
+            return json.loads((Path(folder) / "rules.json").read_text(encoding="utf-8"))["changed_during_run"]
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(SystemExit):
+                run(folder, dirty, clean)
+            self.assertEqual(os.listdir(folder), [])
+            self.assertFalse(run(folder, clean, clean))
+            self.assertTrue(run(folder, clean, other))
+            with mock.patch.object(pr_ready, "plan", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                run(folder, clean, clean)
+            self.assertEqual(os.listdir(folder), [])  # an interrupted retry leaves no old verdict
+
+    @unittest.skipIf(os.name == "nt", "--part needs a Unix shell")
+    def test_a_saved_result_does_not_point_at_the_old_rust_row(self):
+        def fails(steps, *_):
+            for step in steps:
+                step.status, step.detail = "fail", "failed"
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(sys, "argv", ["pr_ready.py", "--base", "HEAD", "--part", "clippy", "--results", folder]), \
+                mock.patch.object(pr_ready, "revision_state", return_value=("head", "", "")), \
+                mock.patch.object(pr_ready.parity, "changed_files", return_value={"Cargo.lock"}), \
+                mock.patch.object(pr_ready, "run_checks", side_effect=fails), \
+                mock.patch.object(pr_ready, "packages", return_value=(PACKAGES, LIBRARIES, DEPENDENCIES)), \
+                mock.patch.object(pr_ready, "old_rust", return_value="1.0 is old"), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            pr_ready.main()
+            saved = json.loads((Path(folder) / "clippy.json").read_text(encoding="utf-8"))["steps"]
+        self.assertEqual({step["detail"] for step in saved.values()}, {"failed"})
+        self.assertIn("| Rust | ⚠️ 1.0 is old |", out.getvalue())
+
+    def test_merging_keeps_the_parts_timings(self):
+        changed = {"crates/horizon-client/src/game.rs"}
+        with tempfile.TemporaryDirectory() as folder:
+            self.saved_parts(Path(folder), changed, timings=True)
+            _, steps = self.merged(Path(folder), changed, timings=True)
+            self.assertEqual(steps["clippy"].timings_lines, ["slow unit"])
+            _, steps = self.merged(Path(folder), changed)
+            self.assertEqual(steps["clippy"].status, "pass")
 
     @unittest.skipUnless(os.name == "nt", "the Windows runner's own jobs")
     def test_a_windows_check_ends_what_it_left_running(self):

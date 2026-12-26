@@ -703,6 +703,34 @@ fn the_info_panel_has_the_lists_background_and_separators() {
 }
 
 #[test]
+fn every_row_has_an_icon_and_the_names_stay_in_line() {
+    let atlas = atlas();
+    let m = Measure(&atlas.font);
+    let mut screen = ModsScreen::new(427, 240, false, &mods(&[installed("zoom", "Zoom", None)]));
+    screen.set_icon("minecraft", Some(vec![0; 4].into()));
+    let draws = screen.draw(&m, (0, 0), 0, 0);
+    let icons: Vec<_> = draws
+        .iter()
+        .filter_map(|call| match call {
+            Draw::Blit {
+                texture, x, w: 24, ..
+            } => Some((texture.as_str(), *x)),
+            _ => None,
+        })
+        .collect();
+    let x = icons[0].1;
+    let unknown = ("textures/misc/unknown_pack.png", x);
+    assert_eq!(icons, [unknown, ("mod/minecraft/icon", x), unknown]);
+    for name in ["Horizon", "Minecraft", "Zoom"] {
+        let in_line = |call: &Draw| {
+            matches!(call, Draw::Text { text, x: at, .. }
+                if text.plain() == name && *at == x + 30)
+        };
+        assert!(draws.iter().any(in_line), "{name}");
+    }
+}
+
+#[test]
 fn the_panel_frame_is_drawn_before_the_list() {
     let atlas = atlas();
     let m = Measure(&atlas.font);
@@ -862,9 +890,9 @@ fn mods_screen_draw_hashes_and_culls_offscreen_lines() {
     let mods_prefix = concat!("horizon", ".mods.");
     let _ = crate::lang::scoped(test_language(), || {
         let expected = [
-            (40usize, 49usize, 0x42ba_3da0_62cd_d5f2u64),
-            (500, 61, 0x23b2_aff5_d1ac_ae67),
-            (8000, 61, 0x6174_8819_2b3f_f979),
+            (40usize, 50usize, 0xc1d2_9c94_522c_cd84u64),
+            (500, 62, 0xeef6_6a87_6c2e_0fe1),
+            (8000, 62, 0xca77_0396_6e12_acef),
         ];
         for (len, draws_len, hash) in expected {
             let screen = screen_with_description(len);
@@ -899,7 +927,7 @@ fn mods_screen_draw_hashes_and_culls_offscreen_lines() {
         assert_eq!(screen.panel_content.get(), content);
         assert_eq!(screen.panel_pinned.get(), pinned);
         assert_ne!(hash_draws(&before), hash_draws(&after));
-        assert_eq!(after.len(), 63);
-        assert_eq!(hash_draws(&after), 0xd167_2a2b_174a_f35c);
+        assert_eq!(after.len(), 64);
+        assert_eq!(hash_draws(&after), 0x6c68_b363_b6fc_26e2);
     });
 }

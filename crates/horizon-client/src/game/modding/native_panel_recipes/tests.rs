@@ -1,3 +1,4 @@
+use super::super::native_panel::{fluid_in_area, panel_key_event};
 use super::*;
 
 fn approx_width(s: &str) -> f32 {
@@ -783,6 +784,487 @@ fn narrow_wrapped_chances_stagger_and_the_action_sits_under_the_last_row() {
     }
     assert!(slots.action.0 + 12.0 <= room);
     assert!(slots.block_height >= slots.action.1 + 12.0);
+}
+
+fn resolve_panel_fluids() {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stone"]).unwrap();
+    mod_api::__private::resolve_fluids(
+        &["minecraft:water", "minecraft:lava"],
+        &horizon_world::fluid::FluidKind::ALL.map(|kind| kind.name()),
+    )
+    .unwrap();
+}
+
+fn stone_pair() -> (BrowserStack, ItemStack) {
+    let stone = BrowserStack {
+        item: mod_api::__private::item_key("minecraft:stone").unwrap(),
+        count: 1,
+        components: String::new(),
+    };
+    let item = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
+        item: "minecraft:stone".into(),
+        count: 1,
+        damage: 0,
+        extra: None,
+    };
+    (stone, item)
+}
+
+fn lava(amount: u32) -> Well {
+    Well::new(&mod_api::FluidStack::new(
+        mod_api::__private::fluid_key("minecraft:lava").unwrap(),
+        amount,
+    ))
+}
+
+fn fluid_extra_well(amount: u32) -> ExtraWell {
+    let items = horizon_client::items::Items::empty();
+    let well = mod_api::RecipeWell::new(
+        mod_api::WellIcon::Fluid(mod_api::FluidStack::new(
+            mod_api::__private::fluid_key("minecraft:water").unwrap(),
+            amount,
+        )),
+        amount as i64,
+    );
+    ExtraWell::new(&items, &well, &|id| id.to_owned(), &approx_width)
+}
+
+fn pages_of(shown: Shown) -> Pages {
+    Pages {
+        title: "Test".into(),
+        tabs: Vec::new(),
+        tab: 0,
+        tab_anchor: 0,
+        recipes: vec![shown],
+        page: 0,
+        since: Instant::now(),
+        cache: RefCell::new(None),
+    }
+}
+
+fn hover_mid<'a>(pages: &'a Pages, layout: &Layout, pos: (f32, f32), top: f32) -> RecipeHover<'a> {
+    pages
+        .hover_at(layout, (pos.0 + 4.0, top + pos.1 + 4.0))
+        .expect("hover a well")
+}
+
+/// Clicks on plain fluid input and output wells report `SlotClicked` at the
+/// appended indices, for both left and right clicks.
+#[test]
+fn fluid_well_clicks_use_appended_slot_indices() {
+    resolve_panel_fluids();
+    let (stone, stone_item) = stone_pair();
+    let shown = Shown {
+        layout: BrowserLayout::Single,
+        width: 1,
+        height: 1,
+        slots: vec![
+            vec![(stone.clone(), stone_item.clone())],
+            vec![(stone, stone_item)],
+        ],
+        chances: vec![None],
+        fluid_inputs: vec![fluid(1000)],
+        fluid_outputs: vec![lava(250)],
+        extra_inputs: Vec::new(),
+        extra_outputs: Vec::new(),
+        note: String::new(),
+        action: None,
+    };
+    // slots+results = 2, no extras: fluid input 2, fluid output 3.
+    assert_eq!(shown.fluid_input_slot(0), 2);
+    assert_eq!(shown.fluid_output_slot(0), 3);
+    let pages = pages_of(shown);
+    let layout = test_layout(8, 220.0);
+    let top = pages.cached(&layout).top;
+    let wells = pages.recipes[0].well_layout(layout.width());
+
+    let input = hover_mid(&pages, &layout, wells.fluid_input_pos(0), top);
+    match &input {
+        RecipeHover::FluidWell {
+            recipe: 0,
+            slot: 2,
+            fluid,
+        } => {
+            assert_eq!(fluid.amount, 1000);
+        }
+        other => panic!("expected fluid input at slot 2, got {}", hover_kind(other)),
+    }
+    for right in [false, true] {
+        assert_eq!(
+            recipe_hover_click(hover_mid(&pages, &layout, wells.fluid_input_pos(0), top), right),
+            Some(BrowserEvent::SlotClicked {
+                recipe: 0,
+                slot: 2,
+                stack: None,
+                right,
+            })
+        );
+        assert_eq!(
+            recipe_hover_click(
+                hover_mid(&pages, &layout, wells.fluid_output_pos(0), top),
+                right
+            ),
+            Some(BrowserEvent::SlotClicked {
+                recipe: 0,
+                slot: 3,
+                stack: None,
+                right,
+            })
+        );
+    }
+}
+
+/// Fluid wells register as enabled slot-square buttons labelled with their
+/// recipe and slot, so duplicate fluids stay distinct and match their target.
+#[test]
+fn fluid_wells_record_as_enabled_slot_widgets() {
+    resolve_panel_fluids();
+    let (stone, stone_item) = stone_pair();
+    let shown = Shown {
+        layout: BrowserLayout::Single,
+        width: 1,
+        height: 1,
+        slots: vec![
+            vec![(stone.clone(), stone_item.clone())],
+            vec![(stone, stone_item)],
+        ],
+        chances: vec![None],
+        fluid_inputs: vec![fluid(1000), fluid(1000)],
+        fluid_outputs: vec![fluid(1000)],
+        extra_inputs: Vec::new(),
+        extra_outputs: Vec::new(),
+        note: String::new(),
+        action: None,
+    };
+    assert_eq!(shown.fluid_input_slot(0), 2);
+    assert_eq!(shown.fluid_input_slot(1), 3);
+    assert_eq!(shown.fluid_output_slot(0), 4);
+    drop(horizon_client::widgets::take());
+    let pages = pages_of(shown);
+    let layout = test_layout(8, 220.0);
+    let top = pages.cached(&layout).top;
+    let wells = pages.recipes[0].well_layout(layout.width());
+    let r = &pages.recipes[0];
+    assert_eq!(r.fluid_inputs[0].label, r.fluid_inputs[1].label);
+    assert_eq!(r.fluid_inputs[0].label, r.fluid_outputs[0].label);
+    let entries = [
+        (
+            wells.fluid_input_pos(0),
+            r.fluid_input_slot(0),
+            &r.fluid_inputs[0].label,
+        ),
+        (
+            wells.fluid_input_pos(1),
+            r.fluid_input_slot(1),
+            &r.fluid_inputs[1].label,
+        ),
+        (
+            wells.fluid_output_pos(0),
+            r.fluid_output_slot(0),
+            &r.fluid_outputs[0].label,
+        ),
+    ];
+    for &((x, y), slot, label) in &entries {
+        record_fluid_well_widget(label, (0, slot), x, top + y);
+    }
+    horizon_client::widgets::end_frame(1);
+
+    let rects: Vec<[f32; 4]> = entries
+        .iter()
+        .map(|((x, y), _, _)| [*x, top + *y, SLOT, SLOT])
+        .collect();
+    let widgets = horizon_client::widgets::last();
+    assert_eq!(widgets.len(), 3);
+    for (widget, rect) in widgets.iter().zip(&rects) {
+        assert!(widget.enabled);
+        assert_eq!(widget.kind, horizon_client::widgets::Kind::Button);
+        assert_eq!([widget.x, widget.y, widget.w, widget.h], *rect);
+    }
+    let labels: Vec<&str> = widgets.iter().map(|w| w.label.as_str()).collect();
+    for (label, suffix) in labels.iter().zip([" 0:2", " 0:3", " 0:4"]) {
+        assert!(
+            label.ends_with(suffix),
+            "{label:?} does not end with {suffix:?}"
+        );
+    }
+    for (i, a) in labels.iter().enumerate() {
+        for b in &labels[i + 1..] {
+            assert_ne!(a, b, "duplicate well labels collide");
+        }
+    }
+    let targets = horizon_client::widgets::last_targets();
+    assert_eq!(targets.len(), 3);
+    for (target, rect) in targets.iter().zip(&rects) {
+        assert_eq!(target.rect, *rect);
+        assert_eq!(target.kind, horizon_client::widgets::Kind::Button);
+    }
+    let labelled = horizon_client::widgets::last_labelled();
+    let nodes = horizon_client::widgets::tree(&labelled, &targets, None);
+    assert_eq!(nodes.len(), 3);
+    for node in &nodes {
+        assert!(node.label.is_some(), "unlabelled node: {node:?}");
+        assert!(node.enabled, "disabled node: {node:?}");
+    }
+    for ((x, y), slot, _) in &entries {
+        let centre = (*x + SLOT / 2.0, top + *y + SLOT / 2.0);
+        let Some(hover) = pages.hover_at(&layout, centre) else {
+            panic!("no well under the centre of ({x}, {y})");
+        };
+        assert_eq!(
+            recipe_hover_click(hover, false),
+            Some(BrowserEvent::SlotClicked {
+                recipe: 0,
+                slot: *slot as u32,
+                stack: None,
+                right: false,
+            })
+        );
+    }
+}
+
+/// Existing slot, result and extra-well indices stay put; kept fluid wells
+/// follow them, counting empty item slots.
+#[test]
+fn fluid_well_indices_follow_slots_results_and_extra_wells() {
+    resolve_panel_fluids();
+    let (stone, stone_item) = stone_pair();
+    // A two-wide grid, so both input slots are positioned: `Single` only
+    // positions input 0, and the filled slot 1 could not be hovered.
+    let shown = Shown {
+        layout: BrowserLayout::Grid,
+        width: 2,
+        height: 1,
+        slots: vec![
+            Vec::new(),
+            vec![(stone.clone(), stone_item.clone())],
+            vec![(stone, stone_item)],
+        ],
+        chances: vec![None],
+        fluid_inputs: vec![fluid(1000)],
+        fluid_outputs: vec![lava(250)],
+        extra_inputs: vec![sprite_well("energy", 0xFF00CCFF, 1000, "FE")],
+        extra_outputs: vec![sprite_well("gas", 0xFF88FF44, 50, "mB")],
+        note: String::new(),
+        action: None,
+    };
+    // empty slot 0, filled slot 1, result 2, extra in 3, extra out 4,
+    // fluid in 5, fluid out 6.
+    assert_eq!(shown.fluid_input_slot(0), 5);
+    assert_eq!(shown.fluid_output_slot(0), 6);
+    let pages = pages_of(shown);
+    let layout = test_layout(8, 260.0);
+    let top = pages.cached(&layout).top;
+    let wells = pages.recipes[0].well_layout(layout.width());
+    let slots = pages.recipes[0].slot_layout(layout.width());
+
+    let filled = slots.slot_pos(1).unwrap();
+    match pages.hover_at(&layout, (filled.0 + 4.0, top + filled.1 + 4.0)) {
+        Some(RecipeHover::Slot { slot: 1, .. }) => {}
+        other => panic!(
+            "filled slot stays index 1, got {:?}",
+            other.as_ref().map(hover_kind)
+        ),
+    }
+    let result = slots.slot_pos(2).unwrap();
+    match pages.hover_at(&layout, (result.0 + 4.0, top + result.1 + 4.0)) {
+        Some(RecipeHover::Slot { slot: 2, .. }) => {}
+        other => panic!(
+            "result stays index 2, got {:?}",
+            other.as_ref().map(hover_kind)
+        ),
+    }
+    match hover_mid(&pages, &layout, wells.extra_input_pos(0), top) {
+        RecipeHover::ExtraWell { slot: 3, .. } => {}
+        other => panic!("extra input stays index 3, got {}", hover_kind(&other)),
+    }
+    match hover_mid(&pages, &layout, wells.extra_output_pos(0), top) {
+        RecipeHover::ExtraWell { slot: 4, .. } => {}
+        other => panic!("extra output stays index 4, got {}", hover_kind(&other)),
+    }
+    match hover_mid(&pages, &layout, wells.fluid_input_pos(0), top) {
+        RecipeHover::FluidWell { slot: 5, .. } => {}
+        other => panic!("fluid input follows at 5, got {}", hover_kind(&other)),
+    }
+    match hover_mid(&pages, &layout, wells.fluid_output_pos(0), top) {
+        RecipeHover::FluidWell { slot: 6, .. } => {}
+        other => panic!("fluid output follows at 6, got {}", hover_kind(&other)),
+    }
+}
+
+/// The same fluid as input and output still gets two distinct appended indices.
+#[test]
+fn same_fluid_input_and_output_keep_distinct_indices() {
+    resolve_panel_fluids();
+    let shown = Shown {
+        layout: BrowserLayout::Single,
+        width: 1,
+        height: 1,
+        slots: vec![Vec::new()],
+        chances: Vec::new(),
+        fluid_inputs: vec![fluid(1000)],
+        fluid_outputs: vec![fluid(1000)],
+        extra_inputs: Vec::new(),
+        extra_outputs: Vec::new(),
+        note: String::new(),
+        action: None,
+    };
+    assert_eq!(shown.fluid_input_slot(0), 1);
+    assert_eq!(shown.fluid_output_slot(0), 2);
+    let pages = pages_of(shown);
+    let layout = test_layout(8, 220.0);
+    let top = pages.cached(&layout).top;
+    let wells = pages.recipes[0].well_layout(layout.width());
+    match hover_mid(&pages, &layout, wells.fluid_input_pos(0), top) {
+        RecipeHover::FluidWell { slot: 1, fluid, .. } => assert_eq!(fluid.amount, 1000),
+        other => panic!("input index 1, got {}", hover_kind(&other)),
+    }
+    match hover_mid(&pages, &layout, wells.fluid_output_pos(0), top) {
+        RecipeHover::FluidWell { slot: 2, fluid, .. } => assert_eq!(fluid.amount, 1000),
+        other => panic!("output index 2, got {}", hover_kind(&other)),
+    }
+}
+
+/// A key over a plain fluid well or a fluid-icon extra well is `KeyOverFluid`;
+/// a key over an item stays `Key`; sprite and empty extra wells fire neither.
+#[test]
+fn keys_over_fluid_wells_fire_key_over_fluid() {
+    resolve_panel_fluids();
+    let (stone, stone_item) = stone_pair();
+    let shown = Shown {
+        layout: BrowserLayout::Single,
+        width: 1,
+        height: 1,
+        slots: vec![
+            vec![(stone.clone(), stone_item)],
+            vec![(stone.clone(), ItemStack::new("minecraft:stone", 1))],
+        ],
+        chances: vec![None],
+        fluid_inputs: vec![fluid(1000)],
+        fluid_outputs: vec![lava(250)],
+        extra_inputs: vec![
+            fluid_extra_well(500),
+            sprite_well("energy", 0xFF00CCFF, 1000, "FE"),
+            ExtraWell {
+                icon: ExtraWellIcon::Item(None),
+                amount: "1".into(),
+                exact_amount: "1".into(),
+                tooltip: Vec::new(),
+                label: "1".into(),
+            },
+        ],
+        extra_outputs: Vec::new(),
+        note: String::new(),
+        action: None,
+    };
+    // slots+results = 2, extra inputs 3: fluid extra = 2, sprite = 3, empty = 4,
+    // fluid input = 5, fluid output = 6.
+    let pages = pages_of(shown);
+    let layout = test_layout(8, 280.0);
+    let top = pages.cached(&layout).top;
+    let wells = pages.recipes[0].well_layout(layout.width());
+    let slots = pages.recipes[0].slot_layout(layout.width());
+    let key = "key.keyboard.r";
+    // The fluid the input well was built with, as shown.
+    let shown_fluid = pages.recipes[0].fluid_inputs[0].stack.clone();
+    // The production key dispatch (`native_panel_key`): the pointed item
+    // first, the fluid well only when no item is pointed at.
+    let key_event = |hover: RecipeHover<'_>| {
+        panel_key_event(
+            key,
+            recipe_hover_stack(&hover).map(|(sent, _)| sent),
+            || recipe_hover_fluid(&hover),
+        )
+    };
+
+    let item_pos = slots.slot_pos(0).unwrap();
+    match key_event(
+        pages
+            .hover_at(&layout, (item_pos.0 + 4.0, top + item_pos.1 + 4.0))
+            .unwrap(),
+    ) {
+        Some(BrowserEvent::Key { key: k, stack }) => {
+            assert_eq!(k, key);
+            assert_eq!(stack, stone.clone());
+        }
+        other => panic!("item key stays Key, got {other:?}"),
+    }
+
+    match key_event(hover_mid(&pages, &layout, wells.fluid_input_pos(0), top)) {
+        Some(BrowserEvent::KeyOverFluid {
+            key: k,
+            recipe: 0,
+            slot: 5,
+            fluid,
+        }) => {
+            assert_eq!(k, key);
+            assert_eq!(fluid, shown_fluid.clone());
+        }
+        other => panic!("plain fluid input key, got {other:?}"),
+    }
+    match key_event(hover_mid(&pages, &layout, wells.fluid_output_pos(0), top)) {
+        Some(BrowserEvent::KeyOverFluid {
+            recipe: 0,
+            slot: 6,
+            fluid,
+            ..
+        }) => {
+            assert_eq!(fluid.amount, 250);
+        }
+        other => panic!("plain fluid output key, got {other:?}"),
+    }
+    match key_event(hover_mid(&pages, &layout, wells.extra_input_pos(0), top)) {
+        Some(BrowserEvent::KeyOverFluid {
+            recipe: 0,
+            slot: 2,
+            fluid,
+            ..
+        }) => {
+            assert_eq!(fluid.amount, 500);
+        }
+        other => panic!("fluid extra well key, got {other:?}"),
+    }
+    assert_eq!(
+        key_event(hover_mid(&pages, &layout, wells.extra_input_pos(1), top)),
+        None
+    );
+    assert_eq!(
+        key_event(hover_mid(&pages, &layout, wells.extra_input_pos(2), top)),
+        None
+    );
+
+    // An item pointed at wins outright: the fluid fallback is not consulted.
+    assert_eq!(
+        panel_key_event(key, Some(stone.clone()), || {
+            panic!("fluid fallback consulted")
+        }),
+        Some(BrowserEvent::Key {
+            key: key.to_owned(),
+            stack: stone,
+        })
+    );
+    // Outside the panel's area the fluid well is not looked for at all.
+    assert_eq!(
+        fluid_in_area((-1.0, 1.0), layout.area, || panic!("fluid consulted")),
+        None
+    );
+    assert_eq!(
+        fluid_in_area((1.0, 1.0), layout.area, || Some((
+            0,
+            5,
+            shown_fluid.clone()
+        ))),
+        Some((0, 5, shown_fluid))
+    );
+}
+
+fn hover_kind(hover: &RecipeHover<'_>) -> &'static str {
+    match hover {
+        RecipeHover::Slot { .. } => "Slot",
+        RecipeHover::FluidWell { .. } => "FluidWell",
+        RecipeHover::ExtraWell { .. } => "ExtraWell",
+    }
 }
 
 /// `RecipePage::new` keeps a list past the old 256 cap, and the whole new cap.

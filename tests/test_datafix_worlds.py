@@ -4,9 +4,9 @@ No server, network, JVM or Mojang data is needed: packet buffers and a
 byte-recording socket stand-in exercise the actual Bot methods.
 """
 import contextlib
+import importlib
 import io
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,11 +14,38 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-# datafix_worlds resolves its writable root at import time; keep it off any real
-# player data by pointing it at a scratch directory before importing the module.
-os.environ.setdefault('HORIZON_DATAFIX_ROOT', tempfile.mkdtemp(prefix='horizon-u02-'))
+ROOT = Path(__file__).resolve().parents[1]
+with mock.patch.object(sys, 'path', [str(ROOT), *sys.path]):
+    from tests.environment import patched_environment
 
-from tools import datafix_worlds  # noqa: E402
+
+def _remove_imported_package_attributes(imported):
+    """Undo importlib's parent-package attributes after a sys.modules rollback."""
+    for name, module in sorted(imported.items(), key=lambda item: item[0].count('.'), reverse=True):
+        parent_name, separator, child = name.rpartition('.')
+        if not separator:
+            continue
+        parent = imported.get(parent_name, sys.modules.get(parent_name))
+        if parent is not None and getattr(parent, child, None) is module:
+            delattr(parent, child)
+
+
+def setUpModule():
+    global datafix_worlds, harness
+    # Both scripts resolve their writable root at import time. The harness also
+    # imports datafix_worlds by its bare name when running a shard.
+    root = unittest.enterModuleContext(tempfile.TemporaryDirectory())
+    unittest.enterModuleContext(patched_environment(HORIZON_DATAFIX_ROOT=root))
+    unittest.enterModuleContext(mock.patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]))
+    before_modules = set(sys.modules)
+    imported_modules = {}
+    unittest.addModuleCleanup(lambda: _remove_imported_package_attributes(imported_modules))
+    unittest.enterModuleContext(mock.patch.dict(sys.modules))
+    sys.modules.pop('datafix_worlds', None)
+    sys.modules.pop('test_datafix_parity', None)
+    import datafix_worlds
+    import test_datafix_parity as harness
+    imported_modules.update({name: module for name, module in sys.modules.items() if name not in before_modules})
 
 
 def read_varint(raw_hex):
@@ -26,6 +53,26 @@ def read_varint(raw_hex):
     bot = datafix_worlds.Bot.__new__(datafix_worlds.Bot)
     bot.buffer = bytearray(bytes.fromhex(raw_hex))
     return bot.read_varint()
+
+
+class ModuleCache(unittest.TestCase):
+    def test_imported_children_do_not_survive_cache_rollback(self):
+        package_name = f'_horizon_module_cache_{id(self)}'
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / package_name
+            package.mkdir()
+            (package / '__init__.py').write_text('')
+            (package / 'child.py').write_text('value = 1\n')
+            before_modules = set(sys.modules)
+            with mock.patch.object(sys, 'path', [folder, *sys.path]), \
+                    mock.patch.dict(sys.modules):
+                importlib.import_module(f'{package_name}.child')
+                imported = {name: module for name, module in sys.modules.items() if name not in before_modules}
+                package_module = imported[package_name]
+                child_module = imported[f'{package_name}.child']
+                self.assertIs(package_module.child, child_module)
+            _remove_imported_package_attributes(imported)
+            self.assertFalse(hasattr(package_module, 'child'))
 
 
 class BotReadVarint(unittest.TestCase):
@@ -97,9 +144,6 @@ class BotConfiguration(unittest.TestCase):
 
 class Shards(unittest.TestCase):
     def test_a_shard_makes_and_checks_its_own_worlds_and_together_they_check_every_one(self):
-        sys.path.insert(0, str(Path(datafix_worlds.__file__).parent))
-        import datafix_worlds as tool  # the module the harness imports
-        import test_datafix_parity as harness
         checked = []
         for index in range(1, harness.PARITY_SHARDS + 1):
             with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
@@ -108,31 +152,29 @@ class Shards(unittest.TestCase):
                 def generate(command, **_):
                     made.extend(command[2:])
                     for name in command[2:]:
-                        for world in (name, *(also for also, by in tool.MADE_WITH.items() if by == name)):
-                            directory = tool.worlds_dir(world) / world
+                        for world in (name, *(also for also, by in datafix_worlds.MADE_WITH.items() if by == name)):
+                            directory = datafix_worlds.worlds_dir(world) / world
                             directory.mkdir(parents=True)
                             (directory / 'level.dat').touch()
                             (directory / 'datafix-source.json').write_text(json.dumps({'data_version': 1}))
                 for patch in (mock.patch.object(harness, 'LOCAL', root), mock.patch.object(harness, 'WORLDS', root / 'worlds'),
-                              mock.patch.object(harness, 'RUN', root / 'run'), mock.patch.object(tool, 'LOCAL', root),
+                              mock.patch.object(harness, 'RUN', root / 'run'), mock.patch.object(datafix_worlds, 'LOCAL', root),
                               mock.patch.object(harness.subprocess, 'run', generate),
                               mock.patch.object(harness, 'coverage_26_4', return_value={}),
                               mock.patch.object(harness, 'java_classpath', lambda: ''),
                               mock.patch.object(harness, 'run_vanilla', lambda path, world, *_: mine.append(world.name)),
                               mock.patch.object(sys, 'argv', ['datafix', '--vanilla-only']),
-                              mock.patch.dict(os.environ, {'PARITY_SHARD': f'{index}/{harness.PARITY_SHARDS}'}),
+                              patched_environment(PARITY_SHARD=f'{index}/{harness.PARITY_SHARDS}'),
                               contextlib.redirect_stdout(io.StringIO())):
                     stack.enter_context(patch)
                 harness.main()
-                self.assertEqual(set(made), {tool.MADE_WITH.get(world, world) for world in mine})
+                self.assertEqual(set(made), {datafix_worlds.MADE_WITH.get(world, world) for world in mine})
                 checked += mine
-        self.assertEqual(sorted(checked), sorted([*tool.VERSIONS, *tool.VARIANTS, '1.12.2-flat']))
+        self.assertEqual(sorted(checked), sorted([*datafix_worlds.VERSIONS, *datafix_worlds.VARIANTS, '1.12.2-flat']))
 
     def test_a_shard_of_a_band_is_refused_not_cut_short(self):
-        sys.path.insert(0, str(Path(datafix_worlds.__file__).parent))
-        import test_datafix_parity as harness
         with mock.patch.object(sys, 'argv', ['datafix', '--band', '3000', '--vanilla-only']), \
-                mock.patch.dict(os.environ, {'PARITY_SHARD': '1/6'}), \
+                patched_environment(PARITY_SHARD='1/6'), \
                 contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
             harness.main()
         self.assertIn('without PARITY_SHARD', said.getvalue())

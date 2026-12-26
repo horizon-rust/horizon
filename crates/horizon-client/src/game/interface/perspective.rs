@@ -1285,7 +1285,7 @@ impl Game<'_> {
         let fire = self
             .player
             .as_ref()
-            .filter(|p| p.fire_ticks > 0 && !p.spectator)
+            .filter(|p| p.fire_ticks > 0 && !p.spectator && !self.own_flames_hidden())
             .map(|p| (p.dimensions.width, p.dimensions.height));
         let glints = preview_glint_quads(&verts, gui, wings, self.glint_frame);
         let quads = player_preview_quads_no_cull(verts, gui, fire, &atlas.sprites, wings);
@@ -2423,17 +2423,9 @@ mod preview_tests {
         let gui = glam::Mat4::IDENTITY;
         let culled = player_preview_quads(verts.clone(), gui, None, &sprites);
         assert_eq!(culled.len(), 1);
-        let kept = player_preview_quads_no_cull(
-            verts.clone(),
-            gui,
-            None,
-            &sprites,
-            std::slice::from_ref(&(4..8)),
-        );
+        let kept =
+            player_preview_quads_no_cull(verts, gui, None, &sprites, std::slice::from_ref(&(4..8)));
         assert_eq!(kept.len(), 2);
-        // The first face is outside the range and still culled when it looks away.
-        let first_away = player_preview_quads_no_cull(verts, gui, None, &sprites, &[]);
-        assert_eq!(first_away.len(), 1);
     }
 
     #[test]

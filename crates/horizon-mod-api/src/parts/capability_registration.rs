@@ -141,8 +141,12 @@ impl PartRegistrar {
                 name,
                 id,
             )
-            || (name == crate::ITEM_ITEMS.name
+            || ((name == crate::ITEM_ITEMS.name || name == crate::ITEM_STORAGE.name)
                 && self.parts.default_item_containers.contains_key(id))
+            // ITEM_STORAGE's default wraps ITEM_ITEMS, so a slot-only provider (or a
+            // declared container, above) answers by kind too.
+            || mod_vocab::__private::parts_installation::item_capability_dependency(name)
+                .is_some_and(|source| self.item_capability_covers(source, id))
     }
 }
 

@@ -89,7 +89,10 @@ holds (`HORIZON_ACQUIRE_FENCE=0` or `=1` turns it off or on in any mode).
 Its GL backend also reports
 the context's sampled textures and samplers per shader stage (usually 32 on desktop GL,
 where WebGL2's minimum 16 was reported before), so a pipeline layout the driver accepts is
-not refused. Its GL backend copies depth and stencil textures with a framebuffer blit, where
+not refused. Its GL backend offers compute shaders and storage buffers only from GLSL 4.20
+(ES 3.10), where naga can write their binding slots, and below that assigns every slot after
+linking: a 3.3 context that listed `GL_ARB_compute_shader` left them all at zero and drew the
+world wrong. Its GL backend copies depth and stencil textures with a framebuffer blit, where
 `glCopyTexSubImage` read only colour and left the copy empty. Its DirectX 12 backend leaves out
 an adapter that offers neither `IDXGIAdapter4` nor `IDXGIAdapter3`, where an `unwrap` ended the
 program. Its Metal backend offers mesh shaders only with Metal 3 (macOS 13 / iOS 16) on physical

@@ -741,11 +741,18 @@ impl Game<'_> {
         if s.kind != 's' {
             source_candidates.extend(self.player_candidates(s));
         }
-        let source_dim = self.dim;
+        // `@s` tests the source's entity alone, in whatever level it is: `execute as` keeps
+        // the source's level and may name an entity of another.
+        let source_dim = match (s.kind, source_candidates.first()) {
+            ('s', Some(&t)) if self.target_position(t).is_none() => {
+                self.resident_target_dimension(t).unwrap_or(self.dim)
+            }
+            _ => self.dim,
+        };
         // A selector with a spatial constraint reaches the level the command
         // runs in only; an unbounded one reaches every loaded level
         // (EntitySelector.findEntities).
-        let dims = if s.world_limited() {
+        let dims = if s.kind == 's' || s.world_limited() {
             vec![source_dim]
         } else {
             self.loaded_dims()
@@ -4110,8 +4117,7 @@ impl Game<'_> {
             .is_some_and(|f| f.is_file())
             || self
                 .fns
-                .store
-                .files
+                .data_files()
                 .get(&format!("tags/{ns}:{registry}/{path}"))
                 .is_some_and(|files| !files.is_empty())
     }
@@ -4171,8 +4177,7 @@ impl Game<'_> {
             // drops what the lower sources put in (`TagLoader.load`).
             let packed = self
                 .fns
-                .store
-                .files
+                .data_files()
                 .get(&format!("tags/{ns}:{registry}/{path}"))
                 .into_iter()
                 .flatten()
@@ -4344,7 +4349,13 @@ impl Game<'_> {
     /// `MsgCommand.sendMessage` from a source that is no player (the console, a command block): the
     /// source is told the outgoing line of each target, and each player of the server gets the incoming
     /// one. The count of targets is the command's result.
-    fn whisper_from_source(&mut self, targets: &[Target], name: &Text, message: &Text) -> i32 {
+    fn whisper_from_source(
+        &mut self,
+        targets: &[Target],
+        name: &Text,
+        message: &Text,
+        hidden: &[u128],
+    ) -> i32 {
         for &t in targets {
             let outgoing = Text::translate(
                 "commands.message.display.outgoing",
@@ -4354,9 +4365,19 @@ impl Game<'_> {
             .italic();
             self.feedback_unbroadcast(outgoing);
         }
+        // `hidden` is who `whisper_recipient` kept a forwarded player
+        // whisper from; the outgoing lines above are told either way.
         let guests: Vec<usize> = targets
             .iter()
             .filter_map(|&t| self.target_guest(t))
+            .filter(|&index| {
+                hidden.is_empty()
+                    || self
+                        .lan
+                        .as_ref()
+                        .and_then(|host| host.hub.guests.get(index))
+                        .is_none_or(|guest| !hidden.contains(&guest.uuid))
+            })
             .collect();
         if let Some(host) = &self.lan {
             host.hub.whisper_from_source(
