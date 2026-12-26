@@ -1,6 +1,7 @@
 use super::{id, with_game};
 use crate::game::commands::Target;
 use horizon_core::geometry::Vec3;
+use horizon_core::nbt::Tag;
 
 #[test]
 #[ignore = "daily"]
@@ -101,6 +102,120 @@ fn generic_root_moves_specialized_vehicle_before_its_mob() {
         g.remove_vehicle_tree(root);
         for rider in [root, cart, skeleton] {
             assert!(!g.passenger_present(rider));
+        }
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_saved_cart_rider_uses_the_minecart_seat_height() {
+    with_game(|g| {
+        assert!(g.run_command(
+            r#"summon minecraft:minecart 4.5 300 4.5 {UUID:[I;161,26,3,1200],NoGravity:1b,Passengers:[{id:"minecraft:pig",UUID:[I;161,26,3,1201],NoAI:1b,NoGravity:1b}]}"#
+        ));
+        let cart = id(g, 1200).unwrap();
+        let saved = g.vehicle_tree_nbt(cart).expect("cart tree saves before a tick");
+        let Some(Tag::List(passengers)) = saved.get("Passengers") else {
+            panic!("the rider is saved under the cart");
+        };
+        let Some(Tag::List(pos)) = passengers[0].get("Pos") else {
+            panic!("the rider has a saved position");
+        };
+        assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
+
+        let (wrapper, _, attach) = g.parent_vehicle_tag(Some(cart), &[]).unwrap();
+        g.remove_vehicle_tree(cart);
+        let restored = match g.restore_saved_vehicle(
+            attach,
+            Some(&Tag::compound([("RootVehicle", wrapper)])),
+        ) {
+            crate::game::persist::SavedVehicle::Restored(id) => id,
+            other => panic!("cart tree restores: {other:?}"),
+        };
+        let restored_cart = id(g, 1200).expect("reloaded cart");
+        assert_eq!(restored, restored_cart);
+        // The reload boundary clears the vehicle's current-tick marker. The
+        // retained passenger must keep its saved position until the cart's
+        // first tick, matching passenger_tree seed 19.
+        let cart_index = g
+            .carts
+            .iter()
+            .position(|cart| cart.id == restored_cart)
+            .expect("reloaded cart object");
+        g.carts.update(cart_index, |cart| cart.last_tick = None);
+        g.position_saved_passengers();
+        let before_tick = g
+            .vehicle_tree_nbt(restored_cart)
+            .expect("cart tree saves before tick");
+        let Tag::List(passengers) = before_tick.get("Passengers").unwrap() else {
+            panic!("the rider is saved under the cart before tick");
+        };
+        let Tag::List(pos) = passengers[0].get("Pos").unwrap() else {
+            panic!("the rider has a saved position before tick");
+        };
+        assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
+
+        // `tickPassenger` -> `rideTick` -> `positionRider` seats the rider
+        // before a subsequent save.
+        g.tick_carts();
+        g.position_saved_passengers();
+        let saved_after_tick = g
+            .vehicle_tree_nbt(restored_cart)
+            .expect("cart tree saves after tick");
+        let Tag::List(passengers) = saved_after_tick.get("Passengers").unwrap() else {
+            panic!("the rider is saved under the cart after tick");
+        };
+        let Tag::List(pos) = passengers[0].get("Pos").unwrap() else {
+            panic!("the rider has a saved position after tick");
+        };
+        assert_eq!(pos[1], Tag::Double(300.1875_f64.to_bits()));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn inventory_vehicles_survive_tree_save_restore_and_remount() {
+    with_game(|g| {
+        let cases = [
+            ("oak_chest_boat", 1300, 1301, "diamond", 3),
+            ("chest_minecart", 1310, 1311, "iron_ingot", 5),
+            ("donkey", 1320, 1321, "apple", 7),
+        ];
+        for (kind, root_uuid, rider_uuid, item, count) in cases {
+            let extra = if kind == "donkey" {
+                ",ChestedHorse:1b"
+            } else {
+                ""
+            };
+            assert!(g.run_command(&format!(
+                r#"summon minecraft:{kind} 4.5 300 4.5 {{UUID:[I;161,26,3,{root_uuid}],NoGravity:1b{extra},Items:[{{Slot:0b,id:"minecraft:{item}",count:{count}}}],Passengers:[{{id:"minecraft:pig",UUID:[I;161,26,3,{rider_uuid}],NoAI:1b,NoGravity:1b}}]}}"#
+            )), "{kind} summon");
+            let root = id(g, root_uuid).unwrap();
+            let body = g.vehicle_tree_nbt(root).expect("inventory vehicle saves");
+            let Some(Tag::List(items)) = body.get("Items") else {
+                panic!("{kind} inventory is saved");
+            };
+            assert_eq!(items.len(), 1, "{kind} has one saved stack");
+            let (wrapper, _, attach) = g.parent_vehicle_tag(Some(root), &[]).unwrap();
+            g.remove_vehicle_tree(root);
+            let restored = match g.restore_saved_vehicle(attach, Some(&Tag::compound([(
+                "RootVehicle",
+                wrapper,
+            )]))) {
+                crate::game::persist::SavedVehicle::Restored(id) => id,
+                other => panic!("{kind} restores: {other:?}"),
+            };
+            let restored_body = g.vehicle_tree_nbt(restored).expect("restored inventory saves");
+            assert_eq!(restored_body.get("Items"), body.get("Items"), "{kind} item stack survives");
+            assert!(g.run_command(&format!(
+                "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] dismount"
+            )));
+            assert!(g.run_command(&format!(
+                "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] mount @e[nbt={{UUID:[I;161,26,3,{root_uuid}]}},limit=1]"
+            )));
+            assert_eq!(g.vehicle_tree_nbt(restored).unwrap().get("Items"), body.get("Items"),
+                       "{kind} inventory is unchanged after remount");
+            g.remove_vehicle_tree(restored);
         }
     });
 }

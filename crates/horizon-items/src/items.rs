@@ -2581,8 +2581,16 @@ pub fn int_provider_with(
         random: &mut impl RandomSource,
         mut condition: &mut impl FnMut(&Value) -> bool,
     ) -> Option<Value> {
-        let Value::Object(object) = value else {
-            return Some(value.clone());
+        let object = match value {
+            Value::Object(object) => object,
+            Value::Array(values) => {
+                let mut copy = values.clone();
+                for value in &mut copy {
+                    *value = resolve(value, random, condition)?;
+                }
+                return Some(Value::Array(copy));
+            }
+            _ => return Some(value.clone()),
         };
         let kind = full(object.get("type").and_then(Value::as_str).unwrap_or(""));
         if kind == "minecraft:conditional" {
@@ -4654,6 +4662,17 @@ mod tests {
             seen[trials as usize] += 1;
         }
         assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+    }
+
+    /// A provider that picks its value by a condition is also evaluated among another's `inputs`.
+    #[test]
+    fn an_integer_provider_picks_conditional_inputs() {
+        let picked = json!({"type":"conditional","condition":{},"on_true":5,"on_false":3});
+        let sum = json!({"type":"add","inputs":[picked, 1]});
+        for (holds, expected) in [(true, 6), (false, 4)] {
+            let count = int_provider_with(&sum, &mut LegacyRandom::new(7), |_| holds);
+            assert_eq!(count, Some(expected), "{holds}");
+        }
     }
 
     /// `Instrument.DIRECT_CODEC` reads `durability_damage` as a non-negative
