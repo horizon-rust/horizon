@@ -43,6 +43,17 @@ impl Behaviours {
     }
 }
 
+impl Behaviours {
+    /// Whether a shape update answers this state and does nothing else, outside a mod's hooks:
+    /// air, stone and logs have no `updateShape` of their own. False says nothing.
+    pub fn keeps_shape(&self, state: BlockStateId) -> bool {
+        let data = self.data(state);
+        let plain =
+            |class: &Class| matches!(class, Class::Block | Class::Air | Class::RotatedPillar);
+        data.chain.iter().all(plain) && !data.declared_waterlogged
+    }
+}
+
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// `BlockState.updateShape(level, ticks, pos, direction, neighbourPos, neighbourState, random)`.
     pub fn update_shape(

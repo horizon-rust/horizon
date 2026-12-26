@@ -278,6 +278,8 @@ pub struct ProtoChunk {
     pub terrain: TerrainChunk<'static, GenBlockStates>,
     biomes: Arc<BiomeChunk<BiomeId>>,
     baked_biomes: Arc<BlockBiomeChunk<BiomeId>>,
+    /// Whether `biomes` changed after `baked_biomes` was worked out from them.
+    biomes_replaced: bool,
     data: Arc<GeneratorData>,
     decorated: bool,
     /// Block-entity data placed by structures and template features, in
@@ -429,9 +431,14 @@ impl ProtoChunk {
             replacement.set_section(index, values);
         }
         self.biomes = Arc::new(replacement);
+        self.biomes_replaced = true;
     }
     pub fn baked_biomes(&self) -> &BlockBiomeChunk<BiomeId> {
         &self.baked_biomes
+    }
+    /// [`Self::baked_biomes`], unless the quart biomes were replaced since.
+    pub(super) fn current_block_biomes(&self) -> Option<Arc<BlockBiomeChunk<BiomeId>>> {
+        (!self.biomes_replaced).then(|| self.baked_biomes.clone())
     }
     pub fn data(&self) -> &Arc<GeneratorData> {
         &self.data
@@ -1519,6 +1526,7 @@ where
                 terrain: chunk,
                 biomes: center,
                 baked_biomes: baked_biomes.clone(),
+                biomes_replaced: false,
                 data: data.clone(),
                 decorated: false,
                 block_entities: Vec::new(),
@@ -1794,6 +1802,7 @@ where
             terrain: chunk,
             biomes: center,
             baked_biomes,
+            biomes_replaced: false,
             data: data.clone(),
             decorated: false,
             block_entities,
@@ -2546,8 +2555,6 @@ pub(super) struct WorkerState {
     /// Empty stand-in chunks recycled across decorated chunks so decoration
     /// does not allocate 9 throwaway `TerrainChunk`s per chunk.
     pub(super) decor_standins: Vec<TerrainChunk<'static, GenBlockStates>>,
-    /// Uniform-biome section cache recycled across decorated chunks.
-    pub(super) decor_uniform_biomes: Vec<u32>,
 }
 /// `Mob.finalizeSpawn(level, difficulty, STRUCTURE, null)` of the entities a
 /// structure places with finalizeEntities, run by the game, which owns mobs.
@@ -4152,7 +4159,6 @@ impl OverworldGenerator {
                 surface_rule: None,
                 uniform_biomes: UniformSurfaceBiomes::empty(),
                 decor_standins: Vec::new(),
-                decor_uniform_biomes: Vec::new(),
             },
         }
     }
@@ -4371,7 +4377,6 @@ impl GeneratorWorker {
         state.surface_rule = None;
         state.uniform_biomes = UniformSurfaceBiomes::empty();
         state.decor_standins = Vec::new();
-        state.decor_uniform_biomes = Vec::new();
         super::terrain::release_scratch();
         super::material_condition::release_density_scratch();
         super::material_stage::release_scratch();
@@ -7710,7 +7715,6 @@ mod tests {
                 }
             }
             assert_eq!(reused.state.decor_standins.len(), 9);
-            assert!(!reused.state.decor_uniform_biomes.is_empty());
         }
         // Verify release() drops cached surface-rule, uniform-biome, and
         // decoration scratch state cleanly and subsequent generation still
@@ -7720,7 +7724,6 @@ mod tests {
         assert!(reused.state.surface_rule.is_none());
         assert!(reused.state.uniform_biomes.cells.is_empty());
         assert!(reused.state.decor_standins.is_empty());
-        assert!(reused.state.decor_uniform_biomes.is_empty());
         if let Some(&center) = centers.last() {
             let chunk = reused.generate_proto(center).unwrap();
             assert_proto_snapshot_equal(
@@ -7945,7 +7948,6 @@ mod tests {
         let mut region_a = std::array::from_fn(|i| worker.generate_proto(positions_a[i]).unwrap());
         let _ = worker.decorate(&mut region_a).unwrap();
         assert_eq!(worker.state.decor_standins.len(), 9);
-        assert!(!worker.state.decor_uniform_biomes.is_empty());
 
         // Build a second 3×3 neighborhood at (5, 1) and replace slot 0's terrain
         // with a terrain-stage chunk at the same position but mismatched height
@@ -8002,7 +8004,6 @@ mod tests {
 
         worker.release();
         assert!(worker.state.decor_standins.is_empty());
-        assert!(worker.state.decor_uniform_biomes.is_empty());
     }
 
     #[test]

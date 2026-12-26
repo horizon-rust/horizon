@@ -7,7 +7,7 @@
 use super::{
     anchor::WorldGenerationContext,
     biome::BiomeId,
-    biome_chunk::BiomeRegion,
+    biome_chunk::{BiomeRegion, BlockBiomeChunk},
     biome_predicate::BiomePredicateBindings,
     biome_source::ResolvedBiomeSource,
     biome_temperature::{BiomeTemperature, BiomeTemperatureSettings, TemperatureModifier},
@@ -502,9 +502,11 @@ impl Decoration {
         for chunk in region.iter_mut() {
             block_entities.append(&mut chunk.block_entities);
         }
-        let mut uniform_biomes = std::mem::take(&mut worker.decor_uniform_biomes);
-        uniform_biomes.clear();
-        uniform_biomes.resize(9 * (height / 16).max(0) as usize, UNKNOWN_BIOME);
+        let block_biomes = region.each_ref().map(ProtoChunk::current_block_biomes);
+        let block_biomes = block_biomes
+            .iter()
+            .all(Option::is_some)
+            .then(|| block_biomes.map(Option::unwrap));
         let mut world = World {
             block_entities,
             entities: Vec::new(),
@@ -520,8 +522,7 @@ impl Decoration {
             biomes,
             zone: GenerationWriteZone::new(center, 1),
             center,
-            uniform_biomes,
-            biome_quarts: region[4].biomes().quart_range(),
+            block_biomes,
             decoration: self,
             temperatures: &mut worker.temperatures,
             behaviours: data.behaviours.as_deref(),
@@ -639,7 +640,6 @@ impl Decoration {
             block_entities,
             entities,
             region: world_region,
-            uniform_biomes,
             ..
         } = world;
         for terrain in world_region.into_chunks() {
@@ -649,7 +649,6 @@ impl Decoration {
             standins.push(standin);
         }
         worker.decor_standins = standins;
-        worker.decor_uniform_biomes = uniform_biomes;
         for (pos, nbt) in block_entities {
             let index = ((pos[2] >> 4).wrapping_sub(center.z) + 1) * 3
                 + (pos[0] >> 4).wrapping_sub(center.x)
@@ -683,50 +682,8 @@ impl Decoration {
     }
 }
 
-/// `a`, and `b` when it differs.
-fn span<T: PartialEq>(a: T, b: T) -> (T, Option<T>) {
-    let b = (a != b).then_some(b);
-    (a, b)
-}
-const UNKNOWN_BIOME: u32 = u32::MAX;
-const MIXED_BIOMES: u32 = u32::MAX - 1;
 impl World<'_> {
-    /// The biome of a biome section when all its quarts hold the same one
-    /// (and its chunk has biomes); `None` when mixed or outside the region.
-    fn uniform_section(&mut self, cx: i32, cz: i32, section: usize) -> Option<BiomeId> {
-        let (dx, dz) = (
-            i64::from(cx) - i64::from(self.center.x) + 1,
-            i64::from(cz) - i64::from(self.center.z) + 1,
-        );
-        if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
-            return None;
-        }
-        let sections = self.uniform_biomes.len() / 9;
-        if section >= sections {
-            return None;
-        }
-        let slot = (dz * 3 + dx) as usize * sections + section;
-        if self.uniform_biomes[slot] == UNKNOWN_BIOME {
-            let chunk = ChunkPos::new(cx, cz);
-            let ready = self.region.chunk(cx, cz).is_ok_and(|c| {
-                c.highest_generated_status() >= crate::chunk_status::ChunkStatus::Biomes
-            });
-            let values = self
-                .biomes
-                .chunk(chunk)
-                .ok()
-                .and_then(|c| c.section(section));
-            self.uniform_biomes[slot] = match values {
-                Some(values) if ready && values.iter().all(|b| *b == values[0]) => values[0].0,
-                _ => MIXED_BIOMES,
-            };
-        }
-        match self.uniform_biomes[slot] {
-            MIXED_BIOMES => None,
-            id => Some(BiomeId(id)),
-        }
-    }
-    /// The region chunk slot of chunk `cx`, `cz` (as `uniform_section`).
+    /// The region chunk slot of chunk `cx`, `cz`, X-major in Z rows.
     fn chunk_slot(&self, cx: i32, cz: i32) -> Option<usize> {
         let (dx, dz) = (
             i64::from(cx) - i64::from(self.center.x) + 1,
@@ -761,28 +718,6 @@ impl World<'_> {
             self.floor_bounds[slot] = Some(bound);
         }
         self.floor_bounds[slot]
-    }
-    /// BiomeManager.getBiome without the zoom when every quart it can pick
-    /// lies in biome sections of one and the same biome.
-    fn uniform_biome(&mut self, [x, y, z]: [i32; 3]) -> Option<BiomeId> {
-        let base = [x, y, z].map(|v| v.wrapping_sub(2) >> 2);
-        let (bottom, top) = self.biome_quarts;
-        let section = |q: i32| ((q.clamp(bottom, top) - bottom) >> 2) as usize;
-        // The chunks and sections holding the quarts base..=base + 1.
-        let (x0, x1) = span(base[0] >> 2, base[0].wrapping_add(1) >> 2);
-        let (z0, z1) = span(base[2] >> 2, base[2].wrapping_add(1) >> 2);
-        let (s0, s1) = span(section(base[1]), section(base[1].wrapping_add(1)));
-        let found = self.uniform_section(x0, z0, s0)?;
-        for cx in std::iter::once(x0).chain(x1) {
-            for cz in std::iter::once(z0).chain(z1) {
-                for s in std::iter::once(s0).chain(s1) {
-                    if self.uniform_section(cx, cz, s)? != found {
-                        return None;
-                    }
-                }
-            }
-        }
-        Some(found)
     }
 }
 /// Advances a feature's random stream with no block storage; every write is
@@ -838,11 +773,9 @@ struct World<'a> {
     biomes: BiomeRegion<BiomeId>,
     zone: GenerationWriteZone,
     center: ChunkPos,
-    /// Per biome section of the nine chunks (chunk-major): its one biome id,
-    /// MIXED_BIOMES, or UNKNOWN_BIOME until first asked.
-    uniform_biomes: Vec<u32>,
-    /// The quart Ys biome lookups clamp to (`BiomeChunk::quart_range`).
-    biome_quarts: (i32, i32),
+    /// The nine chunks' biome of every block, by `chunk_slot`; None when one of them has had
+    /// its biomes replaced since they were worked out.
+    block_biomes: Option<[Arc<BlockBiomeChunk<BiomeId>>; 9]>,
     decoration: &'a Decoration,
     temperatures: &'a mut [BiomeTemperature],
     behaviours: Option<&'a crate::level::Behaviours>,
@@ -852,7 +785,7 @@ struct World<'a> {
     shape_ticks: std::cell::RefCell<crate::level::Ticks>,
     /// `block_matches_tag`'s last tag and its states.
     last_tag: Option<(Box<str>, Option<Arc<BTreeSet<BlockStateId>>>)>,
-    /// Per region chunk (X-major in Z rows, as `uniform_biomes`): a bound no
+    /// Per region chunk (`chunk_slot`): a bound no
     /// OCEAN_FLOOR_WG first-available height in it exceeds, once asked.
     /// Heightmaps change only through this world's writes, which raise it.
     floor_bounds: [Option<i32>; 9],
@@ -1527,18 +1460,25 @@ impl PlacementContext for World<'_> {
         let neighbor_pos = [position[0] + n[0], position[1] + n[1], position[2] + n[2]];
         let state = self.region.block(position).map_err(query)?;
         let neighbor = self.region.block(neighbor_pos).map_err(query)?;
-        let (new_state, ticks) = self.shape_update(
-            behaviours,
-            state,
-            position,
-            direction,
-            neighbor_pos,
-            neighbor,
-        );
-        self.schedule_captured(behaviours, ticks)?;
+        let mut new_state = state;
+        if !behaviours.keeps_shape(state) {
+            let ticks;
+            (new_state, ticks) = self.shape_update(
+                behaviours,
+                state,
+                position,
+                direction,
+                neighbor_pos,
+                neighbor,
+            );
+            self.schedule_captured(behaviours, ticks)?;
+        }
         if new_state != state {
             self.set_block(position, new_state, flags & !1)
                 .map_err(query)?;
+        }
+        if behaviours.keeps_shape(neighbor) {
+            return Ok(());
         }
         let (new_neighbor, ticks) = self.shape_update(
             behaviours,
@@ -1764,8 +1704,10 @@ impl PlacementContext for World<'_> {
             position[1].clamp(self.build.0, self.build.1 - 1),
             position[2],
         ];
-        if let Some(biome) = self.uniform_biome(position) {
-            return Ok(biome);
+        if let Some(chunks) = &self.block_biomes
+            && let Some(slot) = self.chunk_slot(position[0] >> 4, position[2] >> 4)
+        {
+            return Ok(*chunks[slot].biome(position));
         }
         self.region
             .biome_at(
