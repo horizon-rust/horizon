@@ -43,8 +43,6 @@ impl Hub {
                 dyaw: yaw - g.yaw,
                 dpitch: pitch - g.pitch,
                 on_ground: flags & 1 != 0,
-                effect_bits: 0,
-                dt_ms: 50,
             };
             g.anticheat.history.push(sample);
             if record_ticks {

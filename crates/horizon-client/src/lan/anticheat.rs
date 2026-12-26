@@ -101,8 +101,8 @@ pub struct Anticheat {
     export_tx: Arc<std::sync::OnceLock<std::sync::mpsc::SyncSender<ExportEvent>>>,
     /// Background thread draining `ExportEvent`s into `exporter` so disk I/O never stalls ticks.
     export_writer: Arc<Mutex<Option<ExportWriter>>>,
-    /// The last record could not be written to the export.
-    export_failing: Arc<AtomicBool>,
+    /// What of the export was lost, shared with its thread.
+    export_state: Arc<ExportState>,
     /// `[anticheat.recorder]`, when it is on.
     pub recorder: Option<Box<super::recorder::Recorder>>,
 }
@@ -137,12 +137,40 @@ fn client_context(guest: &Guest) -> String {
     )
 }
 
-/// Writes `event` to the export, and tells the console once when that starts to fail and when it
-/// works again.
-fn export(exporter: &mut Exporter, event: ExportEvent, failing: &AtomicBool) {
+/// How often the export's old files are looked for.
+const EXPORT_CLEAN_UP: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Default)]
+struct ExportState {
+    /// The last record could not be written.
+    failing: AtomicBool,
+    /// Events the export lacks: the queue was full, or they could not be written.
+    lost: AtomicU64,
+    /// Those of `lost` the export has a record about.
+    told: AtomicU64,
+}
+
+/// Writes `event` to the export, and behind it how many were lost since the last such record.
+/// Tells the console once when writing starts to fail and when it works again.
+fn export(exporter: &mut Exporter, event: ExportEvent, state: &ExportState) {
     exporter.emit(event);
+    if exporter.failure().is_some() {
+        state.lost.fetch_add(1, Ordering::Relaxed);
+    }
+    let lost = state.lost.load(Ordering::Relaxed);
+    let count = lost - state.told.load(Ordering::Relaxed);
+    if count > 0 && exporter.failure().is_none() {
+        exporter.emit(ExportEvent::EventsLost { count });
+        if exporter.failure().is_none() {
+            state.told.store(lost, Ordering::Relaxed);
+        }
+    }
+    tell_export_failure(exporter, state);
+}
+
+fn tell_export_failure(exporter: &Exporter, state: &ExportState) {
     let failure = exporter.failure();
-    if failing.swap(failure.is_some(), Ordering::Relaxed) == failure.is_some() {
+    if state.failing.swap(failure.is_some(), Ordering::Relaxed) == failure.is_some() {
         return;
     }
     match failure {
@@ -161,8 +189,9 @@ impl Anticheat {
             recorder.start_writer();
             Box::new(recorder)
         });
-        let exporter = Arc::new(Mutex::new(Exporter::new(config.export.clone())));
-        Self {
+        let exporter = Exporter::new(config.export.clone());
+        let cases = CaseStore::numbered_by_time(horizon_anticheat::unix_ms, exporter.last_case_id());
+        let anticheat = Self {
             recorder,
             config,
             book: Arc::default(),
@@ -185,12 +214,17 @@ impl Anticheat {
             budget_skips: 0,
             breaker: Arc::default(),
             skips: SkipMetrics::default(),
-            cases: Arc::default(),
-            exporter,
+            cases: Arc::new(Mutex::new(cases)),
+            exporter: Arc::new(Mutex::new(exporter)),
             export_tx: Arc::default(),
             export_writer: Arc::default(),
-            export_failing: Arc::default(),
+            export_state: Arc::default(),
+        };
+        if anticheat.config.export.enabled {
+            // Also without an event: old files are deleted on time.
+            anticheat.export_sender();
         }
+        anticheat
     }
 
     /// The anticheat of a resident region's hub (`game/runtime/regions.rs`).
@@ -221,7 +255,7 @@ impl Anticheat {
             exporter: Arc::clone(&self.exporter),
             export_tx: Arc::clone(&self.export_tx),
             export_writer: Arc::clone(&self.export_writer),
-            export_failing: Arc::clone(&self.export_failing),
+            export_state: Arc::clone(&self.export_state),
             recorder: self.recorder.as_deref().map(|r| Box::new(r.for_region())),
         }
     }
@@ -356,11 +390,21 @@ impl Anticheat {
         breaker.effective_mode(check, configured, &self.config.circuit_breaker, now_ms)
     }
 
-    /// Enqueues an `ExportEvent` for off-tick JSONL writing & hook dispatch.
-    pub fn enqueue_export(&self, event: ExportEvent) {
+    /// Enqueues an `ExportEvent` for off-tick JSONL writing & hook dispatch. False when it was
+    /// lost: the queue is full, or there is no thread. `/anticheat status` has the count, and the
+    /// export a record of it once writing goes on.
+    pub fn enqueue_export(&self, event: ExportEvent) -> bool {
+        let queued = (self.export_sender()).is_some_and(|tx| tx.try_send(event).is_ok());
+        if !queued && self.config.export.enabled {
+            self.export_state.lost.fetch_add(1, Ordering::Relaxed);
+        }
+        queued
+    }
+
+    /// The queue of the export's thread, which starts with the first call.
+    fn export_sender(&self) -> Option<&std::sync::mpsc::SyncSender<ExportEvent>> {
         if let Some(tx) = self.export_tx.get() {
-            let _ = tx.try_send(event);
-            return;
+            return Some(tx);
         }
         let mut guard = self
             .export_writer
@@ -369,34 +413,48 @@ impl Anticheat {
         if guard.is_none() {
             let (send, rx) = std::sync::mpsc::sync_channel::<ExportEvent>(LOG_CHANNEL_CAP);
             let exporter = Arc::clone(&self.exporter);
-            let failing = Arc::clone(&self.export_failing);
+            let state = Arc::clone(&self.export_state);
             let thread = std::thread::Builder::new()
                 .name("horizon-anticheat-export".into())
                 .spawn(move || {
-                    while let Ok(ev) = rx.recv() {
-                        if let Ok(mut exp) = exporter.lock() {
-                            export(&mut exp, ev, &failing);
-                            for more in rx.try_iter() {
-                                export(&mut exp, more, &failing);
-                            }
+                    use std::sync::mpsc::RecvTimeoutError;
+                    let mut cleaned = Instant::now();
+                    loop {
+                        let wait = EXPORT_CLEAN_UP.saturating_sub(cleaned.elapsed());
+                        let event = match rx.recv_timeout(wait) {
+                            Ok(event) => Some(event),
+                            Err(RecvTimeoutError::Timeout) => None,
+                            Err(RecvTimeoutError::Disconnected) => return,
+                        };
+                        let mut exporter = exporter.lock().unwrap_or_else(PoisonError::into_inner);
+                        for event in event.into_iter().chain(rx.try_iter()) {
+                            export(&mut exporter, event, &state);
+                        }
+                        if cleaned.elapsed() >= EXPORT_CLEAN_UP {
+                            exporter.clean_up();
+                            tell_export_failure(&exporter, &state);
+                            cleaned = Instant::now();
                         }
                     }
                 })
-                .ok();
+                .ok()?;
             let _ = self.export_tx.set(send.clone());
             *guard = Some(ExportWriter {
                 send: Some(send),
-                thread,
+                thread: Some(thread),
             });
         }
-        if let Some(tx) = self.export_tx.get() {
-            let _ = tx.try_send(event);
-        }
+        self.export_tx.get()
     }
 
     /// Whether the export lost its last record (the console says why); the next one tries again.
     pub fn export_failing(&self) -> bool {
-        self.export_failing.load(Ordering::Relaxed)
+        self.export_state.failing.load(Ordering::Relaxed)
+    }
+
+    /// Events of this run the export lacks: its queue was full, or they could not be written.
+    pub fn export_lost(&self) -> u64 {
+        self.export_state.lost.load(Ordering::Relaxed)
     }
 
     /// Total log entries dropped due to bounded channel saturation.
@@ -1551,7 +1609,7 @@ impl Hub {
             let mut breaker = ac.breaker.lock().unwrap_or_else(PoisonError::into_inner);
             breaker.record_flag(check, uuid, now_ms, &ac.config.circuit_breaker)
         };
-        if let Some(trip) = breaker_trip {
+        if let Some(trip) = &breaker_trip {
             let msg = catalog.render(&MessageKey::CircuitBreakerTripped {
                 check: trip.check,
                 downgraded_to: trip.downgraded_to,
@@ -1561,14 +1619,15 @@ impl Hub {
             });
             ac.write_log(&msg);
             events.push(HostEvent::Warn(format!("[Anticheat] {msg}")));
-            ac.enqueue_export(ExportEvent::from_breaker(&trip));
+            ac.enqueue_export(ExportEvent::from_breaker(trip));
         }
         let is_lagging = ac.is_lagging();
         let lag_suppressed = v.restrict && allow_setback && is_lagging;
         let kick_lag_suppressed = v.kick && is_lagging;
         // A packet foul is log-only: it never restricts or sets the player back.
         let restricted = v.restrict && allow_setback && !lag_suppressed && check != Check::Packets;
-        let kicked = v.kick && !kick_lag_suppressed;
+        // The flag that trips the breaker is one of those that show the check itself is wrong.
+        let kicked = v.kick && !kick_lag_suppressed && breaker_trip.is_none();
         let kick_reason = kicked.then(|| ac.config.punishment.kick_reason.clone());
         let sends_setback = restricted
             && !matches!(check, Check::Combat | Check::Ground)
@@ -2035,6 +2094,49 @@ mod tests {
         assert!(!ac.alerts_on_for(7));
         ac.set_alerts_for(7, true);
         assert!(ac.alerts_on_for(7));
+    }
+
+    /// The breaker's flags are worth more than the queue holds while the file can't be written:
+    /// what is lost shows in the count, and in the export once writing goes on.
+    #[test]
+    fn a_full_export_queue_leaves_a_record_of_what_was_lost() {
+        let dir = std::env::temp_dir().join(format!("horizon-export-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("events.jsonl");
+        let mut config = Config::default();
+        config.export.enabled = true;
+        config.export.path = path.to_str().unwrap().into();
+        let ac = Anticheat::new(config);
+        let region = ac.for_region();
+        let trip = || ExportEvent::CircuitBreaker {
+            check: "reach".into(),
+            distinct_players: 5,
+            total_flags: 5,
+            cooldown_ms: 1.0,
+        };
+        let sent = LOG_CHANNEL_CAP as u64 + 50;
+        let lost = {
+            // The thread waits for the exporter, as behind a slow disk.
+            let _writing = ac.exporter.lock().unwrap();
+            let lost = (0..sent).filter(|_| !region.enqueue_export(trip())).count() as u64;
+            // The thread has at most one event in hand.
+            assert!((49..=50).contains(&lost), "{lost}");
+            assert_eq!(ac.export_lost(), lost);
+            lost
+        };
+        drop((region, ac)); // Waits for the thread to write the queue.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(horizon_anticheat::export::verify_chain(&text));
+        let told: u64 = (text.lines())
+            .map(|l| serde_json::from_str::<horizon_anticheat::ExportEnvelope>(l).unwrap())
+            .filter_map(|e| match e.payload {
+                ExportEvent::EventsLost { count } => Some(count),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(told, lost);
+        assert_eq!(text.lines().count() as u64, sent - lost + 1);
     }
 
     #[test]

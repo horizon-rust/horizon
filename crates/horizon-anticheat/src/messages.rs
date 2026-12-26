@@ -1,7 +1,7 @@
 //! Separated moderator-facing message catalog (`MessageKey` + `MessageCatalog`).
 //!
 //! Detection and case-tracking code emits structured `MessageKey` payloads; `EnglishCatalog`
-//! renders them for in-game alerts, hover details, and `/anticheat` commands so wording or
+//! renders them for the log, the console, in-game alerts and their hover details, so wording or
 //! language can be swapped without touching detection logic.
 use crate::{Check, CheckMode, Severity};
 
@@ -44,14 +44,6 @@ pub enum MessageKey<'a> {
     },
     KickReason {
         reason: &'a str,
-    },
-    AlertsToggled {
-        enabled: bool,
-    },
-    LabelRecorded {
-        case_id: u64,
-        label: &'a str,
-        moderator: &'a str,
     },
 }
 
@@ -138,20 +130,6 @@ impl MessageCatalog for EnglishCatalog {
                 )
             }
             MessageKey::KickReason { reason } => (*reason).to_owned(),
-            MessageKey::AlertsToggled { enabled } => {
-                if *enabled {
-                    "Anticheat chat alerts enabled.".to_owned()
-                } else {
-                    "Anticheat chat alerts muted for your session.".to_owned()
-                }
-            }
-            MessageKey::LabelRecorded {
-                case_id,
-                label,
-                moderator,
-            } => {
-                format!("Case #{case_id} labeled as '{label}' by {moderator}.")
-            }
         }
     }
 }
