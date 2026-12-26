@@ -546,9 +546,10 @@ mod tests {
         assert!(!readbacks.is_finished());
         readbacks.abort();
         assert!(now.elapsed() < Duration::from_secs(5));
+        // A detached worker still owns the sender until its next cancellation check.
         assert!(matches!(
-            receiver.try_recv(),
-            Err(TryRecvError::Disconnected)
+            receiver.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
         ));
     }
 
