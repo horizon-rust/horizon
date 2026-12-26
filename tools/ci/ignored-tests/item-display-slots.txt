@@ -1,0 +1,2 @@
+# /item and execute if items reach the item an item display shows, using prepared resources.
+horizon-client game::commands::items::item_display_tests::an_item_displays_slot_is_the_item_it_shows lib daily resources

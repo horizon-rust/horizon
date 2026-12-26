@@ -45,6 +45,8 @@ pub(in crate::game) enum Slot {
     /// The ender dragon's equipment (`EquipmentSlot` ordinal).
     Dragon(u32, usize),
     Frame(u32),
+    /// An item display's item: `ItemDisplay.getSlot(0)`.
+    Display(u32),
     /// A dropped item's stack: `ItemEntity.getSlot(0)`, the `contents` slot.
     Item(u32),
     /// A chest or hopper minecart's slot (`ContainerEntity.getChestVehicleSlot`).
@@ -330,6 +332,15 @@ impl Game<'_> {
                     add(Slot::Frame(*id));
                 }
             }
+            // `ItemDisplay.getSlot(0)`.
+            Owner::Entity(Target::Other(id)) => {
+                let mut others = self.others.iter();
+                if others.any(|o| o.id == *id && o.kind == "minecraft:item_display")
+                    && container_slots(name, 1).next().is_some()
+                {
+                    add(Slot::Display(*id));
+                }
+            }
             // `ItemEntity.getSlot(0)`: `contents`, `container.0` and `hotbar.0`
             // are all slot 0 (`SlotRanges`), and it holds the stack.
             Owner::Entity(Target::Item(id)) => {
@@ -585,6 +596,9 @@ impl Game<'_> {
                 .filter(|s| &*s.item != "minecraft:air" && s.count > 0),
             Slot::Dragon(id, i) => self.dragon.get(*id)?.equipment.get(*i).cloned(),
             Slot::Frame(id) => self.item_frames.iter().find(|f| f.id == *id)?.item.clone(),
+            Slot::Display(id) => {
+                horizon_client::save::item_from_nbt(self.persist.raw.get(id)?.get("item")?)
+            }
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| slots.get(*i).cloned().flatten())
                 .flatten(),
@@ -1153,6 +1167,23 @@ impl Game<'_> {
                 }
                 None => false,
             },
+            // `ItemDisplay.setItemStack`: the display is kept as the compound it saves.
+            Slot::Display(id) => {
+                let tag = self.persist.raw.entry(*id);
+                let Tag::Compound(saved) = tag.or_insert_with(|| Tag::Compound(Default::default()))
+                else {
+                    return false;
+                };
+                match stack {
+                    Some(stack) => {
+                        saved.insert("item".into(), horizon_client::save::item_to_nbt(&stack));
+                    }
+                    None => {
+                        saved.remove(&"item".into());
+                    }
+                }
+                true
+            }
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| match slots.get_mut(*i) {
                     Some(slot) => {
@@ -3997,6 +4028,8 @@ mod set_custom_data_tests {
     }
 }
 
+#[cfg(test)]
+mod item_display_tests;
 #[cfg(test)]
 mod item_entity_contents_tests;
 
