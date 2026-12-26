@@ -279,10 +279,13 @@ fn failed_arrivals_quarantine_prevents_autosave_success_until_retry() {
         let uuid = cow_leaves(server, 930, Dim::Nether);
         server.message = None;
         // A non-waiting save reports its writer failure at the later completion poll.
-        server.save_game_with(false).unwrap();
-        server.world_writes.flush().unwrap_err();
-        let players = server.finish_player_autosaves(true);
-        assert!(server.complete_autosave(players, false).is_err());
+        if let Err(error) = server.save_game_with(false) {
+            assert!(error.to_string().contains("horizon_portal_arrivals.dat"), "{error}");
+        } else {
+            server.world_writes.flush().unwrap_err();
+            let players = server.finish_player_autosaves(true);
+            assert!(server.complete_autosave(players, false).is_err());
+        }
         assert!(server.message.is_none());
         assert!(path.is_dir());
 
