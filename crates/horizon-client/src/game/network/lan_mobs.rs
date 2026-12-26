@@ -66,8 +66,11 @@ pub(super) fn player_for(
     // Neutral mob anger (`NeutralMob` keeps the angry-at UUID) outlasts the
     // 100 ticks of `getLastHurtByMob`: while it lasts, the mob keeps that
     // player, not whoever is nearest.
+    let piglin_angry = m.species() == Species::Piglin
+        && m.extra.anger > 0
+        && m.extra.piglin.angry_at == Some(Who::Player);
     let angry = m.extra.angry_at == Some(Who::Player)
-        || (m.extra.anger > 0 && m.extra.piglin.angry_at == Some(Who::Player))
+        || piglin_angry
         || (m.species() == Species::Bee
             && horizon_client::mobs::bee::get(m).and_then(|b| b.angry_at) == Some(Who::Player));
     let targeting = m.ai.target == Some(Who::Player)
@@ -78,14 +81,25 @@ pub(super) fn player_for(
     // connection can take that slot only for the same UUID. An explicit
     // rebind (e.g. another player hitting the mob) supersedes this memory.
     if targeting && let Some(conn) = bound {
-        if let Some((old, uuid)) = m.ai.guest_identity
+        let resolved = if let Some((old, uuid)) = m.ai.guest_identity
             && old == conn
             && !guests.iter().any(|(id, _)| *id == conn)
             && let Some((new, _)) = guests.iter().find(|(_, v)| v.uuid == uuid)
         {
-            return (Some(*new), true);
+            *new
+        } else {
+            conn
+        };
+        // A piglin skips an `ANGRY_AT` player who is not attackable
+        // (creative, spectator or gone) and goes on to the nearest
+        // targetable player, as `findNearestValidAttackTarget` does.
+        let keep = !piglin_angry
+            || guests.iter().any(|(id, v)| {
+                *id == resolved && v.alive && !v.creative && !v.spectator && !v.hidden
+            });
+        if keep {
+            return (Some(resolved), true);
         }
-        return (Some(conn), true);
     }
     // A tame wolf, cat or parrot sees its owner (`TamableAnimal.getOwner`), while they
     // are in play, whoever is nearer. Not while it targets or was just hurt by
@@ -1293,8 +1307,38 @@ mod tests {
             }
             assert_eq!(player_for(&m, None, &guests, Some(7)).0, Some(9));
             guests[1].1.creative = true;
-            assert_eq!(player_for(&m, None, &guests, Some(9)).0, Some(9));
+            let expected = if species == Species::Piglin {
+                Some(8)
+            } else {
+                Some(9)
+            };
+            assert_eq!(player_for(&m, None, &guests, Some(9)).0, expected);
         }
+    }
+
+    #[test]
+    fn a_piglin_angry_at_an_unattackable_player_sees_the_other_player() {
+        let mut other = view(1.0, false);
+        other.uuid = [3, 0, 0, 0];
+        let mut angry = view(10.0, false);
+        angry.uuid = [1, 2, 3, 4];
+        let mut piglin = make_mob(Species::Piglin, "minecraft:piglin");
+        piglin.extra.anger = 600;
+        piglin.extra.piglin.angry_at = Some(Who::Player);
+        // Creative angry guest: the targetable bystander is seen.
+        let mut creative = angry.clone();
+        creative.creative = true;
+        let guests = vec![(7, creative), (8, other.clone())];
+        assert_eq!(
+            player_for(&piglin, None, &guests, Some(7)),
+            (Some(8), false)
+        );
+        // Absent angry guest: the targetable bystander is seen too.
+        let guests = vec![(8, other)];
+        assert_eq!(
+            player_for(&piglin, None, &guests, Some(7)),
+            (Some(8), false)
+        );
     }
 
     #[test]
