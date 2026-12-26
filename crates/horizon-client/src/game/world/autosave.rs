@@ -62,10 +62,13 @@ impl Game<'_> {
     /// another poll: neither a failure nor a success can be announced by a later tick.
     /// Chunks may still be queued; this is not a durability barrier for the region writers.
     pub(super) fn complete_autosave(&mut self, players: Result<bool>, start: bool) -> Result<bool> {
-        if !start && !self.pending_autosave_notification {
-            return players;
-        }
         let players_finished = players?;
+        // Player-only polls still need to surface a failed arrivals write. They do not own the
+        // world announcement, so leave that to the pending world-save poll.
+        if !start && !self.pending_autosave_notification {
+            self.check_portal_arrivals_saved()?;
+            return Ok(players_finished);
+        }
         // Player-only callers may wait for player files, but the tick thread must never wait
         // here for the level.dat writer. The notification stays armed for a later poll.
         let metadata_finished = self.world_writes.writes_finished()?;
