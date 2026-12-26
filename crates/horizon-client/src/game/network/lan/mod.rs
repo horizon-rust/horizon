@@ -3247,12 +3247,17 @@ impl Game<'_> {
                 self.lan_entity_uuids(&mut joined);
                 // A `/fill` of sand joins these by the ten thousand and next to none ends
                 // before the pass: their states are made only for those that do.
-                let falling = self
+                let mut falling: Vec<_> = self
                     .falling
                     .iter()
                     .filter(|f| f.id > before)
                     .map(|f| SeenFalling::of(f))
                     .collect();
+                // A first-tick transfer writes this UUID into the arrival and then forgets
+                // the source id before the tracker runs. Keep its identity from joining.
+                for f in &mut falling {
+                    f.uuid.get_or_insert_with(|| self.uuid_for(f.id));
+                }
                 if let Some(host) = self.lan.as_mut() {
                     host.joined_early = joined;
                     host.falling_early = falling;
@@ -3286,10 +3291,10 @@ impl Game<'_> {
             falling
                 .iter()
                 .for_each(|f| add_falling_state(&mut states, f));
-            self.lan_entity_uuids(&mut states);
             for (e, f) in states.as_mut_slice().iter_mut().zip(&falling) {
-                if let Some(uuid) = f.uuid {
-                    e.uuid = playerdata::ints_uuid(uuid);
+                e.uuid = playerdata::ints_uuid(f.uuid.expect("identity at joining"));
+                if let Some(bits) = self.persist.forced_meta.get(&f.id) {
+                    e.forced_meta = *bits;
                 }
             }
             // Where `lan_projectile_states` puts them: after the fangs, bolts and TNT.

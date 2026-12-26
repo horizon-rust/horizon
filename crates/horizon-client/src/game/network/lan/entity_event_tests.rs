@@ -345,48 +345,66 @@ fn a_falling_block_gone_before_the_pass_is_still_spawned_and_removed() {
         .default_state("minecraft:sand")
         .unwrap();
     let at = Vec3::new(8.5, 66.0, 8.5);
-    let words = [1, 2, 3, 4];
-    game.falling.push(Box::new(crate::game::FallingBlock {
-        on_ground: false,
-        support: Default::default(),
-        attachment_lifetime: Default::default(),
-        rotation: [0.0; 2],
-        join: Default::default(),
-        id: 0,
-        state: sand,
-        start_pos: horizon_core::position::BlockPos::new(8, 66, 8),
-        position: at,
-        previous: at,
-        velocity: Vec3::ZERO,
-        age: 0,
-        no_gravity: false,
-        portal: Default::default(),
-        drop_item: true,
-        fall_distance: 0.0,
-        stuck: Vec3::ZERO,
-        touched_water: false,
-        damage: Default::default(),
-        saved: Some(Box::new((
-            words,
-            horizon_core::nbt::Tag::Compound(Default::default()),
-        ))),
-        size_answer: None,
-    }));
-    game.lan_mark_synced();
-    game.falling.remove(0);
-    game.tick_lan(true);
-    let mut spawned = None;
-    let mut removed = false;
-    for packet in sent(&rx) {
-        match packet {
-            Clientbound::AddEntity(p) => spawned = Some((p.id, p.uuid, p.data)),
-            Clientbound::RemoveEntities(p) => {
-                removed |= spawned.is_some_and(|(id, ..)| p.ids.contains(&id))
+    use horizon_protocol::entity_data::Value;
+    for saved in [Some([1, 2, 3, 4]), None] {
+        game.falling.push(Box::new(crate::game::FallingBlock {
+            on_ground: false,
+            support: Default::default(),
+            attachment_lifetime: Default::default(),
+            rotation: [0.0; 2],
+            join: Default::default(),
+            id: 0,
+            state: sand,
+            start_pos: horizon_core::position::BlockPos::new(8, 70, 8),
+            position: at,
+            previous: at,
+            velocity: Vec3::ZERO,
+            age: 0,
+            no_gravity: true,
+            portal: Default::default(),
+            drop_item: true,
+            fall_distance: 0.0,
+            stuck: Vec3::ZERO,
+            touched_water: false,
+            damage: Default::default(),
+            saved: saved.map(|words| {
+                Box::new((words, horizon_core::nbt::Tag::Compound(Default::default())))
+            }),
+            size_answer: None,
+        }));
+        game.lan_mark_synced();
+        let id = game.falling[0].id;
+        // A portal records the arrival identity, then retires the source before pairing.
+        let words = saved.unwrap_or_else(|| game.uuid_for(id));
+        game.falling.remove(0);
+        game.forget_entity(id);
+        game.tick_lan(true);
+        let mut spawned = None;
+        let mut removed = false;
+        let mut start = false;
+        let mut no_gravity = false;
+        for packet in sent(&rx) {
+            match packet {
+                Clientbound::AddEntity(p) if p.id == id as i32 => {
+                    assert_eq!(p.position, [8.5, 66.0, 8.5]);
+                    spawned = Some((p.id, p.uuid, p.data));
+                }
+                Clientbound::SetEntityData(p) if p.id == id as i32 => {
+                    for (key, _, value) in p.values {
+                        start |= key == 8 && matches!(value, Value::Pos([8, 70, 8]));
+                        no_gravity |= key == 5 && matches!(value, Value::Bool(true));
+                    }
+                }
+                Clientbound::RemoveEntities(p) => {
+                    removed |= spawned.is_some_and(|(id, ..)| p.ids.contains(&id))
+                }
+                _ => {}
             }
-            _ => {}
         }
+        let (_, uuid, data) = spawned.expect("the falling block is spawned");
+        assert_eq!((uuid, data), (ints_uuid(words), sand.0 as i32));
+        assert!(start && no_gravity);
+        assert!(removed);
+        assert!(!game.persist.uuids.contains_key(&id));
     }
-    let (_, uuid, data) = spawned.expect("the falling block is spawned");
-    assert_eq!((uuid, data), (ints_uuid(words), sand.0 as i32));
-    assert!(removed);
 }

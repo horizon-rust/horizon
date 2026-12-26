@@ -67,7 +67,7 @@ fn add_state<'a>(
 #[derive(Clone, Copy)]
 pub(in crate::game) struct SeenFalling {
     pub id: u32,
-    /// The UUID it was loaded with; a new one is asked for when the state is made.
+    /// The saved UUID, filled in at joining for a fresh block kept across the entity pass.
     pub uuid: Option<[i32; 4]>,
     position: horizon_core::geometry::Vec3,
     velocity: horizon_core::geometry::Vec3,
