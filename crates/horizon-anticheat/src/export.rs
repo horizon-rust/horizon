@@ -381,11 +381,10 @@ impl Exporter {
         let max_bytes = self.config.max_mb.saturating_mul(1024 * 1024);
         if self.config.enabled
             && (self.must_rotate || (max_bytes > 0 && self.written_bytes >= max_bytes))
+            && let Err(e) = self.rotate()
         {
-            if let Err(e) = self.rotate() {
-                self.failure = Some(e);
-                return None;
-            }
+            self.failure = Some(e);
+            return None;
         }
         let payload_json = serde_json::to_string(&payload).ok()?;
         let seq = self.seq;
