@@ -1186,8 +1186,10 @@ mod tests {
 
             game.carts
                 .push(Minecart::new(80, CartKind::Rideable, Vec3::ZERO));
+            let extra_pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            game.mobs.push(Mob::new(75, extra_pig, Vec3::ZERO, 0.0));
             assert!(game.ride_mount(Target::Mob(73), Target::Cart(80)).is_ok());
-            assert!(game.ride_mount(Target::Mob(74), Target::Cart(80)).is_ok());
+            assert!(game.ride_mount(Target::Mob(75), Target::Cart(80)).is_ok());
             assert_eq!(game.seat_counts(80).0, 2);
         });
     }
