@@ -2723,6 +2723,35 @@ fn a_command_predicate_asks_only_the_player_facts_it_names() {
     }
 }
 #[test]
+fn a_command_builds_the_entitys_nbt_for_a_predicate_that_may_test_it() {
+    let entity = |predicate: Value| {
+        let kind = "minecraft:entity_properties";
+        json!({"type": kind, "entity": "this", "predicate": predicate})
+    };
+    for (v, asks) in [
+        (entity(json!({"nbt": "{Tags:[\"a\"]}"})), true),
+        (
+            json!({"type": "all_of", "terms": [entity(json!({"minecraft:nbt": "{}"}))]}),
+            true,
+        ),
+        (json!({"type": "inverted", "term": "pack:file"}), true),
+        (json!({"condition": "reference", "name": "pack:a"}), true),
+        (
+            json!({"type": "set_count", "count": 2, "condition": "pack:file"}),
+            true,
+        ),
+        (json!(["pack:modifier"]), true),
+        (entity(json!({"entity_type": ["pig", "cow"]})), false),
+        (
+            json!({"condition": "minecraft:random_chance", "chance": 0.5}),
+            false,
+        ),
+        (json!({"type": "set_lore", "lore": ["nbt"]}), false),
+    ] {
+        assert_eq!(nbt_asked_in(&v), asks, "{v}");
+    }
+}
+#[test]
 fn saved_dates_read_back_to_their_instant() {
     for secs in [0, 951_782_400, 1_792_216_800, 4_107_542_399] {
         assert_eq!(date_millis(&date_text(secs)), Some(secs * 1000));

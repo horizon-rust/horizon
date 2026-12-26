@@ -171,6 +171,29 @@ pub fn facts_asked_in(v: &Value) -> FactsAsked {
     }
     asked
 }
+/// Whether `v`, as in [`facts_asked_in`], may test an entity's `nbt`: it names the field, or the
+/// file of a predicate or an item modifier, which might.
+pub fn nbt_asked_in(v: &Value) -> bool {
+    match v {
+        // The id of such a file.
+        Value::String(_) => true,
+        Value::Array(list) => list.iter().any(nbt_asked_in),
+        Value::Object(o) => o.iter().any(|(key, value)| match key.as_str() {
+            "nbt" | "minecraft:nbt" => true,
+            "term" | "terms" | "functions" | "modifier" | "on_pass" | "on_fail" => {
+                nbt_asked_in(value)
+            }
+            // Before 26.3 `condition` was the type of a condition.
+            "condition" if o.contains_key("type") => nbt_asked_in(value),
+            _ => match value {
+                Value::String(id) => full(id) == "minecraft:reference",
+                Value::Array(list) => list.iter().any(|v| !v.is_string() && nbt_asked_in(v)),
+                _ => nbt_asked_in(value),
+            },
+        }),
+        _ => false,
+    }
+}
 fn frame(v: &Value) -> Frame {
     match v.as_str() {
         Some("goal") => Frame::Goal,
