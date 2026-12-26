@@ -1,0 +1,4 @@
+ids = ["core:wire"]
+why = "Arc<[T]>, Box<[T]>, VecDeque, BTreeSet, HashSet, BTreeMap and HashMap now leave out the entries a reader at an older wire revision has no case for, as slices and Vec already did, and Arc<T> and Box<[T]> forward owned encoding so a boxed handler inside them transfers. Their codecs are shared by every call, so the core hash changes although the bytes at the current revision and every layout stay the same."
+migrate = "No source change. Rebuild wasm mods against this SDK."
+refuses_wasm = "The shared container codecs are part of the core hash, so a wasm mod built with an SDK whose core is the old one is refused at load and must be rebuilt. Mods of the SDKs in COMPATIBLE_CORES still load by their core, and the bytes at the current revision are unchanged, so what they send and receive keeps its form; a list sent to them now also leaves out entries newer than their revision in every container."
