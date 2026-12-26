@@ -8908,7 +8908,10 @@ pub fn {f}("
         // A missing command report is accepted so an older installation can be repaired from a
         // matching source, while a killed export that left an empty one needs preparation again.
         fs::write(dir.join("commands.json"), "").unwrap();
-        assert!(!prepared_at(&dir), "an empty command report is not prepared");
+        assert!(
+            !prepared_at(&dir),
+            "an empty command report is not prepared"
+        );
         fs::write(dir.join("commands.json"), "{}\n").unwrap();
         assert!(prepared_at(&dir));
 
