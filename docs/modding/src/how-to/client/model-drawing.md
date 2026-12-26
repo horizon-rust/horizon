@@ -313,6 +313,11 @@ Canceling only `render_living_pre` of a player still asks its `render_player_pos
 frame culls gets neither hook. The game asks once a frame whether any mod listens to the four (and
 to `render_worn_equipment`), and with none builds nothing for them.
 
+An armour stand in view gets `render_living_pre` and `render_living_post` too, with
+`entity.kind` `minecraft:armor_stand`, `entity.baby` for a small one and a humanoid's `parts`: a pre hook hides
+the parts a mod's gear covers, or cancels the stand's own drawing. `render_worn_equipment` and
+`render_living_tint` aren't asked about it yet.
+
 ## Models the game keeps
 
 `draw.model_part(&tree, sprite, tint)` sends the whole tree with each call. A native mod pays
@@ -389,7 +394,7 @@ if let (Some(model), Some(tree)) = (BODY.get(), BODY_TREE.get()) {
 `render_living_post` and `render_player_post` get a humanoid's parts as vanilla posed them this frame (`parts`,
 `HumanoidModel.setupAnim`), read-only, to attach geometry to an arm or the head without
 animating it again. Only `HumanoidMobRenderer`'s families have them (players, zombies and their
-kin, skeletons, piglins); every other mob gets `None`, a cow included, though its model has a
+kin, skeletons, piglins) and armour stands; every other mob gets `None`, a cow included, though its model has a
 head and a body. `PosedParts` is a fixed-size snapshot: `get(part)` or `iter()`. It is taken
 from the vanilla body's own draw, so a part `render_player_pre` hid (below) has `visible` false.
 

@@ -42,6 +42,14 @@ impl MobRenderHooks {
         self.living_post || self.player_post
     }
     #[inline]
+    pub(in crate::game) fn asks_living_pre(self) -> bool {
+        self.living_pre
+    }
+    #[inline]
+    pub(in crate::game) fn asks_living_post(self) -> bool {
+        self.living_post
+    }
+    #[inline]
     pub(in crate::game) fn any_post_for(self, is_player: bool) -> bool {
         self.living_post || (is_player && self.player_post)
     }
@@ -454,11 +462,25 @@ impl Game<'_> {
         hook: impl FnOnce(&MobRender<'_>, &mut BlockEntityDraw),
     ) {
         let render = mob_render(mob, render_id(mob.id, local, self.own_entity_id()), partial);
-        let a = f64::from(partial);
-        let feet = mob.previous.lerp(mob.position, a);
+        let feet = mob.previous.lerp(mob.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
+        self.mod_living_draw(&render, feet, camera, light, out, |draw| {
+            hook(&render, draw);
+        });
+    }
+    /// Gives `hook` a draw posed at `feet`, turned with the body of `render`, whose geometry is
+    /// added to `out`.
+    pub(super) fn mod_living_draw(
+        &self,
+        render: &MobRender<'_>,
+        feet: DVec3,
+        camera: DVec3,
+        light: u32,
+        out: &mut Vec<Vertex>,
+        hook: impl FnOnce(&mut BlockEntityDraw),
+    ) {
         let mut draw = BlockEntityDraw::posed(
-            partial,
+            render.partial,
             self.world.game_time,
             light,
             [feet.x, feet.y, feet.z].map(|c| c.floor() as i32),
@@ -467,7 +489,7 @@ impl Game<'_> {
             std::mem::take(out),
         )
         .animated(self.animation_time());
-        hook(&render, &mut draw);
+        hook(&mut draw);
         *out = draw.into_vertices();
     }
 }
