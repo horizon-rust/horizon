@@ -202,7 +202,7 @@ impl Game<'_> {
                 continue;
             }
             if id == self.lan_acting_entity.unwrap_or(0) {
-                views.extend(self.rider_entity(vehicle));
+                views.extend(self.rider_entity(vehicle, true));
             } else if let Some(host) = &self.lan
                 && let Some(guest) = host.hub.guests.find_entity(id as i32, |_| true)
             {

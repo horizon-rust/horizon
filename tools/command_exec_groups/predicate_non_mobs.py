@@ -77,4 +77,15 @@ def cases(cmd, setup):
     ops += made + check('@e[tag=top,limit=1]', 'vehicle:{vehicle:{entity_type:"minecart"}}')
     ops += check(target, 'passenger:{passenger:{entity_type:"chicken"}}',
                  'passenger:{passenger:{vehicle:{vehicle:{entity_type:"minecart"}}}}') + clear()
-    return ops + [cmd('/tick unfreeze')] + setup('/team remove probe')
+    # The player on a vehicle with a name, a team and items.
+    ops += setup('/clear @s', '/item replace entity @s weapon.mainhand with minecraft:stick')
+    for kind in ('chest_minecart', 'oak_chest_boat'):
+        made, target = summon(kind, f'NoGravity:1b,CustomName:"Bob",{chest}')
+        ops += made + [cmd(f'/team join probe {target}'), cmd(f'/ride @s mount {target}', expect_result=1)]
+        ops += check('@s', 'vehicle:{components:{"minecraft:custom_name":"Bob"}}', 'vehicle:{team:"probe"}',
+                     'vehicle:{slots:{"container.2":{items:"stone",count:4}}}')
+        ops += check('@s', 'vehicle:{slots:{"container.2":{items:"stick"}}}', holds=False)
+        ops += check(target, 'passenger:{equipment:{mainhand:{items:"stick"}}}', 'passenger:{flags:{is_on_fire:false}}',
+                     f'passenger:{{vehicle:{{entity_type:"{kind}"}}}}')
+        ops += [cmd('/ride @s dismount')] + clear()
+    return ops + [cmd('/tick unfreeze')] + setup('/team remove probe', '/clear @s')

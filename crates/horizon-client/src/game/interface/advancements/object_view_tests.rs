@@ -2,6 +2,8 @@
 use super::*;
 use crate::game::commands::Target;
 use crate::game::game_tests::tests::server_game;
+use crate::game::native_entity_refs::tests::bind_local_player;
+use horizon_client::motion::PlayerMotion;
 use serde_json::json;
 
 /// Summon `kind` with the UUID `[id, 0, 0, 1]` and `data`.
@@ -97,6 +99,54 @@ fn a_predicate_reads_the_items_of_an_entity() {
         let [full, bare] = [&stone, &empty].map(|item| json!({"slots": {slot: item}}));
         assert!(holds(&game, target, &full), "{kind}");
         assert!(!holds(&game, target, &bare), "{kind}");
+    }
+}
+
+/// A player on a vehicle: the vehicle has its name, team and items, and the rider everything the
+/// player has.
+#[test]
+#[ignore = "daily"]
+fn a_predicate_reads_what_the_player_rides() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.build_registries();
+    game.set_allow_commands(true);
+    let at = Vec3::new(4.5, 200.0, 4.5);
+    game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+    bind_local_player(&mut game, 70, 70);
+    assert!(game.run_command("team add probe"));
+    for (id, kind) in [(1, "chest_minecart"), (2, "oak_chest_boat")] {
+        let data = "CustomName:\"Bob\",Items:[{Slot:2b,id:\"stone\"}]";
+        let vehicle = summon(&mut game, id, kind, data);
+        assert!(game.run_command(&format!("team join probe @e[type={kind}]")));
+        let (Target::Cart(ridden) | Target::Boat(ridden)) = vehicle else {
+            panic!("{kind}");
+        };
+        game.riding = Some(ridden);
+        for predicate in [
+            json!({"components": {"minecraft:custom_name": "Bob"}}),
+            json!({"slots": {"container.2": {"items": "minecraft:stone"}}}),
+            json!({"team": "probe"}),
+        ] {
+            let on = json!({"vehicle": predicate});
+            assert!(holds(&game, Target::Player, &on), "{kind} {predicate}");
+            let criterion = game.player_entity_looking(false, false).vehicle.unwrap();
+            let at = criterion.position;
+            assert!(
+                adv::entity(&predicate, &criterion, &View(&game), at),
+                "{kind} {predicate}"
+            );
+        }
+        for burning in [false, true] {
+            game.player.as_mut().unwrap().fire_ticks = if burning { 100 } else { 0 };
+            let rider = |on_fire: bool| {
+                json!({"passenger": {
+                    "entity_type": "minecraft:player", "flags": {"is_on_fire": on_fire}
+                }})
+            };
+            assert!(holds(&game, vehicle, &rider(burning)), "{kind} {burning}");
+            assert!(!holds(&game, vehicle, &rider(!burning)), "{kind} {burning}");
+        }
     }
 }
 
