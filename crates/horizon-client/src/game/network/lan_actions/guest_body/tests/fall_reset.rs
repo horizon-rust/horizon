@@ -254,8 +254,8 @@ fn a_geyser_caps_only_the_slow_fall_of_a_guest_in_its_column() {
     );
 }
 
-/// The guest lands on the floor at x 10.5; the server's body tick has yet to run.
-fn accept_slanted_landing(g: &mut Game<'_>) {
+/// The move that lands the guest on the floor at x 10.5.
+fn queue_slanted_landing(g: &mut Game<'_>) {
     g.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
         let to = play::MovePlayerPos {
             x: 10.5,
@@ -270,6 +270,11 @@ fn accept_slanted_landing(g: &mut Game<'_>) {
             .inbox
             .push_back(InboxItem::Packet(S::ClientTickEnd(Empty), None));
     });
+}
+
+/// The guest lands on the floor at x 10.5; the server's body tick has yet to run.
+fn accept_slanted_landing(g: &mut Game<'_>) {
+    queue_slanted_landing(g);
     g.tick_lan_packets();
     let guest = &g.lan.as_ref().unwrap().hub.guests[0];
     assert_eq!(guest.position, [10.5, 100.0, 12.5], "the move is accepted");
@@ -326,4 +331,45 @@ fn a_teleport_beside_water_after_a_dry_landing_keeps_the_fall_damage() {
     assert_eq!(guest.moves.len(), 1, "the landing still waits for its tick");
     g.tick_lan(false);
     assert_eq!(g.lan.as_ref().unwrap().hub.guests[0].health, 13.0);
+}
+
+/// Vanilla checks a landing as the move arrives and calls `ServerPlayer.onExplosionHit` when the
+/// charge ticks after it: a wind charge that bursts on a player who has just landed spares them the
+/// fall from the launch, 8 blocks back to where it burst, but not the landing before it. That one
+/// is 1.2 blocks, the end of a jump, or 10: floor(10 - 3) = 7. A burst just above the ground does
+/// so too when the landing and the rise after it come in one tick.
+#[test]
+#[ignore = "daily"]
+fn a_wind_charge_bursting_at_a_landing_spares_only_the_next_fall() {
+    let mut resources = None;
+    let mut land = |way_down: &[f64], bursts_first: bool| {
+        let mut g = scene(&mut resources, false);
+        assert!(g.run_command("gamerule natural_health_regeneration false"));
+        tick_with_moves(&mut g, way_down);
+        let burst = |g: &mut Game<'_>| {
+            let [x, _, z] = g.lan.as_ref().unwrap().hub.guests[0].position;
+            let charge = crate::game::wind::Source::charge(false, false);
+            g.wind_burst([x, 100.0, z], 1.2, 1.22, charge).unwrap();
+        };
+        if bursts_first {
+            burst(&mut g);
+            queue_slanted_landing(&mut g);
+            queue_moves(&mut g, 10.5, &[101.0]);
+            g.tick_lan_packets();
+            let guest = &g.lan.as_ref().unwrap().hub.guests[0];
+            assert_eq!(guest.moves.len(), 2, "both moves come in one tick");
+        } else {
+            accept_slanted_landing(&mut g);
+            burst(&mut g);
+        }
+        g.tick_lan(false);
+        let landed = g.lan.as_ref().unwrap().hub.guests[0].health;
+        tick_with_moves(&mut g, &[108.0]);
+        accept_slanted_landing(&mut g);
+        g.tick_lan(false);
+        [landed, g.lan.as_ref().unwrap().hub.guests[0].health]
+    };
+    assert_eq!(land(&[105.0, 101.0, 101.2], false), [20.0, 20.0]);
+    assert_eq!(land(&[104.0], false), [13.0, 13.0]);
+    assert_eq!(land(&[105.0, 101.0, 101.2, 100.1], true), [20.0, 20.0]);
 }
