@@ -1005,3 +1005,5 @@ horizon_client::game::commands::items::SlotCandidate::limit  #28931
 # A crafter fires `trigger_recipe_crafted`, the player's own path, and `advancements::recipe_crafted` tests it.
 horizon_client::game::machines::crafter::Game<'_>::trigger_crafter_recipe_crafted  kind=method  #28909
 horizon_client::game::machines::crafter::recipe_matches  #28909
+# The table a kill rolls comes from the body itself, so a roll no longer names its kind.
+horizon_client::game::loot_rolls::KillRoll::kind  #29142
