@@ -664,6 +664,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn perf_wasm_resolves_relative_and_configured_targets_from_a_subdirectory() {
         let base = std::env::temp_dir().join(format!("xtask-target-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
