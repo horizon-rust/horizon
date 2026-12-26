@@ -1553,16 +1553,18 @@ impl Game<'_> {
         // touches the stand every tick, and a resting stand whose network
         // state was already sent would be marked dirty again and again.
         let mut effect_sync_id: Option<u32> = None;
-        let freezing_tick = {
+        let freezing_effect = self.armor_stands[i].has_effect("minecraft:freezing");
+        let freezing_tick = if freezing_effect {
             let a = &self.armor_stands[i];
             let frozen = self
                 .persist
                 .raw
                 .get(&a.id)
                 .map_or(0, crate::game::boats::saved_ticks_frozen);
-            a.has_effect("minecraft:freezing")
-                && frozen < horizon_client::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE
+            frozen < horizon_client::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE
                 && self.stand_can_freeze(a)
+        } else {
+            false
         };
         {
             let a = &self.armor_stands[i];
@@ -1682,13 +1684,15 @@ impl Game<'_> {
         }
         // A stand whose last tick changed nothing, and whose surroundings are as they were,
         // changes nothing again: see `StandRestKey`.
-        let rest_key = {
+        let rest_key = if freezing_effect {
+            None
+        } else {
             let free = *pass
                 .obstacle_free
                 .get_or_insert_with(|| !self.stand_obstacles_exist());
             self.stand_rest_key(i, free)
         };
-        if !riding && !freezing_tick && rest_key.is_some() && rest_key == self.armor_stands[i].rest
+        if !riding && rest_key.is_some() && rest_key == self.armor_stands[i].rest
         {
             {
                 let a = &self.armor_stands[i];
@@ -1910,7 +1914,7 @@ impl Game<'_> {
         }
         // This tick started from `rest_key` and, loud or not, may have left the stand at the
         // same key: then every phase above is a fixed point there.
-        let after = if !loud && pass.dead.len() == dead_before {
+        let after = if !freezing_effect && !loud && pass.dead.len() == dead_before {
             let free = pass.obstacle_free.unwrap_or(false);
             self.stand_rest_key(i, free)
         } else {
@@ -2981,8 +2985,7 @@ impl Game<'_> {
             self.armor_stand_items(
                 a,
                 &|name| part_matrix(model, base, &poses, name, 0.0),
-                packed,
-                far,
+                packed, far,
                 skin.as_deref_mut(),
                 out,
             );

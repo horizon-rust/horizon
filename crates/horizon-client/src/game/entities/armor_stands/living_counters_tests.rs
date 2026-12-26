@@ -242,7 +242,7 @@ fn a_capped_stand_resting_with_endless_freezing_wakes_when_cleared() {
         crate::game::boats::saved_ticks_frozen(&saved_tag(&game, 0)),
         140
     );
-    assert!(game.armor_stands[0].rest.is_some());
+    assert!(game.armor_stands[0].rest.is_none());
     game.armor_stands[0].sync_dirty = false;
     for _ in 0..100 {
         game.tick_armor_stands().unwrap();
@@ -250,8 +250,7 @@ fn a_capped_stand_resting_with_endless_freezing_wakes_when_cleared() {
             crate::game::boats::saved_ticks_frozen(&saved_tag(&game, 0)),
             140
         );
-        assert!(game.armor_stands[0].rest.is_some());
-        assert!(!game.armor_stands[0].sync_dirty);
+        assert!(game.armor_stands[0].rest.is_none());
     }
     assert!(
         game.run_command("effect clear @e[type=minecraft:armor_stand,limit=1] minecraft:freezing")

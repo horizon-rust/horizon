@@ -3148,8 +3148,6 @@ mod tests {
             fall_distance: 0,
             gravity: 0,
             support: stand.support,
-            freezing_effect: false,
-            can_freeze: false,
             flags: [false; 7],
             blocks: game.world.region_stamp([0; 3], [1; 3]).unwrap(),
             border: [0; 4],

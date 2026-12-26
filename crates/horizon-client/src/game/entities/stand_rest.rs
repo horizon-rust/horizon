@@ -62,17 +62,6 @@ impl Game<'_> {
         let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
         // The region stamp covers the same box that powder snow contacts reads,
         // so a block change wakes the stand without a second contact scan here.
-        let freezing_effect = a.has_effect("minecraft:freezing");
-        let saved_frozen = self
-            .persist
-            .raw
-            .get(&a.id)
-            .map_or(0, crate::game::boats::saved_ticks_frozen);
-        // A stand with neither an active Freezing effect nor frozen ticks does
-        // not need the expensive type-tag and equipment check on the rest path.
-        let can_freeze = (freezing_effect || saved_frozen > 0)
-            .then(|| self.stand_can_freeze(a))
-            .unwrap_or(false);
         Some(horizon_client::entities::StandRestKey {
             position: bits(a.position),
             velocity: bits(a.velocity),
@@ -82,8 +71,6 @@ impl Game<'_> {
             fall_distance: a.enchantment_fall_distance.to_bits(),
             gravity: horizon_client::entity_rules::EntityRules::get_gravity(a).to_bits(),
             support: a.support,
-            freezing_effect,
-            can_freeze,
             flags: [
                 a.marker,
                 a.no_gravity,
