@@ -78,7 +78,7 @@ impl Launcher {
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;
             match msg {
-                Msg::Releases(r) => {
+                Msg::Releases(generation, r) => {
                     horizon_launcher::launcher_log::outcome("Load releases", r.is_ok());
                     if let (Ok(_), Some(checked)) = (&r, self.checked) {
                         self.perf.record_since("launcher.release_list_ms", checked);
@@ -86,7 +86,7 @@ impl Launcher {
                     let ok = r.is_ok();
                     if let Ok(catalog) = &r {
                         horizon_launcher::nightly::note_published(&catalog.builds);
-                        if catalog.source == backend::ReleaseSource::Network {
+                        if catalog.clears_stable_failure(generation, self.stable_generation) {
                             self.stable_failed = None;
                         }
                     }
@@ -356,7 +356,10 @@ impl Launcher {
                             // Home's Stable update already read the list again and retried
                             // once: this build isn't offered again until the list is read
                             // from the network, not from a kept copy.
-                            self.stable_failed = stable.or(self.stable_failed.take());
+                            if let Some(failed) = stable {
+                                self.stable_generation += 1;
+                                self.stable_failed = Some(failed);
+                            }
                             self.record_install_error(tag, e);
                         }
                     }

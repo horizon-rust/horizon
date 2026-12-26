@@ -731,17 +731,28 @@ fn release_list_with(fresh: bool) -> Result<(crate::dist::Snapshot, ReleaseSourc
         let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
         last.is_none_or(|t| t.elapsed() >= FRESH)
     };
-    let stored = || crate::dist::snapshot().map(|s| (s, ReleaseSource::Stored));
     if !due {
-        return stored();
+        return crate::dist::snapshot().map(|s| (s, ReleaseSource::Stored));
     }
-    let refreshed = crate::dist::refresh();
+    let mut confirmed = horizon_release_sign::dist_store::ReleaseConfirmation::default();
+    let refreshed = crate::dist::refresh_with_confirmation(&mut confirmed);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     match refreshed {
         // Keep the snapshot that was checked, not a later read of a possibly different record.
         Ok(r) => Ok((r.snapshot, r.release_source)),
         // An invalid `HORIZON_DIST` fails both the same way: said once.
-        Err(why) => stored().map_err(|e| if why == e { e } else { format!("{e} ({why})") }),
+        Err(why) => {
+            crate::launcher_log::outcome("Refresh signed lists", false);
+            let snapshot = crate::dist::snapshot().map_err(|e| {
+                if why == e {
+                    e
+                } else {
+                    format!("{e} ({why})")
+                }
+            })?;
+            let source = confirmed.source(&snapshot);
+            Ok((snapshot, source))
+        }
     }
 }
 
@@ -753,6 +764,13 @@ pub(crate) fn release_list() -> Result<crate::dist::Snapshot, String> {
 pub struct ReleaseCatalog {
     pub builds: Vec<Release>,
     pub source: ReleaseSource,
+}
+
+impl ReleaseCatalog {
+    /// Only a network read started after the most recent failure permits another offer.
+    pub fn clears_stable_failure(&self, requested: u64, current: u64) -> bool {
+        self.source == ReleaseSource::Network && requested == current
+    }
 }
 
 pub fn release_catalog() -> Result<ReleaseCatalog, String> {
@@ -5762,11 +5780,15 @@ mod tests {
             .unwrap();
             let catalog = shown.unwrap();
             assert_eq!(catalog.builds[0].tag, "v0.3.0");
-            catalog.source
+            catalog
         };
-        assert_eq!(check(true), ReleaseSource::Network);
-        assert_eq!(check(false), ReleaseSource::Stored);
-        assert_eq!(check(true), ReleaseSource::Network);
+        let early = check(true);
+        assert!(early.clears_stable_failure(0, 0));
+        // A failure arrives while the first result is queued. A cached read
+        // can't clear it either, even when requested after that failure.
+        assert!(!early.clears_stable_failure(0, 1));
+        assert!(!check(false).clears_stable_failure(1, 1));
+        assert!(check(true).clears_stable_failure(1, 1));
     }
 
     /// A launcher installs only when its `SHA256SUMS` is the one the list pins and is signed for

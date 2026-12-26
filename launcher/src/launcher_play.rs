@@ -123,6 +123,7 @@ impl Launcher {
         self.install_started = Some(Instant::now());
         self.bar = (0., 0.);
         clear_install_error_for(&mut self.install_error, &tag);
+        let generation = self.stable_generation;
         let stable = self
             .stable_install
             .as_ref()
@@ -143,10 +144,13 @@ impl Launcher {
                 release,
                 backend::releases_from_network,
                 |builds, next| {
-                    let _ = tx.send(Msg::Releases(Ok(backend::ReleaseCatalog {
-                        builds,
-                        source: backend::ReleaseSource::Network,
-                    })));
+                    let _ = tx.send(Msg::Releases(
+                        generation,
+                        Ok(backend::ReleaseCatalog {
+                            builds,
+                            source: backend::ReleaseSource::Network,
+                        }),
+                    ));
                     if let Some(next) = next {
                         let _ = tx.send(Msg::StableRetry(next.clone()));
                     }
