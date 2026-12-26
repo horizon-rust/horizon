@@ -3390,7 +3390,13 @@ fn pipeline(
                 order: (0..chosen.len()).collect(),
                 warnings: Vec::new(),
             };
-            let built = compile(&projects, &declared, &resolution, &|_| {}).map(drop);
+            // The timing report is this try's now: it took the place of the last one.
+            let timings = |step: Step| {
+                if matches!(step, Step::Timings(_)) {
+                    progress(step);
+                }
+            };
+            let built = compile(&projects, &declared, &resolution, &timings).map(drop);
             if let Err(error) = &built {
                 append_log(&format!("That build failed too: {error}"))?;
             }
