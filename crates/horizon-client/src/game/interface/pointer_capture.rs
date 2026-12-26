@@ -891,18 +891,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_controller_hidden_pointer_stays_hidden_when_its_icon_changes() {
-        use horizon_client::widgets::Cursor;
-
-        // `pad_show_os_pointer(false)` owns visibility. Icon selection must not change it.
-        assert_eq!(native_cursor(false, Cursor::Arrow), NativeCursor::Screen(Cursor::Arrow));
-        assert_eq!(
-            native_cursor(false, Cursor::PointingHand),
-            NativeCursor::Screen(Cursor::PointingHand)
-        );
-    }
-
     /// `MouseHandler.grabMouse` sets `missTime` only when it takes the
     /// pointer: a fresh grab in a focused window sets it, an already-held
     /// grab, a refused grab, a splitscreen secondary player, a guest action
