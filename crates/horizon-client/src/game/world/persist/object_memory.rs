@@ -1144,7 +1144,7 @@ impl Game<'_> {
                 links.entry(vehicle).or_default().push(mob.id);
             }
         }
-        for (&vehicle, slots) in &self.persist.passenger_slots {
+        for (&vehicle, slots) in self.persist.passenger_slots.iter() {
             for slot in slots {
                 if let PassengerSlot::Live(id) = slot
                     && self.passenger_object_vehicle(*id) == Some(vehicle)

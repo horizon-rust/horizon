@@ -736,6 +736,10 @@ pub struct WrittenBook {
     /// Each page's component when it is not a plain string, so that its
     /// click events survive; empty or one per page.
     pub page_tags: Vec<Tag>,
+    /// The filtered half of the title, when it has one (`Filterable`).
+    pub title_filtered: Option<String>,
+    /// Each page's filtered half; empty (none has one) or one per page.
+    pub pages_filtered: Vec<Option<Tag>>,
     /// `WrittenBookContent.resolved`: a book whose selectors and scores have
     /// been resolved is never resolved again.
     pub resolved: bool,
@@ -1411,17 +1415,32 @@ fn plain_component(t: &Tag) -> Tag {
 /// the resolved flag when it is set.
 fn written_book_tag(w: &WrittenBook) -> Tag {
     // Filterable values are saved as {raw: ..}.
-    let raw = |t: Tag| Tag::compound([("raw", t)]);
-    let pages = if w.page_tags.len() == w.pages.len() {
-        w.page_tags.iter().cloned().map(raw).collect()
-    } else {
-        w.pages
-            .iter()
-            .map(|p| raw(Tag::String(p.as_str().into())))
-            .collect()
+    let raw = |t: Tag, filtered: Option<Tag>| {
+        Tag::compound(
+            [("raw", t)]
+                .into_iter()
+                .chain(filtered.map(|f| ("filtered", f))),
+        )
     };
+    let text = |s: &str| Tag::String(s.into());
+    let pages = w
+        .pages
+        .iter()
+        .enumerate()
+        .map(|(i, page)| {
+            let tag = if w.page_tags.len() == w.pages.len() {
+                w.page_tags[i].clone()
+            } else {
+                text(page)
+            };
+            raw(tag, w.pages_filtered.get(i).cloned().flatten())
+        })
+        .collect();
     let mut fields = vec![
-        ("title", raw(Tag::String(w.title.as_str().into()))),
+        (
+            "title",
+            raw(text(&w.title), w.title_filtered.as_deref().map(text)),
+        ),
         ("author", Tag::String(w.author.as_str().into())),
     ];
     // `optionalFieldOf("pages", List.of())`: no pages, no field.
@@ -1441,21 +1460,32 @@ fn written_book_tag(w: &WrittenBook) -> Tag {
 /// `Filterable`'s raw text), the generation and the pages, whose component
 /// tags are kept apart from their plain text for click events.
 fn written_book_from_tag(b: &Tag) -> WrittenBook {
+    let mut pages = Vec::new();
+    let mut page_tags = Vec::new();
+    let mut pages_filtered = Vec::new();
+    if let Some(Tag::List(entries)) = b.get("pages") {
+        for page in entries {
+            if let Some(text) = filterable_text(page) {
+                pages.push(text);
+                page_tags.push(plain_component(page.get("raw").unwrap_or(page)));
+                pages_filtered.push(page.get("filtered").map(plain_component));
+            }
+        }
+    }
+    if pages_filtered.iter().all(Option::is_none) {
+        pages_filtered = Vec::new();
+    }
     WrittenBook {
         title: b.get("title").and_then(filterable_text).unwrap_or_default(),
+        title_filtered: b
+            .get("title")
+            .and_then(|t| t.get("filtered"))
+            .and_then(string),
         author: b.get("author").and_then(string).unwrap_or_default(),
         generation: b.get("generation").and_then(int).unwrap_or(0).clamp(0, 3) as u8,
-        pages: match b.get("pages") {
-            Some(Tag::List(pages)) => pages.iter().filter_map(filterable_text).collect(),
-            _ => Vec::new(),
-        },
-        page_tags: match b.get("pages") {
-            Some(Tag::List(pages)) => pages
-                .iter()
-                .map(|p| plain_component(p.get("raw").unwrap_or(p)))
-                .collect(),
-            _ => Vec::new(),
-        },
+        pages,
+        page_tags,
+        pages_filtered,
         resolved: b.get("resolved").and_then(component_bool).unwrap_or(false),
     }
 }
@@ -1521,17 +1551,29 @@ impl WrittenBook {
         }
         let mut pages = Vec::with_capacity(self.pages.len());
         let mut tags = Vec::with_capacity(self.page_tags.len());
-        for tag in &self.page_tags {
+        let mut resolve = |tag: &Tag| {
             let resolved = resolve_page_tag(tag, &mut text);
             let plain = horizon_client_core::component::name_text(&resolved).plain();
-            if plain.chars().count() > 32767 {
+            (plain.chars().count() <= 32767).then_some((plain, resolved))
+        };
+        let mut filtered = self.pages_filtered.clone();
+        for (page, tag) in self.page_tags.iter().enumerate() {
+            let Some((plain, resolved)) = resolve(tag) else {
                 return false;
-            }
+            };
             pages.push(plain);
             tags.push(resolved);
+            // `Filterable.resolve`: the filtered half resolves too.
+            if let Some(Some(half)) = filtered.get_mut(page) {
+                let Some((_, resolved)) = resolve(half) else {
+                    return false;
+                };
+                *half = resolved;
+            }
         }
         self.pages = pages;
         self.page_tags = tags;
+        self.pages_filtered = filtered;
         true
     }
 }

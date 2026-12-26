@@ -228,6 +228,21 @@ impl Game<'_> {
     pub(in crate::game) fn own_render_canceled(&self) -> bool {
         self.render_canceled(super::wire_entity_id_to_u32(self.own_entity_id()))
     }
+    /// Whether a mod's `render_entity_flames_pre` leaves out the flames of the burning entity
+    /// `id` of type `kind`, asked as they are about to be drawn.
+    pub(in crate::game) fn entity_flames_hidden(&self, id: u32, kind: &str) -> bool {
+        if !mod_api::__private::listened(HookId::RenderEntityFlamesPre) {
+            return false;
+        }
+        let mut canceled = false;
+        self.native_render_entity_flames_pre(id, kind, &mut canceled);
+        canceled
+    }
+    /// Whether [`Game::entity_flames_hidden`] leaves out this window's own player's flames.
+    pub(in crate::game) fn own_flames_hidden(&self) -> bool {
+        let id = super::wire_entity_id_to_u32(self.own_entity_id());
+        self.entity_flames_hidden(id, "minecraft:player")
+    }
     /// Leaves entity `id` out of the rest of this frame ([`Game::render_canceled`]).
     pub(super) fn cancel_render(&self, id: u32) {
         FRAME.with_borrow_mut(|frame| frame.canceled.insert(id));

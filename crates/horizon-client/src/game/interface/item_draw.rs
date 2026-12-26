@@ -1028,6 +1028,9 @@ impl Game<'_> {
                 }) {
                     continue;
                 }
+                if self.entity_flames_hidden(item.id, "minecraft:item") {
+                    continue;
+                }
                 let start = out.len();
                 horizon_client::fire_render::flames(
                     at,

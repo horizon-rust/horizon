@@ -5978,6 +5978,9 @@ impl Game<'_> {
                 if !fire_visible([at.x, at.y, at.z], 0.5 * scale, 1.975 * scale) {
                     continue;
                 }
+                if self.entity_flames_hidden(stand.id, "minecraft:armor_stand") {
+                    continue;
+                }
                 horizon_client::fire_render::flames(
                     [at.x, at.y, at.z],
                     0.5 * scale,

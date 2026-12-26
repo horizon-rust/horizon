@@ -25,7 +25,7 @@ pub use loot_tags::LootTags;
 use serde_json::Value;
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::Path,
     sync::{Arc, Mutex, Weak},
@@ -524,6 +524,9 @@ pub struct LootEntity {
     /// A player's `ResolvableProfile` in its saved form (`name`, `id`,
     /// `properties`), for `FillPlayerHeadFunction`. Only a player carries one.
     pub profile: Option<Tag>,
+    /// The entity's score in each objective that has one
+    /// (`Scoreboard.getPlayerScoreInfo`), for `EntityHasScoreCondition`.
+    pub scores: BTreeMap<String, i32>,
 }
 impl LootEntity {
     pub fn new(kind: &str) -> Self {
@@ -2662,9 +2665,9 @@ pub fn block_predicate_matches(
         .is_some_and(|p| !p.is_empty())
 }
 
-impl<R: RandomSource> Context<'_, '_, R> {
+impl<'a, R: RandomSource> Context<'a, '_, R> {
     /// A `LootContext.EntityTarget` parameter.
-    fn target(&self, name: &str) -> Option<&LootEntity> {
+    fn target(&self, name: &str) -> Option<&'a LootEntity> {
         let p = self.entity?;
         match name {
             "this" => Some(&p.this),
@@ -2947,6 +2950,22 @@ impl<R: RandomSource> Context<'_, '_, R> {
                             });
                             direct == want
                         })
+                }
+                // EntityHasScoreCondition: the entity has a score in range in
+                // each objective, tested in turn. No score fails, and so does a
+                // bound this engine cannot read.
+                "minecraft:entity_scores" => {
+                    let target = self.target(c["entity"].as_str().unwrap_or(""));
+                    let Some(entity) = target else {
+                        return false;
+                    };
+                    let mut wanted = c["scores"].as_object().into_iter().flatten();
+                    wanted.all(|(objective, range)| {
+                        entity.scores.get(objective).is_some_and(|&score| {
+                            number_math::readable_range(range)
+                                && value_in_range(range, &score.into(), |v| self.int(v))
+                        })
+                    })
                 }
                 // IntValueCheck and FloatValueCheck: the value drawn first,
                 // then the bounds it is tested against.
@@ -3296,55 +3315,34 @@ impl<R: RandomSource> Context<'_, '_, R> {
             "minecraft:set_custom_model_data" => {
                 let id = "minecraft:custom_model_data";
                 let mut content = data.compound(&stack, id);
-                let old = |key: &str| -> Vec<Tag> {
-                    match content.get(&key.into()) {
-                        Some(Tag::List(values)) => values
-                            .iter()
-                            .map(|value| {
-                                let number = match value {
-                                    Tag::Byte(v) => Some(f64::from(*v)),
-                                    Tag::Short(v) => Some(f64::from(*v)),
-                                    Tag::Int(v) => Some(f64::from(*v)),
-                                    Tag::Long(v) => Some(*v as f64),
-                                    Tag::Float(v) => Some(f64::from(f32::from_bits(*v))),
-                                    Tag::Double(v) => Some(f64::from_bits(*v)),
-                                    _ => None,
-                                };
-                                match (key, number) {
-                                    ("floats", Some(v)) => Tag::Float((v as f32).to_bits()),
-                                    ("colors", Some(v)) => Tag::Int(v as i32),
-                                    _ => value.clone(),
-                                }
-                            })
-                            .collect(),
-                        _ => Vec::new(),
+                for key in ["floats", "flags", "strings", "colors"] {
+                    if !f[key].is_object() {
+                        continue;
                     }
-                };
-                let mut replaced: Vec<(&str, Vec<Tag>)> = Vec::new();
-                if f["floats"].is_object() {
-                    let list = list_operation(&f["floats"], old("floats"), |v| {
-                        Tag::Float(self.float(v).to_bits())
+                    // NbtOps.getStream also reads numeric arrays from saved components.
+                    let old = crate::datafix::dynamic::stream(content.get(&key.into()))
+                        .into_iter()
+                        .map(
+                            |value| match (key, crate::datafix::dynamic::as_number(&value)) {
+                                ("floats", Some(v)) => Tag::Float(v.float_value().to_bits()),
+                                ("flags", Some(v)) => Tag::Byte(i8::from(v.byte_value() != 0)),
+                                ("colors", Some(v)) => Tag::Int(v.int_value()),
+                                _ => value,
+                            },
+                        )
+                        .collect();
+                    let list = list_operation(&f[key], old, |v| match key {
+                        "floats" => Tag::Float(self.float(v).to_bits()),
+                        "flags" => Tag::Byte(i8::from(v.as_bool().unwrap_or(false))),
+                        "strings" => Tag::String(v.as_str().unwrap_or_default().into()),
+                        // COLOR_PROVIDER_CODEC accepts an RGB triple as well as an int provider.
+                        _ if v.is_array() => Tag::Int(
+                            json_tag(v)
+                                .and_then(|v| horizon_core::color::rgb_color_from_tag(&v))
+                                .unwrap_or(0),
+                        ),
+                        _ => Tag::Int(self.int(v)),
                     });
-                    replaced.push(("floats", list));
-                }
-                if f["flags"].is_object() {
-                    let list = list_operation(&f["flags"], old("flags"), |v| {
-                        Tag::Byte(i8::from(v.as_bool().unwrap_or(false)))
-                    });
-                    replaced.push(("flags", list));
-                }
-                if f["strings"].is_object() {
-                    let list = list_operation(&f["strings"], old("strings"), |v| {
-                        Tag::String(v.as_str().unwrap_or_default().into())
-                    });
-                    replaced.push(("strings", list));
-                }
-                if f["colors"].is_object() {
-                    let list =
-                        list_operation(&f["colors"], old("colors"), |v| Tag::Int(self.int(v)));
-                    replaced.push(("colors", list));
-                }
-                for (key, list) in replaced {
                     content.insert(key.into(), Tag::List(list));
                 }
                 data.set_component(&mut stack, id, Tag::Compound(content));
@@ -3410,6 +3408,8 @@ impl<R: RandomSource> Context<'_, '_, R> {
                 let pages = list_operation(&spec, old, |v| {
                     horizon_core::json_nbt::json_to_tag(v).unwrap_or(Tag::String("".into()))
                 });
+                // WrittenBookContent.withReplacedPages resolves the new pages on first read.
+                content.remove(&"resolved".into());
                 content.insert("pages".into(), Tag::List(pages));
                 data.set_component(&mut stack, id, Tag::Compound(content));
             }
@@ -4244,7 +4244,8 @@ fn set_enchantments(
                 .iter()
                 .find(|(n, _)| n == name)
                 .map_or(0, |(_, l)| *l);
-            (i64::from(existing) + i64::from(provided)).clamp(0, 255) as i32
+            // Java adds two ints before Math.clamp.
+            existing.wrapping_add(provided).clamp(0, 255)
         } else {
             provided.clamp(0, 255)
         };
@@ -4404,9 +4405,12 @@ mod namespace_tests {
         let mut stack = LootStack::new("minecraft:diamond_sword");
         stack.enchantments.push(("minecraft:sharpness".into(), 250));
         stack.enchantments.push(("minecraft:mending".into(), 1));
+        stack.enchantments.push(("minecraft:looting".into(), 1));
         let map = serde_json::json!({
             "minecraft:sharpness": 10,
             "minecraft:mending": -1,
+            // 1 + MAX_VALUE wraps negative, removing the enchantment.
+            "minecraft:looting": i32::MAX,
             "minecraft:unbreaking": 300,
         });
         set_enchantments(&mut stack, map.as_object().unwrap(), true, |value| {
@@ -4809,6 +4813,30 @@ mod namespace_tests {
         );
         assert_eq!(component["strings"], serde_json::json!(["new"]));
         assert_eq!(component["colors"], serde_json::json!([16711680]));
+        let mut saved = LootStack::new("minecraft:stick");
+        let id = "minecraft:custom_model_data";
+        let old = Tag::compound([
+            ("colors", Tag::IntArray(vec![255])),
+            ("flags", Tag::ByteArray(vec![1])),
+            ("floats", Tag::LongArray(vec![2])),
+        ]);
+        saved.components.push((id.into(), Some(old)));
+        let append = serde_json::json!({"type":"minecraft:set_custom_model_data",
+            "colors":{"mode":"append","values":[[1,0,0],[0,1,0],[0.2,0.4,0.6],[0.5,0,1],65280]},
+            "flags":{"mode":"append","values":[false]},
+            "floats":{"mode":"append","values":[1.5]}});
+        let after = data.run_function(&append, saved, &mut LegacyRandom::new(1));
+        let content = Tag::Compound(data.compound(&after, id));
+        assert_eq!(
+            content.get("flags"),
+            Some(&Tag::List(vec![Tag::Byte(1), Tag::Byte(0)]))
+        );
+        let content = horizon_core::json_nbt::tag_to_json(&content).unwrap();
+        assert_eq!(content["floats"], serde_json::json!([2.0, 1.5]));
+        assert_eq!(
+            content["colors"],
+            serde_json::json!([255, -65536, -16711936, -13408615, -8453889, 65280])
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -8147,6 +8175,10 @@ mod fill_tests;
 #[cfg(test)]
 #[path = "loot/modifiers_tests.rs"]
 mod modifiers_tests;
+
+#[cfg(test)]
+#[path = "loot/entity_scores_tests.rs"]
+mod entity_scores_tests;
 
 #[cfg(test)]
 mod slots_predicate_tests {

@@ -101,7 +101,7 @@ pub struct NativePack {
     /// With kept resources, what lets a rebuild keep them (`carry`).
     kept: Option<super::native_post::kept::Signature>,
     /// Whether its solid terrain takes the depth pre-pass, where it has one.
-    pub prepass: super::prepass_tune::PrepassTune,
+    pub prepass: super::tune::Tune,
 }
 
 /// What the game reads of the running pack's manifest beside its executor

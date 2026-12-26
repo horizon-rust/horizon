@@ -77,7 +77,11 @@ impl Game<'_> {
             if let Some(r) = self.remote.as_mut() {
                 r.glowing.remove(&id);
                 if !sweep {
-                    r.entities.remove(&id);
+                    if let Some(t) = r.entities.remove(&id)
+                        && r.entity_uuids.get(&t.uuid) == Some(&id)
+                    {
+                        r.entity_uuids.remove(&t.uuid);
+                    }
                     r.forget_interpolation(id);
                 }
                 r.passenger_vehicles.remove(&(id as u32));
@@ -102,8 +106,10 @@ impl Game<'_> {
         let mut camera_removed = false;
         if let Some(r) = self.remote.as_mut() {
             r.passenger_vehicles.retain(|_, seat| keep(seat.vehicle));
+            r.refresh_passenger_index();
             if sweep {
                 r.entities.retain(|&id, _| keep(id as u32));
+                r.entity_uuids.retain(|_, id| keep(*id as u32));
                 r.retain_interpolation(|id| keep(id as u32));
             }
             if r.camera.is_some_and(|id| removed.contains(&(id as u32))) {

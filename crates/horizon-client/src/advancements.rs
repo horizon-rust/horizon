@@ -2,7 +2,9 @@
 //! progress (`PlayerAdvancements`) and the predicates criteria test
 //! (`EntityPredicate`, `ItemPredicate`, `LocationPredicate`, the loot
 //! conditions advancements use).
+mod player_triggers;
 mod state_ranges;
+pub use player_triggers::{bred_animals, changed_dimension, recipe_unlocked, used_on_block};
 
 use horizon_command::args::slot_range_ids;
 use horizon_world::lazy_json::LazyJson;
@@ -293,7 +295,9 @@ impl Tree {
         self.looking_at_triggers = (self.list.iter().flat_map(|a| &a.criteria))
             .filter(|c| {
                 let json = c.conditions.json();
-                json.contains("\"looking_at\"") || reference.iter().any(|r| json.contains(r))
+                json.contains("\"looking_at\"")
+                    || reference.iter().any(|r| json.contains(r))
+                    || names_player_predicate(&c.conditions)
             })
             .map(|c| c.trigger.clone())
             .collect();
@@ -315,7 +319,7 @@ impl Tree {
         self.nbt_triggers = (self.list.iter().flat_map(|a| &a.criteria))
             .filter(|c| {
                 let json = c.conditions.json();
-                keys.iter().any(|k| json.contains(k))
+                keys.iter().any(|k| json.contains(k)) || names_player_predicate(&c.conditions)
             })
             .map(|c| c.trigger.clone())
             .collect();
@@ -367,7 +371,7 @@ impl Tree {
         self.slots_triggers = (self.list.iter().flat_map(|a| &a.criteria))
             .filter(|c| {
                 let json = c.conditions.json();
-                keys.iter().any(|k| json.contains(k))
+                keys.iter().any(|k| json.contains(k)) || names_player_predicate(&c.conditions)
             })
             .map(|c| c.trigger.clone())
             .collect();
@@ -389,7 +393,9 @@ impl Tree {
         let mut out: HashMap<String, FactsAsked> = HashMap::new();
         for c in self.list.iter().flat_map(|a| &a.criteria) {
             let json = c.conditions.json();
-            let asked = if reference.iter().any(|r| json.contains(r)) {
+            let asked = if reference.iter().any(|r| json.contains(r))
+                || names_player_predicate(&c.conditions)
+            {
                 FactsAsked::ALL
             } else if json.contains("type_specific/player") {
                 FactsAsked {
@@ -2178,6 +2184,12 @@ fn has_string_reference(v: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a criterion's `player` names a predicate file by its bare id, which
+/// may then ask anything of the player. Read only when the text has the key.
+fn names_player_predicate(conditions: &LazyJson) -> bool {
+    conditions.json().contains("\"player\"") && has_string_reference(&conditions.read()["player"])
 }
 
 /// Every named predicate `v` reaches is loaded, and none reaches itself.

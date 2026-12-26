@@ -222,7 +222,7 @@ pub(super) struct Tracked {
     pub(in crate::game) kind: String,
     /// The entity's UUID (`ClientboundAddEntityPacket`), as `Level.getEntity(UUID)`
     /// resolves it for waypoint and camera identity.
-    uuid: u128,
+    pub(super) uuid: u128,
     pub(in crate::game) position: [f64; 3],
     /// `Entity.getPositionCodec`'s base: the position the server last
     /// reported (AddEntity, MoveEntity, EntityPositionSync), which a move
@@ -764,6 +764,8 @@ pub(super) struct Remote {
     /// Bumped whenever `inventory_extra_slots` geometry (count, id, position) changes.
     pub(in crate::game) inventory_extra_geometry_rev: u64,
     pub(super) entities: HashMap<i32, Tracked>,
+    /// `EntityLookup.byUuid`: the id each UUID in `entities` was added under.
+    pub(super) entity_uuids: HashMap<u128, i32>,
     /// The ids behind [`TrackedKind::Discarded`], until the server removes or re-adds them.
     pub(super) discarded: std::collections::HashSet<i32>,
     /// Per-tick remote entity scratch retained between frames.
@@ -2752,13 +2754,33 @@ impl Remote {
             .find(|(_, u)| **u == uuid)
             .map(|(id, _)| *id as u32)
     }
+    /// The player's place in its vehicle's `Entity.passengers`, which closes up when a
+    /// passenger before it leaves (`Entity.removePassenger`).
+    pub(super) fn refresh_passenger_index(&mut self) {
+        let Some(own) = self.passenger_vehicles.get(&(self.entity_id as u32)) else {
+            return;
+        };
+        self.passenger_index = self
+            .passenger_vehicles
+            .values()
+            .filter(|seat| seat.vehicle == own.vehicle && seat.index < own.index)
+            .count();
+        self.first_passenger = self.passenger_index == 0;
+    }
+    /// The local player belongs to the level too, outside the tracked entity map.
+    fn uuid_taken(&self, id: i32, uuid: u128) -> bool {
+        (self.logged_in && self.profile == uuid && self.entity_id != id)
+            || self.entity_id_by_uuid(uuid).is_some_and(|holder| {
+                holder != id as u32 && !self.discarded.contains(&(holder as i32))
+            })
+    }
     /// The entity id of a tracked entity, by the UUID its spawn carried
     /// (`Level.getEntity(UUID)` for any entity, not only players).
     pub(super) fn entity_id_by_uuid(&self, uuid: u128) -> Option<u32> {
-        self.entities
-            .iter()
-            .find(|(_, t)| t.uuid == uuid)
-            .map(|(id, _)| *id as u32)
+        let id = *self.entity_uuids.get(&uuid)?;
+        // The id may have been added again since, as an entity with another UUID.
+        let held = self.entities.get(&id).is_some_and(|t| t.uuid == uuid);
+        held.then_some(id as u32)
     }
     /// A tracked entity's UUID, by entity id: a player's profile UUID, or
     /// the UUID its spawn carried.
