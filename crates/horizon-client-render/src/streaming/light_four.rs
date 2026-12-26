@@ -22,6 +22,18 @@ pub(super) enum Lighting {
     Held,
 }
 
+impl Lighting {
+    /// Whether its job's columns fit in `room` more.
+    pub(super) fn fits(self, room: usize) -> bool {
+        let columns = match self {
+            Self::Alone => 1,
+            Self::Four => 4,
+            Self::Held => 0,
+        };
+        columns <= room
+    }
+}
+
 /// The columns of the square that starts at (`x`, `z`), in the order its light comes back.
 fn square_of(x: i32, z: i32) -> [(i32, i32); 4] {
     [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)]
