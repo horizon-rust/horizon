@@ -129,6 +129,34 @@ const IDLE_TICKS: u32 = 300;
 /// Ticks between an autosave that failed and its next try.
 pub(in crate::game) const AUTOSAVE_RETRY_TICKS: u32 = 20;
 
+/// Gives back the room a level's entity lists kept from a crowd, in place (`Game`) or parked.
+macro_rules! trim_entity_lists {
+    ($level:ident, $($projectiles:ident).+, $($knots:ident).+, $($general:ident).+) => {{
+        $level.mobs.trim();
+        $level.dropped.trim();
+        $level.orbs.trim();
+        $level.armor_stands.trim();
+        $level.item_frames.trim();
+        $level.paintings.trim();
+        $level.boats.trim();
+        $level.carts.trim();
+        $level.others.trim();
+        $level.tnts.trim();
+        $level.cushions.trim();
+        $level.falling.trim();
+        $level.rockets.trim();
+        $level.tridents.trim();
+        $level.ominous_spawners.trim();
+        $level.breath_clouds.trim();
+        $level.crystals.trim();
+        $level.fangs.list.trim();
+        $level.$($projectiles).+.trim();
+        $level.$($knots).+.trim();
+        $level.$($general).+.rows.trim();
+    }};
+}
+pub(super) use trim_entity_lists;
+
 /// A level that is not in place: every per-level field of `Game`.
 pub(super) struct Parked {
     pub(super) world: World,
@@ -157,7 +185,7 @@ pub(super) struct Parked {
     pub(super) portal_sections: horizon_client::portal_sections::PortalSections,
     /// `Portals::travel_sections` of this level.
     pub(super) travel_sections: horizon_client::portal_sections::PortalSections,
-    falling: horizon_client::join_seq::JoinList<FallingBlock, false>,
+    falling: horizon_client::join_seq::JoinList<Box<FallingBlock>, false>,
     paintings: horizon_client::join_seq::JoinList<horizon_client::entities::Painting>,
     item_frames: horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>,
     armor_stands: horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>,
@@ -220,6 +248,16 @@ pub(super) struct Parked {
 }
 
 impl Parked {
+    /// [`Game::trim_room`] for a level that is not in place.
+    pub(super) fn trim_room(&mut self) {
+        let level = self;
+        trim_entity_lists!(level, projectiles, knots, general);
+        level.block_ticks.trim();
+        level.world.block_entities.trim();
+        level.random_tick_sections.trim();
+        level.portal_sections.trim();
+        level.travel_sections.trim();
+    }
     resident_owners!(
         define_resident_access,
         self,
@@ -1671,11 +1709,28 @@ impl Game<'_> {
         self.with_residency_tick(|game| game.tick_server_body(paused))
     }
 
+    /// `tick`, one level's entities and blocks, with what mods' blocks hear of the entities on them
+    /// (`Block.stepOn`, `fallOn`, a minecart's pass): told as it happens on a `server`, and the writes they ask
+    /// for made once `tick` is done. The server's own levels and every region's tick run in it.
+    pub(super) fn with_block_contacts<R>(
+        &mut self,
+        server: bool,
+        tick: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        // A tick that panicked on this thread (a region's, on a worker that goes on) leaves its contacts behind.
+        horizon_client::block_contact::truncate_pending(0);
+        let level = server.then_some(self.dim.id());
+        let result = horizon_client::block_contact::in_level(level, || tick(self));
+        // A region let go during its tick writes no more.
+        if self.region_abandoned() {
+            horizon_client::block_contact::truncate_pending(0);
+        }
+        self.drain_entity_inside();
+        result
+    }
+
     fn tick_server_body(&mut self, paused: bool) -> Result<()> {
-        // The server's legacy combat rule is latched once per tick: a window toggling the
-        // option mid-tick applies from the next one, so one hit keeps one rule.
-        self.legacy_combat
-            .set(horizon_hooks::server_rules::legacy_combat());
+        self.begin_game_tick();
         // `tickRateManager.tick()` once per server tick, before any level
         // (each `ServerLevel.tick` only reads `runsNormally`), and the native
         // `ServerTickStart` before that level work (NeoForge's
@@ -1784,21 +1839,20 @@ impl Game<'_> {
                 break;
             }
             let tick_span = horizon_client::spans::guard("level_tick");
-            result = horizon_client::block_contact::in_level(server.then_some(dim.id()), || {
+            result = self.with_block_contacts(server, |game| {
                 if paused {
-                    self.tick_lan(true);
+                    game.tick_lan(true);
                     Ok(())
                 } else if k == 0 {
-                    self.tick()
+                    game.tick()
                 } else {
-                    let running = running.unwrap_or_else(|| self.clock.world_runs());
+                    let running = running.unwrap_or_else(|| game.clock.world_runs());
                     // ClientLevel.tick: the sky flash fades in a frozen level too.
-                    self.tick_weather_effects();
-                    self.tick_world(running)
+                    game.tick_weather_effects();
+                    game.tick_world(running)
                 }
             });
             drop(tick_span);
-            self.drain_entity_inside();
             if result.is_err() {
                 break;
             }
@@ -2447,11 +2501,6 @@ impl Game<'_> {
             self.entity_attachments.remove(id);
         }
         self.enter_level(back)?;
-        // The level leaves memory after its save: its failed entity reads are
-        // forgotten with it, not carried into a later open of the level.
-        if let Some(parked) = self.levels.parked.get(&dim) {
-            parked.save.clear_failed_entity_reads();
-        }
         self.levels.parked.remove(&dim);
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Unload, &census);
@@ -2535,18 +2584,6 @@ impl Game<'_> {
     pub(in crate::game) fn level_saves(&self) -> impl Iterator<Item = &SaveDir> {
         let parked = self.levels.parked.values().map(|level| &*level.save);
         parked.chain([&*self.save])
-    }
-
-    /// Forget every level's failed entity reads. Only once no save can
-    /// follow: a closing that precedes the final save (a failed or crashing
-    /// stop saves afterwards, in `finish_server_save`) must keep its marks
-    /// until that save has skipped the unread records, so this is not part
-    /// of `native_levels_closing`.
-    pub(in crate::game) fn clear_failed_entity_reads(&mut self) {
-        self.save.clear_failed_entity_reads();
-        for parked in self.levels.parked.values() {
-            parked.save.clear_failed_entity_reads();
-        }
     }
 
     /// Save the levels mods asked for since the last tick, each as an autosave does but with its

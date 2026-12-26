@@ -174,8 +174,31 @@ impl Loading {
             _ => true,
         }
     }
+    /// The boot sound's volume. The sound is a Horizon extra; a fork without them boots silent.
+    pub(super) fn boot_volume(&self) -> f32 {
+        if cfg!(feature = "horizon-extras") {
+            self.settings.master_volume
+        } else {
+            0.0
+        }
+    }
     pub(super) fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if let Some(renderer) = &mut self.renderer {
+            match renderer.resume_android_surface() {
+                Ok(window) => {
+                    window.request_redraw();
+                    self.window = Some(window);
+                    self.apply_menu_settings();
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    event_loop.exit();
+                }
+            }
             return;
         }
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
@@ -201,8 +224,8 @@ impl Loading {
         };
         drop(window_step);
         // The renderer takes seconds to build and winit's window sits white
-        // until the first frame presents, so keep the window pure black until
-        // the wgpu frames start the boot animation. GDI is unsafe:
+        // until the first frame presents, so a thread draws the boot animation
+        // on the CPU until the wgpu frames carry it on. GDI is unsafe:
         // horizon-threads holds it (this crate forbids unsafe code).
         #[cfg(windows)]
         let paint_target =
@@ -219,18 +242,33 @@ impl Loading {
         #[cfg(windows)]
         let window = {
             let repaint = paint.clone();
-            std::thread::spawn(move || {
+            let volume = self.boot_volume();
+            let root = self.vanilla_root.clone();
+            let device = self.settings.sound_device.clone();
+            // An `--offscreen` window is hidden: nothing to paint, and no boot sound from here.
+            let painting = move || {
+                let mut painter = horizon_client::ui_theme::BootPainter::default();
                 loop {
                     {
                         let target = repaint.lock().unwrap();
-                        let Some((hwnd, _window)) = target.as_ref() else {
+                        let Some((hwnd, window)) = target.as_ref() else {
                             break;
                         };
-                        horizon_threads::boot_paint::paint(*hwnd);
+                        let [w, h]: [u32; 2] = window.inner_size().into();
+                        let logs = if cfg!(feature = "horizon-extras") {
+                            horizon_client::logging::recent_lines()
+                        } else {
+                            Vec::new()
+                        };
+                        let frame = painter.frame_with_logs([w, h], volume, &root, &device, &logs);
+                        horizon_threads::boot_paint::paint(*hwnd, frame, w, h);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::thread::sleep(std::time::Duration::from_millis(16));
                 }
-            });
+            };
+            if !offscreen {
+                std::thread::spawn(painting);
+            }
             horizon_client::gfx::RendererWindow::startup(window, &mut recreate)
         };
         #[cfg(not(windows))]
@@ -262,6 +300,17 @@ impl Loading {
         }
         drop(boot_step);
     }
+
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.take().is_some()
+            && let Some(renderer) = &mut self.renderer
+        {
+            renderer.suspend_android_surface();
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+
     pub(super) fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -428,6 +477,11 @@ impl Loading {
         if horizon_threads::stop_requests() > 0 {
             // No world is open yet: nothing to save.
             event_loop.exit();
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if self.window.is_none() {
+            event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
         if let Err(error) = self
@@ -670,6 +724,14 @@ impl ApplicationHandler for App {
             App::Ready(game) => game.resumed(event_loop),
         }
     }
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        match self {
+            App::Loading(loading) => loading.suspended(event_loop),
+            App::Ready(game) => game.suspended(event_loop),
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match self {
             App::Loading(loading) => loading.window_event(event_loop, id, event),
@@ -697,6 +759,10 @@ impl ApplicationHandler for App {
                 loading.about_to_wait(event_loop);
                 if loading.error.is_some() {
                     event_loop.exit();
+                    return;
+                }
+                #[cfg(target_os = "android")]
+                if loading.window.is_none() {
                     return;
                 }
                 match if loading.menu.reload_packs
