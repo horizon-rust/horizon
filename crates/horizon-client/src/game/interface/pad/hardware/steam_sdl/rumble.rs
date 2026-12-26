@@ -1,6 +1,6 @@
 //! Output follows the SDL instance used for input, never a default gamepad.
 use super::super::{Grips, PadId};
-use super::{JoystickId, READER, SteamSdl};
+use super::{JoystickId, Model, SteamSdl, with_sdl};
 use horizon_client::gamepad::Pulse;
 use std::time::{Duration, Instant};
 
@@ -16,16 +16,36 @@ fn levels(pulse: Pulse) -> (u16, u16, u32) {
     (motor(pulse.strong), motor(pulse.weak), pulse.millis)
 }
 
-impl SteamSdl {
-    fn motor_key(&self, gilrs: &gilrs::Gilrs, id: gilrs::GamepadId) -> Option<JoystickId> {
-        let (key, pad, _) = self.pads.get(&id)?;
-        let model = (pad.vendor_id(), pad.product_id());
-        let source = gilrs.connected_gamepad(id)?;
-        if (source.vendor_id(), source.product_id()) != model
-            || gilrs
+#[derive(Clone, Copy)]
+struct GilrsSource {
+    id: gilrs::GamepadId,
+    model: Option<Model>,
+    duplicate: bool,
+}
+
+impl GilrsSource {
+    fn from_gilrs(gilrs: &gilrs::Gilrs, id: gilrs::GamepadId) -> Self {
+        let model = gilrs
+            .connected_gamepad(id)
+            .map(|p| (p.vendor_id(), p.product_id()));
+        let duplicate = model.is_some_and(|model| {
+            gilrs
                 .gamepads()
                 .any(|(other, p)| other != id && (p.vendor_id(), p.product_id()) == model)
-        {
+        });
+        Self {
+            id,
+            model,
+            duplicate,
+        }
+    }
+}
+
+impl SteamSdl {
+    fn motor_key(&self, source: GilrsSource) -> Option<JoystickId> {
+        let (key, pad, _) = self.pads.get(&source.id)?;
+        let model = (pad.vendor_id(), pad.product_id());
+        if source.model != Some(model) || source.duplicate {
             return None;
         }
         let matches = self.gamepad.gamepads().ok()?.into_iter().filter(|&k| {
@@ -142,9 +162,8 @@ impl Motor {
             self.playing = None;
             return;
         }
-        let current = READER.with(|reader| {
-            let reader = reader.borrow();
-            let sdl = reader.0.as_ref()?;
+        let current = with_sdl(move |sdl, _| {
+            let sdl = sdl.as_ref()?;
             if solo {
                 sdl.selected
             } else {
@@ -161,15 +180,21 @@ impl Motor {
         {
             self.pending = None;
         }
-        let Some((key, _)) = self.playing else {
+        let Some((key, until)) = self.playing else {
             return;
         };
-        READER.with(|reader| {
-            if let Some(sdl) = reader.borrow_mut().0.as_mut() {
-                let newest = sdl.pulses.get(&key).copied();
-                self.stop_with(newest, |key| sdl.write_rumble(key, (0, 0, 0)));
-            }
-        });
+        if Instant::now() >= until {
+            self.playing = None;
+            return;
+        }
+        if let Some((newest, stopped)) = with_sdl(move |sdl, _| {
+            let sdl = sdl.as_mut()?;
+            let newest = sdl.pulses.get(&key).copied();
+            let stopped = newest == Some(until) && sdl.write_rumble(key, (0, 0, 0));
+            Some((newest, stopped))
+        }) {
+            self.stop_with(newest, |_| stopped);
+        }
     }
 
     // SDL stops timed pulses itself. Retry a refused stop only until that
@@ -192,44 +217,53 @@ impl Motor {
         if !horizon_dualsense::output_allowed() {
             return false;
         }
-        READER.with(|reader| {
-            let mut reader = reader.borrow_mut();
-            let Some(sdl) = reader.0.as_mut() else {
-                return false;
-            };
-            let key = if let Some((gilrs, id)) = source {
-                let Some(key) = sdl.motor_key(gilrs, id) else {
-                    return false;
-                };
-                key
-            } else if let Some(key) = sdl.selected {
-                key
+        let source = source.map(|(gilrs, id)| GilrsSource::from_gilrs(gilrs, id));
+        let playing = self.playing;
+        let outcome = with_sdl(move |sdl, _| {
+            let sdl = sdl.as_mut()?;
+            let key = if let Some(source) = source {
+                sdl.motor_key(source)?
             } else {
-                return false;
+                sdl.selected?
             };
-            if let Some((old, _)) = self.playing
+            if let Some((old, old_until)) = playing
                 && old != key
             {
                 let newest = sdl.pulses.get(&old).copied();
-                self.stop_with(newest, |old| sdl.write_rumble(old, (0, 0, 0)));
-                if self.playing.is_some() {
-                    return false;
+                let stopped = Instant::now() >= old_until
+                    || newest != Some(old_until)
+                    || sdl.write_rumble(old, (0, 0, 0));
+                if !stopped {
+                    return None;
                 }
             }
             if !sdl.write_rumble(key, levels(pulse)) {
-                return false;
+                return Some(Err(playing.is_some_and(|(old, _)| old != key)));
             }
             let until = Instant::now() + Duration::from_millis(pulse.millis.into());
             sdl.pulses.insert(key, until);
-            self.playing = Some((key, until));
-            true
-        })
+            Some(Ok((key, until)))
+        });
+        match outcome {
+            Some(Ok((key, until))) => {
+                self.playing = Some((key, until));
+                true
+            }
+            Some(Err(cleared_old)) => {
+                if cleared_old {
+                    self.playing = None;
+                }
+                false
+            }
+            None => false,
+        }
     }
 }
 
 #[cfg(windows)]
 fn mapped_key(gilrs: &gilrs::Gilrs, id: PadId) -> Option<JoystickId> {
-    READER.with(|reader| reader.borrow().0.as_ref()?.motor_key(gilrs, id))
+    let source = GilrsSource::from_gilrs(gilrs, id);
+    with_sdl(move |sdl, _| sdl.as_ref()?.motor_key(source))
 }
 
 #[cfg(test)]

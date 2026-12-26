@@ -1241,6 +1241,8 @@ impl PadRouter {
         self.xbox.clear();
         self.rumbles.clear();
         horizon_dualsense::finish(LAST_STOP);
+        #[cfg(target_os = "macos")]
+        steam_sdl::close();
     }
 
     /// Routing ends: P1 gets the reader back, open as it was, and plays on with `owner`.
@@ -1727,6 +1729,8 @@ impl Game<'_> {
         // Splitscreen's router waits once, for all its players.
         if self.pad.feed.is_none() {
             horizon_dualsense::finish(LAST_STOP);
+            #[cfg(target_os = "macos")]
+            steam_sdl::close();
         }
     }
 
