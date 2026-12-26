@@ -142,12 +142,14 @@ LOCALES: dict[str, tuple[str, ...]] = {
     "zh_tw": ("zh-TW",),
 }
 
-# Vanilla names these, Crowdin has no such language: the file stays hand-kept and the sync leaves it
-# alone. A lang file that is in neither table is an error, so a new language cannot go unnoticed.
+# These languages stay hand-kept and the sync leaves them alone in both scopes.
+# A lang file that is in neither table is an error, so a new language cannot go unnoticed.
 NOT_IN_CROWDIN = {
     "lmo": "Lombard is not one of Crowdin's languages",
     "szl": "Silesian is not one of Crowdin's languages",
 }
+# The game has a sparse local British English override, not a second Crowdin target.
+GAME_NOT_IN_CROWDIN = NOT_IN_CROWDIN | {"en_gb": "British English spelling override"}
 # The launcher's codes (launcher/lang/<code>.json: fr, pt-br, zh) and the Crowdin locale
 # that holds each, as in LOCALES above. Nearly all are the game's locale for the bare language;
 # pt is European Portuguese, pt-br Brazilian, sr the Serbian the game file sr_sp holds,
@@ -633,7 +635,7 @@ def stage(lang: Path, folder: Path, write: bool = True,
         if code == Path(english_name).stem:
             continue
         if code not in locales:
-            hand_kept.append(code)  # `lmo`, `szl`: no Crowdin language to upload them to
+            hand_kept.append(code)  # repository-only catalogs are never staged for upload
             continue
         entries = lang_coverage.LangFile(path).entries
         if english:  # keys the source no longer (or never) had cannot seed the project
@@ -650,10 +652,11 @@ def check(lang: Path = LANG, launcher: bool = False) -> list[str]:
     """The table and the lang folder against each other: both directions have to line up."""
     locales = LAUNCHER_LOCALES if launcher else LOCALES
     english_stem = Path(LAUNCHER_ENGLISH if launcher else GAME_ENGLISH).stem
+    hand_kept = NOT_IN_CROWDIN if launcher else GAME_NOT_IN_CROWDIN
     problems = [f"no Crowdin language for lang file {path.stem}: add it to tools/crowdin_import.py"
                 for path in sorted(lang.glob("*.json"))
                 if path.stem != english_stem and path.stem not in locales
-                and path.stem not in NOT_IN_CROWDIN]
+                and path.stem not in hand_kept]
     problems += [f"lang file missing for Crowdin language {code}: {names[0]}"
                  for code, names in sorted(locales.items())
                  if not (lang / f"{code}.json").exists()]
@@ -705,7 +708,7 @@ def main(argv: list[str] | None = None) -> int:
         problems = check(lang, launcher=launcher)
         for problem in problems:
             print(problem, file=sys.stderr)
-        kept = ", ".join(sorted(NOT_IN_CROWDIN))
+        kept = ", ".join(sorted(NOT_IN_CROWDIN if launcher else GAME_NOT_IN_CROWDIN))
         print(f"Crowdin languages: {len(LAUNCHER_LOCALES if launcher else LOCALES)} mapped, "
               f"{len(list(lang.glob('*.json'))) - 1} lang files, "
               f"hand-kept: {kept}, {len(problems)} problems")

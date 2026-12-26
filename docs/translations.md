@@ -118,7 +118,13 @@ back unless every changed string is in the export this run's proofreaders approv
 waiting for a Team member, exactly as before.
 
 Not in Crowdin, and still hand-edited: `lmo` and `szl` (Lombard and Silesian) in both catalogs —
-Crowdin has no such languages. The launcher's language list is still fixed in code
+Crowdin has no such languages. The game also keeps a sparse `en_gb.json` in the repository by
+choice: `en_us.json` is the US English source, and the British file overrides only spelling
+variants. `en_au`, `en_nz` and `en_ca` use this same bundled override without changing their
+vanilla/resource-pack locale. Keep keys stable and add or update the British override when
+new US English text requires a different spelling. Do not enable `en-GB` as a Crowdin target
+without coordinating a future change to the importer; the launcher has no British override.
+The launcher's language list is still fixed in code
 (`Language::ALL` in `launcher/src/i18n.rs`); Crowdin carries every code in it except those two,
 plus `zu` (Zulu), which only the launcher has.
 
@@ -144,7 +150,7 @@ get in and where a single wrong string is still reported.
    records the checked entries as reviewed. **The same wording has to be entered in Crowdin as well** (as a
    translation, approved by a proofreader): the sync writes the game's text from the project, so a change that only
    exists in the repository is replaced by the project's text at the next run. The repository-only path stays for
-   what Crowdin does not carry — `lmo` and `szl`, in the game and launcher catalogs alike:
+   repository-only catalogs — `lmo` and `szl` in both scopes, and `en_gb` in the game only:
 
    ```sh
    python3 tools/lang_coverage.py --lang fr_fr --mark-reviewed horizon.options.foo horizon.options.bar
