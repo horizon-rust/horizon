@@ -1292,10 +1292,14 @@ impl Graphics {
         }
         true
     }
-    /// The graphics API to start the renderer with: any active watchdog step-down hold
-    /// ([`Graphics::watchdog_api`]), else the player's configured [`Graphics::api`].
+    /// The graphics API to start the renderer with. A watchdog step-down hold applies while the
+    /// player leaves the API on Auto. An explicit [`Graphics::api`] choice always wins.
     pub fn effective_api(&self) -> GraphicsApi {
-        self.watchdog_api.unwrap_or(self.api)
+        if self.api == GraphicsApi::Auto {
+            self.watchdog_api.unwrap_or(self.api)
+        } else {
+            self.api
+        }
     }
     pub fn parse(text: &str) -> Self {
         let mut g = Self::default();
