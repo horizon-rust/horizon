@@ -122,13 +122,24 @@ impl Game<'_> {
     /// `ItemStack.applyAfterUseComponentSideEffects` uses the stack captured
     /// before the item handler, even when that handler changes the hand.
     pub(super) fn apply_after_use_components(&mut self, stack: &ItemStack) {
+        self.give_use_remainder(stack);
+        self.apply_use_cooldown(stack);
+    }
+    /// `Mob.usePlayerItem`: the held item is used up on a mob and its container comes back.
+    pub(super) fn use_player_item(&mut self) {
+        if let Some(stack) = self.held().cloned() {
+            self.consume_held();
+            self.give_use_remainder(&stack);
+        }
+    }
+    /// The `use_remainder` of `stack`, the held one as it was before its use.
+    pub(super) fn give_use_remainder(&mut self, stack: &ItemStack) {
         let remainder = self
             .items()
             .get(&stack.item)
             .and_then(|info| info.use_remainder.clone());
         let remainder = horizon_client::item_sync::use_remainder(stack, remainder);
         self.apply_use_remainder(remainder.as_deref(), stack.count);
-        self.apply_use_cooldown(stack);
     }
     fn apply_use_remainder(&mut self, remainder: Option<&str>, count_before: u32) {
         if self.creative || self.held().map_or(0, |stack| stack.count) >= count_before {
