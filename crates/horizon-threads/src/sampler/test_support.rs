@@ -1,15 +1,32 @@
-//! Linux sampling-test calibration, independent of rings, unwinding and aggregation.
-//! The sampler itself is Linux-only. Dependent test crates opt in with the
-//! `sampling-test-support` feature and gate their sampling tests on Linux.
+//! Sampling-test calibration, independent of rings, unwinding and aggregation.
+//! The sampler runs on Linux and Windows x86-64. Dependent test crates opt in with the
+//! `sampling-test-support` feature and gate their sampling tests on those platforms.
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+use std::sync::OnceLock;
 
 /// CPU timer deliveries per second when requesting 1 kHz on this kernel. The kernel looks at a
 /// thread's CPU timer on its scheduler tick only, so there is at most one a tick. Read from the
 /// kernel, not measured: a measurement on a loaded runner was up to a third off (173 for 250), and
 /// every bound of the process's tests was then scaled by it.
+#[cfg(target_os = "linux")]
 fn cpu_hz() -> f64 {
     super::os::tick_hz()
         .expect("the kernel's tick length")
         .min(1000.0)
+}
+
+/// Effective CPU sampling deliveries per second when requesting 1 kHz on Windows. The cycle-based
+/// sampler schedules visits directly, so no kernel delivery calibration is needed.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn cpu_hz() -> f64 {
+    static HZ: OnceLock<f64> = OnceLock::new();
+    *HZ.get_or_init(|| {
+        std::thread::spawn(super::os::measure_cpu_hz)
+            .join()
+            .expect("CPU timer calibration worker panicked")
+            .expect("CPU timer calibration failed")
+    })
 }
 
 /// CPU workload duration targeting the number of timer deliveries that `nominal_ms`
@@ -42,10 +59,10 @@ pub fn spin_share_permille(cpu_ms: u64, spin: fn(u64)) -> u64 {
 }
 
 /// Runs a live sampling measurement up to five times and passes on the first run whose checks all
-/// hold, panicking with every run's failure otherwise. A thread's CPU timer fires on the
-/// scheduler's tick while it runs and its wall timer while the runner gets to deliver it, so on a
-/// loaded runner one run can see far fewer samples, or skewed shares, than its work is worth. A
-/// sampler fault fails the same check in every run and still fails the test.
+/// hold, panicking with every run's failure otherwise. Linux's CPU timer fires on the scheduler's tick, while Windows'
+/// cycle-based sampler schedules visits as the thread runs. A wall timer fires while the runner gets to deliver it, so
+/// on a loaded runner one run can see far fewer samples, or skewed shares, than its work is worth. A sampler fault
+/// fails the same check in every run and still fails the test.
 pub fn first_passing_run(mut run: impl FnMut() -> Result<(), String>) {
     let mut failures = Vec::new();
     for _ in 0..5 {
