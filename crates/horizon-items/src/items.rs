@@ -2568,6 +2568,125 @@ struct LootContext<'a, R> {
 pub fn int_provider(v: &Value, random: &mut impl RandomSource) -> i32 {
     LootContext::int_number(v, random)
 }
+
+/// Evaluate an integer provider used by `/item modify`, including providers
+/// that choose their value from command predicates.
+pub fn int_provider_with(
+    v: &Value,
+    random: &mut impl RandomSource,
+    mut condition: impl FnMut(&Value) -> bool,
+) -> Option<i32> {
+    fn resolve(
+        value: &Value,
+        random: &mut impl RandomSource,
+        condition: &mut impl FnMut(&Value) -> bool,
+    ) -> Option<Value> {
+        let Value::Object(object) = value else {
+            return Some(value.clone());
+        };
+        let kind = full(object.get("type").and_then(Value::as_str).unwrap_or(""));
+        if kind == "minecraft:conditional" {
+            let key = if condition(object.get("condition")?) {
+                "on_true"
+            } else {
+                "on_false"
+            };
+            return resolve(object.get(key).unwrap_or(&Value::Null), random, condition)
+                .or(Some(Value::Number(0.into())));
+        }
+        if kind == "minecraft:number_dispatcher" {
+            let selected = object
+                .get("cases")
+                .and_then(Value::as_array)
+                .and_then(|cases| {
+                    cases
+                        .iter()
+                        .find(|case| case.get("condition").is_some_and(|c| condition(c)))
+                })
+                .and_then(|case| case.get("value"))
+                .or_else(|| object.get("default"));
+            return resolve(selected.unwrap_or(&Value::Null), random, condition)
+                .or(Some(Value::Number(0.into())));
+        }
+        if kind == "minecraft:weighted_list" {
+            let entries = object.get("distribution")?.as_array()?;
+            let weight = |entry: &Value| {
+                entry
+                    .get("weight")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0)
+                    .trunc()
+                    .max(0.0) as u64
+            };
+            let total = entries
+                .iter()
+                .map(weight)
+                .try_fold(0u64, u64::checked_add)?;
+            if total == 0 {
+                return None;
+            }
+            let total = i32::try_from(total).ok()?;
+            let mut pick = u64::try_from(random.next_int_bound(total)?).ok()?;
+            let chosen = entries.iter().find(|entry| {
+                let weight = weight(entry);
+                if pick < weight {
+                    true
+                } else {
+                    pick -= weight;
+                    false
+                }
+            })?;
+            return resolve(chosen.get("data")?, random, condition);
+        }
+        let mut copy = object.clone();
+        for value in copy.values_mut() {
+            *value = resolve(value, random, condition)?;
+        }
+        Some(Value::Object(copy))
+    }
+    fn known(value: &Value, int: bool) -> bool {
+        if value.is_number() {
+            return true;
+        }
+        let object = match value.as_object() {
+            Some(object) => object,
+            None => return false,
+        };
+        let kind = full(object.get("type").and_then(Value::as_str).unwrap_or(""));
+        let field = |key: &str, integer| object.get(key).is_some_and(|v| known(v, integer));
+        match kind.as_ref() {
+            "minecraft:constant" => field("value", int),
+            "minecraft:uniform" => field("min", int) && field("max", int),
+            "minecraft:from_float" => int && field("input", false),
+            "minecraft:from_int" => !int && field("input", true),
+            "minecraft:binomial" => int && field("n", true) && field("p", false),
+            "minecraft:add" | "minecraft:mul" | "minecraft:avg" | "minecraft:min"
+            | "minecraft:max" => object
+                .get("inputs")
+                .and_then(Value::as_array)
+                .is_some_and(|xs| xs.iter().all(|x| known(x, int))),
+            "minecraft:sub" | "minecraft:div" | "minecraft:mod" => {
+                field("left", int) && field("right", int)
+            }
+            "minecraft:floor_div" | "minecraft:floor_mod" => {
+                int && field("left", true) && field("right", true)
+            }
+            "minecraft:pow" => field("base", int) && field("exponent", int),
+            "minecraft:abs" | "minecraft:negate" => field("input", int),
+            "minecraft:length" => {
+                !int && object
+                    .get("inputs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|xs| xs.iter().all(|x| known(x, int)))
+            }
+            "minecraft:floor" | "minecraft:ceil" | "minecraft:round" | "minecraft:truncate"
+            | "minecraft:sqrt" | "minecraft:sin" | "minecraft:cos" => !int && field("input", int),
+            _ => false,
+        }
+    }
+    let value = resolve(v, random, &mut condition)?;
+    known(&value, true).then(|| LootContext::int_number(&value, random))
+}
 impl<'a, R> LootContext<'a, R> {
     fn new(
         items: &'a Items,

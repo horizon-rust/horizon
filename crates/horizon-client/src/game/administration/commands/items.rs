@@ -1379,23 +1379,6 @@ impl Game<'_> {
         if depth > 16 {
             return stack;
         }
-        let int = |v: &Value, rng: &mut horizon_core::random::LegacyRandom| -> i32 {
-            if let Some(n) = v.as_f64() {
-                return n as i32;
-            }
-            let min = v["min"].as_f64().unwrap_or(0.) as i32;
-            let max = v["max"].as_f64().unwrap_or(0.) as i32;
-            match &*full(v["type"].as_str().unwrap_or("minecraft:constant")) {
-                "minecraft:uniform" if !v["min"].is_object() && !v["max"].is_object() => rng
-                    .next_int_between_inclusive(min, max.max(min))
-                    .unwrap_or(min),
-                // A binomial, or a uniform between other providers.
-                "minecraft:uniform" | "minecraft:binomial" => {
-                    horizon_items::items::int_provider(v, rng)
-                }
-                _ => v["value"].as_f64().unwrap_or(0.) as i32,
-            }
-        };
         let m = modifier.json;
         match m {
             Value::Array(_) => modifier.elements().fold(stack, |s, f| {
@@ -1441,7 +1424,15 @@ impl Game<'_> {
                         }
                     }
                     "minecraft:set_count" => {
-                        let n = int(&m["count"], rng);
+                        let Some(n) = horizon_items::items::int_provider_with(
+                            &m["count"],
+                            rng,
+                            |condition| self.conditions_hold(condition, this, origin),
+                        ) else {
+                            // Preserve the source stack when an invalid inline provider reaches
+                            // this command path instead of clearing it as a zero count.
+                            return Some(stack);
+                        };
                         let base = if m["add"].as_bool() == Some(true) {
                             stack.count as i32
                         } else {
@@ -1506,6 +1497,24 @@ impl Game<'_> {
                     }
                     "minecraft:set_enchantments" => {
                         let add = m["add"].as_bool() == Some(true);
+                        let updates: Vec<_> = m["enchantments"]
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|(id, level)| {
+                                let n = horizon_items::items::int_provider_with(
+                                    level,
+                                    rng,
+                                    |condition| self.conditions_hold(condition, this, origin),
+                                )?;
+                                let id: std::sync::Arc<str> = if id.contains(':') {
+                                    id.as_str().into()
+                                } else {
+                                    format!("minecraft:{id}").into()
+                                };
+                                Some((id, n.clamp(0, 255) as u32))
+                            })
+                            .collect();
                         let d = std::sync::Arc::make_mut(
                             stack.extra.get_or_insert_with(Default::default),
                         );
@@ -1514,13 +1523,7 @@ impl Game<'_> {
                         } else {
                             &mut d.enchantments
                         };
-                        for (id, level) in m["enchantments"].as_object().into_iter().flatten() {
-                            let n = int(level, rng).clamp(0, 255) as u32;
-                            let id: std::sync::Arc<str> = if id.contains(':') {
-                                id.as_str().into()
-                            } else {
-                                format!("minecraft:{id}").into()
-                            };
+                        for (id, n) in updates {
                             match target.iter_mut().find(|(e, _)| *e == id) {
                                 Some(e) => e.1 = if add { e.1 + n } else { n },
                                 None => target.push((id, n)),
