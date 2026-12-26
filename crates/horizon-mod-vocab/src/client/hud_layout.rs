@@ -52,7 +52,7 @@ pub struct GuiVertex {
 /// One corner of a textured GUI triangle: a position in GUI pixels, a UV in sprite/texture pixels,
 /// and a straight-alpha ARGB colour (`0xAARRGGBB`) tinting the texel.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-// exhaustive: plain value of three public fields
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct GuiTexturedVertex {
     /// Corner position `[x, y]` in GUI pixels.
@@ -61,6 +61,12 @@ pub struct GuiTexturedVertex {
     pub uv: [f32; 2],
     /// Corner tint colour as straight-alpha ARGB (`0xAARRGGBB`).
     pub argb: u32,
+}
+impl GuiTexturedVertex {
+    /// Build a corner in GUI pixels with sprite-pixel UVs and a straight-alpha ARGB tint.
+    pub const fn new(pos: [f32; 2], uv: [f32; 2], argb: u32) -> Self {
+        Self { pos, uv, argb }
+    }
 }
 /// One `GuiGraphicsExtractor` call.
 /// Text deeper than 512 nodes refuses the whole command buffer at the game boundary.

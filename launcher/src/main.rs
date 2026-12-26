@@ -511,6 +511,7 @@ struct Launcher {
     location_error: Option<String>,
     location_note: Option<String>,
     settings: Settings,
+    settings_baseline: Settings,
     /// The last failed settings write, kept across page changes until a save succeeds.
     settings_save_error: Option<String>,
     /// The Discord, sponsor and website links: built in until links.json on main has been read.
