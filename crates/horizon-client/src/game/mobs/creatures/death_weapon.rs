@@ -497,7 +497,7 @@ impl Game<'_> {
         };
         let experience =
             experience.map(|reward| self.living_experience_drop(m.id, &kind, player_uuid, reward));
-        self.drop_death_items(&dying, stacks, 10, |_| None);
+        self.drop_death_items(&dying, stacks, |_, _| None);
         if let Some(amount) = experience {
             self.spawn_orbs(pos, amount as u32);
         }

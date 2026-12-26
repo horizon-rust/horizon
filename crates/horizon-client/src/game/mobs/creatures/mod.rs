@@ -146,6 +146,16 @@ pub(super) struct MobMint {
 }
 
 impl MobMint {
+    pub(super) fn new(actor: horizon_core::provenance::Actor) -> Self {
+        Self {
+            actor,
+            transfers: Default::default(),
+        }
+    }
+    /// `stacks` were the dying entity's own.
+    pub(super) fn moves(&self, stacks: &[ItemStack]) {
+        self.transfers.borrow_mut().extend_from_slice(stacks);
+    }
     fn report(&self, game: &Game<'_>, stack: &mut ItemStack, pos: [f64; 3]) {
         let mut remaining = stack.count;
         for old in self.transfers.borrow_mut().iter_mut() {
@@ -2318,23 +2328,24 @@ impl Game<'_> {
     }
 
     /// Adds the items a dying entity dropped to the level, each at its own
-    /// position. With mods, they first hear the list (`native_living_drops`):
-    /// edited or canceled.
+    /// position. `thrown` gives the motion and pickup delay of a stack (by its index)
+    /// that is thrown; the others leave with their own random's motion and
+    /// `setDefaultPickUpDelay`'s 10 ticks. With mods, they first hear the list
+    /// (`native_living_drops`): edited or canceled.
     pub(super) fn drop_death_items(
         &mut self,
         dying: &DyingDrops<'_>,
         stacks: Vec<(ItemStack, [f64; 3], i32)>,
-        pickup_delay: u32,
-        mut velocity: impl FnMut(&mut Self) -> Option<[f64; 3]>,
+        mut thrown: impl FnMut(&mut Self, usize) -> Option<([f64; 3], u32)>,
     ) {
         let Some(source) = &dying.source else {
-            for (mut stack, position, age) in stacks {
+            for (i, (mut stack, position, age)) in stacks.into_iter().enumerate() {
                 if let Some(mint) = &dying.mint {
                     mint.report(self, &mut stack, position);
                 }
                 let mut random = super::spill::prepare_item_random(None);
                 random.state.age = age;
-                let motion = velocity(self).unwrap_or(random.velocity);
+                let (motion, pickup_delay) = thrown(self, i).unwrap_or((random.velocity, 10));
                 self.add_item_entity_prepared(
                     stack,
                     position,
@@ -2349,13 +2360,15 @@ impl Game<'_> {
         // collects the drop, before the event sees the list.
         let mut drops: Vec<super::spill::BlockItemDrop> = stacks
             .into_iter()
-            .map(|(stack, position, age)| {
+            .enumerate()
+            .map(|(i, (stack, position, age))| {
                 let random = super::spill::prepare_item_random(None);
+                let (velocity, pickup_delay) = thrown(self, i).unwrap_or((random.velocity, 10));
                 super::spill::BlockItemDrop {
                     random: Some(random),
                     stack,
                     position,
-                    velocity: velocity(self).unwrap_or(random.velocity),
+                    velocity,
                     pickup_delay,
                     state: super::spill::DropState {
                         age,

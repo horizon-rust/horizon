@@ -2246,40 +2246,33 @@ impl Items {
         };
         ctx.evaluate_named_root(table, random, id)
     }
+    /// `LootTable.getRandomItems` of an entity's table `id`.
     pub fn entity_drops<R: RandomSource>(
         &self,
-        entity: &str,
+        id: &str,
         killed_by_player: bool,
         held: Option<&ItemStack>,
         random: &mut R,
     ) -> Vec<ItemStack> {
-        self.entity_drops_with(entity, killed_by_player, held, random, None, None, false)
+        self.entity_drops_with(id, killed_by_player, held, random, None, None, false)
     }
     /// Command output retains emitted empty positions when replacing slots.
     pub fn entity_drops_for_command<R: RandomSource>(
         &self,
-        entity: &str,
+        id: &str,
         killed_by_player: bool,
         held: Option<&ItemStack>,
         random: &mut R,
         keep_empty: bool,
     ) -> Vec<ItemStack> {
-        self.entity_drops_with(
-            entity,
-            killed_by_player,
-            held,
-            random,
-            None,
-            None,
-            keep_empty,
-        )
+        self.entity_drops_with(id, killed_by_player, held, random, None, None, keep_empty)
     }
     /// [`Self::entity_drops`] with `level` asked each time
     /// `enchanted_count_increase` or `random_chance_with_enchanted_bonus`
     /// reads the attacker's level.
     pub fn entity_drops_asked<R: RandomSource>(
         &self,
-        entity: &str,
+        id: &str,
         killed_by_player: bool,
         held: Option<&ItemStack>,
         random: &mut R,
@@ -2292,7 +2285,7 @@ impl Items {
             (level.borrow_mut())(random, id, read).max(0) as u32
         };
         self.entity_drops_with(
-            entity,
+            id,
             killed_by_player,
             held,
             random,
@@ -2304,7 +2297,7 @@ impl Items {
     /// Command drops with a live entity predicate context.
     pub fn entity_drops_with_target<R: RandomSource>(
         &self,
-        entity: &str,
+        id: &str,
         killed_by_player: bool,
         held: Option<&ItemStack>,
         target: &horizon_world::loot::LootEntity,
@@ -2313,7 +2306,7 @@ impl Items {
         keep_empty: bool,
     ) -> Vec<ItemStack> {
         self.entity_drops_with(
-            entity,
+            id,
             killed_by_player,
             held,
             random,
@@ -2325,7 +2318,7 @@ impl Items {
     /// Command drops with a live target and an answer at each enchanted-level read.
     pub fn entity_drops_asked_with_target<R: RandomSource>(
         &self,
-        entity: &str,
+        id: &str,
         killed_by_player: bool,
         held: Option<&ItemStack>,
         target: &horizon_world::loot::LootEntity,
@@ -2340,7 +2333,7 @@ impl Items {
             (level.borrow_mut())(random, id, read).max(0) as u32
         };
         self.entity_drops_with(
-            entity,
+            id,
             killed_by_player,
             held,
             random,
@@ -2351,7 +2344,7 @@ impl Items {
     }
     fn entity_drops_with<R: RandomSource>(
         &self,
-        entity: &str,
+        id: &str,
         killed_by_player: bool,
         held: Option<&ItemStack>,
         random: &mut R,
@@ -2359,8 +2352,7 @@ impl Items {
         target: Option<EntityTarget<'_>>,
         keep_empty: bool,
     ) -> Vec<ItemStack> {
-        let name = entity.trim_start_matches("minecraft:");
-        let Some(table) = self.loot.get(&format!("minecraft:entities/{name}")) else {
+        let Some(table) = self.loot.get(id) else {
             return vec![];
         };
         let empty = horizon_world::chunk::BlockProperties::new();
@@ -2372,7 +2364,7 @@ impl Items {
             keep_empty,
             ..LootContext::new(self, "", &empty)
         };
-        ctx.evaluate_named_root(table, random, &format!("minecraft:entities/{name}"))
+        ctx.evaluate_named_root(table, random, id)
     }
 }
 /// `DataComponents.BLOCK_STATE`.
@@ -5265,7 +5257,7 @@ mod tests {
                 assert_eq!(named_rng.next_long(), continuation);
                 let mut entity_rng = LegacyRandom::new(seed);
                 let entity = items.entity_drops_for_command(
-                    "minecraft:pig",
+                    "minecraft:entities/pig",
                     false,
                     None,
                     &mut entity_rng,
@@ -5445,7 +5437,12 @@ mod tests {
         // The last pool's chance draws: the random has moved on, as far as unsplit.
         assert_ne!(random.clone().next_long(), LegacyRandom::new(5).next_long());
         assert_eq!(random.next_long(), unsplit.next_long());
-        let mob = items.entity_drops("minecraft:test", false, None, &mut LegacyRandom::new(5));
+        let mob = items.entity_drops(
+            "minecraft:entities/test",
+            false,
+            None,
+            &mut LegacyRandom::new(5),
+        );
         assert_eq!(summary(mob), expected);
     }
 
@@ -5677,9 +5674,9 @@ mod tests {
                 let mut old = LegacyRandom::new(seed);
                 let mut bound = old.clone();
                 let expected =
-                    items.entity_drops("minecraft:test", by_player, Some(&held), &mut old);
+                    items.entity_drops("minecraft:entities/test", by_player, Some(&held), &mut old);
                 let actual = items.entity_drops_with_target(
-                    "minecraft:test",
+                    "minecraft:entities/test",
                     by_player,
                     Some(&held),
                     &target,
@@ -5724,7 +5721,7 @@ mod tests {
                 target.sheep = Some((color.into(), sheared));
                 let mut random = LegacyRandom::new(36);
                 let actual = items.entity_drops_with_target(
-                    "minecraft:sheep",
+                    "minecraft:entities/sheep",
                     true,
                     None,
                     &target,
@@ -5738,7 +5735,12 @@ mod tests {
                 );
                 assert!(
                     items
-                        .entity_drops("minecraft:sheep", true, None, &mut LegacyRandom::new(36))
+                        .entity_drops(
+                            "minecraft:entities/sheep",
+                            true,
+                            None,
+                            &mut LegacyRandom::new(36)
+                        )
                         .is_empty()
                 );
             }
@@ -7176,7 +7178,7 @@ mod tests {
         target.nbt = Some(nbt);
         target.profile = Some(Tag::compound([("name", Tag::String("Bob".into()))]));
         let drops = items.entity_drops_with_target(
-            "minecraft:pig",
+            "minecraft:entities/pig",
             false,
             None,
             &target,

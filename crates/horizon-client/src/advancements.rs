@@ -1991,17 +1991,21 @@ pub fn killed(
         || blow.is_some_and(|d| damage_source(&c["killing_blow"], d, w, me.position));
     conditions(&c["player"], &pctx, w) && conditions(&c["entity"], &ectx, w) && blow_ok
 }
-/// A blow recorded by its damage type and causing entity, as `killing_blow`
-/// sees it: the projectile those types name is the direct entity, at `at`;
-/// otherwise the causing entity dealt it itself (`DamageSource.isDirect`).
-pub fn recorded_blow(kind: String, source: Option<EntityView>, at: [f64; 3]) -> DamageView {
-    let projectile = match kind.as_str() {
+/// The projectile a recorded blow of damage type `kind` came from.
+pub fn recorded_projectile(kind: &str) -> Option<&'static str> {
+    match kind {
         "minecraft:arrow" => Some("minecraft:arrow"),
         "minecraft:fireball" | "minecraft:small_fireball" => Some("minecraft:fireball"),
         "minecraft:wither_skull" => Some("minecraft:wither_skull"),
         "minecraft:fireworks" => Some("minecraft:firework_rocket"),
         _ => None,
-    };
+    }
+}
+/// A blow recorded by its damage type and causing entity, as `killing_blow`
+/// sees it: the projectile those types name is the direct entity, at `at`;
+/// otherwise the causing entity dealt it itself (`DamageSource.isDirect`).
+pub fn recorded_blow(kind: String, source: Option<EntityView>, at: [f64; 3]) -> DamageView {
+    let projectile = recorded_projectile(&kind);
     DamageView {
         kind,
         is_direct: projectile.is_none(),

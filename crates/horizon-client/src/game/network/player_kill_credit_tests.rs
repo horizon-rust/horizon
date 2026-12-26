@@ -303,3 +303,92 @@ fn a_wither_killing_a_player_without_mob_griefing_drops_the_rose() {
         "the rose's item entity comes after the orbs"
     );
 }
+
+/// `LivingEntity.dropFromLootTable` for a player: `minecraft:entities/player`, which data packs
+/// fill, drops at their feet before the inventory, `keep_inventory` or not.
+#[test]
+#[ignore = "daily"]
+fn a_dying_player_drops_what_their_loot_table_gives() {
+    const TABLE: &str = r#"{"type":"minecraft:entity","pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:player_head",
+            "modifier":{"type":"minecraft:fill_player_head","entity":"this"}}]},
+        {"rolls":1,"condition":{"type":"minecraft:killed_by_player"},
+            "entries":[{"type":"minecraft:item","name":"minecraft:emerald"}]},
+        {"rolls":1,"condition":{"type":"minecraft:entity_properties","entity":"attacker",
+                "predicate":{"minecraft:entity_type":"minecraft:zombie"}},
+            "entries":[{"type":"minecraft:item","name":"minecraft:rotten_flesh"}]},
+        {"rolls":1,"condition":{"type":"minecraft:damage_source_properties",
+                "predicate":{"direct_entity":{"minecraft:entity_type":"minecraft:arrow"}}},
+            "entries":[{"type":"minecraft:item","name":"minecraft:arrow"}]}]}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let tables = dir.path().join("data/minecraft/loot_table/entities");
+    std::fs::create_dir_all(&tables).unwrap();
+    std::fs::write(tables.join("player.json"), TABLE).unwrap();
+    std::fs::write(dir.path().join("items.json"), "{}").unwrap();
+    // Who kills them, how, the game rule set, and what lies at their feet and is thrown.
+    let cases: [(_, _, _, &[&str], &[&str]); 3] = [
+        (
+            None,
+            "minecraft:mob_attack",
+            "pvp false",
+            &["player_head", "rotten_flesh"],
+            &["stone"],
+        ),
+        (
+            Some(3),
+            "minecraft:arrow",
+            "keep_inventory true",
+            &["player_head", "emerald", "arrow"],
+            &[],
+        ),
+        (
+            Some(3),
+            "minecraft:player_attack",
+            "mob_drops false",
+            &[],
+            &["stone"],
+        ),
+    ];
+    for (killer, damage, rule, rolled, thrown) in cases {
+        let mut resources = None;
+        let mut game = game(&mut resources);
+        let loot = horizon_world::loot::LootData::load(
+            dir.path(),
+            &Default::default(),
+            game.res.item_defaults(),
+        )
+        .unwrap();
+        game.server_loot.set(Some(Arc::new(loot)));
+        assert!(game.run_command(&format!("gamerule {rule}")));
+        assert!(game.run_command("summon zombie 8.5 100 4.5 {NoAI:1b}"));
+        let zombie = game.mobs.last().unwrap().id;
+        let stone = horizon_client::items::ItemStack::new("minecraft:stone", 5);
+        let skin = horizon_protocol::packets::login::Property {
+            name: "textures".into(),
+            value: "e30=".into(),
+            signature: None,
+        };
+        let guests = &mut game.lan.as_mut().unwrap().hub.guests;
+        guests.update(0, |g| {
+            g.inventory[0] = Some(stone);
+            g.properties = vec![skin];
+        });
+        guests.push(guest(KILLER_CONN, 3, KILLER, [18.5, 100.0, 9.5]));
+        let attacker = killer.unwrap_or(zombie);
+        kill(&mut game, attacker, damage, killer.is_some());
+        let (mut at_feet, mut others) = (Vec::new(), Vec::new());
+        for item in game.dropped.iter() {
+            let p = item.position;
+            let rests = (p.x, p.y, p.z, item.pickup_delay) == (22.5, 100.0, 9.5, 10);
+            let list = if rests { &mut at_feet } else { &mut others };
+            list.push(item.stack.item.trim_start_matches("minecraft:").to_owned());
+            if &*item.stack.item == "minecraft:player_head" {
+                let profile = item.stack.data().and_then(|d| d.other("minecraft:profile"));
+                assert_eq!(item.stack.profile_name().as_deref(), Some(VICTIM));
+                assert!(profile.unwrap().get("properties").is_some(), "their skin");
+            }
+        }
+        assert_eq!(at_feet, rolled, "{damage}, {rule}");
+        assert_eq!(others, thrown, "{damage}, {rule}");
+    }
+}
