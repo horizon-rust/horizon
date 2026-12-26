@@ -20,14 +20,14 @@ use super::{
     tree_blocks::{self as tb, PosSet, TreeBlocks},
     value_provider::IntProvider,
 };
-use crate::registry::BlockStateId;
+use crate::registry::{BlockStateId, StateSet};
 use decorator::TreeDecorator;
 pub(crate) use decorator::{GROUND_FEATURE_KEY, beehive_occupants};
 pub use fallen::FallenTreeFeature;
 use foliage::{FoliageAttachment, FoliagePlacer};
 use horizon_core::{geometry::Direction, random::RandomSource};
 use serde_json::value::RawValue;
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 use trunk::TrunkPlacer;
 
 pub(crate) type TreeResult<T, E> = Result<T, FeatureExecutionError<E>>;
@@ -106,7 +106,7 @@ impl TreeDecoder<'_, '_> {
         }
         Ok(value)
     }
-    pub fn block_set(&self, raw: &RawValue) -> Result<Arc<BTreeSet<BlockStateId>>, DecodeError> {
+    pub fn block_set(&self, raw: &RawValue) -> Result<Arc<StateSet>, DecodeError> {
         super::block_predicate::PredicateBlockResolver::predicate_block_set(
             self.bindings,
             raw.get(),
@@ -212,8 +212,8 @@ impl FeatureSize {
 
 #[derive(Clone, Debug)]
 struct MangroveRoots {
-    can_grow_through: Arc<BTreeSet<BlockStateId>>,
-    muddy_roots_in: Arc<BTreeSet<BlockStateId>>,
+    can_grow_through: Arc<StateSet>,
+    muddy_roots_in: Arc<StateSet>,
     muddy_roots_provider: BlockStateProvider,
     max_root_width: i32,
     max_root_length: i32,

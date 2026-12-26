@@ -4,7 +4,7 @@ use super::aquifer::{
     AquiferBlockStates, AquiferError, DisabledAquifer, FluidPicker, NoiseBasedAquifer,
 };
 use crate::{
-    chunk::BlockSection,
+    chunk::{BlockSection, replace::SectionRows},
     heightmap::{
         Heightmap, HeightmapChunk, HeightmapError, HeightmapState, HeightmapType, SectionIds,
     },
@@ -889,6 +889,36 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             left -= run;
         }
         Ok(())
+    }
+    /// Gives each block `rows` marks in the section holding `y` the block `choose` answers for
+    /// it. Returns whether it answered for any. A section of air alone is left as it is: `choose`
+    /// must not answer for air.
+    pub(crate) fn replace_rows(
+        &mut self,
+        y: i32,
+        rows: &SectionRows,
+        mut choose: impl FnMut(BlockStateId) -> Option<BlockStateId>,
+    ) -> Result<bool, TerrainError> {
+        let blocks = &mut self.blocks;
+        let index = (blocks.section_index(y)).ok_or(TerrainError::OutsideBuildHeight)?;
+        if blocks.non_air[index] == 0 {
+            return Ok(false);
+        }
+        let is_air = |state| blocks.properties.heightmap_state(state).is_air();
+        let mut left = 0i32;
+        let replaced = blocks.sections[index].replace_rows(rows, |old| {
+            let new = choose(old)?;
+            left += i32::from(is_air(old) != is_air(new));
+            Some(new)
+        })?;
+        if left != 0 {
+            let air = (blocks.sections[index].state_counts())
+                .filter(|&(state, _)| is_air(state))
+                .map(|(_, count)| count)
+                .sum::<u16>();
+            blocks.non_air[index] = 4096 - air;
+        }
+        Ok(replaced)
     }
     /// `set_block_raw`, also resolving the new state's properties for
     /// callers that need them for the heightmaps anyway: after the section

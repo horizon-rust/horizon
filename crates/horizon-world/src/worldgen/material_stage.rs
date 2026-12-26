@@ -1251,7 +1251,9 @@ where
                                 // reject it: calling the filter can have effects.
                                 if fresh
                                     && !found_surface
-                                    && let Some(BandRule::Fill(_, id)) = band_rule
+                                    && let Some(
+                                        rule @ (BandRule::Fill(_, id) | BandRule::Edge(_, id)),
+                                    ) = band_rule
                                 {
                                     let fill = variants.fill(id);
                                     let mut low = band_low.max(by0.wrapping_add(ceiling.max(0)));
@@ -1266,7 +1268,39 @@ where
                                             BlockPos::new(bx, y, bz),
                                             (y - low + 1) as usize,
                                         );
-                                        if len > 1 {
+                                        if let BandRule::Edge(rule, _) = rule {
+                                            // Bedrock and deepslate begin over a few rows.
+                                            let mut run = [air; 16];
+                                            let run = &mut run[..len.min(16)];
+                                            let top = BlockPos::new(bx, y, bz);
+                                            worker.edge_blocks(rule, top, run);
+                                            let mut y = y;
+                                            for same in run.chunk_by(|a, b| a == b) {
+                                                let state = same[0];
+                                                blocks.is_uncarvable(state)?;
+                                                let props = chunk.block_properties(state);
+                                                let len = same.len() as i32;
+                                                if props.is_air() || props.has_fluid() {
+                                                    break;
+                                                }
+                                                chunk.fill_run_over(
+                                                    [bx, y, bz],
+                                                    len,
+                                                    state,
+                                                    by0,
+                                                    &based,
+                                                )?;
+                                                y -= len;
+                                                above = above.wrapping_add(len);
+                                                next -= len;
+                                            }
+                                            if next < i - 1 {
+                                                // The first block is counted already.
+                                                above -= 1;
+                                                next += 1;
+                                                continue;
+                                            }
+                                        } else if len > 1 {
                                             blocks.is_uncarvable(fill.block)?;
                                             let props = chunk.block_properties(fill.block);
                                             if !props.is_air() && !props.has_fluid() {

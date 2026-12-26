@@ -39,7 +39,7 @@ use crate::{
     dynamic_support::DynamicSupportWorld,
     fluid::{FluidKind, FluidState},
     heightmap::{HeightmapState, HeightmapType},
-    registry::BlockStateId,
+    registry::{BlockStateId, StateSet},
 };
 use horizon_core::random::{WorldgenRandom, XoroshiroRandom};
 use horizon_core::{
@@ -784,7 +784,7 @@ struct World<'a> {
     /// The tick capture `shape_update` passes to `updateShape`.
     shape_ticks: std::cell::RefCell<crate::level::Ticks>,
     /// `block_matches_tag`'s last tag and its states.
-    last_tag: Option<(Box<str>, Option<Arc<BTreeSet<BlockStateId>>>)>,
+    last_tag: Option<(Box<str>, Option<Arc<StateSet>>)>,
     /// Per region chunk (`chunk_slot`): a bound no
     /// OCEAN_FLOOR_WG first-available height in it exceeds, once asked.
     /// Heightmaps change only through this world's writes, which raise it.
@@ -1592,6 +1592,18 @@ impl PlacementContext for World<'_> {
         self.region
             .chunk_mut(x >> 4, z >> 4)?
             .replace_run([x, y, z], len, old, state)
+            .map_err(|e| query(format!("{e:?}")))
+    }
+    fn replace_section_rows(
+        &mut self,
+        low: [i32; 3],
+        rows: &[[u32; 32]],
+        choose: &mut dyn FnMut(BlockStateId) -> Option<BlockStateId>,
+    ) -> Result<Option<bool>, PlacementQueryError> {
+        let zone = self.zone;
+        (self.region)
+            .replace_rows(low, rows, |chunk| zone.contains_chunk(chunk), choose)
+            .map(Some)
             .map_err(|e| query(format!("{e:?}")))
     }
     /// Generation regions contain no entities.
