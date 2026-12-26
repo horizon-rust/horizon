@@ -8906,20 +8906,18 @@ pub fn {f}("
         const ROOT: &str = "READY_MISSING_RUNTIME_REPORTS_ROOT";
         if std::env::var_os(ROOT).is_none() {
             let root = tempfile::tempdir().unwrap();
-            assert!(
-                Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--include-ignored",
-                        "--exact",
-                        "backend::tests::ready_rejects_a_version_without_runtime_reports",
-                    ])
-                    .env(ROOT, root.path())
-                    .env("HORIZON_LAUNCHER_HOME", root.path())
-                    .env("HORIZON_HOME", root.path().join("home"))
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::ready_rejects_a_version_without_runtime_reports",
+                ])
+                .env(ROOT, root.path())
+                .env("HORIZON_LAUNCHER_HOME", root.path())
+                .env("HORIZON_HOME", root.path().join("home"))
+                .status()
+                .unwrap()
+                .success());
             return;
         }
         let tag = "nightly-missing-runtime-reports";
