@@ -161,13 +161,19 @@ fn choose_config(
                     // but also on Angle.
                     log::info!("EGL says it can present to the window but not natively",);
                 }
-                // Android emulator can't natively present either.
-                let tier_threshold =
-                    if cfg!(target_os = "android") || cfg!(windows) || cfg!(target_env = "ohos") {
-                        1
-                    } else {
-                        2
-                    };
+                // Android emulator can't natively present either. Horizon patch: nor can NVIDIA's
+                // driver on Linux and FreeBSD, which has no native config at all (#5070).
+                let tier_threshold = if cfg!(any(
+                    target_os = "android",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    windows,
+                    target_env = "ohos"
+                )) {
+                    1
+                } else {
+                    2
+                };
                 return Ok((config, tier_max >= tier_threshold));
             }
             Ok(None) => {
@@ -183,6 +189,42 @@ fn choose_config(
     Err(crate::InstanceError::new(String::from(
         "unable to find an acceptable EGL framebuffer configuration",
     )))
+}
+
+/// Horizon patch: on X11, NVIDIA's driver only presents to windows of the config's own visual, and the
+/// one [`choose_config`] picks for its alpha isn't the default visual windows have. The config to use
+/// instead; none where `config` is a native one (Mesa), which presents to any window.
+fn config_for_x11_window(
+    egl: &EglInstance,
+    display: khronos_egl::Display,
+    config: khronos_egl::Config,
+    x11: raw_window_handle::XlibDisplayHandle,
+) -> Option<khronos_egl::Config> {
+    let attribute = |config, name| egl.get_config_attrib(display, config, name).ok();
+    if attribute(config, khronos_egl::NATIVE_RENDERABLE)? == khronos_egl::TRUE as khronos_egl::Int {
+        return None;
+    }
+    let visual = unsafe {
+        let lib = libloading::Library::new("libX11.so.6").ok()?;
+        let default_visual: libloading::Symbol<
+            unsafe extern "C" fn(*mut ffi::c_void, ffi::c_int) -> *mut ffi::c_void,
+        > = lib.get(b"XDefaultVisual").ok()?;
+        let visual_id: libloading::Symbol<unsafe extern "C" fn(*mut ffi::c_void) -> ffi::c_ulong> =
+            lib.get(b"XVisualIDFromVisual").ok()?;
+        visual_id(default_visual(x11.display?.as_ptr(), x11.screen)) as khronos_egl::Int
+    };
+    let mut configs = Vec::with_capacity(egl.get_config_count(display).ok()?);
+    let attributes = [
+        khronos_egl::SURFACE_TYPE,
+        khronos_egl::PBUFFER_BIT | khronos_egl::WINDOW_BIT,
+        khronos_egl::RENDERABLE_TYPE,
+        khronos_egl::OPENGL_ES2_BIT,
+        khronos_egl::NONE,
+    ];
+    egl.choose_config(display, &attributes, &mut configs).ok()?;
+    configs
+        .into_iter()
+        .find(|&config| attribute(config, khronos_egl::NATIVE_VISUAL_ID) == Some(visual))
 }
 
 #[derive(Clone, Debug)]
@@ -425,6 +467,7 @@ impl Inner {
         egl: Arc<EglInstance>,
         display: khronos_egl::Display,
         force_gles_minor_version: wgt::Gles3MinorVersion,
+        x11: Option<raw_window_handle::XlibDisplayHandle>,
     ) -> Result<Self, crate::InstanceError> {
         let version = initialize_display(&egl, display)
             .map_err(instance_err("failed to initialize EGL display connection"))?;
@@ -489,6 +532,9 @@ impl Inner {
         }
 
         let (config, supports_native_window) = choose_config(&egl, display, srgb_kind)?;
+        let config = x11
+            .and_then(|x11| config_for_x11_window(&egl, display, config, x11))
+            .unwrap_or(config);
 
         let supports_opengl = if version >= (1, 4) {
             let client_apis = egl
@@ -988,6 +1034,10 @@ impl crate::Instance for Instance {
             egl,
             display,
             desc.backend_options.gl.gles_minor_version,
+            match desc.display.map(|d| d.as_raw()) {
+                Some(Rdh::Xlib(x11)) => Some(x11),
+                _ => None,
+            },
         )?;
 
         Ok(Instance {
