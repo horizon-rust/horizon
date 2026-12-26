@@ -1627,6 +1627,17 @@ where
                 .registry
                 .default_state("minecraft:water")
                 .ok_or_else(|| stage("surface")("missing minecraft:water"))?;
+            // The sky bound holds without world fields and in unmapped columns.
+            let rows = match (self.router.sky(), aquifer.air_above_y()) {
+                (Some((bound, cell)), Some(limit))
+                    if shares_surfaces && self.coordinate_map.is_none() =>
+                {
+                    context
+                        .rows_below_sky(bound, cell, volume, limit)
+                        .map_err(stage("noise"))?
+                }
+                _ => height as usize,
+            };
             build_terrain_fused(
                 &mut chunk,
                 &self.rule,
@@ -1645,6 +1656,7 @@ where
                     },
                     preliminary_surface: self.preliminary.clone(),
                     density_context: context,
+                    rows,
                 },
                 &self.extensions,
                 water_block,

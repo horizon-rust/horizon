@@ -4588,6 +4588,7 @@ fn portal_cube(m: Mat4, faces: &[Direction], layer: u32, out: &mut Vec<Vertex>) 
 mod tests {
     use super::*;
     use crate::assets::Assets;
+    use crate::block_entity_cem::tests::chest;
     use horizon_core::nbt::Tag;
 
     /// The scene a sign-text test renders with: no camera rotation, no ticked
@@ -4626,10 +4627,7 @@ mod tests {
     #[ignore = "daily"]
     fn entity_block_particles_and_breaking_use_exported_models() -> Result<()> {
         use crate::{models::catalog::StateModels, sprites::Sprites};
-        use {
-            horizon_core::nbt::Tag,
-            horizon_world::{DATA_VERSION, chunk::BlockState},
-        };
+        use horizon_world::{DATA_VERSION, chunk::BlockState};
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
         );
@@ -5814,7 +5812,7 @@ mod tests {
 
     #[test]
     fn a_chest_jem_reshapes_the_closed_chest_and_paints_its_texture() {
-        use crate::block_entity_cem::tests::{BOX, chest, pack};
+        use crate::block_entity_cem::tests::{BOX, pack};
         let vanilla = Arc::new(BlockEntityShapes::new(
             HashMap::from([("chest", chest())]),
             HashMap::new(),
@@ -5971,7 +5969,7 @@ mod tests {
     /// full brightness, as the atlas pairs the overlay beside the CEM texture.
     #[test]
     fn a_chest_cem_texture_glows_with_its_overlay() {
-        use crate::block_entity_cem::tests::{BOX, chest, pack};
+        use crate::block_entity_cem::tests::{BOX, pack};
         let root = pack(
             "render-chest-glow",
             &[
@@ -6099,7 +6097,6 @@ mod tests {
 
     #[test]
     fn render_state_draws_standalone_special_blocks_without_block_entities() {
-        use crate::block_entity_cem::tests::chest;
         let flag_part = ModelPart::parse(&serde_json::json!({
             "texture": [64, 64],
             "root": {
