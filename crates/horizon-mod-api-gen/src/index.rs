@@ -330,6 +330,16 @@ impl<'a> Index<'a> {
             }
         }
         if let Some(path) = named {
+            if let [root] = path.as_slice() {
+                // `use std;` binds the crate itself, not a recursive alias. A
+                // rename can instead refer to another binding, including a cycle.
+                if root != name
+                    && let Some(found) = self.binding(module, root, query)?
+                {
+                    return Ok(Some(found));
+                }
+                return Ok(Some(Found::External(path)));
+            }
             return self.resolve_path_inner(module, &path, query).map(Some);
         }
         for glob in globs {
@@ -372,12 +382,9 @@ impl<'a> Index<'a> {
             }
             None => {
                 // The first segment may be a name `use`d into `module` (a module alias).
-                if let Some(Found::External(prefix)) = self.binding(module, &path[0], query)?
-                    && prefix.len() > 1
-                {
-                    let mut full = prefix;
-                    full.extend(path[1..].iter().cloned());
-                    return Ok(Found::External(full));
+                if let Some(Found::External(mut prefix)) = self.binding(module, &path[0], query)? {
+                    prefix.extend(path[1..].iter().cloned());
+                    return Ok(Found::External(prefix));
                 }
                 Ok(Found::External(path.to_vec()))
             }
@@ -545,6 +552,34 @@ mod tests {
             Found::Item(found) if found == id
         ));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn single_segment_crate_imports_resolve_without_masking_alias_cycles() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("crates/horizon-core/src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("lib.rs"),
+            "use std; use std::collections::HashMap as Map;
+             use core as c; use c::fmt::Debug as Trait;
+             use B as A; use A as B;",
+        )
+        .unwrap();
+        let mut index = Index::new(root.path(), &[]);
+        let module = index.module("horizon_core", &[]).unwrap();
+        assert!(matches!(
+            index.resolve(module, "Map"),
+            Ok(Found::External(path)) if path == ["std", "collections", "HashMap"]
+        ));
+        assert!(matches!(
+            index.resolve(module, "Trait"),
+            Ok(Found::External(path)) if path == ["core", "fmt", "Debug"]
+        ));
+        assert!(matches!(
+            index.resolve(module, "A"),
+            Err(error) if error.contains("imports itself")
+        ));
     }
 
     #[test]
