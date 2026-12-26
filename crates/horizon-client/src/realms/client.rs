@@ -2042,14 +2042,18 @@ mod tests {
         assert!(request.starts_with("GET /worlds HTTP/1.1"), "{request}");
         // RealmsClient.execute: sid = User.getSessionId (token:<token>:<undashed uuid>), user, version.
         assert_eq!(
-            header(&request, "Cookie"),
+            header(&request, "Cookie")
+                .and_then(|cookie| cookie.strip_suffix(version::VANILLA_VERSION)),
             Some(
-                "sid=token:eyJsecret.token.value:0123456789abcdef0123456789abcdef;user=Steve;version=26.4"
+                "sid=token:eyJsecret.token.value:0123456789abcdef0123456789abcdef;user=Steve;version="
             )
         );
         assert_eq!(header(&request, "Authorization"), None, "{request}");
-        assert_eq!(header(&request, "Client-Ref"), Some("26.4"));
-        assert_eq!(header(&request, "X-NetworkProtocolVersion"), Some("778"));
+        assert_eq!(header(&request, "Client-Ref"), Some(version::VERSION_ID));
+        assert_eq!(
+            header(&request, "X-NetworkProtocolVersion"),
+            Some(&*version::PROTOCOL_VERSION.to_string())
+        );
         assert_eq!(header(&request, "Is-Prerelease"), Some("false"));
         assert_eq!(header(&request, "User-Agent"), Some("Java/25"));
         // The token appears once in the whole request: in the cookie.

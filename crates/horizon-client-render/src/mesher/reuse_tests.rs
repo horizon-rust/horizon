@@ -212,7 +212,8 @@ fn a_shader_pack_lights_the_faces_itself() {
 
 /// Run explicitly with prepared assets. With a shader pack lighting the faces, every face of a
 /// block and of a lava source takes the dimension's up-face brightness, as Iris 1.11.7 gives our
-/// probe pack: 0.9 in the Nether (`CardinalLighting.NETHER`'s up, 229 of 255), 1.0 elsewhere.
+/// probe pack: 0.9 in the Nether (`CardinalLighting.NETHER`'s up), 1.0 elsewhere. Of 255 that is
+/// 229 for the block and 230 for the lava, whose shade `FluidRenderer` rounds since 26.4.
 #[test]
 #[ignore = "daily"]
 fn a_shader_pack_lights_every_nether_face_like_an_up_face() {
@@ -273,7 +274,7 @@ fn a_shader_pack_lights_every_nether_face_like_an_up_face() {
         colours.dedup();
         colours
     };
-    assert_eq!(colours(true), [0xE5_E5E5]);
+    assert_eq!(colours(true), [0xE5_E5E5, 0xE6_E6E6]);
     assert_eq!(colours(false), [0xFF_FFFF]);
 }
 
