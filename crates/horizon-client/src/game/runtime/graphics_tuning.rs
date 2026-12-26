@@ -417,34 +417,36 @@ struct Undo {
     after: Profile,
 }
 
-/// The graphics write commits the change. After it succeeds the caller must update
-/// live settings (including render distance), even if retiring the undo file fails.
+/// Publish the new record (including `null` for Undo) before committing graphics.
+/// No cleanup remains that could revive a consumed Undo on restart.
 fn commit_profile(
     file: &Path,
     current: &mut Option<Undo>,
     next: Option<Undo>,
     save_graphics: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    if next.is_some() {
-        write_json(file, &next)?;
-        if let Err(error) = save_graphics() {
-            if let Err(rollback) = write_json(file, current) {
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!("{error}; could not restore {}: {rollback}", file.display()),
-                ));
-            }
-            return Err(error);
+    let publish = |record: &Option<Undo>| -> io::Result<()> {
+        let text = serde_json::to_string(record).map_err(io::Error::other)?;
+        horizon_core::settings_file::write_atomic(file, &text)
+    };
+    let sync_parent = || -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(parent) = file.parent() {
+            File::open(parent)?.sync_all()?;
         }
-    } else {
-        save_graphics()?;
-        // A leftover record is inactive: undo requires the exact applied profile.
-        if let Err(error) = write_json(file, &next) {
-            log::warn!(
-                "Horizon graphics benchmark: couldn't retire {}: {error}",
-                file.display()
-            );
+        Ok(())
+    };
+    // A failed atomic write leaves the old file intact. A directory sync,
+    // however, can fail after the rename has already committed.
+    publish(&next)?;
+    if let Err(error) = sync_parent().and_then(|_| save_graphics()) {
+        if let Err(rollback) = publish(current).and_then(|_| sync_parent()) {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("{error}; could not restore {}: {rollback}", file.display()),
+            ));
         }
+        return Err(error);
     }
     *current = next;
     Ok(())
@@ -505,8 +507,8 @@ impl Tuning {
                     })
                 })
             });
-        let undo = read_json(&undo_path(&dir.join(STATE_DIR), &options_path))
-            .ok()
+        let undo = read_json::<Option<Undo>>(&undo_path(&dir.join(STATE_DIR), &options_path))
+            .unwrap_or_default()
             .flatten();
         let mut tuning = Self {
             dir,
@@ -797,7 +799,10 @@ pub(super) fn action(action: BenchmarkAction, settings: &mut Settings) -> bool {
                 let next =
                     matches!(action, BenchmarkAction::Apply(_)).then_some(Undo { before, after });
                 commit_profile(&undo_file, &mut tuning.undo, next, || {
-                    g.try_save(&options_dir)
+                    horizon_core::settings_file::write_atomic(
+                        &options_dir.join(horizon_client::graphics::FILE),
+                        &g.serialize(),
+                    )
                 })
             });
             if let Err(error) = result {

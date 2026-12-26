@@ -8,7 +8,7 @@ fn at(render_distance: u32) -> Profile {
 }
 
 #[test]
-fn undo_cleanup_failure_does_not_cancel_the_restored_settings() {
+fn undo_stays_consumed_after_restoring_settings_and_reopening() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("undo.json");
     let graphics = dir.path().join("graphics.json");
@@ -22,8 +22,22 @@ fn undo_cleanup_failure_does_not_cancel_the_restored_settings() {
     assert!(undo.is_none());
     let restored = read_json::<Profile>(&graphics).unwrap().unwrap();
     assert_eq!(restored, at(8));
-    let stale = read_json::<Undo>(&file).unwrap().unwrap();
-    assert_ne!(stale.after, restored);
+    assert!(read_json::<Option<Undo>>(&file).unwrap().unwrap().is_none());
+}
+
+#[test]
+fn failed_graphics_restore_keeps_the_undo_available_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("undo.json");
+    let mut undo = Some(Undo {
+        before: at(8),
+        after: at(16),
+    });
+    write_json(&file, &undo).unwrap();
+    assert!(commit_profile(&file, &mut undo, None, || fs::write(dir.path(), "blocked")).is_err());
+    assert_eq!(undo.unwrap().after, at(16));
+    let saved = read_json::<Undo>(&file).unwrap().unwrap();
+    assert_eq!((saved.before, saved.after), (at(8), at(16)));
 }
 
 #[test]
