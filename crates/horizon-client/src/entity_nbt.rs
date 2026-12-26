@@ -2583,7 +2583,9 @@ fn mob_from_nbt_at(
         m.extra.drop_chances = Some(Box::new(chances));
     }
     if saves_age(m.species()) {
-        m.extra.age = tag.get("Age").and_then(int_value).unwrap_or(0);
+        // AgeableMob.readAdditionalSaveData: `setAge`, so a baby goat or hoglin hits like one.
+        let age = tag.get("Age").and_then(int_value).unwrap_or(0);
+        crate::mobs::finalize::set_age(&mut m, age, None);
         m.extra.forced_age = tag.get("ForcedAge").and_then(int_value).unwrap_or(0);
         m.extra.age_locked = flag(tag, "AgeLocked");
     }
