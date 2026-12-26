@@ -2509,6 +2509,7 @@ dependencies = [
  "ureq",
  "wat",
  "wgpu",
+ "windows-sys 0.61.2",
  "winit",
  "winresource",
  "zip",
