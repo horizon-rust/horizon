@@ -1,0 +1,2 @@
+# Windows' per-thread ShowCursor counter is process-stateful, so this needs a real window.
+horizon-client game::pointer_capture::tests::windows_cursor_visibility_repairs_a_shifted_show_cursor_counter lib daily window

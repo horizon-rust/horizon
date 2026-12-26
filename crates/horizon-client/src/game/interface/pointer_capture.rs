@@ -357,7 +357,7 @@ impl Game<'_> {
             self.cursor = metrics.project(pos.into());
         }
         if !self.internal_grab() {
-            window.set_cursor_visible(!self.captured);
+            set_cursor_visibility(window, !self.captured);
         }
     }
     /// `GLFW.glfwSetCursorPos` from a mod's screen (`ClientHost::set_pointer`; Create's
@@ -614,7 +614,7 @@ impl Game<'_> {
                 None
             };
             self.captured = self.capture_mode.is_some();
-            window.set_cursor_visible(!self.captured);
+            set_cursor_visibility(window, !self.captured);
         }
     }
     /// A mouse reconnect can reset the OS cursor visibility while the game still owns the
@@ -632,7 +632,7 @@ impl Game<'_> {
         #[cfg(target_os = "linux")]
         self.reassert_pointer_capture();
         if self.captured && let Some(window) = &self.window {
-            window.set_cursor_visible(false);
+            set_cursor_visibility(window, false);
         }
     }
     /// `GuiGraphicsExtractor.applyCursor` -> `Window.selectCursor` at the end
@@ -778,6 +778,28 @@ fn should_recover_cursor_after_device_add(
     captured && focused && keyboard_mouse && !internal_grab
 }
 
+fn set_cursor_visibility(window: &Window, visible: bool) {
+    window.set_cursor_visible(visible);
+    #[cfg(target_os = "windows")]
+    repair_windows_cursor_visibility(visible);
+}
+
+#[cfg(target_os = "windows")]
+fn repair_windows_cursor_visibility(visible: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::ShowCursor;
+
+    // winit caches its HIDDEN flag, while Windows keeps a per-thread display counter. A device
+    // reconnect or another window can shift that counter after winit has cached HIDDEN=true, so a
+    // repeated Window::set_cursor_visible(false) would skip the native call. Converge the counter
+    // instead of assuming it is still at the value winit last wrote.
+    for _ in 0..128 {
+        let count = unsafe { ShowCursor(if visible { 1 } else { 0 }) };
+        if (visible && count >= 0) || (!visible && count < 0) {
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -879,6 +901,58 @@ mod tests {
         assert!(!should_recover_cursor_after_device_add(true, false, true, false));
         assert!(!should_recover_cursor_after_device_add(true, true, false, false));
         assert!(!should_recover_cursor_after_device_add(true, true, true, true));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "daily"]
+    fn windows_cursor_visibility_repairs_a_shifted_show_cursor_counter() {
+        use std::mem::size_of;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CURSORINFO, CURSOR_SHOWING, GetCursorInfo, ShowCursor,
+        };
+        use winit::{
+            dpi::PhysicalSize,
+            event_loop::EventLoop,
+            platform::windows::EventLoopBuilderExtWindows,
+            window::Window,
+        };
+
+        let mut builder = EventLoop::builder();
+        builder.with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        #[allow(deprecated)]
+        let window = event_loop
+            .create_window(
+                Window::default_attributes()
+                    .with_visible(true)
+                    .with_inner_size(PhysicalSize::new(320, 240)),
+            )
+            .unwrap();
+        window.focus_window();
+        let cursor_visible = || {
+            let mut info = CURSORINFO {
+                cbSize: size_of::<CURSORINFO>() as u32,
+                flags: 0,
+                hCursor: std::ptr::null_mut(),
+                ptScreenPos: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
+            };
+            unsafe { GetCursorInfo(&mut info) != 0 && info.flags & CURSOR_SHOWING != 0 }
+        };
+
+        repair_windows_cursor_visibility(true);
+        set_cursor_visibility(&window, false);
+        assert!(!cursor_visible(), "the cursor should start hidden");
+
+        // Simulate another owner moving the per-thread display counter up after winit cached its
+        // hidden state. The old retry of Window::set_cursor_visible(false) would leave it shown.
+        unsafe { ShowCursor(1) };
+        assert!(cursor_visible(), "the shifted counter made the cursor visible");
+        set_cursor_visibility(&window, false);
+        assert!(!cursor_visible(), "the repair must hide the cursor again");
+
+        set_cursor_visibility(&window, true);
+        assert!(cursor_visible(), "the repair must restore visibility");
     }
     /// `MouseHandler.grabMouse` sets `missTime` only when it takes the
     /// pointer: a fresh grab in a focused window sets it, an already-held
