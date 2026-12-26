@@ -338,7 +338,8 @@ pub struct ClimateIndex<T> {
     /// Boxes that hold every entry ([`cover`]), or none.
     cover: Vec<SearchSpace>,
     /// Every depth interval of the entries, once each; none when they are more
-    /// than [`COVER_LIMIT`] or the tree is not bounded.
+    /// than [`COVER_LIMIT`], the tree is not bounded or an interval is upside
+    /// down.
     depths: Vec<Parameter>,
 }
 impl<T> ClimateIndex<T> {
@@ -393,7 +394,11 @@ impl<T> ClimateIndex<T> {
                 depths.push(depth);
             }
         }
-        if !bounded || depths.len() > COVER_LIMIT {
+        // With an interval upside down a search can miss the nearest entry, as
+        // vanilla's does: a kept one would then answer differently.
+        let ordered = (entries.iter())
+            .all(|(point, _)| (point.coordinates.iter()).all(|range| range.min <= range.max));
+        if !bounded || !ordered || depths.len() > COVER_LIMIT {
             depths.clear();
         }
         Ok(Self {
@@ -891,6 +896,48 @@ mod tests {
                         "{target:?}"
                     );
                 }
+            }
+        }
+    }
+
+    /// A list with intervals upside down gives a column what searching each
+    /// quart alone gives.
+    #[test]
+    fn columns_match_a_plain_search_with_intervals_upside_down() {
+        let mut rng = Rng(7);
+        for _ in 0..2000 {
+            // Few depths, as a list needs for its columns to keep a result.
+            let depths: [_; 3] = std::array::from_fn(|_| {
+                Parameter::new(rng.range(-9, 9) * 100, rng.range(-9, 9) * 100)
+            });
+            let entries: Vec<_> = (0..12)
+                .map(|id| {
+                    let coordinates = std::array::from_fn(|axis| match axis {
+                        0 => Parameter::new(rng.range(-9, 9) * 100, rng.range(-9, 9) * 100),
+                        4 => depths[id % 3],
+                        _ => Parameter::new(0, 0),
+                    });
+                    (
+                        ParameterPoint {
+                            coordinates,
+                            offset: 0,
+                        },
+                        id,
+                    )
+                })
+                .collect();
+            let index = ClimateIndex::with_branching(entries, 3).unwrap();
+            let (mut by_column, mut plain) = (index.searcher(), index.searcher());
+            let columns: [_; 4] =
+                std::array::from_fn(|_| target([rng.range(-1000, 1000), 0, 0, 0, 0, 0]));
+            for quart in 0..96 {
+                let mut target = columns[quart % 4];
+                target.depth = 1000 - quart as i64 * 20;
+                assert_eq!(
+                    by_column.find_in_column(target, quart % 4),
+                    plain.find(target),
+                    "{target:?}"
+                );
             }
         }
     }
