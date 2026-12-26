@@ -95,13 +95,9 @@ fn a_dense_replacement_burst_drains_even_with_an_oversized_mesh() {
         .map(|x| {
             // Sixteen 1.5 MiB meshes, then one 6 MiB mesh.
             let records = if x == 16 { 262_144 } else { 65_536 };
-            (
-                (x, 0, 0),
-                SectionMesh {
-                    packed: vec![[0; 6]; records],
-                    ..Default::default()
-                },
-            )
+            let mut mesh = SectionMesh::default();
+            mesh.packed.resize(records, [0; 6]);
+            ((x, 0, 0), mesh)
         })
         .collect();
     pending.push_batch(uploads, |_| true, ((0, 0), 0), false, &mut Vec::new());
