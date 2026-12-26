@@ -54,7 +54,8 @@ players see the pregenerated chunks past `view_distance` as well: that ring only
   (generate, decorate, finish, light, save), each needing its neighbours' earlier ones.
 - While nobody is on a dedicated server, the workers also take the core they otherwise leave to the
   server thread (`jobs::Pool::lend_core`). They give it back at the first tick with a player on, once the
-  jobs at hand end. A worker count other than the automatic one is never exceeded.
+  jobs at hand end. A worker count someone chose is never exceeded, and a core reserved with
+  `HORIZON_SERVER_CORE=1` stays the server thread's.
 
 The chunks of the band's outer ring are finished (FULL) but not lit, as at the edge of what a player has
 loaded; they light when their neighbours load later.

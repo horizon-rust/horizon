@@ -314,6 +314,8 @@ thread_local! {
 }
 
 static CONFIGURED: AtomicUsize = AtomicUsize::new(0);
+/// [`CONFIGURED`] is a count someone chose, not the machine's own.
+static CHOSEN: AtomicBool = AtomicBool::new(false);
 static POOL: OnceLock<Pool> = OnceLock::new();
 
 /// The number of workers the machine gets by default: one thread per core
@@ -326,23 +328,32 @@ pub fn default_threads() -> usize {
 
 /// Size the process's pool before its first use (later calls change
 /// nothing): `threads` workers, or `HORIZON_JOB_THREADS` when it is set.
+/// Either is a cap: the pool has no core to lend ([`Pool::lend_core`]).
 pub fn configure(threads: usize) {
+    CHOSEN.store(true, Ordering::Relaxed);
+    CONFIGURED.store(threads.max(1), Ordering::Relaxed);
+}
+
+/// [`configure`] with the automatic count, which leaves a core free that the
+/// pool may be lent.
+pub fn configure_automatic(threads: usize) {
+    CHOSEN.store(false, Ordering::Relaxed);
     CONFIGURED.store(threads.max(1), Ordering::Relaxed);
 }
 
 /// The process's pool, started on first use.
 pub fn pool() -> &'static Pool {
     POOL.get_or_init(|| {
-        let threads = std::env::var("HORIZON_JOB_THREADS")
+        let set = std::env::var("HORIZON_JOB_THREADS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or_else(|| match CONFIGURED.load(Ordering::Relaxed) {
-                0 => default_threads(),
-                n => n,
-            });
-        // Only the automatic count leaves a core free to lend; any other count is a cap.
-        let spare = threads == default_threads() && threads < crate::usable_cores();
+            .filter(|&n| n > 0);
+        let chosen = set.is_some() || CHOSEN.load(Ordering::Relaxed);
+        let threads = set.unwrap_or_else(|| match CONFIGURED.load(Ordering::Relaxed) {
+            0 => default_threads(),
+            n => n,
+        });
+        let spare = !chosen && threads < crate::usable_cores();
         // The name the crash reports know a worker by (vanilla's `Util` workers).
         Pool::with_spare(threads, spare, "horizon-worker", IDLE_RELEASE, IDLE_RETIRE)
     })
@@ -493,9 +504,11 @@ impl Pool {
 
     /// Lend the pool the core its automatic size leaves to the render and server threads, or
     /// take it back: for a server that only generates chunks, with nobody on it to notice a
-    /// late tick. A pool of any other size has none to lend.
+    /// late tick. A pool whose size someone chose has none to lend, and a core the server thread
+    /// has to itself ([`crate::server_core`]) stays its own.
     pub fn lend_core(&self, lend: bool) {
         let inner = &self.inner;
+        let lend = lend && crate::server_core::whole_set().is_none();
         let max = if lend { inner.slots } else { inner.own };
         if inner.max.swap(max, Ordering::SeqCst) > max {
             inner.target.fetch_min(max, Ordering::SeqCst);
@@ -856,7 +869,12 @@ enum JobChoice {
 fn choose(inner: &Inner) -> Choice {
     let mut running = inner.running.load(Ordering::SeqCst);
     loop {
-        if running >= inner.target.load(Ordering::SeqCst) {
+        // The target may have grown just as a lent core was taken back: `max` holds all the same.
+        let most = inner
+            .target
+            .load(Ordering::SeqCst)
+            .min(inner.max.load(Ordering::SeqCst));
+        if running >= most {
             if !any_queued(inner) {
                 // The queues ran dry: whatever waited has its worker.
                 inner.starved_at.store(0, Ordering::SeqCst);

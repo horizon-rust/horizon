@@ -470,6 +470,7 @@ fn a_burst_reaches_every_worker() {
 /// afterwards.
 #[test]
 fn a_lent_core_runs_one_more_job_until_it_is_taken_back() {
+    let _test = lock(&crate::server_core::RESERVATION_TEST);
     let pool = Pool::with_spare(2, true, "test-lent", IDLE_RELEASE, IDLE_RETIRE);
     pool.lend_core(true);
     let jobs = Together::new(3);
@@ -494,8 +495,10 @@ fn a_lent_core_runs_one_more_job_until_it_is_taken_back() {
     reg.notify();
     // Longer than the pool takes to raise its target for work that waits.
     std::thread::sleep(GROW_AFTER * 6);
-    assert_eq!(lock(&held.jobs).len(), 4);
+    let waiting = lock(&held.jobs).len();
+    // Before the check: jobs held at the gate would keep a failed test from ending.
     open_gate(&gate);
+    assert_eq!(waiting, 4);
     recv_n(&rx, 6);
     drop(reg);
 }
