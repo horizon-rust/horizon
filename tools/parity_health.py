@@ -53,7 +53,7 @@ TOOLS = ROOT / "tools"
 # Marks a row can carry, in a stable display order, with a short label.
 MARK_LABELS = (
     ("daily", "daily (moved out of verify, must pass)"),
-    ("manual", "manual (run by hand, not in CI)"),
+    ("manual", "manual (run by hand or its named workflow)"),
     ("needs", "needs (harness-provided input)"),
     ("harness", "harness (parity harness step)"),
     ("gpu", "gpu (needs a graphics adapter)"),
@@ -63,20 +63,21 @@ MARK_LABELS = (
 )
 
 
-def inventory_harnesses() -> dict:
+def inventory_harnesses(tools_dir: Path = TOOLS) -> dict:
     """Count parity harnesses and corpus scripts, grouped by topic.
 
-    A parity harness is `tools/test_<topic>_parity.py`; a corpus script is
-    `tools/<topic>_corpus.py`. The topic is the filename with the prefix, the
-    `_parity`/`_corpus` suffix and the `.py` removed.
+    A parity harness is `test_<topic>_parity.py`; a corpus script is
+    `<topic>_corpus.py`. The topic is the filename with the prefix, the
+    `_parity`/`_corpus` suffix and the `.py` removed. `tools_dir` defaults to
+    the repo's `tools/`; tests pass a fixture directory.
     """
     parity: list[str] = sorted(
         p.name[len("test_"):-len("_parity.py")]
-        for p in TOOLS.glob("test_*_parity.py")
+        for p in tools_dir.glob("test_*_parity.py")
     )
     corpus: list[str] = sorted(
         p.name[:-len("_corpus.py")]
-        for p in TOOLS.glob("*_corpus.py")
+        for p in tools_dir.glob("*_corpus.py")
     )
     return {
         "parity_count": len(parity),
@@ -147,7 +148,16 @@ def render(inventory: dict, agg: dict, top: int, packages: int) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def main(argv: list[str] | None = None) -> int:
+def normalize_marks(by_mark: dict) -> dict[str, int]:
+    """Stringify mark keys for JSON: an unmarked known failure (None) becomes
+    `"known_failure"`. JSON object keys must be strings, and `sort_keys` cannot
+    order a mixed `None`/`str` key set.
+    """
+    return {(mark if mark is not None else "known_failure"): count
+            for mark, count in by_mark.items()}
+
+
+def main(argv: list[str] | None = None, tools_dir: Path = TOOLS) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true",
                         help="emit machine-readable JSON")
@@ -157,17 +167,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="how many packages to show (default 10)")
     args = parser.parse_args(argv)
 
-    inventory = inventory_harnesses()
+    inventory = inventory_harnesses(tools_dir)
     rows = load_rows()
     agg = aggregate(rows)
 
     if args.json:
+        # by_mark mixes str marks with None (an unmarked known failure); JSON
+        # keys must be strings, so normalize None before dumping (sort_keys
+        # also cannot order a mixed None/str key set).
+        by_mark = normalize_marks(agg["by_mark"])
         print(json.dumps({
             "harnesses": {
                 "parity_count": inventory["parity_count"],
                 "corpus_count": inventory["corpus_count"],
             },
-            "ignored": agg,
+            "ignored": {**agg, "by_mark": by_mark},
         }, indent=2, sort_keys=True))
     else:
         print(render(inventory, agg, args.top, args.packages), end="")

@@ -4,9 +4,11 @@ import json
 import contextlib
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from tools.ci.ignored_tests import Row
-from tools.parity_health import aggregate, inventory_harnesses, main, render
+from tools.parity_health import (aggregate, inventory_harnesses, main,
+                            normalize_marks, render)
 
 
 def _row(package, test, reference, mark=None, file="ignored-tests/x.txt",
@@ -41,12 +43,37 @@ class Aggregate(unittest.TestCase):
 
 
 class Inventory(unittest.TestCase):
+    def test_counts_from_a_known_fixture(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test_alpha_parity.py").write_text("", encoding="utf-8")
+            (root / "test_beta_parity.py").write_text("", encoding="utf-8")
+            (root / "gamma_corpus.py").write_text("", encoding="utf-8")
+            inv = inventory_harnesses(root)
+        self.assertEqual(inv["parity_count"], 2)
+        self.assertEqual(inv["corpus_count"], 1)
+        self.assertEqual(inv["parity_topics"], ["alpha", "beta"])
+        self.assertEqual(inv["corpus_topics"], ["gamma"])
+
     def test_counts_real_harnesses_and_corpus_scripts(self):
         inv = inventory_harnesses()
         self.assertGreater(inv["parity_count"], 500)
         self.assertGreater(inv["corpus_count"], 50)
         # A known harness topic is present, stripped of its filename suffix.
         self.assertIn("redstone", inv["parity_topics"])
+
+
+class NormalizeMarks(unittest.TestCase):
+    def test_none_mark_becomes_a_string_key(self):
+        self.assertEqual(normalize_marks({"daily": 3, None: 2}),
+                         {"daily": 3, "known_failure": 2})
+
+    def test_json_dumps_mixed_marks_without_error(self):
+        import json as _json
+        # The exact failure mode: sort_keys over mixed None/str keys.
+        out = _json.dumps({"by_mark": normalize_marks({"daily": 3, None: 2})},
+                          sort_keys=True)
+        self.assertIn("known_failure", out)
 
 
 class Render(unittest.TestCase):
@@ -76,18 +103,38 @@ class Main(unittest.TestCase):
             code = main(argv)
         return code, out.getvalue()
 
+    def _run_with_dir(self, argv, tools_dir):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(argv, tools_dir=tools_dir)
+        return code, out.getvalue()
+
     def test_text_runs_and_exits_zero(self):
         code, out = self._run(["--top", "3", "--packages", "3"])
         self.assertEqual(code, 0)
         self.assertIn("Parity health summary", out)
         self.assertIn("Hotspots", out)
 
+    def test_json_harness_counts_are_literal_from_a_fixture(self):
+        # Independent expected values: a temp tools dir with known filenames,
+        # not derived from the discovery function's own output.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test_one_parity.py").write_text("", encoding="utf-8")
+            (root / "two_corpus.py").write_text("", encoding="utf-8")
+            code, out = self._run_with_dir(["--json"], root)
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["harnesses"]["parity_count"], 1)
+        self.assertEqual(data["harnesses"]["corpus_count"], 1)
+        # by_mark keys are strings even with mixed marks.
+        self.assertTrue(all(isinstance(k, str)
+                            for k in data["ignored"]["by_mark"]))
+
     def test_json_is_valid(self):
         code, out = self._run(["--json"])
         self.assertEqual(code, 0)
         data = json.loads(out)
-        self.assertEqual(data["harnesses"]["parity_count"],
-                         inventory_harnesses()["parity_count"])
         self.assertGreater(data["ignored"]["total_rows"], 0)
         self.assertIn("by_mark", data["ignored"])
         self.assertIn("hotspots", data["ignored"])
