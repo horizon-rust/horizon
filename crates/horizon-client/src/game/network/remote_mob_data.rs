@@ -169,7 +169,7 @@ pub(super) fn apply(
             // Pig.DATA_BOOST_TIME and Strider.DATA_BOOST_TIME (the first entry
             // after AgeableMob's two; the variant and DATA_SUFFOCATING are 19).
             // ItemBasedSteering.onSynced: boosting starts, boostTime is 0, and
-            // the total is this int (140 to 980 from boost()).
+            // the total is this int (140 to 700 from boost()).
             (Species::Pig | Species::Strider, 18, Value::Int(total)) => {
                 m.extra.counter = 0;
                 m.extra.counter2 = *total;
@@ -2015,7 +2015,7 @@ mod tests {
         )
         .loop_context(LoopSide::Client, []);
 
-        // ItemBasedSteering: nextInt(841) + 140, and 1.15 in boostFactor.
+        // ItemBasedSteering: 140 is the shortest boost, and 1.15 in boostFactor.
         const TOTAL: i32 = 140;
         const FACTOR: f32 = 1.15;
         for (kind, steer) in [
