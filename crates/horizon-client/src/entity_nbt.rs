@@ -5740,6 +5740,26 @@ mod loaded_rotation_tests {
 
     /// vanilla 26.3's values (the parity rows): yaw `% 360`, pitch `% 360` clamped to +-90.
     #[test]
+    fn oversized_entity_vectors_keep_the_first_components() {
+        let vector = |values: &[f64]| {
+            Tag::List(
+                values
+                    .iter()
+                    .map(|value| Tag::Double(value.to_bits()))
+                    .collect(),
+            )
+        };
+        let tag = Tag::compound([
+            ("Pos", vector(&[1.0, 2.0, 3.0, 4.0])),
+            ("Motion", vector(&[5.0, 6.0, 7.0, 8.0])),
+            ("Rotation", vector(&[90.0, 45.0, 180.0])),
+        ]);
+        assert_eq!(position(&tag), Some(Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(motion(&tag), Vec3::new(5.0, 6.0, 7.0));
+        assert_eq!(rotation(&tag), [90.0, 45.0]);
+    }
+
+    #[test]
     fn a_saved_rotation_loads_like_vanilla() {
         assert_eq!(loaded_rotation(&tag(400.0, 100.0)), [40.0, 90.0]);
         assert_eq!(loaded_rotation(&tag(270.0, 370.0)), [270.0, 10.0]);
