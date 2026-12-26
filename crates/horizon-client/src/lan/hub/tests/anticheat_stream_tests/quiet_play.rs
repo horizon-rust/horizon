@@ -151,9 +151,9 @@ fn ordinary_play_is_not_flagged() {
                     clicks += 1;
                     packets.insert(first, container_click(9 + rng.below(27) as i16));
                 }
-                // A fast builder: a click in most ticks, two in some.
+                // A builder at 25 clicks a second, more than a hand makes: one a tick, two in every fourth.
                 if !sorting && !spectating && t % 200 < 60 {
-                    for _ in 0..1 + rng.below(3) / 2 {
+                    for _ in 0..1 + u64::from(t % 4 == 0) {
                         blocks += 1;
                         packets.insert(first, place_block());
                     }

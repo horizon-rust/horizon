@@ -112,7 +112,7 @@ impl Game<'_> {
         &mut self,
         conn: u32,
         pos: [i32; 3],
-        before: BlockStateId,
+        before: crate::game::BlockStateId,
         at_once: bool,
     ) {
         if self.res.facts().is_air(before) || self.world.block(pos[0], pos[1], pos[2]) == before {
