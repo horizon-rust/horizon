@@ -51,7 +51,6 @@ def gui_pointer_source():
         # Only the OS position type is supplied by the fixture.
         r"""
 extern crate self as winit;
-extern crate self as horizon_client;
 pub mod dpi {
     #[derive(Clone, Copy)]
     pub struct PhysicalPosition<T> { pub x: T, pub y: T }
@@ -91,6 +90,7 @@ class WorldInputCaptureTests(unittest.TestCase):
         mouse = (ROOT / "crates/horizon-client-input/src/mouse.rs").read_text(encoding="utf-8")
         fixture = r'''
 use std::cell::Cell;
+extern crate self as horizon_client;
 #[derive(Clone, Copy, PartialEq)]
 enum Screen { Playing, Paused, Inventory, Chat, Mod }
 #[derive(Default)]
