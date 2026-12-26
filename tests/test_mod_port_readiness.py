@@ -20,6 +20,7 @@ from tools.mod_port_readiness import (
     scan_jar,
     scan_symbols,
     suggest_for_gap,
+    _strip_prose,
 )
 
 import zipfile
@@ -253,6 +254,23 @@ class Check(unittest.TestCase):
         hi, hi2 = self._indexes()
         self.assertEqual(check("SubscribeEvent", hi, hi2).status, "n/a")
 
+    def test_auto_mode_ignores_ordinary_dotted_references(self):
+        hi, hi2 = self._indexes()
+        # In auto-discovery a dotted reference is an ordinary member use.
+        self.assertEqual(check("ItemStack.EMPTY", hi, hi2, auto=True).status, "n/a")
+        self.assertEqual(check("Component.literal", hi, hi2, auto=True).status, "n/a")
+        self.assertEqual(check("LivingEntity.doHurt", hi, hi2, auto=True).status, "n/a")
+
+    def test_auto_mode_still_flags_unknown_events(self):
+        hi, hi2 = self._indexes()
+        self.assertEqual(check("SomeUnknownEvent", hi, hi2, auto=True).status, "gap")
+
+    def test_explicit_symbols_keep_the_strict_gap(self):
+        hi, hi2 = self._indexes()
+        # Explicit --symbols deliberately checks an unknown dotted name.
+        self.assertEqual(check("ItemStack.EMPTY", hi, hi2).status, "gap")
+        self.assertEqual(check("LivingEntity.doHurt", hi, hi2).status, "gap")
+
 
 class ScanSymbols(unittest.TestCase):
     def test_collects_distinct_symbols_from_a_tree(self):
@@ -286,6 +304,37 @@ class ScanSymbols(unittest.TestCase):
         self.assertTrue(any(p.endswith("b.java") for p in skipped))
 
 
+class StripProse(unittest.TestCase):
+    def test_excludes_hook_names_from_comments_and_strings(self):
+        source = (
+            "// AnimalTameEvent is the old hook, now removed.\n"
+            'String s = "LivingDropsEvent in a string";\n'
+            "EntityTickEvent e;\n"
+        )
+        stripped = _strip_prose(source, ".java")
+        self.assertIn("EntityTickEvent", stripped)
+        self.assertNotIn("AnimalTameEvent", stripped)
+        self.assertNotIn("LivingDropsEvent", stripped)
+
+    def test_keeps_real_references_and_rstrips_only_prose(self):
+        source = "fn f(x: LivingEntity) { let e = AnimalTameEvent; }\n"
+        stripped = _strip_prose(source, ".rs")
+        self.assertIn("LivingEntity", stripped)
+        self.assertIn("AnimalTameEvent", stripped)
+
+    def test_scan_symbols_excludes_prose(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.java").write_text(
+                "// AnimalTameEvent removed\n"
+                'String s = "LivingDropsEvent";\n'
+                "EntityTickEvent e;\n", encoding="utf-8")
+            symbols, _ = scan_symbols(root)
+        self.assertIn("EntityTickEvent", symbols)
+        self.assertNotIn("AnimalTameEvent", symbols)
+        self.assertNotIn("LivingDropsEvent", symbols)
+
+
 class ScanJar(unittest.TestCase):
     def _jar(self, path, classes):
         """Write a jar of fake .class files whose constant pools hold the
@@ -313,6 +362,20 @@ class ScanJar(unittest.TestCase):
         self.assertIn("AnimalTameEvent", symbols)
         self.assertIn("ItemStack", symbols)
         self.assertIn("SubscribeEvent", symbols)
+
+    def test_jar_keeps_inner_class_names_together(self):
+        with TemporaryDirectory() as tmp:
+            jar = Path(tmp) / "mod.jar"
+            self._jar(jar, {
+                "com/example/Outer.class": [
+                    "net/minecraft/Foo$Bar", "net/minecraft/OuterClass",
+                ],
+            })
+            symbols = scan_jar(jar)
+        self.assertIn("Foo$Bar", symbols)
+        self.assertIn("OuterClass", symbols)
+        # The inner class is not split into a spurious `Bar`.
+        self.assertNotIn("Bar", symbols)
 
     def test_jar_scan_feeds_the_checker(self):
         with TemporaryDirectory() as tmp:

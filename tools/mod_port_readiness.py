@@ -36,11 +36,20 @@ Usage:
                                                                    # the hook/method to use
 
 `--symbols` takes one symbol per line: a hook/event counterpart name, a host
-method name, or `Class.method`. `--mod` scans a directory of mod source for
-hook/event symbol references (Java/Kotlin/Rust); `--jar` scans a mod's
-compiled `.jar` for the class and event references its constant pool holds.
-Host method names are snake_case, so check those with `--symbols` rather than
-the source or jar scan.
+method name, or `Class.method`, and checks each explicitly (an unknown dotted
+name is a gap). `--mod` scans a directory of mod source for hook/event symbol
+references (Java/Kotlin/Rust); `--jar` scans a mod's compiled `.jar` for the
+class and event references its constant pool holds. The source scan drops
+comments and string/char literals so a hook name mentioned only in prose is not
+a reference.
+
+`--mod` and `--jar` discover symbols heuristically, so only an event class
+(`*Event`) is treated as an unambiguous hook need; an ordinary dotted
+reference (a vanilla field, factory call or method call such as
+`ItemStack.EMPTY`) is reported `n/a`, not a gap. Extension-hook `Class.method`
+needs are deliberate and are checked precisely with `--symbols`. Host method
+names are snake_case, so check those with `--symbols` rather than the source or
+jar scan.
 """
 
 from __future__ import annotations
@@ -381,6 +390,9 @@ def scan_symbols(root: Path) -> tuple[set[str], list[str]]:
         except OSError:
             skipped.append(str(path))
             continue
+        # Drop comments and string/char literals so prose (a hook name mentioned
+        # only in a comment or string) is not treated as a real reference.
+        text = _strip_prose(text, path.suffix)
         for match in _SYMBOL_RE.finditer(text):
             symbol = match.group(1)
             head = symbol.split(".")[0]
@@ -392,7 +404,80 @@ def scan_symbols(root: Path) -> tuple[set[str], list[str]]:
 
 # A class reference in a jar's constant pool: a fully-qualified name with `/`
 # separators (Java's internal form), e.g. `net/neoforged/.../AnimalTameEvent`.
-_JAR_SYMBOL_RE = re.compile(rb"[A-Za-z][A-Za-z0-9_/]{2,}")
+# `$` joins inner classes (`Outer$Inner`) so they are not split into two names.
+_JAR_SYMBOL_RE = re.compile(rb"[A-Za-z][A-Za-z0-9_/$]{2,}")
+
+
+def _strip_prose(text: str, suffix: str = "") -> str:
+    r"""Remove comments and string/char literals, leaving identifier text.
+
+    Automatic discovery must see real references, not prose: a hook name that
+    appears only inside a comment or a string is not a dependency. A single
+    pass keeps the rules from misleading each other (a `//` inside a string, a
+    `"` inside a comment). Handles `//` and `/* */` comments, `"..."` strings,
+    `'x'`/`'\x'` char literals, and Rust raw strings `r"..."`/`r#"..."#`. For
+    `.toml` it also drops `#` line comments. Char literals are matched as a
+    single character so Rust lifetimes (`'a`) are left intact.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        # Line comment.
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            out.append(" ")
+            continue
+        # Block comment.
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            out.append(" ")
+            continue
+        # Raw string: r"...", r#"..."#, r##"..."##
+        if c == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            k = i + 1
+            hashes = 0
+            while k < n and text[k] == "#":
+                hashes += 1
+                k += 1
+            if k < n and text[k] == '"':
+                end = text.find('"' + "#" * hashes, k + 1)
+                i = n if end < 0 else end + 1 + hashes
+                out.append('""')
+                continue
+        # Double-quoted string.
+        if c == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append('""')
+            continue
+        # Char literal: a single char with an optional escape; leaves lifetimes.
+        if c == "'":
+            nxt = i + 1
+            if nxt < n and text[nxt] == "\\":
+                close = nxt + 2
+            else:
+                close = nxt + 1
+            if close < n and text[close] == "'":
+                i = close + 1
+                out.append("''")
+                continue
+        out.append(c)
+        i += 1
+    stripped = "".join(out)
+    if suffix == ".toml":
+        stripped = re.sub(r"(?m)^\s*#.*$", " ", stripped)
+    return stripped
 
 
 def scan_jar(path: Path) -> set[str]:
@@ -439,7 +524,7 @@ class Verdict:
 
 
 def check(symbol: str, hook_index: dict[str, list[Hook]],
-          host_index: dict[str, list[HostMethod]]) -> Verdict:
+          host_index: dict[str, list[HostMethod]], auto: bool = False) -> Verdict:
     """Classify one symbol against the hook and host catalogs.
 
     Hooks are matched first (a counterpart name or event class). A symbol that
@@ -453,6 +538,13 @@ def check(symbol: str, hook_index: dict[str, list[Hook]],
       covered methods) with no counterpart, and not a host method.
     - `n/a`: a bare class that is not an event and has no methods under it in
       the catalog, or a loader annotation: a vanilla/loader type, not a hook.
+
+    `auto=True` is used for discovered symbols (scanned sources or jars). There
+    only an event class (`*Event`) is an unambiguous hook need: a dotted
+    reference is an ordinary member use (a vanilla field, factory call or method
+    call, e.g. `ItemStack.EMPTY` or `Component.literal`) and is reported `n/a`
+    rather than as a gap. Extension-hook `Class.method` needs are deliberate and
+    are checked precisely with `--symbols`, which keeps the strict behavior.
     """
     symbol = symbol.strip()
     if symbol in hook_index:
@@ -468,6 +560,11 @@ def check(symbol: str, hook_index: dict[str, list[Hook]],
 
     if symbol in host_index:
         return Verdict(symbol, "available", methods=host_index[symbol], surface="host")
+
+    # In auto-discovery only an event class is an unambiguous hook need; a
+    # dotted reference is an ordinary member use, not a gap.
+    if auto and not is_event:
+        return Verdict(symbol, "n/a", surface="hook")
 
     # A bare event class with no exact hook: look for `Class.method` counterparts.
     methods = [
@@ -486,8 +583,10 @@ def check(symbol: str, hook_index: dict[str, list[Hook]],
 
 
 def check_all(symbols, hook_index: dict[str, list[Hook]],
-              host_index: dict[str, list[HostMethod]]) -> list[Verdict]:
-    return [check(symbol, hook_index, host_index) for symbol in sorted(symbols)]
+              host_index: dict[str, list[HostMethod]], auto: bool = False
+              ) -> list[Verdict]:
+    return [check(symbol, hook_index, host_index, auto=auto)
+            for symbol in sorted(symbols)]
 
 
 def suggest_for_gap(symbol: str, hook_index: dict[str, list[Hook]],
@@ -701,7 +800,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.jar:
         symbols = scan_jar(Path(args.jar))
 
-    verdicts = check_all(symbols, hook_index, host_index)
+    # --mod and --jar discover symbols heuristically, so only recognized
+    # event/hook APIs count as hook needs; --symbols is an explicit list.
+    auto = args.mod or args.jar
+    verdicts = check_all(symbols, hook_index, host_index, auto=auto)
 
     if args.json:
         print(json.dumps(
