@@ -9161,6 +9161,8 @@ impl Game<'_> {
                 force: false,
             });
         }
+        // For PlayerInteractTrigger below: a mod's drops hook may take the mob away before it.
+        let target = (!fed_mob_left && held.is_some()).then(|| self.mob_entity(&self.mobs[index]));
         // Turtle.ageBoundaryReached: food that finishes a baby's growth.
         if baby_turtle && !self.mobs[index].is_baby() {
             self.handle_mob_events(vec![MobEvent::GiftLoot {
@@ -9297,9 +9299,8 @@ impl Game<'_> {
             }
         }
         // PlayerInteractTrigger: the item used on the mob, once the interaction took.
-        if !fed_mob_left && let Some(stack) = &held {
-            let target = self.mob_entity(&self.mobs[index]);
-            self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
+        if let (Some(stack), Some(target)) = (&held, &target) {
+            self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, target);
         }
         Ok(true)
     }
