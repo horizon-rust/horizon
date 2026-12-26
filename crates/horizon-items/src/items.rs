@@ -2626,7 +2626,7 @@ pub fn int_provider_with(
                 return None;
             }
             let total = i32::try_from(total).ok()?;
-            let mut pick = u64::try_from(random.next_int_bound(total)?).ok()?;
+            let mut pick = u64::try_from(random.next_int_bound(total).ok()?).ok()?;
             let chosen = entries.iter().find(|entry| {
                 let weight = weight(entry);
                 if pick < weight {
