@@ -1,6 +1,6 @@
 //! Lighting a pregeneration's chunks four at a time: a light job reads and floods a ring of chunks
 //! around those it lights, sixteen chunks for a two by two square but nine for one alone.
-use super::{AFTER_PLAYERS, Job, Streaming};
+use super::{AFTER_PLAYERS, Job, Queued, Streaming};
 use crate::{
     light::{LightScratch, LightTables, light_chunks_with_scratch},
     mesher::borrow,
@@ -37,6 +37,19 @@ impl Lighting {
 /// The columns of the square that starts at (`x`, `z`), in the order its light comes back.
 fn square_of(x: i32, z: i32) -> [(i32, i32); 4] {
     [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)]
+}
+
+impl Queued {
+    /// The columns the job is for: all four of a square, so that it runs as early as the nearest
+    /// one needs and stays queued while one of them is loaded.
+    pub(super) fn columns(&self) -> impl Iterator<Item = (i32, i32)> {
+        let four: &[_] = match &self.job {
+            Job::LightFour(columns, ..) => columns,
+            _ => &[],
+        };
+        let one = self.at.filter(|_| four.is_empty());
+        one.into_iter().chain(four.iter().map(|column| column.0))
+    }
 }
 
 impl Streaming {

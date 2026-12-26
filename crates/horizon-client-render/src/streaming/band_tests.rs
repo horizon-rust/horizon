@@ -397,6 +397,8 @@ fn squares_and_single_columns_share_the_room_for_light() {
     for workers in 1..=3 {
         let generator = Arc::new(NotingGenerator::default());
         let mut streaming = streamer(&generator, workers);
+        // The pool may have fewer threads than asked for (`HORIZON_JOB_THREADS`).
+        let workers = streaming.workers;
         let mut world = World::new(BlockStateId(0), 0);
         // Squares start at even columns: the band's outermost ones have only half of theirs.
         let band = Band {
