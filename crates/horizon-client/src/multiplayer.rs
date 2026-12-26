@@ -511,6 +511,13 @@ fn update_servers(
     true
 }
 
+fn save_failure_message() -> String {
+    crate::lang::get_or(
+        "horizon.multiplayer.save_failed",
+        "Couldn't read or save the server list",
+    )
+}
+
 /// Save the list after a move or delete, keeping the icons pings stored in
 /// servers.dat since it was loaded, and the Code of Conduct accepted on a server.
 fn save_servers(file: &Path, servers: &mut [ServerEntry]) -> bool {
@@ -895,7 +902,10 @@ impl Screen {
             Ok(list) => (list.shown, false),
             Err(error) => {
                 log::warn!("Horizon: could not read {}: {error}", file.display());
-                (Vec::new(), true)
+                // ServerList.load tolerates individual unreadable rows. Keep its
+                // readable rows visible while retaining the error so the player
+                // knows that a later save still needs attention.
+                (servers::load(&file), true)
             }
         };
         let pings: Pings = Arc::default();
@@ -1342,15 +1352,7 @@ impl Screen {
                     true,
                 );
                 if *save_error {
-                    centered(
-                        batch,
-                        &crate::lang::get_or(
-                            "selectServer.saveFailed",
-                            "Couldn't read or save the server list",
-                        ),
-                        34.0,
-                        crate::text::RED,
-                    );
+                    centered(batch, &save_failure_message(), 34.0, crate::text::RED);
                 }
                 let games = lan.games();
                 let (top, bottom, left) = list_area(w, h);
@@ -1644,15 +1646,7 @@ impl Screen {
                     u32::MAX,
                 );
                 if *save_error {
-                    centered(
-                        batch,
-                        &crate::lang::get_or(
-                            "selectServer.saveFailed",
-                            "Couldn't save the server list",
-                        ),
-                        34.0,
-                        crate::text::RED,
-                    );
+                    centered(batch, &save_failure_message(), 34.0, crate::text::RED);
                 }
                 // ManageServerScreen: labels at 53 and 94, boxes at 66 and 106.
                 Self::field(
@@ -1860,6 +1854,7 @@ impl Screen {
         if to < servers.len() {
             if swap_servers(saves, servers, k, to) {
                 *selected = Some(to);
+                *save_error = false;
             } else {
                 *save_error = true;
             }
@@ -1958,6 +1953,9 @@ impl Screen {
                     let removed = servers.remove(i);
                     if save_servers(&servers_file(saves), servers) {
                         *selected = None;
+                        if let Self::List { save_error, .. } = &mut list {
+                            *save_error = false;
+                        }
                     } else {
                         servers.insert(i, removed);
                         if let Self::List { save_error, .. } = &mut list {
@@ -2013,6 +2011,7 @@ impl Screen {
                     if let Some(to) = to {
                         if swap_servers(saves, servers, k, to) {
                             *selected = Some(to);
+                            *save_error = false;
                         } else {
                             *save_error = true;
                         }
@@ -2209,7 +2208,10 @@ impl Screen {
                 // A LAN game has no place to move to.
                 let to = if up { k.checked_sub(1) } else { Some(k + 1) };
                 match to.filter(|&to| k < servers.len() && to < servers.len()) {
-                    Some(to) if swap_servers(saves, servers, k, to) => Some(to),
+                    Some(to) if swap_servers(saves, servers, k, to) => {
+                        *save_error = false;
+                        Some(to)
+                    }
                     Some(_) => {
                         *save_error = true;
                         Some(k)
@@ -2298,9 +2300,8 @@ impl Screen {
         } = self
         {
             scroll.release();
-            if held.take().is_some_and(|h| h.moved) && !save_servers(&servers_file(saves), servers)
-            {
-                *save_error = true;
+            if held.take().is_some_and(|h| h.moved) {
+                *save_error = !save_servers(&servers_file(saves), servers);
             }
         }
     }
@@ -2658,6 +2659,48 @@ mod tests {
         }
     }
 
+    fn server_file_bytes(rows: &[(&str, &str)], broken_row: bool) -> Vec<u8> {
+        let mut entries: Vec<_> = rows
+            .iter()
+            .map(|(name, ip)| {
+                horizon_core::nbt::Tag::compound([
+                    ("name", horizon_core::nbt::Tag::String((*name).into())),
+                    ("ip", horizon_core::nbt::Tag::String((*ip).into())),
+                ])
+            })
+            .collect();
+        if broken_row {
+            entries.push(horizon_core::nbt::Tag::compound([(
+                "name",
+                horizon_core::nbt::Tag::String("Unreadable".into()),
+            )]));
+        }
+        horizon_core::nbt::write_named(
+            &horizon_core::nbt::NamedTag {
+                name: "".into(),
+                tag: horizon_core::nbt::Tag::compound([(
+                    "servers",
+                    horizon_core::nbt::Tag::List(entries),
+                )]),
+            },
+            horizon_core::nbt::Limits::default(),
+        )
+        .unwrap()
+    }
+
+    fn server_list_with_save_error() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("player/saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        let file = servers_file(&saves);
+        std::fs::write(
+            &file,
+            server_file_bytes(&[("a", "a.example"), ("b", "b.example")], true),
+        )
+        .unwrap();
+        (dir, saves, file)
+    }
+
     #[test]
     fn servers_dat_is_beside_saves_or_in_the_player_dir() {
         let saves = Path::new("/games/shared/saves");
@@ -3008,6 +3051,106 @@ mod tests {
             [0.0, 169.0, 270.0, 11.0]
         );
         assert!(clip(bottom, (1.0, 180.0)).unwrap().mouse.is_none());
+    }
+
+    #[test]
+    fn server_list_keeps_readable_rows_when_one_row_is_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("player/saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        let file = servers_file(&saves);
+        let original = server_file_bytes(&[("Readable", "readable.example")], true);
+        std::fs::write(&file, &original).unwrap();
+
+        let screen = Screen::list(&saves);
+        assert!(matches!(
+            &screen,
+            Screen::List {
+                save_error: true,
+                servers,
+                ..
+            } if servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>() == ["Readable"]
+        ));
+        assert_eq!(std::fs::read(file).unwrap(), original);
+    }
+
+    #[test]
+    fn server_list_clears_save_error_after_successful_move_drag_shift_and_delete() {
+        let (_dir, saves, file) = server_list_with_save_error();
+        let mut screen = Screen::list(&saves);
+        std::fs::write(
+            &file,
+            server_file_bytes(&[("a", "a.example"), ("b", "b.example")], false),
+        )
+        .unwrap();
+        if let Screen::List { selected, .. } = &mut screen {
+            *selected = Some(0);
+        }
+        assert!(screen.move_selected(true, &saves));
+        assert!(matches!(
+            &screen,
+            Screen::List {
+                save_error: false,
+                ..
+            }
+        ));
+
+        let (_dir, saves, file) = server_list_with_save_error();
+        let mut screen = Screen::list(&saves);
+        std::fs::write(
+            &file,
+            server_file_bytes(&[("a", "a.example"), ("b", "b.example")], false),
+        )
+        .unwrap();
+        if let Screen::List { selected, .. } = &mut screen {
+            *selected = Some(0);
+        }
+        assert!(screen.arrow(false, true, (427.0, 240.0), &saves));
+        assert!(matches!(
+            &screen,
+            Screen::List {
+                save_error: false,
+                ..
+            }
+        ));
+
+        let (_dir, saves, file) = server_list_with_save_error();
+        let mut screen = Screen::list(&saves);
+        std::fs::write(
+            &file,
+            server_file_bytes(&[("a", "a.example"), ("b", "b.example")], false),
+        )
+        .unwrap();
+        screen.click(None, 130.0, 47.0, (427.0, 240.0), &saves);
+        screen.drag(83.0, (427.0, 240.0));
+        screen.release(&saves);
+        assert!(matches!(
+            &screen,
+            Screen::List {
+                save_error: false,
+                ..
+            }
+        ));
+
+        let (_dir, saves, file) = server_list_with_save_error();
+        let mut screen = Screen::list(&saves);
+        std::fs::write(
+            &file,
+            server_file_bytes(&[("a", "a.example"), ("b", "b.example")], false),
+        )
+        .unwrap();
+        if let Screen::List { selected, .. } = &mut screen {
+            *selected = Some(1);
+        }
+        click(&mut screen, Some(44), 0.0, 0.0, (427.0, 240.0), &saves);
+        click(&mut screen, Some(58), 0.0, 0.0, (427.0, 240.0), &saves);
+        assert!(matches!(
+            &screen,
+            Screen::List {
+                save_error: false,
+                ..
+            }
+        ));
     }
 
     #[test]
