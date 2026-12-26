@@ -389,8 +389,92 @@ def uuid_arg(n):
     return '{u%d}' % n
 
 
+def passenger_tree(rng, seed):
+    """Mount a two-rider tree, save it, reload it and remount one rider."""
+    kinds = ['minecart', 'oak_boat', 'pig', 'villager']
+    steps = []
+    for n in rng.sample(range(len(kinds)), len(kinds)):
+        kind = kinds[n]
+        nbt = dict(MOVABLE[kind]) if kind in MOVABLE else {'NoAI': '1b', 'PersistenceRequired': '1b'}
+        steps.append({'k': 'summon', 'type': kind, 'n': n, 'at': [7.5 + 2 * n, 0, 7.5],
+                      'nbt': nbt, 'setup': True})
+    for rider in (2, 3):
+        steps.append({'k': 'cmd', 'cmd': f'/ride {uuid_arg(rider)} mount {uuid_arg(0)}',
+                      'at': [], 'uuids': True, 'setup': True})
+    for phase in ('mounted', 'reloaded'):
+        if phase == 'reloaded':
+            steps.append({'k': 'reload'})
+        for index in range(2):
+            steps.append({'k': 'read_entity', 'n': 0, 'path': f'Passengers[{index}].UUID',
+                          'subject': f'{phase} seat {index}'})
+        for n in (2, 3):
+            steps.append({'k': 'read_entity', 'n': n, 'path': 'Pos',
+                          'subject': f'{phase} rider {n}'})
+    steps += [
+        {'k': 'cmd', 'cmd': f'/ride {uuid_arg(3)} dismount', 'at': [], 'uuids': True},
+        {'k': 'cmd', 'cmd': f'/ride {uuid_arg(3)} mount {uuid_arg(1)}',
+         'at': [], 'uuids': True},
+        {'k': 'read_entity', 'n': 0, 'path': 'Passengers', 'subject': 'root after remount'},
+        {'k': 'read_entity', 'n': 1, 'path': 'Passengers[0].UUID', 'subject': 'second vehicle seat'},
+    ]
+    return {'family': 'passenger_tree', 'seed': seed, 'steps': steps}
+
+
+def vector_lengths(rng, seed):
+    """Load short, exact and oversized vector lists before and after a reload."""
+    motions = ['[0.1d,0.2d]', '[0.3d,0.4d,0.5d]', '[0.6d,0.7d,0.8d,0.9d]']
+    steps = []
+    for n, motion in enumerate(rng.sample(motions, len(motions))):
+        steps.append({'k': 'summon', 'type': 'pig', 'n': n, 'at': [7.5 + 2 * n, 0, 7.5],
+                      'nbt': {'NoAI': '1b', 'PersistenceRequired': '1b', 'NoGravity': '1b',
+                              'Motion': motion}, 'setup': True})
+    for phase in ('live', 'reloaded'):
+        if phase == 'reloaded':
+            steps.append({'k': 'reload'})
+        for n in range(3):
+            steps.append({'k': 'read_entity', 'n': n, 'path': 'Motion',
+                          'subject': f'{phase} vector {n}'})
+    return {'family': 'vector_lengths', 'seed': seed, 'steps': steps}
+
+
+def block_chain(rng, seed):
+    """Place a hopper over a chest, break the chain, then grow and break a crop."""
+    base = [7, 0, 7]
+    chest = [7, 1, 7]
+    hopper = [7, 2, 7]
+    crop = [10, 1, 7]
+    steps = [
+        {'k': 'block', 'block': 'stone', 'at': base},
+        {'k': 'block', 'block': 'water', 'at': [11, 1, 7]},
+        {'k': 'block', 'block': 'farmland', 'at': [10, 0, 7]},
+        parity_fuzz_player.give('weapon.mainhand', 'chest'),
+        {'k': 'tick', 'n': 3}, {'k': 'sync'},
+        {'k': 'use', 'at': base, 'face': 1, 'cursor': [0.5, 1.0, 0.5]},
+        parity_fuzz_player.give('weapon.mainhand', 'hopper'),
+        {'k': 'use', 'at': chest, 'face': 1, 'cursor': [0.5, 1.0, 0.5]},
+        {'k': 'cmd', 'cmd': f'/item replace block {chest[0]} {chest[1]} {chest[2]} container.0 with iron_ingot 8',
+         'at': []},
+        {'k': 'tick', 'n': 8},
+        {'k': 'read_block', 'at': chest, 'path': 'Items', 'subject': 'hopper chest'},
+        {'k': 'read_block', 'at': hopper, 'path': 'Items', 'subject': 'hopper above'},
+        {'k': 'break', 'at': hopper},
+        {'k': 'read_near', 'type': 'item', 'at': hopper, 'subject': 'broken hopper drops'},
+        {'k': 'break', 'at': chest},
+        {'k': 'read_near', 'type': 'item', 'at': chest, 'subject': 'broken chest drops'},
+        parity_fuzz_player.give('weapon.mainhand', 'wheat_seeds', 8),
+        {'k': 'use', 'at': [10, 0, 7], 'face': 1, 'cursor': [0.5, 1.0, 0.5]},
+        {'k': 'tick', 'n': 40},
+        {'k': 'read_block', 'at': crop, 'subject': 'grown crop'},
+        {'k': 'break', 'at': crop},
+        {'k': 'read_near', 'type': 'item', 'at': crop, 'subject': 'crop drops'},
+    ]
+    return {'family': 'block_chain', 'seed': seed, 'player_at': [7.5, 0, 4.5],
+            'look': [0, 30], 'steps': steps}
+
+
 FAMILIES = {'persist': persist, 'spawn': spawn, 'shulker': shulker, 'retype': retype,
-            'freeze': freeze, 'ride': ride,
+            'freeze': freeze, 'ride': ride, 'passenger_tree': passenger_tree,
+            'vector_lengths': vector_lengths, 'block_chain': block_chain,
             'items': parity_fuzz_data.items, 'blockdata': parity_fuzz_data.blockdata,
             'commands': parity_fuzz_commands.commands, 'player': parity_fuzz_player.player}
 
