@@ -58,6 +58,13 @@ def cases(cmd, setup):
     ops += modified('bundle[bundle_contents=[{id:"stone",count:9}]]', 'type:"minecraft:modify_contents",'
                     'component:"minecraft:bundle_contents",modifier:{type:"minecraft:set_count",count:4}',
                     (component('bundle_contents', '[0].count'), 4))
+    # A condition inside another function sees the command's entity and place.
+    this = 'type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:entity_type":"minecraft:%s"}'
+    here = 'type:"minecraft:location_check",predicate:{position:{y:{min:%d}}}'
+    for condition, count in [(this % 'player', 4), (this % 'pig', 9), (here % -64, 4), (here % 9999, 9)]:
+        ops += modified('bundle[bundle_contents=[{id:"stone",count:9}]]', 'type:"minecraft:modify_contents",'
+                        'component:"minecraft:bundle_contents",modifier:{type:"minecraft:set_count",count:4,'
+                        f'condition:{{{condition}}}}}', (component('bundle_contents', '[0].count'), count))
     ops += modified('chest', 'type:"minecraft:set_loot_table",loot_table_id:"minecraft:chests/igloo_chest",'
                     'block_entity_type:"minecraft:chest",seed:5', (component('container_loot', '.seed'), 5))
     # A condition that fails keeps the item, a list runs in order, and an empty slot stays empty.

@@ -1726,16 +1726,16 @@ impl Game<'_> {
                         );
                     }
                     "minecraft:discard" => stack.count = 0,
-                    // These read the tool, the block or the attacker, which a command
-                    // doesn't have (`LootContextParamSets.COMMAND`): vanilla refuses them.
-                    "minecraft:apply_bonus"
-                    | "minecraft:copy_state"
-                    | "minecraft:enchanted_count_increase" => {}
                     // Every other function is the one a loot table runs.
                     _ if stack.count > 0 => {
-                        self.items().run_modifier_function(m, &mut stack, rng);
+                        self.items()
+                            .run_modifier_function(m, &mut stack, rng, &|condition| {
+                                self.conditions_hold(condition, this, origin)
+                            });
+                        // A failed search keeps the input here too.
+                        let before = stack.clone();
                         if !self.search_loot_maps(&mut stack, Some(origin)) {
-                            return None;
+                            stack = before;
                         }
                     }
                     _ => {}

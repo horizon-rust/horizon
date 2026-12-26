@@ -16,6 +16,9 @@ fn item_modify_runs_the_functions_of_a_loot_table() {
         .unwrap();
     assert!(game.run_command("forceload add 0 0 15 15"));
     assert!(game.run_command("setblock 4 200 4 chest"));
+    // The commands below run as a player, which a dedicated server's own source is not.
+    game.options.dedicated = None;
+    crate::game::native_entity_refs::tests::bind_local_player(&mut game, 1, 99);
     let mut modified = |item: &str, function: &str| {
         for command in [
             format!("item replace block 4 200 4 container.0 with {item}"),
@@ -53,4 +56,18 @@ fn item_modify_runs_the_functions_of_a_loot_table() {
     let held = &bundle.data().unwrap().bundle_contents;
     assert_eq!(held.len(), 1);
     assert_eq!((&*held[0].item, held[0].count), ("minecraft:stone", 1));
+    // A condition inside another function sees who runs the command.
+    for (entity, want) in [("player", 4), ("pig", 9)] {
+        let bundle = modified(
+            "bundle[bundle_contents=[{id:\"stone\",count:9}]]",
+            &format!(
+                "{{type:\"modify_contents\",component:\"bundle_contents\",\
+                 modifier:{{type:\"set_count\",count:4,condition:{{\
+                 type:\"entity_properties\",entity:\"this\",\
+                 predicate:{{\"minecraft:entity_type\":\"minecraft:{entity}\"}}}}}}}}"
+            ),
+        );
+        let held = &bundle.data().unwrap().bundle_contents;
+        assert_eq!(held[0].count, want, "{entity}");
+    }
 }

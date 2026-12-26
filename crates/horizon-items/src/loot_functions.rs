@@ -140,12 +140,13 @@ impl Items {
     }
 
     /// The item function `f` run on `stack` as `/item modify` runs one: its `condition` already
-    /// tested, and nothing in its context to read. One that throws leaves `stack` as it was.
+    /// tested, and `holds` answering those inside it. One that throws leaves `stack` as it was.
     pub fn run_modifier_function<R: RandomSource>(
         &self,
         f: &Value,
         stack: &mut ItemStack,
         random: &mut R,
+        holds: &dyn Fn(&Value) -> bool,
     ) {
         let mut f = f.clone();
         if let Some(fields) = f.as_object_mut() {
@@ -153,7 +154,11 @@ impl Items {
         }
         let empty = horizon_world::chunk::BlockProperties::new();
         let mut after = stack.clone();
-        if !LootContext::new(self, "", &empty).modify(&f, &mut after, random) {
+        let ctx = LootContext {
+            command: Some(holds),
+            ..LootContext::new(self, "", &empty)
+        };
+        if !ctx.modify(&f, &mut after, random) {
             *stack = after;
         }
     }

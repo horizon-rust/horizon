@@ -190,8 +190,33 @@ fn a_function_runs_on_a_stack_without_a_table() {
         ),
     ] {
         let mut beef = ItemStack::new("minecraft:beef", 5);
-        items.run_modifier_function(&function, &mut beef, &mut LegacyRandom::new(1));
+        items.run_modifier_function(&function, &mut beef, &mut LegacyRandom::new(1), &|_| false);
         assert_eq!(Some(beef), stack(want), "{function}");
+    }
+}
+
+/// The command answers the conditions of a function inside another, and one that needs a tool
+/// does nothing there either.
+#[test]
+fn a_function_inside_a_commands_function_asks_the_command() {
+    let (items, _loot) = loaded("nested-modifier", "beef", json!([]));
+    let bonus = json!({"function": "minecraft:apply_bonus", "enchantment": "minecraft:fortune",
+        "formula": "minecraft:binomial_with_bonus_count",
+        "parameters": {"extra": 3, "probability": 1.0}});
+    let four = json!({"type": "minecraft:set_count", "count": 4,
+        "condition": {"type": "minecraft:entity_properties", "entity": "this"}});
+    for (modifier, holds, want) in [(&four, true, 4), (&four, false, 9), (&bonus, true, 9)] {
+        let mut bundle = ItemStack::new("minecraft:bundle", 1);
+        bundle.data_mut().bundle_contents = vec![ItemStack::new("minecraft:stone", 9)];
+        items.run_modifier_function(
+            &json!({"type": "minecraft:modify_contents",
+                "component": "minecraft:bundle_contents", "modifier": modifier}),
+            &mut bundle,
+            &mut LegacyRandom::new(1),
+            &|_| holds,
+        );
+        let count = bundle.data().unwrap().bundle_contents[0].count;
+        assert_eq!(count, want, "{modifier} {holds}");
     }
 }
 
