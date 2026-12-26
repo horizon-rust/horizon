@@ -7,6 +7,7 @@ horizon-client game::save_together::mob_riders::a_mob_on_a_mods_entity_that_is_n
 horizon-client game::save_together::mob_riders::a_mob_that_boarded_a_mods_entity_goes_to_its_record lib daily resources
 horizon-client game::save_together::mob_riders::a_mob_that_boarded_a_mods_entity_is_there_after_a_kill lib daily resources
 horizon-client game::save_together::mob_riders::a_mob_unloads_with_the_mods_entity_it_rides_wherever_it_is_itself lib daily resources
+horizon-client game::save_together::mob_riders::an_off_level_boat_or_cart_keeps_a_rider_when_the_riders_chunk_unloads lib daily resources
 horizon-client game::save_together::mob_riders::a_summon_with_a_live_uuid_on_a_mods_entity_is_refused_whole lib daily resources
 horizon-client game::save_together::mob_riders::mobs_summoned_on_a_mods_entity_stand_where_it_does_and_are_not_finalized lib daily resources
 horizon-client game::save_together::mob_riders::no_monster_is_summoned_on_a_mods_entity_in_peaceful lib daily resources
