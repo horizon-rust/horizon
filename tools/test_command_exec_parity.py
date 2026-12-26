@@ -216,13 +216,6 @@ def main():
     if args.loaded_fixture:
         for name in ['client_config.json', 'rust-client-config.json']:
             (build / name).unlink(missing_ok=True)
-    if args.prepare:
-        lab.prepare()
-    lock, jars, libraries = base.verify_artifacts()
-    oracle = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity/VanillaCommandExecOracle.java'
-    classes = build / 'classes'
-    classes.mkdir(exist_ok=True)
-    dependency_path = os.pathsep.join(map(str, libraries))
 
     def run(command, name, **kw):
         with (build / (name + '.log')).open('w', encoding='utf-8') as log:
@@ -535,6 +528,16 @@ def main():
         groups = [('setup', corpus_module.group_setup()),
                   *[(name, ops) for name, ops in json.loads(args.groups_file.read_text(encoding='utf-8'))]]
     script = assemble(groups, args.unsynced_randoms)
+    if not any(records(op) for op in script):
+        parser.error('no recorded operations in the selected script; check --only or --groups-file')
+    if args.prepare:
+        lab.prepare()
+    lock, jars, libraries = base.verify_artifacts()
+    oracle = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity/VanillaCommandExecOracle.java'
+    classes = build / 'classes'
+    classes.mkdir(exist_ok=True)
+    dependency_path = os.pathsep.join(map(str, libraries))
+
     # docs/parity-workflow.md "Randoms that repeat": both engines' unseeded randoms repeat for a script that syncs them.
     synced = any(op['op'] == 'sync_randoms' for op in script)
     script_path = build / 'script.jsonl'
@@ -778,7 +781,7 @@ ALWAYS_RECORDED_OPS = frozenset({
     'falling', 'destroy_progress', 'weather_state', 'chunk_ready',
     'server_distances', 'map_state', 'frame_map_state', 'light',
     'player_state', 'player_loop', 'mob_anger', 'mob_repellent', 'projectile_saved_type',
-    'raid_state', 'menu_state', 'craft_menu_state', 'map_files',
+    'raid_state', 'menu_state', 'craft_menu_state', 'map_files', 'block_states',
     'merchant_state', 'merchant_saved_stats',
 })
 

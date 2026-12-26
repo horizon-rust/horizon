@@ -608,6 +608,44 @@ fn a_mods_tag_entries_that_name_nothing_leave_the_others() {
     assert!(error.to_string().contains("minecraft:x"), "{error}");
 }
 
+/// `SequenceFunction.INLINE_CODEC` and `GroupSlotSource.INLINE_CODEC`: a tag stands where one
+/// modifier or slot source goes, but not in a list.
+#[test]
+fn a_modifier_or_slot_source_field_takes_a_tag() {
+    let graph = |registry: Registry, element: &str, entry: Value| {
+        let mut graph = Graph::default();
+        graph.values.insert(
+            Key::element(registry, "p:one".into()),
+            json!({"type": element}),
+        );
+        graph.values.insert(
+            Key::element(Registry::Table, "p:table".into()),
+            json!({"pools": [{"rolls": 1, "entries": [entry]}]}),
+        );
+        let tag = Key {
+            registry,
+            id: "p:all".into(),
+            tag: true,
+        };
+        graph.tags.insert(tag, vec![("p:one".into(), true)]);
+        graph.validate().is_ok()
+    };
+    let modifier = |modifier: Value| {
+        let entry =
+            json!({"type": "minecraft:item", "name": "minecraft:stick", "modifier": modifier});
+        graph(Registry::Modifier, "minecraft:discard", entry)
+    };
+    let slots = |source: Value| {
+        let entry = json!({"type": "minecraft:slots", "slot_source": source});
+        graph(Registry::Slots, "minecraft:empty", entry)
+    };
+    for accepts in [&modifier as &dyn Fn(Value) -> bool, &slots] {
+        assert!(accepts(json!("#p:all")));
+        assert!(!accepts(json!("#p:absent")));
+        assert!(!accepts(json!(["#p:all"])));
+    }
+}
+
 #[test]
 fn a_skipped_registered_override_respects_the_packs_filter() {
     use horizon_assets::resource_source::Resource;
@@ -679,4 +717,47 @@ fn a_mod_predicate_leading_into_a_cycle_survives_the_override_being_skipped() {
     let mut predicates = BTreeMap::from([("p:b".to_owned(), refers("p:c"))]);
     skipped.restore("predicate", &mut predicates);
     assert_eq!(predicates["p:b"], truth());
+}
+
+#[test]
+fn loot_pack_binds_model_color_providers_alongside_rgb_triples() {
+    use horizon_assets::resource_source::Resource;
+    let load = |colors: Value| {
+        let table = json!({"pools":[{"rolls":1,"entries":[{
+            "type":"minecraft:item","name":"minecraft:stick",
+            "modifier":{"type":"minecraft:set_custom_model_data",
+                "colors":{"mode":"append","values":colors}}
+        }]}]});
+        let file = Resource::bytes(table.to_string().into_bytes());
+        let source =
+            ResourceSource::indexed([("data/p/loot_table/color.json".into(), file)].into());
+        let world = DataPack::from_source("world".into(), source);
+        check(
+            &[&world],
+            Registries::default(),
+            &LoadConditions::default(),
+            &ModData {
+                source: &ResourceSource::default(),
+                root: std::path::Path::new(""),
+            },
+            &BTreeMap::new(),
+            &mut Default::default(),
+        )
+    };
+    load(json!([
+        [1, 0, 0],
+        [0, 1, 0],
+        [0.2, 0.4, 0.6],
+        [0.5, 0, 1],
+        65280
+    ]))
+    .unwrap();
+    for invalid in [
+        json!([1, 0]),
+        json!([1, 0, 0, 1]),
+        json!([0, "red", 0]),
+        json!("p:missing"),
+    ] {
+        assert!(load(json!([[1, 0, 0], invalid])).is_err(), "{invalid}");
+    }
 }

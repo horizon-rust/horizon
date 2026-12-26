@@ -2486,6 +2486,7 @@ dependencies = [
  "horizon-shaders",
  "horizon-system",
  "horizon-telemetry",
+ "horizon-test-macros",
  "horizon-threads",
  "horizon-world",
  "log",
@@ -2594,6 +2595,7 @@ dependencies = [
  "horizon-server-files",
  "horizon-shader-api",
  "horizon-shaders",
+ "horizon-simd",
  "horizon-system",
  "horizon-telemetry",
  "horizon-theme",
@@ -2740,6 +2742,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode_names2",
+ "winapi-util",
 ]
 
 [[package]]
@@ -2749,6 +2752,7 @@ dependencies = [
  "base64 0.22.1",
  "glam",
  "horizon-addresses",
+ "horizon-platform",
  "png",
  "serde",
  "serde_json",
@@ -2888,6 +2892,8 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "log",
+ "objc2 0.6.5",
+ "objc2-metal 0.3.2",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -3224,6 +3230,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-modrinth"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "horizon-name-tag"
 version = "0.1.0"
 dependencies = [
@@ -3255,6 +3268,7 @@ dependencies = [
  "horizon-inventory",
  "horizon-name-tag",
  "horizon-official-servers",
+ "horizon-pack-browser",
  "horizon-perf-share",
  "horizon-platform",
  "horizon-pregen",
@@ -3282,6 +3296,18 @@ dependencies = [
  "log",
  "regex",
  "zip",
+]
+
+[[package]]
+name = "horizon-pack-browser"
+version = "0.1.0"
+dependencies = [
+ "horizon-addresses",
+ "horizon-modrinth",
+ "horizon-platform",
+ "serde_json",
+ "sha1 0.10.7",
+ "ureq",
 ]
 
 [[package]]
@@ -3371,6 +3397,7 @@ dependencies = [
  "horizon-mod-api",
  "horizon-mod-api-gen",
  "horizon-mod-package",
+ "horizon-modrinth",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -3604,6 +3631,10 @@ dependencies = [
  "sha2 0.10.9",
  "ureq",
 ]
+
+[[package]]
+name = "horizon-test-macros"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-theme"

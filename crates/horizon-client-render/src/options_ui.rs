@@ -1204,8 +1204,7 @@ impl Opt {
                     (at + 1) % count
                 }];
                 s.horizon.api = api;
-                s.horizon.watchdog_api = None;
-                s.horizon.watchdog_driver = None;
+                s.horizon.clear_api_holds();
                 s.file.set_name(
                     "preferredGraphicsBackend",
                     match api {
@@ -4295,7 +4294,7 @@ impl OptionsUi {
                     self.pack_infos.clone(),
                     &self.pack_selection,
                 );
-                screen.browsing_allowed = self.pack_browser;
+                screen.browsing_allowed = self.pack_browser && crate::pack_browser::available();
                 screen.changed = std::mem::take(&mut self.pack_reselected);
                 self.pack_screen = Some(screen);
             }

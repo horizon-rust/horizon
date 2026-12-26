@@ -826,6 +826,8 @@ mod material_animate;
 mod material_animation_tests;
 mod quad_cull;
 pub mod safe_start;
+#[cfg(test)]
+mod screen_blend_tests;
 pub use hdr::{Calibration as HdrCalibration, Output as HdrOutput};
 pub use output::{DisplayReading, EffectiveOutput, FrameConfiguration, FrameRequest};
 
@@ -883,7 +885,7 @@ pub mod pack_uniforms;
 mod pack_visibility;
 mod pack_weather;
 mod pass_timing_api;
-mod prepass_tune;
+mod tune;
 use pass_timing_api::{after_culling_pass, pixel_count, world_pass_after_culling};
 mod not_drawn;
 pub use not_drawn::NotDrawn;
@@ -2346,9 +2348,9 @@ pub struct Renderer {
     border_group: wgpu::BindGroup,
     border_uniform: wgpu::Buffer,
     border_vertices: wgpu::Buffer,
-    /// Screen effects: alpha-blended, then vignette (`dst * (1 - src)`)
-    /// pipelines, each for every sampling (index `blend * 4 + sampling`).
-    screen_pipelines: [wgpu::RenderPipeline; 8],
+    /// Screen effects: a pipeline for each `screen_effects::Blend` and
+    /// sampling (index `blend * 4 + sampling`).
+    screen_pipelines: [wgpu::RenderPipeline; 12],
     screen_buffer: wgpu::Buffer,
     screen_capacity: u64,
     entity_group: wgpu::BindGroup,
@@ -3669,6 +3671,8 @@ impl Renderer {
         if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("the graphics device was lost".into());
         }
+        // Nothing is drawn until the renderer is built, so its shaders may take every core.
+        let _compiling = horizon_hdr::CompileOnAllCores::new(&device);
         // The shared atlas is laid out for this device's texture limit from
         // now on, noted before the adapter wait below wakes a load beside
         // this renderer, so that load reads it.
@@ -5418,18 +5422,6 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &screen_attributes,
         })];
-        let vignette_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
         let screen_capacity = 64;
         let screen_buffer = vertex_buffer(
             "Screen effect vertices",
@@ -5549,13 +5541,14 @@ impl Renderer {
         });
         // One per blend and `.png.mcmeta` sampling (screen_effects::SAMPLE_*):
         // the shader is specialised, so a pixel pays for none of the others.
-        let screen_pipelines = reuse::each(parallel, [0_usize, 1, 2, 3, 4, 5, 6, 7], |i| {
+        let screen_pipelines = reuse::each(parallel, std::array::from_fn(|i| i), |i: usize| {
             let blur = i as u32 & crate::screen_effects::SAMPLE_BLUR != 0;
-            let (entry, blend) = match (i & 4 == 0, blur) {
-                (true, false) => ("fs_screen", alpha_blend),
-                (true, true) => ("fs_screen_blur", alpha_blend),
-                (false, false) => ("fs_vignette", vignette_blend),
-                (false, true) => ("fs_vignette_blur", vignette_blend),
+            let blend = crate::screen_effects::Blend::ALL[i / 4];
+            let entry = match (blend == crate::screen_effects::Blend::Vignette, blur) {
+                (false, false) => "fs_screen",
+                (false, true) => "fs_screen_blur",
+                (true, false) => "fs_vignette",
+                (true, true) => "fs_vignette_blur",
             };
             let clamp = i as u32 & crate::screen_effects::SAMPLE_CLAMP != 0;
             let constants = [("CLAMP", f64::from(u8::from(clamp)))];
@@ -5584,7 +5577,7 @@ impl Renderer {
                     compilation_options,
                     targets: &[Some(wgpu::ColorTargetState {
                         format: overlay_format,
-                        blend: Some(blend),
+                        blend: Some(blend.state()),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -5669,10 +5662,11 @@ impl Renderer {
         // (`mesher::packed`): only the origins stay a vertex buffer, at slot 1.
         // Quad culling's passes are made with the renderer, not by the first frame that culls:
         // compiling them then would be a hitch.
-        let quad_hiz = cull
-            .as_ref()
-            .and_then(cull::Cull::hiz_read_layout)
-            .filter(|_| quad_cull::wanted(&adapter.get_info(), &device));
+        let quad_hiz = cull.as_ref().and_then(cull::Cull::hiz_read_layout).zip(
+            quad_cull::wanted(&adapter.get_info(), &device)
+                // Measured needs the GPU's times; without them nothing changes.
+                .filter(|&mode| mode == quad_cull::Mode::Always || gpu_timer.is_some()),
+        );
         let (solid, solid_opaque, solid_cutout, solid_mirror, flipped, quad_cull) = match &flat {
             Some(f) => {
                 let pulled_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -5713,8 +5707,8 @@ impl Renderer {
                     );
                     let flipped =
                         section("Terrain solid (flipped)", "vs_section", "fs_solid", front);
-                    let quad_cull = quad_hiz.and_then(|hiz| {
-                        quad_cull::QuadCull::new(&device, &terrain_shader(), hiz)
+                    let quad_cull = quad_hiz.and_then(|(hiz, mode)| {
+                        quad_cull::QuadCull::new(&device, &terrain_shader(), hiz, mode)
                     });
                 }
                 (
@@ -6703,15 +6697,62 @@ impl Renderer {
     /// the same device (it takes `spare_surface`).
     #[horizon_mod_api_macros::replaceable]
     pub fn release_surface(&mut self) {
-        self.frame_gen.stop();
-        self.stop_display_reader();
-        self.queue.wait();
+        self.finish_surface_work();
         *self
             .spare_surface
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.surface.take().and_then(|s| Arc::try_unwrap(s).ok());
     }
+
+    fn finish_surface_work(&mut self) {
+        self.frame_gen.stop();
+        self.stop_display_reader();
+        self.queue.wait();
+    }
+
+    /// Android destroys the native window after the suspend callback. Drop both
+    /// surface slots and join any threads holding the old surface before returning.
+    #[cfg(target_os = "android")]
+    pub fn suspend_android_surface(&mut self) {
+        self.finish_surface_work();
+        let spare = self
+            .spare_surface
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop_android_surfaces(&mut self.surface, spare, || {
+            gpu_wait::before_surface_change(&self.device);
+        });
+        self.suspended = true;
+    }
+
+    /// Winit's Android Window resolves its handle through the activity's current
+    /// native window. Only the swapchain and size-dependent targets need updating.
+    #[cfg(target_os = "android")]
+    pub fn resume_android_surface(&mut self) -> Result<Arc<Window>> {
+        let window = self.window.clone();
+        if self.device_lost() {
+            // The caller can recover the device once the window is active again.
+            return Ok(window);
+        }
+        if self.offscreen.is_none() {
+            self.surface = Some(Arc::new(self.instance.create_surface(window.clone())?));
+            // Even when the extent is unchanged, the new swapchain needs configuring.
+            self.surface_unconfigured = true;
+        }
+        // An offscreen export keeps its own fixed extent (`resize` skips it).
+        self.suspended = false;
+        let size = window.inner_size();
+        self.resize(size.width, size.height);
+        if !self.suspended && !self.configure_failed {
+            self.surface_unconfigured = false;
+        }
+        if self.surface.is_some() {
+            self.surface_recreated();
+        }
+        Ok(window)
+    }
+
     /// Reattach a window after surface loss or a failed renderer replacement.
     pub fn recreate_surface(&mut self) -> Result<()> {
         self.queue.wait();
@@ -7238,6 +7279,7 @@ impl Renderer {
     pub fn output(&self) -> output::EffectiveOutput {
         output::EffectiveOutput {
             msaa: self.msaa_offered(),
+            api: self.active_backend(),
             ..self.output_with_rays()
         }
     }
@@ -7252,6 +7294,10 @@ impl Renderer {
         if self.info.device_type == wgpu::DeviceType::Cpu {
             return None;
         }
+        self.active_backend()
+    }
+    /// The API displayed in settings, including a software adapter's backend.
+    fn active_backend(&self) -> Option<GraphicsApi> {
         match self.info.backend {
             wgpu::Backend::Vulkan => Some(GraphicsApi::Vulkan),
             wgpu::Backend::Dx12 => Some(GraphicsApi::Dx12),
@@ -9433,14 +9479,28 @@ impl Renderer {
         );
         // Where quads are culled one by one, every frame culls: they hide far more than
         // whole sections do.
-        let quads_wanted = self.quad_cull.as_ref().is_some_and(|q| q.gate.on())
-            && !self.drew_flat
+        let quads_able = !self.drew_flat
             && self.visbuf.is_none()
             && mirror_plane.is_none()
             && (self.external.as_deref())
                 .filter(|_| !frame.title)
                 .and_then(|n| n.terrain_layers())
                 .is_none();
+        if let Some(quads) = &mut self.quad_cull {
+            quads.begin_frame();
+        }
+        let quads_key = tune::Key {
+            // The last frame's render size.
+            pixels: {
+                let [width, height] = self
+                    .world_post
+                    .size()
+                    .unwrap_or([self.config.width, self.config.height]);
+                width as f32 * height as f32
+            },
+            sections: self.sections.len() as f32,
+            msaa: false,
+        };
         let mut cull = self
             .cull
             .as_mut()
@@ -9461,7 +9521,10 @@ impl Renderer {
                     && visible.len() >= c.min_sections
             })
             .and_then(|cull| {
-                let always = quads_wanted && cull.hiz_read_layout().is_some();
+                let always = quads_able
+                    && cull.hiz_read_layout().is_some()
+                    && (self.quad_cull.as_mut())
+                        .is_some_and(|q| q.wants(quads_key, Instant::now()));
                 cull.begin(&self.device, always).then_some(cull)
             });
         self.phase2_draws.clear();
@@ -11485,15 +11548,23 @@ impl Renderer {
             }
         }
         laps.lap("r_mirror");
-        // A pack's solid terrain may draw with or without its depth pre-pass, whichever its
-        // frames' GPU times favour (`prepass_tune`). Without timestamps it keeps the pre-pass.
-        if let (Some(native), Some(timer)) = (&mut self.external, &mut self.gpu_timer) {
+        // A pack's solid terrain may draw with or without its depth pre-pass, and an integrated
+        // GPU's frames with or without per-quad culling, whichever their GPU times favour
+        // (`tune`). Without timestamps a pack keeps the pre-pass, and quads go unculled there.
+        if let Some(timer) = &mut self.gpu_timer {
             for (mark, ms) in timer.marked.drain(..) {
-                native.prepass_sample(mark, ms);
+                if let Some(native) = &mut self.external {
+                    native.prepass_sample(mark, ms);
+                }
+                if let Some(quads) = &mut self.quad_cull {
+                    quads.sample(mark, ms);
+                }
             }
-            if !frame.title {
+            if let Some(native) = &mut self.external
+                && !frame.title
+            {
                 let size = world_depth.texture().size();
-                let key = prepass_tune::Key {
+                let key = tune::Key {
                     pixels: size.width as f32 * size.height as f32,
                     sections: self.sections.len() as f32,
                     msaa: msaa_on,
@@ -11642,6 +11713,7 @@ impl Renderer {
             let mut quads_culled = false;
             if let Some(quads) = &mut self.quad_cull
                 && quads.gate.listed(listed)
+                && quads.allowed()
                 && culling
                 && !flat_frame
                 && !mesh_frame
@@ -11675,7 +11747,12 @@ impl Renderer {
                 );
             }
             if let Some(quads) = &mut self.quad_cull {
-                quads.end_frame(quads_culled);
+                // Never the same frame as the pre-pass's: a pack's terrain is not culled by quad.
+                if let Some(mark) = quads.end_frame(quads_culled)
+                    && let Some(timer) = &mut self.gpu_timer
+                {
+                    timer.mark(Some(mark));
+                }
             }
             let world_pixels = pixel_count(world_depth);
             let first_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -14358,11 +14435,8 @@ impl Renderer {
                     pass.set_vertex_buffer(0, self.screen_buffer.slice(..));
                     continue;
                 }
-                let blend = match quad.blend {
-                    crate::screen_effects::Blend::Alpha => 0,
-                    crate::screen_effects::Blend::Vignette => 4,
-                };
-                pass.set_pipeline(&self.screen_pipelines[blend + (quad.sampling & 3) as usize]);
+                let pipeline = quad.blend as usize * 4 + (quad.sampling & 3) as usize;
+                pass.set_pipeline(&self.screen_pipelines[pipeline]);
                 pass.draw_indexed(0..6, (i * 4) as i32, 0..1);
             }
         }
@@ -14806,6 +14880,19 @@ fn resize_needs_reconfigure(
     has_target: bool,
 ) -> bool {
     current != next || surface_unconfigured || !has_target
+}
+
+#[cfg(any(target_os = "android", test))]
+fn drop_android_surfaces<T, U>(
+    active: &mut Option<T>,
+    spare: &mut Option<U>,
+    finish: impl FnOnce(),
+) {
+    if active.is_some() || spare.is_some() {
+        finish();
+        *active = None;
+        *spare = None;
+    }
 }
 
 /// 1x1 transparent RGBA8 texel used when an optional texture exceeds the device limit.

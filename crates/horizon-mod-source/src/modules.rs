@@ -53,7 +53,7 @@ pub fn walk_module_files<F: Borrow<syn::File>>(
     dir: PathBuf,
     every_build: bool,
     include_tests: bool,
-    parse: impl Fn(&Path, &str) -> Result<F, String>,
+    mut parse: impl FnMut(&Path, &str) -> Result<F, String>,
 ) -> Result<Vec<ModuleFile>, String> {
     let mut files = Vec::new();
     let mut pending = vec![(module, path, dir, Vec::new())];

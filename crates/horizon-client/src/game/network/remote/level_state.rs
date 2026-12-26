@@ -177,6 +177,7 @@ impl Game<'_> {
             r.registries = registries;
             r.resolve_clocks();
         }
+        self.refresh_prediction_epoch();
         self.sync_enchantment_registries();
         self.invalidate_tagged_shader_ids();
         Ok(())
@@ -311,6 +312,7 @@ impl Game<'_> {
             self.clear_client_particles();
             if let Some(r) = self.remote.as_mut() {
                 r.entities.clear();
+                r.entity_uuids.clear();
                 r.glowing.clear();
                 r.general_entities.clear();
                 r.entity_mirror.clear();

@@ -66,6 +66,50 @@ fn item_replace_jukebox_accepts_music_disc_cat() {
     });
 }
 
+/// `SetItemCountFunction` takes any `ContextIntProvider`, and `Registry.byNameCodec` reads a type
+/// without a namespace as `minecraft`'s.
+#[test]
+#[ignore = "daily"]
+fn item_modify_reads_binomial_counts_and_types_without_a_namespace() {
+    with_game(|game| {
+        assert!(game.run_command("setblock 4 200 4 chest"));
+        for (modifier, count) in [
+            (r#"{type:"set_count",count:5}"#, 5),
+            (
+                r#"{type:"minecraft:set_count",count:{type:"minecraft:binomial",n:10,p:1.0}}"#,
+                10,
+            ),
+            (
+                r#"{type:"set_count",count:{type:"uniform",min:{type:"binomial",n:7,p:1.0},max:7}}"#,
+                7,
+            ),
+            (
+                r#"{type:"set_count",count:{type:"conditional",condition:{type:"all_of",terms:[]},on_true:7,on_false:3}}"#,
+                7,
+            ),
+            (
+                r#"{type:"set_count",count:{type:"number_dispatcher",cases:[{condition:{type:"any_of",terms:[]},value:7}],default:3}}"#,
+                3,
+            ),
+            (
+                r#"{type:"set_count",count:{type:"weighted_list",distribution:[{data:7,weight:1}]}}"#,
+                7,
+            ),
+            (r#"{type:"set_count",count:{type:"constant",value:3}}"#, 3),
+        ] {
+            assert!(
+                game.run_command("item replace block 4 200 4 container.0 with minecraft:stone")
+            );
+            assert!(game.run_command(&format!("item modify block 4 200 4 container.0 {modifier}")));
+            assert_eq!(
+                game.slot_get(&Slot::Block([4, 200, 4], 0)).map(|s| s.count),
+                Some(count),
+                "{modifier}"
+            );
+        }
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn loot_empty_replace_jukebox_preserves_music_disc_13() {
@@ -692,7 +736,9 @@ fn comparator_pending(game: &Game<'_>) -> bool {
     use horizon_core::{position::BlockPos, ticks::TickTypeId};
     let state = game.world.block(5, 200, 4);
     let kind = TickTypeId(u32::from(game.res.behaviours().block(state).0));
-    game.block_ticks.blocks.has_scheduled(BlockPos::new(5, 200, 4), kind)
+    game.block_ticks
+        .blocks
+        .has_scheduled(BlockPos::new(5, 200, 4), kind)
 }
 
 fn beside_comparator(game: &mut Game<'_>, block: &str) {
@@ -710,11 +756,19 @@ fn block_command_hopper_replacement_leaves_comparator_asleep() {
         assert!(game.run_command(
             r#"setblock 8 200 4 chest{Items:[{Slot:0b,id:"minecraft:stone",count:99}]}"#
         ));
-        assert_eq!(game.slot_get(&Slot::Block([8, 200, 4], 0)).unwrap().count, 99);
-        assert!(game.run_command(
-            "item replace block 4 200 4 container.0 from block 8 200 4 container.0"
-        ));
-        assert_eq!(game.slot_get(&Slot::Block([4, 200, 4], 0)).unwrap().count, 64);
+        assert_eq!(
+            game.slot_get(&Slot::Block([8, 200, 4], 0)).unwrap().count,
+            99
+        );
+        assert!(
+            game.run_command(
+                "item replace block 4 200 4 container.0 from block 8 200 4 container.0"
+            )
+        );
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 0)).unwrap().count,
+            64
+        );
         assert!(!comparator_pending(game));
     });
 }
@@ -727,7 +781,10 @@ fn block_command_same_furnace_input_leaves_comparator_asleep() {
     with_game(|game| {
         beside_comparator(game, LOADED_FURNACE);
         assert!(game.run_command("item replace block 4 200 4 container.0 with stone 64"));
-        assert_eq!(game.slot_get(&Slot::Block([4, 200, 4], 0)).unwrap().count, 64);
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 0)).unwrap().count,
+            64
+        );
         assert!(!comparator_pending(game));
     });
 }
@@ -776,7 +833,12 @@ fn block_command_full_matching_hopper_tracks_loot_and_signals() {
         game.run_command(r#"execute store result score #r drops run loot insert 4 200 4 loot {"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#);
         assert_eq!(game.score.board.score("#r", "drops").unwrap().value, 1);
         for slot in 0..5 {
-            assert_eq!(game.slot_get(&Slot::Block([4, 200, 4], slot)).unwrap().count, 64);
+            assert_eq!(
+                game.slot_get(&Slot::Block([4, 200, 4], slot))
+                    .unwrap()
+                    .count,
+                64
+            );
         }
         assert!(comparator_pending(game));
     });
@@ -815,8 +877,16 @@ fn block_command_loads_only_the_name_and_lock_the_entity_supports() {
             ("beacon", true, true),
             ("chest", true, true),
         ] {
-            assert!(game.run_command(&format!("setblock 4 200 4 {block}")), "{block}");
-            assert!(game.run_command(r#"data merge block 4 200 4 {CustomName:"Test",lock:{items:"minecraft:stick"}}"#), "{block}");
+            assert!(
+                game.run_command(&format!("setblock 4 200 4 {block}")),
+                "{block}"
+            );
+            assert!(
+                game.run_command(
+                    r#"data merge block 4 200 4 {CustomName:"Test",lock:{items:"minecraft:stick"}}"#
+                ),
+                "{block}"
+            );
             let tag = game.block_entity_nbt([4, 200, 4]).unwrap();
             assert_eq!(tag.get("CustomName").is_some(), name, "{block} name");
             assert_eq!(tag.get("lock").is_some(), lock, "{block} lock");
