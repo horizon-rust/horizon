@@ -1792,6 +1792,9 @@ pub struct NearestTarget {
     pub must_see: bool,
     pub must_reach: bool,
     pub interval: i32,
+    /// `AbstractIllager.considersEntityAsAlly` for a selector whose attacker and target are both
+    /// illagers without scoreboard teams (`VindicatorJohnnyAttackGoal`).
+    pub spare_illager_allies: bool,
     /// Extra condition on the attacker, checked after the random interval.
     pub when: Option<fn(&Mob, &MobWorld) -> bool>,
     /// Mobs closer than this squared distance are not picked
@@ -1833,6 +1836,7 @@ impl NearestTarget {
             must_see,
             must_reach: false,
             interval: reduced(10),
+            spare_illager_allies: false,
             when: None,
             beyond_sqr: None,
             gate: None,
@@ -1853,6 +1857,11 @@ impl NearestTarget {
     }
     pub fn interval(mut self, i: i32) -> Self {
         self.interval = reduced(i);
+        self
+    }
+    /// Apply `AbstractIllager.considersEntityAsAlly` to this mob selector.
+    pub fn spare_illager_allies(mut self) -> Self {
+        self.spare_illager_allies = true;
         self
     }
     /// `TargetGoal.setUnseenMemoryTicks`.
@@ -2001,6 +2010,7 @@ impl Goal for NearestTarget {
                 // `TargetingConditions.test` for combat: never an ally (`isAlliedTo`, the teams).
                 let teams = &cx.w.teams;
                 let own = teams.of(Who::Mob(id));
+                let spare_illager_allies = self.spare_illager_allies;
                 let w = cx.w;
                 let accepts = move |s: &Seen| {
                     s.id != id
@@ -2009,6 +2019,16 @@ impl Goal for NearestTarget {
                         && !illager_spares(attacker, s)
                         && !refuses_attack_type(attacker, s.species)
                         && area.is_none_or(|a| s.bounds.intersects(a))
+                        && !(spare_illager_allies
+                            && own.is_none()
+                            && teams.of(Who::Mob(s.id)).is_none()
+                            && matches!(
+                                s.species,
+                                Species::Evoker
+                                    | Species::Illusioner
+                                    | Species::Pillager
+                                    | Species::Vindicator
+                            ))
                         && (own.is_none()
                             || !crate::scoreboard::teams_allied(own, teams.of(Who::Mob(s.id))))
                         && match prey {

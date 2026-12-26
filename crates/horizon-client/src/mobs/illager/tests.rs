@@ -620,20 +620,90 @@ fn a_vindicator_that_was_named_johnny_stays_johnny() {
     assert_eq!(saved.get("Johnny"), None);
 }
 
-/// `VindicatorJohnnyAttackGoal`: `AbstractIllager.considersEntityAsAlly`
-/// keeps every illager out of the Johnny target list, even though the goal
-/// searches all living mobs.
+/// `VindicatorJohnnyAttackGoal`: `AbstractIllager.considersEntityAsAlly` keeps
+/// unteamed illagers out of the Johnny target list, while scoreboard teams use
+/// the normal combat-team rules.
 #[test]
-fn johnny_does_not_target_another_illager() {
+fn johnny_target_goal_respects_illager_allies_and_teams() {
+    fn vindicator() -> Mob {
+        let mut kind = kind();
+        let k = Arc::make_mut(&mut kind);
+        k.id = "minecraft:vindicator".into();
+        k.species = Species::Vindicator;
+        let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+        m.extra.johnny = true;
+        m
+    }
+    let picks = |species: Species, own: Option<&str>, target: Option<&str>| {
+        let mut target_mob = Mob::new(2, kind(), Vec3::new(2.5, 64.0, 0.5), 0.0);
+        let target_kind = Arc::make_mut(&mut target_mob.kind);
+        target_kind.species = species;
+        target_kind.id = format!("minecraft:{species:?}").to_lowercase().into();
+        let seen = [target_mob.seen(None, &crate::items::Items::empty())];
+        let mut found = None;
+        let mut board = crate::scoreboard::Scoreboard::default();
+        board.add_team("own");
+        board.add_team("target");
+        board.add_team("same");
+        board.add_team("other");
+        assert!(crate::mobs::world::with_test_world(&seen, |world, _| {
+            let mut w = world.clone();
+            let team = |name: Option<&str>| {
+                name.and_then(|name| board.teams.iter().find(|team| team.name == name))
+            };
+            w.teams = Arc::new(crate::mobs::Teams {
+                player: None,
+                mobs: [(1, team(own)), (2, team(target))]
+                    .into_iter()
+                    .filter_map(|(id, team)| Some((id, team?)))
+                    .collect(),
+            });
+            let mut m = vindicator();
+            let mut goal = johnny_target_goal();
+            let mut events = Vec::new();
+            let mut test_level = crate::health::TestLevel::new(0);
+            let mut cx = Cx {
+                w: &w,
+                level: &mut test_level.level(),
+                events: &mut events,
+            };
+            if goal.can_use(&mut m, &mut cx) {
+                goal.start(&mut m, &mut cx);
+                found = m.ai.target;
+            }
+        }));
+        found
+    };
+
     for species in [
         Species::Evoker,
         Species::Illusioner,
         Species::Pillager,
         Species::Vindicator,
     ] {
-        assert!(!johnny_can_target(species), "Johnny targeted {species:?}");
+        assert_eq!(picks(species, None, None), None, "untagged {species:?}");
+        assert_eq!(
+            picks(species, Some("own"), None),
+            Some(Who::Mob(2)),
+            "an attacker team permits {species:?}"
+        );
+        assert_eq!(
+            picks(species, None, Some("target")),
+            Some(Who::Mob(2)),
+            "a target team permits {species:?}"
+        );
+        assert_eq!(
+            picks(species, Some("same"), Some("same")),
+            None,
+            "the same team refuses {species:?}"
+        );
+        assert_eq!(
+            picks(species, Some("own"), Some("target")),
+            Some(Who::Mob(2)),
+            "different teams permit {species:?}"
+        );
     }
-    assert!(johnny_can_target(Species::Zombie));
+    assert_eq!(picks(Species::Zombie, None, None), Some(Who::Mob(2)));
 }
 /// `EvokerWololoSpellGoal` finds blue sheep with
 /// `TargetingConditions.forNonCombat().range(16)`: an invisible sheep at
