@@ -140,12 +140,18 @@ impl TimerQueue {
 pub(super) type DataResources = Arc<[(ResourceSource, Option<PackFilter>)]>;
 
 type PredicateTags = HashMap<String, HashMap<String, std::collections::HashSet<String>>>;
+type DataFiles = BTreeMap<String, Vec<Vec<u8>>>;
 
 #[derive(Default)]
 pub(super) struct FnState {
     /// Expanded fallback tags, including misses, for the current data pack selection.
     pub(super) predicate_tags: std::sync::Mutex<PredicateTags>,
     pub store: DataStore,
+    /// Raw data-pack files are immutable after a load. Regions share this snapshot with the
+    /// server instead of cloning every file on a reload handoff.
+    pub(super) files: Arc<DataFiles>,
+    /// Monotonically changes whenever the server installs a new function store.
+    revision: u64,
     /// The `#minecraft:tick` functions, resolved once per store (`ServerFunctionManager`
     /// keeps `ticking` from the last reload): `None` until the first tick after the store was
     /// replaced.
@@ -179,13 +185,7 @@ impl FnState {
     /// predicates and item modifiers they name. A region never loads packs itself (a reload is the server
     /// thread's); it is copied when the server's differs in size (a reload), not at every lend.
     pub(super) fn share_from(&mut self, from: &FnState) {
-        let (a, b) = (&self.store, &from.store);
-        if self.loaded
-            && a.functions.len() == b.functions.len()
-            && a.function_tags.len() == b.function_tags.len()
-            && a.predicates.len() == b.predicates.len()
-            && a.item_modifiers.len() == b.item_modifiers.len()
-        {
+        if self.loaded && self.revision == from.revision {
             return;
         }
         self.store.functions.clone_from(&from.store.functions);
@@ -197,8 +197,10 @@ impl FnState {
         self.store
             .item_modifiers
             .clone_from(&from.store.item_modifiers);
+        self.files = Arc::clone(&from.files);
         self.ticking = None;
         self.permission = from.permission;
+        self.revision = from.revision;
         self.loaded = true;
     }
     /// Resident regions do not necessarily return to the server between
@@ -218,8 +220,10 @@ impl FnState {
         true
     }
     /// Installs a reloaded store; what was resolved from the old one is dropped.
-    fn replace_store(&mut self, store: DataStore) {
+    fn replace_store(&mut self, mut store: DataStore) {
+        self.files = Arc::new(std::mem::take(&mut store.files));
         self.store = store;
+        self.revision = self.revision.wrapping_add(1);
         self.predicate_tags = Default::default();
         self.ticking = None;
     }
@@ -913,7 +917,7 @@ impl Game<'_> {
         // `/effect give|clear` take a `ResourceOrTagArgument`, whose parse
         // checks the tag against this registry.
         let mut effect_tags = self.ui.registries.tags("minecraft:mob_effect").to_vec();
-        for id in self.fns.store.files.keys() {
+        for id in self.fns.files.keys() {
             if let Some(rest) = id.strip_prefix("tags/")
                 && let Some((ns, path)) = rest.split_once(':')
                 && let Some(path) = path.strip_prefix("mob_effect/")
@@ -4559,6 +4563,51 @@ mod required_tag_tests {
         // ...until a reload replaces the store.
         fns.replace_store(store_with(&["t:b", "t:c"]));
         assert_eq!(&*fns.ticking(), ["t:b", "t:c"]);
+    }
+
+    #[test]
+    fn region_store_handoff_uses_revision_and_shares_data_files() {
+        let store_with = |command: &str, file: &[u8]| {
+            let mut store = DataStore::default();
+            store.functions.insert(
+                "test:fn".into(),
+                Function {
+                    id: "test:fn".into(),
+                    lines: vec![datapack::FunctionLine::Command(command.into())],
+                    parameters: Vec::new(),
+                },
+            );
+            store
+                .files
+                .insert("tags/test:item/changed".into(), vec![file.to_vec()]);
+            store
+        };
+
+        let mut server = FnState::default();
+        server.replace_store(store_with("say old", b"old"));
+        let mut region = FnState::default();
+        region.share_from(&server);
+        let files = Arc::clone(&region.files);
+        assert!(Arc::ptr_eq(&files, &server.files));
+        assert_eq!(region.store.functions["test:fn"].lines[0], datapack::FunctionLine::Command("say old".into()));
+
+        region
+            .predicate_tags
+            .lock()
+            .unwrap()
+            .entry("item".into())
+            .or_default()
+            .insert("changed".into(), ["test:old".into()].into_iter().collect());
+        region.share_from(&server);
+        assert!(Arc::ptr_eq(&files, &region.files));
+        assert!(!region.predicate_tags.lock().unwrap().is_empty());
+
+        server.replace_store(store_with("say new", b"new"));
+        region.share_from(&server);
+        assert_eq!(region.store.functions["test:fn"].lines[0], datapack::FunctionLine::Command("say new".into()));
+        assert!(Arc::ptr_eq(&region.files, &server.files));
+        assert_eq!(region.files["tags/test:item/changed"], vec![b"new".to_vec()]);
+        assert!(region.predicate_tags.lock().unwrap().is_empty());
     }
 
     #[test]
