@@ -145,6 +145,28 @@ fn a_table_runs_the_functions_the_items_engine_lacks() {
     }
 }
 
+#[test]
+fn book_functions_keep_filtered_text_and_reopen_resolution() {
+    let (book, _) = rolled(
+        "filtered-book",
+        "written_book",
+        json!([
+            {"type":"minecraft:set_components","components":{"minecraft:written_book_content":
+                {"title":"Old","author":"Ada","pages":["one"],"resolved":true}}},
+            {"type":"minecraft:set_book_cover","title":{"raw":"Rude","filtered":"Nice"}},
+            {"type":"minecraft:set_written_book_pages","mode":"append",
+             "pages":[{"raw":"two","filtered":"2"}]}
+        ]),
+    );
+    let saved = crate::item_data::encode_components(&book.unwrap()).unwrap();
+    let saved = horizon_client_core::scoreboard::tag_to_json(&saved);
+    assert_eq!(
+        saved["minecraft:written_book_content"],
+        json!({"title":{"raw":"Rude","filtered":"Nice"},"author":"Ada",
+            "pages":[{"raw":"one"},{"raw":"two","filtered":"2"}]})
+    );
+}
+
 /// Vanilla refuses a pack with such a modifier.
 #[test]
 fn a_modifier_that_names_itself_runs_once() {

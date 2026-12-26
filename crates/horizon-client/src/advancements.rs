@@ -2,7 +2,9 @@
 //! progress (`PlayerAdvancements`) and the predicates criteria test
 //! (`EntityPredicate`, `ItemPredicate`, `LocationPredicate`, the loot
 //! conditions advancements use).
+mod player_triggers;
 mod state_ranges;
+pub use player_triggers::{bred_animals, changed_dimension, recipe_unlocked, used_on_block};
 
 use horizon_command::args::slot_range_ids;
 pub use horizon_core::identifier::full;
@@ -13,6 +15,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
 };
+
+mod item_predicates;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame {
@@ -294,7 +298,9 @@ impl Tree {
         self.looking_at_triggers = (self.list.iter().flat_map(|a| &a.criteria))
             .filter(|c| {
                 let json = c.conditions.json();
-                json.contains("\"looking_at\"") || reference.iter().any(|r| json.contains(r))
+                json.contains("\"looking_at\"")
+                    || reference.iter().any(|r| json.contains(r))
+                    || names_player_predicate(&c.conditions)
             })
             .map(|c| c.trigger.clone())
             .collect();
@@ -316,7 +322,7 @@ impl Tree {
         self.nbt_triggers = (self.list.iter().flat_map(|a| &a.criteria))
             .filter(|c| {
                 let json = c.conditions.json();
-                keys.iter().any(|k| json.contains(k))
+                keys.iter().any(|k| json.contains(k)) || names_player_predicate(&c.conditions)
             })
             .map(|c| c.trigger.clone())
             .collect();
@@ -368,7 +374,7 @@ impl Tree {
         self.slots_triggers = (self.list.iter().flat_map(|a| &a.criteria))
             .filter(|c| {
                 let json = c.conditions.json();
-                keys.iter().any(|k| json.contains(k))
+                keys.iter().any(|k| json.contains(k)) || names_player_predicate(&c.conditions)
             })
             .map(|c| c.trigger.clone())
             .collect();
@@ -390,7 +396,9 @@ impl Tree {
         let mut out: HashMap<String, FactsAsked> = HashMap::new();
         for c in self.list.iter().flat_map(|a| &a.criteria) {
             let json = c.conditions.json();
-            let asked = if reference.iter().any(|r| json.contains(r)) {
+            let asked = if reference.iter().any(|r| json.contains(r))
+                || names_player_predicate(&c.conditions)
+            {
                 FactsAsked::ALL
             } else if json.contains("type_specific/player") {
                 FactsAsked {
@@ -804,6 +812,10 @@ pub trait World {
     fn light(&self, pos: [i32; 3]) -> i32;
     fn smokey(&self, pos: [i32; 3]) -> bool;
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool;
+    /// The component defaults of an item type, for the stacks inside a container.
+    fn item_prototype(&self, _item: &str) -> Option<horizon_core::nbt::Tag> {
+        None
+    }
     /// The block entity's `saveWithFullMetadata` at `pos`, `None` without one.
     fn block_entity_nbt(&self, _pos: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
         None
@@ -844,6 +856,71 @@ pub struct ItemView {
     /// projected them: exact tests fall back to it for a component the
     /// patch neither sets nor removes (#25607).
     pub prototype: Option<horizon_core::nbt::Tag>,
+}
+impl ItemView {
+    /// `s` with its item type's component defaults.
+    pub fn of(s: &crate::items::ItemStack, prototype: Option<horizon_core::nbt::Tag>) -> Self {
+        let levels = |have: &[(Arc<str>, u32)]| -> Vec<(String, u32)> {
+            have.iter()
+                .map(|(id, level)| (id.to_string(), *level))
+                .collect()
+        };
+        Self {
+            id: s.item.to_string(),
+            count: s.count,
+            damage: s.damage,
+            enchantments: levels(s.enchantments()),
+            stored_enchantments: levels(s.stored_enchantments()),
+            potion: s.potion().map(str::to_owned),
+            custom_name: s.custom_name().is_some(),
+            custom_data: Some(horizon_core::nbt::Tag::Compound(
+                s.custom_data().cloned().unwrap_or_default(),
+            )),
+            components: crate::item_data::components_tag(s.damage, s.data()),
+            prototype,
+        }
+    }
+    /// `DataComponentGetter.get`: a component the patch sets reads from the patch
+    /// (explicit values keep their live form, unlike the saved encoder), a removed
+    /// one (`!id`) reads as absent, and only a component the patch never mentions
+    /// falls back to the prototype (#25607).
+    fn component(&self, id: &str) -> Option<&horizon_core::nbt::Tag> {
+        let patch = self.components.as_ref();
+        patch.and_then(|c| c.get(id)).or_else(|| {
+            if patch.is_some_and(|c| c.get(&format!("!{id}")).is_some()) {
+                None
+            } else {
+                self.prototype.as_ref().and_then(|c| c.get(id))
+            }
+        })
+    }
+}
+/// A component value as a stack holds it once a `set_components` patch read it.
+/// Re-encoding drops an entry at its zero value (`repair_cost: 0`), which then
+/// stays as written, the decoded component vanilla holds.
+fn decoded_component(id: &str, want: &horizon_core::nbt::Tag) -> horizon_core::nbt::Tag {
+    let patch = horizon_core::nbt::Tag::Compound([(id.into(), want.clone())].into());
+    let (damage, data) = crate::item_data::decode_components(Some(&patch));
+    let mut decoded = crate::item_data::components_tag(damage, data.as_deref())
+        .as_ref()
+        .and_then(|c| c.get(id))
+        .cloned()
+        .unwrap_or_else(|| want.clone());
+    // PotionContents.CODEC accepts a bare potion or a record. Only the holder
+    // uses the default namespace, never the record's literal custom name.
+    if id == "minecraft:potion_contents"
+        && let Some(horizon_core::nbt::Tag::String(potion)) = decoded.get_mut("potion")
+    {
+        *potion = full(&potion.to_string_lossy()).as_ref().into();
+    }
+    decoded
+}
+/// Whether a wanted component equals the stack's. A prototype keeps the numbers
+/// and defaults its data file wrote, so both sides are read before comparing.
+fn same_component(id: &str, want: &horizon_core::nbt::Tag, have: &horizon_core::nbt::Tag) -> bool {
+    let want = decoded_component(id, want);
+    component_tag_eq(Some(&want), Some(have))
+        || component_tag_eq(Some(&want), Some(&decoded_component(id, have)))
 }
 /// Query snapshot of supported known movement, in blocks/tick, and actual fall distance.
 #[derive(Clone, Copy, Debug)]
@@ -1174,32 +1251,11 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
         {
             continue;
         }
-        let patch = horizon_core::nbt::Tag::Compound(
-            [(id.as_ref().into(), crate::scoreboard::json_to_tag(want))].into(),
-        );
-        let (damage, data) = crate::item_data::decode_components(Some(&patch));
-        let expected = crate::item_data::components_tag(damage, data.as_deref());
-        // `DataComponentGetter.get` falls back to the item prototype: a component the
-        // patch sets reads from the patch (explicit values keep their live form, unlike
-        // the saved encoder), a removed one (`!id`) reads as absent, and only a component
-        // the patch never mentions falls back to the prototype (#25607).
-        // The expected side re-encodes through the live patch, which drops entries at their
-        // zero value (`repair_cost: 0`), so a dropped entry compares as the JSON value itself,
-        // the decoded component vanilla holds.
-        let patch = it.components.as_ref();
-        let actual = patch.and_then(|c| c.get(&id)).or_else(|| {
-            if patch.is_some_and(|c| c.get(&format!("!{id}")).is_some()) {
-                None
-            } else {
-                it.prototype.as_ref().and_then(|c| c.get(&id))
-            }
-        });
-        let wanted = expected
-            .as_ref()
-            .and_then(|c| c.get(&id))
-            .cloned()
-            .or_else(|| Some(crate::scoreboard::json_to_tag(want)));
-        if !component_tag_eq(wanted.as_ref(), actual) {
+        let wanted = crate::scoreboard::json_to_tag(want);
+        if !it
+            .component(&id)
+            .is_some_and(|have| same_component(&id, &wanted, have))
+        {
             return false;
         }
     }
@@ -1221,12 +1277,6 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
             if !ok {
                 return false;
             }
-        }
-    }
-    if let Some(d) = keyed(preds, "minecraft:damage").and_then(Value::as_object) {
-        let damage = Value::Object(d.clone());
-        if !range_i(&damage["damage"], i64::from(it.damage)) {
-            return false;
         }
     }
     if let Some(p) = keyed(preds, "minecraft:jukebox_playable")
@@ -1252,21 +1302,27 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
             return false;
         }
     }
-    true
+    // Every other predicate, as `ItemPredicateArgument` and the loot filters test it.
+    let tested_above = [
+        "minecraft:enchantments",
+        "minecraft:stored_enchantments",
+        "minecraft:jukebox_playable",
+        "minecraft:custom_data",
+    ];
+    preds
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, predicate)| (full(key), predicate))
+        .filter(|(id, _)| !tested_above.contains(&&**id))
+        .all(|(id, predicate)| item_predicates::matches(&id, predicate, it, w))
 }
 /// `JukeboxPlayablePredicate.matches`: the stack has the component (its own, or
 /// the item's default unless removed), and its song is one of `song`'s when that
 /// is given. An inline song has no registry key, so no `song` set holds it.
 fn jukebox_playable(v: &Value, it: &ItemView, w: &dyn World) -> bool {
     use horizon_core::nbt::Tag;
-    let id = "minecraft:jukebox_playable";
-    let patch = it.components.as_ref();
-    let component = match patch.and_then(|c| c.get(id)) {
-        Some(own) => Some(own),
-        None if patch.is_some_and(|c| c.get(&format!("!{id}")).is_some()) => None,
-        None => it.prototype.as_ref().and_then(|c| c.get(id)),
-    };
-    let Some(component) = component else {
+    let Some(component) = it.component("minecraft:jukebox_playable") else {
         return false;
     };
     let songs = &v["song"];
@@ -2169,6 +2225,12 @@ fn has_string_reference(v: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a criterion's `player` names a predicate file by its bare id, which
+/// may then ask anything of the player. Read only when the text has the key.
+fn names_player_predicate(conditions: &LazyJson) -> bool {
+    conditions.json().contains("\"player\"") && has_string_reference(&conditions.read()["player"])
 }
 
 /// Every named predicate `v` reaches is loaded, and none reaches itself.

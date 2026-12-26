@@ -492,6 +492,9 @@ impl Game<'_> {
         let replaced = mod_api::__private::listened(mod_api::HookId::DrawnText)
             .then(|| self.replaced_display_texts(camera, partial, scale));
         let mut displays = std::mem::take(&mut self.text_displays);
+        // Drawn after every opaque line (`CachedQuads::blended_and_solid`): a background a pack's
+        // shader spreads over the screen must not hide the texts of the displays after it.
+        let mut blended = Vec::new();
         for (id, display) in in_spawn_order(&mut displays, |d| d.shows == Shows::Text) {
             display.last_progress = display.progress(partial as f32);
             let mut d = display.shown.blend(&display.from, display.last_progress);
@@ -550,7 +553,6 @@ impl Game<'_> {
                     continue;
                 }
             }
-            let batch = &cached.batch;
             let light = Self::display_light(&self.world, &d, position);
             if !self.mod_entity_pre(camera, normal, || {
                 super::native_thing_draw::Thing::new(
@@ -568,22 +570,33 @@ impl Game<'_> {
             }
             // Font.DisplayMode: SEE_THROUGH over everything, else POLYGON_OFFSET.
             let through = d.flags & 2 != 0;
-            let (out, layer) = if through {
-                (&mut *see_through, 2)
+            let layer = if through {
+                2
             } else {
-                (&mut *normal, TEXT_POLYGON_OFFSET_OVERLAY)
+                TEXT_POLYGON_OFFSET_OVERLAY
             };
-            for quad in batch.vertices.as_chunks::<6>().0 {
-                for i in text_display::CORNERS {
-                    let v = quad[i];
-                    let point =
-                        matrix.transform_point3(glam::Vec3::new(v.pos[0], v.pos[1], v.depth));
-                    out.push(v.world_text_vertex(point.to_array(), layer, light));
+            let put = |vertices: &[horizon_client::hud::HudVertex], out: &mut Vec<Vertex>| {
+                for quad in vertices.as_chunks::<6>().0 {
+                    for i in text_display::CORNERS {
+                        let v = quad[i];
+                        let point =
+                            matrix.transform_point3(glam::Vec3::new(v.pos[0], v.pos[1], v.depth));
+                        out.push(v.world_text_vertex(point.to_array(), layer, light));
+                    }
                 }
+            };
+            let (blends, solid) = cached.blended_and_solid();
+            if through {
+                put(blends, see_through);
+                put(solid, see_through);
+            } else {
+                put(blends, &mut blended);
+                put(solid, normal);
             }
-            self.text_display_vertices += batch.vertices.len() / 6 * 4;
+            self.text_display_vertices += cached.batch.vertices.len() / 6 * 4;
             self.mod_entity_post(camera, normal);
         }
+        normal.append(&mut blended);
         self.text_displays = displays;
     }
 }

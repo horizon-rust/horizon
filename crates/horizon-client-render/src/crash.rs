@@ -490,7 +490,11 @@ pub(crate) fn record_device_loss(driver: &str, reason: wgpu::DeviceLostReason, m
     let time = Local::now().format("%H:%M:%S%.3f").to_string();
     set_detail(
         key,
-        format!("{time} {driver} ({reason:?}: {})", one_line(message)),
+        format!(
+            "{time} {} ({reason:?}: {})",
+            one_line(driver),
+            one_line(message)
+        ),
     );
 }
 

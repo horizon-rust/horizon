@@ -84,12 +84,12 @@ fn item_modify_reads_binomial_counts_and_types_without_a_namespace() {
                 7,
             ),
             (
-                r#"{type:"set_count",count:{type:"conditional",condition:{type:"any_of",terms:[]},on_true:7,on_false:3}}"#,
+                r#"{type:"set_count",count:{type:"conditional",condition:{type:"all_of",terms:[]},on_true:7,on_false:3}}"#,
                 7,
             ),
             (
                 r#"{type:"set_count",count:{type:"number_dispatcher",cases:[{condition:{type:"any_of",terms:[]},value:7}],default:3}}"#,
-                7,
+                3,
             ),
             (
                 r#"{type:"set_count",count:{type:"weighted_list",distribution:[{data:7,weight:1}]}}"#,

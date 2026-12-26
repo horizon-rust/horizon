@@ -429,6 +429,10 @@ impl adv::World for View<'_, '_> {
     fn block_entity_nbt(&self, p: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
         self.0.block_entity_nbt(p)
     }
+    fn item_prototype(&self, item: &str) -> Option<horizon_core::nbt::Tag> {
+        let prototype = self.0.items().component_defaults.get(item)?;
+        Some(horizon_core::nbt::Tag::Compound(prototype.clone()))
+    }
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         // The world's packs' tags over the game's own, as the server's
         // registries bind them (`TagLoader.loadTagsForExistingRegistries`).
@@ -456,7 +460,30 @@ impl adv::World for View<'_, '_> {
                 .damage
                 .id(id)
                 .is_some_and(|source| self.0.health_resources.damage.in_tag(source, tag)),
-            _ => false,
+            // The registries only a predicate names (trims, attributes, enchantments):
+            // read from the packs' files, as the commands do.
+            _ => {
+                let mut tags = self
+                    .0
+                    .fns
+                    .predicate_tags
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(members) = tags.get(registry).and_then(|tags| tags.get(tag)) {
+                    return members.contains(id);
+                }
+                let members: std::collections::HashSet<_> = self
+                    .0
+                    .tag_entries(registry, tag)
+                    .iter()
+                    .map(|member| adv::full(member).into_owned())
+                    .collect();
+                let found = members.contains(id);
+                tags.entry(registry.to_owned())
+                    .or_default()
+                    .insert(tag.to_owned(), members);
+                found
+            }
         }
     }
 }
@@ -573,6 +600,9 @@ impl adv::World for CachedView<'_, '_> {
     fn block_entity_nbt(&self, p: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
         View(self.game).block_entity_nbt(p)
     }
+    fn item_prototype(&self, item: &str) -> Option<horizon_core::nbt::Tag> {
+        View(self.game).item_prototype(item)
+    }
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         View(self.game).in_tag(registry, tag, id)
     }
@@ -641,30 +671,8 @@ pub(super) fn item_view(
     s: &ItemStack,
     defaults: &std::collections::HashMap<String, horizon_core::nbt::Compound>,
 ) -> ItemView {
-    ItemView {
-        id: s.item.to_string(),
-        count: s.count,
-        damage: s.damage,
-        enchantments: s
-            .enchantments()
-            .iter()
-            .map(|(id, l)| (id.to_string(), *l))
-            .collect(),
-        stored_enchantments: s
-            .stored_enchantments()
-            .iter()
-            .map(|(id, l)| (id.to_string(), *l))
-            .collect(),
-        potion: s.potion().map(str::to_owned),
-        custom_name: s.custom_name().is_some(),
-        custom_data: Some(horizon_core::nbt::Tag::Compound(
-            s.custom_data().cloned().unwrap_or_default(),
-        )),
-        components: horizon_client::item_data::components_tag(s.damage, s.data()),
-        prototype: defaults
-            .get(&*s.item)
-            .map(|c| horizon_core::nbt::Tag::Compound(c.clone())),
-    }
+    let prototype = defaults.get(&*s.item);
+    ItemView::of(s, prototype.map(|c| horizon_core::nbt::Tag::Compound(c.clone())))
 }
 /// An item in a numbered slot, with the stack's custom data so
 /// `ItemPredicate`'s `custom_data` tests as it does on mob equipment.
@@ -1129,7 +1137,10 @@ impl Game<'_> {
     /// `EntityHasScoreCondition`: its holder is the player's name or the
     /// entity's UUID text, as `/scoreboard` writes it. An entity that was
     /// never given a UUID has no scores under any holder.
-    fn known_scores(&self, t: super::commands::Target) -> BTreeMap<String, i32> {
+    pub(in crate::game) fn known_scores(
+        &self,
+        t: super::commands::Target,
+    ) -> BTreeMap<String, i32> {
         use super::commands::Target;
         let holder = match t {
             Target::Player => Some(self.acting_player_name().to_owned()),
@@ -1139,14 +1150,14 @@ impl Game<'_> {
                 .map(horizon_client::save::uuid_text),
             _ => None,
         };
-        holder.map_or_else(BTreeMap::new, |holder| {
-            self.score
-                .board
-                .holder_scores(&holder)
-                .into_iter()
-                .map(|(objective, value)| (objective.name.clone(), value))
-                .collect()
-        })
+        holder.map_or_else(BTreeMap::new, |holder| self.holder_scores(&holder))
+    }
+    /// The score `holder` has in each objective that has one.
+    pub(in crate::game) fn holder_scores(&self, holder: &str) -> BTreeMap<String, i32> {
+        let scores = self.score.board.holder_scores(holder).into_iter();
+        scores
+            .map(|(objective, value)| (objective.name.clone(), value))
+            .collect()
     }
     /// The player's level, statistics, advancements and recipes that
     /// `asked` names, and its food, for `PlayerPredicate`; records not
@@ -1925,11 +1936,20 @@ impl Game<'_> {
         let tree = self.adv.tree.clone();
         for r in &allowed {
             let list = tree.recipe_criteria(r);
-            self.trigger_criteria(&tree, &list, |c, _| {
-                c["recipes"]
-                    .as_str()
-                    .is_some_and(|id| adv::full(id) == r.as_str())
-            });
+            if list.is_empty() {
+                continue;
+            }
+            // Seen anew for each recipe: an advancement's reward may change the player.
+            // Nearly every recipe's own advancement asks nothing of them.
+            let asks = |&(a, c): &(usize, usize)| {
+                !tree.list[a].criteria[c].conditions.read()["player"].is_null()
+            };
+            let me = if list.iter().any(asks) {
+                self.player_entity_for("minecraft:recipe_unlocked")
+            } else {
+                EntityView::default()
+            };
+            self.trigger_criteria(&tree, &list, |c, w| adv::recipe_unlocked(c, &me, r, w));
         }
         taken_back
     }
@@ -3139,19 +3159,7 @@ impl Game<'_> {
     }
     /// `ItemUsedOnLocationTrigger` (placed_block, item_used_on_block).
     pub(super) fn trigger_block(&mut self, name: &str, pos: [i32; 3], stack: &ItemStack) {
-        #[cfg(test)]
-        crate::game::block_use_completion_tests::record(name, Some(stack));
-        let me = self.player_entity_for(name);
-        let it = item_view(stack, &self.items().component_defaults);
-        self.trigger(name, move |c, w| {
-            let ctx = adv::Entities {
-                this: Some(&me),
-                origin: me.position,
-                tool: Some(&it),
-                block_pos: Some(pos),
-            };
-            adv::conditions(&c["location"], &ctx, w)
-        });
+        self.trigger_block_use(name, pos, Some(stack));
     }
     /// `DefaultBlockInteractionTrigger` (default_block_use): the player, and
     /// the block's `BLOCK_USE` context at its centre, with no tool.
@@ -3169,22 +3177,8 @@ impl Game<'_> {
         crate::game::block_use_completion_tests::record(name, stack);
         let me = self.player_entity_for(name);
         let it = stack.map(|s| item_view(s, &self.items().component_defaults));
-        let centre = pos.map(|c| f64::from(c) + 0.5);
         self.trigger(name, move |c, w| {
-            let player = adv::Entities {
-                this: Some(&me),
-                origin: me.position,
-                tool: None,
-                block_pos: None,
-            };
-            let location = adv::Entities {
-                origin: centre,
-                tool: it.as_ref(),
-                block_pos: Some(pos),
-                ..player
-            };
-            adv::conditions(&c["player"], &player, w)
-                && adv::conditions(&c["location"], &location, w)
+            adv::used_on_block(c, &me, pos, it.as_ref(), w)
         });
     }
     /// `LightningStrikeTrigger`: the bolt, and the mobs around it that it did
@@ -3379,25 +3373,7 @@ impl Game<'_> {
         let me = self.player_entity_for("minecraft:bred_animals");
         let (parent, partner, child) = (parent.clone(), partner.clone(), child.cloned());
         self.trigger("minecraft:bred_animals", move |c, w| {
-            let test = |key: &str, e: Option<&EntityView>| {
-                c[key].is_null()
-                    || e.is_some_and(|e| {
-                        adv::conditions(
-                            &c[key],
-                            &adv::Entities {
-                                this: Some(e),
-                                origin: me.position,
-                                tool: None,
-                                block_pos: None,
-                            },
-                            w,
-                        )
-                    })
-            };
-            // matches(parent, partner, child) or (partner, parent, child).
-            (test("parent", Some(&parent)) && test("partner", Some(&partner))
-                || test("parent", Some(&partner)) && test("partner", Some(&parent)))
-                && test("child", child.as_ref())
+            adv::bred_animals(c, &me, [&parent, &partner], child.as_ref(), w)
         });
     }
     /// `ChangeDimensionTrigger`, and `ServerPlayer.enteredNetherPosition`: the
@@ -3417,10 +3393,10 @@ impl Game<'_> {
     /// credits triggers the criterion (`END` → `OVERWORLD`, whatever level
     /// the point is in) and leaves that position as it is.
     pub(super) fn trigger_changed_dimension(&mut self, from: Dim, to: Dim) {
+        let me = self.player_entity_for("minecraft:changed_dimension");
         let (from_id, to_id) = (from.id().to_owned(), to.id().to_owned());
-        self.trigger("minecraft:changed_dimension", move |c, _| {
-            c["from"].as_str().is_none_or(|f| adv::full(f) == from_id)
-                && c["to"].as_str().is_none_or(|t| adv::full(t) == to_id)
+        self.trigger("minecraft:changed_dimension", move |c, w| {
+            adv::changed_dimension(c, &me, &from_id, &to_id, w)
         });
     }
     /// `ToastManager.SLOT_COUNT`.

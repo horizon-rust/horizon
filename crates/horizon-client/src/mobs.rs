@@ -1924,6 +1924,8 @@ pub struct Mob {
     /// type, `Some(None)` for an explicitly absent direct entity, and `None` when the damage
     /// type itself names the projectile.
     pub last_direct: Option<Option<String>>,
+    /// The command's direct score holder and whether it also caused this hit.
+    pub last_direct_holder: Option<Box<(String, bool)>>,
     /// The saved compound of the projectile behind `last_damage` (its attack's
     /// [`crate::health::Attack::direct_nbt`]), for the kill's `killing_blow`; not saved.
     pub last_direct_nbt: Option<std::sync::Arc<horizon_core::nbt::Tag>>,
@@ -4589,6 +4591,7 @@ impl Mob {
             accepted_hit: None,
             death_canceled: false,
             last_direct: None,
+            last_direct_holder: None,
             last_direct_nbt: None,
             combat: combat::Tracker::default(),
             removed: false,
@@ -5161,6 +5164,7 @@ impl Mob {
             self.last_direct_nbt = level.attack().direct_nbt.clone();
         }
         self.last_direct = None;
+        self.last_direct_holder = None;
         hurt_by::resolve(self, &source);
         // dealDefaultKnockback, unless the damage type is tagged no_knockback or
         // the hit was blocked whole; a source without a position knocks in a

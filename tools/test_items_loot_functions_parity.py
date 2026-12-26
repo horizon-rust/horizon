@@ -58,7 +58,13 @@ CASES = [case for case in shared.CASES if kinds(case[2]) <= SHARED] + [
     ('custom model data', 'diamond', [
         fn('set_custom_model_data', floats={'values': [1.5], 'mode': 'append'},
            strings={'values': ['a'], 'mode': 'append'}, flags={'values': [True], 'mode': 'append'})]),
+    ('model colours', 'stick', [
+        shared.patch(custom_model_data={'colors': [255], 'strings': ['ruby']}),
+        fn('set_custom_model_data', colors={'mode': 'append', 'values': [
+            [1, 0, 0], [0, 1, 0], [0.2, 0.4, 0.6], [0.5, 0, 1], 65280]})]),
     ('enchant', 'diamond_sword', [ench('sharpness', 3), DRAWS]),
+    ('enchantment addition wraps', 'diamond_sword', [
+        ench('sharpness', 1), fn('set_enchantments', add=True, enchantments={'minecraft:sharpness': 2147483647})]),
     ('enchant a book', 'book', [ench('sharpness', 3)]),
     ('tooltips', 'diamond_sword', [
         ench('sharpness', 1), fn('toggle_tooltips', toggles={'minecraft:enchantments': False})]),
@@ -68,6 +74,10 @@ CASES = [case for case in shared.CASES if kinds(case[2]) <= SHARED] + [
     ('stew', 'suspicious_stew', [shared.STEW, DRAWS]),
     ('banner', 'white_banner', [fn('set_banner_pattern', patterns=LAYERS, append=False)]),
     ('book cover', 'written_book', [fn('set_book_cover', title='T', author='A', generation=1), WRITTEN]),
+    ('filtered book', 'written_book', [
+        shared.patch(written_book_content={'title': 'Old', 'author': 'Ada', 'pages': ['one'], 'resolved': True}),
+        fn('set_book_cover', title={'raw': 'Rude', 'filtered': 'Nice'}),
+        fn('set_written_book_pages', mode='append', pages=[{'raw': 'two', 'filtered': '2'}])]),
     ('book pages', 'writable_book', [PAGES, PAGES]),
     # `data get` lists components in hash order: `lore` would share `map_id`'s slot, and
     # `item_name` `map_decorations`'s, in an order that changes between Java runs.
