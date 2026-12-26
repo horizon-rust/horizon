@@ -187,10 +187,10 @@ impl FnState {
     }
     /// A region's game takes what the server's game loaded from the world's packs: the functions, their tags, the
     /// predicates and item modifiers they name. A region never loads packs itself (a reload is the server
-    /// thread's); it is copied when the server's differs in size (a reload), not at every lend.
-    pub(super) fn share_from(&mut self, from: &FnState) {
+    /// thread's); it is copied when the server installs a new revision, not at every lend.
+    pub(super) fn share_from(&mut self, from: &FnState) -> bool {
         if self.loaded && self.revision == from.revision {
-            return;
+            return false;
         }
         self.store.functions.clone_from(&from.store.functions);
         self.predicate_tags = Default::default();
@@ -206,6 +206,7 @@ impl FnState {
         self.permission = from.permission;
         self.revision = from.revision;
         self.loaded = true;
+        true
     }
     /// Resident regions do not necessarily return to the server between
     /// commands. Take the new sources before consulting even a cached miss.
@@ -4597,7 +4598,7 @@ mod required_tag_tests {
         let mut server = FnState::default();
         server.replace_store(store_with("say old", b"old"));
         let mut region = FnState::default();
-        region.share_from(&server);
+        assert!(region.share_from(&server));
         let files = Arc::clone(&region.files);
         assert!(Arc::ptr_eq(&files, &server.files));
         assert_eq!(region.store.functions["test:fn"].lines[0], datapack::FunctionLine::Command("say old".into()));
@@ -4609,12 +4610,12 @@ mod required_tag_tests {
             .entry("item".into())
             .or_default()
             .insert("changed".into(), ["test:old".into()].into_iter().collect());
-        region.share_from(&server);
+        assert!(!region.share_from(&server));
         assert!(Arc::ptr_eq(&files, &region.files));
         assert!(!region.predicate_tags.lock().unwrap().is_empty());
 
         server.replace_store(store_with("say new", b"new"));
-        region.share_from(&server);
+        assert!(region.share_from(&server));
         assert_eq!(region.store.functions["test:fn"].lines[0], datapack::FunctionLine::Command("say new".into()));
         assert!(Arc::ptr_eq(&region.files, &server.files));
         assert_eq!(region.files["tags/test:item/changed"], vec![b"new".to_vec()]);

@@ -1438,17 +1438,17 @@ impl Game<'_> {
     /// What a command is parsed against, as the server's game has it: the command tree and the registries (item
     /// ids, effects, recipes, functions, loot tables...). A region runs its players' commands itself, so
     /// `/give Bob minecraft:diamond` must find the item there. Built once by the server and copied when a
-    /// table it holds has a different size (a datapack reload), not at every lend.
+    /// datapack reload changes the server's revision, not at every lend.
     fn copy_command_tables_from(&mut self, from: &Game<'_>) {
         // The functions a command runs (`/function`, a command block's), loaded by the server's game.
-        self.fns.share_from(&from.fns);
+        let fns_changed = self.fns.share_from(&from.fns);
         let (a, b) = (&self.ui.registries, &from.ui.registries);
         let same = a.items.len() == b.items.len()
             && a.functions.len() == b.functions.len()
             && a.recipes.len() == b.recipes.len()
             && a.loot_tables.len() == b.loot_tables.len()
             && a.effects.len() == b.effects.len();
-        if same && !a.items.is_empty() {
+        if same && !fns_changed && !a.items.is_empty() {
             return;
         }
         let permission = self.ui.registries.permission;
