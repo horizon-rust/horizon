@@ -7,8 +7,8 @@ to 0.1 to the side.
 
 The motion to the side is random, so only its kind is compared (still, pop, other), with the place the item started
 from; `check` pins that every case drops its items that way in vanilla. Horizon announces an item after its first tick,
-so that tick's move is taken off again. The block over a ceiling frame stops that move, so there the height is compared
-within a few hundredths.
+so that tick's move is taken off again. The block over a ceiling frame always stops that move, and the wall behind a
+frame or painting sometimes does, so there the distance to the block is compared within a few hundredths.
 """
 import re
 import sys
@@ -80,6 +80,7 @@ CASES.append(('villager-cured', [], [
     'send-cmd Alice summon minecraft:zombie_villager 0.5 -60 2.5 {NoAI:1b,Silent:1b,ConversionTime:1,'
     'equipment:{mainhand:{id:"minecraft:stick",count:1}},drop_chances:{mainhand:2.0f}}']))
 TWO_ITEMS = {'frame-both', 'frame-blast'}
+WALL_CASES = {name for name, setup, _ in CASES if f'setblock {WALL[0]} minecraft:stone' in setup}
 
 
 def script():
@@ -110,7 +111,8 @@ def shown(lines):
             x, y, z = x - vx / 0.98, y - vy / 0.98, z - vz / 0.98
         # `+ 0.0` turns -0.0 into 0.0
         height = 'under the block' if 'ceiling' in case and -57.32 < y < -57.22 else f'{round(y, 2) + 0.0:.2f}'
-        out.append(f'{case} from {round(x, 2) + 0.0:.2f} {height} {round(z, 2) + 0.0:.2f} drop {kind}')
+        depth = 'at the wall' if case in WALL_CASES and 2.80 < z < 2.89 else f'{round(z, 2) + 0.0:.2f}'
+        out.append(f'{case} from {round(x, 2) + 0.0:.2f} {height} {depth} drop {kind}')
     return out
 
 
