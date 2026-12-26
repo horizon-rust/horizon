@@ -561,7 +561,7 @@ impl Game<'_> {
             let length = from.distance_squared(to).sqrt();
             let d = to.subtract(from).scale(1.0 / length);
             (length > 0.0)
-                .then(|| self.clip_ray([from.x, from.y, from.z], [d.x, d.y, d.z], length))
+                .then(|| self.clip_crosshair_ray([from.x, from.y, from.z], [d.x, d.y, d.z], length))
                 .flatten()
                 .map(|hit| Vec3::new(hit.point[0], hit.point[1], hit.point[2]))
         };
@@ -1222,7 +1222,9 @@ impl Game<'_> {
                 let length = from.distance_squared(to).sqrt();
                 let d = to.subtract(from).scale(1.0 / length);
                 (length > 0.0)
-                    .then(|| self.clip_ray([from.x, from.y, from.z], [d.x, d.y, d.z], length))
+                    .then(|| {
+                        self.clip_crosshair_ray([from.x, from.y, from.z], [d.x, d.y, d.z], length)
+                    })
                     .flatten()
                     .map(|hit| Vec3::new(hit.point[0], hit.point[1], hit.point[2]))
             };

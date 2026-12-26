@@ -2,6 +2,51 @@
 use super::*;
 
 impl Game<'_> {
+    /// The block the local player's crosshair reads at `pos`: the world's, or in its place a
+    /// client mod's ghost block marked for targeting.
+    pub(super) fn crosshair_state(&self, pos: [i32; 3]) -> BlockStateId {
+        self.world
+            .targeted_ghost_at(pos)
+            .unwrap_or_else(|| self.world.block(pos[0], pos[1], pos[2]))
+    }
+
+    /// [`Self::clip_ray`] for the local player's crosshair ([`Self::crosshair_state`]).
+    pub(super) fn clip_crosshair_ray(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        reach: f64,
+    ) -> Option<Hit> {
+        self.clip_blocks(origin, dir, reach, false, true)
+    }
+
+    /// [`Self::pick`] as an item that traces its own ray (`Item.getPlayerPOVHitResult`, the
+    /// brush's view ray) reads it: the world's blocks, never a ghost's.
+    pub(super) fn pick_without_ghosts(&self) -> Option<Hit> {
+        if !self.world.has_targeted_ghosts() {
+            return self.pick();
+        }
+        if let Some(hit) = self.forced_hit {
+            return Some(hit);
+        }
+        let (origin, dir) = self.aim()?;
+        let reach = self.block_interaction_range();
+        self.clip_ray(origin, dir, reach)
+    }
+
+    /// A marked ghost over a block of the world with nothing to hit (air, water, lava): an
+    /// attack on it is a miss.
+    pub(super) fn ghost_over_nothing(&self, pos: [i32; 3]) -> bool {
+        self.world.targeted_ghost_at(pos).is_some() && {
+            let state = self.world.block(pos[0], pos[1], pos[2]);
+            self.res.facts().is_air(state)
+                || matches!(
+                    &*self.res.facts().get(state).name,
+                    "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column"
+                )
+        }
+    }
+
     /// `clip_ray`; with `fluids`, the first fluid block a hit too, at its near face (`ClipContext.Fluid.ANY`).
     pub(super) fn clip_ray_fluids(
         &self,
@@ -9,6 +54,18 @@ impl Game<'_> {
         dir: [f64; 3],
         reach: f64,
         fluids: bool,
+    ) -> Option<Hit> {
+        self.clip_blocks(origin, dir, reach, fluids, false)
+    }
+
+    /// [`Self::clip_ray_fluids`], with `ghosts` over the blocks as the crosshair reads them.
+    fn clip_blocks(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        reach: f64,
+        fluids: bool,
+        ghosts: bool,
     ) -> Option<Hit> {
         let mut pos = origin.map(|v| v.floor() as i32);
         let step = dir.map(|d| if d > 0.0 { 1 } else { -1 });
@@ -45,7 +102,12 @@ impl Game<'_> {
         let mut face = [0; 3];
         let mut t = 0.0;
         while t <= reach {
-            let state = self.world.block(pos[0], pos[1], pos[2]);
+            let ghost = if ghosts {
+                self.world.targeted_ghost_at(pos)
+            } else {
+                None
+            };
+            let state = ghost.unwrap_or_else(|| self.world.block(pos[0], pos[1], pos[2]));
             let f = self.res.facts().get(state);
             if self.collision.cached_shapes().has_context_shapes(state) {
                 if let Some(hit) = self.clip_declared_outline(state, pos, origin, dir, reach) {
@@ -62,7 +124,9 @@ impl Game<'_> {
                 )
             {
                 // The nearest entry into one of the outline's boxes (slab method).
-                let boxes = self.outline_boxes(pos);
+                let boxes: Vec<_> = self
+                    .outline_boxes_iter(&self.world, state, &self.be_anims, pos, true)
+                    .collect();
                 // `VoxelShape.clip`: a ray that starts inside the outline hits
                 // it there, facing the way the look comes from.
                 if let Some(hit) = inside_hit(nudged, sweep, &boxes, pos) {

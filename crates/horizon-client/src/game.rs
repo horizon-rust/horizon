@@ -9471,13 +9471,13 @@ impl Game<'_> {
                 .as_ref()
                 .filter(|h| self.block_outline_allowed(h))
                 .filter(|h| {
-                    let state = self.world.block(h.pos[0], h.pos[1], h.pos[2]);
+                    let state = self.crosshair_state(h.pos);
                     let mut canceled = false;
                     self.native_block_highlight(h.pos, state, alpha as f32, &mut canceled);
                     !canceled
                 })
                 .map(|h| {
-                    let state = self.world.block(h.pos[0], h.pos[1], h.pos[2]);
+                    let state = self.crosshair_state(h.pos);
                     let f = self.res.facts().get(state);
                     outline_after_terrain = self
                         .pack
@@ -9758,8 +9758,7 @@ impl Game<'_> {
                 spectator_hit.or_else(|| self.pick())
             };
             pack_inputs.selected_block = selected_hit.map(|hit| {
-                let [x, y, z] = hit.pos;
-                let state = self.world.block(x, y, z);
+                let state = self.crosshair_state(hit.pos);
                 (hit.pos, Self::block_particle_layer(&self.pack, state))
             });
         }
