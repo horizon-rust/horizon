@@ -19,7 +19,9 @@ def cases(cmd, setup):
 
     ops = setup('/clear @s')
     for limit, count in [('{max:3}', 3), ('{min:20}', 20), (f'{{max:{constant(3)}}}', 3),
-                         (f'{{min:{constant(20)}}}', 20), ('{min:20,max:5}', 20)]:
+                         (f'{{min:{constant(20)}}}', 20), ('{min:20,max:5}', 20),
+                         ('{max:{type:"minecraft:add",inputs:[{type:"minecraft:conditional",'
+                          'condition:{type:"minecraft:any_of",terms:[]},on_true:5,on_false:3}]}}', 3)]:
         ops += modified('stone 10', f'{{type:"minecraft:limit_count",limit:{limit}}}', '.count', count)
     ops += [cmd(f'/item replace {target} with minecraft:stone 10'),
             cmd(f'/item modify {target} {{type:"minecraft:limit_count",limit:'

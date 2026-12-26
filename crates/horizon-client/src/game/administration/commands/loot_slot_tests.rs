@@ -135,6 +135,11 @@ fn item_modify_limits_and_damages_by_number_providers() {
             ("stone 10", limit(&format!("{{max:{three}}}")), (3, 0)),
             ("stone 10", limit(&format!("{{min:{twenty}}}")), (20, 0)),
             ("stone 10", limit(&format!("{{max:{picked}}}")), (3, 0)),
+            (
+                "stone 10",
+                limit(&format!(r#"{{max:{{type:"add",inputs:[{picked}]}}}}"#)),
+                (3, 0),
+            ),
             ("stone 10", limit(&format!("{{max:{zero}}}")), (0, 0)),
             ("stone 10", limit(&format!("{{max:{stored}}}")), (10, 0)),
             ("iron_sword", damage("0.5"), (1, 125)),
