@@ -1040,6 +1040,168 @@ fn packed_corner_shift_div_255_and_axis_unpack_are_bit_exact() {
         }
     }
 }
+/// A wall of merged quads and single faces has no gap: the single faces' corners along a merged
+/// quad's edge are rounded to the raster grid off that edge, and pixels between the two showed
+/// what is behind the wall (#29281).
+#[test]
+fn merged_quads_leave_no_gaps_beside_smaller_faces() {
+    use crate::gfx::test_gpu;
+    use crate::mesher::{OPAQUE_LAYER, TerrainVertex, packed};
+
+    const SIZE: u32 = 1024;
+    // A section's whole wall at z = 0: two merged quads across it, a row of single faces between.
+    let mut records = Vec::new();
+    let mut face = |x: u8, y: u8, w: u8, h: u8| {
+        let corner = |cx: u8, cy: u8| TerrainVertex {
+            pos: [f32::from(x + cx * w), f32::from(y + cy * h), 0.0],
+            uv: [u16::from(cx) * 32768, u16::from(cy) * 32768],
+            layer: OPAQUE_LAYER,
+            light: 0,
+            color: u32::MAX,
+        };
+        let quad = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+        records.push(packed::pack_quad_with_size(&quad, packed::WHITE, w, h).expect("packs"));
+    };
+    for y in 0..16 {
+        if y % 3 == 0 {
+            face(0, y, 16, 1);
+        } else {
+            (0..16).for_each(|x| face(x, y, 1, 1));
+        }
+    }
+    // The section, turned and to one side, larger than the view.
+    let view = glam::Mat4::look_at_rh(
+        glam::Vec3::ZERO,
+        glam::Vec3::new(0.31, 0.17, -1.0),
+        glam::Vec3::new(0.05, 1.0, 0.0),
+    );
+    let matrix = crate::gfx::world_projection(70.0, 1.0, 256.0) * view;
+    let columns = matrix
+        .to_cols_array_2d()
+        .map(|c| format!("vec4<f32>({:?}, {:?}, {:?}, {:?})", c[0], c[1], c[2], c[3]));
+    let words: Vec<String> = records
+        .iter()
+        .flat_map(|r| r.map(|w| format!("{w}u")))
+        .collect();
+    let source = super::terrain_shader()
+        + &format!(
+            "
+@vertex fn test_wall(@builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> {{
+    var words = array<u32, {count}>({words});
+    let r = 6u * (v / 6u);
+    let k = v % 6u;
+    let corner = select(k - 2u, k, k < 3u) & 3u;
+    let c = packed_corner(vec3(words[r], words[r + 1u], words[r + 2u]),
+        vec3(words[r + 3u], words[r + 4u], words[r + 5u]), select(corner, 0u, k == 3u));
+    let origin = vec3(-6.0, -7.0, -4.5);
+    return mat4x4<f32>({matrix}) * vec4(corner_position(c, origin) + origin, 1.0);
+}}
+@fragment fn test_white() -> @location(0) vec4<f32> {{
+    return vec4(1.0);
+}}
+",
+            count = words.len(),
+            words = words.join(", "),
+            matrix = columns.join(", "),
+        );
+    let _gpu = test_gpu::lock();
+    let Some((_, device, queue)) = test_gpu::optional_device() else {
+        return;
+    };
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Merged quads test"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let format = wgpu::TextureFormat::R8Unorm;
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Merged quads test"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("test_wall"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("test_white"),
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let extent = wgpu::Extent3d {
+        width: SIZE,
+        height: SIZE,
+        depth_or_array_layers: 1,
+    };
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Merged quads test"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Merged quads test"),
+        size: u64::from(SIZE * SIZE),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let view = target.create_view(&Default::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..records.len() as u32 * 6, 0..1);
+    }
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE),
+                rows_per_image: None,
+            },
+        },
+        extent,
+    );
+    queue.submit([encoder.finish()]);
+    read.slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let pixels = read.slice(..).get_mapped_range().unwrap().to_vec();
+    let gaps: Vec<_> = (0..SIZE * SIZE)
+        .filter(|&i| pixels[i as usize] == 0)
+        .map(|i| (i % SIZE, i / SIZE))
+        .collect();
+    assert!(
+        gaps.is_empty(),
+        "{} gaps, first at {:?}",
+        gaps.len(),
+        gaps[0]
+    );
+}
 #[test]
 fn rgss_zero_sqrt_lod_and_squared_thresholds_match_vanilla() {
     let dot2 = |a: [f32; 2]| a[0] * a[0] + a[1] * a[1];

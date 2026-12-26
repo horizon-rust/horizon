@@ -3545,7 +3545,7 @@ mod tests {
 
     #[test]
     fn direct_mesh_full_framebuffer_and_visbuffer_hardware_parity() {
-        use crate::mesher::packed::FULL;
+        use crate::mesher::packed::{FULL, GREEDY};
 
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(adapter) = mesh_shader_adapter() else {
@@ -3807,6 +3807,27 @@ mod tests {
             verts
         };
 
+        // The tile's last quad raised a block and drawn as a merged 2x2 (`packed::GREEDY`): the
+        // compact records with it.
+        let merge_last = |solid: &mut Vec<TerrainVertex>, tints: &mut Vec<u32>| {
+            let last = solid.len() - 4;
+            for v in &mut solid[last..] {
+                v.pos = [v.pos[0] * 2.0 - 4.0, 3.0, v.pos[2] * 2.0 - 4.0];
+            }
+            let sides = crate::mesher::sort_tinted(solid, tints);
+            let sizes: Vec<[u8; 2]> = solid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|q| if q[0].pos[1] == 3.0 { [2, 2] } else { [1, 1] })
+                .collect();
+            let mut packed = Vec::new();
+            crate::mesher::packed::layout_into_with_greedy(solid, tints, &sizes, &mut packed);
+            let merged = |w: &&[u32; 6]| w[5] & FULL == 0 && w[5] & GREEDY != 0;
+            assert_eq!(packed.iter().filter(merged).count(), 1);
+            (sides, packed)
+        };
+
         // --- Page 0 sections (non-overlapping 4x4 tiles at world y = -8.0) ---
         // A: Opaque packed at slot 0 (block 0), world x in [-8..-4], z in [-8..-4].
         let mut tile_a_solid = make_tile_quads(OPAQUE_LAYER, 0xFF00_00FF, false);
@@ -3923,8 +3944,7 @@ mod tests {
         //    at slot 384 (block 6), world x in [-8..-4], z in [0..4].
         let mut tile_e_solid = make_tile_quads(OPAQUE_LAYER, 0xFFFF_FF00, false);
         let mut tile_e_tints = vec![0x00_FFFF; 16];
-        let tile_e_sides = crate::mesher::sort_tinted(&mut tile_e_solid, &mut tile_e_tints);
-        let tile_e_packed = layout(&tile_e_solid, &tile_e_tints);
+        let (tile_e_sides, tile_e_packed) = merge_last(&mut tile_e_solid, &mut tile_e_tints);
         let tile_e_meshlets = build_section_meshlets(&tile_e_sides, &tile_e_solid, &tile_e_packed);
 
         // Culled 1: Backface (-Y, bucket 6) culled by `meshlet_facing`, at slot 448 (block 7),
@@ -3958,8 +3978,7 @@ mod tests {
         // F: Page 1 opaque packed at slot 128 (block 2: non-zero GRAIN=64), world x in [4..8], z in [0..4].
         let mut tile_f_solid = make_tile_quads(OPAQUE_LAYER, 0xFF00_80FF, false);
         let mut tile_f_tints = vec![0xFF_8000; 16];
-        let tile_f_sides = crate::mesher::sort_tinted(&mut tile_f_solid, &mut tile_f_tints);
-        let tile_f_packed = layout(&tile_f_solid, &tile_f_tints);
+        let (tile_f_sides, tile_f_packed) = merge_last(&mut tile_f_solid, &mut tile_f_tints);
         let tile_f_meshlets = build_section_meshlets(&tile_f_sides, &tile_f_solid, &tile_f_packed);
 
         // G: Page 1 cutout unpacked (`vertex_base = 192 < PACKED_BASE`, block 3, layer 1 checkerboard),
