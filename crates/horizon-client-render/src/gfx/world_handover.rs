@@ -12,26 +12,36 @@ impl Renderer {
     /// error scopes don't reach, so the device's handler keeps their errors meanwhile.
     pub fn replacement(&self, make: impl FnOnce() -> Result<Self>) -> Result<Self> {
         let mut arrays = BoundArrays::set(&BOUND_SPRITE_ARRAYS, bound_sprite_arrays());
-        let errors = Arc::new(Mutex::new(Vec::new()));
+        let generation = self.reuse.current();
+        // Errors are kept until `make` is done. A later one ends the game, as wgpu's own handler
+        // does, also one that was already on its way here.
+        let errors = Arc::new(Mutex::new(Some(Vec::new())));
         let caught = errors.clone();
         self.device.on_uncaptured_error(Arc::new(move |error| {
             let mut errors = caught.lock().unwrap_or_else(PoisonError::into_inner);
-            errors.push(error);
+            match errors.as_mut() {
+                Some(errors) => errors.push(error),
+                None => panic!("wgpu error: {error}"),
+            }
         }));
         // `create_buffer_init` panics where the buffer's memory was refused.
         let mut made = crate::crash::contain(make).unwrap_or_else(|why| Err(why.into()));
-        let errors = std::mem::take(&mut *errors.lock().unwrap_or_else(PoisonError::into_inner));
+        let errors = errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        // An object that got no memory is invalid, so what uses it reports validation errors too.
         let full = |error: &wgpu::Error| matches!(error, wgpu::Error::OutOfMemory { .. });
         if errors.iter().any(full) {
             made = Err("video memory is full".into());
         } else if let Some(error) = errors.first() {
             panic!("wgpu error: {error}");
         }
-        // As wgpu's own does.
-        self.device
-            .on_uncaptured_error(Arc::new(|error| panic!("wgpu error: {error}")));
         arrays.kept = made.is_ok();
         if made.is_err() {
+            // This attempt's shaders and pipelines, invalid ones among them, are not for the next.
+            self.reuse.finish(generation);
             self.lay_out_meshes();
             // What there was of it goes once the uploads into it are done.
             self.queue.submit([]);

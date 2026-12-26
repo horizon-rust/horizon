@@ -270,7 +270,7 @@ fn sections_dropped_before_a_new_renderer_are_meshed_again() {
 #[test]
 #[ignore = "daily"]
 fn a_renderer_without_room_leaves_the_one_that_draws() {
-    use horizon_client::mesher::packed;
+    use horizon_client::{crash::contain, mesher::packed};
     let name = "game::shader_pack_looks_tests::a_renderer_without_room_leaves_the_one_that_draws";
     if run_fresh_cases(name, "HORIZON_TERRAIN_LOOKS", &["1"]) {
         return;
@@ -308,6 +308,25 @@ fn a_renderer_without_room_leaves_the_one_that_draws() {
         let refused = refused.err().unwrap().to_string();
         assert_eq!(refused, "video memory is full");
         assert_eq!(packed::packing(), layout);
+        // Any other error still ends the game, and so does one that comes later.
+        let invalid = || {
+            let _ = drawing.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: wgpu::BufferUsages::empty(),
+                mapped_at_creation: false,
+            });
+        };
+        let broken = contain(|| {
+            let _ = drawing.replacement(|| {
+                invalid();
+                Err("not made".into())
+            });
+        });
+        for ended in [broken, contain(invalid)] {
+            let why = ended.unwrap_err();
+            assert!(why.starts_with("wgpu error"), "{why}");
+        }
         frame(game);
         held_as_handed(game, key, "the renderer that stayed");
     });
