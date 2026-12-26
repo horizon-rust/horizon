@@ -2,6 +2,10 @@ horizon-client game::nether_portal::mob_rider_tests::a_mob_beside_a_missing_mods
 horizon-client game::nether_portal::mob_rider_tests::a_mob_in_the_record_of_a_missing_mods_entity_stays_there_through_a_portal lib daily resources
 horizon-client game::nether_portal::mob_rider_tests::a_mob_on_a_mods_entity_lands_after_a_stop_on_the_way lib daily resources
 horizon-client game::nether_portal::mob_rider_tests::whoever_rides_a_mods_entity_keeps_their_own_things_through_a_portal lib daily resources
+horizon-client game::region_entities::a_guest_keeps_the_whole_mod_vehicle_in_its_region lib daily resources
+horizon-client game::region_entities::a_mob_crosses_a_region_border_with_the_mods_entity_it_rides lib daily resources
+horizon-client game::region_entities::a_region_hands_over_every_seat_above_a_boat lib daily resources
+horizon-client game::region_entities::a_leashed_mob_and_its_rider_follow_the_knot_across_a_region_border lib daily resources
 horizon-client game::save_together::mob_riders::a_chicken_jockey_unloads_with_its_vehicle_across_a_chunk_border lib daily resources
 horizon-client game::save_together::mob_riders::a_mob_already_on_a_vehicle_that_cannot_be_saved_returns_on_foot lib daily resources
 horizon-client game::save_together::mob_riders::a_mob_and_the_mods_entity_it_rides_stop_waiting_once_written lib daily resources
