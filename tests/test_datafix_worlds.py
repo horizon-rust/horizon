@@ -4,6 +4,7 @@ No server, network, JVM or Mojang data is needed: packet buffers and a
 byte-recording socket stand-in exercise the actual Bot methods.
 """
 import contextlib
+import importlib
 import io
 import json
 from pathlib import Path
@@ -18,6 +19,17 @@ with mock.patch.object(sys, 'path', [str(ROOT), *sys.path]):
     from tests.environment import patched_environment
 
 
+def _remove_imported_package_attributes(imported):
+    """Undo importlib's parent-package attributes after a sys.modules rollback."""
+    for name, module in sorted(imported.items(), key=lambda item: item[0].count('.'), reverse=True):
+        parent_name, separator, child = name.rpartition('.')
+        if not separator:
+            continue
+        parent = imported.get(parent_name, sys.modules.get(parent_name))
+        if parent is not None and getattr(parent, child, None) is module:
+            delattr(parent, child)
+
+
 def setUpModule():
     global datafix_worlds, harness
     # Both scripts resolve their writable root at import time. The harness also
@@ -25,11 +37,15 @@ def setUpModule():
     root = unittest.enterModuleContext(tempfile.TemporaryDirectory())
     unittest.enterModuleContext(patched_environment(HORIZON_DATAFIX_ROOT=root))
     unittest.enterModuleContext(mock.patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]))
+    before_modules = set(sys.modules)
+    imported_modules = {}
+    unittest.addModuleCleanup(lambda: _remove_imported_package_attributes(imported_modules))
     unittest.enterModuleContext(mock.patch.dict(sys.modules))
     sys.modules.pop('datafix_worlds', None)
     sys.modules.pop('test_datafix_parity', None)
     import datafix_worlds
     import test_datafix_parity as harness
+    imported_modules.update({name: module for name, module in sys.modules.items() if name not in before_modules})
 
 
 def read_varint(raw_hex):
@@ -37,6 +53,26 @@ def read_varint(raw_hex):
     bot = datafix_worlds.Bot.__new__(datafix_worlds.Bot)
     bot.buffer = bytearray(bytes.fromhex(raw_hex))
     return bot.read_varint()
+
+
+class ModuleCache(unittest.TestCase):
+    def test_imported_children_do_not_survive_cache_rollback(self):
+        package_name = f'_horizon_module_cache_{id(self)}'
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / package_name
+            package.mkdir()
+            (package / '__init__.py').write_text('')
+            (package / 'child.py').write_text('value = 1\n')
+            before_modules = set(sys.modules)
+            with mock.patch.object(sys, 'path', [folder, *sys.path]), \
+                    mock.patch.dict(sys.modules):
+                importlib.import_module(f'{package_name}.child')
+                imported = {name: module for name, module in sys.modules.items() if name not in before_modules}
+                package_module = imported[package_name]
+                child_module = imported[f'{package_name}.child']
+                self.assertIs(package_module.child, child_module)
+            _remove_imported_package_attributes(imported)
+            self.assertFalse(hasattr(package_module, 'child'))
 
 
 class BotReadVarint(unittest.TestCase):
