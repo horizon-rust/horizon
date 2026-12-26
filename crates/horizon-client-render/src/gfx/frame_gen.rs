@@ -578,6 +578,8 @@ impl FrameGen {
             return;
         };
         if let Some(send) = &presenter.send {
+            // A mod's work comes after the frame's own and is shown first: not before it is done.
+            let drawn = drawn.filter(|_| frames.by_mod);
             let _ = send.send(Shown {
                 frames,
                 made,
@@ -947,7 +949,7 @@ fn mod_frame(
 struct Shown {
     frames: Frames,
     made: usize,
-    /// The graphics card's last work on them.
+    /// The graphics card's last work on them, where showing them waits for it.
     drawn: Option<wgpu::SubmissionIndex>,
 }
 

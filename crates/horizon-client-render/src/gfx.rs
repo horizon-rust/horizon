@@ -10413,7 +10413,8 @@ impl Renderer {
         // A Horizon pack's entity stage lights the first-person hand where Horizon draws it, over
         // the finished frame (`draw_overlay`), with the stage's colour-only pipeline built in the
         // overlays' format. Only where that frame holds vanilla's gamma (no linear blend) and is
-        // the real one alone (no HDR output, no frame of Horizon's own to make): else the hand stays Horizon's.
+        // the real one alone (no HDR output, no made frame of Horizon's): else the hand stays
+        // Horizon's.
         let stage_hand = frame.hand.len() >= 4
             && !pack_draws_hand
             && !fg_own
