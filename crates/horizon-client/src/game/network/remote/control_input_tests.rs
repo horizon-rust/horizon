@@ -111,6 +111,9 @@ fn control_looks_keep_the_yaw_continuous_across_turns() {
         let [x, y, z] = game.eye_position().unwrap();
         command(game, &format!("look-at {} {y} {z}", x + 5.0));
         assert!((game.yaw - 630.0).abs() < 1e-3, "{}", game.yaw);
+        let (reply, _answer) = channel();
+        assert!(game.control_command("look NaN 0", &reply, &NoLoop).is_err());
+        assert!((game.yaw - 630.0).abs() < 1e-3, "{}", game.yaw);
     });
 }
 
@@ -153,7 +156,9 @@ fn control_chat_waits_for_the_server_to_hear_the_keys_released() {
             }
         }
         assert_eq!(lines, [("command", 0), ("chat", 0)], "{sent:?}");
-        assert_eq!(input, 1, "forward is held again: {sent:?}");
+        // `InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB`: not on macOS.
+        let restored = u8::from(!cfg!(target_os = "macos"));
+        assert_eq!(input, restored, "forward is held again: {sent:?}");
         assert!(game.screen == Screen::Playing);
 
         command(game, "key w up");
@@ -184,5 +189,57 @@ fn control_chat_waits_for_the_server_to_hear_the_keys_released() {
                 .any(|(id, body)| id == "minecraft:player_input" && body[0] == 1),
             "{sent:?}"
         );
+    });
+}
+
+/// `stop` before the tick leaves nothing to happen later.
+#[test]
+#[ignore = "daily"]
+fn control_stop_takes_back_a_waiting_drop_and_chat() {
+    with_playing_game(|game, log| {
+        game.inventory[game.selected] = Some(ItemStack::new("minecraft:stone", 5));
+        let dropped = command(game, "drop all");
+        let said = command(game, "chat hello");
+        assert!(game.screen == Screen::Chat);
+        command(game, "stop");
+        assert!(game.screen == Screen::Playing);
+        for answer in [dropped, said] {
+            assert!(answer.try_recv().unwrap().contains("cancelled by stop"));
+        }
+        for _ in 0..3 {
+            tick(game);
+        }
+        let sent = log.lock().unwrap().clone();
+        assert!(
+            sent.iter()
+                .all(|(id, _)| id != "minecraft:player_action" && id != "minecraft:chat"),
+            "{sent:?}"
+        );
+        assert_eq!(game.inventory[game.selected].as_ref().unwrap().count, 5);
+    });
+}
+
+/// A line queued behind a screen that closes before the next tick still waits for the keys to
+/// be released.
+#[test]
+#[ignore = "daily"]
+fn control_chat_opens_after_the_screen_it_waited_behind_closes() {
+    with_playing_game(|game, log| {
+        command(game, "key w down");
+        tick(game);
+        game.set_screen(Screen::Inventory);
+        let said = command(game, "chat hello");
+        game.set_screen(Screen::Playing);
+        game.capture(true);
+        for _ in 0..5 {
+            tick(game);
+        }
+        assert!(said.try_recv().is_ok());
+        let sent = log.lock().unwrap().clone();
+        let chat = position_of(&sent, |id| id == "minecraft:chat");
+        let input = sent[..chat]
+            .iter()
+            .rfind(|(id, _)| id == "minecraft:player_input");
+        assert_eq!(input.map(|(_, body)| body[0]), Some(0), "{sent:?}");
     });
 }

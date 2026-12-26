@@ -15,7 +15,6 @@ const TICK_WAIT: Duration = Duration::from_secs(5);
 
 /// A `drop` whose key press waits for the tick's `handleKeybinds`.
 pub(super) struct PendingDrop {
-    before: Option<Value>,
     reply: Sender<String>,
     deadline: Instant,
 }
@@ -48,20 +47,31 @@ impl Game<'_> {
         if self.agent.drop.is_some() {
             return Err("a drop is already waiting for its tick".into());
         }
-        let before = self.held().map(|s| self.stack_value(s));
-        self.agent.drop_stack = all;
+        let before = self.held_value();
+        self.agent.drop_press = Some(all);
         let pressed = self.key_pressed(KeyCode::KeyQ, KeyCode::KeyQ);
-        self.agent.drop_stack = false;
+        self.agent.drop_press = None;
         pressed?;
         if !self.drop_queued() {
+            let refused = self.screen == Screen::Playing
+                && self
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.pending_keys.is_full());
+            if refused {
+                return Err("the key queue is full; nothing was dropped".into());
+            }
             return Ok(Some(self.drop_reply(before)));
         }
         self.agent.drop = Some(PendingDrop {
-            before,
             reply: reply.clone(),
             deadline: Instant::now() + TICK_WAIT,
         });
         Ok(None)
+    }
+
+    pub(in crate::game) fn held_value(&self) -> Option<Value> {
+        self.held().map(|s| self.stack_value(s))
     }
 
     fn drop_queued(&self) -> bool {
@@ -69,29 +79,48 @@ impl Game<'_> {
             r.pending_keys
                 .entries()
                 .iter()
-                .any(|(key, _)| *key == KeyCode::KeyQ)
+                .any(|(_, agent)| agent.is_some())
         })
     }
 
-    fn drop_reply(&self, before: Option<Value>) -> Value {
-        json!({ "ok": true, "dropped_from": before, "held": self.held().map(|s| self.stack_value(s)) })
+    /// Take back a press no tick has acted on.
+    fn unqueue_drop(&mut self) {
+        if let Some(r) = self.remote.as_mut() {
+            r.pending_keys.retain(|(_, agent)| agent.is_none());
+        }
     }
 
+    fn drop_reply(&self, before: Option<Value>) -> Value {
+        json!({ "ok": true, "dropped_from": before, "held": self.held_value() })
+    }
+
+    /// The tick has acted on the agent's press.
+    pub(in crate::game) fn agent_drop_done(&mut self, before: Option<Value>) {
+        if let Some(drop) = self.agent.drop.take() {
+            answer(&drop.reply, &self.drop_reply(before));
+        }
+    }
+
+    /// A drop no tick will answer fails, and leaves no press behind.
     pub(super) fn advance_drop(&mut self) {
         let Some(drop) = self.agent.drop.take() else {
             return;
         };
-        let value = if self.remote.is_none() {
-            json!({ "error": "disconnected before the drop" })
+        let why = if self.remote.is_none() {
+            "disconnected before the drop".to_string()
         } else if !self.drop_queued() {
-            self.drop_reply(drop.before)
+            "the drop key was discarded; nothing was dropped".to_string()
         } else if Instant::now() >= drop.deadline {
-            json!({ "error": format!("no client tick has taken the drop key yet (screen: {})", self.screen_label()) })
+            format!(
+                "no client tick has taken the drop key; nothing was dropped (screen: {})",
+                self.screen_label()
+            )
         } else {
             self.agent.drop = Some(drop);
             return;
         };
-        answer(&drop.reply, &value);
+        self.unqueue_drop();
+        answer(&drop.reply, &json!({ "error": why }));
     }
 
     /// Send `text` as a player does: open the chat (`KeyMapping.releaseAll`), let a tick tell
@@ -105,6 +134,12 @@ impl Game<'_> {
         mods_passed: bool,
         reply: &Sender<String>,
     ) {
+        // The chat box cuts a longer line, which would run a different command.
+        if text.starts_with('/') && text.encode_utf16().count() > 256 {
+            let why = "longer than the 256 characters the chat box holds; nothing was sent";
+            answer(reply, &json!({ "error": why }));
+            return;
+        }
         self.agent.chats.push_back(PendingChat {
             text,
             value,
@@ -130,7 +165,7 @@ impl Game<'_> {
         };
         if self.remote.is_none() {
             let value = json!({ "error": "disconnected before the message was sent" });
-            answer(&chat.reply, &value);
+            self.abandon_chat(chat, &value);
             self.advance_chat();
             return;
         }
@@ -171,13 +206,19 @@ impl Game<'_> {
                 self.agent.chats.push_front(chat);
                 return;
             }
-            if let Some(draft) = chat.opened {
-                self.close_chat(ChatExit::Done);
-                self.ui.chat_draft = draft;
-            }
             let value = json!({ "error": "game ticks are not advancing; nothing was sent" });
-            answer(&chat.reply, &value);
+            self.abandon_chat(chat, &value);
             self.advance_chat();
+            return;
+        }
+        // The screen it waited behind has closed, and the keys may be down again.
+        if chat.opened.is_none()
+            && self.screen == Screen::Playing
+            && self.player.is_some()
+            && !self.screen_over_playing()
+        {
+            chat.since = None;
+            self.agent.chats.push_front(chat);
             return;
         }
         let screen = if chat.opened.is_some() && self.screen == Screen::Chat {
@@ -217,12 +258,30 @@ impl Game<'_> {
         true
     }
 
-    pub(super) fn cancel_deferred(&mut self, reply: &Value) {
-        if let Some(drop) = self.agent.drop.take() {
+    /// Give up on a message: close the chat it opened and put the player's draft back.
+    fn abandon_chat(&mut self, chat: PendingChat, value: &Value) {
+        if let Some(draft) = chat.opened {
+            if self.screen == Screen::Chat {
+                self.close_chat(ChatExit::Done);
+            }
+            self.ui.chat_draft = draft;
+        }
+        answer(&chat.reply, value);
+    }
+
+    /// Answer every waiting command with `reply` and undo what it has started. Returns what
+    /// was cancelled.
+    pub(super) fn cancel_deferred(&mut self, reply: &Value) -> Option<&'static str> {
+        let drop = self.agent.drop.take().map(|drop| {
+            self.unqueue_drop();
             answer(&drop.reply, reply);
+            "drop"
+        });
+        let mut chats = None;
+        while let Some(chat) = self.agent.chats.pop_front() {
+            self.abandon_chat(chat, reply);
+            chats = Some("chat");
         }
-        for chat in self.agent.chats.drain(..) {
-            answer(&chat.reply, reply);
-        }
+        drop.or(chats)
     }
 }

@@ -352,7 +352,7 @@ pub(super) struct Agent {
     drop: Option<agent_deferred::PendingDrop>,
     chats: VecDeque<agent_deferred::PendingChat>,
     /// The drop key being pressed is `drop all`'s.
-    pub(in crate::game) drop_stack: bool,
+    pub(in crate::game) drop_press: Option<bool>,
     /// The chat line being submitted is a command no client mod took.
     pub(in crate::game) mods_passed: bool,
     /// Control-fixture barrier: hold simulation and packet handling, not transport threads.
@@ -1869,7 +1869,10 @@ impl Game<'_> {
                     );
                     "turn"
                 });
-                let cancelled = cancelled.or(turning);
+                // Before the keys are released: closing a chat holds them down again.
+                let deferred = self
+                    .cancel_deferred(&json!({ "error": "cancelled by stop", "cancelled": true }));
+                let cancelled = cancelled.or(turning).or(deferred);
                 self.release_agent_keys();
                 ok(json!({ "ok": true, "cancelled": cancelled }))
             }

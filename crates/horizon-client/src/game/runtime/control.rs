@@ -1425,8 +1425,13 @@ impl Game<'_> {
                 ok()
             }
             "look" => {
-                self.face_yaw(arg(1)?.parse()?);
-                self.pitch = arg(2)?.parse::<f32>()?.clamp(-90.0, 90.0);
+                let yaw: f32 = arg(1)?.parse()?;
+                let pitch: f32 = arg(2)?.parse()?;
+                if !yaw.is_finite() || !pitch.is_finite() {
+                    return Err("look needs a finite yaw and pitch".into());
+                }
+                self.face_yaw(yaw);
+                self.pitch = pitch.clamp(-90.0, 90.0);
                 ok()
             }
             "turn" => {

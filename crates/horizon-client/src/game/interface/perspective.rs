@@ -788,7 +788,10 @@ impl Game<'_> {
     /// Face `yaw`, as a control command asks: the local player's `yRot` is never wrapped
     /// (`Entity.turn` only adds to it), so turn the shortest way from where it is.
     pub(in crate::game) fn face_yaw(&mut self, yaw: f32) {
-        self.yaw += crate::camera::wrap_degrees(yaw - self.yaw);
+        // A direction to a non-number would stay in the sum for good.
+        if yaw.is_finite() {
+            self.yaw += crate::camera::wrap_degrees(yaw - self.yaw);
+        }
     }
     /// `Entity.turn` for the player, by the mouse, a pad, the arrow keys or an
     /// agent's `turn`.
