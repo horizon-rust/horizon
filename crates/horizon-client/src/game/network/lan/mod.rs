@@ -1135,7 +1135,7 @@ pub(super) fn mob_meta_sync(
                 meta.push((
                     17,
                     serializer::RESOLVABLE_PROFILE,
-                    Value::Profile(profile.clone()),
+                    Value::Profile(Box::new(profile.clone())),
                 ));
             }
             if e.immovable {

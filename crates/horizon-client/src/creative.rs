@@ -6,10 +6,50 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    hash::{BuildHasher, Hasher, RandomState},
+    hash::{BuildHasher, RandomState},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
 };
+
+/// Membership by item and components, ignoring count. Use one lookup per
+/// list, which can grow by appending between queries.
+fn stack_lookup(
+    initial_len: usize,
+    matches: fn(&ItemStack, &ItemStack) -> bool,
+) -> impl FnMut(&[ItemStack], &ItemStack) -> bool {
+    // Indexing has an upfront cost proportional to the exported list. Budget
+    // actual comparisons so early matches do not trigger an unnecessary index.
+    let mut scan_budget = initial_len.saturating_mul(64).max(8 * 1024);
+    let mut buckets = HashMap::<u64, Vec<usize>>::new();
+    let mut indexed = 0;
+    let hash_builder = RandomState::new();
+    // Pack edits treat absent and empty patches alike. Put both in one bucket
+    // and let the caller's comparison decide which candidates actually match.
+    let empty = crate::item_data::StackData::default();
+    let fingerprint = move |stack: &ItemStack| {
+        let data = stack.data().filter(|data| **data != empty);
+        hash_builder.hash_one((&stack.item, stack.damage, data))
+    };
+    move |items, stack| {
+        if scan_budget > 0 {
+            let found = items.iter().position(|s| matches(s, stack));
+            scan_budget = scan_budget.saturating_sub(found.map_or(items.len(), |i| i + 1));
+            return found.is_some();
+        }
+
+        // Build once, then index only the stacks appended since the last query.
+        if indexed == 0 {
+            buckets.reserve(items.len());
+        }
+        for (position, item) in items.iter().enumerate().skip(indexed) {
+            buckets.entry(fingerprint(item)).or_default().push(position);
+        }
+        indexed = items.len();
+        buckets
+            .get(&fingerprint(stack))
+            .is_some_and(|candidates| candidates.iter().any(|&i| matches(&items[i], stack)))
+    }
+}
 
 /// Append distinct mod stacks while preserving the exported and insertion order.
 fn append_unique_stacks<'a>(
@@ -17,42 +57,10 @@ fn append_unique_stacks<'a>(
     added: impl Iterator<Item = &'a ItemStack>,
     mut on_append: impl FnMut(&ItemStack),
 ) {
-    // Indexing has an upfront cost proportional to the exported list. Budget
-    // actual comparisons so early matches do not trigger an unnecessary index.
-    let mut scan_budget = items.len().saturating_mul(64).max(8 * 1024);
-    let mut index = None;
-    let hash_builder = RandomState::new();
-    let fingerprint = |stack: &ItemStack| {
-        let mut hasher = hash_builder.build_hasher();
-        stack.hash_item_and_components(&mut hasher);
-        hasher.finish()
-    };
+    let mut contains = stack_lookup(items.len(), ItemStack::same_item_same_components);
     for stack in added {
-        if index.is_none() && scan_budget == 0 {
-            let mut buckets = HashMap::<u64, Vec<usize>>::with_capacity(items.len());
-            for (position, item) in items.iter().enumerate() {
-                buckets.entry(fingerprint(item)).or_default().push(position);
-            }
-            index = Some(buckets);
-        }
-
-        if let Some(buckets) = &mut index {
-            let candidates = buckets.entry(fingerprint(stack)).or_default();
-            if candidates
-                .iter()
-                .any(|&i| items[i].same_item_same_components(stack))
-            {
-                continue;
-            }
-            candidates.push(items.len());
-        } else {
-            let duplicate = items
-                .iter()
-                .position(|s| s.same_item_same_components(stack));
-            scan_budget = scan_budget.saturating_sub(duplicate.map_or(items.len(), |i| i + 1));
-            if duplicate.is_some() {
-                continue;
-            }
+        if contains(items, stack) {
+            continue;
         }
         items.push(stack.clone());
         on_append(stack);
@@ -1032,6 +1040,8 @@ impl Creative {
             .iter()
             .map(|p| p.namespaced_id())
             .collect();
+        let mut listed = HashSet::new();
+        let mut vanilla_additions = Vec::new();
         let mut tabs: Vec<_> = self
             .exported
             .iter()
@@ -1113,12 +1123,27 @@ impl Creative {
                     .filter(|(tab, _)| *tab == e.tab.id)
                     .flat_map(|(_, stacks)| stacks)
                     .filter(usable);
-                append_unique_stacks(&mut items, stacks, |_| {});
+                // Record declarations and hook additions before a pack can remove them.
+                // Neither should come back as a plain stack through the Search fallback.
+                if e.category && e.tab.page > 0 {
+                    listed.extend(items.iter().map(|stack| stack.item.clone()));
+                }
+                append_unique_stacks(&mut items, stacks.clone(), |stack| {
+                    listed.insert(stack.item.clone());
+                });
                 let mut tab = Tab {
                     items,
                     ..e.tab.header()
                 };
-                self.apply_pack(&mut tab);
+                let targeted = self.apply_pack(&mut tab);
+                if e.category && tab.page == 0 {
+                    if targeted {
+                        let mut contains = stack_lookup(tab.items.len(), same_components);
+                        vanilla_additions.extend(stacks.filter(|s| contains(&tab.items, s)));
+                    } else {
+                        vanilla_additions.extend(stacks);
+                    }
+                }
                 tab
             })
             .collect();
@@ -1257,14 +1282,6 @@ impl Creative {
                 }
             }
         }
-        // Start with the declarations, before a pack or hook can remove a variant.
-        // Removing the last stack must not turn it into a plain fallback item.
-        let mut listed: HashSet<_> = self
-            .exported
-            .iter()
-            .filter(|e| e.category && e.tab.page > 0)
-            .flat_map(|e| e.tab.items.iter().map(|stack| stack.item.clone()))
-            .collect();
         // CreativeModeTabs.bootstrap (SEARCH): vanilla already exported its searchable
         // stacks, including search-only variants. Visit the extra categories in tab order.
         let names: HashMap<_, _> = self
@@ -1272,13 +1289,6 @@ impl Creative {
             .iter()
             .map(|(s, name)| (s.item.as_ref(), name))
             .collect();
-        let vanilla_additions = tabs
-            .iter()
-            .zip(&self.exported)
-            .filter(|(tab, e)| e.category && tab.page == 0)
-            .flat_map(|(tab, _)| added.iter().filter(move |(id, _)| *id == tab.id))
-            .flat_map(|(_, items)| items)
-            .filter(usable);
         // Tags belong to the item. Build the lookup only when a variant needs it.
         let tags_by_item = std::cell::LazyCell::new(|| {
             let mut tags = HashMap::new();
@@ -1304,8 +1314,7 @@ impl Creative {
             }
             entry
         };
-        append_unique_stacks(&mut search_items, vanilla_additions, |stack| {
-            listed.insert(stack.item.clone());
+        append_unique_stacks(&mut search_items, vanilla_additions.into_iter(), |stack| {
             search_index.push(index_stack(stack));
         });
         let mut search_edits = &[][..];
@@ -1474,10 +1483,11 @@ impl Creative {
         self.selected = self.selected.min(self.tabs.len().saturating_sub(1));
         self.invalidate_catalog();
     }
-    /// A tab after the modifiers aimed at it: its items, icon and name.
-    fn apply_pack(&self, tab: &mut Tab) {
-        let aimed = self.pack.iter().filter(|m| m.aims_at(&tab.id));
-        for m in aimed {
+    /// Apply changes to items, icon and name. Returns whether any modifier targeted this tab.
+    fn apply_pack(&self, tab: &mut Tab) -> bool {
+        let mut targeted = false;
+        for m in self.pack.iter().filter(|m| m.aims_at(&tab.id)) {
+            targeted = true;
             let in_tag = |item: &str, tag: &str| {
                 let (namespace, path) = split_id(tag);
                 self.exported_search.iter().any(|(s, e, _)| {
@@ -1501,6 +1511,7 @@ impl Creative {
                 tab.name = Some(component_text(name));
             }
         }
+        targeted
     }
     /// `CreativeModeInventoryScreen.tryRefreshInvalidatedTabs`, which its
     /// constructor and `containerTick` run with `hasPermissions`
@@ -2621,23 +2632,24 @@ mod tests {
         }
     }
 
+    struct RemoveRuby(&'static str);
+    impl crate::pack_hooks::TabModifier for RemoveRuby {
+        fn aims_at(&self, tab: &str) -> bool {
+            tab == self.0
+        }
+        fn apply(&self, items: &mut Vec<String>, _: &dyn Fn(&str, &str) -> bool) {
+            items.retain(|id| id != "gems:ruby");
+        }
+        fn icon(&self) -> Option<&str> {
+            None
+        }
+        fn name(&self) -> Option<&serde_json::Value> {
+            None
+        }
+    }
+
     #[test]
     fn pack_removal_does_not_replace_a_declared_variant_with_a_plain_item() {
-        struct RemoveRuby;
-        impl crate::pack_hooks::TabModifier for RemoveRuby {
-            fn aims_at(&self, tab: &str) -> bool {
-                tab == "gems:stones"
-            }
-            fn apply(&self, items: &mut Vec<String>, _: &dyn Fn(&str, &str) -> bool) {
-                items.retain(|id| id != "gems:ruby");
-            }
-            fn icon(&self) -> Option<&str> {
-                None
-            }
-            fn name(&self) -> Option<&serde_json::Value> {
-                None
-            }
-        }
         let mut c = Creative::from_json(&serde_json::json!({
             "mod_items":[["gems:ruby","Ruby"],["gems:amber","Amber"]],
             "tabs":[
@@ -2647,8 +2659,39 @@ mod tests {
                 ]}
             ]
         })).unwrap();
-        c.set_pack_modifiers(vec![Box::new(RemoveRuby)]);
+        c.set_pack_modifiers(vec![Box::new(RemoveRuby("gems:stones"))]);
         assert_eq!(c.search_items(), [ItemStack::new("gems:amber", 1)]);
+    }
+
+    #[test]
+    fn pack_removal_keeps_only_surviving_hook_variants_and_unlisted_items_in_search() {
+        for (id, page) in [("gems:stones", 1), ("minecraft:ingredients", 0)] {
+            let mut c = Creative::from_json(&serde_json::json!({
+                "mod_items":[["gems:ruby","Ruby"],["gems:opal","Opal"],["gems:amber","Amber"]],
+                "tabs":[
+                    {"type":"SEARCH","items":[]},
+                    {"id":id,"type":"CATEGORY","page":page,"items":[]}
+                ]
+            }))
+            .unwrap();
+            let mut ruby = ItemStack::new("gems:ruby", 1);
+            ruby.data_mut().custom_name = Some(Tag::String("Polished".into()));
+            let mut opal = ItemStack::new("gems:opal", 1);
+            opal.data_mut().custom_name = Some(Tag::String("Faceted".into()));
+            c.build(
+                false,
+                vec![(id.into(), vec![ruby.clone(), opal.clone()])],
+                &Names::default(),
+            );
+            let amber = ItemStack::new("gems:amber", 1);
+            assert_eq!(
+                c.search_items(),
+                [ruby, opal.clone(), amber.clone()],
+                "{id}"
+            );
+            c.set_pack_modifiers(vec![Box::new(RemoveRuby(id))]);
+            assert_eq!(c.search_items(), [opal, amber], "{id}");
+        }
     }
 
     #[test]

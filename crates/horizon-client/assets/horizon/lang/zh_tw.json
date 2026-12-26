@@ -1423,4 +1423,6 @@
   "Timed out (skipped)": "已逾時（已略過）",
   "Interrupted (skipped)": "已中斷（已略過）",
   "Unavailable or incomplete": "無法使用或不完整"
+,
+  "horizon.debug.memory.resident": "Resident memory (RSS)"
 }

@@ -793,10 +793,18 @@ after an anchor stack, or remove a stack. Matching uses the item and components,
 not stack count. Search, Hotbar, and Inventory can be edited too; this changes
 their catalog contents, not a player's inventory or saved toolbars.
 Insertions with no matching anchor or with a stack already in the tab do
-nothing. Category inserts also reach Search near the same anchor if it is
-there. A category removal drops the matching stack from Search only when no
-other category still shows it. Search-specific edits run after the category
-edits and can change Search without changing those tabs. Hotbar edits also
+nothing.
+
+For vanilla categories, inserts also reach Search near the same anchor if it
+is there. A removal drops the matching stack from Search only when no other
+category still shows it.
+
+A mod's own tab contributes its finished stacks to Search. Inserts follow the
+tab's final order. Removing a stack from that tab removes only its contribution.
+If vanilla already lists the stack in Search, edit Search directly to remove it.
+
+Search-specific edits run after the category edits and can change Search
+without changing those tabs. Hotbar edits also
 apply to the saved toolbar grid while it is open; they do not change the
 saved toolbar file. Inventory catalog entries do not modify the survival
 inventory grid.
