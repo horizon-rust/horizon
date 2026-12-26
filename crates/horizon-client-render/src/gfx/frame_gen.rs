@@ -309,6 +309,7 @@ impl FrameGen {
         config: &wgpu::SurfaceConfiguration,
         can: bool,
     ) -> u32 {
+        let before = self.by_mod();
         self.by_mod = match slot::listener().filter(|_| can) {
             Some(generator) => {
                 let size = [config.width, config.height];
@@ -319,6 +320,9 @@ impl FrameGen {
             }
             None => 0,
         };
+        if self.by_mod() != before {
+            self.previous = None; // Whoever makes them now has not seen the last frame.
+        }
         self.by_mod
     }
 

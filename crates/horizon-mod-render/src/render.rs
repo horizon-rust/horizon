@@ -513,12 +513,11 @@ pub fn install() {
     engine::celestial_sky::install(|| replaced!(celestial_sky).then_some(celestial_sky));
     engine::upscale::install(|| replaced!(native_upscale).then_some(native_upscale));
     engine::frame_generation::install(|| {
-        (replaced!(native_frame_generation_request) && replaced!(native_frame_generation)).then_some(
-            engine::frame_generation::Generator {
+        (replaced!(native_frame_generation_request) && replaced!(native_frame_generation))
+            .then_some(engine::frame_generation::Generator {
                 request: native_frame_generation_request,
                 generate: native_frame_generation,
-            },
-        )
+            })
     });
     engine::vulkan_device::install(|| {
         replaced!(vulkan_device_request).then_some(vulkan_device_request)

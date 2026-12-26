@@ -13312,9 +13312,10 @@ impl Renderer {
             )),
             _ => None,
         };
-        let reproject = (by_mod && !self.world_post.has_camera_cut())
+        let reproject = by_mod
             .then(|| (self.frame_gen).camera_motion(view_proj, frame.camera, None))
             .flatten()
+            .filter(|_| !self.world_post.has_camera_cut())
             .map(|(reproject, _)| reproject);
         if upscale_motion && let Some(guide) = &motion_view {
             (self.world_post).resolve_motion(
@@ -13327,23 +13328,25 @@ impl Renderer {
         }
         self.frame_gen.mod_input = (scaled.as_ref().filter(|_| by_mod))
             .zip(self.world_post.motion())
-            .map(|((_, depth), motion)| native_render::frame_generation::World {
-                depth: depth.clone(),
-                motion: motion.clone(),
-                render_size: self.world_post.size().unwrap_or(size),
-                projection: world_projection(
-                    frame.fov_degrees,
-                    size[0] as f32 / size[1] as f32,
-                    frame.depth_far,
-                ),
-                view_proj,
-                camera: frame.camera,
-                reproject,
-                jitter_clip: self.world_post.jitter_clip(),
-                near: NEAR_PLANE,
-                far: frame.depth_far,
-                fov_y: frame.fov_degrees.to_radians(),
-            });
+            .map(
+                |((_, depth), motion)| native_render::frame_generation::World {
+                    depth: depth.clone(),
+                    motion: motion.clone(),
+                    render_size: self.world_post.size().unwrap_or(size),
+                    projection: world_projection(
+                        frame.fov_degrees,
+                        size[0] as f32 / size[1] as f32,
+                        frame.depth_far,
+                    ),
+                    view_proj,
+                    camera: frame.camera,
+                    reproject,
+                    jitter_clip: self.world_post.jitter_clip(),
+                    near: NEAR_PLANE,
+                    far: frame.depth_far,
+                    fov_y: frame.fov_degrees.to_radians(),
+                },
+            );
         if let Some((color, depth)) = &scaled
             && pack_post
             && let Some((dimension, Some(mut post))) = self.pack_post.take()
@@ -13820,7 +13823,9 @@ impl Renderer {
             hand_quads: hand_quads
                 * u32::from(!pack_draws_hand && !hand_in_world && !scene_hand_drawn),
             stage_hand: stage_hand && !hand_in_world && !scene_hand_drawn,
-            first_hand_vertex: match fg_made > 0 && frame_gen::generated_only() && self.hdr.is_some()
+            first_hand_vertex: match fg_made > 0
+                && frame_gen::generated_only()
+                && self.hdr.is_some()
             {
                 true => made_hand_vertex,
                 false => ((world_quads + additive_quads) * 4) as i32,
