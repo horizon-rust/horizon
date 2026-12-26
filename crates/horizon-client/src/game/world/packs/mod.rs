@@ -412,7 +412,9 @@ impl Game<'_> {
         let runtime_sprites = super::client_reload::collect_runtime_sprites();
         let texture_atlases = super::client_reload::collect_texture_atlases();
         super::mods::register_fluid_models(self.options.execution_role);
+        let staging = self.server_packs.staging.clone();
         let stage = move |progress: &crate::game::Progress| {
+            let _one_at_a_time = staging.lock().unwrap_or_else(|e| e.into_inner());
             horizon_hooks::engine::set_seat(seat);
             stage_pack(
                 &vanilla,
