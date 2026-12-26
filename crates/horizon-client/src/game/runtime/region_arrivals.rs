@@ -76,8 +76,8 @@ struct State {
     landed: FxHashMap<[i32; 4], Ticket>,
     /// A part of the world could not be saved: what has landed stays in the file.
     kept: bool,
-    /// Only the newest snapshot's quarantine or write failure calls for a retry.
-    failed: Arc<AtomicBool>,
+    /// A replacement queued before the previous writer released the usual flag.
+    overlapping_write: Option<Arc<AtomicBool>>,
 }
 
 impl State {
@@ -134,6 +134,8 @@ pub(super) struct ArrivalList {
     queued: AtomicUsize,
     /// The list is not what the file holds.
     changed: AtomicBool,
+    /// The last write's failure flag, reused whenever no older writer holds it.
+    failed: Arc<AtomicBool>,
 }
 
 impl ArrivalList {
@@ -368,15 +370,17 @@ impl ArrivalList {
     /// Everything the file has to hold, when that has changed since the last call or was not written.
     pub(super) fn to_save(&self) -> Option<Vec<Tag>> {
         let mut state = self.lock();
-        if !self.changed.swap(false, Ordering::AcqRel) && !state.failed.load(Ordering::Acquire) {
+        let latest = state.overlapping_write.as_ref().unwrap_or(&self.failed);
+        if !self.changed.swap(false, Ordering::AcqRel) && !latest.load(Ordering::Acquire) {
             return None;
         }
-        // An older write may still fail while its replacement is queued. Reuse its
-        // flag only once the writer has let go of it.
-        if let Some(failed) = Arc::get_mut(&mut state.failed) {
-            *failed.get_mut() = false;
+        // Only `failed()` hands out writer references, under this same lock.
+        // Never reset a flag that an older snapshot can still set.
+        if Arc::strong_count(&self.failed) == 1 {
+            self.failed.store(false, Ordering::Release);
+            state.overlapping_write = None;
         } else {
-            state.failed = Arc::default();
+            state.overlapping_write = Some(Arc::default());
         }
         let entries = state.entries.values().filter_map(|e| e.saved.as_ref());
         Some(entries.chain(&state.unknown).cloned().collect())
@@ -384,12 +388,17 @@ impl ArrivalList {
 
     /// To be set by a write of the file that fails. The next save tries again.
     pub(super) fn failed(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.lock().failed)
+        let state = self.lock();
+        Arc::clone(state.overlapping_write.as_ref().unwrap_or(&self.failed))
     }
 
     /// Whether the last write of the file failed.
     pub(super) fn write_failed(&self) -> bool {
-        self.lock().failed.load(Ordering::Acquire)
+        self.lock()
+            .overlapping_write
+            .as_ref()
+            .unwrap_or(&self.failed)
+            .load(Ordering::Acquire)
     }
 
     /// The world starts over: nobody is on their way any more.
@@ -398,7 +407,7 @@ impl ArrivalList {
         *state = State {
             last: state.last,
             saves: state.saves,
-            failed: Arc::clone(&state.failed),
+            overlapping_write: state.overlapping_write.take(),
             ..State::default()
         };
         self.queued.store(0, Ordering::Release);
