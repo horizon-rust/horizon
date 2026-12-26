@@ -658,11 +658,15 @@ fn any_mapped() -> bool {
 }
 
 #[cfg(target_os = "macos")]
+type Job = Box<dyn FnOnce(&mut Option<SteamSdl>, &mut Option<Instant>) + Send>;
+
+#[cfg(target_os = "macos")]
+static WORKER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+#[cfg(target_os = "macos")]
 fn with_sdl<R: Send + 'static>(
     f: impl FnOnce(&mut Option<SteamSdl>, &mut Option<Instant>) -> R + Send + 'static,
 ) -> R {
-    type Job = Box<dyn FnOnce(&mut Option<SteamSdl>, &mut Option<Instant>) + Send>;
-    static WORKER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     let tx = WORKER.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Job>();
         std::thread::Builder::new()
@@ -695,7 +699,20 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 /// on exit; the macOS worker thread would only be killed.
 #[cfg(target_os = "macos")]
 pub(super) fn close() {
-    with_sdl(|sdl, _| *sdl = None);
+    // Only a worker already running can hold SDL. The save on exit comes next,
+    // so neither a dead worker nor a stuck one may stop the quit.
+    let Some(jobs) = WORKER.get() else {
+        return;
+    };
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    let job: Job = Box::new(move |sdl, _| {
+        *sdl = None;
+        ANY_MAPPED.store(false, Ordering::Relaxed);
+        let _ = done_tx.send(());
+    });
+    if jobs.send(job).is_err() || done_rx.recv_timeout(Duration::from_secs(1)).is_err() {
+        log::warn!("SDL did not close; quitting without it");
+    }
 }
 
 pub(super) fn pump() {
