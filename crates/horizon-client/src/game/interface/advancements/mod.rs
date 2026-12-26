@@ -1053,10 +1053,6 @@ impl Game<'_> {
                 .unwrap_or_else(|| adv::conditions(leaf, ctx, &View(self)))
         })
     }
-    /// The player as a command's predicates see it: with what it looks at.
-    pub(super) fn player_entity(&self) -> EntityView {
-        self.player_entity_looking(true, true)
-    }
     /// [`Self::entity_view_of`] for testing `predicate` (a predicate, a list
     /// of conditions or an item modifier): the player with the level,
     /// statistics, advancements and recipes it may ask for, and nothing
