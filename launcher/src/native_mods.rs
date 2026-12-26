@@ -1681,12 +1681,14 @@ fn run_checked_inner(
             let _ = reader.join();
         }
         let status = loop {
+            let finished = child.try_finish();
+            // Stop can arrive while try_finish checks or reaps the child.
             if CANCEL.load(Ordering::Relaxed) {
                 child.terminate_and_reap();
                 let _ = writeln!(log, "Build cancelled.");
                 return Err(ran(CANCELLED.into()));
             }
-            if let Some(status) = child.try_finish().map_err(|e| ran(e.to_string()))? {
+            if let Some(status) = finished.map_err(|e| ran(e.to_string()))? {
                 break status;
             }
             std::thread::sleep(pipe::POLL);
