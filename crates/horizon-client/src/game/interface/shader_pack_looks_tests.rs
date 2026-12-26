@@ -240,6 +240,98 @@ fn terrain_looks_go_with_the_world_to_a_new_renderer() {
     });
 }
 
+/// Sections the renderer dropped before the new one took its world, as turning off a pack with
+/// a frame of its own does, are still meshed again.
+#[test]
+#[ignore = "daily"]
+fn sections_dropped_before_a_new_renderer_are_meshed_again() {
+    let name =
+        "game::shader_pack_looks_tests::sections_dropped_before_a_new_renderer_are_meshed_again";
+    if run_fresh_cases(name, "HORIZON_TERRAIN_LOOKS", &["1"]) {
+        return;
+    }
+    with_client_game(|game| {
+        let (event_loop, key) = scene(game);
+        frame(game);
+        upload(game, key);
+        let _ = game.renderer.as_mut().unwrap().take_dropped_sections();
+        install(game, false);
+        frame(game);
+        let dropped = game.renderer.as_mut().unwrap().section_looks(key);
+        assert!(dropped.is_none(), "dropped for the looks");
+        make_again(game, &event_loop);
+        assert!(game.renderer.as_mut().unwrap().take_dropped_sections());
+    });
+}
+
+/// Video memory has no room for the renderer made in the place of the one that draws, found on
+/// a thread that builds part of it (#29247): the game goes on with the one it has, its world
+/// and its mesh layout.
+#[test]
+#[ignore = "daily"]
+fn a_renderer_without_room_leaves_the_one_that_draws() {
+    use horizon_client::{crash::contain, mesher::packed};
+    let name = "game::shader_pack_looks_tests::a_renderer_without_room_leaves_the_one_that_draws";
+    if run_fresh_cases(name, "HORIZON_TERRAIN_LOOKS", &["1"]) {
+        return;
+    }
+    with_client_game(|game| {
+        let (_event_loop, key) = scene(game);
+        install_and_upload(game, key, true);
+        let layout = packed::packing();
+        let drawing = game.renderer.as_ref().unwrap();
+        let refused = drawing.replacement(|| {
+            packed::pack_quads(!layout);
+            // The largest texture a device names, terabytes that none has.
+            let limits = drawing.device.limits();
+            let largest = wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: limits.max_texture_dimension_2d,
+                    height: limits.max_texture_dimension_2d,
+                    depth_or_array_layers: limits.max_texture_array_layers,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            };
+            let device = &drawing.device;
+            std::thread::scope(|scope| {
+                scope.spawn(|| device.create_texture(&largest));
+            });
+            Err("not made".into())
+        });
+        let refused = refused.err().unwrap().to_string();
+        assert_eq!(refused, "video memory is full");
+        assert_eq!(packed::packing(), layout);
+        // Any other error still ends the game, and so does one that comes later.
+        let invalid = || {
+            let _ = drawing.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: wgpu::BufferUsages::empty(),
+                mapped_at_creation: false,
+            });
+        };
+        let broken = contain(|| {
+            let _ = drawing.replacement(|| {
+                invalid();
+                Err("not made".into())
+            });
+        });
+        for ended in [broken, contain(invalid)] {
+            let why = ended.unwrap_err();
+            assert!(why.starts_with("wgpu error"), "{why}");
+        }
+        frame(game);
+        held_as_handed(game, key, "the renderer that stayed");
+    });
+}
+
 /// The same with Improved Transparency on: the frames drawn before the pack is back run no pack,
 /// so they would take the transparency path, whose group 2 the pages' looks take (a wgpu
 /// validation panic, "Terrain quad looks" against "Improved transparency"). They draw the
