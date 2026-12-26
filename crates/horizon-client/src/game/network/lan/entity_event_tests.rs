@@ -325,3 +325,86 @@ fn only_the_committed_transaction_reaches_the_viewer() {
         assert_eq!(cow_packets(&rx), expected);
     }
 }
+
+/// A falling block's state at joining is made only if it is gone before the pass: its client
+/// still gets the spawn, with its block and the UUID it was loaded with, and the removal.
+#[test]
+#[ignore = "daily"]
+fn a_falling_block_gone_before_the_pass_is_still_spawned_and_removed() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    let rx = setup(&mut game);
+    game.mobs.clear();
+    game.next_entity = 1000;
+    game.tick_world(true).unwrap();
+    sent(&rx);
+    let sand = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:sand")
+        .unwrap();
+    let at = Vec3::new(8.5, 66.0, 8.5);
+    use horizon_protocol::entity_data::Value;
+    for saved in [Some([1, 2, 3, 4]), None] {
+        game.falling.push(Box::new(crate::game::FallingBlock {
+            on_ground: false,
+            support: Default::default(),
+            attachment_lifetime: Default::default(),
+            rotation: [0.0; 2],
+            join: Default::default(),
+            id: 0,
+            state: sand,
+            start_pos: horizon_core::position::BlockPos::new(8, 70, 8),
+            position: at,
+            previous: at,
+            velocity: Vec3::ZERO,
+            age: 0,
+            no_gravity: true,
+            portal: Default::default(),
+            drop_item: true,
+            fall_distance: 0.0,
+            stuck: Vec3::ZERO,
+            touched_water: false,
+            damage: Default::default(),
+            saved: saved.map(|words| {
+                Box::new((words, horizon_core::nbt::Tag::Compound(Default::default())))
+            }),
+            size_answer: None,
+        }));
+        game.lan_mark_synced();
+        let id = game.falling[0].id;
+        // A portal records the arrival identity, then retires the source before pairing.
+        let words = saved.unwrap_or_else(|| game.uuid_for(id));
+        game.falling.remove(0);
+        game.forget_entity(id);
+        game.tick_lan(true);
+        let mut spawned = None;
+        let mut removed = false;
+        let mut start = false;
+        let mut no_gravity = false;
+        for packet in sent(&rx) {
+            match packet {
+                Clientbound::AddEntity(p) if p.id == id as i32 => {
+                    assert_eq!(p.position, [8.5, 66.0, 8.5]);
+                    spawned = Some((p.id, p.uuid, p.data));
+                }
+                Clientbound::SetEntityData(p) if p.id == id as i32 => {
+                    for (key, _, value) in p.values {
+                        start |= key == 8 && matches!(value, Value::Pos([8, 70, 8]));
+                        no_gravity |= key == 5 && matches!(value, Value::Bool(true));
+                    }
+                }
+                Clientbound::RemoveEntities(p) => {
+                    removed |= spawned.is_some_and(|(id, ..)| p.ids.contains(&id))
+                }
+                _ => {}
+            }
+        }
+        let (_, uuid, data) = spawned.expect("the falling block is spawned");
+        assert_eq!((uuid, data), (ints_uuid(words), sand.0 as i32));
+        assert!(start && no_gravity);
+        assert!(removed);
+        assert!(!game.persist.uuids.contains_key(&id));
+    }
+}

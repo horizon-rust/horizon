@@ -21,6 +21,7 @@ mod viewed_areas;
 
 use super::{
     Game,
+    lan_entities::{SeenFalling, add_falling_state},
     native_living_effects::{active_effect, mob_effect},
     shield::OFFHAND_SLOT,
 };
@@ -140,6 +141,8 @@ pub(super) struct LanHost {
     /// The projectiles that joined before this tick's entity pass, as they joined
     /// (`lan_mark_synced`): one that ends in its first tick is paired from this.
     pub(super) joined_early: lan::entity::States,
+    /// The falling blocks among them.
+    pub(super) falling_early: Vec<SeenFalling>,
     /// Last tick's states of the idle mobs and items (game/network/lan_idle.rs).
     pub(super) idle_states: super::lan_idle::IdleStates,
     /// Pearls from the players' files waiting for their chunks
@@ -178,6 +181,7 @@ impl LanHost {
             states_next_entity: None,
             states_prev_next_entity: None,
             joined_early: Default::default(),
+            falling_early: Vec::new(),
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         }
@@ -1679,6 +1683,7 @@ impl Game<'_> {
             states_next_entity: None,
             states_prev_next_entity: None,
             joined_early: Default::default(),
+            falling_early: Vec::new(),
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         });
@@ -3240,10 +3245,24 @@ impl Game<'_> {
                 && before < next as u32
             {
                 let mut joined = States::default();
-                self.lan_projectile_states(&mut joined, before);
+                self.lan_projectile_states(&mut joined, before, false);
                 self.lan_entity_uuids(&mut joined);
+                // A `/fill` of sand joins these by the ten thousand and next to none ends
+                // before the pass: their states are made only for those that do.
+                let mut falling: Vec<_> = self
+                    .falling
+                    .iter()
+                    .filter(|f| f.id > before)
+                    .map(|f| SeenFalling::of(f))
+                    .collect();
+                // A first-tick transfer writes this UUID into the arrival and then forgets
+                // the source id before the tracker runs. Keep its identity from joining.
+                for f in &mut falling {
+                    f.uuid.get_or_insert_with(|| self.uuid_for(f.id));
+                }
                 if let Some(host) = self.lan.as_mut() {
                     host.joined_early = joined;
+                    host.falling_early = falling;
                 }
             }
         }
@@ -3257,17 +3276,44 @@ impl Game<'_> {
             return;
         };
         let mut ended = std::mem::take(&mut host.joined_early);
-        if ended.as_slice().is_empty() || !host.hub.level_tracked() {
+        let mut falling = std::mem::take(&mut host.falling_early);
+        if ended.as_slice().is_empty() && falling.is_empty() || !host.hub.level_tracked() {
             return;
         }
         let there: horizon_client::fast_hash::FxHashSet<i32> = now.iter().map(|e| e.id).collect();
-        let ended: Vec<_> = ended
+        let mut ended: Vec<_> = ended
             .as_mut_slice()
             .iter()
             .filter(|e| !there.contains(&e.id))
             .cloned()
             .collect();
-        host.hub.note_joined(&ended);
+        falling.retain(|f| !there.contains(&(f.id as i32)));
+        if !falling.is_empty() {
+            let mut states = States::default();
+            falling
+                .iter()
+                .for_each(|f| add_falling_state(&mut states, f));
+            for (e, f) in states.as_mut_slice().iter_mut().zip(&falling) {
+                e.uuid = playerdata::ints_uuid(f.uuid.expect("identity at joining"));
+                if let Some(bits) = self.persist.forced_meta.get(&f.id) {
+                    e.forced_meta = *bits;
+                }
+            }
+            // Where `lan_projectile_states` puts them: after the fangs, bolts and TNT.
+            let at = ended
+                .iter()
+                .position(|e| {
+                    !matches!(
+                        e.kind.as_str(),
+                        "minecraft:evoker_fangs" | "minecraft:lightning_bolt" | "minecraft:tnt"
+                    )
+                })
+                .unwrap_or(ended.len());
+            ended.splice(at..at, states.as_slice().iter().cloned());
+        }
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.note_joined(&ended);
+        }
     }
 
     /// The end of such a phase: what joined during it is first updated in
@@ -4996,6 +5042,7 @@ mod tests {
             states_next_entity: None,
             states_prev_next_entity: None,
             joined_early: Default::default(),
+            falling_early: Vec::new(),
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         });
@@ -8222,6 +8269,7 @@ mod merchant_packet_tests {
                 states_next_entity: None,
                 states_prev_next_entity: None,
                 joined_early: Default::default(),
+                falling_early: Vec::new(),
                 idle_states: Default::default(),
                 ender_pearls: Vec::new(),
             });

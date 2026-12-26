@@ -62,6 +62,57 @@ fn add_state<'a>(
     e
 }
 
+/// What a falling block's state is made from, kept by value where the state itself is only
+/// wanted if the block is gone before the tracking pass.
+#[derive(Clone, Copy)]
+pub(in crate::game) struct SeenFalling {
+    pub id: u32,
+    /// The saved UUID, filled in at joining for a fresh block kept across the entity pass.
+    pub uuid: Option<[i32; 4]>,
+    position: horizon_core::geometry::Vec3,
+    velocity: horizon_core::geometry::Vec3,
+    on_ground: bool,
+    state: horizon_world::registry::BlockStateId,
+    no_gravity: bool,
+    start_pos: horizon_core::position::BlockPos,
+}
+
+impl SeenFalling {
+    pub(in crate::game) fn of(f: &crate::game::FallingBlock) -> Self {
+        Self {
+            id: f.id,
+            uuid: f.saved.as_ref().map(|saved| saved.0),
+            position: f.position,
+            velocity: f.velocity,
+            on_ground: f.on_ground,
+            state: f.state,
+            no_gravity: f.no_gravity,
+            start_pos: f.start_pos,
+        }
+    }
+}
+
+pub(in crate::game) fn add_falling_state(out: &mut States, f: &SeenFalling) {
+    let e = add_state(
+        out,
+        f.id,
+        "minecraft:falling_block",
+        [f.position.x, f.position.y, f.position.z],
+        0.0,
+        f.on_ground,
+    );
+    e.velocity = [f.velocity.x, f.velocity.y, f.velocity.z];
+    // getAddEntityPacket: the block state; DATA_START_POS.
+    e.data = f.state.0 as i32;
+    if f.no_gravity {
+        e.meta.push((5, serializer::BOOLEAN, Value::Bool(true)));
+    }
+    let start = [f.start_pos.x, f.start_pos.y, f.start_pos.z];
+    if start != [0; 3] {
+        e.meta.push((8, serializer::BLOCK_POS, Value::Pos(start)));
+    }
+}
+
 fn state(id: u32, kind: &str, position: [f64; 3], yaw: f32, on_ground: bool) -> EntityState {
     let mut e = EntityState::default();
     e.reset(id as i32, super::lan::entity_uuid(id), kind);
@@ -605,7 +656,7 @@ impl Game<'_> {
                 })),
             ));
         }
-        self.lan_projectile_states(out, after);
+        self.lan_projectile_states(out, after, true);
         for o in self.others.iter().filter(|o| o.id > after) {
             let p = o.position;
             let e = add_state(out, o.id, &o.kind, [p.x, p.y, p.z], o.yaw, false);
@@ -891,7 +942,8 @@ impl Game<'_> {
 
     /// Primed TNT, falling blocks, projectiles, tridents, firework rockets and
     /// end crystals, as guests track them.
-    pub(super) fn lan_projectile_states(&mut self, out: &mut States, after: u32) {
+    /// `falling` off leaves the falling blocks out, for a caller that keeps [`SeenFalling`]s.
+    pub(super) fn lan_projectile_states(&mut self, out: &mut States, after: u32, falling: bool) {
         // Cloud particles resolve against the game (block sprite/state, item
         // layers); do it before the host borrow below is taken.
         let cloud_particles: Vec<(
@@ -937,25 +989,8 @@ impl Game<'_> {
             super::tnt_sync::tnt_meta(e, t.fuse, t.block_state, default_tnt_state);
             e.precise = t.on_ground;
         }
-        for f in self.falling.iter().filter(|f| f.id > after) {
-            let e = add_state(
-                out,
-                f.id,
-                "minecraft:falling_block",
-                at(f.position),
-                0.0,
-                f.on_ground,
-            );
-            e.velocity = at(f.velocity);
-            // getAddEntityPacket: the block state; DATA_START_POS.
-            e.data = f.state.0 as i32;
-            if f.no_gravity {
-                e.meta.push((5, serializer::BOOLEAN, Value::Bool(true)));
-            }
-            let start = [f.start_pos.x, f.start_pos.y, f.start_pos.z];
-            if start != [0; 3] {
-                e.meta.push((8, serializer::BLOCK_POS, Value::Pos(start)));
-            }
+        for f in self.falling.iter().filter(|f| falling && f.id > after) {
+            add_falling_state(out, &SeenFalling::of(f));
         }
         for p in self.creatures.projectiles.iter().filter(|p| p.id > after) {
             use horizon_client::projectiles::ProjectileKind as K;
