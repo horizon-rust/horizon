@@ -1884,7 +1884,7 @@ fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
     let about = lang::get(setting.text);
     let chosen = if item == Item::Horizon(H::GraphicsApi)
         && s.horizon.api == GraphicsApi::Auto
-        && (s.horizon.lost_driver.is_some() || s.horizon.watchdog_api.is_some())
+        && (!s.horizon.lost_drivers.is_empty() || s.horizon.watchdog_api.is_some())
         && let Some(api) = out.api
     {
         lang::tr("horizon.graphics.crash_switch", &[&api.label()])
@@ -2687,7 +2687,7 @@ mod tests {
     #[test]
     fn auto_explains_the_active_backend_after_a_graphics_crash_until_reselected() {
         let mut s = Settings::default();
-        s.horizon.lost_driver = Some("Dx12 gpu".into());
+        s.horizon.lost_drivers.push("Dx12 gpu".into());
         let output = EffectiveOutput {
             api: Some(GraphicsApi::OpenGl),
             ..NONE
@@ -3780,12 +3780,12 @@ mod tests {
         assert!(s.horizon.hdr_failed_start.is_none());
         assert!(s.horizon.safe_start.is_none());
 
-        s.horizon.lost_driver = Some("driver".into());
+        s.horizon.lost_drivers.push("driver".into());
         s.horizon.watchdog_api = Some(GraphicsApi::OpenGl);
         s.horizon.watchdog_driver = Some("driver".into());
         set_key(&mut s, "graphicsApi", "vulkan").unwrap();
         assert_eq!(s.horizon.api, GraphicsApi::Vulkan);
-        assert!(s.horizon.lost_driver.is_none());
+        assert!(s.horizon.lost_drivers.is_empty());
         assert!(s.horizon.watchdog_api.is_none());
         assert!(s.horizon.watchdog_driver.is_none());
         assert_eq!(s.file.name("preferredGraphicsBackend"), "vulkan");

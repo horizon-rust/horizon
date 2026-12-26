@@ -7278,7 +7278,7 @@ impl Renderer {
     pub fn output(&self) -> output::EffectiveOutput {
         output::EffectiveOutput {
             msaa: self.msaa_offered(),
-            api: self.graphics_api(),
+            api: self.active_backend(),
             ..self.output_with_rays()
         }
     }
@@ -7293,6 +7293,10 @@ impl Renderer {
         if self.info.device_type == wgpu::DeviceType::Cpu {
             return None;
         }
+        self.active_backend()
+    }
+    /// The API displayed in settings, including a software adapter's backend.
+    fn active_backend(&self) -> Option<GraphicsApi> {
         match self.info.backend {
             wgpu::Backend::Vulkan => Some(GraphicsApi::Vulkan),
             wgpu::Backend::Dx12 => Some(GraphicsApi::Dx12),

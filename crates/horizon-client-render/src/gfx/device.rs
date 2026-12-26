@@ -769,12 +769,6 @@ async fn open_backend(
             && policy_api == GraphicsApi::Auto
             && super::safe_start::skip_after_loss(info)
     };
-    if defer(&adapter_info) {
-        return Err(NoDevice::Failed(format!(
-            "{name}: repeated device loss on {}, trying another backend",
-            adapter_info.name
-        )));
-    }
     if skip_vulkan_for_old_nvidia(policy_api, std::env::consts::OS, &adapter_info) {
         log::warn!(
             "Horizon renderer: skipping {} on Vulkan: NVIDIA driver {} is older than 430 and \
@@ -831,7 +825,12 @@ async fn open_backend(
     let mut tried = Vec::new();
     let mut adapter = adapter;
     loop {
-        let failure =
+        let failure = if defer(&adapter.get_info()) {
+            AdapterFailure::Failed(format!(
+                "{name}: repeated device loss on {}",
+                adapter.get_info().name
+            ))
+        } else {
             match open_adapter(name, &target.current, surface.as_ref(), &adapter, needs).await {
                 Ok(adapted) => {
                     return Ok(Opened {
@@ -845,7 +844,8 @@ async fn open_backend(
                     });
                 }
                 Err(failure) => failure,
-            };
+            }
+        };
         target.failed(&failure);
         let gives_way = gives_way(&failure, allow_cpu);
         let failed_to_open = matches!(failure, AdapterFailure::Failed(_));

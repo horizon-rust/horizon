@@ -174,8 +174,12 @@ pub fn take(dir: &std::path::Path, g: &mut Graphics) -> Proof {
         && std::env::var_os("WGPU_BACKEND").is_none();
     let proof = consume(dir, g, auto);
     *SEARCH.lock().unwrap_or_else(|e| e.into_inner()) = Search {
-        avoid: g.lost_driver.clone().filter(|_| auto),
-        skipped: false,
+        avoid: if auto {
+            g.lost_drivers.clone()
+        } else {
+            Vec::new()
+        },
+        skipped: Vec::new(),
     };
     proof
 }
@@ -191,12 +195,15 @@ fn consume(dir: &std::path::Path, g: &mut Graphics, auto: bool) -> Proof {
     };
     let repeat = auto
         && text.lines().any(|line| line == "repeat:true")
-        && matches!(loss.driver.split_once(' '), Some(("Vulkan" | "Dx12", _)));
+        && matches!(
+            loss.driver.split_once(' '),
+            Some(("Vulkan" | "Dx12" | "Gl", _))
+        );
     if loss.hdr {
         g.safe_start = Some(loss.driver.clone());
     }
-    if repeat {
-        g.lost_driver = Some(loss.driver.clone());
+    if repeat && !g.lost_drivers.contains(&loss.driver) {
+        g.lost_drivers.push(loss.driver.clone());
     }
     let proof = Proof {
         previous: auto.then(|| loss.driver.clone()),
@@ -225,25 +232,39 @@ fn consume(dir: &std::path::Path, g: &mut Graphics, auto: bool) -> Proof {
 /// A driver change must take effect before opening the device, not one launch later.
 #[derive(Default)]
 struct Search {
-    avoid: Option<String>,
-    skipped: bool,
+    avoid: Vec<String>,
+    skipped: Vec<String>,
 }
 static SEARCH: std::sync::Mutex<Search> = std::sync::Mutex::new(Search {
-    avoid: None,
-    skipped: false,
+    avoid: Vec::new(),
+    skipped: Vec::new(),
 });
 
 impl Search {
     fn skip(&mut self, driver: &str) -> bool {
-        let same = self.avoid.as_deref() == Some(driver);
-        self.skipped |= same;
-        same
+        if !self.avoid.iter().any(|d| d == driver) {
+            return false;
+        }
+        if !self.skipped.iter().any(|d| d == driver) {
+            self.skipped.push(driver.to_owned());
+        }
+        true
+    }
+
+    /// Keep only failures actually encountered on this machine. If even the last
+    /// backend failed, Auto's final pass had to reuse a deferred device. Start over.
+    fn settle(&mut self, driver: &str) -> &[String] {
+        if self.skipped.iter().any(|d| d == driver) {
+            self.skipped.clear();
+        }
+        self.avoid.clone_from(&self.skipped);
+        &self.skipped
     }
 }
 
 pub(super) fn skip_after_loss(info: &wgpu::AdapterInfo) -> bool {
     let mut search = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
-    search.avoid.is_some() && search.skip(&super::output::window_driver(info))
+    !search.avoid.is_empty() && search.skip(&super::output::window_driver(info))
 }
 
 impl Graphics {
@@ -251,7 +272,8 @@ impl Graphics {
     pub(crate) fn clear_api_holds(&mut self) {
         self.watchdog_api = None;
         self.watchdog_driver = None;
-        if self.lost_driver.take().is_some() {
+        if !self.lost_drivers.is_empty() {
+            self.lost_drivers.clear();
             *SEARCH.lock().unwrap_or_else(|e| e.into_inner()) = Search::default();
         }
     }
@@ -274,11 +296,11 @@ impl Graphics {
             self.safe_start = None;
             changed = true;
         }
-        if let Some(lost) = &self.lost_driver {
+        if !self.lost_drivers.is_empty() {
             let mut search = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
-            if !search.skipped || lost == driver {
-                *search = Search::default();
-                self.lost_driver = None;
+            let retained = search.settle(driver);
+            if self.lost_drivers != retained {
+                self.lost_drivers = retained.to_vec();
                 changed = true;
             }
         }
@@ -410,29 +432,79 @@ mod tests {
         first.record(&marker, Some(NV), true);
         first.record(&marker, Some(NV), true);
         let mut second = consume(&dir, &mut g, true);
-        assert!(g.lost_driver.is_none());
+        assert!(g.lost_drivers.is_empty());
         assert_eq!(g.safe_start.as_deref(), Some(NV));
         let now = Instant::now();
         second.presented(now);
         second.presented(now + HEALTHY_AFTER_RECOVERY);
         second.record(&marker, Some(NV), false);
         let mut third = consume(&dir, &mut g, true);
-        assert!(g.lost_driver.is_none(), "a healthy start broke the streak");
+        assert!(
+            g.lost_drivers.is_empty(),
+            "a healthy start broke the streak"
+        );
         third.record(&marker, Some(NV_NEW), false);
         let mut fourth = consume(&dir, &mut g, true);
-        assert!(g.lost_driver.is_none(), "updated driver");
+        assert!(g.lost_drivers.is_empty(), "updated driver");
         fourth.record(&marker, Some(NV_NEW), false);
         consume(&dir, &mut g, true);
         assert!(!marker.exists());
         let saved = Graphics::parse(&std::fs::read_to_string(dir.join(FILE)).unwrap());
         assert_eq!(saved.effective_api(), GraphicsApi::Auto);
         let mut search = Search {
-            avoid: saved.lost_driver,
-            skipped: false,
+            avoid: saved.lost_drivers,
+            skipped: Vec::new(),
         };
         assert!(!search.skip(NV));
         assert!(search.skip(NV_NEW));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_defers_each_failed_device_until_it_runs_out_of_alternatives() {
+        let dir = scratch("all_backends");
+        let mut run = Proof::default();
+        for (driver, expected) in [
+            ("Vulkan gpu", vec!["Vulkan gpu"]),
+            (NV, vec!["Vulkan gpu", NV]),
+            ("Gl gpu", vec!["Vulkan gpu", NV, "Gl gpu"]),
+        ] {
+            for _ in 0..2 {
+                run.record(&dir.join(MARKER), Some(driver), false);
+                run = consume(&dir, &mut Graphics::load(&dir), true);
+            }
+            assert_eq!(Graphics::load(&dir).lost_drivers, expected);
+        }
+        let mut search = Search {
+            avoid: Graphics::load(&dir).lost_drivers,
+            ..Default::default()
+        };
+        assert!(search.skip("Vulkan gpu"));
+        assert!(search.skip(NV));
+        assert!(search.skip("Gl gpu"));
+        assert!(search.settle("Vulkan gpu").is_empty());
+        assert!(!search.skip("Vulkan gpu"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deferred_discrete_gpu_leaves_the_integrated_gpu_on_the_same_api_available() {
+        use super::super::surface_setup::{AdapterChoice, pick_adapter};
+        let mut search = Search {
+            avoid: vec![NV.to_owned()],
+            ..Default::default()
+        };
+        let choices = [
+            (NV, wgpu::DeviceType::DiscreteGpu),
+            ("Dx12 integrated", wgpu::DeviceType::IntegratedGpu),
+        ]
+        .map(|(driver, kind)| AdapterChoice {
+            kind,
+            presents: true,
+            tried: search.skip(driver),
+        });
+        assert_eq!(pick_adapter(&choices, false), Some(1));
+        assert_eq!(search.settle("Dx12 integrated"), [NV]);
     }
 
     #[test]
@@ -456,7 +528,7 @@ mod tests {
         let mut g = crate::settings::Settings::load(&path).horizon;
         take(&dir, &mut g);
         assert_eq!(g.effective_api(), GraphicsApi::Vulkan);
-        assert!(g.lost_driver.is_none());
+        assert!(g.lost_drivers.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -474,7 +546,7 @@ mod tests {
         let mut g = Graphics::default();
         consume(&dir, &mut g, true);
         assert_eq!(g.safe_start.as_deref(), Some(NV));
-        assert_eq!(g.lost_driver.as_deref(), Some(NV));
+        assert_eq!(g.lost_drivers, [NV]);
         assert!(dir.join(MARKER).exists());
         assert!(dir.join(FILE).is_dir());
         let _ = std::fs::remove_dir_all(&dir);
