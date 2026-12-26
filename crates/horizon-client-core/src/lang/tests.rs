@@ -79,17 +79,17 @@ fn commonwealth_english_uses_a_sparse_bundled_override() {
     for code in ["en_gb", "en_au", "en_nz", "en_ca"] {
         let language = Language::load(&[], code);
         assert_eq!(language.code, code);
-        assert_eq!(
-            language.get("horizon.pvp.crosshair_colour"),
-            Some("Colour")
-        );
+        assert_eq!(language.get("horizon.pvp.crosshair_colour"), Some("Colour"));
         assert_eq!(
             language.get("horizon.screenshot.canceled"),
             Some("Screenshot cancelled")
         );
         // Unchanged keys need no copy in the British file and still resolve.
         assert!(!bundled("en_gb").contains_key("horizon.options.controller"));
-        assert_eq!(language.get("horizon.options.controller"), Some("Controller"));
+        assert_eq!(
+            language.get("horizon.options.controller"),
+            Some("Controller")
+        );
     }
     let unknown = Language::load(&[], "xx_xx");
     assert_eq!(unknown.get("horizon.pvp.crosshair_colour"), Some("Color"));

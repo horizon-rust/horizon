@@ -1099,24 +1099,24 @@ opts! {
     CrosshairSize, "crosshair_size", "Size", "The length of each arm, in GUI pixels.";
     CrosshairGap, "crosshair_gap", "Gap", "The empty space in the middle.";
     CrosshairThickness, "crosshair_thickness", "Thickness", "How wide each line is.";
-    CrosshairColour, "crosshair_colour", "Colour",
-        "Inverted shows the colour under it inverted, as vanilla's crosshair does.";
+    CrosshairColour, "crosshair_colour", "Color",
+        "Inverted shows the color under it inverted, as vanilla's crosshair does.";
     CrosshairOutline, "crosshair_outline", "Outline", "A thin black edge, so it shows on any background.";
-    CrosshairDot, "crosshair_dot", "Centre dot", "A dot in the middle of the crosshair.";
-    CrosshairHover, "crosshair_hover", "Colour on entities",
-        "Another colour while the crosshair is over a mob or a player you could hit, as vanilla's attack indicator knows it.";
+    CrosshairDot, "crosshair_dot", "Center dot", "A dot in the middle of the crosshair.";
+    CrosshairHover, "crosshair_hover", "Color on entities",
+        "Another color while the crosshair is over a mob or a player you could hit, as vanilla's attack indicator knows it.";
     Outline, "outline", "Custom block outline", "Changes the outline around the block you look at.";
-    OutlineColour, "outline_colour", "Colour", "The outline's colour. Black at 40% is vanilla's.";
+    OutlineColour, "outline_colour", "Color", "The outline's color. Black at 40% is vanilla's.";
     OutlineOpacity, "outline_opacity", "Opacity", "How solid the outline is.";
     OutlineThickness, "outline_thickness", "Thickness", "The outline's width, in times vanilla's.";
     OutlineFill, "outline_fill", "Fill", "Tints the faces of the block you look at, lightly.";
-    Hit, "hit", "Custom hit colour",
-        "Changes the colour mobs and players flash when they are hurt. Red at 30% is vanilla's.";
-    HitColour, "hit_colour", "Colour", "The colour hurt mobs and players flash.";
-    HitOpacity, "hit_opacity", "Opacity", "How much of the colour covers them.";
-    HudArmour, "hud_armour", "Armour",
-        "The armour you wear, head first, with how many uses each piece has left.";
-    HudArmourCorner, "hud_armour_corner", "Armour corner", "Where the armour shows.";
+    Hit, "hit", "Custom hit color",
+        "Changes the color mobs and players flash when they are hurt. Red at 30% is vanilla's.";
+    HitColour, "hit_colour", "Color", "The color hurt mobs and players flash.";
+    HitOpacity, "hit_opacity", "Opacity", "How much of the color covers them.";
+    HudArmour, "hud_armour", "Armor",
+        "The armor you wear, head first, with how many uses each piece has left.";
+    HudArmourCorner, "hud_armour_corner", "Armor corner", "Where the armor shows.";
     HudArmourPercent, "hud_armour_percent", "Durability in %",
         "Uses left as a percent of the piece's maximum instead of a number.";
     HudEffects, "hud_effects", "Effects",
@@ -1151,8 +1151,8 @@ opts! {
     HudSpeedCorner, "hud_speed_corner", "Speed corner", "Where the speed shows.";
     HudBackground, "hud_background", "Widget backgrounds", "A dark box behind each widget.";
     HudOpacity, "hud_opacity", "Background opacity", "How dark the boxes behind the widgets are.";
-    HudTextColour, "hud_text_colour", "Text colour",
-        "The widgets' text colour. Durability keeps its green to red.";
+    HudTextColour, "hud_text_colour", "Text color",
+        "The widgets' text color. Durability keeps its green to red.";
     HudShadow, "hud_shadow", "Text shadow", "A shadow under the widgets' text, as vanilla's HUD text has.";
     HudEditorKey, "hud_editor_key", "HUD editor key",
         "Opens the HUD editor from the game. Click, then press a key; Escape unbinds it.";
@@ -1163,8 +1163,8 @@ opts! {
     ShieldSize, "shield_size", "Shield size", "The size of the shield in your hand, in first person.";
     TotemSize, "totem_size", "Totem animation size",
         "The size of the totem that fills the screen when it saves you.";
-    GlintColour, "glint_colour", "Enchantment glint colour",
-        "The colour of the shimmer on enchanted items and armour. Off is vanilla's purple.";
+    GlintColour, "glint_colour", "Enchantment glint color",
+        "The color of the shimmer on enchanted items and armor. Off is vanilla's purple.";
     ClearWater, "clear_water", "Clear water",
         "Under water, see as far as vanilla lets you after 30 seconds there, from the start.";
     ClearLava, "clear_lava", "Clear lava",
