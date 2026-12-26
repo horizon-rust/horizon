@@ -2579,7 +2579,7 @@ pub fn int_provider_with(
     fn resolve(
         value: &Value,
         random: &mut impl RandomSource,
-        condition: &mut impl FnMut(&Value) -> bool,
+        mut condition: &mut impl FnMut(&Value) -> bool,
     ) -> Option<Value> {
         let Value::Object(object) = value else {
             return Some(value.clone());
