@@ -213,6 +213,29 @@ class FamilyTests(unittest.TestCase):
                 self.assertTrue(any(op.get('read') for op in fuzz.render(scenario, 1)), (name, seed))
 
 
+class TransitionTests(unittest.TestCase):
+    def test_freezing_samples_both_sides_of_leaving_snow(self):
+        for seed in range(50):
+            ops = fuzz.render(families.freeze(random.Random(seed), seed), 0)
+            snow = next(i for i, op in enumerate(ops) if op.get('cmd', '').endswith(' powder_snow'))
+            air = next(i for i, op in enumerate(ops) if op.get('cmd', '').endswith(' air'))
+            for phase in (ops[snow + 1:air], ops[air + 1:]):
+                tick = next(i for i, op in enumerate(phase) if op['op'] == 'tick')
+                self.assertTrue(any(op.get('cmd', '').endswith(' TicksFrozen') for op in phase[tick + 1:]))
+
+    def test_the_rider_that_leaves_is_read_on_both_sides_of_dismount(self):
+        for seed in range(50):
+            ops = fuzz.render(families.ride(random.Random(seed), seed), 0)
+            commands = [op['cmd'] for op in ops if 'cmd' in op]
+            leave = next(cmd for cmd in commands if cmd.endswith(' dismount'))
+            rider = leave.split()[1]
+            before, after = commands[:commands.index(leave)], commands[commands.index(leave) + 1:]
+            self.assertTrue(any(cmd.startswith(f'/ride {rider} mount ') for cmd in before))
+            for phase in (before, after):
+                for path in ('Pos', 'Motion'):
+                    self.assertIn(f'/data get entity {rider} {path}', phase)
+
+
 class StackTests(unittest.TestCase):
     step = {'k': 'stack', 'how': 'with', 'at': [7, 2, 7], 'item': 'minecraft:iron_pickaxe', 'count': 1,
             'nbt': {'minecraft:damage': '0', 'minecraft:lore': None}}

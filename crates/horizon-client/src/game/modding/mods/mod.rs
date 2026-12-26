@@ -1822,36 +1822,39 @@ fn live_switch_of(
     }
 }
 
-/// Installed native mods not compiled into this executable get an explanatory row.
-fn not_built(
+/// Lists the native mods installed in `dir` but not compiled into this executable, each with a
+/// row saying so.
+pub(super) fn not_built(
     dir: &std::path::Path,
     built: &[mod_api::__private::native::BuiltMod],
-    rows: &[Installed],
-) -> Vec<Installed> {
+    mods: &mut mod_list::ModList,
+) {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|d| d.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
     paths.retain(|p| p.extension().is_some_and(|e| e == "hmod"));
     paths.sort();
-    let mut out: Vec<Installed> = Vec::new();
     for path in paths {
-        let Ok(bundle) = horizon_mod_package::index::native::Bundle::read(&path) else {
+        let Ok(package) = horizon_mod_package::Package::read(&path) else {
             continue;
         };
-        let m = bundle.manifest;
-        let listed = rows.iter().chain(&out).any(|row| row.id == m.id);
-        if !listed && !built.iter().any(|b| b.id == m.id) {
-            out.push(Installed {
-                title: format!("{} {}", m.id, m.version),
-                id: m.id,
-                description: String::new(),
+        let m = &package.manifest;
+        let listed = mods.installed.iter().any(|row| row.id == m.id);
+        if package.is_native() && !listed && !built.iter().any(|b| b.id == m.id) {
+            mods.info.insert(
+                m.id.clone(),
+                mod_list::ModInfo::of(m, package.icon.as_ref()),
+            );
+            mods.installed.push(Installed {
+                id: m.id.clone(),
+                title: format!("{} {}", m.name, m.version),
+                description: m.description.clone(),
                 problem: Some(mod_list::NOT_BUILT.to_owned()),
                 dev: false,
                 native: None,
             });
         }
     }
-    out
 }
 
 pub(super) struct PreparedLoopContext {
@@ -2003,7 +2006,8 @@ impl Game<'_> {
                     id: m.id.clone(),
                     title: format!("{} {}", m.name, m.version),
                     description: m.description.clone(),
-                    problem: refused.map(|why| format!("Not loaded: {why}")),
+                    problem: refused
+                        .map(|why| lang::tr("horizon.mods.screen.not_loaded", &[&why])),
                     dev: self.mods.dev.contains(path),
                     native: None,
                 }
@@ -2030,8 +2034,7 @@ impl Game<'_> {
         }
 
         let native_dir = Self::game_dir().join(mod_list::NATIVE_DIR);
-        let unbuilt = not_built(&native_dir, built, &self.settings.mods.installed);
-        self.settings.mods.installed.extend(unbuilt);
+        not_built(&native_dir, built, &mut self.settings.mods);
         self.mods.report_refusals(&mut self.settings.mods.installed);
         self.settings
             .mods
@@ -3250,9 +3253,12 @@ mod tests {
         );
     }
 
+    /// The smallest valid icon: one pixel.
+    const ICON: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\xdac`\0\0\0\x02\0\x01\xe5'\xde\xfc\0\0\0\0IEND\xaeB`\x82";
+
     fn hmod(dir: &std::path::Path, id: &str) {
         let manifest = format!(
-            "id = '{id}'\nname = '{id}'\nversion = '0.3.0'\napi = '0.2'\nside = 'both'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{}'\nmixins = '{}'\n",
+            "id = '{id}'\nname = 'The {id} mod'\ndescription = 'What {id} does.'\nversion = '0.3.0'\napi = '0.2'\nside = 'both'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{}'\nmixins = '{}'\n",
             "a".repeat(40),
             "b".repeat(40)
         );
@@ -3262,6 +3268,7 @@ mod tests {
                 b"[package]\nname='different_crate'\nversion='9.9.9'\n",
             ),
             ("src/lib.rs", b"pub fn hooks() {}"),
+            ("icon.png", ICON),
         ];
         let bytes = horizon_mod_package::Package::write_files(&manifest, files).unwrap();
         std::fs::write(dir.join(format!("{id}.hmod")), bytes).unwrap();
@@ -3696,20 +3703,62 @@ mod tests {
         }
         std::fs::write(f.0.join("notes.txt"), "not a mod").unwrap();
         std::fs::write(f.0.join("broken.hmod"), "not a zip").unwrap();
-        let rows = not_built(&f.0, &[], &[]);
+        let list = |dir: &std::path::Path, built: &[BuiltMod], installed| {
+            let mut mods = mod_list::ModList {
+                installed,
+                ..Default::default()
+            };
+            not_built(dir, built, &mut mods);
+            mods
+        };
+        let mods = list(&f.0, &[], Vec::new());
+        let rows = &mods.installed;
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["machine_sample", "minimap", "veinminer", "zoom"]);
-        assert_eq!(rows[2].title, "veinminer 0.3.0");
+        assert_eq!(rows[2].title, "The veinminer mod 0.3.0");
+        assert_eq!(rows[2].description, "What veinminer does.");
         assert_eq!(rows[2].problem.as_deref(), Some(mod_list::NOT_BUILT));
         assert!(rows.iter().all(|r| r.native.is_none() && !r.dev));
+        let info = &mods.info["veinminer"];
+        assert_eq!(info.name, "The veinminer mod");
+        assert_eq!(info.icon.as_deref(), Some(ICON));
         let listed = Installed {
             id: "minimap".into(),
             ..rows[0].clone()
         };
-        let rows = not_built(&f.0, BUILT, &[listed]);
+        let rows = list(&f.0, BUILT, vec![listed]).installed;
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["veinminer", "zoom"]);
-        assert!(not_built(&f.0.join("missing"), &[], &[]).is_empty());
+        assert_eq!(ids, ["minimap", "veinminer", "zoom"]);
+        assert!(
+            list(&f.0.join("missing"), &[], Vec::new())
+                .installed
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_start_menu_lists_the_native_mods_built_in_and_the_others() {
+        let f = Fixture::new("menu-mods");
+        hmod(&f.0, "machine_sample");
+        let runtime = f.runtime();
+        let dir = f.0.join(mod_list::NATIVE_DIR);
+        std::fs::create_dir(&dir).unwrap();
+        hmod(&dir, "machine_sample");
+        hmod(&dir, "zoom");
+        let mut mods = mod_list::ModList::default();
+        crate::game::startup_menu::list_menu_mods(&mut mods, &f.0, &runtime);
+        let rows: Vec<_> = (mods.installed.iter())
+            .map(|row| (row.id.as_str(), row.problem.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("machine_sample", None),
+                ("zoom", Some(mod_list::NOT_BUILT))
+            ]
+        );
+        assert!(mods.is_on(0));
+        assert!(mods.info.values().all(|i| i.icon.as_deref() == Some(ICON)));
     }
 
     #[test]

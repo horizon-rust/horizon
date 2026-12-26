@@ -2061,6 +2061,8 @@ mod guest_hit_tests {
             ];
             for hit in hits {
                 game.combat.pending.clear();
+                // A hit the cooldown swallows names nobody.
+                game.player.as_mut().unwrap().health.hurt.cooldown = 0;
                 game.guest_mob_event(5, hit);
                 let noted: Vec<u32> = (game.combat.pending.iter())
                     .map(|p| p.attacker.as_ref().unwrap().0)

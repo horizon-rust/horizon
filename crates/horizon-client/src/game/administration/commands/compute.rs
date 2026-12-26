@@ -83,22 +83,22 @@ impl Game<'_> {
         let invalid = |value: String| -> CommandError {
             match &id {
                 Some(id) => CommandError::new(Text::translate(
-                    "command.compute.result.named.invalid",
+                    "commands.compute.result.named.invalid",
                     &[Text::literal(id.clone()), Text::literal(value)],
                 )),
                 None => CommandError::new(Text::translate(
-                    "command.compute.result.unnamed.invalid",
+                    "commands.compute.result.unnamed.invalid",
                     &[Text::literal(value)],
                 )),
             }
         };
         let exact = |result: i32| match &id {
             Some(id) => Text::translate(
-                "command.compute.result.named.exact",
+                "commands.compute.result.named.exact",
                 &[Text::literal(id.clone()), Text::literal(result.to_string())],
             ),
             None => Text::translate(
-                "command.compute.result.unnamed.exact",
+                "commands.compute.result.unnamed.exact",
                 &[Text::literal(result.to_string())],
             ),
         };
@@ -123,7 +123,7 @@ impl Game<'_> {
             let original_text = Text::literal(float_to_string(original));
             let message = match &id {
                 Some(id) => Text::translate(
-                    "command.compute.result.named.rounded",
+                    "commands.compute.result.named.rounded",
                     &[
                         Text::literal(id.clone()),
                         original_text,
@@ -131,7 +131,7 @@ impl Game<'_> {
                     ],
                 ),
                 None => Text::translate(
-                    "command.compute.result.unnamed.rounded",
+                    "commands.compute.result.unnamed.rounded",
                     &[original_text, Text::literal(result.to_string())],
                 ),
             };

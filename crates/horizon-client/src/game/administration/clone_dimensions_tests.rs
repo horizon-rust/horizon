@@ -5,7 +5,8 @@
 //! same on vanilla 26.3).
 use super::*;
 use horizon_client::chunk::Chunk;
-use horizon_core::position::ChunkPos;
+use horizon_core::position::{BlockPos, ChunkPos};
+use horizon_core::ticks::TickTypeId;
 use std::sync::Arc;
 
 fn game(resources: &mut Option<std::sync::Arc<Resources>>) -> Game<'_> {
@@ -216,6 +217,57 @@ fn a_clone_to_another_dimension_lands_in_that_world_and_comes_back() {
             "0 100 0",
             "chest"
         ));
+    }
+}
+
+/// Whether the block at `pos` in `dim` has a scheduled tick waiting.
+fn tick_pending(game: &mut Game<'_>, dim: Dim, pos: BlockPos) -> bool {
+    let back = game.enter_command_level(dim);
+    assert_eq!(game.dim, dim, "the level is in place");
+    let state = game.world.block(pos.x, pos.y, pos.z);
+    let kind = TickTypeId(u32::from(game.res.behaviours().block(state).0));
+    let pending = game.block_ticks.blocks.has_scheduled(pos, kind);
+    if let Some(back) = back {
+        game.enter_command_level(back);
+    }
+    pending
+}
+
+/// `LevelTicks.copyAreaFrom` reads the source level's ticks, not those at the same place in the
+/// destination level. An unpowered lit lamp has one once the block beside it changes.
+#[test]
+#[ignore = "daily"]
+fn a_clone_to_another_dimension_brings_the_source_levels_ticks() {
+    let mut game_resources = None;
+    let mut game = game(&mut game_resources);
+    let here = game.dim;
+    load_chunk_in(&mut game, Dim::Nether, here);
+    for command in [
+        "setblock 2 100 2 redstone_lamp[lit=true]",
+        "setblock 3 100 2 stone",
+        "setblock 6 100 2 redstone_lamp[lit=true]",
+        "execute in minecraft:the_nether run setblock 6 100 2 redstone_lamp[lit=true]",
+        "execute in minecraft:the_nether run setblock 7 100 2 stone",
+    ] {
+        assert!(game.run_command(command), "{command}");
+    }
+    for (x, overworld) in [(2, true), (6, false)] {
+        let source = BlockPos::new(x, 100, 2);
+        assert_eq!(tick_pending(&mut game, here, source), overworld, "x={x}");
+        assert_eq!(
+            tick_pending(&mut game, Dim::Nether, source),
+            !overworld,
+            "x={x}"
+        );
+        let command = format!("clone {x} 100 2 {x} 100 2 to minecraft:the_nether {x} 100 8");
+        assert!(run(&mut game, &command).0, "{command}");
+        assert_eq!(game.dim, here, "the command's level is back");
+        let copy = BlockPos::new(x, 100, 8);
+        assert_eq!(
+            tick_pending(&mut game, Dim::Nether, copy),
+            overworld,
+            "x={x}: the clone"
+        );
     }
 }
 

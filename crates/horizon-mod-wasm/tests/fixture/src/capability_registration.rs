@@ -123,12 +123,14 @@ pub fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
     covered(r, 3, false);
     let container = r.item_key(ITEMS[1]);
     assert!(!r.is_item_capability_registered(&mod_api::ITEM_ITEMS, &container));
+    assert!(!r.is_item_capability_registered(&mod_api::ITEM_STORAGE, &container));
     r.item_container(&container, |host: &dyn mod_api::Host| {
         CONTAINER_CALLS.fetch_add(1, Ordering::Relaxed);
         host.is_loaded("capability_dynamic_slots").then_some(3)
     });
     for _ in 0..2 {
         assert!(r.is_item_capability_registered(&mod_api::ITEM_ITEMS, &container));
+        assert!(r.is_item_capability_registered(&mod_api::ITEM_STORAGE, &container));
     }
     // Declaration coverage must not execute the dynamic callback, even to test for None.
     assert_eq!(CONTAINER_CALLS.load(Ordering::Relaxed), 0);

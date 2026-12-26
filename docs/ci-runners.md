@@ -59,7 +59,8 @@ maintainers' vanilla data.
   `horizon-perf-share` and `horizon-server` on Blacksmith's `blacksmith-8vcpu-windows-2025` and
   `blacksmith-6vcpu-macos-15`, with all targets and warnings denied.
   These two jobs run beside Linux `verify-lint`, skip documentation-only pull requests and run no tests or
-  release builds. Their result feeds the required `verify` aggregate: a failure or cancellation blocks it, while a
+  release builds. A pull request gets the macOS one only when it changes a Rust file that names a platform, a module only macOS builds, or what every
+  crate is built with (`needs_macos_lint` in `tools/ci/rust_changes.py`). Their result feeds the required `verify` aggregate: a failure or cancellation blocks it, while a
   skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read, which
   Blacksmith's runners keep in Blacksmith's cache. The runners are disposable, so untrusted builds stay away from the
   Mac mini's game files and signing setup; their tokens are read-only.
@@ -190,7 +191,8 @@ last built, and nothing it builds reaches that disk or the next session (`commit
 the job's end; a session with sudo could ask otherwise, as a [try run](#try-runs) of unreviewed code already could). The settings match verify-test's (runner
 size, checkout path, toolchain, rustflags, no incremental compilation), so `cargo test --locked --workspace --lib --bins
 --tests` rebuilds only the workspace crates the session's tree changed and those above them (plus
-`horizon-mod-host`, which embeds the commit). The CLI copies changed files with their laptop dates, so a `cargo` wrapper
+`horizon-mod-host`, which embeds the commit, and horizon-client's unit tests, which verify-test builds with
+`HORIZON_SKIP_DAILY_TESTS=1`: see [the daily tests](#the-daily-tests)). The CLI copies changed files with their laptop dates, so a `cargo` wrapper
 in `~/.local/bin` first dates files that differ from `HEAD` and predate the session now: an edit made before main's
 last build would otherwise look already built. The sync also dates now every file that differs from the dispatched
 `testbox/*` ref, changed or not, so before the session's first build the same wrapper gives main's dates back to what
@@ -352,10 +354,10 @@ A push the spacing job ended is green but has no verdict, so it never counts.
   - harnesses the `hosted` entry of `tools/parity_hosts.json` excludes (none now: `datafix` makes its shard's sample
     worlds there with the older servers, which `tools/datafix_worlds.py` downloads and checks);
   - `named_only` and `local_only` ones, and known-failing registry ones except in a full run.
-- **A full run (main's pushes), 2026-11-23.** 659 harnesses (17 of them known failing; 42 left out), in 14 shards
-  of about 50, then about 20-30 min a shard (a 50-harness shard took 29 min on 2026-11-22): about 280-420 minutes
-  of 16-vCPU runner time and 30-35 min of wall time per run. With the spacing, about 8 a day: about 2,200-3,400
-  16-vCPU minutes a day, plus a minute or two of 2-vCPU time for each push that is skipped.
+- **A full run (main's pushes), 2026-12-25.** 735 harnesses in 5 shards of 147: 38-47 min a shard, about 20 of it
+  building the same probes on each. 209 minutes of 16-vCPU runner time and 47 min of wall time (run 51713309243); in
+  15 shards of 49 it was 442 and 38 (run 51655857273). With the spacing, about 8 a day, plus a minute or two of
+  2-vCPU time for each push that is skipped.
 - **Cache entries by the week.** A key is never overwritten, and the runners' cache can be pruned only from its
   dashboard or with an account token no workflow holds. So the build and oracle keys name the UTC week instead of
   the commit: main's first full run of a week saves the build (about 15 GB) and one oracle entry per shard (about
@@ -429,6 +431,9 @@ pull request, the merge queue or a Nightly. It takes the data by the fuzzer's ru
   above, write access is the guard against a branch that edits the workflow file itself.
 - **One process per test.** `tools/ci/daily_each.py` runs the program the build job made: a test that crashes, hangs or
   fills the memory costs its own result only. One that fails runs once more, alone, before it counts.
+- **Built here only.** `verify` and `tools/pr_ready.py` (except its Parity step) set `HORIZON_SKIP_DAILY_TESTS=1`:
+  horizon-client's daily tests are then type-checked but not built (`crates/horizon-test-macros`), and one run from such
+  a build fails and names the variable. Everything else builds them, a plain `cargo test` too.
 - **Skipped tests.** Rows with the reason `wasm-fixture` need a compiled guest that no workflow builds. The log, the run's
   summary and the issue name them with that reason. One whose test is gone makes the run red, like any other row.
 - **What leaves the runner.** One JSON file per job with test names, panic locations in tracked sources and counts. What
@@ -478,6 +483,12 @@ An approved fork's pull request runs `verify` on Blacksmith's runners, like this
 disks, which it cannot write ([above](#verify-on-blacksmith)). It ran on the CI VPS for numbers ending in 0 until
 2026-11-17, and waited there 30 to 150 minutes when the VPS's two checks runners ran back to back. `mod-registry` and
 `telemetry-server` check the head repository and run a fork's on Blacksmith's.
+
+Before a pull request, a fork can run the self-check on its own GitHub runners: `self-check.yml`, by hand and in forks
+only. It runs `tools/pr_ready.py --part` once per part of `PARTS` that the branch needs, side by side on 4-core
+`ubuntu-24.04` runners, and `--merge` prints one block from the parts' results; a check fails unless its
+part ran that very check on that clean commit, against the same base. Each test part builds its crates with the whole workspace's features, so together they build and run
+what `--workspace` would. The parts keep third-party crates in the fork's Actions cache.
 
 `SELF_HOSTED_CI` cannot move a fork's run (it sees no repository variable): with `all`, its `verify` still runs on
 Blacksmith's. When our checks runners are off or paused, jobs waiting for them wait until they are back. `runner-watch.yml` opens an issue when no checks runner takes jobs

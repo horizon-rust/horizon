@@ -2453,12 +2453,67 @@ impl OpenedOutput {
 #[cfg(not(feature = "audio"))]
 type OpenedOutput = std::convert::Infallible;
 
-/// An output stream on `device` in its default configuration, whatever its
-/// sample format: the mixer works in f32 and converts.
+/// Keep the selected endpoint when its default sample format cannot open.
 #[cfg(feature = "audio")]
 fn open_device(device: &cpal::Device, mixer: Arc<Mutex<Mixer>>) -> Result<OpenedOutput> {
+    open_format(
+        device.default_output_config()?,
+        || device.supported_output_configs().into_iter().flatten(),
+        |config| open_config(device, mixer.clone(), config),
+    )
+}
+
+#[cfg(feature = "audio")]
+fn open_format<T, I: Iterator<Item = cpal::SupportedStreamConfigRange>>(
+    default: cpal::SupportedStreamConfig,
+    supported: impl FnOnce() -> I,
+    mut open: impl FnMut(cpal::SupportedStreamConfig) -> Result<T>,
+) -> Result<T> {
+    use cpal::{BuildStreamError, SampleFormat as F};
+    let unsupported = |error: &(dyn std::error::Error + 'static)| {
+        matches!(
+            error.downcast_ref::<BuildStreamError>(),
+            Some(BuildStreamError::StreamConfigNotSupported)
+        )
+    };
+    let error = match open(default.clone()) {
+        Err(err) if unsupported(err.as_ref()) => err,
+        result => return result,
+    };
+
+    // WASAPI can reject the mix format after cpal converts it back to a
+    // WAVEFORMATEXTENSIBLE. The advertised ranges have passed IsFormatSupported
+    // with that conversion. Only change the sample representation (#17512).
+    let compatible: Vec<_> = supported()
+        .filter(|range| range.channels() == default.channels())
+        .filter_map(|range| range.try_with_sample_rate(default.sample_rate()))
+        .collect();
+    for format in [F::F32, F::I32, F::I16] {
+        if format != default.sample_format()
+            && let Some(config) = compatible.iter().find(|c| c.sample_format() == format)
+        {
+            log::info!(
+                "Horizon: audio output refused {} at {} Hz, {} channels; trying {format}",
+                default.sample_format(),
+                default.sample_rate().0,
+                default.channels()
+            );
+            match open(config.clone()) {
+                Err(err) if unsupported(err.as_ref()) => continue,
+                result => return result,
+            }
+        }
+    }
+    Err(error)
+}
+
+#[cfg(feature = "audio")]
+fn open_config(
+    device: &cpal::Device,
+    mixer: Arc<Mutex<Mixer>>,
+    config: cpal::SupportedStreamConfig,
+) -> Result<OpenedOutput> {
     use cpal::SampleFormat as F;
-    let config = device.default_output_config()?;
     let token = Arc::new(StreamToken::default());
     let build = |stream_config: &cpal::StreamConfig| match config.sample_format() {
         F::F32 => build_stream::<f32>(device, &config, stream_config, mixer.clone(), token.clone()),
@@ -3983,7 +4038,11 @@ impl Audio {
             f64::from(pos[2]) + 0.5,
         ];
         let event = crate::sound_events::normalize_cow(event);
-        let instance = SoundInstance::for_jukebox_song(&event, at, crate::random_source::create());
+        // Keep the sound's random stream inside the audio engine. Allocating a
+        // new RandomSource here runs on the game thread and shifts entity
+        // RandomSource.create() draws in local parity runs.
+        let instance =
+            SoundInstance::for_jukebox_song(&event, at, LegacyRandom::new(self.random.next_long()));
         self.play_instance(instance, true).0
     }
     /// Stop and drop a held instance.

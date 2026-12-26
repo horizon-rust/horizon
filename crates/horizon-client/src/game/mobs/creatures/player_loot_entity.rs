@@ -17,6 +17,13 @@ impl Game<'_> {
         let own = |g: &Self, profile: Option<(String, Option<[i32; 4]>)>| {
             let mut e = horizon_world::loot::LootEntity::new("minecraft:player");
             if let Some((name, uuid)) = profile {
+                // A guest may already be acting when the caller uses the in-place player.
+                let holder = if guest.is_some() {
+                    name.as_str()
+                } else {
+                    g.acting_player_name()
+                };
+                e.scores = g.holder_scores(holder);
                 let mut fields =
                     vec![("name", horizon_core::nbt::Tag::String(name.as_str().into()))];
                 if let Some(uuid) = uuid {

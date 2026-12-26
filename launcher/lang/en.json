@@ -2160,5 +2160,9 @@
   "Your router did not open the port: {reason}": "Your router did not open the port: {reason}",
   "Asking your router to open the port…": "Asking your router to open the port…",
   "The port is opened once the server runs.": "The port is opened once the server runs.",
-  "This computer has no private network address, so there is no router to ask.": "This computer has no private network address, so there is no router to ask."
+  "This computer has no private network address, so there is no router to ask.": "This computer has no private network address, so there is no router to ask.",
+  "Expected a file.": "Expected a file.",
+  "Expected a folder.": "Expected a folder.",
+  "Cannot export this symbolic link or junction.": "Cannot export this symbolic link or junction.",
+  "Only regular files and folders can be exported.": "Only regular files and folders can be exported."
 }

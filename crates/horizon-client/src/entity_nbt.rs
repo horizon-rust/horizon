@@ -184,6 +184,33 @@ fn hidden_effect_from_nbt(effect: &'static str, tag: &Tag) -> crate::effects::Ef
 pub fn kind(tag: &Tag) -> Option<String> {
     horizon_client_core::identifier::normalize_id(&text(tag.get("id"))?)
 }
+/// Where a mod's entity keeps the mobs that ride it. It stands beside `Passengers`, which holds its other riders.
+pub const MOB_PASSENGERS: &str = horizon_world::datafix::MOB_PASSENGERS;
+/// The keys of `tag`, a saved entity, under which the entities that ride it are saved. Whoever looks for an entity in
+/// a record, or takes one out of it, goes through all of them. Only a mod's entity has [`MOB_PASSENGERS`]: on any other
+/// the key is data no load reads.
+pub fn rider_keys(tag: &Tag) -> &'static [&'static str] {
+    const KEYS: [&str; 2] = ["Passengers", MOB_PASSENGERS];
+    let mobs = matches!(tag.get(MOB_PASSENGERS), Some(Tag::List(_)))
+        && kind(tag).is_some_and(|kind| !kind.starts_with("minecraft:"));
+    &KEYS[..1 + usize::from(mobs)]
+}
+/// The entities that ride `tag`, a saved entity, itself: those of all its [`rider_keys`].
+pub fn riders(tag: &Tag) -> impl Iterator<Item = &Tag> {
+    let lists = rider_keys(tag).iter().filter_map(|key| tag.get(key));
+    lists.flat_map(|list| match list {
+        Tag::List(riders) => riders.as_slice(),
+        _ => &[],
+    })
+}
+/// Runs `run` for each of [`riders`].
+pub fn for_each_rider(tag: &mut Tag, mut run: impl FnMut(&mut Tag)) {
+    for key in rider_keys(tag) {
+        if let Some(Tag::List(riders)) = tag.get_mut(key) {
+            riders.iter_mut().for_each(&mut run);
+        }
+    }
+}
 /// The clamp `Entity.load` applies to every saved position: ±3.0000512E7 on x
 /// and z, ±2.0E7 on y.
 pub fn clamp_loaded_position(p: [f64; 3]) -> [f64; 3] {
@@ -4299,7 +4326,7 @@ mod cushion_tests;
 /// (`yRot` = the 2D data value times 90, `xRot` 0); one on a floor or a
 /// ceiling looks straight down or up (`xRot` = -90 times the axis step).
 /// `facing` is the 3D data value (down, up, north, south, west, east).
-fn frame_rotation(facing: u8) -> [f32; 2] {
+pub fn frame_rotation(facing: u8) -> [f32; 2] {
     match facing {
         0 => [0.0, 90.0],
         1 => [0.0, -90.0],
@@ -4387,6 +4414,14 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
     let mut tag = base.tag(raw);
     // `equipment` is saved only when something is worn, `Marker` only when set.
     if let Tag::Compound(map) = &mut tag {
+        // Entity.saveWithoutId omits a thawed stand's counter even if the
+        // loaded tag explicitly stored zero. Keep the live raw tag untouched.
+        let frozen = number(get_map(map, "TicksFrozen")).unwrap_or(0) as i32;
+        if frozen > 0 {
+            put_map(map, "TicksFrozen", Tag::Int(frozen));
+        } else {
+            remove_map(map, "TicksFrozen");
+        }
         a.equipment.store(map);
     }
     put(&mut tag, "DisabledSlots", Tag::Int(a.disabled_slots));
@@ -5712,6 +5747,26 @@ mod loaded_rotation_tests {
     }
 
     /// vanilla 26.3's values (the parity rows): yaw `% 360`, pitch `% 360` clamped to +-90.
+    #[test]
+    fn oversized_entity_vectors_keep_the_first_components() {
+        let vector = |values: &[f64]| {
+            Tag::List(
+                values
+                    .iter()
+                    .map(|value| Tag::Double(value.to_bits()))
+                    .collect(),
+            )
+        };
+        let tag = Tag::compound([
+            ("Pos", vector(&[1.0, 2.0, 3.0, 4.0])),
+            ("Motion", vector(&[5.0, 6.0, 7.0, 8.0])),
+            ("Rotation", vector(&[90.0, 45.0, 180.0])),
+        ]);
+        assert_eq!(position(&tag), Some(Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(motion(&tag), Vec3::new(5.0, 6.0, 7.0));
+        assert_eq!(rotation(&tag), [90.0, 45.0]);
+    }
+
     #[test]
     fn a_saved_rotation_loads_like_vanilla() {
         assert_eq!(loaded_rotation(&tag(400.0, 100.0)), [40.0, 90.0]);

@@ -455,6 +455,10 @@ impl LevelAccess for GameLevel<'_> {
     ) {
         self.piston_moved(piston, direction, extending, push, destroy);
     }
+    fn has_signal_source_hook(&self) -> bool {
+        self.native_authoritative
+            && mod_api::__private::has_scoped_hook(mod_api::HookId::IsSignalSource)
+    }
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
         let mut source = vanilla;
         if self.native_authoritative {
@@ -1083,6 +1087,11 @@ impl LevelAccess for GameLevel<'_> {
             || pos.y >= self.world.top_y()
         {
             return None;
+        }
+        if self.client_side {
+            // What the server has a block do here (a piston's push) ends a client mod's ghosts, as
+            // its block updates do.
+            self.world.end_ghost([pos.x, pos.y, pos.z]);
         }
         let previous = self.world.block(pos.x, pos.y, pos.z);
         self.world
