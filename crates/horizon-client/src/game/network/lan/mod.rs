@@ -3817,12 +3817,10 @@ impl Game<'_> {
                         // `PrepareSpawnTask` after the candidate: the 7x7
                         // around the spawn chunk loads and its entities are
                         // waited for before the placement.
-                        let missing = self.spawn_area_missing(feet);
-                        if !missing.is_empty() {
+                        let area = self.spawn_area_to_load(feet);
+                        if !area.is_empty() {
                             self.spawn_wait.extend(
-                                missing
-                                    .into_iter()
-                                    .map(|chunk| (super::Dim::Overworld, chunk)),
+                                area.into_iter().map(|chunk| (super::Dim::Overworld, chunk)),
                             );
                             self.pending_spawns.push((
                                 conn,
@@ -3867,14 +3865,11 @@ impl Game<'_> {
                 .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
                 .map(|g| g.position);
             if let Some(feet) = saved
-                && let missing = self.spawn_area_missing(feet)
-                && !missing.is_empty()
+                && let area = self.spawn_area_to_load(feet)
+                && !area.is_empty()
             {
-                self.spawn_wait.extend(
-                    missing
-                        .into_iter()
-                        .map(|chunk| (super::Dim::Overworld, chunk)),
-                );
+                self.spawn_wait
+                    .extend(area.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
                 self.pending_spawns.push((
                     conn,
                     None,
@@ -4019,13 +4014,10 @@ impl Game<'_> {
                     }
                 },
             };
-            let missing = self.spawn_area_missing(feet);
-            if !missing.is_empty() {
-                self.spawn_wait.extend(
-                    missing
-                        .into_iter()
-                        .map(|chunk| (super::Dim::Overworld, chunk)),
-                );
+            let area = self.spawn_area_to_load(feet);
+            if !area.is_empty() {
+                self.spawn_wait
+                    .extend(area.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
                 self.pending_spawns.push((
                     conn,
                     state,

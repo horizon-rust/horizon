@@ -3365,7 +3365,6 @@ mod ignite_tests {
                 definition("minecraft:piercing", 1, 4),
                 definition("minecraft:sharpness", 2, 5),
             ],
-            index: HashMap::new(),
             ..Default::default()
         };
         registry_hold.index = registry_hold
