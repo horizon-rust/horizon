@@ -103,10 +103,14 @@ def shown(lines):
         case = match.group(1)
         x, y, z, vx, vy, vz = (float(v) for v in match.groups()[1:])
         ticked = vy < 0.19  # ItemEntity.tick: 0.04 gravity, the move, then 0.98 drag
+        # The client never sees the speed of a hop the block above stopped; the other frame cases compare it.
         blocked = ticked and vy == 0 and 'ceiling' in case
         up = 0.2 if blocked else vy / 0.98 + 0.04 if ticked else vy
         side = max(abs(vx), abs(vz))
-        kind = 'still' if side < 0.0005 else 'pop' if side < 0.101 and abs(up - 0.2) < 0.001 else 'other'
+        # Only a hop into the wall may show no motion to the side: the wall took one part, the other can round to 0.
+        at_wall = ticked and vz == 0 and case in WALL_CASES and abs(z - 2.875) < 0.001
+        hops = abs(up - 0.2) < 0.001 and side < 0.101 and (side > 0 or at_wall)
+        kind = 'pop' if hops else 'still' if side < 0.0005 else 'other'
         if ticked:
             x, y, z = x - vx / 0.98, y - vy / 0.98, z - vz / 0.98
         # `+ 0.0` turns -0.0 into 0.0
