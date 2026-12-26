@@ -252,8 +252,12 @@ fn parse_here(stage: ShaderStage, text: &str) -> Result<naga::Module, String> {
 
 /// Translates the vertex and fragment shader a pass names (`minecraft:post/invert`).
 pub fn translate(root: &ResourceSource, vertex: &str, fragment: &str) -> Result<Program, String> {
-    let vs = include(root, &read_source(root, vertex, "vsh")?)?;
-    let fs = include(root, &read_source(root, fragment, "fsh")?)?;
+    let source = |id: &str, ext: &str| {
+        let text = include(root, &read_source(root, id, ext)?)?;
+        Ok::<_, String>(crate::core_shader::plain_glsl(&text))
+    };
+    let vs = source(vertex, "vsh")?;
+    let fs = source(fragment, "fsh")?;
     // Blocks and samplers are shared by name across the stages, so both agree on a binding.
     let mut blocks: Vec<(String, u32)> = Vec::new();
     let mut names: Vec<String> = Vec::new();
@@ -363,6 +367,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Both stages of the pack in #29238 hand their samplers to one function.
+    #[test]
+    fn a_function_may_take_a_sampler() {
+        use horizon_assets::resource_source::Resource;
+        const SHARED: &str = "#version 330\n\
+            vec3 first(sampler2D s) { return texelFetch(s, ivec2(0), 0).rgb; }\n\
+            uniform sampler2D InSampler;\nuniform sampler2D KeptSampler;\n";
+        let vertex =
+            format!("{SHARED}void main() {{ gl_Position = vec4(first(InSampler), 1.0); }}\n");
+        let fragment = format!(
+            "{SHARED}layout(location = 0) out vec4 fragColor;\n\
+             void main() {{ fragColor = vec4(first(InSampler) + first(KeptSampler), 1.0); }}\n"
+        );
+        let root = ResourceSource::indexed(
+            [("vsh", vertex), ("fsh", fragment)]
+                .map(|(ext, text)| {
+                    let name = format!("assets/pack/shaders/post/kept.{ext}");
+                    (name, Resource::bytes(text.into()))
+                })
+                .into(),
+        );
+        let program = translate(&root, "pack:post/kept", "pack:post/kept").unwrap();
+        let names: Vec<_> = program.samplers.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["InSampler", "KeptSampler"]);
     }
 
     #[test]
