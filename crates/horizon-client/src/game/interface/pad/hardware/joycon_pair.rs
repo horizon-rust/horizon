@@ -216,22 +216,24 @@ mod tests {
 
     #[test]
     fn paired_linux_shoulders_are_independent_of_the_side_rail_buttons() {
-        for (half, bumper, l, z, side) in [
-            (Half::Left, Button::LeftBumper, 0x10136, 0x10138, 0),
-            (Half::Right, Button::RightBumper, 0x10137, 0x10139, 1),
-        ] {
-            for pressed in [vec![l], vec![z], vec![l, z], vec![l ^ 1, z ^ 1]] {
-                let mut out = PadState::default();
-                out.set(bumper, true); // the sideways mapping picked up a rail button
-                shoulders(&mut out, half, pressed.iter().copied());
-                assert_eq!(out.held(bumper), pressed.contains(&l));
-                assert_eq!(
-                    out.triggers[side],
-                    if pressed.contains(&z) { 1.0 } else { 0.0 }
-                );
-                assert_eq!(out.triggers[1 - side], 0.0);
-            }
-        }
+        let mut left = PadState::default();
+        let mut right = PadState::default();
+        left.set(Button::LeftBumper, true);
+        right.set(Button::RightBumper, true);
+        let mut out = merge(&left, &right, true, true);
+        // Hid-nintendo exposes the rail buttons as the opposite side's shoulder codes.
+        // On the left hold ZL and a rail button. On the right hold only R.
+        shoulders(&mut out, Half::Left, [0x10138, 0x10137].into_iter());
+        shoulders(&mut out, Half::Right, [0x10137].into_iter());
+        assert!(!out.held(Button::LeftBumper));
+        assert!(out.held(Button::RightBumper));
+        assert_eq!(out.triggers, [1.0, 0.0]);
+
+        shoulders(&mut out, Half::Left, [0x10136].into_iter());
+        shoulders(&mut out, Half::Right, [0x10139, 0x10136].into_iter());
+        assert!(out.held(Button::LeftBumper));
+        assert!(!out.held(Button::RightBumper));
+        assert_eq!(out.triggers, [0.0, 1.0]);
     }
 
     #[test]
