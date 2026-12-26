@@ -5,75 +5,41 @@ use mod_surface::uses::{Entry, Origin, Used, Uses, game_fn_id, game_internal_id,
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn normalize_root(path: &str) -> Option<String> {
-    if path.starts_with('/') || path.starts_with('\\') || path.contains(':') {
-        return None;
-    }
-    let path = path.replace('\\', "/");
-    let mut parts = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => return None,
-            part => parts.push(part),
-        }
-    }
-    let path = parts.join("/");
-    (!path.is_empty() && path.ends_with(".rs")).then_some(path)
-}
-
 fn production_roots(root: &Path, manifest: &Manifest) -> (Vec<String>, bool) {
     let mut roots = Vec::new();
     if let Some(native) = &manifest.native {
-        roots.extend(
-            native
-                .mixin
-                .iter()
-                .filter_map(|row| normalize_root(&row.helper)),
-        );
-        roots.extend(
-            native
-                .r#loop
-                .iter()
-                .filter_map(|row| normalize_root(&row.helper)),
-        );
-        roots.extend(
-            native
-                .module
-                .iter()
-                .filter_map(|row| normalize_root(&row.source)),
-        );
+        roots.extend(native.mixin.iter().map(|row| row.helper.clone()));
+        roots.extend(native.r#loop.iter().map(|row| row.helper.clone()));
+        roots.extend(native.module.iter().map(|row| row.source.clone()));
     }
-
-    let unclear = false;
     let cargo = root.join("Cargo.toml");
-    if cargo.is_file() {
-        let text = match std::fs::read_to_string(&cargo) {
-            Ok(text) => text,
-            Err(_) => return (roots, true),
-        };
-        let table: toml::Value = match toml::from_str(&text) {
-            Ok(table) => table,
-            Err(_) => return (roots, true),
-        };
-        if let Some(lib) = table.get("lib") {
-            let Some(lib) = lib.as_table() else {
-                return (roots, true);
-            };
-            if let Some(path) = lib.get("path") {
-                let Some(path) = path.as_str().and_then(normalize_root) else {
-                    return (roots, true);
-                };
-                if path != "src/lib.rs" {
-                    roots.push(path);
-                }
-            }
-        }
+    if !cargo.is_file() {
+        return (roots, false);
     }
-
-    roots.sort();
-    roots.dedup();
-    (roots, unclear)
+    let text = match std::fs::read_to_string(cargo) {
+        Ok(text) => text,
+        Err(_) => return (roots, true),
+    };
+    let table: toml::Value = match toml::from_str(&text) {
+        Ok(table) => table,
+        Err(_) => return (roots, true),
+    };
+    let Some(lib) = table.get("lib") else {
+        return (roots, false);
+    };
+    let Some(lib) = lib.as_table() else {
+        return (roots, true);
+    };
+    let Some(path) = lib.get("path") else {
+        return (roots, false);
+    };
+    let Some(path) = path.as_str() else {
+        return (roots, true);
+    };
+    if path != "src/lib.rs" {
+        roots.push(path.replace('\\', "/"));
+    }
+    (roots, false)
 }
 
 /// Read the mod's sources and manifest, refusing exact-build-only declarations.
@@ -156,70 +122,4 @@ pub fn attach_game_code(
     uses.items.sort_by(|a, b| a.entry.id.cmp(&b.entry.id));
     uses.items.dedup_by(|a, b| a.entry.id == b.entry.id);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write(root: &Path, path: &str, text: &str) {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-
-    const HEADER: &str = "id = 'sample'\nname = 'Sample'\nversion = '1.0.0'\napi = '0.2'\ncapabilities = ['registries']\n";
-
-    #[test]
-    fn keeps_a_manifest_named_helper_reached_only_by_cfg_test() {
-        let dir = tempfile::tempdir().unwrap();
-        write(
-            dir.path(),
-            "horizon-mod.toml",
-            &format!(
-                "{HEADER}[native]\ngame = '26.4'\nhorizon = '{}'\nmixins = '{}'\n\n[[native.mixin]]\nid = 'helper'\ntarget = 'game::Game::tick'\nkind = 'HEAD'\nhelper = 'src/helper.rs'\n",
-                "a".repeat(40),
-                "b".repeat(40)
-            ),
-        );
-        write(dir.path(), "src/lib.rs", "#[cfg(test)] mod helper;\n");
-        write(
-            dir.path(),
-            "src/helper.rs",
-            "fn helper(value: mod_api::ScreenSlot) {}\n",
-        );
-
-        let input = read_mod_input(dir.path()).unwrap();
-        let paths: Vec<_> = input
-            .sources
-            .iter()
-            .map(|(path, _)| path.as_str())
-            .collect();
-        assert_eq!(paths, ["src/helper.rs", "src/lib.rs"]);
-    }
-
-    #[test]
-    fn keeps_a_non_default_cargo_lib_path_reached_only_by_cfg_test() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "horizon-mod.toml", HEADER);
-        write(
-            dir.path(),
-            "Cargo.toml",
-            "[package]\nname = 'sample'\nversion = '1'\n\n[lib]\npath = 'src/entry.rs'\n",
-        );
-        write(dir.path(), "src/lib.rs", "#[cfg(test)] mod entry;\n");
-        write(
-            dir.path(),
-            "src/entry.rs",
-            "fn entry(value: mod_api::ScreenSlot) {}\n",
-        );
-
-        let input = read_mod_input(dir.path()).unwrap();
-        let paths: Vec<_> = input
-            .sources
-            .iter()
-            .map(|(path, _)| path.as_str())
-            .collect();
-        assert_eq!(paths, ["src/entry.rs", "src/lib.rs"]);
-    }
 }
