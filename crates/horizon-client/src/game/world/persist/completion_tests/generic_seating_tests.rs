@@ -113,6 +113,9 @@ fn a_saved_minecart_rider_waits_for_the_parent_tick() {
         assert!(g.run_command(
             r#"summon minecraft:minecart 4.5 300 4.5 {UUID:[I;161,26,3,1200],Passengers:[{id:"minecraft:pig",UUID:[I;161,26,3,1202],NoAI:1b,NoGravity:1b},{id:"minecraft:villager",UUID:[I;161,26,3,1203],NoAI:1b,NoGravity:1b}]}"#
         ));
+        assert!(g.run_command(
+            r#"data modify entity @e[nbt={UUID:[I;161,26,3,1202]},limit=1] Pos set value [4.5d,300.1875d,4.5d]"#
+        ));
         let root = id(g, 1200).unwrap();
         let saved = g.vehicle_tree_nbt(root).expect("minecart tree saves before a tick");
         let (wrapper, _, attach) = g.parent_vehicle_tag(Some(root), &[]).unwrap();
@@ -137,7 +140,7 @@ fn a_saved_minecart_rider_waits_for_the_parent_tick() {
         let Some(Tag::List(pos)) = passengers[0].get("Pos") else {
             panic!("the rider has a saved position");
         };
-        assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
+        assert_eq!(pos[1], Tag::Double(300.1875_f64.to_bits()));
         assert!(g.passenger_present(restored));
     });
 }
