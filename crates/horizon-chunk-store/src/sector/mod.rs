@@ -776,10 +776,8 @@ impl SectorStore {
         let (mut bytes, mut runs) = (0, 0);
         for rk in self.region_keys()? {
             if let Some(region) = self.region(rk, false)? {
-                let mut w = region
-                    .w
-                    .lock()
-                    .map_err(|_| io::Error::other("region writer panicked; reopen the store"))?;
+                let _writer = self.lock_writer()?;
+                let mut w = region.w.lock().unwrap();
                 bytes += w.alloc().hole_units() << region.shift;
                 runs += w.alloc().holes();
             }
@@ -978,11 +976,11 @@ impl SectorStore {
             if region.damaged.is_some() {
                 continue;
             }
+            // Keep the store → region lock order even for the probe: a VFS panic
+            // must poison the store before another operation tries this region.
+            let mut writer = self.lock_writer()?;
             let needs_work = {
-                let mut w = region
-                    .w
-                    .lock()
-                    .map_err(|_| io::Error::other("region writer panicked; reopen the store"))?;
+                let mut w = region.w.lock().unwrap();
                 if w.suspect {
                     false
                 } else {
@@ -993,7 +991,7 @@ impl SectorStore {
                 }
             };
             if needs_work {
-                self.lock_writer()?.untidy.insert(rk);
+                writer.untidy.insert(rk);
             }
         }
         self.maintain_untidy()

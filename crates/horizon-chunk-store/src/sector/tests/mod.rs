@@ -1693,6 +1693,7 @@ mod open_limit {
         peak: AtomicUsize,
         pub(super) lists: AtomicUsize,
         panic_on_write: AtomicBool,
+        panic_on_len: AtomicBool,
     }
     impl Handles {
         fn open(&self) -> usize {
@@ -1738,6 +1739,9 @@ mod open_limit {
             self.inner.write_classified(buf, offset, class, padding)
         }
         fn len(&self) -> io::Result<u64> {
+            if self.handles.panic_on_len.swap(false, SeqCst) {
+                panic!("injected region length panic");
+            }
             self.inner.len()
         }
         fn set_len(&self, len: u64) -> io::Result<()> {
@@ -1821,6 +1825,22 @@ mod open_limit {
                 String::from_utf8_lossy(&result.stderr)
             );
             return;
+        }
+
+        {
+            let (vfs, handles) = counted(Arc::new(SimVfs::new()));
+            let key = Key::chunk(0, 0);
+            let store = SectorStore::open(vfs, Path::new("/w"), SectorOptions::default()).unwrap();
+            store.write(&[(key, Some(b"durable"))]).unwrap();
+            store.sync().unwrap();
+            handles.panic_on_len.store(true, SeqCst);
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.maintain_regions(&[key.region()])
+            }));
+            assert!(panic.is_err());
+            assert!(store.write(&[(key, Some(b"later"))]).is_err());
+            assert!(store.sync().is_err());
+            assert!(store.close().is_err());
         }
 
         for drop_during_unwind in [true, false] {
