@@ -173,6 +173,28 @@ fn book_functions_keep_filtered_text_and_reopen_resolution() {
     );
 }
 
+/// What vanilla 26.4.1's `/item modify` gives with them (`item_modify_functions.py`). The command
+/// has tested the `condition`, so it isn't tested again.
+#[test]
+fn a_function_runs_on_a_stack_without_a_table() {
+    let (items, _loot) = loaded("modifier", "beef", json!([]));
+    for (function, want) in [
+        (
+            json!({"type": "furnace_smelt"}),
+            json!({"id": "cooked_beef", "count": 5}),
+        ),
+        (
+            json!({"type": "minecraft:set_item", "item": "minecraft:diamond",
+                "condition": {"type": "minecraft:random_chance", "chance": 0}}),
+            json!({"id": "diamond", "count": 5}),
+        ),
+    ] {
+        let mut beef = ItemStack::new("minecraft:beef", 5);
+        items.run_modifier_function(&function, &mut beef, &mut LegacyRandom::new(1));
+        assert_eq!(Some(beef), stack(want), "{function}");
+    }
+}
+
 /// Vanilla refuses a pack with such a modifier.
 #[test]
 fn a_modifier_that_names_itself_runs_once() {

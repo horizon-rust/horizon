@@ -1726,6 +1726,18 @@ impl Game<'_> {
                         );
                     }
                     "minecraft:discard" => stack.count = 0,
+                    // These read the tool, the block or the attacker, which a command
+                    // doesn't have (`LootContextParamSets.COMMAND`): vanilla refuses them.
+                    "minecraft:apply_bonus"
+                    | "minecraft:copy_state"
+                    | "minecraft:enchanted_count_increase" => {}
+                    // Every other function is the one a loot table runs.
+                    _ if stack.count > 0 => {
+                        self.items().run_modifier_function(m, &mut stack, rng);
+                        if !self.search_loot_maps(&mut stack, Some(origin)) {
+                            return None;
+                        }
+                    }
                     _ => {}
                 }
                 (stack.count > 0).then_some(stack)
@@ -4065,6 +4077,8 @@ mod set_custom_data_tests {
 mod item_display_tests;
 #[cfg(test)]
 mod item_entity_contents_tests;
+#[cfg(test)]
+mod modifier_function_tests;
 
 #[cfg(test)]
 mod container_slots_tests {

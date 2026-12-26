@@ -139,6 +139,25 @@ impl Items {
             .upgrade()
     }
 
+    /// The item function `f` run on `stack` as `/item modify` runs one: its `condition` already
+    /// tested, and nothing in its context to read. One that throws leaves `stack` as it was.
+    pub fn run_modifier_function<R: RandomSource>(
+        &self,
+        f: &Value,
+        stack: &mut ItemStack,
+        random: &mut R,
+    ) {
+        let mut f = f.clone();
+        if let Some(fields) = f.as_object_mut() {
+            fields.remove("condition");
+        }
+        let empty = horizon_world::chunk::BlockProperties::new();
+        let mut after = stack.clone();
+        if !LootContext::new(self, "", &empty).modify(&f, &mut after, random) {
+            *stack = after;
+        }
+    }
+
     /// `ItemPredicate.test`: `items` (an id, a tag or a list), `count`, exact
     /// `components` and the component `predicates`.
     pub(crate) fn item_matches(&self, p: &Value, stack: &ItemStack) -> bool {
