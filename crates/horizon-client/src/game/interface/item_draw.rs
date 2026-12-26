@@ -77,6 +77,7 @@ impl Game<'_> {
     /// the special model renderers' answers it didn't draw.
     pub(super) fn begin_frame_draws(&self) {
         self.prepared_model_draws.borrow_mut().clear();
+        self.block_instances.borrow_mut().clear();
         super::native_special_renderers::begin_frame(std::ptr::from_ref(self) as usize);
     }
 }
@@ -507,7 +508,11 @@ impl Game<'_> {
             sun_angle: sky.sun_angle,
             moon_phase: self.dimension_type().moon_phase(self.world.day_time) as i32,
             respawn: self.spawn.map(|s| GlobalPos {
-                dimension: "minecraft:overworld".to_owned(),
+                dimension: self
+                    .remote
+                    .as_ref()
+                    .and_then(|r| r.spawn_dimension.clone())
+                    .unwrap_or_else(|| "minecraft:overworld".to_owned()),
                 pos: [s.x.floor() as i32, s.y.floor() as i32, s.z.floor() as i32],
             }),
             runs_normally: true,
@@ -1023,6 +1028,9 @@ impl Game<'_> {
                 }) {
                     continue;
                 }
+                if self.entity_flames_hidden(item.id, "minecraft:item") {
+                    continue;
+                }
                 let start = out.len();
                 horizon_client::fire_render::flames(
                     at,
@@ -1485,10 +1493,7 @@ mod tests {
     #[ignore = "daily"]
     fn item_model_property_is_asked_only_while_a_mod_answers() {
         use mod_api::{self, HookId, Hooks, ItemModelPropertyEvent, ModEntry};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct Quiet;
         #[mod_api::__subscriptions]

@@ -127,7 +127,7 @@ mod generated {
         // The generated standalone-model dispatch builds the stub `Answered` and names the type through this path.
         pub(super) use super::super::Answered;
         pub(super) use super::super::{
-            Command, Config, Dispensed, InteractionResult, MapDecoration, MapInfo, Minimap, Screen,
+            Command, Config, Dispensed, InteractionResult, MapDecoration, MapInfo, Minimap, MinimapMarker, Screen,
             Zoom,
         };
         pub struct FluidModel;
@@ -137,7 +137,8 @@ mod generated {
     }
     include!(concat!(env!("OUT_DIR"), "/mod_api_generated.rs"));
     pub(super) use self::mod_api::{
-        BlockEntityTickReply, BlockFace, BlockKey, BlockState, ClickInput, LegacyRandom,
+        BlockEntityTickReply, BlockFace, BlockKey, BlockState, ClickInput, DrawnTextKind,
+        LegacyRandom,
     };
     pub use horizon_mod_api_macros::__subscriptions;
 }

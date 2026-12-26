@@ -17,6 +17,7 @@ mod gravity_floating_tests;
 mod ground_claim_tests;
 mod heard_packet_tests;
 mod impulse_grace_tests;
+mod insta_mine_drain_tests;
 mod joined_tests;
 mod lag_credit_tests;
 mod latency_tick_tests;
@@ -34,6 +35,7 @@ mod pending_move_tests;
 mod player_override_respawn_tests;
 mod pong_tests;
 mod provenance_tests;
+mod region_player_tests;
 mod shadow_score_tests;
 mod skin_outer_layer_tests;
 mod sound_tests;
@@ -464,6 +466,22 @@ fn a_glide_ended_this_tick_reaches_its_client_a_tick_later() {
     );
 }
 
+fn guest_motion() -> Option<crate::motion::PlayerMotion> {
+    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client")
+                .join(horizon_core::VANILLA_VERSION)
+        });
+    if !root.join("movement-properties.nbt").exists() {
+        return None;
+    }
+    let assets = crate::assets::Assets::load(&root).unwrap();
+    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
+    Some(crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap())
+}
+
 /// A mod-held pose (`EntityRef::set_pose` with `hold`) outranks the glide-end delay in
 /// `own_pose`: landing from a glide while held publishes the held pose (what the watchers
 /// already see), not one tick of `FallFlying`, and the glide-end marker is still consumed.
@@ -489,20 +507,9 @@ fn a_held_pose_outranks_the_glide_end_pose_for_its_owner() {
         }
         sent
     }
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.set_held_pose(Pose::Crouching, true).unwrap();
     let (mut hub, rx) = hub_with_a_guest();
     hub.guests.update(0, |g| g.motion = Some(Box::new(body)));
@@ -722,6 +729,45 @@ fn self_pose_wire_lifecycle_preserves_existing_publishers() {
     );
     hub.sync_player_state(0);
     assert!(drain(&rx).0.is_empty());
+}
+
+#[test]
+fn refused_creative_edit_sends_the_authoritative_inventory() {
+    use horizon_protocol::{
+        buf::Reader,
+        item::{Component, Stack, component},
+        registry::Ids,
+    };
+    let mut sync = SyncData::empty();
+    sync.builtin.registries.insert(
+        "minecraft:item".into(),
+        Ids::from_names(vec!["minecraft:air".into(), "minecraft:stone".into()]),
+    );
+    sync.builtin.registries.insert(
+        "minecraft:data_component_type".into(),
+        Ids::from_names(component::NAMES.iter().map(|n| n.to_string()).collect()),
+    );
+    let (mut hub, rx) = hub_with_sync(sync);
+    hub.guests.update(0, |g| {
+        g.game_mode = crate::lan::guest::CREATIVE;
+        g.set_menu_slot(36, Some(crate::items::ItemStack::new("minecraft:stone", 4)));
+    });
+    let mut edit = Stack::new(1, 1);
+    edit.added
+        .push((component::ENCHANTABLE, Component::Raw(vec![0])));
+    assert!(hub.stack_from_network(0, &edit).is_none());
+    let crate::lan::Out::Packet(body) = rx.try_recv().unwrap() else {
+        panic!("expected inventory correction")
+    };
+    let mut r = Reader::new(&body);
+    let play::Clientbound::ContainerSetContent(packet) =
+        play::Clientbound::decode(r.varint().unwrap(), r.rest()).unwrap()
+    else {
+        panic!("expected server slots")
+    };
+    assert_eq!(packet.container, 0);
+    assert_eq!(packet.items[36], Some(Stack::new(1, 4)));
+    assert_eq!(hub.guests[0].menu_slot(36).unwrap().count, 4);
 }
 
 /// A hub with one placed guest, the speed effect registered, and what the
@@ -1641,6 +1687,43 @@ fn a_level_nobody_watches_keeps_no_fresh_entity_backlog() {
         assert!(held <= 1, "tick {tick}: {held} copies of the arrow kept");
         let _ = hub.tick_level(&mut ctx);
     }
+}
+
+/// A crowd goes and its viewer leaves before the tracker's wait for its room is over: the
+/// level runs no tracker tick from then on, and the room still goes.
+#[test]
+fn a_level_nobody_watches_gives_back_a_crowds_room() {
+    use crate::lan::entity::{KEPT_ROOM, ROOM_WAIT};
+
+    let (mut hub, _rx) = hub_with_a_guest();
+    let crowd: Vec<EntityState> = (0..KEPT_ROOM as i32 + 100)
+        .map(|n| EntityState {
+            id: 50 + n,
+            uuid: 50 + n as u128,
+            kind: "minecraft:arrow".into(),
+            position: [0.5, 64.0, 0.5],
+            ..EntityState::default()
+        })
+        .collect();
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let border = crate::worldborder::WorldBorder::default();
+    let mut next_entity = 50 + crowd.len() as u32;
+    let mut ctx = make_ctx(&mut world, &mut next_entity, &border);
+    ctx.entities = &crowd;
+    let _ = hub.tick_level(&mut ctx);
+    ctx.entities = &crowd[..1];
+    let _ = hub.tick_level(&mut ctx);
+    let room = |hub: &Hub| hub.entities["minecraft:overworld"].room();
+    assert!(room(&hub) > KEPT_ROOM);
+
+    hub.guests
+        .update(0, |g| g.dimension = "minecraft:the_nether".into());
+    ctx.entities = &[];
+    for _ in 0..ROOM_WAIT {
+        let _ = hub.tick_level(&mut ctx);
+    }
+    assert!(room(&hub) < 10, "{} slots kept", room(&hub));
+    assert!(hub.tracks(50), "the entity still there stays tracked");
 }
 
 /// The blocks the guest was sent as `ClientboundBlockUpdatePacket`s, in order, with the
@@ -2707,20 +2790,9 @@ fn sent_frozen(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<i32> {
 
 #[test]
 fn a_guests_frozen_ticks_go_to_its_client() {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.ticks_frozen = 140;
     let (mut hub, rx) = hub_with_a_guest();
     {
@@ -2742,20 +2814,9 @@ fn a_guests_frozen_ticks_go_to_its_client() {
 /// client's new player (built from zero data) is told again.
 #[test]
 fn a_guests_no_gravity_flag_reaches_its_client() {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.no_gravity = true;
     let (mut hub, rx) = hub_with_a_guest();
     hub.guests.update(0, |g| g.motion = Some(Box::new(body)));
@@ -3278,6 +3339,48 @@ fn drain_then_move(
         })
         .collect();
     (hub, handled, before)
+}
+
+/// `Minecraft.startUseItem` tries the main hand, then the off hand, in one client tick, and vanilla
+/// handles every try in the tick it came in, before the move behind them.
+#[test]
+fn every_use_of_a_click_goes_before_the_move_behind_it() {
+    let use_on = |hand| {
+        S::UseItemOn(play::UseItemOn {
+            hand,
+            pos: [0; 3],
+            face: 1,
+            cursor: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border: false,
+            sequence: 1,
+        })
+    };
+    let use_item = S::UseItem(play::UseItem {
+        hand: 0,
+        sequence: 2,
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    let (hub, handled, _) = drain_then_move(use_on(1), |guest| {
+        for packet in [use_on(0), use_item] {
+            guest.inbox.push_back(InboxItem::uncredited(packet));
+        }
+    });
+    assert!(
+        matches!(
+            handled[..],
+            [S::UseItemOn(_), S::UseItem(_), S::UseItemOn(_)]
+        ),
+        "the game was handed {handled:?}"
+    );
+    assert!(
+        matches!(
+            hub.guests[0].inbox.iter().collect::<Vec<_>>()[..],
+            [InboxItem::Packet(S::MovePlayerPos(_), _)]
+        ),
+        "the move did not wait for the next tick"
+    );
 }
 
 /// #8423: a RELEASE_USE_ITEM shoots from the player's position and known
@@ -5032,11 +5135,8 @@ fn online_players_named_is_online_players_filtered_by_name() {
     assert!(conns("dave").is_empty());
 }
 
-#[test]
-fn blatant_setback_discards_unconsumed_movement() {
-    use crate::lan::prediction::Over;
-
-    let (mut hub, _rx) = hub_with_a_guest();
+fn hub_with_setbacks() -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
+    let (mut hub, rx) = hub_with_a_guest();
     let mut config = horizon_anticheat::Config {
         log: String::new(),
         ..horizon_anticheat::Config::default()
@@ -5045,6 +5145,14 @@ fn blatant_setback_discards_unconsumed_movement() {
     config.blatant.restrict = 1.0;
     config.blatant.min_samples = 1;
     hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    (hub, rx)
+}
+
+#[test]
+fn blatant_setback_discards_unconsumed_movement() {
+    use crate::lan::prediction::Over;
+
+    let (mut hub, _rx) = hub_with_setbacks();
 
     let conn = hub.guests[0].conn;
     let trusted = [0.5, 65.0, 0.5];
@@ -5121,15 +5229,7 @@ fn blatant_setback_discards_unconsumed_movement() {
 fn blatant_setback_keeps_the_accepted_prefix() {
     use crate::lan::prediction::Over;
 
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
     hub.guests.update(0, |g| g.load_timeout = 0);
 
     let conn = hub.guests[0].conn;
@@ -5182,15 +5282,7 @@ fn blatant_setback_keeps_the_accepted_prefix() {
 }
 
 fn setback_hub() -> Hub {
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
     hub.guests.update(0, |g| g.load_timeout = 0);
     hub
 }
@@ -5478,15 +5570,7 @@ fn blatant_setback_keeps_positionless_landings() {
 fn blatant_setback_keeps_a_command_teleport_pending() {
     use crate::lan::prediction::Over;
 
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
 
     let conn = hub.guests[0].conn;
     let before = hub.guests[0].position;

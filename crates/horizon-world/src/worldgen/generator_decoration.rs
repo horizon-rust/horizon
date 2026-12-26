@@ -1110,18 +1110,16 @@ impl FeatureWorld for World<'_> {
         // WorldGenRegion.setBlock: BlockState.getPostProcessPos unless UPDATE_KNOWN_SHAPE.
         if flags & 16 == 0 {
             let [x, y, z] = position;
-            let mark = if self.decoration.postprocess_self.contains(&state) {
-                Some(y)
+            let y = if self.decoration.postprocess_self.contains(&state) {
+                y
             } else if self.decoration.postprocess_above.contains(&state) {
-                Some(y.wrapping_add(1))
+                y.wrapping_add(1)
             } else {
-                None
+                return Ok(true);
             };
-            if let Some(y) = mark {
-                self.region
-                    .chunk_mut(x >> 4, z >> 4)?
-                    .mark_postprocessing(x, y, z);
-            }
+            self.region
+                .chunk_mut(x >> 4, z >> 4)?
+                .mark_postprocessing(x, y, z);
         }
         Ok(true)
     }
@@ -1614,6 +1612,14 @@ impl PlacementContext for World<'_> {
         self.raise_floor_bound(position);
         Ok(())
     }
+    fn section_column(
+        &mut self,
+        [x, y, z]: [i32; 3],
+        states: &mut [BlockStateId],
+    ) -> Result<bool, PlacementQueryError> {
+        let chunk = self.region.chunk(x >> 4, z >> 4)?;
+        Ok(chunk.read_column([x, y, z], states))
+    }
     /// BulkSectionAccess write: section storage only, no heightmap updates.
     fn set_section_block(
         &mut self,
@@ -1625,6 +1631,18 @@ impl PlacementContext for World<'_> {
             .set_block_raw(x, y, z, state)
             .map_err(|e| query(format!("{e:?}")))?;
         Ok(())
+    }
+    fn set_section_run(
+        &mut self,
+        [x, y, z]: [i32; 3],
+        len: i32,
+        old: BlockStateId,
+        state: BlockStateId,
+    ) -> Result<(), PlacementQueryError> {
+        self.region
+            .chunk_mut(x >> 4, z >> 4)?
+            .replace_run([x, y, z], len, old, state)
+            .map_err(|e| query(format!("{e:?}")))
     }
     /// Generation regions contain no entities.
     fn unobstructed_block(&mut self, _: [i32; 3]) -> Result<bool, PlacementQueryError> {

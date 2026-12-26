@@ -1,5 +1,6 @@
 //! The registry source against the sample index of `horizon_platform::mod_package::index`
 //! (`crates/horizon-mod-package/tests/index/`), its files served from disk.
+use super::super::Support;
 use super::*;
 use crate::game_shader_api::tests::with_game;
 use crate::test_lock::poison_lock;
@@ -1058,6 +1059,11 @@ fn a_shader_pack_goes_by_the_game_of_the_instance_it_is_for() {
             .env(CHILD, &root)
             .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
             .env("HORIZON_HOME", root.join("game"))
+            .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+            .env("HORIZON_NO_AUDIO", "1")
+            .env("HORIZON_LAUNCHER_TRASH", root.join("trash"))
+            .env("HORIZON_LAUNCHER_CLIPBOARD", root.join("clipboard"))
+            .env("HORIZON_LAUNCHER_DESKTOP", root.join("desktop"))
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("XDG_DATA_HOME", root.join("data"))
             .output()
@@ -1155,6 +1161,46 @@ fn a_shader_pack_goes_by_the_game_of_the_instance_it_is_for() {
     let listed = crate::packs::list(&kept.home, crate::packs::Kind::Shader);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].unsupported, None);
+
+    let native = "native-blocked-shader-test";
+    let base = "nightly-2026-11-18-ccccccc";
+    crate::instances::create("Native", None).unwrap();
+    let native_home = crate::instances::edit("Native", |meta| meta.version = Some(native.into()))
+        .unwrap()
+        .home;
+    crate::instances::select("Native").unwrap();
+    assert!(crate::game_shader_api::said().is_ok());
+
+    // The disabled mod is compiled into the native build, and its base is absent.
+    let mods = native_home.join("horizon-mods.txt");
+    fs::write(&mods, "mod.tick:false\n").unwrap();
+    answers(native, &["0.2"]);
+    fs::write(
+        crate::backend::version_dir(native).join("native-mods.json"),
+        serde_json::json!({
+            "base": base,
+            "horizon": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "target": "client",
+            "mods": [{"id": "tick", "version": "1.0"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let unsaid = "the installed game didn't say which shader API it serves. Try again";
+    assert_eq!(
+        install(&for_0_2, &native_home).unwrap_err(),
+        format!("Soft Glow: {unsaid}.")
+    );
+    assert_eq!(crate::game_shader_api::said().unwrap_err(), unsaid);
+    assert!(!native_home.join("shaderpacks").exists());
+    assert!(!native_home.join("mod-browser").exists());
+    assert!(!native_home.join(installed::MANIFEST).exists());
+    assert_eq!(fs::read_to_string(mods).unwrap(), "mod.tick:false\n");
+
+    // Once the base can be played, installations go by its shader API.
+    answers(base, &["0.1"]);
+    assert!(crate::game_shader_api::said().is_ok());
+    assert_eq!(install(&for_0_1, &native_home).unwrap(), "0.9.0");
 }
 
 /// A shader pack for this build's shader API, and a shaders/-folder pack (which names none), are
@@ -1210,7 +1256,7 @@ fn refuses_a_changed_file_a_taken_id_and_local_files_from_the_real_registry() {
 
 #[test]
 fn registry_versions_run_when_made_for_this_game() {
-    use super::super::{pick, support, Support};
+    use super::super::{pick, support};
     let v = |game: &str| vec![game.to_owned()];
     let horizon = vec![LOADER.to_owned()];
     assert_eq!(support(Kind::Mod, &v(GAME), &horizon), Support::Works);
@@ -1232,6 +1278,20 @@ fn registry_versions_run_when_made_for_this_game() {
     let hud = versions("coords_hud");
     assert!(hud[0].blocked.is_none());
     assert_eq!(pick(Kind::Mod, &hud, false).unwrap().number, "0.1.0");
+}
+
+#[test]
+fn the_hidden_mod_count_excludes_incompatible_shaders() {
+    let mut index = sample();
+    let mut old = index.project("coords_hud").unwrap().clone();
+    old.versions[0].game = GAME.into();
+    old.versions[0].capabilities = vec!["game-read".to_string()].into();
+    let mut shader = old.clone();
+    shader.id = "old_shader".into();
+    shader.kind = index::Kind::Shader;
+    index.projects = vec![old, shader];
+    index.left_out.clear();
+    with_game(&[], || assert_eq!(mods_left_out(&index), 1));
 }
 
 #[test]
@@ -2880,7 +2940,7 @@ fn details_dependencies_uses_newest_installable_version() {
 
 #[test]
 fn older_registry_packs_remain_selectable_with_a_warning() {
-    use super::super::{pick, Support};
+    use super::super::pick;
     let index = sample();
     let mut p = index.project("coords_hud").unwrap().clone();
     p.versions[0].game = "26.3".into();
@@ -2933,7 +2993,6 @@ fn search_page_reports_total_before_slicing() {
 
 #[test]
 fn works_with_my_build_hides_incompatible_wasm_mods_and_unfiltered_blocks_install() {
-    use super::super::Support;
     let mut index = sample();
     let template = index.project("coords_hud").unwrap().clone();
 

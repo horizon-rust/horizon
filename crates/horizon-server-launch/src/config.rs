@@ -1073,13 +1073,15 @@ impl Config {
         // Not the server folder itself, nor one of the supervisor's own folders in it.
         if w.name.is_empty()
             || w.name.contains(['/', '\\'])
+            // `D:x` leaves the server folder for drive D on Windows.
+            || matches!(w.name.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
             || matches!(
                 w.name.as_str(),
                 "." | ".." | "backups" | "logs" | ".horizon"
             )
         {
             return Err(format!(
-                "world.name \"{}\" must be a folder name, without slashes",
+                "world.name \"{}\" must be a folder name, without slashes or a drive",
                 w.name
             ));
         }
@@ -1729,13 +1731,15 @@ fn set(doc: &mut toml_edit::DocumentMut, section: &str, key: &str, value: &toml:
     else {
         return;
     };
-    let (table, leaf_key) = if section != "properties"
+    let (table, leaf_key): (&mut dyn toml_edit::TableLike, _) = if section != "properties"
         && let Some((sub, leaf)) = key.split_once('.')
     {
+        // Both normal and inline nested tables hold these settings. Editing the inline table
+        // in place keeps its other keys and surrounding comment.
         let Some(subtable) = section_table
             .entry(sub)
             .or_insert_with(toml_edit::table)
-            .as_table_mut()
+            .as_table_like_mut()
         else {
             return;
         };
@@ -1743,27 +1747,26 @@ fn set(doc: &mut toml_edit::DocumentMut, section: &str, key: &str, value: &toml:
     } else {
         (section_table, key)
     };
-    let mut new = match value {
-        toml::Value::String(s) => toml_edit::value(s.as_str()),
-        toml::Value::Integer(n) => toml_edit::value(*n),
-        toml::Value::Float(f) => toml_edit::value(*f),
-        toml::Value::Boolean(b) => toml_edit::value(*b),
-        // A list stays a list: a quoted `["chat", ...]` would not read back.
-        toml::Value::Array(items) => {
-            let mut array = toml_edit::Array::new();
-            for item in items {
-                array.push(match item {
-                    toml::Value::String(s) => toml_edit::Value::from(s.as_str()),
-                    toml::Value::Integer(n) => toml_edit::Value::from(*n),
-                    toml::Value::Float(f) => toml_edit::Value::from(*f),
-                    toml::Value::Boolean(b) => toml_edit::Value::from(*b),
-                    other => toml_edit::Value::from(other.to_string()),
-                });
+    // A list may contain inline tables (velocity rules), themselves holding lists.
+    fn editable(value: &toml::Value) -> toml_edit::Value {
+        match value {
+            toml::Value::String(s) => s.as_str().into(),
+            toml::Value::Integer(n) => (*n).into(),
+            toml::Value::Float(f) => (*f).into(),
+            toml::Value::Boolean(b) => (*b).into(),
+            toml::Value::Datetime(d) => (*d).into(),
+            toml::Value::Array(items) => {
+                toml_edit::Value::Array(items.iter().map(editable).collect())
             }
-            toml_edit::Item::Value(toml_edit::Value::Array(array))
+            toml::Value::Table(fields) => toml_edit::Value::InlineTable(
+                fields
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), editable(value)))
+                    .collect(),
+            ),
         }
-        other => toml_edit::value(other.to_string()),
-    };
+    }
+    let mut new = toml_edit::Item::Value(editable(value));
     if let (Some(old), Some(v)) = (
         table.get(leaf_key).and_then(|i| i.as_value()),
         new.as_value_mut(),
@@ -2409,6 +2412,21 @@ words_file = \"../a.txt\"
         assert!(!off.lines().any(|l| l.trim() == "[combat]"), "{off}");
         assert!(Config::parse("[combat]\nlegacy = 1\n").is_err());
         assert!(Config::parse("[combat]\nlegcy = true\n").is_err());
+    }
+
+    #[test]
+    fn a_world_name_cannot_name_another_drive() {
+        for name in ["D:", "D:elsewhere", "c:world"] {
+            let text = TEMPLATE.replace("name = \"world\"", &format!("name = \"{name}\""));
+            assert_ne!(text, TEMPLATE);
+            let refused = Config::parse(&text).unwrap_err();
+            assert!(refused.contains("world.name"), "{refused}");
+        }
+        // Only a letter names a drive: other worlds with a colon keep their names.
+        for name in ["sky: two", "1:world"] {
+            let text = TEMPLATE.replace("name = \"world\"", &format!("name = \"{name}\""));
+            assert_eq!(Config::parse(&text).unwrap().world.name, name);
+        }
     }
 
     #[test]

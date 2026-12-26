@@ -1135,6 +1135,9 @@ impl Game<'_> {
                         self.dismount_cart_mob_at(rider, c);
                     }
                 }
+                for stand in self.stands_riding(c.id) {
+                    self.dismount_stand(stand, Some(c), None);
+                }
                 if c.hurt_time == 0 {
                     c.hurt_dir = -c.hurt_dir;
                     c.hurt_time = 10;
@@ -1433,10 +1436,13 @@ impl Game<'_> {
             Vec::new()
         } else {
             let (teams, own) = (self.mob_teams(), self.team_with_owner(id, || None));
+            // `Entity.startRiding` and `Entity.push` both refuse what carries the cart.
+            let carriers = self.vehicle_carriers(id);
             near.iter()
                 .map(|&j| &self.mobs[j as usize])
                 .filter(|m| {
                     offered_pickup(m.pushable(), m.species(), m.alive())
+                        && !carriers.contains(&m.id)
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
                 .map(|m| m.id)
@@ -1521,6 +1527,8 @@ impl Game<'_> {
                         && pickup_instead_of_push(m.species(), m.extra.mount.is_some(), false)
                         && &*m.kind.id != "minecraft:player"
                         && can_ride_cart(m.species(), m.extra.boarding_cooldown)
+                        // `Entity.startRiding` refuses what carries the cart.
+                        && !self.vehicle_carriers(c.id).contains(&m.id)
                 })
                 .map(|m| m.id);
             if let Some(mob) = candidate
@@ -1559,6 +1567,11 @@ impl Game<'_> {
                 })
                 .map(|m| m.id)
                 .collect();
+            let carriers = if ids.is_empty() {
+                Vec::new()
+            } else {
+                self.vehicle_carriers(c.id)
+            };
             for mob in ids {
                 let Some(j) = self.mobs.iter().position(|m| m.id == mob) else {
                     continue;
@@ -1569,7 +1582,7 @@ impl Game<'_> {
                         m.species(),
                         &*m.kind.id == "minecraft:player",
                         m.extra.mount.is_some(),
-                        m.extra.mount == Some(c.id),
+                        m.extra.mount == Some(c.id) || carriers.contains(&m.id),
                     )
                 };
                 if !(player
@@ -1581,7 +1594,7 @@ impl Game<'_> {
                 }
                 pushed = true;
                 // `Entity.push(cart)` is a no-op for this cart's own
-                // passenger (`isPassengerOfSameVehicle`), which the
+                // passenger or carrier (`isPassengerOfSameVehicle`), which the
                 // pickup above may just have boarded: vanilla still
                 // counts the push, so the move does not continue, but
                 // no impulse passes either way.
@@ -1719,6 +1732,12 @@ impl Game<'_> {
         self.tick_carts_now();
         self.vehicles_ticking(false);
     }
+    /// `Entity.rideTick`: a cart that rides something ticks from rest, then its vehicle seats it.
+    fn rest_riding_cart(&mut self, i: usize) {
+        if self.carts[i].velocity != Vec3::ZERO && self.vehicle_rides(self.carts[i].id) {
+            self.carts.update(i, |c| c.velocity = Vec3::ZERO);
+        }
+    }
     fn tick_carts_now(&mut self) {
         self.push_carts();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
@@ -1751,6 +1770,8 @@ impl Game<'_> {
             if Some(id) == self.riding || ridden.contains(&id) || !ticking(bx, bz) {
                 continue;
             }
+            // Before the mods hear of the tick: a velocity they set in it counts.
+            self.rest_riding_cart(i);
             let kind = self.carts[i].kind.id();
             horizon_threads::work::set_chunk(bx >> 4, bz >> 4);
             horizon_threads::work::set_entity(horizon_threads::work::entity_id(kind));
@@ -1919,6 +1940,7 @@ impl Game<'_> {
         // ServerPlayer.getLastClientMoveIntent: getInputVector((left, 0, forward), 1, yRot).
         let intent = cart_rider_intent(keys, self.yaw);
         let id = self.carts[i].id;
+        self.rest_riding_cart(i);
         let result =
             self.with_entity_held_out(id, |game| section_steps::tick_riding(game, id, i, intent));
         let Some((_, alive, cart_step, player_step)) = result else {
@@ -2044,13 +2066,23 @@ impl Game<'_> {
         });
         (Vec3::new(c.position.x, top, c.position.z), fit)
     }
-    /// `MinecartItem.useOn`: a cart on the clicked rail.
+    /// The cart type `AbstractMinecart.createMinecart` makes from a minecart item: the one
+    /// its entity data names (`TypedEntityData.getType`), None for no type or one that is
+    /// no `AbstractMinecart`.
+    pub(super) fn cart_item_kind(&self, stack: &ItemStack) -> Option<CartKind> {
+        CartKind::from_id(&stack.item)?;
+        CartKind::from_id(&self.vehicle_item_type(stack)?)
+    }
+    /// `MinecartItem.useOn`: a cart on the clicked rail. Another block, or an item that makes
+    /// no cart, is its FAIL, which ends the click, so the off hand gets no turn.
     pub(super) fn place_minecart(&mut self, hit: &Hit, stack: &ItemStack) -> bool {
-        let Some(kind) = CartKind::from_id(&stack.item) else {
+        if CartKind::from_id(&stack.item).is_none() {
             return false;
-        };
-        let Some(rail) = self.rail(None, hit.pos[0], hit.pos[1], hit.pos[2]) else {
-            return false;
+        }
+        let rail = self.rail(None, hit.pos[0], hit.pos[1], hit.pos[2]);
+        let (Some(rail), Some(kind)) = (rail, self.cart_item_kind(stack)) else {
+            self.use_failed = true;
+            return true;
         };
         let offset = if rail.shape.is_slope() { 0.5 } else { 0.0 };
         let at = Vec3::new(
@@ -2132,12 +2164,14 @@ impl Game<'_> {
     ) -> Option<R> {
         let i = self.carts.iter().position(|c| c.id == id)?;
         self.unpack_loot(super::container_loot::LootTarget::Cart(id), None);
-        match self
-            .world
-            .block_entities
-            .get_mut(&(i32::MAX - 15, CART_KEY_Y, id as i32))
-        {
-            Some(BlockEntity::Chest(open)) => Some(edit(open)),
+        let key = (i32::MAX - 15, CART_KEY_Y, id as i32);
+        match self.world.block_entities.get_mut(&key) {
+            // The menu's copy: the cart takes it at once, so a save has it.
+            Some(BlockEntity::Chest(open)) => {
+                let result = edit(open);
+                self.store_cart_items(key);
+                Some(result)
+            }
             _ => Some(self.carts.update(i, |c| edit(&mut c.items))),
         }
     }
@@ -2713,7 +2747,10 @@ impl Game<'_> {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|c| self.gui.atlas.glyph_cell(c),
-            glyphs: (self.gui.atlas.font.epoch(), horizon_client::lang::generation()),
+            glyphs: (
+                self.gui.atlas.font.epoch(),
+                horizon_client::lang::generation(),
+            ),
             font: Some(&self.gui.atlas.font),
             dynamic_visible: None,
             simple_from: 0,
@@ -3414,6 +3451,19 @@ mod container_drop_tests {
         }
     }
 
+    fn place_fire(game: &mut super::Game<'_>) {
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+        let fire = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:fire")
+            .unwrap();
+        game.world.set(8, 64, 8, fire).unwrap();
+    }
+
     /// `BaseFireBlock.entityInside`: a cart in a fire block takes `inFire`
     /// damage every tick (1 damage is 10 on the cart's counter, which decays
     /// by 1 a tick) and breaks past 40.
@@ -3421,17 +3471,7 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn a_cart_in_fire_takes_fire_damage_and_breaks() {
         crate::game::native_entity_refs::tests::with_game(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let fire = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:fire")
-                .unwrap();
-            game.world.set(8, 64, 8, fire).unwrap();
+            place_fire(game);
             game.carts.push(Minecart::new(
                 1,
                 CartKind::Rideable,
@@ -3454,17 +3494,7 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn an_invulnerable_cart_in_fire_is_lit_but_not_hurt() {
         crate::game::native_entity_refs::tests::with_game(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let fire = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:fire")
-                .unwrap();
-            game.world.set(8, 64, 8, fire).unwrap();
+            place_fire(game);
             game.carts.push(Minecart::new(
                 1,
                 CartKind::Rideable,
@@ -3531,17 +3561,7 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn a_cart_is_hurt_by_fire_at_the_positions_the_effects_apply_at() {
         crate::game::native_entity_refs::tests::with_game(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let fire = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:fire")
-                .unwrap();
-            game.world.set(8, 64, 8, fire).unwrap();
+            place_fire(game);
             // Started overlapping the fire, ended a block away: no hurt.
             let mut cart = Minecart::new(1, CartKind::Rideable, Vec3::new(10.5, 64.0, 8.5));
             cart.previous = Vec3::new(8.9, 64.0, 8.5);

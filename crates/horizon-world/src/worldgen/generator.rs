@@ -1627,6 +1627,17 @@ where
                 .registry
                 .default_state("minecraft:water")
                 .ok_or_else(|| stage("surface")("missing minecraft:water"))?;
+            // The sky bound holds without world fields and in unmapped columns.
+            let rows = match (self.router.sky(), aquifer.air_above_y()) {
+                (Some((bound, cell)), Some(limit))
+                    if shares_surfaces && self.coordinate_map.is_none() =>
+                {
+                    context
+                        .rows_below_sky(bound, cell, volume, limit)
+                        .map_err(stage("noise"))?
+                }
+                _ => height as usize,
+            };
             build_terrain_fused(
                 &mut chunk,
                 &self.rule,
@@ -1645,6 +1656,7 @@ where
                     },
                     preliminary_surface: self.preliminary.clone(),
                     density_context: context,
+                    rows,
                 },
                 &self.extensions,
                 water_block,
@@ -2644,6 +2656,7 @@ trait SeededPipeline: Send + Sync {
         pieces: &[serde_json::Value],
     ) -> Result<(), String>;
     fn forget_structure_starts(&self);
+    fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool);
     fn ring_positions(
         &self,
         worker: &mut WorkerState,
@@ -2726,8 +2739,7 @@ where
                 decoration.decorate(
                     &self.data,
                     self.seed,
-                    self.feature_seed_salt
-                        .load(std::sync::atomic::Ordering::Relaxed),
+                    self.feature_seed_salt(),
                     self.dimension.as_deref(),
                     self.generation(),
                     worker,
@@ -2782,10 +2794,7 @@ where
             self.router.get(RouterField::Erosion).as_ref(),
         );
         let mut context = SamplerContext::cached();
-        let feature_seed = self.seed
-            ^ self
-                .feature_seed_salt
-                .load(std::sync::atomic::Ordering::Relaxed);
+        let feature_seed = self.seed ^ self.feature_seed_salt();
         decoration.origins(feature_seed, chunk, |position| {
             let quart = [position[0] >> 2, position[1] >> 2, position[2] >> 2];
             resolver.sample(&mut context, quart).ok() == Some("minecraft:small_end_islands")
@@ -2818,9 +2827,7 @@ where
             recipe.coordinate_map.clone(),
             recipe.dimension.as_deref(),
         );
-        let salt = self
-            .feature_seed_salt
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let salt = self.feature_seed_salt();
         Some(built.map(|generator| {
             let generator = match &recipe.dimension {
                 Some(dimension) => generator.with_chunk_shaper(dimension, seed),
@@ -2960,6 +2967,11 @@ where
     fn forget_structure_starts(&self) {
         if let Some(structures) = &self.structures {
             structures.forget_starts();
+        }
+    }
+    fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        if let Some(structures) = &self.structures {
+            structures.forget_starts_of(which);
         }
     }
     #[cfg(test)]
@@ -3792,6 +3804,10 @@ impl OverworldGenerator {
     pub fn forget_structure_starts(&self) {
         self.pipeline.forget_structure_starts();
     }
+    /// [`Self::forget_structure_starts`] for the chunks `which` names.
+    pub fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        self.pipeline.forget_structure_starts_of(which);
+    }
     /// The chunks an older version generated, which new chunks blend with
     /// (`Blender.of`); set once, before chunks are generated.
     pub fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>) {
@@ -4443,6 +4459,27 @@ mod tests {
         let none = WorldgenOverrides::default();
         assert!(build_tags(&broken, &none, "biome_tags", &mut dropped, known).is_err());
     }
+    /// A pack's filter may hide a tag another one names: that one is dropped, and the world loads.
+    #[test]
+    fn a_tag_naming_one_a_pack_hides_is_dropped() {
+        let raw = BTreeMap::from([
+            ("c:stones".to_owned(), r#"{"values":["a"]}"#.to_owned()),
+            (
+                "p:uses".to_owned(),
+                r##"{"values":["#c:stones"]}"##.to_owned(),
+            ),
+            ("p:own".to_owned(), r#"{"values":["a"]}"#.to_owned()),
+        ]);
+        let meta = serde_json::json!({"filter": {"block": [{"namespace": "c"}]}});
+        let filter = crate::pack_filter::PackFilter::from_meta("file/p", &meta).unwrap();
+        let mut ov = WorldgenOverrides::default();
+        ov.hide_mod_terrain(&filter, "block_tags", raw.keys());
+        let mut dropped = Vec::new();
+        let raw = ov.apply("block_tags", raw);
+        let tags = build_tags(&raw, &ov, "block_tags", &mut dropped, |_| true).unwrap();
+        assert_eq!(tags.keys().collect::<Vec<_>>(), ["p:own"]);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+    }
     #[test]
     fn malformed_pack_block_tag_layers_are_skipped_without_clearing_valid_ones() {
         let raw = BTreeMap::from([
@@ -4842,6 +4879,13 @@ mod tests {
         )
         .unwrap()
         .worker();
+        // Packed as saves are, which drops the order the blocks joined the palette in.
+        let saved = |terrain: &TerrainChunk<'_, _>, section| {
+            let tag = terrain.section(section).unwrap().to_nbt().unwrap();
+            crate::chunk::PalettedContainer::from_nbt(&tag, 4096, 4)
+                .unwrap()
+                .to_nbt()
+        };
         assert!(pipeline.identity_end_surface(ChunkPos::new(0, 0)));
         for pos in [
             ChunkPos::new(0, 0),
@@ -4862,8 +4906,8 @@ mod tests {
             );
             for section in 0..actual.terrain.height() as usize / 16 {
                 assert_eq!(
-                    actual.terrain.section(section).unwrap().to_nbt().unwrap(),
-                    expected.terrain.section(section).unwrap().to_nbt().unwrap()
+                    saved(&actual.terrain, section),
+                    saved(&expected.terrain, section)
                 );
             }
             for kind in HeightmapType::ALL {

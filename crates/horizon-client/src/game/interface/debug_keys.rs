@@ -1089,14 +1089,15 @@ impl Game<'_> {
         use horizon_client::clipboard::Clipboard;
         self.clipboard.set(text);
     }
-    /// The debug renderers' gizmos for a frame (`DebugRenderer.emitGizmos`).
+    /// The debug renderers' gizmos for a frame (`DebugRenderer.emitGizmos`), added to `g`:
+    /// the last frame's emptied lists, so hitboxes don't grow new ones every frame.
     pub(super) fn debug_gizmos(
         &self,
         alpha: f32,
         camera: [f64; 3],
         show_entity_hitboxes: bool,
+        mut g: Gizmos,
     ) -> Gizmos {
-        let mut g = Gizmos::default();
         self.bounding_box_gizmos(camera, &mut g);
         self.debug_renderer_gizmos(&mut g);
         if self.debug_entry("chunk_borders")
@@ -1746,7 +1747,7 @@ mod tests {
     /// there is no local-server pass and no delta arrow.
     #[test]
     fn a_local_server_mob_gets_a_green_hitbox_with_its_delta_arrow() {
-        use horizon_client::gizmos::{Gizmos, WHITE, YELLOW};
+        use horizon_client::gizmos::{WHITE, YELLOW};
         let slab = Some(([0.5, 64.7, 0.5], 1.4, 0.6));
         let views = |singleplayer_server: bool, show_local_server: bool| {
             mob_hitbox_views(
@@ -1801,7 +1802,7 @@ mod tests {
     /// and with F3 held a number key is a debug key, not the chart's.
     #[test]
     fn f3_1_shows_the_pie_chart_and_number_keys_open_its_sections() {
-        use horizon_client::{debug_keys::KeyAction, spans::Span};
+        use horizon_client::spans::Span;
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;
         }

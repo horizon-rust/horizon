@@ -109,15 +109,11 @@ pub(in crate::game) fn place_summoned(tag: &mut Tag, pos: [f64; 3]) {
             ]),
         );
     }
-    if let Tag::Compound(c) = tag
-        && let Some(Tag::List(riders)) = c.get_mut(&"Passengers".into())
-    {
-        for r in riders {
-            if matches!(r, Tag::Compound(_)) {
-                place_summoned(r, pos);
-            }
+    entity_nbt::for_each_rider(tag, |rider| {
+        if matches!(rider, Tag::Compound(_)) {
+            place_summoned(rider, pos);
         }
-    }
+    });
 }
 
 impl Game<'_> {
@@ -384,7 +380,9 @@ impl Game<'_> {
                 let raw = self.persist_anon("minecraft:end_crystal", c.position);
                 let uuid = self.persist.uuids.get(&id).copied();
                 let tag = c.to_nbt(uuid.unwrap_or_else(random_uuid), raw);
-                crate::game::persist::with_raw(tag, self.persist.raw.get(&id))
+                let mut tag = crate::game::persist::with_raw(tag, self.persist.raw.get(&id));
+                self.save_portal_cooldown(id, &mut tag);
+                tag
             }
             Target::Dragon(id) => {
                 let d = self.dragon.get(id)?;
@@ -669,6 +667,10 @@ impl Game<'_> {
                     let merged_ref = slot.ai.last_hurt_by_player_ref;
                     let merged_memory = slot.ai.last_hurt_by_player;
                     slot.ai = old.ai;
+                    // The age that AI is set up for (`happy_ghast::ensure_setup`).
+                    if slot.species() == horizon_client::mobs::Species::HappyGhast {
+                        slot.extra.scratch[0] = old.extra.scratch[0];
+                    }
                     slot.ai.last_hurt_by_player_ref = merged_ref;
                     slot.ai.last_hurt_by_player = merged_memory;
                     merged_player_hurt = Some((merged_ref, merged_memory));
@@ -743,6 +745,9 @@ impl Game<'_> {
                 let slot = &self.others[i];
                 let mut new = Self::other_from_nbt(&mut tag, id, &slot.kind).ok_or_else(stale)?;
                 new.join = slot.join;
+                if new.eye.is_some() {
+                    self.clean_saved_stack(&mut tag, "Item");
+                }
                 let is_display = matches!(
                     slot.kind.as_str(),
                     "minecraft:block_display" | "minecraft:item_display" | "minecraft:text_display"
@@ -991,6 +996,7 @@ impl Game<'_> {
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
             Target::Trident(id) => {
+                self.clean_saved_stack(&mut tag, "item");
                 let loaded = entity_nbt::trident_from_nbt(&tag).ok_or_else(stale)?;
                 let uuid = self.uuid_for(id);
                 let trident = self
@@ -1003,6 +1009,7 @@ impl Game<'_> {
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
             Target::Rocket(id) => {
+                self.clean_saved_stack(&mut tag, "FireworksItem");
                 let player = self.saved_player_uuid();
                 let loaded =
                     entity_nbt::firework_rocket_from_nbt(&tag, player).ok_or_else(stale)?;
@@ -1168,6 +1175,7 @@ impl Game<'_> {
                         }
                     });
                 } else {
+                    self.clean_saved_stack(&mut tag, "Item");
                     self.creatures.projectiles.update(index, |p| {
                         if let Some(pos) = entity_nbt::position(&tag) {
                             p.position = pos;
@@ -1270,8 +1278,7 @@ impl Game<'_> {
         pos: [i32; 3],
         mut tag: horizon_core::nbt::Tag,
     ) -> bool {
-        use horizon_core::nbt::Tag;
-        self.normalize_command_block_components(pos, &mut tag);
+        self.normalize_command_block_data(pos, &mut tag);
         if self.pot_data(pos).is_some() {
             return self.set_pot_data(pos, &tag).unwrap_or(false);
         }
@@ -1345,6 +1352,21 @@ impl Game<'_> {
         {
             save::normalize_block_entity_components(tag, &self.ui.registries);
         }
+    }
+    /// `BlockEntity.loadWithComponents` reads only the fields supported by
+    /// the live block entity, regardless of the id supplied by the command.
+    fn normalize_command_block_data(&self, pos: [i32; 3], tag: &mut Tag) {
+        let key = (pos[0], pos[1], pos[2]);
+        if let Some(entity) = self.world.block_entities.get(&key)
+            && !matches!(entity, BlockEntity::Mod(_))
+            && (tag.get("CustomName").is_some() || tag.get("lock").is_some())
+        {
+            let state = self.world.block(pos[0], pos[1], pos[2]);
+            let name = &self.res.facts().get(state).name;
+            let id = save::block_entity_id(entity, name);
+            horizon_client::block_entity_item::filter_name_and_lock(id, tag);
+        }
+        self.normalize_command_block_components(pos, tag);
     }
     pub(in crate::game) fn data_block_name(&self, p: [i32; 3]) -> String {
         let state = self.world.block(p[0], p[1], p[2]);
@@ -1620,6 +1642,11 @@ impl Game<'_> {
         let key = (p[0], p[1], p[2]);
         let name = self.data_block_name(p);
         let e = self.world.block_entities.get(&key)?;
+        // These stay stored until their own tick notices the block is gone;
+        // vanilla removes them with the block.
+        if matches!(e, BlockEntity::Sculk(_) | BlockEntity::CreakingHeart(_)) && !e.fits(&name) {
+            return None;
+        }
         let mut tag = save::block_entity_data(key, e, &name, self.world.block_lock(key));
         save::write_stored_block_entity_components(
             &mut tag,
@@ -1665,7 +1692,7 @@ impl Game<'_> {
                 Ok(())
             }
             DataRef::Block(p) => {
-                self.normalize_command_block_components(*p, &mut tag);
+                self.normalize_command_block_data(*p, &mut tag);
                 // This view is read-only: never decode a live piston into a
                 // second, detached entry in world.block_entities.
                 if self.moving_piston_data(*p).is_some() {
@@ -1745,9 +1772,9 @@ impl Game<'_> {
         tag: &Tag,
     ) -> bool {
         let mut normalized;
-        let tag = if tag.get("components").is_some() {
+        let tag = if ["components", "CustomName", "lock"].iter().any(|key| tag.get(key).is_some()) {
             normalized = tag.clone();
-            self.normalize_command_block_components([key.0, key.1, key.2], &mut normalized);
+            self.normalize_command_block_data([key.0, key.1, key.2], &mut normalized);
             &normalized
         } else {
             tag
@@ -2056,7 +2083,7 @@ impl Game<'_> {
     }
 }
 
-/// `horizon:finalize` off `tag` and off the riders under its `Passengers`:
+/// `horizon:finalize` off `tag` and off its riders:
 /// only worldgen leaves it, for a structure mob the game finishes when its
 /// chunk loads (`Game::load_mob`), never for a player to ask for. Taken off the
 /// compounds a player's NBT arrives in: `/summon`'s argument, `/data`'s and the
@@ -2065,11 +2092,7 @@ impl Game<'_> {
 pub(in crate::game) fn strip_finalize_tree(tag: &mut Tag) {
     let Tag::Compound(c) = tag else { return };
     c.remove(&"horizon:finalize".into());
-    if let Some(Tag::List(passengers)) = c.get_mut(&"Passengers".into()) {
-        for passenger in passengers {
-            strip_finalize_tree(passenger);
-        }
-    }
+    entity_nbt::for_each_rider(tag, strip_finalize_tree);
 }
 
 #[cfg(test)]
@@ -2953,6 +2976,33 @@ mod bell_command_identity_tests {
             assert!(game.run_command("tick freeze"));
             assert!(game.run_command("fill 0 198 0 15 199 15 stone"));
             test(game);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn data_get_finds_no_block_entity_in_the_tick_its_block_is_broken() {
+        with_game(|game| {
+            let pos = [4, 200, 4];
+            for block in [
+                "sculk_catalyst",
+                "creaking_heart",
+                "sculk_sensor",
+                "calibrated_sculk_sensor",
+                "sculk_shrieker",
+            ] {
+                assert!(game.run_command(&format!("setblock 4 200 4 {block} strict")));
+                assert!(
+                    game.run_command("data get block 4 200 4"),
+                    "{block}: placed"
+                );
+                assert!(game.player_break_block(pos).unwrap(), "{block}: broken");
+                assert!(
+                    !game.run_command("data get block 4 200 4"),
+                    "{block}: broken"
+                );
+                assert!(game.block_entity_nbt(pos).is_none(), "{block}: saved data");
+            }
         });
     }
 

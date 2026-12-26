@@ -2319,7 +2319,9 @@ pub fn register_piglin(m: &mut Mob) {
     g.add(5, LookAtLoved);
     g.add(6, LookAtPlayer::new(8.0));
     g.add(7, RandomLookAround::default());
-    let mut hurt = HurtByTarget::new().alert();
+    // No `alert()`: `piglin_hurt` calls the others (`PiglinAi.broadcastAngerTarget`),
+    // and only the adults. A baby never fights a player.
+    let mut hurt = HurtByTarget::new();
     hurt.ignore = vec![Species::Piglin, Species::PiglinBrute];
     m.ai.targets.add(1, hurt);
     // `PiglinAi.findNearestValidAttackTarget`, in its order: the `ANGRY_AT`
@@ -3168,13 +3170,12 @@ pub fn is_pacified(m: &Mob) -> bool {
     m.extra.ints[0] > 0
 }
 /// `HoglinAi.findNearestValidAttackTarget`'s guard and its `StartAttacking`
-/// placement: an adult, not pacified and not breeding (`isBreeding` is a
-/// present `BREED_TARGET`), outside the retreat activity, may take the
+/// placement: a hoglin of any age, not pacified and not breeding (`isBreeding`
+/// is a present `BREED_TARGET`), outside the retreat activity, may take the
 /// nearest visible attackable player. A hoglin walking to its partner
 /// therefore does not acquire a nearby player.
 fn hoglin_seeks_player(m: &Mob) -> bool {
-    !m.is_baby()
-        && !is_pacified(m)
+    !is_pacified(m)
         && m.extra.piglin.breed_target.is_none()
         && m.extra.piglin.activity != Activity::Avoid
 }
@@ -3565,7 +3566,12 @@ pub fn piglin_anim(m: &Mob, s: &State, p: &mut Poses) {
         p,
         s,
         pose,
-        (25.0, m.extra.using_item as f32),
+        // PiglinRenderState.maxCrossbowChageDuration and
+        // LivingEntity.getTicksUsingItem(partialTicks).
+        (
+            m.extra.ints[5].max(1) as f32,
+            m.extra.using_item as f32 + s.partial,
+        ),
         (m.main_arm_left(), m.extra.passenger),
         spear,
         Some(m),
@@ -4015,6 +4021,9 @@ mod hurt_broadcast_tests {
     fn a_breeding_hoglin_seeks_no_player() {
         let mut m = mob(1, Species::Hoglin, Vec3::ZERO);
         assert!(hoglin_seeks_player(&m), "an adult at idle");
+        m.extra.age = -24000;
+        assert!(m.is_baby() && hoglin_seeks_player(&m), "a baby at idle");
+        m.extra.age = 0;
         m.extra.piglin.breed_target = Some(2);
         assert!(!hoglin_seeks_player(&m), "breeding");
         m.extra.piglin.breed_target = None;
@@ -4437,6 +4446,7 @@ mod hurt_broadcast_tests {
 mod target_priority_tests {
     use super::*;
     use crate::mobs::sensor_scan_tests::kind;
+    use crate::mobs::world::with_built_test_world;
     use crate::mobs::world::{test_player, with_test_world};
     use std::sync::Arc;
 
@@ -4731,7 +4741,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn an_unreachable_target_is_given_up_after_200_ticks() {
-        use crate::mobs::world::with_built_test_world;
         use horizon_world::registry::BlockRegistry;
         fn build(world: &mut crate::world::World, registry: &BlockRegistry) {
             let stone = registry.default_state("minecraft:stone").unwrap();
@@ -4877,7 +4886,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn an_unseen_universal_anger_player_does_not_block_the_nemesis() {
-        use crate::mobs::world::with_built_test_world;
         let skeleton = mob(2, Species::WitherSkeleton, Vec3::new(-3.0, 64.0, 0.0));
         let items = crate::items::Items::empty();
         let others = [skeleton.seen(None, &items)];
@@ -4902,7 +4910,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn an_occluded_angry_player_is_still_attacked() {
-        use crate::mobs::world::with_built_test_world;
         let ran = with_built_test_world(&[], wall_build, |w, _| {
             let mut w = w.clone();
             w.player = Some(test_player(Vec3::new(5.0, 64.0, 0.0)));
@@ -4945,7 +4952,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn a_brute_switches_to_its_anger_behind_a_wall_over_the_visible_player() {
-        use crate::mobs::world::with_built_test_world;
         let zombie = mob(9, Species::ZombifiedPiglin, Vec3::new(5.0, 64.0, 0.0));
         let items = crate::items::Items::empty();
         let others = [zombie.seen(None, &items)];
@@ -5102,7 +5108,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn a_piglin_switches_to_its_anger_behind_a_wall_over_a_nemesis() {
-        use crate::mobs::world::with_built_test_world;
         let skeleton = mob(2, Species::WitherSkeleton, Vec3::new(-3.0, 64.0, 0.0));
         let zombie = mob(9, Species::ZombifiedPiglin, Vec3::new(5.0, 64.0, 0.0));
         let items = crate::items::Items::empty();
@@ -5353,7 +5358,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn reaching_the_target_erases_the_cant_reach_time_without_a_path() {
-        use crate::mobs::world::with_built_test_world;
         let ran = with_built_test_world(&[], wall_build, |w, _| {
             let mut w = w.clone();
             w.player = Some(test_player(Vec3::new(0.9, 64.0, 0.5)));
@@ -5490,7 +5494,6 @@ mod crossbow_tests {
     use super::*;
     use crate::mobs::sensor_scan_tests::kind;
     use crate::mobs::world::level_random;
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     fn piglin() -> Mob {
@@ -5499,6 +5502,50 @@ mod crossbow_tests {
         k.id = "minecraft:piglin".into();
         k.species = Species::Piglin;
         Mob::new(1, kind, Vec3::ZERO, 0.0)
+    }
+
+    /// `AnimationUtils.animateCrossbowCharge`: the pulling arm turns from 0.4
+    /// to 0.85 over the crossbow's own charge duration, a partial tick at a
+    /// time.
+    #[test]
+    fn a_loading_piglin_pulls_smoothly_over_its_crossbows_charge_time() {
+        use crate::mobs::anim::state;
+        let pull = |duration: i32, used: i32, partial: f32| {
+            let mut m = piglin();
+            m.extra.set_main_hand(Some("minecraft:crossbow".into()));
+            m.extra.flag = true;
+            m.extra.ints[5] = duration;
+            m.extra.using_item = used;
+            let mut p = Poses::from_entries(
+                [
+                    "head",
+                    "body",
+                    "right_arm",
+                    "left_arm",
+                    "right_leg",
+                    "left_leg",
+                    "right_ear",
+                    "left_ear",
+                ]
+                .map(|part| (part, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0])),
+            );
+            piglin_anim(&m, &state(&m, partial), &mut p);
+            p.get("left_arm")[4]
+        };
+        let turned = |alpha: f32| 0.4 + alpha * (0.85 - 0.4);
+        for (duration, used, partial, alpha) in [
+            (25, 5, 0.0, 5.0 / 25.0),
+            (25, 5, 0.5, 5.5 / 25.0),
+            // Quick Charge III: 10 ticks.
+            (10, 5, 0.0, 5.0 / 10.0),
+            (10, 12, 0.5, 1.0),
+        ] {
+            let got = pull(duration, used, partial);
+            assert!(
+                (got - turned(alpha)).abs() < 1.0e-5,
+                "{used}+{partial} of {duration} ticks: {got}"
+            );
+        }
     }
 
     #[test]
@@ -5525,6 +5572,7 @@ mod crossbow_tests {
             world_seed: 0,
             raid_at: false,
             custom_data: None,
+            scores: Default::default(),
         };
         let mut apple = piglin();
         hold_in_offhand(

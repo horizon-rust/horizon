@@ -573,17 +573,27 @@ impl PartialEq<Vec<Span>> for Spans {
 /// part of a run attached to the footprint's ground.
 #[derive(Clone, Copy)]
 struct ReduceEvent {
-    material: (BlockStateId, u16, u16),
-    /// +1 where the span starts, -1 where it ends.
-    change: i32,
+    /// The span's material in the footprint's [`ReduceVote`]s.
+    material: u32,
+    light: u16,
     y: i16,
+    /// +1 where the span starts, -1 where it ends.
+    change: i8,
     /// The span's run is grounded: it starts on the footprint's floor, above
     /// a gap the footprint covers (a cave, an island's lower layers), or is
     /// itself most of the footprint at its start (a roof, a dense layer), or
     /// it touches a rooted span below it.
     rooted: bool,
 }
-type ReduceVote = ((BlockStateId, u16), i32);
+/// How many of the footprint's columns hold a material at the sweep's height.
+struct ReduceVote {
+    material: (BlockStateId, u16),
+    total: i32,
+    /// Those of `total` whose run is rooted.
+    rooted: i32,
+}
+/// Slots of the table that finds a span's vote without a search.
+const REDUCE_SLOTS: usize = 64;
 
 /// Output buffer for [`reduce_spans_into`], letting standalone reductions stay
 /// in inline [`Spans`] while cached chunk pyramids append to a flat `Vec`.
@@ -595,7 +605,7 @@ trait SpanSink {
 impl SpanSink for Vec<Span> {
     #[inline]
     fn last_mut(&mut self) -> Option<&mut Span> {
-        self.as_mut_slice().last_mut()
+        <[Span]>::last_mut(self)
     }
     #[inline]
     fn push(&mut self, span: Span) {
@@ -622,7 +632,6 @@ struct ReduceScratch {
     events: Vec<ReduceEvent>,
     sorted: Vec<ReduceEvent>,
     votes: Vec<ReduceVote>,
-    rooted_votes: Vec<ReduceVote>,
     coverage: Vec<(i16, i32)>,
     /// A level's spans, before they are copied out at their exact size.
     spans: Vec<Span>,
@@ -662,13 +671,11 @@ fn reduce_spans_into<'a>(
     events: &mut Vec<ReduceEvent>,
     sorted: &mut Vec<ReduceEvent>,
     votes: &mut Vec<ReduceVote>,
-    rooted_votes: &mut Vec<ReduceVote>,
     coverage: &mut Vec<(i16, i32)>,
     out: &mut impl SpanSink,
 ) {
     events.clear();
     votes.clear();
-    rooted_votes.clear();
     coverage.clear();
     // The footprint's floor: the world floor when any column reaches it,
     // otherwise the lowest span of columns floating above a void. The same
@@ -748,6 +755,9 @@ fn reduce_spans_into<'a>(
     let mut lo = i16::MAX;
     let mut hi = i16::MIN;
     let mut snowy = 0;
+    // The last vote found for each slot. Searching the votes at both ends of
+    // every span, twice where rooted, was most of a reduction's time.
+    let mut slots = [0u32; REDUCE_SLOTS];
     for dz in z..z + width {
         for dx in x..x + width {
             let mut previous: Option<(i16, bool)> = None;
@@ -764,19 +774,29 @@ fn reduce_spans_into<'a>(
                     // most of the footprint at its start (a roof).
                     Some(_) => covered(span.min - 1) || covered(span.min),
                 };
-                let material = (span.state, span.biome, span.light);
-                events.push(ReduceEvent {
-                    material,
-                    change: 1,
-                    y: span.min,
-                    rooted,
-                });
-                events.push(ReduceEvent {
-                    material,
-                    change: -1,
-                    y: span.max,
-                    rooted,
-                });
+                let key = (span.state, span.biome);
+                let slot =
+                    &mut slots[(span.state.0 as usize ^ usize::from(span.biome)) % REDUCE_SLOTS];
+                if votes.get(*slot as usize).is_none_or(|v| v.material != key) {
+                    let found = votes.iter().position(|v| v.material == key);
+                    *slot = found.unwrap_or(votes.len()) as u32;
+                    if found.is_none() {
+                        votes.push(ReduceVote {
+                            material: key,
+                            total: 0,
+                            rooted: 0,
+                        });
+                    }
+                }
+                for (y, change) in [(span.min, 1), (span.max, -1)] {
+                    events.push(ReduceEvent {
+                        material: *slot,
+                        light: span.light,
+                        y,
+                        change,
+                        rooted,
+                    });
+                }
                 lo = lo.min(span.min).min(span.max);
                 hi = hi.max(span.min).max(span.max);
                 previous = Some((span.max, rooted));
@@ -806,9 +826,10 @@ fn reduce_spans_into<'a>(
         sorted.resize(
             events.len(),
             ReduceEvent {
-                material: (BlockStateId(0), 0, 0),
-                change: 0,
+                material: 0,
+                light: 0,
                 y: 0,
+                change: 0,
                 rooted: false,
             },
         );
@@ -828,35 +849,26 @@ fn reduce_spans_into<'a>(
     let mut rooted = 0;
     let mut bottom = MIN_Y as i16;
     for event in events.iter() {
-        let (y, material, change) = (event.y, event.material, event.change);
+        let (y, change) = (event.y, i32::from(event.change));
         if bottom < y {
             let chosen = if occupied == 0 {
                 None
             } else if occupied * 2 > columns || rooted * 2 > occupied {
                 votes
                     .iter()
-                    .max_by_key(|&(material, count)| {
-                        (*count, std::cmp::Reverse((material.0.0, material.1)))
-                    })
-                    .map(|&((state, biome), _)| (state, biome))
+                    .max_by_key(|v| (v.total, std::cmp::Reverse((v.material.0.0, v.material.1))))
+                    .map(|v| v.material)
             } else if rooted > 0 {
                 // Floating foliage at this height can outvote a rooted trunk,
                 // pillar or peak that shares it. Keep the rooted material when
                 // nothing unrooted uses it, so a crown never cuts its support
                 // into pieces; a crown on its own (nothing rooted here) still
                 // takes the majority gate above and is dropped when sparse.
-                rooted_votes
+                votes
                     .iter()
-                    .filter(|&&((state, biome), count)| {
-                        count > 0
-                            && votes
-                                .iter()
-                                .all(|&(other, total)| other != (state, biome) || total == count)
-                    })
-                    .max_by_key(|&(material, count)| {
-                        (*count, std::cmp::Reverse((material.0.0, material.1)))
-                    })
-                    .map(|&((state, biome), _)| (state, biome))
+                    .filter(|v| v.rooted > 0 && v.total == v.rooted)
+                    .max_by_key(|v| (v.rooted, std::cmp::Reverse((v.material.0.0, v.material.1))))
+                    .map(|v| v.material)
             } else {
                 None
             };
@@ -892,20 +904,12 @@ fn reduce_spans_into<'a>(
         if event.rooted {
             rooted += change;
         }
-        sky[usize::from((material.2 >> 4) & 15)] += change;
-        block[usize::from((material.2 >> 12) & 15)] += change;
-        let material = (material.0, material.1);
+        sky[usize::from((event.light >> 4) & 15)] += change;
+        block[usize::from((event.light >> 12) & 15)] += change;
+        let vote = &mut votes[event.material as usize];
+        vote.total += change;
         if event.rooted {
-            if let Some(vote) = rooted_votes.iter_mut().find(|vote| vote.0 == material) {
-                vote.1 += change;
-            } else {
-                rooted_votes.push((material, change));
-            }
-        }
-        if let Some(vote) = votes.iter_mut().find(|vote| vote.0 == material) {
-            vote.1 += change;
-        } else {
-            votes.push((material, change));
+            vote.rooted += change;
         }
     }
     // Snow on most of the footprint is snow on the cell.
@@ -1571,7 +1575,6 @@ impl Column {
                 &mut scratch.events,
                 &mut scratch.sorted,
                 &mut scratch.votes,
-                &mut scratch.rooted_votes,
                 &mut scratch.coverage,
                 &mut spans,
             );
@@ -1602,7 +1605,6 @@ impl Column {
                 &mut scratch.events,
                 &mut scratch.sorted,
                 &mut scratch.votes,
-                &mut scratch.rooted_votes,
                 &mut scratch.coverage,
                 &mut spans,
             );
@@ -3051,7 +3053,6 @@ impl ReducedColumns {
                                 &mut scratch.events,
                                 &mut scratch.sorted,
                                 &mut scratch.votes,
-                                &mut scratch.rooted_votes,
                                 &mut scratch.coverage,
                                 &mut scratch.spans,
                             );
@@ -7105,19 +7106,22 @@ mod tests {
         assert_eq!(kelp.surface.unwrap().water, Some((63, BlockStateId(2))));
         assert_eq!(kelp.surface.unwrap().height, 40);
     }
+    fn span(min: i16, max: i16, state: u32) -> Span {
+        Span {
+            min,
+            max,
+            state: BlockStateId(state),
+            biome: 0,
+            light: 240,
+        }
+    }
+
     /// A crown that covers the cell fills it and keeps the lone trunk under
     /// it; the same crown over one corner of a cell sixteen times wider
     /// covers only 16 of its 256 columns, so it does not fill that cell, and
     /// its trunk still stands.
     #[test]
     fn coarse_voxels_keep_a_crown_that_covers_the_cell_and_its_trunk() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7152,13 +7156,6 @@ mod tests {
     /// stays, so a crown drawn at a finer width keeps its support.
     #[test]
     fn sparse_canopy_over_grass_does_not_fill_a_wide_footprint() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         // 16x16 footprint, grass everywhere, one tree in its top-left cell:
         // trunk at (0, 0), leaves on 4 columns of the 16 there (and of the
         // 256 in the whole footprint): three over grass and one, at (2, 2),
@@ -7197,13 +7194,6 @@ mod tests {
     /// boundary is a strict majority of the footprint's columns.
     #[test]
     fn a_crown_covering_most_of_a_cell_keeps_its_leaves_and_trunk() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7241,13 +7231,6 @@ mod tests {
     /// was before, instead of being flattened to the majority height.
     #[test]
     fn sloped_ground_keeps_minority_peaks() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7268,13 +7251,6 @@ mod tests {
     /// of 16) is still emitted, and no crown is left hanging.
     #[test]
     fn a_cave_under_a_trunk_keeps_the_trunk_and_its_majority_crown() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let floor = MIN_Y as i16;
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
@@ -7317,13 +7293,6 @@ mod tests {
     /// crown is dropped, and the rooted trunk still stands.
     #[test]
     fn a_cave_under_the_whole_footprint_keeps_the_roof_trunk_and_crown() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let floor = MIN_Y as i16;
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
@@ -7368,13 +7337,6 @@ mod tests {
     /// sparse floating crown on its own is still not drawn.
     #[test]
     fn floating_leaves_do_not_cut_a_rooted_trunk() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7405,13 +7367,6 @@ mod tests {
     /// terrace is rooted and its minority top stays drawn.
     #[test]
     fn a_floating_islands_terraces_stay_rooted() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(50, 60, 1)].into(),
@@ -7435,13 +7390,6 @@ mod tests {
     /// does. (Before, one overhanging column filled the cell.)
     #[test]
     fn an_overhang_over_open_air_is_drawn_only_when_it_covers_the_cell() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 60, 1)].into(),
@@ -7473,13 +7421,6 @@ mod tests {
     /// crown only clips (8 of 16) stays grass, so a 6x6 crown is one cell wide.
     #[test]
     fn a_wide_crown_draws_its_majority_cells_and_not_the_cells_it_clips() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7862,29 +7803,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn slab_materials_survive_chunk_summaries_and_draw_far_faces() -> crate::Result<()> {
-        use crate::{assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables};
-        let root = std::path::PathBuf::from(
-            std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
-        );
-        let assets = Arc::new(Assets::load(&root)?);
-        let resource_root = crate::resource_source::ResourceRoot::directory(root.clone());
-        let render = Arc::new(assets.reload(&resource_root)?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
-        let context = WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
-            tables: Arc::new(MeshTables::new(
-                &assets,
-                &render,
-                &facts,
-                crate::models::load_visibility(&root, assets.registry)?,
-                None,
-            )?),
-            assets: assets.clone(),
-            render,
-            biomes: Arc::new(Biomes::load(&resource_root)?),
-            hidden_states: Arc::from([]),
-            part_tables: Default::default(),
-        };
+        let (context, facts) = test_context()?;
         let kinds = state_kinds(&facts);
         let mut chunk = Chunk::empty(0, 0);
         let mut mesher = mesh::Mesher::default();
@@ -7973,31 +7892,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn far_faces_give_off_their_blocks_light_level() -> crate::Result<()> {
-        use crate::{assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables};
-        let root = std::path::PathBuf::from(
-            std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
-        );
-        let assets = Arc::new(Assets::load(&root)?);
-        let resource_root = crate::resource_source::ResourceRoot::directory(root.clone());
-        let render = Arc::new(assets.reload(&resource_root)?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
-        let context = WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
-            tables: Arc::new(MeshTables::new(
-                &assets,
-                &render,
-                &facts,
-                crate::models::load_visibility(&root, assets.registry)?,
-                None,
-            )?),
-            assets: assets.clone(),
-            render,
-            biomes: Arc::new(Biomes::load(&resource_root)?),
-            hidden_states: Arc::from([]),
-            part_tables: Default::default(),
-        };
+        let (context, facts) = test_context()?;
         let kinds = state_kinds(&facts);
-        let registry = assets.registry;
+        let registry = context.assets.registry;
         let state = |name: &str, properties: &[(&str, &str)]| {
             let mut state = registry
                 .state(registry.default_state(name).unwrap())
@@ -8108,37 +8005,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn real_mesh_clips_near_chunks_and_preserves_water_and_edited_surfaces() -> crate::Result<()> {
-        use crate::{
-            assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables,
-            testgen::TestTerrain,
-        };
-        let root = std::path::PathBuf::from(
-            std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
-        );
-        let assets = Arc::new(Assets::load(&root)?);
-        let render = Arc::new(assets.reload(
-            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        )?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
-        let biomes = Arc::new(Biomes::load(
-            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        )?);
-        let tables = Arc::new(MeshTables::new(
-            &assets,
-            &render,
-            &facts,
-            crate::models::load_visibility(&root, assets.registry)?,
-            None,
-        )?);
-        let context = Arc::new(WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
-            tables,
-            assets: assets.clone(),
-            render,
-            biomes: biomes.clone(),
-            hidden_states: Arc::from([]),
-            part_tables: Default::default(),
-        });
+        use crate::testgen::TestTerrain;
+        let (context, facts) = test_context()?;
+        let assets = Arc::clone(&context.assets);
+        let biomes = Arc::clone(&context.biomes);
         let source = Arc::new(TestTerrain::new(assets.registry, &biomes)?);
         let mut lod = Lod::new(source, context);
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
@@ -9738,13 +9608,10 @@ mod tests {
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
         );
         let assets = Arc::new(Assets::load(&root)?);
-        let render = Arc::new(assets.reload(
-            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        )?);
+        let resource_root = crate::resource_source::ResourceRoot::directory(root.clone());
+        let render = Arc::new(assets.reload(&resource_root)?);
         let facts = BlockFacts::load(&root, assets.registry)?;
-        let biomes = Arc::new(Biomes::load(
-            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        )?);
+        let biomes = Arc::new(Biomes::load(&resource_root)?);
         let tables = Arc::new(MeshTables::new(
             &assets,
             &render,
@@ -10656,7 +10523,7 @@ mod tests {
 
     #[test]
     fn summarize_matches_column_from_chunk_across_chunk_shapes() {
-        use crate::chunk::{BIOME_STRATEGY, ColumnLayout, Light, Section, block_strategy};
+        use crate::chunk::{BIOME_STRATEGY, ColumnLayout, Light, block_strategy};
         use horizon_core::paletted::PalettedContainer;
 
         // 0: air, 1: non-kept grass/cave_air, 2: stone, 3: deepslate,
@@ -10981,7 +10848,7 @@ mod tests {
 
     #[test]
     fn summarize_randomized_differential_fuzz() {
-        use crate::chunk::{BIOME_STRATEGY, ColumnLayout, Light, Section, block_strategy};
+        use crate::chunk::{BIOME_STRATEGY, ColumnLayout, Light, block_strategy};
         use horizon_core::paletted::PalettedContainer;
 
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;

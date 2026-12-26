@@ -37,6 +37,7 @@ pub mod dolphin;
 pub mod doors;
 pub mod drops;
 pub mod enderman;
+pub mod entity_components;
 pub mod entity_sounds;
 pub mod equine;
 pub mod equip;
@@ -144,8 +145,10 @@ pub mod wolf;
 mod effect_tick_tests;
 #[cfg(test)]
 mod invisible_follow_tests;
+mod stored_effect;
 #[cfg(test)]
 mod vanish_target_tests;
+pub(crate) use stored_effect::store_effect_details;
 mod world;
 pub use world::{TargetInfo, VisualShape, single_player_pos, visual_clip, visual_shape};
 pub mod dragon_contacts;
@@ -415,7 +418,9 @@ impl MobTypes {
         Self::load_with_models(root, true, Some(document), Some(defaults), attributes)
     }
 
-    fn root_catalog(root: &Path) -> crate::Result<horizon_world::attributes::entity::Catalog> {
+    pub(crate) fn root_catalog(
+        root: &Path,
+    ) -> crate::Result<horizon_world::attributes::entity::Catalog> {
         let json = horizon_world::json_file::read(&root.join("attributes.json"))?;
         Ok(horizon_world::attributes::entity::Catalog::from_json(
             &json,
@@ -1922,6 +1927,8 @@ pub struct Mob {
     /// type, `Some(None)` for an explicitly absent direct entity, and `None` when the damage
     /// type itself names the projectile.
     pub last_direct: Option<Option<String>>,
+    /// The command's direct score holder and whether it also caused this hit.
+    pub last_direct_holder: Option<Box<(String, bool)>>,
     /// The saved compound of the projectile behind `last_damage` (its attack's
     /// [`crate::health::Attack::direct_nbt`]), for the kill's `killing_blow`; not saved.
     pub last_direct_nbt: Option<std::sync::Arc<horizon_core::nbt::Tag>>,
@@ -3353,6 +3360,26 @@ impl Mob {
     pub fn is_on_fire(&self) -> bool {
         !self.kind.flags.fire_immune && self.fire_ticks > 0
     }
+    /// `Entity.isOnFire` as the type answers it: a charged blaze is on fire too, though it is
+    /// fire-immune and no fire timer runs (`Blaze.isOnFire`).
+    pub fn is_on_fire_by_type(&self) -> bool {
+        self.is_on_fire() || self.species() == Species::Blaze && self.extra.flag
+    }
+    /// `Entity.isCrouching`: the crouching pose, and for a fox its own flag (`Fox.isCrouching`),
+    /// which leaves the pose alone.
+    pub fn is_crouching(&self) -> bool {
+        match self.species() {
+            Species::Fox => fox::flag(self, fox::CROUCHING),
+            _ => sync::pose_id(self) == sync::CROUCHING,
+        }
+    }
+    /// `Mob.isAggressive`: the mob flag, and for a panda its gene ([`panda::is_aggressive`]).
+    pub fn is_aggressive(&self) -> bool {
+        match self.species() {
+            Species::Panda => panda::is_aggressive(self),
+            _ => self.ai.aggressive,
+        }
+    }
     pub fn ignite_for_ticks(&mut self, ticks: i32) {
         self.fire_ticks = self
             .fire_ticks
@@ -3417,8 +3444,14 @@ impl Mob {
             variant: m.extra.variant,
             size: m.extra.size,
             color: m.extra.color,
-            job: villager.then_some(m.extra.home).flatten(),
-            bed: villager.then_some(m.extra.bed).flatten(),
+            job: villager
+                .then_some(m.extra.home)
+                .flatten()
+                .filter(|&p| villager_brain::ticket_current(m, p)),
+            bed: villager
+                .then_some(m.extra.bed)
+                .flatten()
+                .filter(|&p| villager_brain::ticket_current(m, p)),
             yaw: m.yaw,
             velocity: m.velocity,
             known_speed: m.position.subtract(m.previous),
@@ -3436,12 +3469,16 @@ impl Mob {
             passenger: m.extra.mount.is_some(),
             vehicle: m.extra.mount,
             pushable: m.pushable(),
-            sleeping: villager::sleeping(m)
-                || (m.species() == Species::Fox && fox::flag(m, fox::SLEEPING)),
+            sleeping: m.is_sleeping(),
             cold_strider: strider::suffocating(m),
+            blind: ravager::blind(m),
             category: m.category(),
-            potential_job: villager_brain::potential_job_site(m),
-            meeting: villager.then_some(m.extra.meeting).flatten(),
+            potential_job: villager_brain::potential_job_site(m)
+                .filter(|&p| villager_brain::ticket_current(m, p)),
+            meeting: villager
+                .then_some(m.extra.meeting)
+                .flatten()
+                .filter(|&p| villager_brain::ticket_current(m, p)),
             profession: villager.then(|| m.extra.profession.index()).flatten(),
             custom_profession: villager::seen_profession_name(m, villager),
             secondary_variant: m.extra.variant2,
@@ -3496,6 +3533,13 @@ impl Mob {
         }
     }
 }
+impl Mob {
+    /// `LivingEntity.isSleeping`: a villager or a wandering trader in its bed, or a fox asleep,
+    /// which has no bed (`Fox.isSleeping` is its own flag).
+    pub fn is_sleeping(&self) -> bool {
+        villager::sleeping(self) || self.species() == Species::Fox && fox::flag(self, fox::SLEEPING)
+    }
+}
 /// `Entity.push` on other mobs acts at once in vanilla: a mob ticking later
 /// moves with it this tick. Takes the `Push` events aimed at mobs out of
 /// `events[from..]` into `pending`, which the caller adds to each mob's
@@ -3507,11 +3551,7 @@ impl Mob {
 /// it is not a creaking bound to a heart (`Creaking.canUsePortal`). The
 /// rides and the players a side carries are the caller's half.
 pub fn mob_can_use_portal(m: &Mob) -> bool {
-    m.alive()
-        && !villager::sleeping(m)
-        && !(m.species() == Species::Fox && fox::flag(m, fox::SLEEPING))
-        && m.species() != Species::Wither
-        && creaking::can_use_portal(m)
+    m.alive() && !m.is_sleeping() && m.species() != Species::Wither && creaking::can_use_portal(m)
 }
 pub fn take_mob_pushes(events: &mut Vec<MobEvent>, from: usize, pending: &mut PendingPushes) {
     // One pass: a crowd's tick holds a push per neighbour, and removing each
@@ -4574,6 +4614,7 @@ impl Mob {
             accepted_hit: None,
             death_canceled: false,
             last_direct: None,
+            last_direct_holder: None,
             last_direct_nbt: None,
             combat: combat::Tracker::default(),
             removed: false,
@@ -5026,12 +5067,20 @@ impl Mob {
         let after_effects = amount;
         // ... then, with damage left and outside `#bypasses_enchantments` (a
         // warden's sonic boom), CombatRules.getDamageAfterMagicAbsorb's
-        // enchantment protection (#11308).
-        let enchanted = amount > 0.0 && !source.kind.bypasses_enchantments();
+        // enchantment protection (#11308), which `#bypasses_effects` skips too.
+        let enchanted =
+            amount > 0.0 && !source.kind.bypasses_enchantments() && !source.kind.bypasses_effects();
         if enchanted {
-            let epf = gear::protection(self, source.kind);
+            let epf = match level.tags() {
+                Some(items) => {
+                    let attack = level.attack();
+                    self.enchantment_protection(items, &source, attack, level.random())
+                }
+                // A level without the enchantment registry knows the vanilla protections.
+                None => gear::protection(self, source.kind),
+            };
             if epf > 0.0 {
-                amount *= 1.0 - epf / 25.0;
+                amount *= 1.0 - epf.min(20.0) / 25.0;
             }
         }
         amount = container.reduce(
@@ -5146,6 +5195,7 @@ impl Mob {
             self.last_direct_nbt = level.attack().direct_nbt.clone();
         }
         self.last_direct = None;
+        self.last_direct_holder = None;
         hurt_by::resolve(self, &source);
         // dealDefaultKnockback, unless the damage type is tagged no_knockback or
         // the hit was blocked whole; a source without a position knocks in a
@@ -5391,7 +5441,7 @@ impl Mob {
             + (p.z - self.position.z).powi(2)
     }
     /// Movement speed attribute bonus (baby zombies, sprinting modifiers).
-    /// MOVEMENT_SPEED including effects (speed +20%/level, slowness -15%/level).
+    /// MOVEMENT_SPEED including the modifiers Speed and Slowness stored.
     pub fn movement_speed(&self) -> f64 {
         // Soul Speed's `add_value` modifier adds to the base before the multipliers.
         let soul = self
@@ -5405,15 +5455,11 @@ impl Mob {
         if self.extra.sprinting {
             v *= 1.0 + f64::from(0.3f32);
         }
-        for effect in &self.extra.effects {
-            let amp = effect.amplifier;
-            match effect.id {
-                "minecraft:speed" => v *= 1.0 + 0.2 * f64::from(amp + 1),
-                "minecraft:slowness" => v *= (1.0 - 0.15 * f64::from(amp + 1)).max(0.0),
-                _ => {}
-            }
-        }
-        v
+        // `AttributeInstance.calculateValue` ends with `RangedAttribute.sanitizeValue`.
+        self.kind.attribute_bounds.sanitize(
+            finalize::Attr::MovementSpeed,
+            v * finalize::effect_speed_factor(self),
+        )
     }
     pub fn has_effect(&self, effect: &str) -> bool {
         self.extra.effects.iter().any(|e| e.id == effect)
@@ -5430,17 +5476,25 @@ impl Mob {
     pub(crate) fn bump_effects_revision(&mut self) {
         self.effects_revision = self.effects_revision.wrapping_add(1);
     }
-    /// Removes effects and schedules the effect-status update when needed.
+    /// Removes effects with their attribute modifiers (`LivingEntity.onEffectsRemoved`) and
+    /// schedules the effect-status update when needed.
     pub fn retain_effects(&mut self, mut keep: impl FnMut(&StoredEffect) -> bool) -> bool {
         let before = self.extra.effects.len();
         let mut boost_removed = false;
         let mut absorption_removed = false;
+        let mut removed = Vec::new();
         self.extra.effects.retain(|e| {
             let keep = keep(e);
+            if !keep {
+                removed.push(e.id);
+            }
             boost_removed |= !keep && e.id == "minecraft:health_boost";
             absorption_removed |= !keep && e.id == "minecraft:absorption";
             keep
         });
+        for effect in removed {
+            finalize::remove_effect_modifiers(self, effect);
+        }
         if absorption_removed {
             // LivingEntity.onAttributeUpdated clamps to the remaining maximum;
             // removing Absorption does not subtract the hearts it granted.
@@ -5466,7 +5520,8 @@ impl Mob {
         self.effects_dirty |= changed;
         changed
     }
-    /// Loads an effect without applying its attribute modifiers a second time.
+    /// Loads an effect without its attribute modifiers: `LivingEntity.readAdditionalSaveData`
+    /// fills `activeEffects` alone, and the saved `attributes` hold the modifiers.
     pub fn load_effect(&mut self, effect: StoredEffect) {
         self.extra.effects.retain(|e| e.id != effect.id);
         self.extra.effects.push(effect);
@@ -5502,55 +5557,32 @@ impl Mob {
         // including a weaker incoming instance saved behind the active effect.
         incoming.id = effect;
         let index = self.extra.effects.iter().position(|e| e.id == effect);
-        let mut active = if let Some(i) = index {
-            let stored = &self.extra.effects[i];
-            let mut active = crate::effects::EffectInstance {
-                id: stored.id,
-                registry_index: stored.registry_index,
-                duration: stored.duration,
-                amplifier: stored.amplifier,
-                ambient: false,
-                visible: true,
-                show_icon: stored.show_icon,
-                client_blend: (false, false),
-                hidden: None,
-            };
-            active.ambient = self.extra.ambient_effects.contains(&effect);
-            active.visible = !self.extra.hidden_effects.contains(&effect);
-            if let Some(i) = self.extra.effect_chains.iter().position(|e| e.id == effect) {
-                active.hidden = Some(Box::new(self.extra.effect_chains.remove(i)));
-            }
-            active
-        } else {
-            incoming.clone()
-        };
-        let changed = index.is_none() || active.update(&incoming);
-        if let Some(hidden) = active.hidden.take() {
-            self.extra.effect_chains.push(*hidden);
-        }
+        let amplifier = incoming.amplifier;
+        let (stored, changed) = StoredEffect::merge(
+            index.map(|i| &self.extra.effects[i]),
+            incoming,
+            &mut self.extra.ambient_effects,
+            &mut self.extra.hidden_effects,
+            &mut self.extra.effect_chains,
+        );
         if let Some(i) = index {
-            let pass_slot = self.extra.effects[i].pass_slot;
-            self.extra.effects[i] = StoredEffect::from_instance(effect, &active);
-            self.extra.effects[i].pass_slot = pass_slot;
+            self.extra.effects[i] = StoredEffect {
+                pass_slot: self.extra.effects[i].pass_slot,
+                ..stored
+            };
         } else {
-            self.extra
-                .effects
-                .push(StoredEffect::from_instance(effect, &active));
+            self.extra.effects.push(stored);
             self.bump_effects_revision();
-        }
-        self.extra.ambient_effects.retain(|h| *h != effect);
-        if active.ambient {
-            self.extra.ambient_effects.push(effect);
-        }
-        self.extra.hidden_effects.retain(|h| *h != effect);
-        if !active.visible {
-            self.extra.hidden_effects.push(effect);
         }
         if effect == "minecraft:absorption" {
             self.absorption = self
                 .absorption
-                .max(4.0 * (incoming.amplifier + 1) as f32)
+                .max(4.0 * (amplifier + 1) as f32)
                 .clamp(0.0, armor::max_absorption(self));
+        }
+        if changed {
+            // LivingEntity.onEffectAdded, onEffectUpdated.
+            finalize::add_effect_modifiers(self, effect, stored.amplifier);
         }
         if changed && effect == "minecraft:health_boost" {
             finalize::health_boost_changed(self);
@@ -5687,11 +5719,13 @@ impl Mob {
             ConsumeEffect::ClearAllEffects => {
                 let had_absorption = self.has_effect("minecraft:absorption");
                 let had_boost = self.has_effect("minecraft:health_boost");
-                let had_effects = !self.extra.effects.is_empty();
                 self.extra.effect_chains.clear();
-                self.extra.effects.clear();
-                if had_effects {
+                let removed = std::mem::take(&mut self.extra.effects);
+                if !removed.is_empty() {
                     self.bump_effects_revision();
+                }
+                for effect in removed {
+                    finalize::remove_effect_modifiers(self, effect.id);
                 }
                 if had_absorption {
                     self.absorption = self.absorption.min(armor::max_absorption(self));
@@ -5703,14 +5737,22 @@ impl Mob {
             ConsumeEffect::RemoveEffects(ids) => {
                 let had_absorption = self.has_effect("minecraft:absorption");
                 let had_boost = self.has_effect("minecraft:health_boost");
-                let before = self.extra.effects.len();
+                let mut removed = Vec::new();
                 self.extra.effects.retain(|e| {
                     let held = e.id.trim_start_matches("minecraft:");
-                    !ids.iter()
-                        .any(|id| id.trim_start_matches("minecraft:") == held)
+                    let named = ids
+                        .iter()
+                        .any(|id| id.trim_start_matches("minecraft:") == held);
+                    if named {
+                        removed.push(e.id);
+                    }
+                    !named
                 });
-                if self.extra.effects.len() != before {
+                if !removed.is_empty() {
                     self.bump_effects_revision();
+                }
+                for effect in removed {
+                    finalize::remove_effect_modifiers(self, effect);
                 }
                 self.extra
                     .effect_chains
@@ -5876,14 +5918,8 @@ impl Mob {
             if let Some(e) = self.extra.effects.iter_mut().find(|e| e.id == effect) {
                 e.show_icon = show_icon;
             }
-            self.extra.ambient_effects.retain(|id| *id != effect);
-            if ambient {
-                self.extra.ambient_effects.push(effect);
-            }
-            self.extra.hidden_effects.retain(|id| *id != effect);
-            if hidden {
-                self.extra.hidden_effects.push(effect);
-            }
+            stored_effect::set_effect_flag(&mut self.extra.ambient_effects, effect, ambient);
+            stored_effect::set_effect_flag(&mut self.extra.hidden_effects, effect, hidden);
         }
     }
     pub fn speed_bonus(&self) -> f64 {
@@ -6273,7 +6309,6 @@ mod elytra_tests {
 mod spear_knockback_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// `spear` is in `#no_knockback`: the stab's hurt deals no default
     /// knockback (the spear pushes with `causeExtraKnockback` itself).
@@ -6377,7 +6412,6 @@ mod teams_tests {
 #[cfg(test)]
 pub(crate) mod sensor_scan_tests {
     use super::*;
-    use horizon_core::geometry::Vec3;
     use serde_json::json;
 
     pub(crate) fn kind() -> Arc<MobType> {
@@ -6636,7 +6670,6 @@ pub(crate) mod sensor_scan_tests {
 mod push_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// The pending pushes as one list, scanned for each mob, as before.
     fn take_old(events: &mut Vec<MobEvent>, from: usize, pending: &mut Vec<(u32, Vec3)>) {
@@ -7026,7 +7059,6 @@ mod fire_resistance_damage_tests {
 mod magic_absorb_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     fn witch() -> Mob {
         let mut kind = kind();

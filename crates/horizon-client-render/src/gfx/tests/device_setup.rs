@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn windows_vulkan_uses_wide_terrain_unless_explicitly_enabled() {
+    use wgpu::Backend::{Dx12, Vulkan};
+
+    assert!(!packed_wanted(Vulkan, true, None));
+    assert!(packed_wanted(Vulkan, true, Some("1")));
+    assert!(packed_wanted(Dx12, true, None));
+    assert!(packed_wanted(Vulkan, false, None));
+    assert!(!packed_wanted(Vulkan, false, Some("0")));
+}
+
+#[test]
 fn flat_shader_pack_keeps_packed_layout() {
     assert!(want_packed_layout(true, false, false, true));
     assert!(want_packed_layout(true, true, true, true));
@@ -850,6 +861,7 @@ fn auto_uses_directx_12_first_on_windows_arm64() {
             [Backends::default()]
         );
         assert_eq!(order(api, "macos", "aarch64"), [Backends::default()]);
+        assert_eq!(order(api, "ios", "aarch64"), [Backends::default()]);
     }
 }
 #[test]

@@ -797,6 +797,9 @@ pub struct FusedTerrainInputs<'a, R: RandomSource, S: MaterialSurfaceQueries> {
     pub surface: S,
     pub preliminary_surface: Arc<dyn DensitySampler>,
     pub density_context: &'a mut SamplerContext,
+    /// Rows of the noise volume, from the bottom, that can hold anything but air
+    /// ([`SamplerContext::rows_below_sky`]).
+    pub rows: usize,
 }
 
 /// The 26.4 `DimensionType.WAY_BELOW_MIN_Y` sentinel a solid run reaching
@@ -891,6 +894,7 @@ where
         surface,
         preliminary_surface,
         density_context,
+        rows,
     } = inputs;
     let [sx, sy, sz] = volume.sizes();
     let [bx0, by0, bz0] = volume.minimum();
@@ -913,7 +917,12 @@ where
         })
         .unwrap_or_default();
     let result = (|| -> Result<(), SurfaceError> {
-        let size = volume.size();
+        // Above `rows` the density is negative and the aquifer gives air.
+        let rows = rows.min(sy);
+        let sampled = DensityVolume::new([16, rows.max(1) as i32, 16], [bx0, by0, bz0], [1; 3])
+            .map_err(|_| SurfaceError::InvalidVolume)?;
+        let sy = sampled.sizes()[1];
+        let size = sampled.size();
         if density.len() < size {
             density.resize(size, 0.0);
         }
@@ -926,7 +935,7 @@ where
             air_above.unwrap_or(i32::MAX)
         };
         density_context
-            .sample_terrain(final_density, &mut density[..size], volume, limit)
+            .sample_terrain(final_density, &mut density[..size], sampled, limit)
             .map_err(|e| SurfaceError::from(TerrainError::from(e)))?;
         // 26.4 `DensityVolume` is X-outermost: `y + (z + x * sizeZ) * sizeY`.
         let index = |x: usize, y: usize, z: usize| (z + x * sz) * sy + y;
@@ -983,11 +992,16 @@ where
                 column_tops[col_idx] = top;
             }
         }
-        // Material-rule worker over the full noise volume, sharing the
-        // pipeline sampler context as `build_surface_shared` does.
+        let sy = volume.sizes()[1];
+        // Material-rule worker over the noise volume up to the highest y an
+        // ore vein can place a block at, sharing the pipeline sampler context
+        // as `build_surface_shared` does.
+        let vein_top = rule.ore_vein_top().clamp(by0, by0 + sy as i32 - 1);
+        let vein_volume = DensityVolume::new([16, vein_top - by0 + 1, 16], [bx0, by0, bz0], [1; 3])
+            .map_err(|_| SurfaceError::InvalidVolume)?;
         let mut sources = MaterialDensitySources::new(
             surface,
-            volume,
+            vein_volume,
             preliminary_surface,
             SamplerContext::default(),
         )?;
@@ -1012,7 +1026,15 @@ where
         let fresh = (0..chunk.height() as usize / 16)
             .all(|i| chunk.section(i).and_then(|s| s.uniform_state()) == Some(air));
         let mut cells = vec![NoiseCellView::Air; sy];
+        // Read only for fluid cells, and written with each of them.
         let mut fluid_updates = vec![false; sy];
+        // `cells` from here up are air.
+        let mut air_from = 0usize;
+        // Rows from here up reach over a column's top, where the walk writes nothing.
+        let walked = (column_tops.iter().min()).map_or(0, |&top| (top + 1).max(0));
+        // The block each section from `by0` up was filled with, if any: there the walk
+        // writes air, but not that block.
+        let mut based: Vec<Option<BlockStateId>> = vec![None; sy.div_ceil(16)];
         let result = (|| -> Result<(), SurfaceError> {
             for xi in 0..sx {
                 let bx = bx0.wrapping_add(xi as i32);
@@ -1022,33 +1044,39 @@ where
                     // NoiseChunk.prepareColumn: aquifer substances bottom-up
                     // to the column top, capturing each fluid cell's
                     // pending-update flag.
-                    cells.fill(NoiseCellView::Air);
-                    fluid_updates.fill(false);
-                    for i in 0..=(col_top.max(-1) as usize) {
-                        if i as i32 > col_top {
-                            break;
+                    let filled = (col_top + 1) as usize;
+                    let bottom = index(xi, 0, zi);
+                    for (i, (&value, cell)) in density[bottom..bottom + filled]
+                        .iter()
+                        .zip(&mut cells)
+                        .enumerate()
+                    {
+                        if value > 0.0 {
+                            *cell = NoiseCellView::Solid;
+                            aquifer.note_skipped();
+                            continue;
                         }
                         let y = by0.wrapping_add(i as i32);
-                        let value = density[index(xi, i, zi)];
-                        if value > 0.0 {
-                            cells[i] = NoiseCellView::Solid;
+                        if air_above.is_some_and(|limit| y > limit) {
+                            *cell = NoiseCellView::Air;
                             aquifer.note_skipped();
-                        } else if air_above.is_some_and(|limit| y > limit) {
-                            aquifer.note_skipped();
-                        } else {
-                            match aquifer.compute_substance(
-                                worker.sampler_context_mut(),
-                                [bx, y, bz],
-                                f64::from(value),
-                            )? {
-                                None => cells[i] = NoiseCellView::Solid,
-                                Some(state) if state == air => {}
-                                Some(state) => {
-                                    cells[i] = NoiseCellView::Fluid(state);
-                                    fluid_updates[i] = aquifer.should_schedule_fluid_update();
-                                }
-                            }
+                            continue;
                         }
+                        *cell = match aquifer.compute_substance(
+                            worker.sampler_context_mut(),
+                            [bx, y, bz],
+                            f64::from(value),
+                        )? {
+                            None => NoiseCellView::Solid,
+                            Some(state) if state == air => NoiseCellView::Air,
+                            Some(state) => {
+                                fluid_updates[i] = aquifer.should_schedule_fluid_update();
+                                NoiseCellView::Fluid(state)
+                            }
+                        };
+                    }
+                    if filled < air_from {
+                        cells[filled..air_from].fill(NoiseCellView::Air);
                     }
                     let top_plus_one = by0.wrapping_add(col_top).wrapping_add(1);
                     // Only the extension hooks read the column's biome.
@@ -1071,6 +1099,8 @@ where
                             )
                         };
                     }
+                    // The badlands hook returns the highest cell it filled.
+                    air_from = (top_index + 1) as usize;
                     let column_runs = &runs[(xi as i32 * 16 + zi as i32) as usize];
                     let carved_at = |y: i32, filter: &mut dyn FnMut([i32; 3]) -> bool| {
                         column_runs.iter().any(|&(lo, hi)| y >= lo && y <= hi)
@@ -1088,6 +1118,9 @@ where
                     // Re-resolve after crossing a band boundary, including
                     // when air or fluid has skipped several bands at once.
                     let mut band: Option<(i32, Option<BandRule>)> = None;
+                    // Whether this solid run is below every floor depth range,
+                    // and so has its band's shorter rule.
+                    let mut below_floors = false;
                     let mut found_surface = false;
                     let mut next = top_index;
                     while next >= 0 {
@@ -1101,10 +1134,34 @@ where
                                 above = 0;
                                 water = i32::MIN;
                                 found_surface &= carved_at(y, &mut filter);
+                                if based[iu >> 4].is_some() {
+                                    chunk.set_block_raw(bx, y, bz, air)?;
+                                }
                             }
                             NoiseCellView::Fluid(state) => {
                                 if water == i32::MIN {
                                     water = y.wrapping_add(1);
+                                }
+                                // Where nothing is carved, the rest of a run of one
+                                // fluid only needs its blocks and update marks.
+                                if fresh
+                                    && column_runs.is_empty()
+                                    && !chunk.block_properties(state).is_air()
+                                {
+                                    let low = cells[..iu]
+                                        .iter()
+                                        .rposition(|&cell| cell != NoiseCellView::Fluid(state))
+                                        .map_or(0, |below| below + 1);
+                                    let len = (iu - low + 1) as i32;
+                                    chunk.fill_run_over([bx, y, bz], len, state, by0, &based)?;
+                                    for marked in (low..=iu).rev() {
+                                        if fluid_updates[marked] {
+                                            let y = by0.wrapping_add(marked as i32);
+                                            chunk.mark_postprocessing(bx, y, bz);
+                                        }
+                                    }
+                                    next = low as i32 - 1;
+                                    continue;
                                 }
                                 if in_bounds {
                                     chunk.set_block_raw(bx, y, bz, state)?;
@@ -1136,9 +1193,22 @@ where
                                     continue;
                                 }
                                 let depth = i.wrapping_sub(ceiling).wrapping_add(1);
+                                // A block under a carved surface may have the rule
+                                // applied again as the run's first: keep its floors.
+                                let below = !found_surface
+                                    && above > 1
+                                    && (below_floors || worker.below_floors(&variants, above));
+                                if below != below_floors {
+                                    below_floors = below;
+                                    band = None;
+                                }
                                 let (band_low, band_rule) = match band {
                                     Some(active) if y >= active.0 => active,
-                                    _ => *band.insert(worker.descending_band(&mut variants, y)),
+                                    _ => *band.insert(worker.descending_band(
+                                        &mut variants,
+                                        y,
+                                        below_floors,
+                                    )),
                                 };
                                 // A fill is a fixed block preceded only by possible
                                 // ore veins. Stay inside this solid span and stop
@@ -1165,8 +1235,12 @@ where
                                             blocks.is_uncarvable(fill.block)?;
                                             let props = chunk.block_properties(fill.block);
                                             if !props.is_air() && !props.has_fluid() {
-                                                chunk.fill_solid_run(
-                                                    bx, y, bz, len as i32, fill.block,
+                                                chunk.fill_run_over(
+                                                    [bx, y, bz],
+                                                    len as i32,
+                                                    fill.block,
+                                                    by0,
+                                                    &based,
                                                 )?;
                                                 let more = len as i32 - 1;
                                                 above = above.wrapping_add(more);
@@ -1202,6 +1276,9 @@ where
                                     match substance {
                                         Some(state) if state == air => {
                                             found_surface |= above == 1;
+                                            if based[iu >> 4].is_some() {
+                                                chunk.set_block_raw(bx, y, bz, air)?;
+                                            }
                                             continue;
                                         }
                                         Some(state) => {
@@ -1228,12 +1305,22 @@ where
                                     found_surface = false;
                                 }
                                 if let Some(state) = rule_result {
-                                    chunk.set_block_raw(bx, y, bz, state)?;
+                                    if based[iu >> 4] != Some(state) {
+                                        chunk.set_block_raw(bx, y, bz, state)?;
+                                    }
                                     if chunk.block_properties(state).has_fluid() {
                                         chunk.mark_postprocessing(bx, y, bz);
                                     }
+                                } else if based[iu >> 4].is_some() {
+                                    chunk.set_block_raw(bx, y, bz, air)?;
                                 }
                             }
+                        }
+                    }
+                    if fresh && (xi, zi) == (0, 0) && by0 & 15 == 0 {
+                        for section in 0..walked >> 4 {
+                            let y = by0.wrapping_add(section << 4);
+                            based[section as usize] = chunk.base_section(bx, y, bz)?;
                         }
                     }
                     if let Some(biome) = biome.as_deref()
@@ -1288,11 +1375,15 @@ mod tests {
     use super::*;
     use crate::{
         DATA_VERSION,
+        chunk::PalettedContainer,
         heightmap::{HeightmapState, HeightmapType},
         registry::{BlockRegistry, BlockStateId},
         worldgen::terrain::{PreLightChunkStage, TerrainBlockStates},
     };
+    use horizon_core::random::LegacyRandom;
     use horizon_core::{nbt::Tag, position::ChunkPos};
+
+    mod fused;
 
     const STONE: BlockStateId = BlockStateId(2);
 
@@ -1380,12 +1471,13 @@ mod tests {
         }
     }
     fn assert_same(a: &TerrainChunk<'_, Properties>, b: &TerrainChunk<'_, Properties>) {
+        // Packed as saves are, which drops the order the blocks joined the palette in.
+        let saved = |chunk: &TerrainChunk<'_, Properties>, section| {
+            let tag = chunk.section(section).unwrap().to_nbt().unwrap();
+            PalettedContainer::from_nbt(&tag, 4096, 4).unwrap().to_nbt()
+        };
         for section in 0..a.height() as usize / 16 {
-            assert_eq!(
-                a.section(section).unwrap().to_nbt().unwrap(),
-                b.section(section).unwrap().to_nbt().unwrap(),
-                "section {section}"
-            );
+            assert_eq!(saved(a, section), saved(b, section), "section {section}");
         }
         for kind in HeightmapType::ALL {
             assert_eq!(
@@ -1538,8 +1630,6 @@ mod tests {
 
     #[test]
     fn check_extensions_matches_full_scan_and_handles_unnumbered_surface() {
-        use horizon_core::random::LegacyRandom;
-
         let registry = registry();
         let root = LegacyRandom::new(99).fork_positional();
         let extensions = test_extensions(root);
@@ -1653,7 +1743,7 @@ mod tests {
     #[test]
     fn badlands_border_chunk_with_region_bitset_matches_unconditional_path() {
         use crate::worldgen::biome_chunk::{BiomeChunk, BiomeRegion};
-        use horizon_core::{biome::obfuscate_seed, random::LegacyRandom};
+        use horizon_core::biome::obfuscate_seed;
 
         let registry = registry();
         let root = LegacyRandom::new(99).fork_positional();
@@ -1753,7 +1843,7 @@ mod tests {
     #[test]
     fn fused_column_respects_surface_veins_gaps_and_carvings() {
         use crate::worldgen::{aquifer::AquiferError, material_condition::MaterialCondition};
-        use horizon_core::{density::SampleError, random::LegacyRandom};
+        use horizon_core::density::SampleError;
 
         #[derive(Debug)]
         struct Field(fn(i32) -> f32);
@@ -1836,6 +1926,7 @@ mod tests {
                     },
                     preliminary_surface: Arc::new(Field(if level == 0 { |_| 0. } else { |_| 4. })),
                     density_context: &mut SamplerContext::default(),
+                    rows: 128,
                 },
                 &test_extensions(root),
                 WATER,

@@ -881,7 +881,9 @@ impl super::CapabilitiesQuery {
         //
         // Devices that crash on the probe instead of failing it are excluded up
         // front; see `render_icb_probe_allowed`.
-        let probe_allowed = render_icb_probe_allowed(is_virtual, os_type, argument_buffers);
+        // The iOS Simulator's driver aborts on the probe's ICB descriptor too.
+        let probe_allowed = !cfg!(target_abi = "sim")
+            && render_icb_probe_allowed(is_virtual, os_type, argument_buffers);
         let indirect_command_buffers_rendering = probe_allowed
             && available!(
                 macos = 10.15,

@@ -169,11 +169,13 @@ pub(super) fn apply(
             // Pig.DATA_BOOST_TIME and Strider.DATA_BOOST_TIME (the first entry
             // after AgeableMob's two; the variant and DATA_SUFFOCATING are 19).
             // ItemBasedSteering.onSynced: boosting starts, boostTime is 0, and
-            // the total is this int (140 to 980 from boost()).
+            // the total is this int (140 to 700 from boost()).
             (Species::Pig | Species::Strider, 18, Value::Int(total)) => {
                 m.extra.counter = 0;
                 m.extra.counter2 = *total;
             }
+            // Piglin.DATA_IS_CHARGING_CROSSBOW: the charge pose.
+            (Species::Piglin, 18, Value::Bool(charging)) => m.extra.flag = *charging,
             // Piglin.DATA_IS_DANCING: the dance pose.
             (Species::Piglin, 19, Value::Bool(dancing)) => m.extra.scratch[0] = i32::from(*dancing),
             // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
@@ -413,7 +415,7 @@ pub(super) fn apply(
             // Mannequin.DATA_PROFILE (after Avatar's two): whose skin it
             // wears; update_remote_skins resolves it like a tab player's.
             (Species::Mannequin, 17, Value::Profile(profile)) => {
-                m.profile = Some(profile.clone());
+                m.profile = Some((**profile).clone());
             }
             // Mannequin.DATA_IMMOVABLE and DATA_DESCRIPTION (an empty one is hidden).
             (Species::Mannequin, 18, Value::Bool(immovable)) => m.extra.immovable = *immovable,
@@ -535,8 +537,8 @@ fn swirls(list: &[Particle], builtin: &Builtin) -> Vec<ParticleOptions> {
 use super::villager_client::villager_data;
 
 impl Game<'_> {
-    /// SetEntityData for a mob of the server's.
-    pub(super) fn remote_mob_data(&mut self, id: i32, values: &[(u8, i32, Value)]) {
+    /// SetEntityData for a mob of the server's, at `mob_at` in `mobs`.
+    pub(super) fn remote_mob_data(&mut self, mob_at: Option<usize>, values: &[(u8, i32, Value)]) {
         let Some(r) = &self.remote else {
             return;
         };
@@ -547,7 +549,7 @@ impl Game<'_> {
             _ => None,
         });
         let professions = r.professions.clone();
-        if let Some(m) = self.mob_index.get_mut(&mut self.mobs, id as u32) {
+        if let Some(m) = mob_at.map(|i| &mut self.mobs[i]) {
             let stare_sound =
                 super::villager_client::receive(m, values, &r.builtin, r.entity_id, &professions);
             apply_registry_data(m, values, &r.registries, self.world.game_time);
@@ -585,17 +587,26 @@ pub(super) fn client_defaults(m: &mut Mob) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_client::{
+        lan::{
+            data::SyncData,
+            entity::{Entities, EntityState, Riding, Tracker, Viewer},
+        },
+        mobs::MobTypes,
+    };
     use horizon_protocol::entity_data::serializer as s;
+    use horizon_protocol::{buf::Reader, packets::play::Clientbound};
+    use std::{fs, sync::Arc};
 
     pub(super) fn fixture_mob(kind: &str) -> Mob {
         use horizon_client::mobs::{Anim, Brain, Flags, MobType, Part};
-        use std::sync::Arc;
         let species = match kind {
             "minecraft:cow" => Species::Cow,
             "minecraft:axolotl" => Species::Axolotl,
             "minecraft:dolphin" => Species::Dolphin,
             "minecraft:cod" => Species::Cod,
             "minecraft:pillager" => Species::Pillager,
+            "minecraft:piglin" => Species::Piglin,
             "minecraft:vindicator" => Species::Vindicator,
             "minecraft:evoker" => Species::Evoker,
             "minecraft:illusioner" => Species::Illusioner,
@@ -611,6 +622,8 @@ mod tests {
             "minecraft:nautilus" => Species::Nautilus,
             "minecraft:zombie_nautilus" => Species::ZombieNautilus,
             "minecraft:mannequin" => Species::Mannequin,
+            // As `player_mob_type` makes it.
+            "minecraft:player" => Species::Zombie,
             _ => panic!("unknown fixture species"),
         };
         // Metadata needs no AI or model. Avoid the resource loader, which also
@@ -686,10 +699,7 @@ mod tests {
     #[test]
     fn zombie_villager_data_uses_26_4_indexes() {
         use crate::game::villager_client::server_meta_sync;
-        use horizon_client::{
-            lan::data::SyncData,
-            mobs::{villager::ResolvedProfessions, zombie_villager},
-        };
+        use horizon_client::mobs::villager::ResolvedProfessions;
         use horizon_protocol::registry::Ids;
 
         let mut sync = SyncData::empty();
@@ -753,20 +763,11 @@ mod tests {
     #[test]
     fn named_villager_outfits_are_tracked_only_for_horizon_clients() {
         use crate::game::villager_client::{receive, server_meta_sync};
-        use horizon_client::{
-            lan::{
-                data::SyncData,
-                entity::{Entities, EntityState, Riding, Tracker, Viewer},
-            },
-            mobs::{
-                villager::ResolvedProfessions,
-                villager_types::{set_type, type_id},
-            },
+        use horizon_client::mobs::{
+            villager::ResolvedProfessions,
+            villager_types::{set_type, type_id},
         };
-        use horizon_protocol::{
-            buf::Reader, entity_data::HORIZON_VILLAGER_TYPE, packets::play::Clientbound,
-            registry::Ids,
-        };
+        use horizon_protocol::{entity_data::HORIZON_VILLAGER_TYPE, registry::Ids};
 
         let mut sync = SyncData::empty();
         sync.builtin.registries.insert(
@@ -978,8 +979,6 @@ mod tests {
     }
 
     fn air_trace(kind: &str, sequence: &[(i32, i32)]) -> Vec<String> {
-        use horizon_client::lan::entity::{Entities, EntityState, Riding, Tracker, Viewer};
-        use horizon_protocol::{buf::Reader, packets::play::Clientbound};
         let name = format!("minecraft:{kind}");
         let mut server = fixture_mob(&name);
         let mut client = fixture_mob(&name);
@@ -1106,7 +1105,6 @@ mod tests {
 
     #[test]
     fn raider_celebration_follows_metadata_and_clears() {
-        use horizon_client::mobs::raider;
         for kind in [
             "pillager",
             "vindicator",
@@ -1143,11 +1141,6 @@ mod tests {
     }
 
     fn celebration_trace(kind: &str, sequence: &[bool]) -> Vec<(Vec<bool>, bool)> {
-        use horizon_client::{
-            lan::entity::{Entities, EntityState, Riding, Tracker, Viewer},
-            mobs::raider,
-        };
-        use horizon_protocol::{buf::Reader, packets::play::Clientbound};
         let name = format!("minecraft:{kind}");
         let mut server = fixture_mob(&name);
         let mut client = fixture_mob(&name);
@@ -1244,6 +1237,50 @@ mod tests {
         }
     }
 
+    /// `Piglin.DATA_IS_CHARGING_CROSSBOW` (18) reaches the client, which
+    /// poses the piglin by it, and leaves it again when the charge ends.
+    #[test]
+    fn a_piglin_loading_its_crossbow_is_posed_by_its_client() {
+        use horizon_client::lan::data::SyncData;
+        use horizon_client::mobs::piglin::{PiglinPose, piglin_arm_pose};
+        let sync = SyncData::empty();
+        let mut server = fixture_mob("minecraft:piglin");
+        let mut client = fixture_mob("minecraft:piglin");
+        let mut sent = |charging: bool| {
+            server.extra.flag = charging;
+            let (mut meta, mut defaults) = (Vec::new(), Vec::new());
+            super::super::lan::mob_meta_sync(
+                &server,
+                &sync,
+                Vec::new(),
+                None,
+                0,
+                &mut meta,
+                &mut defaults,
+            );
+            (meta, defaults)
+        };
+
+        let (meta, _) = sent(true);
+        assert!(
+            meta.contains(&(18, s::BOOLEAN, Value::Bool(true))),
+            "{meta:?}"
+        );
+        let _ = super::apply(&mut client, &meta, &Builtin::default(), 99);
+        assert_eq!(piglin_arm_pose(&client), PiglinPose::CrossbowCharge);
+
+        // Tracking sends the listed default when the entry reverts.
+        let (meta, defaults) = sent(false);
+        assert!(meta.iter().all(|(index, _, _)| *index != 18), "{meta:?}");
+        let clear: Vec<_> = defaults
+            .into_iter()
+            .filter(|(index, _, _)| *index == 18)
+            .collect();
+        assert_eq!(clear, vec![(18, s::BOOLEAN, Value::Bool(false))]);
+        let _ = super::apply(&mut client, &clear, &Builtin::default(), 99);
+        assert_eq!(piglin_arm_pose(&client), PiglinPose::Default);
+    }
+
     /// `Witch.DATA_USING_ITEM` (17, after `Raider.IS_CELEBRATING` at 16):
     /// a drinking witch (her `using_item` countdown running, as
     /// `witch::drink` leaves it) sends no `LivingEntity` item use at 8, her
@@ -1252,7 +1289,6 @@ mod tests {
     /// lists the entry's false default, which clears her again.
     #[test]
     fn a_drinking_witch_sends_her_own_slot_and_no_living_item_use() {
-        use horizon_client::{lan::data::SyncData, mobs::witch};
         let sync = SyncData::empty();
         let meta_of = |server: &Mob| {
             let (mut meta, mut defaults) = (Vec::new(), Vec::new());
@@ -1486,9 +1522,6 @@ mod tests {
     /// a parrot never is one (`Parrot.canBeABaby`).
     #[test]
     fn a_happy_ghast_and_a_nautilus_take_their_babyhood() {
-        use horizon_client::mobs::MobTypes;
-        use std::{fs, sync::Arc};
-
         let root = std::env::temp_dir().join(format!("horizon-baby-flag-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         fs::write(
@@ -1546,10 +1579,10 @@ mod tests {
 
     #[test]
     fn bat_flags_select_continuous_client_clocks_without_changing_motion() {
-        use horizon_client::mobs::{MobTypes, anim, keyframes::Animation};
+        use horizon_client::mobs::{anim, keyframes::Animation};
         use horizon_core::geometry::Vec3;
         use serde_json::json;
-        use std::{collections::HashMap, fs, sync::Arc};
+        use std::collections::HashMap;
 
         // Original minimal resources keep this regression runnable without vanilla data.
         let root =
@@ -1870,7 +1903,7 @@ mod tests {
         };
         apply(
             &mut m,
-            &[(17, s::RESOLVABLE_PROFILE, Value::Profile(profile.clone()))],
+            &[(17, s::RESOLVABLE_PROFILE, Value::Profile(Box::new(profile.clone())))],
         );
         assert_eq!(m.profile, Some(profile));
     }
@@ -1978,12 +2011,10 @@ mod tests {
     /// `tickBoost` then `boostFactor` is `1 + 1.15 * sin(boostTime / total * PI)`.
     #[test]
     fn a_synced_boost_starts_the_client_timer() {
-        use horizon_client::mobs::MobTypes;
         use horizon_core::geometry::trig::Mth;
         use horizon_world::native_load_context::{
             DataLoadOrigin, LoadContext, LoadInputs, LoopSide,
         };
-        use std::{fs, sync::Arc};
 
         let root = std::env::temp_dir().join(format!("horizon-boost-sync-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
@@ -2015,7 +2046,7 @@ mod tests {
         )
         .loop_context(LoopSide::Client, []);
 
-        // ItemBasedSteering: nextInt(841) + 140, and 1.15 in boostFactor.
+        // ItemBasedSteering: 140 is the shortest boost, and 1.15 in boostFactor.
         const TOTAL: i32 = 140;
         const FACTOR: f32 = 1.15;
         for (kind, steer) in [

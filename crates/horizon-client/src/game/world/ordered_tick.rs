@@ -29,6 +29,9 @@ pub(super) struct OrderedTicks {
     /// For each batch of another kind, in tick order (see [`Batch`]): the
     /// lowest join number among it and every batch after it.
     suffix_min: [JoinSeq; Batch::COUNT],
+    /// The earliest waiting armor stand's join this tick, or [`JoinSeq::MAX`]
+    /// when none waits. Projectiles at or after it tick after those stands.
+    late_stand_cut: JoinSeq,
     /// The orbs' lava random, made on first use.
     lava_random: Option<horizon_core::random::LegacyRandom>,
     unsimulated: Option<super::native_ticks::TickRound>,
@@ -66,6 +69,38 @@ impl OrderedTicks {
     /// joined, or where it last started ticking again.
     pub(super) fn tick_key(&self, join: JoinSeq) -> JoinSeq {
         self.restarts.restarted.get(&join).copied().unwrap_or(join)
+    }
+
+    /// The stands an earlier shulker reaches tick after the mobs. They take
+    /// the projectile batch's place in the join-order suffix: an orb, TNT,
+    /// falling block or projectile that joined after one waits for the stand's
+    /// late tick.
+    pub(in crate::game) fn hold_after_late_stands(
+        &mut self,
+        joins: &std::collections::HashSet<JoinSeq>,
+    ) {
+        if let Some(join) = joins.iter().copied().min() {
+            self.late_stand_cut = join;
+            let slot = &mut self.suffix_min[Batch::Projectiles as usize];
+            *slot = (*slot).min(join);
+        }
+    }
+
+    /// The earliest waiting armor stand's join this tick, or [`JoinSeq::MAX`].
+    pub(in crate::game) fn late_stand_cut(&self) -> JoinSeq {
+        self.late_stand_cut
+    }
+
+    /// The earliest general row's join, or [`JoinSeq::MAX`] when none is due.
+    pub(in crate::game) fn general_min(&self) -> JoinSeq {
+        self.suffix_min[Batch::General as usize]
+    }
+
+    /// Treat every entity that has joined so far as already announced, so
+    /// the early ordered passes include them (tests of the join-order walk).
+    #[cfg(test)]
+    pub(in crate::game) fn announce_through(&mut self, join: JoinSeq) {
+        self.announced = self.announced.max(join);
     }
 }
 
@@ -203,6 +238,7 @@ impl Game<'_> {
             born: JoinSeq::upcoming(),
             done: None,
             suffix_min,
+            late_stand_cut: JoinSeq::MAX,
             lava_random: None,
             unsimulated: None,
             pending_buf,
@@ -215,6 +251,18 @@ impl Game<'_> {
     /// block that joined before `cut` and has not ticked this tick.
     pub(super) fn run_ordered_ticks(&mut self, cut: JoinSeq, late: bool) -> Result<()> {
         let _span = horizon_client::spans::guard("ordered_ticks");
+        // A landing falling block sends each player tracking it a packet: they reach a player's
+        // network thread together at the pass's end, not one wake at a time.
+        let holding = horizon_client::lan::Holding::start();
+        let result = self.tick_in_join_order(cut, late);
+        drop(holding);
+        if let Some(host) = &self.lan {
+            horizon_client::lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
+        }
+        result
+    }
+
+    fn tick_in_join_order(&mut self, cut: JoinSeq, late: bool) -> Result<()> {
         self.native_ordered_entity_sizes();
         let mut first_error = None;
         let mut followed = None;
@@ -269,6 +317,8 @@ impl Game<'_> {
         // run and again after an explosion, which can move or remove them.
         let mut obstacles: Option<horizon_client::entities::ObstacleGrid> = None;
         let mut nearby = Vec::new();
+        // Where the next falling block stands: they tick in join order.
+        let mut next_falling = 0;
         for (key, kind, join) in pending.drain(..) {
             // The furthest join ticked: the late pass's earlier joins do not
             // move it back over an orb that ticked before them.
@@ -326,9 +376,10 @@ impl Game<'_> {
                     }
                 }
                 Pending::Falling => {
-                    let Some(i) = self.falling.locate(join) else {
+                    let Some(i) = self.falling.locate_hinted(join, next_falling) else {
                         continue;
                     };
+                    next_falling = i + 1;
                     let at = self.falling[i].position;
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
                         let id = self.falling[i].id;
@@ -346,7 +397,7 @@ impl Game<'_> {
                         if !ticks || self.target_removed(&super::commands::Target::Falling(id)) {
                             continue;
                         }
-                        let Some(i) = self.falling.locate(join) else {
+                        let Some(i) = self.falling.locate_hinted(join, i) else {
                             continue;
                         };
                         events = true;
@@ -539,6 +590,15 @@ impl Game<'_> {
     /// joined before everything still to tick in the batches from this one on.
     pub(super) fn ordered_before(&mut self, batch: Batch) -> Result<()> {
         let cut = self.ordered.suffix_min[batch as usize];
+        if cut == JoinSeq::MAX {
+            return Ok(());
+        }
+        self.run_ordered_ticks(cut, false)
+    }
+
+    /// Drains the ordered entities that joined before `cut` and have not
+    /// ticked this tick.
+    pub(in crate::game) fn ordered_before_cut(&mut self, cut: JoinSeq) -> Result<()> {
         if cut == JoinSeq::MAX {
             return Ok(());
         }

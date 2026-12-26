@@ -965,7 +965,7 @@ impl BlockEntities {
     /// its index entries: the root transaction opened, and only its commit publishes what it
     /// removed.
     pub fn defer_retirement(&mut self) {
-        self.retiring.get_or_insert_with(Vec::new);
+        self.retiring.get_or_insert_default();
     }
     /// Whether a transaction is open: between `defer_retirement` and `publish_retirement`.
     pub fn defers_retirement(&self) -> bool {
@@ -1054,6 +1054,21 @@ impl BlockEntities {
             .filter(|(p, _)| p.0 >> 4 == x && p.2 >> 4 == z)
             .map(|(p, data)| (*p, data.clone()))
             .collect()
+    }
+    /// Attachment maps in the given chunks, grouped by chunk for a save batch:
+    /// one pass over the map, keeping each chunk's map order.
+    pub fn chunk_attachments_by_chunk(
+        &self,
+        chunks: &FxHashSet<(i32, i32)>,
+    ) -> FxHashMap<(i32, i32), Vec<(Pos, horizon_mod_runtime::attachments::Attachments)>> {
+        let mut grouped: FxHashMap<(i32, i32), Vec<_>> = FxHashMap::default();
+        for (p, data) in &self.attachments {
+            let key = (p.0 >> 4, p.2 >> 4);
+            if chunks.contains(&key) {
+                grouped.entry(key).or_default().push((*p, data.clone()));
+            }
+        }
+        grouped
     }
     /// Restore a loaded block entity's attachment map.
     pub fn restore_attachments(
@@ -1667,6 +1682,17 @@ impl BlockEntities {
             self.bump_sign_revision();
         }
         self.retire_taken(gone);
+    }
+    /// Gives back, table by table, room far above what each holds ([`horizon_core::room`]).
+    pub fn trim(&mut self) {
+        self.map.trim();
+        horizon_core::room::map(&mut self.generations);
+        horizon_core::room::map(&mut self.by_chunk);
+        // Not `live`: `take_back`'s fallback registers tickers in its iteration order.
+        let need = self.asleep.len();
+        horizon_core::room::set(&mut self.asleep, need);
+        let need = self.ticker_orders.len();
+        horizon_core::room::vec(&mut self.ticker_orders, need);
     }
     /// Gives back the room the tables kept from a larger view.
     pub fn shrink_to_fit(&mut self) {

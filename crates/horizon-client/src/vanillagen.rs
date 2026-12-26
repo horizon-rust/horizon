@@ -2,7 +2,7 @@
 //! aquifers, surface rules, carvers and placed features) to chunk streaming.
 use crate::{
     biome::Biomes,
-    chunk::{BIOME_STRATEGY, BLOCK_BIOME_STRATEGY, Chunk, ColumnLayout, Section},
+    chunk::{BIOME_STRATEGY, BLOCK_BIOME_STRATEGY, Chunk, ColumnLayout, Section, block_strategy},
     save::SavedProto,
     streaming::{ChunkGenerator, LodSampler, Proto},
 };
@@ -25,7 +25,7 @@ use {
             },
             overrides::WorldgenOverrides,
             structure::legacy::PieceRandom,
-            terrain::PreLightChunkStage,
+            terrain::{PackedSection, PreLightChunkStage},
         },
     },
 };
@@ -80,9 +80,6 @@ pub struct VanillaTerrain {
     /// Held by an exploration map's search from its skip check to the reference it adds: two regions that make a
     /// map at once never point both at the same start (`getMaxReferences` is one).
     map_search: std::sync::Mutex<()>,
-    /// The world preset the terrain was generated with (`minecraft:normal`
-    /// unless a saved world says otherwise); far decoration uses it too.
-    preset: String,
     dimension: String,
     /// When the last proto chunk was generated, in milliseconds since
     /// `created`: the ring search waits for a pause in generation.
@@ -306,7 +303,7 @@ impl VanillaTerrain {
                 data, seed, preset, dimension, structures, saved_stem, regions,
             )
         })?;
-        Self::assemble(resources, generator, seed, preset, dimension)
+        Self::assemble(resources, generator, seed, dimension)
     }
     /// A superflat overworld of dimension type `level_type` with the structures its settings allow
     /// (`FlatLevelSource`: its layers, `structure_overrides` and the fixed biome).
@@ -320,13 +317,7 @@ impl VanillaTerrain {
     ) -> crate::Result<Self> {
         let data: Arc<GeneratorData> = shared_resource_data(resources, overrides)?;
         let generator = OverworldGenerator::flat(data, seed, flat, structures, level_type)?;
-        let mut terrain = Self::assemble(
-            resources,
-            generator,
-            seed,
-            "minecraft:normal",
-            "minecraft:overworld",
-        )?;
+        let mut terrain = Self::assemble(resources, generator, seed, "minecraft:overworld")?;
         terrain.flat = true;
         Ok(terrain)
     }
@@ -345,8 +336,7 @@ impl VanillaTerrain {
         let data: Arc<GeneratorData> = shared_resource_data(resources, overrides)?;
         let generator =
             OverworldGenerator::for_mod(data, seed, dimension, stem, generator, structures)?;
-        let mut terrain =
-            Self::assemble(resources, generator, seed, "minecraft:normal", dimension)?;
+        let mut terrain = Self::assemble(resources, generator, seed, dimension)?;
         terrain.mod_terrain = true;
         Ok(terrain)
     }
@@ -481,7 +471,6 @@ impl VanillaTerrain {
         resources: TerrainResources<'_>,
         generator: OverworldGenerator,
         seed: i64,
-        preset: &str,
         dimension: &str,
     ) -> crate::Result<Self> {
         let flat = generator.is_flat();
@@ -569,7 +558,6 @@ impl VanillaTerrain {
             map_search: Default::default(),
             reference_file: Default::default(),
             saved_references: Default::default(),
-            preset: preset.to_owned(),
             dimension: dimension.to_owned(),
             last_proto: std::sync::atomic::AtomicU64::new(0),
             created: std::time::Instant::now(),
@@ -635,17 +623,38 @@ impl VanillaTerrain {
         let mut out = Chunk::with_layout(pos.x, pos.z, self.layout());
         let (bx, bz) = (pos.x * 16, pos.z * 16);
         let (lo, hi) = Self::generated_range(chunk, &out);
-        let mut values = Box::new([0u32; 4096]);
+        let mut unpacked = None;
         for si in 0..out.sections.len() as i32 {
             let base = out.min_y() + si * 16;
             if base + 16 <= lo || base >= hi {
                 continue;
             }
+            let whole = base >= lo && base + 16 <= hi;
+            if let Some(section) = whole.then(|| chunk.terrain.packed_section(base)).flatten() {
+                let blocks = match section {
+                    PackedSection::Uniform(state) => {
+                        PalettedContainer::new(block_strategy(), state.0)
+                    }
+                    PackedSection::U4 { words, states } => {
+                        let mut palette = [0; 16];
+                        for (value, state) in palette.iter_mut().zip(states) {
+                            *value = state.0;
+                        }
+                        let palette = &palette[..states.len().min(16)];
+                        PalettedContainer::from_u4(block_strategy(), words, palette)
+                    }
+                };
+                if blocks.single_value() != Some(0) {
+                    Arc::make_mut(&mut out.sections[si as usize]).blocks = blocks;
+                }
+                continue;
+            }
+            let values = unpacked.get_or_insert_with(|| Box::new([0u32; 4096]));
             let mut any = false;
             // A whole generated section is read in one pass (it runs on the
             // server thread for every light view); a partly generated one
             // block by block.
-            if base >= lo && base + 16 <= hi && chunk.terrain.section_states(base, &mut values) {
+            if whole && chunk.terrain.section_states(base, values) {
                 any = values.iter().any(|&id| id != 0);
             } else {
                 values.fill(0);
@@ -660,8 +669,7 @@ impl VanillaTerrain {
                 }
             }
             if any {
-                Arc::make_mut(&mut out.sections[si as usize]).blocks =
-                    Section::from_blocks(&values);
+                Arc::make_mut(&mut out.sections[si as usize]).blocks = Section::from_blocks(values);
             }
         }
         out
@@ -727,6 +735,7 @@ impl VanillaTerrain {
             }
         }
         let baked_min_y = chunk.terrain.min_y();
+        let mut values = [0u32; 4096];
         for si in 0..out.sections.len() as i32 {
             let section_y = out.min_y() + si * 16;
             if section_y >= lo
@@ -739,8 +748,22 @@ impl VanillaTerrain {
                         PalettedContainer::new(BLOCK_BIOME_STRATEGY, mapped);
                     continue;
                 }
+                if let Some((biomes, indices)) = chunk.baked_biomes().packed_section(baked_si) {
+                    let palette: Vec<u32> = biomes
+                        .iter()
+                        .map(|id| {
+                            u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0))
+                        })
+                        .collect();
+                    Arc::make_mut(&mut out.sections[si as usize]).biomes =
+                        PalettedContainer::from_packed_indices(
+                            BLOCK_BIOME_STRATEGY,
+                            indices,
+                            &palette,
+                        );
+                    continue;
+                }
                 if let Some(baked_section) = chunk.baked_biomes().section(baked_si) {
-                    let mut values = [0u32; 4096];
                     for (value, id) in values.iter_mut().zip(baked_section) {
                         *value = u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0));
                     }
@@ -749,7 +772,6 @@ impl VanillaTerrain {
                     continue;
                 }
             }
-            let mut values = [0u32; 4096];
             for (j, value) in values.iter_mut().enumerate() {
                 let x = j as i32 & 15;
                 let z = j as i32 >> 4 & 15;
@@ -1234,6 +1256,9 @@ impl ChunkGenerator for VanillaTerrain {
     }
     fn forget_kept_starts(&self) {
         self.generator.forget_structure_starts();
+    }
+    fn forget_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        self.generator.forget_structure_starts_of(which);
     }
     fn lod_surface(
         &self,

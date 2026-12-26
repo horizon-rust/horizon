@@ -105,14 +105,13 @@ impl FarLevel {
             .map_err(Clone::clone)
     }
 }
-/// A generator for far decoration, built as the level's own would be but never gameplay's.
+/// A generator for far decoration, built again as the level's own was (its saved stem, regions and
+/// `generate_structures`) but never gameplay's.
 fn far_generator(terrain: &VanillaTerrain) -> Result<OverworldGenerator, GeneratorError> {
-    OverworldGenerator::for_dimension(
-        terrain.generator.data().clone(),
-        terrain.seed,
-        &terrain.preset,
-        &terrain.dimension,
-    )
+    let level = &terrain.generator;
+    level
+        .reseeded(terrain.seed)
+        .unwrap_or_else(|| Ok(level.sibling()))
 }
 struct Builder {
     shared: Arc<Shared>,
@@ -829,7 +828,7 @@ impl VanillaLodSampler {
                 top.state = self.snowy_grass.unwrap_or(top.state);
             }
             // As `minecraft:cannot_support_snow_layer` has it.
-            let holds = !matches!(name, "minecraft:ice" | "minecraft:packed_ice");
+            let holds = name != "minecraft:ice";
             column.mark_snow(|_| holds);
         }
         column
@@ -1059,8 +1058,61 @@ mod tests {
         }
         Ok(())
     }
-    /// Snowy mountains beside a river: the preview and the generated columns
-    /// that replace it both have snow, nearly everywhere the same.
+    /// The far tile of a world with a stem of its own and structures off is the one its own
+    /// generator makes, not the one of the preset the world is named after.
+    #[test]
+    #[ignore = "daily"]
+    fn far_tiles_are_those_of_the_worlds_own_stem() -> crate::Result<()> {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"),
+        );
+        let assets = crate::assets::Assets::load(&root)?;
+        let biomes = crate::biome::Biomes::load(
+            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
+        )?;
+        let item_data = crate::test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad)?;
+        let resources = crate::vanillagen::TerrainResources {
+            data: None,
+            dir: &root.join("worldgen"),
+            registry: assets.registry,
+            biomes: &biomes,
+            item_data: &item_data,
+        };
+        let stem = serde_json::json!({
+            "type": "minecraft:overworld",
+            "generator": {
+                "type": "minecraft:noise",
+                "settings": "minecraft:amplified",
+                "biome_source": {"type": "minecraft:fixed", "biome": "minecraft:desert"},
+            },
+        });
+        let terrain = VanillaTerrain::for_world_with_settings(
+            resources,
+            &Default::default(),
+            1234,
+            "minecraft:normal",
+            "minecraft:overworld",
+            false,
+            Some(&stem),
+            None,
+        )?;
+        let far = super::far_generator(&terrain)?;
+        let tile = |generator: &OverworldGenerator| -> crate::Result<_> {
+            let mut worker = generator.worker();
+            let chunk = decorated_region(&mut worker, (0, 0), &AtomicBool::new(false))?.unwrap();
+            Ok(columns(&chunk, &terrain.biome_map, &terrain.dimension))
+        };
+        assert!(tile(&far)? == tile(&terrain.generator)?);
+        // With structures, a desert starts one well within 32 chunks.
+        let mut worker = far.worker();
+        assert!((0..32 * 32).all(|i| {
+            let chunk = horizon_core::position::ChunkPos::new(i % 32, i / 32);
+            worker.structure_starts(chunk).is_empty()
+        }));
+        Ok(())
+    }
+    /// Snowy mountains beside a river, and frozen peaks: the preview and the generated
+    /// columns that replace it both have snow, nearly everywhere the same.
     #[test]
     #[ignore = "daily"]
     fn far_previews_and_generated_columns_have_the_same_snow() -> crate::Result<()> {
@@ -1087,7 +1139,7 @@ mod tests {
             top.light & crate::lod::SNOW_ON_TOP != 0
         };
         let (mut layers, mut previewed, mut same) = (0, 0, 0);
-        for (x, z) in [(12, 85), (12, 90), (16, 95), (4, 90)] {
+        for (x, z) in [(12, 85), (12, 90), (16, 95), (4, 90), (149, -167)] {
             let chunk = decorated_region(&mut worker, (x, z), &AtomicBool::new(false))?.unwrap();
             let real = columns(&chunk, &terrain.biome_map, &terrain.dimension);
             let preview = sampler.grid(x * 16, z * 16, 1, 16);
@@ -1101,10 +1153,10 @@ mod tests {
                 same += usize::from(snowy(preview) == layer);
             }
         }
-        assert!(layers > 256, "{layers} of 1024 columns have a snow layer");
+        assert!(layers > 512, "{layers} of 1280 columns have a snow layer");
         assert!(
-            same > 900,
-            "{same} of 1024 alike: {layers} with snow, {previewed} previewed"
+            same > 1156,
+            "{same} of 1280 alike: {layers} with snow, {previewed} previewed"
         );
         Ok(())
     }

@@ -81,7 +81,7 @@ use {
     horizon_world::{
         level::InteractionResult,
         registry::BlockStateId,
-        stepped_interpolation::{Path, PosRot, Start, SteppedInterpolation},
+        stepped_interpolation::{Pace, Path, PosRot, Start, SteppedInterpolation},
     },
 };
 
@@ -222,7 +222,7 @@ pub(super) struct Tracked {
     pub(in crate::game) kind: String,
     /// The entity's UUID (`ClientboundAddEntityPacket`), as `Level.getEntity(UUID)`
     /// resolves it for waypoint and camera identity.
-    uuid: u128,
+    pub(super) uuid: u128,
     pub(in crate::game) position: [f64; 3],
     /// `Entity.getPositionCodec`'s base: the position the server last
     /// reported (AddEntity, MoveEntity, EntityPositionSync), which a move
@@ -439,6 +439,17 @@ impl CartLerp {
         c.yaw = yaw;
         c.pitch = pitch;
         true
+    }
+}
+
+fn interpolation_pace(version: horizon_protocol::adapter::ServerVersion) -> Pace {
+    use horizon_protocol::adapter::ServerVersion;
+    if version.is_pinned_layout() {
+        Pace::Weighted
+    } else if version == ServerVersion::V26_3 {
+        Pace::Eased
+    } else {
+        Pace::Linear
     }
 }
 
@@ -692,6 +703,12 @@ pub(super) struct Remote {
     /// teleport, so a prediction made before it keeps its block but not its snap.
     last_teleport_sequence: i32,
     pub(super) position_sender: horizon_client::player_sync::PositionSender,
+    /// Where the server still has the local player after a client mod moved it
+    /// (`set_local_player_position`), until the next position report goes out: the base a
+    /// relative teleport of the server's applies to, since the server's own position is
+    /// the one it moves. Dropped when the server places the player another way (a teleport,
+    /// a seat, a bed, a new level).
+    pub(in crate::game) local_position_base: Option<Vec3>,
     last_input: u8,
     was_sprinting: bool,
     /// The slot the server last heard (`MultiPlayerGameMode.carriedIndex`): a cell, so `send` can
@@ -747,6 +764,8 @@ pub(super) struct Remote {
     /// Bumped whenever `inventory_extra_slots` geometry (count, id, position) changes.
     pub(in crate::game) inventory_extra_geometry_rev: u64,
     pub(super) entities: HashMap<i32, Tracked>,
+    /// `EntityLookup.byUuid`: the id each UUID in `entities` was added under.
+    pub(super) entity_uuids: HashMap<u128, i32>,
     /// The ids behind [`TrackedKind::Discarded`], until the server removes or re-adds them.
     pub(super) discarded: std::collections::HashSet<i32>,
     /// Per-tick remote entity scratch retained between frames.
@@ -831,7 +850,7 @@ pub(super) struct Remote {
     custom_completions: std::collections::BTreeSet<String>,
     players: HashMap<u128, String>,
     /// `ClientPacketListener.playerInfoMap` as player-list entries, and which of them are listed.
-    tab_players: HashMap<u128, horizon_client::tab_list::TabPlayer>,
+    pub(in crate::game) tab_players: HashMap<u128, horizon_client::tab_list::TabPlayer>,
     /// Each listed profile's unpacked `textures` property, with its raw
     /// property for signature verification.
     skin_textures: HashMap<u128, StoredTextures>,
@@ -908,7 +927,8 @@ pub(super) struct Remote {
     /// Keys whose presses send a packet (swap hands, drop, a mount's
     /// inventory): like the click queue, they wait for the tick's
     /// `handleKeybinds` phase rather than going out between window events.
-    pub(super) pending_keys: InputQueue<KeyCode>,
+    /// Each press, and whether it is `drop all`'s.
+    pub(super) pending_keys: InputQueue<(KeyCode, Option<bool>)>,
     /// Whether the main and off hand still wait for the server's answer to
     /// a SWAP_ITEM_WITH_OFFHAND (`remote_hand_slot_set`).
     swap_answer: [bool; 2],
@@ -939,6 +959,8 @@ pub(super) struct Remote {
     default_clock: Option<i32>,
     overworld_clock: Option<i32>,
     clock_game_time: i64,
+    /// The level the server's spawn (`Game::spawn`) is in: `RespawnData.dimension`.
+    pub(in crate::game) spawn_dimension: Option<String>,
     /// `ClientChunkCache.Storage`'s view centre (ClientboundSetChunkCacheCenterPacket).
     pub(in crate::game) chunk_center: (i32, i32),
     /// Ring-indexed slots mirroring `ClientChunkCache.Storage` eviction on slot reuse.
@@ -1131,7 +1153,7 @@ impl Game<'_> {
     fn item_id(&self, name: &str) -> i32 {
         self.item_id_body(name)
     }
-    pub(super) fn to_stack(&self, s: &Option<Stack>) -> Option<ItemStack> {
+    pub(in crate::game) fn to_stack(&self, s: &Option<Stack>) -> Option<ItemStack> {
         self.to_stack_body(s)
     }
     pub(super) fn to_network(&self, s: &Option<ItemStack>) -> Option<Stack> {
@@ -1330,6 +1352,25 @@ impl Game<'_> {
         r.entities
             .get(&id)
             .map_or(TrackedKind::Other, |t| tracked_kind(&t.kind))
+    }
+    /// The position in `mobs` of the mob or player a packet names. An entity tracked as a type
+    /// `spawn_entity` gives no `Mob` (an item, arrow, boat or minecart) answers `None` from its
+    /// type: `mob_index` keeps no slot for it, so asking there walks every mob.
+    pub(super) fn remote_mob_slot(&mut self, id: i32) -> Option<usize> {
+        if let Some(i) = self.mob_index.cached(&self.mobs, id as u32) {
+            return Some(i);
+        }
+        let mobless = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.entities.get(&id))
+            .is_some_and(|t| {
+                t.kind != "minecraft:player" && !self.res.mob_types().contains_key(&t.kind)
+            });
+        if mobless {
+            return None;
+        }
+        self.mob_index.find(&self.mobs, id as u32)
     }
     pub(super) fn client_attachment_entity_exists(&self, holder: Holder) -> bool {
         self.client_attachment_entity_exists_body(holder)
@@ -2714,13 +2755,33 @@ impl Remote {
             .find(|(_, u)| **u == uuid)
             .map(|(id, _)| *id as u32)
     }
+    /// The player's place in its vehicle's `Entity.passengers`, which closes up when a
+    /// passenger before it leaves (`Entity.removePassenger`).
+    pub(super) fn refresh_passenger_index(&mut self) {
+        let Some(own) = self.passenger_vehicles.get(&(self.entity_id as u32)) else {
+            return;
+        };
+        self.passenger_index = self
+            .passenger_vehicles
+            .values()
+            .filter(|seat| seat.vehicle == own.vehicle && seat.index < own.index)
+            .count();
+        self.first_passenger = self.passenger_index == 0;
+    }
+    /// The local player belongs to the level too, outside the tracked entity map.
+    fn uuid_taken(&self, id: i32, uuid: u128) -> bool {
+        (self.logged_in && self.profile == uuid && self.entity_id != id)
+            || self.entity_id_by_uuid(uuid).is_some_and(|holder| {
+                holder != id as u32 && !self.discarded.contains(&(holder as i32))
+            })
+    }
     /// The entity id of a tracked entity, by the UUID its spawn carried
     /// (`Level.getEntity(UUID)` for any entity, not only players).
     pub(super) fn entity_id_by_uuid(&self, uuid: u128) -> Option<u32> {
-        self.entities
-            .iter()
-            .find(|(_, t)| t.uuid == uuid)
-            .map(|(id, _)| *id as u32)
+        let id = *self.entity_uuids.get(&uuid)?;
+        // The id may have been added again since, as an entity with another UUID.
+        let held = self.entities.get(&id).is_some_and(|t| t.uuid == uuid);
+        held.then_some(id as u32)
     }
     /// A tracked entity's UUID, by entity id: a player's profile UUID, or
     /// the UUID its spawn carried.
@@ -2878,13 +2939,21 @@ mod native_entity_tests;
 #[cfg(test)]
 mod dimension_transition_tests;
 #[cfg(test)]
+mod map_session_tests;
+#[cfg(test)]
 mod previous_game_mode_tests;
 
 #[cfg(test)]
 mod respawn_cooldown_tests;
 
 #[cfg(test)]
+mod server_made_state_tests;
+
+#[cfg(test)]
 mod unpredicted_use_tests;
+
+#[cfg(test)]
+mod server_item_use_tests;
 
 #[cfg(test)]
 mod effect_blend_tests;
@@ -2897,6 +2966,10 @@ mod level_sound_tests;
 mod attachment_query_tests;
 #[cfg(test)]
 mod border_use_tests;
+#[cfg(test)]
+mod cooldown_use_tests;
+#[cfg(test)]
+mod ghost_block_tests;
 #[cfg(test)]
 mod item_menu_screen_tests;
 #[cfg(test)]

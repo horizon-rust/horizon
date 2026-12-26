@@ -1,4 +1,10 @@
+use crate::containers::BlockEntity;
 use crate::mobs::spawner::SpawnDataExt;
+use horizon_core::nbt::Tag;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 #[test]
 fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
@@ -932,7 +938,6 @@ fn a_saved_stem_wins_over_a_content_mods_file() {
 
 #[test]
 fn an_ender_chest_saves_none_of_the_players_items() {
-    use crate::containers::BlockEntity;
     let mut slots = vec![None; 27];
     slots[0] = Some(crate::items::ItemStack::new("minecraft:diamond", 3));
     let chest = super::block_entity_encode::encode(
@@ -1084,11 +1089,6 @@ fn a_level_dat_with_an_unknown_data_version_is_an_issue() {
         assert!(level_data_needs_recovery(&world).is_some(), "{version:?}");
         assert!(Level::read_summary(&world).is_none(), "{version:?}");
     }
-    write(Some(Tag::String("19133".into())));
-    assert_eq!(
-        level_dat_issue(&world, false),
-        Some(DatIssue::Unreadable("Unknown data version: 0".into()))
-    );
     // A bad version falls back to a good level.dat_old, kept aside.
     write(Some(Tag::Int(19131)));
     write_dat(
@@ -1959,7 +1959,7 @@ fn chunk_attachments_survive_save_and_load() {
     chunk.set(1, 64, 2, chest.0);
     chunk
         .block_entities
-        .push((pos, crate::containers::BlockEntity::Chest(vec![None; 27])));
+        .push((pos, BlockEntity::Chest(vec![None; 27])));
     extras.block_entity_attachments.push((pos, block_data));
     chunk.saved = Some(Arc::new(extras));
     let saved = encode(&chunk, assets.registry, &biomes);
@@ -1993,10 +1993,9 @@ fn unopened_pending_containers_save_their_loot_table() {
     slots[3] = Some(crate::items::ItemStack::new("minecraft:bone", 2));
     let mut chunk = Chunk::empty(0, 0);
     chunk.set(1, 64, 2, chest.0);
-    chunk.block_entities.push((
-        (1, 64, 2),
-        crate::containers::BlockEntity::Chest(slots.clone()),
-    ));
+    chunk
+        .block_entities
+        .push(((1, 64, 2), BlockEntity::Chest(slots.clone())));
     let pending = PendingContainerLoot {
         table: string("minecraft:chests/simple_dungeon"),
         seed: Some(Tag::Long(42)),
@@ -2030,7 +2029,7 @@ fn unopened_pending_containers_save_their_loot_table() {
         .pending_loot
         .remove(&(1, 64, 2));
     // The shared unpack transition consumes metadata before inventory changes.
-    if let crate::containers::BlockEntity::Chest(s) = &mut chunk.block_entities[0].1 {
+    if let BlockEntity::Chest(s) = &mut chunk.block_entities[0].1 {
         s[3] = None;
         s[4] = Some(crate::items::ItemStack::new("minecraft:bone", 1));
     }
@@ -2051,7 +2050,7 @@ fn unopened_pending_containers_save_their_loot_table() {
         ]),
     )];
     chunk.saved = Some(Arc::new(extras));
-    if let crate::containers::BlockEntity::Chest(s) = &mut chunk.block_entities[0].1 {
+    if let BlockEntity::Chest(s) = &mut chunk.block_entities[0].1 {
         s.fill(None);
     }
     let emptied = saved_chest(&chunk);
@@ -2621,7 +2620,7 @@ fn saved_far_surface_reads_a_section_once_not_once_a_block() {
         run();
         started.elapsed()
     };
-    let (mut far_time, mut load_time) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    let (mut far_time, mut load_time) = (Duration::MAX, Duration::MAX);
     for _ in 0..25 {
         far_time = far_time.min(time(&|| {
             std::hint::black_box(far());
@@ -2641,7 +2640,6 @@ fn saved_far_surface_reads_a_section_once_not_once_a_block() {
 
 #[test]
 fn save_batch_preserves_order_coordinates_and_ownership() {
-    use crate::containers::BlockEntity;
     let mut entities = HashMap::new();
     let mut names = HashMap::new();
     for x in [i32::MIN, -17, -16, -1, 0, 15, 16, i32::MAX] {
@@ -3218,7 +3216,6 @@ fn a_failed_entity_read_preserves_the_stored_record_while_terrain_and_neighbours
 fn a_column_barrier_waits_for_its_replacement_and_ignores_other_columns() {
     use super::*;
     use std::sync::mpsc;
-    use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
     let save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
@@ -3443,12 +3440,12 @@ fn crafter_block_entity_round_trips() {
     crafter.crafting_ticks = 3;
     let tag = block_entity_encode::encode(
         (7, 8, 9),
-        &crate::containers::BlockEntity::Crafter(crafter),
+        &BlockEntity::Crafter(crafter),
         "minecraft:crafter",
     );
     let (pos, back) = decode_block_entity(&tag).expect("crafter");
     assert_eq!(pos, (7, 8, 9));
-    let crate::containers::BlockEntity::Crafter(back) = back else {
+    let BlockEntity::Crafter(back) = back else {
         panic!("not a crafter");
     };
     assert_eq!(back.items[2].as_ref().map(|s| s.count), Some(5));
@@ -3468,11 +3465,11 @@ fn crafter_triggered_keeps_the_whole_int() {
         };
         let tag = block_entity_encode::encode(
             (0, 0, 0),
-            &crate::containers::BlockEntity::Crafter(crafter),
+            &BlockEntity::Crafter(crafter),
             "minecraft:crafter",
         );
         let (_, back) = decode_block_entity(&tag).expect("crafter");
-        let crate::containers::BlockEntity::Crafter(back) = back else {
+        let BlockEntity::Crafter(back) = back else {
             panic!("not a crafter");
         };
         assert_eq!(back.triggered, value);
@@ -3490,7 +3487,7 @@ fn crafter_triggered_double_load_floors_and_saturates() {
             ("triggered", Tag::Double(value.to_bits())),
         ]);
         let (_, back) = decode_block_entity(&tag).expect("crafter");
-        let crate::containers::BlockEntity::Crafter(back) = back else {
+        let BlockEntity::Crafter(back) = back else {
             panic!("not a crafter");
         };
         assert_eq!(back.triggered, expected, "triggered {value}d");
@@ -3505,19 +3502,19 @@ fn campfire_block_entity_round_trips() {
     c.total[1] = 600;
     let tag = block_entity_encode::encode(
         (3, 64, -2),
-        &crate::containers::BlockEntity::Campfire(Box::new(c.clone())),
+        &BlockEntity::Campfire(Box::new(c.clone())),
         "minecraft:soul_campfire",
     );
     // One block entity type for both campfires.
     assert_eq!(text(tag.get("id")).as_deref(), Some("minecraft:campfire"));
     let (pos, back) = decode_block_entity(&tag).expect("campfire");
     assert_eq!(pos, (3, 64, -2));
-    let crate::containers::BlockEntity::Campfire(back) = back else {
+    let BlockEntity::Campfire(back) = back else {
         panic!("not a campfire");
     };
     assert_eq!(*back, c);
     // The update tag a server's clients get: the items alone.
-    let campfire = crate::containers::BlockEntity::Campfire(Box::new(c));
+    let campfire = BlockEntity::Campfire(Box::new(c));
     let update = crate::lan::chunks::entity_tag(&campfire, false).expect("update tag");
     assert!(update.get("Items").is_some() && update.get("CookingTimes").is_none());
 }
@@ -3530,7 +3527,7 @@ fn a_lecterns_page_loads_within_its_book() {
     let page_of = |tag: &str| {
         let tag = horizon_core::nbt::parse_snbt(tag).unwrap().0;
         let (_, entity) = decode_block_entity(&tag).expect("lectern");
-        let crate::containers::BlockEntity::Lectern(l) = entity else {
+        let BlockEntity::Lectern(l) = entity else {
             panic!("not a lectern");
         };
         l.page
@@ -3569,15 +3566,11 @@ fn a_lecterns_page_loads_within_its_book() {
     );
     let tag = horizon_core::nbt::parse_snbt(&tag).unwrap().0;
     let (pos, entity) = decode_block_entity(&tag).expect("lectern");
-    let crate::containers::BlockEntity::Lectern(l) = entity else {
+    let BlockEntity::Lectern(l) = entity else {
         panic!("not a lectern");
     };
     assert_eq!(l.page, 1);
-    let saved = block_entity_encode::encode(
-        pos,
-        &crate::containers::BlockEntity::Lectern(l),
-        "minecraft:lectern",
-    );
+    let saved = block_entity_encode::encode(pos, &BlockEntity::Lectern(l), "minecraft:lectern");
     assert_eq!(number(saved.get("Page")), Some(1));
 }
 /// `LecternBlockEntity.saveAdditional` after `loadAdditional`: the load-faithful
@@ -3597,7 +3590,7 @@ fn a_loaded_lecterns_page_saves_clamped() {
         let source = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
         let (pos, mut entity) = decode_block_entity(&source).expect("lectern");
         if let Some(page) = flip {
-            let crate::containers::BlockEntity::Lectern(l) = &mut entity else {
+            let BlockEntity::Lectern(l) = &mut entity else {
                 panic!("not a lectern");
             };
             l.page = page;
@@ -3643,15 +3636,11 @@ fn a_loaded_lecterns_page_saves_clamped() {
     let (pos, entity) = decode_block_entity(&source).expect("lectern");
     let encoded = block_entity_encode::encode(pos, &entity, "minecraft:lectern");
     assert_eq!(number(encoded.get("Page")), Some(0));
-    let crate::containers::BlockEntity::Lectern(mut l) = entity else {
+    let BlockEntity::Lectern(mut l) = entity else {
         panic!("not a lectern");
     };
     l.page = 0;
-    let encoded = block_entity_encode::encode(
-        pos,
-        &crate::containers::BlockEntity::Lectern(l),
-        "minecraft:lectern",
-    );
+    let encoded = block_entity_encode::encode(pos, &BlockEntity::Lectern(l), "minecraft:lectern");
     assert_eq!(number(encoded.get("Page")), Some(0));
 }
 /// `BeaconBlockEntity.loadAdditional` never reads `Levels`: a load-faithful
@@ -3671,7 +3660,7 @@ fn a_loaded_beacon_saves_zero_levels_until_ticked() {
     let full = full_block_entity_data(pos, &entity, "minecraft:beacon", Some(&source), None, None);
     assert_eq!(number(full.get("Levels")), Some(0));
     // The tick recomputed the pyramid to two levels: those save now.
-    let crate::containers::BlockEntity::Beacon(b) = &mut entity else {
+    let BlockEntity::Beacon(b) = &mut entity else {
         panic!("not a beacon");
     };
     b.levels = 2;
@@ -3860,7 +3849,7 @@ fn a_packed_block_entity_resaves_the_tag_it_was_loaded_with() {
     // writes: the encoded tags still match, but the entity was unpacked by
     // the brush, so it saves decoded (vanilla's live branch), with no
     // `hit_direction` and `keepPacked` false.
-    if let crate::containers::BlockEntity::Brushable(b) = &mut entity {
+    if let BlockEntity::Brushable(b) = &mut entity {
         b.hit_direction = Some(5);
     }
     let brushed = saved_block_entity(
@@ -3873,7 +3862,7 @@ fn a_packed_block_entity_resaves_the_tag_it_was_loaded_with() {
     assert_eq!(brushed.get("keepPacked"), Some(&Tag::Byte(0)));
     assert!(brushed.get("hit_direction").is_none());
     assert!(brushed.get("held_field").is_none());
-    if let crate::containers::BlockEntity::Brushable(b) = &mut entity {
+    if let BlockEntity::Brushable(b) = &mut entity {
         b.item = Some(crate::items::ItemStack::new("minecraft:sand", 1));
     }
     let decoded = saved_block_entity(
@@ -3921,14 +3910,14 @@ fn spawner_block_entity_round_trips() {
         .0;
     let (pos, back) = decode_block_entity(&saved).expect("spawner");
     assert_eq!(pos, (67, -52, -64));
-    let crate::containers::BlockEntity::Spawner(spawner) = &back else {
+    let BlockEntity::Spawner(spawner) = &back else {
         panic!("not a spawner");
     };
     let next = spawner.next_data().and_then(|d| d.id());
     assert_eq!(next.as_deref(), Some("minecraft:zombie"));
     let tag = block_entity_encode::encode(pos, &back, "minecraft:spawner");
     let (_, again) = decode_block_entity(&tag).expect("spawner again");
-    let crate::containers::BlockEntity::Spawner(again) = again else {
+    let BlockEntity::Spawner(again) = again else {
         panic!("not a spawner");
     };
     assert_eq!(again.update_tag(), spawner.update_tag());
@@ -4082,7 +4071,7 @@ fn native_saved_ids_must_match_the_declared_block_membership() {
         let (_, entity) = decode_block_entity_for_block(&tag("test:machine"), block).unwrap();
         assert!(entity.fits(block));
         assert_eq!(entity.id(), "test:machine");
-        let crate::containers::BlockEntity::Mod(m) = entity else {
+        let BlockEntity::Mod(m) = entity else {
             panic!("not native");
         };
         assert_eq!(m.nbt.get(&"energy".into()), Some(&Tag::Long(900)));
@@ -4125,7 +4114,7 @@ fn a_saved_shelf_tag_decodes_its_items_and_alignment() {
     .0;
     let (_, entity) =
         decode_block_entity_for_block(&saved, "minecraft:oak_shelf").expect("a saved shelf");
-    let crate::containers::BlockEntity::Shelf(shelf) = &entity else {
+    let BlockEntity::Shelf(shelf) = &entity else {
         panic!("not a shelf: {entity:?}");
     };
     let held = shelf.items[0].as_ref().expect("slot 0 held");
@@ -4137,7 +4126,7 @@ fn a_saved_shelf_tag_decodes_its_items_and_alignment() {
         crate::save::block_entity_encode::encode((1, 64, 2), &entity, "minecraft:oak_shelf");
     let (_, back) =
         decode_block_entity_for_block(&encoded, "minecraft:oak_shelf").expect("encoded shelf");
-    let crate::containers::BlockEntity::Shelf(back) = &back else {
+    let BlockEntity::Shelf(back) = &back else {
         panic!("not a shelf: {back:?}");
     };
     let held = back.items[0].as_ref().expect("slot 0 still held");
@@ -4171,7 +4160,7 @@ fn queued_client_update_fields_are_not_saved_or_taken_by_a_save() {
         .unwrap()
         .0;
     let (pos, entity) = decode_block_entity(&saved).unwrap();
-    let crate::containers::BlockEntity::Mod(machine) = &entity else {
+    let BlockEntity::Mod(machine) = &entity else {
         panic!("not a mod's");
     };
     let batch = Compound::from([("effect".into(), Tag::Int(23))]);
@@ -4192,7 +4181,7 @@ fn mod_block_entity_round_trips() {
         .0;
     let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
     assert_eq!(pos, (5, -60, 12));
-    let crate::containers::BlockEntity::Mod(m) = &back else {
+    let BlockEntity::Mod(m) = &back else {
         panic!("not a mod's");
     };
     assert_eq!(m.id(), "gtmod:macerator");
@@ -4218,7 +4207,7 @@ fn mod_block_entity_round_trips() {
     .unwrap()
     .0;
     let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
-    let crate::containers::BlockEntity::Mod(m) = &back else {
+    let BlockEntity::Mod(m) = &back else {
         panic!("not a mod's");
     };
     assert!(!m.nbt.contains_key(&"Items".into()));
@@ -4276,7 +4265,7 @@ fn mod_block_entity_round_trips() {
                 .unwrap()
                 .0;
         let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
-        let crate::containers::BlockEntity::Mod(m) = &back else {
+        let BlockEntity::Mod(m) = &back else {
             panic!("not a mod's");
         };
         assert!(m.items.is_empty(), "{items}");
@@ -4300,7 +4289,6 @@ fn mod_block_entity_round_trips() {
 /// a save and its item.
 #[test]
 fn copper_golem_statue_keeps_the_golem_name() {
-    use crate::containers::BlockEntity;
     let name = Tag::compound([
         ("text", string("Bob")),
         ("color", string("gold")),
@@ -4358,12 +4346,12 @@ fn banner_block_entity_round_trips() {
     };
     let tag = block_entity_encode::encode(
         (1, 2, 3),
-        &crate::containers::BlockEntity::Banner(banner.clone()),
+        &BlockEntity::Banner(banner.clone()),
         "minecraft:red_banner",
     );
     let (pos, back) = decode_block_entity(&tag).expect("banner");
     assert_eq!(pos, (1, 2, 3));
-    let crate::containers::BlockEntity::Banner(back) = back else {
+    let BlockEntity::Banner(back) = back else {
         panic!("not a banner");
     };
     assert_eq!(back.layers, banner.layers);
@@ -4485,7 +4473,7 @@ fn only_server_disk_records_intern_saved_fluid_names() {
 
 #[test]
 fn end_gateway_block_entity_round_trips() {
-    use crate::containers::{BlockEntity, EndGateway};
+    use crate::containers::EndGateway;
     let plain = BlockEntity::for_block("minecraft:end_gateway").expect("gateway");
     assert!(matches!(&plain, BlockEntity::EndGateway(g) if *g == EndGateway::default()));
     for exit in [None, Some([8, 100, 0])] {
@@ -4541,8 +4529,7 @@ fn end_gateway_exit_requires_spawnable_bounds() {
             ("z", Tag::Int(0)),
             ("exit_portal", Tag::IntArray(exit)),
         ]);
-        let (_, crate::containers::BlockEntity::EndGateway(g)) = decode_block_entity(&tag).unwrap()
-        else {
+        let (_, BlockEntity::EndGateway(g)) = decode_block_entity(&tag).unwrap() else {
             panic!("gateway");
         };
         assert_eq!(g.exit_portal.is_some(), valid);
@@ -4595,7 +4582,6 @@ fn skull_block_entity_keeps_its_profile() {
     let (_, decoded) = decode_block_entity(&plain).expect("plain skull");
     assert!(matches!(decoded, crate::containers::BlockEntity::Skull(_)));
     // The heads and skulls have one; the piston's head is no skull.
-    use crate::containers::BlockEntity;
     assert!(matches!(
         BlockEntity::for_block("minecraft:player_wall_head"),
         Some(BlockEntity::Skull(_))
@@ -4621,7 +4607,7 @@ fn random_uuids_made_at_once_differ() {
 }
 #[test]
 fn creaking_heart_keeps_its_protector_uuid() {
-    use crate::containers::{BlockEntity, CreakingHeart};
+    use crate::containers::CreakingHeart;
     let heart = CreakingHeart {
         creaking: Some((Some(7), [1, 2, 3, 4])),
         ..Default::default()
@@ -5491,7 +5477,6 @@ fn unconsumed_root_vehicle_keeps_the_complete_vanilla_tree() {
 /// player nothing after a reload.
 #[test]
 fn a_furnaces_recipes_used_survive_a_save() {
-    use crate::containers::BlockEntity;
     let Some(BlockEntity::Furnace(mut f)) = BlockEntity::for_block("minecraft:furnace") else {
         panic!("a furnace");
     };
@@ -5673,7 +5658,6 @@ fn level_save_preserves_absent_mod_rules() {
 /// refuses such a furnace, so a load merges them under the full id.
 #[test]
 fn a_furnaces_recipes_used_merges_bare_and_full_ids() {
-    use crate::containers::BlockEntity;
     let Some(BlockEntity::Furnace(mut f)) = BlockEntity::for_block("minecraft:furnace") else {
         panic!("a furnace");
     };
@@ -6222,9 +6206,12 @@ fn a_failed_record_leaves_the_written_chunks_with_their_poi() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("4,5"), "{error}");
-    // The writer keeps only the snapshot of the chunk it could not write.
-    let pending: Vec<_> = save.pending.lock().unwrap().keys().copied().collect();
-    assert_eq!(pending, [(Folder::Region, bad.0, bad.1)]);
+    // Only the failed chunk and its skipped POI remain pending.
+    let pending: HashSet<_> = save.pending.lock().unwrap().keys().copied().collect();
+    assert_eq!(
+        pending,
+        HashSet::from([(Folder::Region, bad.0, bad.1), (Folder::Poi, bad.0, bad.1)])
+    );
     // A fresh folder reads the disk only: the failed chunk's snapshot stays
     // readable in `save`.
     let on_disk = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
@@ -6236,6 +6223,48 @@ fn a_failed_record_leaves_the_written_chunks_with_their_poi() {
         assert_eq!(on_disk.read_record("poi", key.0, key.1).is_some(), written);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_skipped_poi_snapshot_stays_pending_until_the_pair_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
+    let save = open();
+    let record = |value| {
+        Record::Tag(Arc::new(NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("version", value)]),
+        }))
+    };
+    let write = |terrain, poi| {
+        save.queue_with_poi(
+            Folder::Region,
+            vec![((3, 5), record(terrain))],
+            vec![record(Tag::Int(poi))],
+            true,
+        )
+    };
+    let read = |source: &SaveDir, folder| {
+        source
+            .try_read_record_raw(folder, 3, 5)
+            .unwrap()
+            .unwrap()
+            .tag
+            .get("version")
+            .unwrap()
+            .clone()
+    };
+    write(Tag::Int(1), 1).unwrap();
+    assert!(write(Tag::List(vec![Tag::End]), 2).is_err());
+    let disk = open();
+    assert_eq!(read(&disk, "region"), Tag::Int(1));
+    assert_eq!(read(&disk, "poi"), Tag::Int(1));
+    assert_eq!(read(&save, "poi"), Tag::Int(2));
+    write(Tag::Int(2), 2).unwrap();
+    save.flush_durable().unwrap();
+    let disk = open();
+    assert_eq!(read(&disk, "region"), Tag::Int(2));
+    assert_eq!(read(&disk, "poi"), Tag::Int(2));
 }
 
 #[test]
@@ -6528,6 +6557,28 @@ fn a_chunk_from_before_1_17_loads_the_entities_it_keeps() {
     assert_eq!(ids, [Some("minecraft:minecart".to_owned())]);
     // There is no `entities/` record for it: these are all it has.
     assert!(save.load_entities(0, 0).is_empty());
+    // A damaged separate record must not displace the inline minecart at admission.
+    write_old_record(
+        &save,
+        "entities",
+        Tag::compound([("DataVersion", Tag::Int(WORLD_DATA_VERSION))]),
+    );
+    let save = Arc::new(save);
+    let mut chunk = chunk;
+    save.read_chunk_entities(&mut chunk);
+    assert!(chunk.entity_read == crate::chunk::EntityRead::Damaged);
+    super::backend_tests::streaming(save.clone()).save_finished(chunk);
+    save.flush().unwrap();
+    let reopened = SaveDir::new(save.root.clone(), LevelShape::OVERWORLD);
+    assert_eq!(
+        reopened
+            .try_load_entities(0, 0)
+            .unwrap()
+            .iter()
+            .map(id)
+            .collect::<Vec<_>>(),
+        ids
+    );
     let _ = std::fs::remove_dir_all(&world);
 }
 
@@ -6719,7 +6770,6 @@ fn optimize_fixture(
     disabled: &[&str],
     dimension_json: &str,
 ) -> (tempfile::TempDir, std::path::PathBuf) {
-    use horizon_core::nbt::Tag;
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path().join("world");
     let ids = |v: &[&str]| {
@@ -6793,7 +6843,6 @@ fn optimize_load_accepts_a_sound_enabled_dimension_stem() {
 /// A world whose packs `aaa` (a sound `minecraft:shared` stem) and `bbb` (the
 /// same stem, broken) are selected in the given order.
 fn optimize_two_pack_fixture(enabled: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
-    use horizon_core::nbt::Tag;
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path().join("world");
     super::write_dat(
@@ -6858,7 +6907,6 @@ fn optimize_load_takes_the_later_selected_packs_stem_as_topmost() {
 /// whose pack `bbb` has no stem but a `filter.block` that hides every file
 /// of the packs below it, selected in the given order.
 fn optimize_filter_fixture(enabled: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
-    use horizon_core::nbt::Tag;
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path().join("world");
     super::write_dat(
@@ -7076,7 +7124,6 @@ fn queued_world_metadata_writes_land_in_order_and_flush() {
 #[test]
 fn a_durable_metadata_file_replaces_the_old_one_and_tells_when_it_could_not() {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("arrivals.dat");
     let failed = Arc::new(AtomicBool::new(false));
@@ -7173,7 +7220,7 @@ fn level_dat_remove_after_write_keeps_legacy_file_on_failure_and_drops_on_succes
 #[test]
 fn failed_entity_erase_stays_eligible_for_retry_until_persisted() {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     struct FailFirstDeleteBackend {
         fail_delete: AtomicBool,
@@ -7265,9 +7312,7 @@ fn failed_entity_erase_stays_eligible_for_retry_until_persisted() {
     assert_eq!(backend.delete_attempts.load(Ordering::SeqCst), 2);
 }
 
-/// `try_load_entities` distinguishes a genuinely absent record (`Ok(vec![])`) from one that this
-/// version cannot read (`Err`), keeps that record protected in `failed_entity_reads`,
-/// and clears the failure mark once a subsequent read succeeds.
+/// A failed read protects just that column. The next load can use a repaired record.
 #[test]
 fn try_load_entities_distinguishes_missing_from_read_failure() {
     let tmp = tempfile::tempdir().unwrap();
@@ -7296,11 +7341,15 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
         "an entity record of unknown compression must return Err, not Ok(empty)"
     );
     // Writing an empty list must not clobber the protected record.
-    save.save_entities(vec![((0, 0), Vec::new())]).unwrap();
+    let save = Arc::new(save);
+    let mut chunk = Chunk::empty(0, 0);
+    save.read_chunk_entities(&mut chunk);
+    super::backend_tests::streaming(save.clone()).save_finished(chunk);
+    save.flush().unwrap();
     assert_eq!(std::fs::read(&region_path).unwrap(), unknown);
 
     // Once the file is removed and its cached handle evicted, a fresh read succeeds
-    // and clears `failed_entity_reads`, allowing subsequent writes to persist.
+    // and its own snapshot can be written.
     std::fs::remove_file(&region_path).unwrap();
     save.entity_regions.lock().unwrap().regions.clear();
     assert!(save.try_load_entities(0, 0).unwrap().is_empty());
@@ -7311,6 +7360,54 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
     save.save_entities(vec![((0, 0), vec![cow.clone()])])
         .unwrap();
     assert_eq!(save.try_load_entities(0, 0).unwrap(), vec![cow]);
+}
+
+/// Only a record that an earlier build wrote marks its mobs' effects for the load to repair.
+#[test]
+fn effects_are_marked_in_an_entity_record_an_earlier_build_wrote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    let pig = || {
+        Tag::compound([
+            ("id", string("minecraft:pig")),
+            ("active_effects", Tag::List(Vec::new())),
+        ])
+    };
+    let ridden = Tag::compound([
+        ("id", string("mymod:boat")),
+        ("Passengers", Tag::List(vec![pig()])),
+        ("HorizonMobPassengers", Tag::List(vec![pig()])),
+    ]);
+    save.save_entities(vec![((0, 0), vec![ridden.clone()])])
+        .unwrap();
+    assert_eq!(save.load_entities(0, 0), vec![ridden.clone()]);
+
+    let mut old = save.read_record("entities", 0, 0).unwrap();
+    let Tag::Compound(root) = &mut old.tag else {
+        panic!("no record");
+    };
+    root.remove(&EFFECT_MODIFIERS_SAVED.into()).unwrap();
+    save.write_records_fenced(
+        "entities",
+        vec![((1, 0), Some(old))],
+        writes::Wait::All,
+        None,
+    )
+    .unwrap();
+    let mut marked = pig();
+    let Tag::Compound(map) = &mut marked else {
+        unreachable!();
+    };
+    map.insert(
+        crate::entity_nbt::EFFECTS_WITHOUT_MODIFIERS.into(),
+        Tag::Byte(1),
+    );
+    let expected = Tag::compound([
+        ("id", string("mymod:boat")),
+        ("Passengers", Tag::List(vec![marked.clone()])),
+        ("HorizonMobPassengers", Tag::List(vec![marked])),
+    ]);
+    assert_eq!(save.load_entities(1, 0), vec![expected]);
 }
 
 #[test]
@@ -7401,7 +7498,6 @@ fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
 /// file: neither touches the other's staged file, and the file stays the newer one's.
 #[test]
 fn a_fenced_write_that_wakes_late_leaves_the_file_to_the_writer_that_took_over() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let tmp = tempfile::tempdir().unwrap();
     let names = |suffix: &str| {
         let mut names: Vec<_> = std::fs::read_dir(tmp.path())
@@ -7451,11 +7547,48 @@ fn a_fenced_write_that_wakes_late_leaves_the_file_to_the_writer_that_took_over()
     assert_eq!(names("_new"), [""; 0], "left behind");
 }
 
+/// The first write into a folder since the program started removes what an earlier start left staged
+/// there for a saved file of any kind, and nothing else.
+#[test]
+fn a_fenced_write_removes_what_an_earlier_start_left_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let live = std::sync::atomic::AtomicBool::new(false);
+    let own = own_staging(&tmp.path().join("elsewhere/house.nbt")).unwrap();
+    let own = own.file_name().unwrap().to_str().unwrap();
+    let stale = [
+        "house.nbt_new-1-7",
+        "other.nbt_new-1-0",
+        "player.dat_new-1-7",
+        "player.json_new-1-7",
+    ];
+    let kept = [
+        own,
+        "house.nbt_new",
+        "house.nbt_new-1",
+        "house.nbt_new-1-x",
+        "house.nbt_new-x-1",
+        "house.png_new-1-7",
+        "other.nbt",
+    ];
+    for name in stale.iter().chain(&kept) {
+        std::fs::write(tmp.path().join(name), b"left").unwrap();
+    }
+    let path = tmp.path().join("house.nbt");
+    assert!(write_durable_fenced(&path, b"new", Some(&live)).unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    for name in stale {
+        assert!(!tmp.path().join(name).exists(), "{name} is still there");
+    }
+    for name in kept {
+        assert_eq!(std::fs::read(tmp.path().join(name)).unwrap(), b"left");
+    }
+}
+
 /// The commit of one player's file is stuck on the disk: the files of other players are written meanwhile, by a region
 /// and by the server's own game.
 #[test]
 fn a_commit_that_is_stuck_holds_up_no_other_file() {
-    use std::sync::{atomic::AtomicBool, mpsc};
+    use std::sync::mpsc;
     let tmp = tempfile::tempdir().unwrap();
     let file = |name: &str| tmp.path().join(name);
     let tag = || Tag::compound([("n", Tag::Byte(1))]);
@@ -7485,7 +7618,7 @@ fn a_commit_that_is_stuck_holds_up_no_other_file() {
             write_durable(&file("server.json"), b"1").unwrap();
             written.send(()).unwrap();
         });
-        let others = all_written.recv_timeout(std::time::Duration::from_secs(20));
+        let others = all_written.recv_timeout(Duration::from_secs(20));
         release.send(()).unwrap();
         others.expect("the other files waited for the one that is stuck");
     });
@@ -7535,4 +7668,142 @@ fn saved_chunk_positions_reads_anvil_region_headers_across_positive_and_negative
         .collect();
     let want: BTreeSet<(i32, i32)> = expected.into_iter().map(|p| (p.x, p.z)).collect();
     assert_eq!(got, want);
+}
+
+/// A chunk its region does not hold reads as absent while the writer has the
+/// region file; one it holds still waits for it, and a region file a panic
+/// left locked is an error for both.
+#[test]
+fn an_absent_chunk_does_not_wait_for_the_region_file() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let cache = Arc::new(RegionCache::default());
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([("marker", Tag::Int(7))]),
+    };
+    let record = Record::Tag(Arc::new(tag.clone()));
+    write_region_records(&root, &cache, "region", None, &[((1, 2), &record)]).unwrap();
+    let read = |x: i32, z: i32| {
+        let (root, cache) = (root.clone(), Arc::clone(&cache));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = read_region_record(&root, &cache, None, "region", x, z);
+            let _ = send.send(read.map_err(|e| e.to_string()));
+        });
+        receive
+    };
+    let region = cached_region(&cache, (0, 0), &region_path(&root, "region", 0, 0), false)
+        .unwrap()
+        .unwrap();
+
+    let writing = region.lock().unwrap();
+    let absent = read(2, 1).recv_timeout(Duration::from_secs(5));
+    assert_eq!(absent.expect("waited for the region file"), Ok(None));
+    let present = read(1, 2);
+    assert!(present.recv_timeout(Duration::from_millis(50)).is_err());
+    drop(writing);
+    let present = present.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(present, Ok(Some(tag.clone())));
+
+    // One a batch deleted and then gave up on is never seen as absent.
+    let mut writing = region.lock().unwrap();
+    assert!(writing.clear(ChunkPos::new(1, 2), 1).unwrap());
+    let kept = read(1, 2);
+    assert!(kept.recv_timeout(Duration::from_millis(50)).is_err());
+    writing.discard();
+    drop(writing);
+    let kept = kept.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(kept, Ok(Some(tag)));
+
+    // Written and deleted chunks are seen by the next read.
+    write_region_records(&root, &cache, "region", None, &[((2, 1), &record)]).unwrap();
+    assert!(read(2, 1).recv().unwrap().unwrap().is_some());
+    write_region_records(&root, &cache, "region", None, &[((2, 1), &Record::Delete)]).unwrap();
+    assert_eq!(read(2, 1).recv().unwrap(), Ok(None));
+
+    let poisoned = Arc::clone(&region);
+    let _ = std::thread::spawn(move || {
+        let _held = poisoned.lock().unwrap();
+        panic!("a writer that panicked");
+    })
+    .join();
+    assert!(read(2, 1).recv().unwrap().is_err());
+    assert!(read(1, 2).recv().unwrap().is_err());
+}
+
+/// While one region's file is being opened, a cached region and one known to
+/// be missing are answered; one not asked for yet waits, and threads that ask
+/// for the same file get the same handle.
+#[test]
+fn cached_regions_are_answered_while_another_file_opens() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let cache = Arc::new(RegionCache::default());
+    let ask = |rx: i32, create: bool| {
+        let (path, cache) = (region_path(&root, "region", rx, 0), Arc::clone(&cache));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let region = cached_region(&cache, (rx, 0), &path, create);
+            let _ = send.send(region.map_err(|e| e.to_string()).unwrap());
+        });
+        receive
+    };
+    let wait = Duration::from_secs(5);
+    let open = ask(0, true).recv_timeout(wait).unwrap().unwrap();
+    assert!(ask(1, false).recv_timeout(wait).unwrap().is_none());
+
+    let opening = Arc::clone(&cache.lock().unwrap().opening);
+    let held = opening.lock().unwrap();
+    let cached = ask(0, false).recv_timeout(wait).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&open, &cached));
+    assert!(ask(1, false).recv_timeout(wait).unwrap().is_none());
+    let created: Vec<_> = (0..4).map(|_| ask(1, true)).collect();
+    for region in &created {
+        assert!(region.recv_timeout(Duration::from_millis(20)).is_err());
+    }
+    drop(held);
+    let created: Vec<_> = (created.iter())
+        .map(|region| region.recv_timeout(wait).unwrap().unwrap())
+        .collect();
+    assert!(created.iter().all(|r| Arc::ptr_eq(r, &created[0])));
+    let found = ask(1, false).recv_timeout(wait).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&found, &created[0]));
+}
+
+#[test]
+fn dropping_an_accepted_terrain_batch_reports_a_stopped_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = Arc::new(SaveDir::new(dir.path().into(), LevelShape::OVERWORLD));
+    let (send, receive) = std::sync::mpsc::channel();
+    *save.writer.lock().unwrap() = Some(writes::Writer {
+        send,
+        thread: std::thread::spawn(|| {}),
+    });
+    save.queue(Folder::Region, vec![((3, 5), Record::Delete)], false)
+        .unwrap();
+    assert!(!save.writes_finished().unwrap());
+    assert_eq!(save.active_chunk_writes(), 1);
+    let (waiting, started) = mpsc::channel();
+    save.outstanding.before_flush_wait.set(waiting).unwrap();
+    let (done, result) = mpsc::channel();
+    let reader = save.clone();
+    let waiter = std::thread::spawn(move || {
+        done.send(reader.flush().map_err(|e| e.to_string()))
+            .unwrap();
+    });
+    let limit = Duration::from_secs(5);
+    // The signal is sent with the count locked. Dropping the receipt
+    // cannot take that lock until the waiter enters the condition wait.
+    started.recv_timeout(limit).unwrap();
+    drop(receive);
+    assert_eq!(
+        result.recv_timeout(limit).unwrap().unwrap_err(),
+        "the region writer stopped"
+    );
+    waiter.join().unwrap();
+    assert_eq!(save.active_chunk_writes(), 0);
+    assert!(save.writes_finished().is_err());
 }

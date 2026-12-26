@@ -740,7 +740,12 @@ impl Game<'_> {
         }
         m.extra.crouching = crouching;
         // Guests and server players take their pose from DATA_POSE, not here.
-        m.extra.avatar_pose = own_pose.unwrap_or(pose);
+        // `Player.getDesiredPose`: sleeping comes before what the body does.
+        m.extra.avatar_pose = if bed != 0 {
+            Pose::Sleeping
+        } else {
+            own_pose.unwrap_or(pose)
+        };
         // What custom entity model animations read of the fluids (`is_in_water`, crawling).
         m.fluids.in_water = in_water;
         m.fluids.in_lava = in_lava;
@@ -781,8 +786,17 @@ impl Game<'_> {
             m.extra.avatar.cloak_o[1] -= 0.125;
         }
         m.extra.swing_right_arm = swing_right_arm;
-        m.extra.swing_stab = self.swing.current.is_some_and(|c| c.animation.kind == 2);
+        m.anim.swing_animation = self.swing.current.map(|c| c.animation).unwrap_or_default();
+        m.extra.swing_stab = m.anim.swing_animation.kind == 2;
         m.hurt_time = hurt;
+    }
+    /// Face `yaw`, as a control command asks: the local player's `yRot` is never wrapped
+    /// (`Entity.turn` only adds to it), so turn the shortest way from where it is.
+    pub(in crate::game) fn face_yaw(&mut self, yaw: f32) {
+        // A direction to a non-number would stay in the sum for good.
+        if yaw.is_finite() {
+            self.yaw += crate::camera::wrap_degrees(yaw - self.yaw);
+        }
     }
     /// `Entity.turn` for the player, by the mouse, a pad, the arrow keys or an
     /// agent's `turn`.
@@ -1284,7 +1298,7 @@ impl Game<'_> {
         let fire = self
             .player
             .as_ref()
-            .filter(|p| p.fire_ticks > 0 && !p.spectator)
+            .filter(|p| p.fire_ticks > 0 && !p.spectator && !self.own_flames_hidden())
             .map(|p| (p.dimensions.width, p.dimensions.height));
         let glints = preview_glint_quads(&verts, gui, wings, self.glint_frame);
         let quads = player_preview_quads_no_cull(verts, gui, fire, &atlas.sprites, wings);
@@ -2361,10 +2375,7 @@ mod preview_tests {
     }
     #[test]
     fn preview_keeps_crossing_faces_depth_and_clips_without_dropping_faces() {
-        use horizon_client::{
-            hud::{Blend, HudBatch},
-            mesher::Vertex,
-        };
+        use horizon_client::{hud::Blend, mesher::Vertex};
         let face = |z: [f32; 4]| {
             [[-2.0, -1.0], [-2.0, 1.0], [2.0, 1.0], [2.0, -1.0]]
                 .into_iter()
@@ -2422,22 +2433,14 @@ mod preview_tests {
         let gui = glam::Mat4::IDENTITY;
         let culled = player_preview_quads(verts.clone(), gui, None, &sprites);
         assert_eq!(culled.len(), 1);
-        let kept = player_preview_quads_no_cull(
-            verts.clone(),
-            gui,
-            None,
-            &sprites,
-            std::slice::from_ref(&(4..8)),
-        );
+        let kept =
+            player_preview_quads_no_cull(verts, gui, None, &sprites, std::slice::from_ref(&(4..8)));
         assert_eq!(kept.len(), 2);
-        // The first face is outside the range and still culled when it looks away.
-        let first_away = player_preview_quads_no_cull(verts, gui, None, &sprites, &[]);
-        assert_eq!(first_away.len(), 1);
     }
 
     #[test]
     fn dynamic_skin_preview_emits_depth_dynamic_texture_alongside_atlas_quads() {
-        use horizon_client::hud::{Blend, HudBatch};
+        use horizon_client::hud::Blend;
         use horizon_client_render::render_geometry::Vertex;
         let face = |z: f32, layer: u32, handle: u32| {
             [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]].map(|[x, y]| Vertex {

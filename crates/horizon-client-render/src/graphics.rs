@@ -292,7 +292,7 @@ impl GraphicsApi {
         const MACOS: [GraphicsApi; 1] = [GraphicsApi::Auto];
         if cfg!(windows) {
             &WINDOWS
-        } else if cfg!(target_os = "macos") {
+        } else if cfg!(target_vendor = "apple") {
             &MACOS
         } else {
             &LINUX
@@ -1161,6 +1161,8 @@ pub struct Graphics {
     pub watchdog_api: Option<GraphicsApi>,
     /// Graphics driver on which [`Graphics::watchdog_api`] settled (`watchdogDriver`).
     pub watchdog_driver: Option<String>,
+    /// Exact backend and driver fingerprints deferred by Auto after consecutive losses.
+    pub lost_drivers: Vec<String>,
     /// Translucent quads in vertex buffers of their own (`gfx`'s translucent arena), so their
     /// back-to-front draws go out in a few calls, for a little more video memory. On by
     /// default (Translucent Batching, Advanced graphics); read when a renderer is made (start,
@@ -1239,6 +1241,7 @@ impl Default for Graphics {
             terrain_pipeline: TerrainPipelineMode::Auto,
             watchdog_api: None,
             watchdog_driver: None,
+            lost_drivers: Vec::new(),
             translucent_batching: true,
             shader_pack: String::new(),
         }
@@ -1289,10 +1292,14 @@ impl Graphics {
         }
         true
     }
-    /// The graphics API to start the renderer with: any active watchdog step-down hold
-    /// ([`Graphics::watchdog_api`]), else the player's configured [`Graphics::api`].
+    /// The graphics API to start the renderer with. A watchdog step-down hold applies while the
+    /// player leaves the API on Auto. An explicit [`Graphics::api`] choice always wins.
     pub fn effective_api(&self) -> GraphicsApi {
-        self.watchdog_api.unwrap_or(self.api)
+        if self.api == GraphicsApi::Auto {
+            self.watchdog_api.unwrap_or(self.api)
+        } else {
+            self.api
+        }
     }
     pub fn parse(text: &str) -> Self {
         let mut g = Self::default();
@@ -1431,6 +1438,7 @@ impl Graphics {
                 "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default(),
                 "terrainPipeline" => g.terrain_pipeline = TerrainPipelineMode::parse(value),
                 "watchdogApi" => g.watchdog_api = GraphicsApi::from_name(value),
+                "lostDriver" => g.lost_drivers.push(value.to_owned()),
                 "watchdogDriver" => g.watchdog_driver = Some(value.to_owned()),
                 "pickedShaderPack" => g.shader_pack = value.to_owned(),
                 "overlay" => {
@@ -1542,6 +1550,9 @@ impl Graphics {
         if let Some(driver) = &self.safe_start {
             text += &format!("safeStart:{driver}\n");
         }
+        for driver in &self.lost_drivers {
+            text += &format!("lostDriver:{driver}\n");
+        }
         if let Some(api) = self.watchdog_api {
             text += &format!("watchdogApi:{}\n", api.name());
         }
@@ -1562,7 +1573,7 @@ impl Graphics {
     }
     pub fn try_save(&self, dir: &Path) -> std::io::Result<()> {
         crate::lod::bake::set_client_limit(lod_disk_cache_limit_bytes(self.lod_disk_cache_mib));
-        fs::write(dir.join(FILE), self.serialize())
+        horizon_core::settings_file::write(&dir.join(FILE), &self.serialize())
     }
     /// Paper white, in nits: the player's, or on Auto the desktop's SDR white as the
     /// system `reported` it for the renderer's display, else 203 (BT.2408's reference white).
@@ -1797,7 +1808,7 @@ mod tests {
         let choices = GraphicsApi::choices();
         if cfg!(windows) {
             assert_eq!(choices, GraphicsApi::ALL);
-        } else if cfg!(target_os = "macos") {
+        } else if cfg!(target_vendor = "apple") {
             assert_eq!(choices, [GraphicsApi::Auto]);
         } else {
             assert_eq!(
@@ -1952,6 +1963,7 @@ mod tests {
             api: GraphicsApi::Dx12,
             terrain_pipeline: TerrainPipelineMode::Flat,
             watchdog_api: Some(GraphicsApi::OpenGl),
+            lost_drivers: vec!["Vulkan 10de:25a9 NVIDIA GPU".into(), "Gl gpu".into()],
             watchdog_driver: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             translucent_batching: false,
             shader_pack: "Golden Hour".into(),

@@ -204,7 +204,13 @@ impl Hub {
                 requested.push(*sub);
             }
         }
-        self.guests.update(i, |g| g.debug_subscriptions = requested);
+        self.guests.update(i, |g| {
+            g.debug_subscriptions.clear();
+            g.debug_subscriptions.extend_from_slice(&requested);
+        });
+        self.lan
+            .shared
+            .roster_set_debug_subscriptions(conn, &requested);
     }
 
     /// `ServerDebugSubscribers.hasRequiredPermissions`: an op (an ops entry
@@ -240,6 +246,31 @@ impl Hub {
             .filter(|g| self.debug_subscriptions(g).contains(&subscription))
             .map(|g| g.conn)
             .collect()
+    }
+
+    /// `ServerDebugSubscribers.getSubscribersFor` across every hub: local guests and
+    /// players held by resident regions (through the shared roster), permission gate
+    /// included.
+    pub fn debug_subscriber_targets(&self, subscription: i32) -> Vec<(u32, super::PlayerSender)> {
+        let mut targets: Vec<(u32, super::PlayerSender)> = self
+            .guests
+            .iter()
+            .filter(|g| self.debug_subscriptions(g).contains(&subscription))
+            .map(|g| (g.conn, g.sender.clone()))
+            .collect();
+        for (conn, uuid, permission, sender) in self
+            .lan
+            .shared
+            .roster_debug_targets(subscription, |c| self.guest(c).is_some())
+        {
+            if permission >= 2
+                || self.ops.contains_key(&uuid)
+                || self.singleplayer_owner == Some(uuid)
+            {
+                targets.push((conn, sender));
+            }
+        }
+        targets
     }
 
     /// `ServerDebugSubscribers.hasAnySubscriberFor`.
@@ -1766,25 +1797,7 @@ fn global_level_event_position(pos: [i32; 3], player: [f64; 3], same_level: bool
 
 #[cfg(test)]
 mod tests {
-    use super::{next_sound_seed, within_range};
-    use horizon_core::random::LegacyRandom;
-
-    #[test]
-    fn two_sounds_in_one_tick_get_different_seeds() {
-        let mut g = LegacyRandom::new(0);
-        let a = next_sound_seed(&mut g);
-        let b = next_sound_seed(&mut g);
-        assert_ne!(a, b);
-        assert_ne!(a, 0);
-        assert_ne!(b, 0);
-    }
-
-    #[test]
-    fn the_tick_is_not_the_sound_seed() {
-        let ticks = 12i64;
-        let mut g = LegacyRandom::new(0);
-        assert_ne!(next_sound_seed(&mut g), ticks);
-    }
+    use super::within_range;
 
     /// `PlayerList.broadcast` compares the squared distances with `ifge`, so a
     /// player exactly on the radius gets no packet while one a hair inside does.

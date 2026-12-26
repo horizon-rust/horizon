@@ -1888,11 +1888,21 @@ fn run(
     let e = |e: horizon_protocol::Error| connection_lost(e, lang);
     status(send, &tr(lang, "connect.joining"));
     // ClientHandshakePacketListenerImpl.handleLoginFinished: the brand, then
-    // the client information.
+    // vanilla's empty mod list, then the client information. Horizon's own
+    // list in `configure` stays Horizon-servers-only.
     c.send(
         &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
             channel: "minecraft:brand".into(),
             data: brand(),
+        })
+        .try_encode()
+        .map_err(e)?,
+    )
+    .map_err(e)?;
+    c.send(
+        &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+            channel: horizon_protocol::mod_list::VANILLA_CHANNEL.into(),
+            data: horizon_protocol::mod_list::encode_vanilla(&[]),
         })
         .try_encode()
         .map_err(e)?,
@@ -2795,6 +2805,7 @@ fn configure(
 ) -> Result<Dynamic, Reason> {
     let mut registries = Dynamic::default();
     let mut content_verified = false;
+    let mut announced_mods = false;
     let mut reset_chat = false;
     payloads.begin_configuration();
     crate::chunk_ref_net::close();
@@ -2937,6 +2948,7 @@ fn configure(
                         channel: "minecraft:brand".into(),
                         data: w.data,
                     }))?;
+                    announced_mods = true;
                     // Announce before replying to known packs, even when the
                     // server has no mods. Never disclose this to vanilla servers.
                     reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
@@ -2952,6 +2964,11 @@ fn configure(
                             data,
                         }))?;
                     }
+                }
+                if announced_mods && p.channel == horizon_protocol::mod_list::CHANNEL {
+                    use horizon_protocol::mod_list;
+                    registries.matching_mods = mod_list::decode(&p.data)
+                        .is_ok_and(|mods| mod_list::compare(&mods, &mod_list::local()).is_empty());
                 }
                 receive_brand(&p, send);
             }
@@ -3084,7 +3101,7 @@ fn configure(
 /// appends ` (Velocity)` to the brand the server sent, so we accept both
 /// `"horizon"` and `"horizon (Velocity)"` explicitly without matching
 /// arbitrary `"horizon (...)"` prefixes.
-fn horizon_server_brand(brand: &str) -> bool {
+pub fn horizon_server_brand(brand: &str) -> bool {
     matches!(brand, "horizon" | "horizon (Velocity)")
 }
 
@@ -3419,6 +3436,8 @@ fn lan_target(address: &str) -> Option<(String, u16)> {
 
 #[cfg(test)]
 mod tests {
+    use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
+
     #[test]
     fn a_lan_join_takes_only_an_ip_and_a_port() {
         use super::lan_target;
@@ -3549,7 +3568,7 @@ mod tests {
 
     #[test]
     fn a_restarting_older_server_is_known_by_its_release_name() {
-        use horizon_protocol::{PROTOCOL_VERSION, adapter::ServerVersion};
+        use horizon_protocol::adapter::ServerVersion;
         let ping = super::pinged_version;
         // horizon-server's proxy while its 26.3 game restarts, asked by this client.
         assert_eq!(
@@ -3948,7 +3967,6 @@ mod tests {
         // The first configuration completes and reinstalls the process-global
         // synced looks: keep it out of the looks tests' assertions.
         let _looks = crate::mobs::pack_variants::looks_test_guard();
-        use horizon_protocol::payload_negotiation::{Control, Manifest};
         let payloads =
             crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
         let (result, ..) = configure_on(
@@ -3970,8 +3988,6 @@ mod tests {
     #[test]
     fn two_configurations_in_a_row_read_numbers_of_any_tag() {
         use crate::lan::data::world::Definitions;
-        use horizon_core::nbt::Tag;
-        use horizon_protocol::payload_negotiation::{Control, Manifest};
         let _looks = crate::mobs::pack_variants::looks_test_guard();
         let double = |v: f64| Tag::Double(v.to_bits());
         let one = |registry: &str, id: &str, data: Tag| cfg::RegistryData {
@@ -4138,7 +4154,7 @@ mod tests {
     /// #27627: a server without a mod's payload says nothing about its build.
     #[test]
     fn a_server_without_a_mod_is_refused_by_naming_the_mod() {
-        use horizon_protocol::payload_negotiation::{Flow, Manifest, RegistrationPhase};
+        use horizon_protocol::payload_negotiation::{Flow, RegistrationPhase};
         let mut builder = Manifest::builder();
         builder
             .register(
@@ -4177,7 +4193,7 @@ mod tests {
         // The answering server completes configuration and reinstalls the
         // process-global synced looks: keep it out of the looks tests.
         let _looks = crate::mobs::pack_variants::looks_test_guard();
-        use horizon_protocol::payload_negotiation::{Control, Manifest, RAW_PROTOCOL};
+        use horizon_protocol::payload_negotiation::RAW_PROTOCOL;
         let (result, ..) = configure_with_horizon_server(
             "raw-protocol-wrong-version",
             &[vec![0, RAW_PROTOCOL + 1]],
@@ -4212,9 +4228,7 @@ mod tests {
 
     #[test]
     fn configuration_holds_mod_payload_negotiation_until_server_initiates() {
-        use horizon_protocol::payload_negotiation::{
-            CHANNEL, Control, Flow, Manifest, Phase, RegistrationPhase,
-        };
+        use horizon_protocol::payload_negotiation::{Flow, Phase, RegistrationPhase};
         let mut builder = Manifest::builder();
         builder
             .register(
@@ -4341,15 +4355,59 @@ mod tests {
         // Each brand's configuration completes and reinstalls the
         // process-global synced looks: keep it out of the looks tests.
         let _looks = crate::mobs::pack_variants::looks_test_guard();
-        for (server_brand, expected_mods) in [
-            ("vanilla", false),
-            ("vanilla (Velocity)", false),
-            ("horizon (custom)", false),
-            ("horizon (Proxy)", false),
-            ("horizon", true),
-            ("horizon (Velocity)", true),
+        #[derive(Clone, Copy)]
+        enum ModListReply {
+            Ignored,
+            Echo,
+            Incompatible,
+        }
+        for (case, server_brand, expected_mods, mod_list_reply, matching_mods) in [
+            ("vanilla", "vanilla", false, ModListReply::Ignored, false),
+            (
+                "vanilla-velocity",
+                "vanilla (Velocity)",
+                false,
+                ModListReply::Ignored,
+                false,
+            ),
+            (
+                "horizon-custom",
+                "horizon (custom)",
+                false,
+                ModListReply::Ignored,
+                false,
+            ),
+            (
+                "horizon-proxy",
+                "horizon (Proxy)",
+                false,
+                ModListReply::Ignored,
+                false,
+            ),
+            ("horizon", "horizon", true, ModListReply::Echo, true),
+            (
+                "horizon-velocity",
+                "horizon (Velocity)",
+                true,
+                ModListReply::Echo,
+                true,
+            ),
+            (
+                "horizon-no-reply",
+                "horizon",
+                true,
+                ModListReply::Ignored,
+                false,
+            ),
+            (
+                "horizon-incompatible",
+                "horizon",
+                true,
+                ModListReply::Incompatible,
+                false,
+            ),
         ] {
-            let (root, data) = empty_item_data(&format!("mod-list-{server_brand}"));
+            let (root, data) = empty_item_data(&format!("mod-list-{case}"));
             let (client, server) = horizon_protocol::connection::Pipe::pair();
             let (mut reader, writer) = Connection::local(client).split();
             reader
@@ -4410,7 +4468,6 @@ mod tests {
                 )
                 .unwrap();
             if expected_mods {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control};
                 server
                     .send(
                         &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
@@ -4435,7 +4492,6 @@ mod tests {
                     cfg::Serverbound::CustomPayload(p)
                         if p.channel == horizon_protocol::payload_negotiation::CHANNEL =>
                     {
-                        use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
                         if Control::decode(&p.data).unwrap() == Control::Query {
                             server
                                 .send(
@@ -4454,13 +4510,47 @@ mod tests {
                         if p.channel == horizon_protocol::mod_list::CHANNEL =>
                     {
                         declared_mods = true;
+                        let reply = match mod_list_reply {
+                            ModListReply::Ignored => None,
+                            ModListReply::Echo => Some(p.data.clone()),
+                            ModListReply::Incompatible => {
+                                use horizon_protocol::mod_list::{Entry, Side};
+                                let mut list = horizon_protocol::mod_list::local();
+                                if let Some(first) = list.iter_mut().find(|e| e.side == Side::Both)
+                                {
+                                    first.version = if first.version == "incompatible" {
+                                        "other".into()
+                                    } else {
+                                        "incompatible".into()
+                                    };
+                                } else {
+                                    list.push(Entry {
+                                        id: "incompatible".into(),
+                                        version: "1".into(),
+                                        side: Side::Both,
+                                    });
+                                }
+                                Some(horizon_protocol::mod_list::encode(&list))
+                            }
+                        };
+                        if let Some(data) = reply {
+                            server
+                                .send(
+                                    &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                                        channel: p.channel,
+                                        data,
+                                    })
+                                    .encode(),
+                                )
+                                .unwrap();
+                        }
                     }
                     cfg::Serverbound::SelectKnownPacks(_) => break,
                     _ => {}
                 }
             }
-            assert_eq!(declared_mods, expected_mods, "{server_brand}");
-            assert_eq!(saw_offer, expected_mods, "{server_brand}");
+            assert_eq!(declared_mods, expected_mods, "{case}");
+            assert_eq!(saw_offer, expected_mods, "{case}");
             server
                 .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
                 .unwrap();
@@ -4469,10 +4559,11 @@ mod tests {
                 cfg::Serverbound::decode(id, &body).unwrap(),
                 cfg::Serverbound::FinishConfiguration(Empty)
             );
-            thread
+            let registries = thread
                 .join()
                 .unwrap()
                 .unwrap_or_else(|reason| panic!("configuration failed: {}", reason.text));
+            assert_eq!(registries.matching_mods, matching_mods, "{case}");
             drop(shared_writer);
             std::fs::remove_dir_all(root).unwrap();
         }
@@ -4785,13 +4876,21 @@ mod tests {
                 login::Serverbound::decode(id, &body).unwrap(),
                 login::Serverbound::LoginAcknowledged(_)
             ));
-            // handleLoginFinished: the brand first, then the information.
+            // handleLoginFinished: the brand, then vanilla's mod list, then the information.
             let (id, body) = server.recv().unwrap();
             assert_eq!(
                 cfg::Serverbound::decode(id, &body).unwrap(),
                 cfg::Serverbound::CustomPayload(cfg::CustomPayload {
                     channel: "minecraft:brand".into(),
                     data: b"\x07vanilla".to_vec(),
+                })
+            );
+            let (id, body) = server.recv().unwrap();
+            assert_eq!(
+                cfg::Serverbound::decode(id, &body).unwrap(),
+                cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                    channel: horizon_protocol::mod_list::VANILLA_CHANNEL.into(),
+                    data: vec![0],
                 })
             );
             let (id, body) = server.recv().unwrap();
@@ -4817,7 +4916,6 @@ mod tests {
                 continue;
             }
             if expects_offer {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control};
                 server
                     .send(
                         &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
@@ -4835,7 +4933,6 @@ mod tests {
                 )
                 .unwrap();
             if expects_offer {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
                 let (id, body) = server.recv().unwrap();
                 assert_eq!(
                     cfg::Serverbound::decode(id, &body).unwrap(),
@@ -4880,7 +4977,6 @@ mod tests {
                     cfg::Serverbound::CustomPayload(p) => {
                         assert_ne!(p.channel, "minecraft:brand");
                         if p.channel == horizon_protocol::payload_negotiation::CHANNEL {
-                            use horizon_protocol::payload_negotiation::Control;
                             // A client with no mods offers the engine's declarations.
                             let local = crate::raw_payloads::Local::capture(
                                 crate::raw_payloads::Side::Client,
@@ -6061,6 +6157,7 @@ mod tests {
         let transfer = play::Clientbound::Transfer(cfg::Transfer {
             host: "example.net".into(),
             port: 25566,
+            properties: Vec::new(),
         });
         server.send(&transfer.encode()).unwrap();
         assert!(thread.join().unwrap().is_ok());
@@ -6690,6 +6787,7 @@ mod tests {
         let transfer = play::Clientbound::Transfer(cfg::Transfer {
             host: "example.net".into(),
             port: 25566,
+            properties: Vec::new(),
         })
         .encode();
         server.send(&delimiter).unwrap();
@@ -6908,6 +7006,7 @@ mod tests {
                 &play::Clientbound::Transfer(cfg::Transfer {
                     host: "example.net".into(),
                     port: 25566,
+                    properties: Vec::new(),
                 })
                 .encode(),
             )

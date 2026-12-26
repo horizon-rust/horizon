@@ -443,6 +443,31 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn set_local_player_on_ground(&mut self, on_ground: bool);
     /// Side: client.
+    /// For a client mod: moves the local player's feet to `position` on this client only, at
+    /// once and without interpolating from where it was (for predicting a server teleport: show
+    /// the landing at once, and the server's own teleport corrects it if it differs). Velocity,
+    /// fall distance and look are left as they are. It gives no more than any client can
+    /// already send: the server stays the one that decides where the player is. Sends nothing
+    /// itself: the client's next tick reports the position to the server as it does any move (a
+    /// move that small is still reported; while the view is another entity's the report waits
+    /// for it to return), the server decides whether it accepts it, and a teleport it answers
+    /// with applies as usual. This puts the player ahead of the server, so a mod using it is a
+    /// cheat on servers that forbid it. Until the client has sent that report, a relative
+    /// teleport counts from where the player was before the move, not from the moved position
+    /// (vanilla counts from the client's own position). One that arrives after the report was
+    /// sent counts from the moved position, even if the server sent it before the report
+    /// reached it, as with any move still in flight. If a mod had already cancelled the reports
+    /// of earlier movement, the place before the move is not the one the server holds, and such
+    /// a teleport is off by that difference. When a client mod cancels this report in
+    /// `client_packet_send`, it is retried every tick until one is sent. True when the player
+    /// moved.
+    /// Refused with nothing changed (false) when there is no local player, when it is dead,
+    /// sleeping or riding, when a component is not finite, when the position is outside the
+    /// range the server accepts (x and z within 3.0E7, y within 2.0E7), more than 128 blocks
+    /// from where the player is, or in a chunk the client has not loaded.
+    #[access(WorldOnly)]
+    fn set_local_player_position(&mut self, position: [f64; 3]) -> bool;
+    /// Side: client.
     /// For a client mod: sets the local player's raw glide flag
     /// (`LivingEntity.startFallFlying`), typically from `player_tick_pre` so the tick's own
     /// glide detection sends `START_FALL_FLYING` as a jump-started glide does. Does not run
@@ -544,6 +569,25 @@ pub trait PlayersClientHost {
     /// snapshot is owned: later packets do not change one already read.
     #[access(ClientSetup)]
     fn local_advancement_progress(&self, id: &Identifier) -> Option<AdvancementProgress>;
+    /// Side: client.
+    /// The ids of the advancements this client holds, in tree order. `None`
+    /// outside a logged-in client world. The result is exactly the set of ids
+    /// `local_advancement_progress` answers `Some` for at that moment: held,
+    /// untouched, partially done, and done advancements are all listed, and
+    /// the caller filters by reading progress for each id it cares about.
+    /// Order is tree order, the order of the client's advancement tree as the
+    /// screen holds it, stable across calls while the tree does not change.
+    /// It is not sorted, and it is not grouped by tab. A logged-in client
+    /// that holds nothing yet, including before the tree arrives, returns
+    /// `Some` of an empty list, because the set of readable ids is empty
+    /// rather than unknown to the caller. The list is owned: later packets,
+    /// removals, and resets do not change a list already read, and the next
+    /// call reflects the new tree. It reads only what the server already
+    /// sent this client, sends no packet, grants or revokes nothing, and
+    /// needs no wire change, so a withheld advancement stays withheld
+    /// exactly as it does today.
+    #[access(ClientSetup)]
+    fn local_advancement_ids(&self) -> Option<Vec<Identifier>>;
     /// Side: client.
     /// Whether the local player glides with an elytra (`Player.isFallFlying`): the shared
     /// fall-flying flag, which the server owns and syncs back. False outside a logged-in client
@@ -1318,8 +1362,7 @@ pub trait PlayersBackendMut {
     /// Their recovery and lodestone compasses are not changed. The world's spawn replaces it
     /// again whenever the game sends it to them (a respawn, a change of level, `/setworldspawn`),
     /// so a mod that wants it to stay sends it again then; to point back at the spawn, send the spawn.
-    /// False for a stale or offline player, a player outside the Overworld (Horizon's client keeps
-    /// a spawn position only there) and on a client.
+    /// False for a stale or offline player and on a client.
     #[access(WorldOnly)]
     fn player_set_compass_target(&mut self, player: PlayerRef, pos: [i32; 3]) -> bool;
     /// Side: server.
@@ -2559,6 +2602,22 @@ pub trait PlayersBackendMut {
     /// client, or a player the server does not hold in place.
     #[access(WorldOnly)]
     fn player_set_sneaking(&mut self, player: PlayerRef, sneaking: bool) -> bool;
+    /// Side: server.
+    /// Says that the calling mod holds the player up on something the server doesn't know as a
+    /// block or an entity (a turning platform, a train). It counts for the rest of this server
+    /// tick and through the next, so call it every tick the player stands there. Meanwhile the
+    /// player isn't kicked for flying, the anticheat's `ground` check takes their claim of the
+    /// ground, and they don't fall: the fall distance so far is forgotten, and no move adds to it
+    /// or lands. Read `entity_fall_distance` first where the landing itself should hurt.
+    ///
+    /// It moves nobody and doesn't change `entity_on_ground`, which stays what the player's
+    /// client says (`set_local_player_on_ground` in the `local_player_moved` hook). The
+    /// anticheat's `prediction` check still compares the player's moves with their keys, and a
+    /// vehicle they drive is judged on its own. Takes fake players too. For a player the server
+    /// moves itself, without a client's reports, each call only forgets the fall so far. False
+    /// for a stale handle, a client, or a player the server does not hold in place.
+    #[access(WorldOnly)]
+    fn player_hold_up(&mut self, player: PlayerRef) -> bool;
     /// Side: server.
     /// Runs every mod's `anvil_update` listeners for `player` at `pos` with `update`'s inputs,
     /// vanilla result and starting edits, in that player's turn (`CommonHooks.onAnvilUpdate`).

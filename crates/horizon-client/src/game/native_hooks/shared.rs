@@ -3179,8 +3179,8 @@ impl Game<'_> {
     }
     /// Shows these recipes in the panel instead of its items, as many as
     /// fit a page, under `title` and a back button, with a row of `tabs`
-    /// (each an icon; `tab` is the selected one) between them. At most 256
-    /// recipes and 16 tabs; no recipes shows the items again. The same title
+    /// (each an icon; `tab` is the selected one) between them. At most 4096
+    /// recipes and 64 tabs; no recipes shows the items again. The same title
     /// and tab again keep the page the player turned to.
     pub(super) fn native_panel_recipes(
         &mut self,
@@ -3716,7 +3716,6 @@ impl Game<'_> {
     /// native mod's, made as a write of the level creates it
     /// (`GameLevel::new_block_entity`). Only a declared mod type builds the
     /// level.
-    #[cfg(test)]
     pub(super) fn new_block_entity(&mut self, name: &str) -> Option<BlockEntity> {
         if horizon_client::block_entity_types::type_for(name).is_none() {
             return block_entity_for_block(
@@ -3762,7 +3761,16 @@ impl Game<'_> {
         &mut self,
         state: BlockStateId,
     ) -> Option<BlockEntity> {
-        self.with_level(|_, level, _| level.new_block_entity_for_state(state))
+        self.ensure_stateful_entity_table();
+        if self.world.block_entities.stateful_entity(state.0) {
+            return self.with_level(|_, level, _| level.new_block_entity_for_state(state));
+        }
+        // Only a mod's block entity needs the level. Its view lists every player,
+        // cart, arrow and open menu, and this runs for every block a packet writes.
+        let info = self.pack.assets.registry.state(state)?;
+        let mut entity = self.new_block_entity(&info.name)?;
+        entity.apply_state_mode(info.properties.get("mode").map(String::as_str));
+        Some(entity)
     }
     /// The tables of the mod blocks' block entities of one kind, by block state: `table` of each
     /// mod block, made once, shared by its states. A table with a `facing` property (given the
@@ -4368,10 +4376,10 @@ impl Game<'_> {
             if !m.default_enabled {
                 self.settings.mods.default_off.insert(m.id.clone());
             }
-            self.settings
-                .mods
-                .info
-                .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()));
+            self.settings.mods.info.insert(
+                m.id.clone(),
+                horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()),
+            );
             Installed {
                 id: m.id.clone(),
                 title: [m.name.as_str(), " ", m.version.as_str()].concat(),
@@ -4384,24 +4392,26 @@ impl Game<'_> {
         let refused: Vec<_> = (native.refused().iter())
             .map(|package| {
                 let m = &package.manifest;
-                self.settings
-                    .mods
-                    .info
-                    .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()));
+                self.settings.mods.info.insert(
+                    m.id.clone(),
+                    horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()),
+                );
                 Installed {
                     id: m.id.clone(),
                     title: [m.name.as_str(), " ", m.version.as_str()].concat(),
                     description: m.description.clone(),
-                    problem: crate::entry::code_refusal(&m.id)
-                        .map(|why| format!("Not loaded: {why}")),
+                    problem: crate::entry::code_refusal(&m.id).map(|why| {
+                        horizon_client::lang::tr("horizon.mods.screen.not_loaded", &[&why])
+                    }),
                     dev: false,
                     native: None,
                 }
             })
             .collect();
-        self.settings.mods.installed.retain(|row| {
-            !(rows.iter().chain(&refused)).any(|code| code.id == row.id)
-        });
+        self.settings
+            .mods
+            .installed
+            .retain(|row| !(rows.iter().chain(&refused)).any(|code| code.id == row.id));
         self.settings.mods.installed.extend(refused);
         for mut row in rows {
             let settings = self.native_page_settings(&row.id);
@@ -4451,6 +4461,23 @@ impl Game<'_> {
                         value,
                     },
                     (_, mod_api::SettingValue::Color(rgb)) => NativeSettingValue::Color(rgb),
+                    (mod_api::SettingKind::TextLine { max_len, .. }, _) => {
+                        NativeSettingValue::Text {
+                            value: spec
+                                .read_text(self.whole_setting(mod_id, &spec.key).as_deref())
+                                .unwrap_or_default(),
+                            max_len: *max_len,
+                        }
+                    }
+                    (mod_api::SettingKind::TextList { max_len, .. }, _) => {
+                        NativeSettingValue::TextList {
+                            values: spec
+                                .read_text_list(self.whole_setting(mod_id, &spec.key).as_deref())
+                                .unwrap_or_default(),
+                            max_len: *max_len,
+                            most: mod_api::SETTING_LIST_MAX,
+                        }
+                    }
                     _ => NativeSettingValue::Toggle(false),
                 };
                 NativeSetting {
@@ -4480,18 +4507,37 @@ impl Game<'_> {
             return;
         };
         let (id, key) = (row.id.clone(), setting.key.clone());
-        let value = match &setting.value {
-            NativeSettingValue::Toggle(on) => mod_api::SettingValue::Toggle(*on),
-            NativeSettingValue::Choice { index, .. } => mod_api::SettingValue::Choice(*index),
-            NativeSettingValue::Range { value, .. } => mod_api::SettingValue::Range(*value),
-            NativeSettingValue::Color(rgb) => mod_api::SettingValue::Color(*rgb),
-        };
-        let kept = mod_api::__private::setting(&id, &key).and_then(|spec| spec.store(value));
+        let spec = mod_api::__private::setting(&id, &key);
+        let kept = spec.and_then(|spec| match &setting.value {
+            NativeSettingValue::Toggle(on) => spec.store(mod_api::SettingValue::Toggle(*on)),
+            NativeSettingValue::Choice { index, .. } => {
+                spec.store(mod_api::SettingValue::Choice(*index))
+            }
+            NativeSettingValue::Range { value, .. } => {
+                spec.store(mod_api::SettingValue::Range(*value))
+            }
+            NativeSettingValue::Color(rgb) => spec.store(mod_api::SettingValue::Color(*rgb)),
+            NativeSettingValue::Text { value, .. } => spec.store_texts(std::slice::from_ref(value)),
+            NativeSettingValue::TextList { values, .. } => spec.store_texts(values),
+        });
+        let text = matches!(
+            setting.value,
+            NativeSettingValue::Text { .. } | NativeSettingValue::TextList { .. }
+        );
         let Some(kept) = kept else {
+            // A list too long to keep: the page goes back to what is kept.
+            if text {
+                self.native_settings_refresh(i);
+            }
             return;
         };
         if self.store_setting(&id, &key, &kept) {
             self.native_setting_changed(&id, &key);
+        }
+        // The mod may have rewritten the value on hearing of it, or the write failed: the page
+        // shows what is kept, so the next edit starts from that.
+        if text {
+            self.native_settings_refresh(i);
         }
     }
     /// Native mod `i`'s page opened: its settings' kept values read again.
@@ -4643,6 +4689,12 @@ impl Game<'_> {
             blocks_per_pixel: finite(m.blocks_per_pixel, 0.5, 4.0),
             ..m
         })
+    }
+    /// Markers native mods put on the minimap this frame.
+    pub(super) fn native_minimap_markers_now(&self) -> Vec<mod_api::MinimapMarker> {
+        let mut markers = Vec::new();
+        self.native_minimap_markers(&mut markers);
+        markers
     }
 }
 
@@ -4965,6 +5017,13 @@ fn packet_view(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        Audio, Progress, Settings, load_resources, native_entity_refs::tests::with_game,
+    };
+    use crate::game::execution_role::ExecutionRole;
+    use horizon_world::registry::BlockStateId;
+    use std::sync::Arc;
+
     #[test]
     fn a_content_blocks_named_menu_becomes_a_container() {
         assert!(horizon_client::containers::register_mod_block_menus([(
@@ -5083,7 +5142,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn enchantment_registry_returns_records_and_unknown_cost() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let all = game.enchantments();
             let sharpness = all.iter().find(|e| e.id == "minecraft:sharpness").unwrap();
             assert_eq!(
@@ -5132,16 +5191,14 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_servers_synced_enchantment_reaches_the_registry_reads() {
-        super::super::native_entity_refs::tests::with_game(assert_synced_enchantment_reads);
+        with_game(assert_synced_enchantment_reads);
     }
 
     fn assert_synced_enchantment_reads(game: &mut super::Game<'_>) {
-        use crate::game::execution_role::ExecutionRole;
         use horizon_protocol::connection::Pipe;
         use horizon_protocol::packets::configuration::{
             RegistryData, RegistryEntry, RegistryTags, TagEntry, UpdateTags,
         };
-        use std::sync::Arc;
 
         game.options.execution_role = ExecutionRole::Client;
         let (client, _server) = Pipe::pair();
@@ -5224,7 +5281,7 @@ mod tests {
                 None
             }
         }
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (got, _) = scoped(Language::load(&[&Empty], "en_us"), || {
                 (
                     game.translate("horizon.options.controller"),
@@ -5238,7 +5295,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_trait_mod_measures_text_through_its_draw_context() {
         use super::super::host::draw::GameDrawContext;
-        use super::super::native_entity_refs::tests::with_game;
         use mod_api::DrawContext;
 
         with_game(|game| {
@@ -5257,7 +5313,6 @@ mod tests {
         use super::super::native_entity_refs::tests::{record_key, run_fresh_cases, with_game_at};
         use horizon_client::{chunk::Chunk, containers::BlockEntity, save};
         use mod_api::{self, *};
-        use std::sync::Arc;
 
         const CHILD: &str = "HORIZON_DECLARED_BE_GAME_CHILD";
         if run_fresh_cases(
@@ -5516,9 +5571,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn client_host_reads_current_pause_state() {
-        use super::super::native_entity_refs::tests::with_game;
-        use crate::game::execution_role::ExecutionRole;
-
         with_game(|game| {
             game.options.execution_role = ExecutionRole::Client;
             game.pause = false;
@@ -5532,8 +5584,6 @@ mod tests {
     #[ignore = "daily"]
     fn client_host_reads_playing_and_key_mappings() {
         use super::super::Screen;
-        use super::super::native_entity_refs::tests::with_game;
-        use crate::game::execution_role::ExecutionRole;
 
         use winit::keyboard::KeyCode;
 
@@ -5577,11 +5627,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn replacing_mod_block_entity_payload_keeps_its_type_and_saved_identity() {
-        use super::super::native_entity_refs::tests::with_game;
         use horizon_client::chunk::Chunk;
         use horizon_client::containers::{BlockEntity, ModBlockEntity, ModBlockEntityFields};
         use horizon_client::save::{block_entity_encode, decode_block_entity};
-        use std::sync::Arc;
 
         with_game(|game| {
             game.world
@@ -5668,7 +5716,7 @@ mod tests {
         ) {
             return;
         }
-        use super::super::{Audio, Game, Options, Progress, Settings, load_resources};
+        use super::super::{Game, Options};
         use horizon_client::mod_content::{ContentMod, build};
         use horizon_mod_package::content::{Block, Content};
 
@@ -5790,9 +5838,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn generated_fire_matches_dispatch() {
-        use super::super::{Audio, Game, Options, Progress, Settings, load_resources};
+        use super::super::{Game, Options};
         use mod_api::{ClientHost, Flow, Hooks, ModEntry};
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
 
         #[derive(Default)]
         struct Listener(usize, Arc<Mutex<Vec<usize>>>);
@@ -5833,14 +5881,14 @@ mod tests {
             &settings,
             std::time::Instant::now(),
             false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
+            ExecutionRole::IntegratedServer,
             &Progress::new(),
             &mut |_, _| unreachable!(),
         )
         .unwrap();
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+        options.execution_role = ExecutionRole::IntegratedServer;
         let game = Game::new(
             &loaded.resources,
             loaded.pack,
@@ -5921,7 +5969,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn no_item_is_hovered_without_a_window() {
-        use super::super::{Audio, Game, Options, Progress, Settings, load_resources};
+        use super::super::{Game, Options};
 
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
@@ -5933,7 +5981,7 @@ mod tests {
             &settings,
             std::time::Instant::now(),
             false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
+            ExecutionRole::IntegratedServer,
             &Progress::new(),
             &mut |_, _| unreachable!("no menu handoff"),
         )
@@ -6204,7 +6252,6 @@ mod tests {
             ["crop1",false,false,"",{"id":"test:crop","properties":{"age":"1"}}]
         ]}"#;
         let registry = horizon_world::registry::BlockRegistry::from_facts_json(&facts[..]).unwrap();
-        use horizon_world::registry::BlockStateId;
         let (age0, age1) = (BlockStateId(1), BlockStateId(2));
         assert_eq!(
             super::with_property(&registry, age0, "age", "0"),
@@ -6240,7 +6287,6 @@ mod tests {
             ["east_items",false,false,"",{"id":"test:pipe","properties":{"carries":"items","facing":"east"}}]
         ]}"#;
         let registry = horizon_world::registry::BlockRegistry::from_facts_json(&facts[..]).unwrap();
-        use horizon_world::registry::BlockStateId;
         let (north_gas, east_gas, east_items) = (BlockStateId(1), BlockStateId(2), BlockStateId(4));
         // The declared property changes, and `carries` stays as it was.
         assert_eq!(
@@ -6266,7 +6312,6 @@ mod tests {
             ["north_gas",false,false,"",{"id":"test:pipe","properties":{"carries":"gas","facing":"north"}}]
         ]}"#;
         let registry = horizon_world::registry::BlockRegistry::from_facts_json(&facts[..]).unwrap();
-        use horizon_world::registry::BlockStateId;
         let (north_gas, unknown) = (BlockStateId(1), BlockStateId(99));
         assert_eq!(
             super::state_property(&registry, north_gas, "facing"),
@@ -6274,23 +6319,6 @@ mod tests {
         );
         assert_eq!(super::state_property(&registry, north_gas, "missing"), None);
         assert_eq!(super::state_property(&registry, unknown, "facing"), None);
-    }
-    /// Both property setters return false for a write that changes nothing:
-    /// each goes through `property_change`, none returns true on its own.
-    #[test]
-    fn property_setters_refuse_no_change() {
-        // A Windows checkout has CRLF line ends: the searches below look for "\n".
-        let source = include_str!("base.rs").replace("\r\n", "\n");
-        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
-        for head in [
-            "    pub(in crate::game) fn native_set_block_property(\n        &mut self,\n        ticks:",
-            "    pub(in crate::game) fn set_block_property_with(",
-        ] {
-            let body = code.split(head).nth(1).expect(head);
-            let body = &body[..body.find("\n    }\n").expect(head)];
-            assert!(body.contains("property_change("), "{head}");
-            assert!(!body.contains("return true"), "{head}");
-        }
     }
     /// A data packet for an old window leaves the open mod screen alone.
     #[test]

@@ -77,6 +77,13 @@ def is_int(value):
     return type(value) is int
 
 
+def is_catalog_pack_format(value):
+    if is_int(value):
+        return value == 121
+    return (isinstance(value, list) and len(value) == 2
+            and all(is_int(part) for part in value) and value == [121, 0])
+
+
 def check_settings(obj, where, errors):
     if not isinstance(obj, dict):
         errors.append(where + ": not an object")
@@ -97,6 +104,8 @@ def check_settings(obj, where, errors):
             errors.append(where + ": noise min_y/height out of range: " + repr(noise))
         elif noise["min_y"] + noise["height"] > 320:
             errors.append(where + ": noise top above y=320: " + repr(noise))
+        elif noise["min_y"] % 16 or noise["height"] % 16:
+            errors.append(where + ": noise min_y and height must be multiples of 16: " + repr(noise))
     for key in ("default_block", "default_fluid", "material_rule"):
         value = obj.get(key)
         if not isinstance(value, str) or ":" not in value:
@@ -199,7 +208,7 @@ def validate_pack(pack_dir):
                 errors.append(name + ": pack.mcmeta must carry a pack object")
                 pack = {}
             for bound in ("min_format", "max_format"):
-                if pack.get(bound) not in (121, [121, 0]):
+                if not is_catalog_pack_format(pack.get(bound)):
                     errors.append(name + ": pack." + bound + " must be 121, got " + repr(pack.get(bound)))
             if name not in str(pack.get("description", "")):
                 errors.append(name + ": pack description must name the pack")
@@ -289,8 +298,18 @@ def self_test(root):
     mutations = [
         ("pack_mcmeta_format", "summit_peaks",
          lambda d: _mutate(d / "pack.mcmeta", lambda o: o["pack"].__setitem__("min_format", 99))),
+        ("pack_mcmeta_float_format", "summit_peaks",
+         lambda d: _mutate(d / "pack.mcmeta", lambda o: o["pack"].__setitem__("min_format", 121.0))),
+        ("pack_mcmeta_boolean_format_component", "summit_peaks",
+         lambda d: _mutate(d / "pack.mcmeta", lambda o: o["pack"].__setitem__("max_format", [121, False]))),
         ("drowned_sea_level", "drowned_ridges",
          lambda d: _mutate(d / settings("drowned_ridges"), lambda o: o.__setitem__("sea_level", 63))),
+        ("drowned_noise_height_alignment", "drowned_ridges",
+         lambda d: _mutate(d / settings("drowned_ridges"),
+                            lambda o: o["noise"].__setitem__("height", 383))),
+        ("drowned_noise_minimum_alignment", "drowned_ridges",
+         lambda d: _mutate(d / settings("drowned_ridges"),
+                            lambda o: o["noise"].update(min_y=-63, height=368))),
         ("drowned_aquifers", "drowned_ridges",
          lambda d: _mutate(d / settings("drowned_ridges"), lambda o: o.__setitem__("aquifers", {}))),
         ("settings_null_router", "summit_peaks",
