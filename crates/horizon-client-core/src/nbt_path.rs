@@ -369,7 +369,9 @@ impl NbtPath {
         if let Some(e) = error {
             return Err(e);
         }
-        if !found {
+        // getOrCreateParents rejects missing parents, but getOrCreate can
+        // return an empty selection at the final node (zero changes).
+        if !found && from + 1 < self.nodes.len() {
             return Err(self.not_found(from));
         }
         Ok(())
@@ -1003,6 +1005,17 @@ mod tests {
         assert_eq!(path("l[{k:1}]").remove(&mut root), 2);
         assert_eq!(crate::snbt::to_snbt(&root), "{l:[{k:2}]}");
         assert_eq!(path("l[]").remove(&mut root), 1);
+    }
+
+    #[test]
+    fn insert_distinguishes_an_empty_destination_from_a_missing_parent() {
+        let mut root = tag("{}");
+        let value = [tag("[I;1,2]")];
+        assert_eq!(path("fz.a[0]").insert(0, &mut root, &value).unwrap(), 0);
+        assert!(matches!(
+            path("fz.a[0].b").insert(0, &mut root, &value),
+            Err(CollectionError::Path(e)) if e.args == ["fz.a[0]"]
+        ));
     }
 
     #[test]
