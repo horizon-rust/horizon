@@ -1334,7 +1334,7 @@ pub struct Scene<'a> {
     /// Changes on every atlas/resource reload, even if sprite rectangles do not.
     pub atlas_revision: u64,
     pub nether: bool,
-    /// Chest lid openness (`ChestLidController.getOpenNess`) at a position.
+    /// Stored chest lid openness (`ChestLidController.getOpenNess`) at a position.
     pub lid: &'a dyn Fn([i32; 3]) -> f32,
     /// Sign block-entity data at a position.
     pub sign: &'a dyn Fn([i32; 3]) -> Option<&'a SignData>,
@@ -2111,21 +2111,9 @@ impl BlockEntityRenderer {
                     hi.x += f64::from(offset[0].max(0));
                     hi.z += f64::from(offset[2].max(0));
                 }
-                let is_open = chest_openness.map_or_else(
-                    || {
-                        (scene.lid)(pos) != 0.0
-                            || double_with.is_some_and(|offset| {
-                                let other = [
-                                    pos[0].saturating_add(offset[0]),
-                                    pos[1].saturating_add(offset[1]),
-                                    pos[2].saturating_add(offset[2]),
-                                ];
-                                (scene.lid)(other) != 0.0
-                            })
-                    },
-                    |(open, _)| open != 0.0,
-                );
-                if is_open {
+                let (open, _) =
+                    chest_openness.unwrap_or_else(|| self.drawn_chest_openness(scene, pos, kind));
+                if open != 0.0 {
                     // The lid pivots up from the rear edge. Its longest corner
                     // rises by less than one block in the fully open pose.
                     hi.y += 0.8;
@@ -2275,14 +2263,8 @@ impl BlockEntityRenderer {
         }
         match kind {
             Kind::Chest { .. } => {
-                let (open, other) = chest_openness.unwrap_or_else(|| {
-                    self.chest_openness(
-                        pos,
-                        kind,
-                        &|p| scene.world.block(p[0], p[1], p[2]).0,
-                        scene.lid,
-                    )
-                });
+                let (open, other) =
+                    chest_openness.unwrap_or_else(|| self.drawn_chest_openness(scene, pos, kind));
                 if open != 0.0 {
                     return false;
                 }
@@ -2771,15 +2753,8 @@ impl BlockEntityRenderer {
                     break 'draw;
                 }
                 let current_section_revision = active_section_revision.unwrap_or_default();
-                let chest_openness =
-                    (options.chests && matches!(kind, Kind::Chest { .. })).then(|| {
-                        self.chest_openness(
-                            pos,
-                            kind,
-                            &|p| scene.world.block(p[0], p[1], p[2]).0,
-                            scene.lid,
-                        )
-                    });
+                let chest_openness = (options.chests && matches!(kind, Kind::Chest { .. }))
+                    .then(|| self.drawn_chest_openness(scene, pos, kind));
                 if cache_only && section_revision.is_some() && active_section_revision.is_none() {
                     break 'draw;
                 }
@@ -3180,14 +3155,8 @@ impl BlockEntityRenderer {
                 part,
                 ..
             } if options.chests => {
-                let (open, other) = chest_openness.unwrap_or_else(|| {
-                    self.chest_openness(
-                        pos,
-                        kind,
-                        &|p| scene.world.block(p[0], p[1], p[2]).0,
-                        scene.lid,
-                    )
-                });
+                let (open, other) =
+                    chest_openness.unwrap_or_else(|| self.drawn_chest_openness(scene, pos, kind));
                 if open != 0.0 {
                     return None;
                 }
@@ -3482,6 +3451,21 @@ impl BlockEntityRenderer {
     ) -> (f32, Option<[i32; 3]>) {
         self.chest_openness(pos, self.kind(state), block_at, lid)
     }
+    fn drawn_chest_openness(
+        &self,
+        scene: &Scene,
+        pos: [i32; 3],
+        kind: &Kind,
+    ) -> (f32, Option<[i32; 3]>) {
+        // A ghost lid is closed. A real half still uses its server pair's events, even if
+        // a ghost covers the half that received the event.
+        let lid = if scene.world.ghost_at(pos).is_some() {
+            &|_| 0.0
+        } else {
+            scene.lid
+        };
+        self.chest_openness(pos, kind, &|p| scene.world.block(p[0], p[1], p[2]).0, lid)
+    }
     fn chest_openness(
         &self,
         pos: [i32; 3],
@@ -3711,12 +3695,7 @@ impl BlockEntityRenderer {
                 let Some(model) = shapes.models.get(key) else {
                     return;
                 };
-                let (open, other) = self.chest_openness(
-                    pos,
-                    kind,
-                    &|p| scene.world.block(p[0], p[1], p[2]).0,
-                    scene.lid,
-                );
+                let (open, other) = self.drawn_chest_openness(scene, pos, kind);
                 // BrightnessCombiner: the brighter of both halves, per channel.
                 let mut packed = packed;
                 if let Some(other) = other {

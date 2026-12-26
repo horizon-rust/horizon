@@ -256,7 +256,30 @@ HUD layer registered below `minecraft:crosshair`. The block, water and fire over
 Lower `strength` (0 to 1) to fade a part, or cancel the hook to leave it out. The player's options and the status effect
 stay, and a nether portal still spins the view as strongly as the portal is.
 
-Horizon does not draw the swirl yet, so fading or cancelling `Overlay` has no visible effect until it does.
+## Drawing a different block
+
+`ClientHost::client_set_block(pos, state)` draws `state` where the server has another block, for this
+client only (a ghost block), and `client_reset_block(pos)` draws the server's block again. Only the
+picture changes:
+
+| Shows the ghost | Keeps the server's block |
+| --- | --- |
+| The terrain, with its neighbours' culled faces, ambient occlusion and connected textures, in every renderer (shader packs, their shadows and ray tracing too) | Collision, movement, raycasts, the crosshair and the block outline |
+| The model a chest, sign, bed, banner or head draws, without data: closed, blank, plain | Block reads by mods, predicted places and breaks, block entities and what they draw beside their block (a campfire's food, a beacon's beam) |
+| What is hidden behind blocks: caves, entities and particles | The world's light, rain, maps, far terrain and the terrain kept on disk |
+| | Particles, sounds, breaking cracks, entity shadows and the view from inside a block |
+
+A ghost changes nothing about the world's light: a ghost torch lights no blocks, though a shader pack or
+ray tracing that finds its own light sources finds it. One that lets light through where the server's
+block does not (air over stone) is drawn with the light around the hole falling in, so the faces it
+uncovers are not black.
+
+The server has the last word: its next update at the position ends the ghost, even one that repeats the
+block or a piston it moves there, and so do the player's own place or break there, the column being sent again or unloaded, and a
+login, respawn or change of level. Set it again from `client_block_changed` or `client_chunk_load` to
+keep it. Both calls return `false` when nothing was done: `client_set_block` without a server
+connection, for a position that is not loaded or a state the client does not know, `client_reset_block`
+where there is no ghost.
 
 ## Skipping or changing the totem animation
 

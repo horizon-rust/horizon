@@ -36,10 +36,7 @@ impl Game<'_> {
         };
         // A STOP too early for a break is judged as well: that is a fast-breaking client's.
         let ac_events = match decision {
-            StopDig::Break | StopDig::Delay(_) => {
-                let broke = decision == StopDig::Break;
-                host.hub.anticheat_dig_stop(conn, pos, per_tick, broke)
-            }
+            StopDig::Break | StopDig::Delay(_) => host.hub.anticheat_dig_stop(conn, pos, per_tick),
             StopDig::Other | StopDig::Gone => Vec::new(),
         };
         match decision {
@@ -93,6 +90,7 @@ impl Game<'_> {
                     let _ = self.as_guest(conn, |g| {
                         let _ = g.break_block(pos);
                     });
+                    self.guest_dug_out(conn, pos, state, false);
                 }
             }
         }
@@ -102,7 +100,29 @@ impl Game<'_> {
     /// (`destroyBlockProgress(id, pos, -1)`).
     pub(super) fn guest_destroy(&mut self, conn: u32, pos: [i32; 3]) {
         if let Some(gi) = self.guest_index(conn) {
+            let before = self.world.block(pos[0], pos[1], pos[2]);
             let _ = self.guest_destroy_at(gi, conn, pos);
+            self.guest_dug_out(conn, pos, before, false);
+        }
+    }
+
+    /// Tells the anticheat that the digging of `conn` removed the block `before` at `pos`; not
+    /// when a mod or a rule kept it. `at_once`: its START alone broke it.
+    pub(super) fn guest_dug_out(
+        &mut self,
+        conn: u32,
+        pos: [i32; 3],
+        before: BlockStateId,
+        at_once: bool,
+    ) {
+        if self.res.facts().is_air(before) || self.world.block(pos[0], pos[1], pos[2]) == before {
+            return;
+        }
+        let Some(host) = self.lan.as_mut() else {
+            return;
+        };
+        for event in host.hub.anticheat_block_broken(conn, at_once) {
+            self.lan_log_event(event);
         }
     }
 

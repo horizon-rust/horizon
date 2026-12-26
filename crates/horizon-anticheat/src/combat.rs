@@ -459,6 +459,66 @@ pub fn check_reach_with_attr(
     })
 }
 
+/// The way up and down since the ground last held the player, for `criticals`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hop {
+    at: Option<HopAt>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HopAt {
+    /// Where the ground was, and the client tick it was first claimed on.
+    ground: f64,
+    since: u64,
+    /// How far above it the player rose, and where they are.
+    rise: f64,
+    y: f64,
+    in_air: bool,
+}
+
+impl Hop {
+    /// A move to height `y` (none: only turned), claiming the ground or not, in client tick `tick`.
+    pub fn moved(&mut self, y: Option<f64>, on_ground: bool, tick: u64) {
+        let Some(y) = y.or(self.at.map(|at| at.y)) else {
+            return;
+        };
+        if on_ground {
+            let since = (self.at)
+                .filter(|at| !at.in_air)
+                .map_or(tick, |at| at.since);
+            self.at = Some(HopAt {
+                ground: y,
+                since,
+                rise: 0.0,
+                y,
+                in_air: false,
+            });
+        } else if let Some(at) = &mut self.at {
+            // Off the ground the tick after it was met: thrown up by it (slime, a bed).
+            if !at.in_air && tick.saturating_sub(at.since) < 2 {
+                self.at = None;
+                return;
+            }
+            (at.in_air, at.y) = (true, y);
+            at.rise = at.rise.max(y - at.ground);
+        }
+    }
+
+    /// The player was moved by something else than their legs: nothing is known until they land.
+    pub fn forget(&mut self) {
+        self.at = None;
+    }
+
+    /// How far the player rose, when they fell again from less than `max_hop` and are not below
+    /// the ground they left: the hop a client makes up to have its hit called critical. Vanilla's
+    /// jump rises 0.42 in its first tick, and a player who walks off an edge doesn't rise.
+    pub fn faked(&self, max_hop: f64) -> Option<f64> {
+        let at = self.at.filter(|at| at.in_air)?;
+        let fell = at.y < at.ground + at.rise;
+        (at.rise > 0.0 && at.rise < max_hop && fell && at.y >= at.ground).then_some(at.rise)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +672,54 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn only_a_hop_too_low_for_a_jump_is_a_faked_critical() {
+        // On the ground for two ticks before the moves.
+        let faked = |moves: &[(f64, bool)]| {
+            let mut hop = Hop::default();
+            hop.moved(Some(moves[0].0), moves[0].1, 1);
+            for (tick, &(y, on_ground)) in moves.iter().enumerate() {
+                hop.moved(Some(y), on_ground, tick as u64 + 2);
+            }
+            hop.faked(0.2)
+        };
+        let ground = (64.0, true);
+        assert_eq!(
+            faked(&[ground, (64.0625, false), (64.0, false)]),
+            Some(0.0625)
+        );
+        assert!(
+            faked(&[
+                ground,
+                (64.11, false),
+                (64.1100013579, false),
+                (64.0000013579, false)
+            ])
+            .is_some()
+        );
+        // A jump, on its way down, and the tick it lands in.
+        let jump = [
+            64.42, 64.75, 65.0, 65.17, 65.25, 65.25, 65.18, 65.02, 64.8, 64.4, 64.02,
+        ];
+        let mut moves = vec![ground];
+        for y in jump {
+            moves.push((y, false));
+            assert_eq!(faked(&moves), None, "{y}");
+        }
+        moves.push(ground);
+        assert_eq!(faked(&moves), None);
+        // Under a ceiling two blocks up, off an edge, and with the ground never seen.
+        assert_eq!(faked(&[ground, (64.2, false), (64.12, false)]), None);
+        assert_eq!(faked(&[ground, (63.92, false), (63.76, false)]), None);
+        assert_eq!(faked(&[(64.0625, false), (64.0, false)]), None);
+        // The last bounces on slime: up again the tick after each landing.
+        let mut hop = Hop::default();
+        let bounce = [(64.3, false), (64.0, true), (64.09, false), (64.02, false)];
+        for (tick, (y, on_ground)) in bounce.into_iter().enumerate() {
+            hop.moved(Some(y), on_ground, tick as u64);
+        }
+        assert_eq!(hop.faked(0.2), None);
     }
 }

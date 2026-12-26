@@ -1,6 +1,7 @@
 //! `/item` (ItemCommands) and `if items`/`if slots`: addressing the item
 //! slots of the player, mobs, armor stands, item frames and containers.
-use super::{Arg, Context, Game, R, Target, err};
+use super::{Arg, Context, Game, R, Target, compute::ComputeContext, err};
+use crate::game::mount_menu;
 use horizon_client::{
     command::{
         CommandError,
@@ -9,6 +10,7 @@ use horizon_client::{
     containers::{BlockEntity, HOPPER_SLOTS},
     furnace::FurnaceCooking,
     items::ItemStack,
+    mobs::equine,
     scoreboard_cmd::{Holder, Tracker},
     text::Text,
 };
@@ -34,11 +36,17 @@ pub(in crate::game) enum Slot {
     Ender(usize),
     /// A mob's equipment by name (`mainhand`, `offhand`, `head`, ...).
     Mob(u32, &'static str),
+    /// Whether a donkey, mule or llama wears its chest (`horse.chest`).
+    MountChest(u32),
+    /// A slot of that chest (`horse.N`).
+    Mount(u32, usize),
     /// An armor stand's equipment (`EquipmentSlot` ordinal).
     Stand(u32, usize),
     /// The ender dragon's equipment (`EquipmentSlot` ordinal).
     Dragon(u32, usize),
     Frame(u32),
+    /// An item display's item: `ItemDisplay.getSlot(0)`.
+    Display(u32),
     /// A dropped item's stack: `ItemEntity.getSlot(0)`, the `contents` slot.
     Item(u32),
     /// A chest or hopper minecart's slot (`ContainerEntity.getChestVehicleSlot`).
@@ -54,8 +62,14 @@ pub(in crate::game) enum Slot {
 }
 struct SlotCandidate {
     slot: Slot,
-    filters: Vec<serde_json::Value>,
-    limit: usize,
+    /// The transforms around the slot, outermost first.
+    checks: Vec<SlotCheck>,
+}
+#[derive(Clone)]
+enum SlotCheck {
+    Filter(serde_json::Value),
+    /// How many more slots one `limit_slots` takes from this owner.
+    Limit(std::rc::Rc<std::cell::Cell<usize>>),
 }
 /// Whose slots a command addresses.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +122,19 @@ fn mob_slot(name: &str) -> Option<usize> {
         "saddle" => 7,
         _ => return None,
     })
+}
+
+/// `AbstractChestedHorse.getSlot` (499, the chest itself) and
+/// `AbstractHorse.getSlot` (500 and up, below the inventory's `size`): whether
+/// `name` reaches the chest, and the inventory slots it reaches.
+fn mount_slots(name: &str, size: usize) -> (bool, Vec<usize>) {
+    let ids = slot_range_ids(name).unwrap_or_default();
+    let slots = ids
+        .iter()
+        .filter_map(|id| usize::try_from(id - 500).ok())
+        .filter(|&i| i < size)
+        .collect();
+    (ids.contains(&499), slots)
 }
 
 /// The player's slot names and the inventory index each addresses.
@@ -252,6 +279,17 @@ impl Game<'_> {
                         add(Slot::Mob(*id, key));
                     }
                 }
+                if let Some(m) = self.mobs.iter().find(|m| m.id == *id)
+                    && equine::is_chested(m.species())
+                {
+                    let (chest, slots) = mount_slots(name, mount_menu::mount_columns(m) * 3);
+                    if chest {
+                        add(Slot::MountChest(*id));
+                    }
+                    for i in slots {
+                        add(Slot::Mount(*id, i));
+                    }
+                }
             }
             // A stand and the dragon hold the shared `Equipment`: every slot.
             // Vanilla range order (SlotRanges): weapon.mainhand/offhand,
@@ -292,6 +330,15 @@ impl Game<'_> {
             Owner::Entity(Target::Frame(id)) => {
                 if container_slots(name, 1).next().is_some() {
                     add(Slot::Frame(*id));
+                }
+            }
+            // `ItemDisplay.getSlot(0)`.
+            Owner::Entity(Target::Other(id)) => {
+                let mut others = self.others.iter();
+                if others.any(|o| o.id == *id && o.kind == "minecraft:item_display")
+                    && container_slots(name, 1).next().is_some()
+                {
+                    add(Slot::Display(*id));
                 }
             }
             // `ItemEntity.getSlot(0)`: `contents`, `container.0` and `hotbar.0`
@@ -400,9 +447,8 @@ impl Game<'_> {
         self.loot_item_filter(filter, &stack)
     }
     /// `SlotCollection.modifySlots` / `replaceSlotItems`: filters inspect the
-    /// live stack when visited. Limits share the command's TrackingSelector
-    /// count across owners and group terms, and count selected empty slots
-    /// only for replacement (not modification).
+    /// live stack when visited. Each `limit_slots` counts anew for every owner
+    /// (`SlotCollection.Limited` makes its own `LimitingSelector`).
     fn command_slot_candidates(&mut self, owner: &Owner, raw: &str) -> R<Vec<SlotCandidate>> {
         if let Owner::Block(p) = owner
             && self.block_container_size(*p).is_none()
@@ -414,7 +460,7 @@ impl Game<'_> {
         }
         if let Some(source) = self.resolved_slot_source(raw)? {
             let mut out = Vec::new();
-            self.slot_candidates(owner, &source, &[], usize::MAX, &mut out);
+            self.slot_candidates(owner, &source, &[], &mut out);
             Ok(out)
         } else {
             Ok(self
@@ -422,25 +468,23 @@ impl Game<'_> {
                 .into_iter()
                 .map(|slot| SlotCandidate {
                     slot,
-                    filters: Vec::new(),
-                    limit: usize::MAX,
+                    checks: Vec::new(),
                 })
                 .collect())
         }
     }
     /// `CompositeSlotSource.provide` and `TransformedSlotSource.provide`:
-    /// carry each leaf's filters and selection bound into live writes.
+    /// carry each leaf's filters and limits into live writes.
     fn slot_candidates(
         &mut self,
         owner: &Owner,
         source: &serde_json::Value,
-        filters: &[serde_json::Value],
-        limit: usize,
+        checks: &[SlotCheck],
         out: &mut Vec<SlotCandidate>,
     ) {
         if let Some(terms) = source.as_array() {
             for term in terms {
-                self.slot_candidates(owner, term, filters, limit, out);
+                self.slot_candidates(owner, term, checks, out);
             }
             return;
         }
@@ -449,7 +493,7 @@ impl Game<'_> {
             "group" => {
                 if let Some(terms) = source["terms"].as_array() {
                     for term in terms {
-                        self.slot_candidates(owner, term, filters, limit, out);
+                        self.slot_candidates(owner, term, checks, out);
                     }
                 }
             }
@@ -460,8 +504,7 @@ impl Game<'_> {
                 for slot in self.slots_named(&owner, source["slots"].as_str().unwrap_or_default()) {
                     out.push(SlotCandidate {
                         slot,
-                        filters: filters.to_vec(),
-                        limit,
+                        checks: checks.to_vec(),
                     });
                 }
             }
@@ -470,43 +513,40 @@ impl Game<'_> {
                     for parent in self.inline_slots(owner, &source["slot_source"]) {
                         out.push(SlotCandidate {
                             slot: Slot::Contents(Box::new(parent), component),
-                            filters: filters.to_vec(),
-                            limit,
+                            checks: checks.to_vec(),
                         });
                     }
                 }
             }
             "filtered" => {
-                let mut filters = filters.to_vec();
-                filters.push(source["item_filter"].clone());
-                self.slot_candidates(owner, &source["slot_source"], &filters, limit, out);
+                let mut checks = checks.to_vec();
+                checks.push(SlotCheck::Filter(source["item_filter"].clone()));
+                self.slot_candidates(owner, &source["slot_source"], &checks, out);
             }
-            "limit_slots" => self.slot_candidates(
-                owner,
-                &source["slot_source"],
-                filters,
-                limit.min(slot_sources::limit(source)),
-                out,
-            ),
+            "limit_slots" => {
+                let mut checks = checks.to_vec();
+                let left = std::cell::Cell::new(slot_sources::limit(source));
+                checks.push(SlotCheck::Limit(left.into()));
+                self.slot_candidates(owner, &source["slot_source"], &checks, out);
+            }
             _ => {}
         }
     }
-    /// `SlotSelector.TrackingSelector.trySelectSlot`: count only slots that
-    /// pass the predicate, before attempting the setter.
+    /// `SlotSelector.trySelectSlot`: the innermost transform decides first, so a
+    /// limit counts what the transforms inside it let through, before the setter.
     fn select_slot(
         &mut self,
         candidate: &SlotCandidate,
         selected: &mut usize,
-        nonempty: bool,
+        mut filter: impl FnMut(&mut Self, &serde_json::Value) -> bool,
     ) -> bool {
-        if *selected >= candidate.limit
-            || (nonempty && self.slot_get(&candidate.slot).is_none())
-            || !candidate
-                .filters
-                .iter()
-                .all(|f| self.slot_filter(&candidate.slot, f))
-        {
-            return false;
+        for check in candidate.checks.iter().rev() {
+            match check {
+                SlotCheck::Filter(f) if !filter(self, f) => return false,
+                SlotCheck::Filter(_) => {}
+                SlotCheck::Limit(left) if left.get() == 0 => return false,
+                SlotCheck::Limit(left) => left.set(left.get() - 1),
+            }
         }
         *selected += 1;
         true
@@ -531,6 +571,16 @@ impl Game<'_> {
                 let m = self.mobs.iter().find(|m| m.id == *id)?;
                 m.equipment_stacks()[mob_slot(key)?].clone()
             }
+            Slot::MountChest(id) => self
+                .mobs
+                .iter()
+                .find(|m| m.id == *id)?
+                .extra
+                .chested
+                .then(|| ItemStack::new("minecraft:chest", 1)),
+            Slot::Mount(id, i) => self
+                .edit_entity_slots(*id, |slots, _| slots.get(*i).cloned().flatten())
+                .flatten(),
             Slot::Stand(id, i) => self
                 .armor_stands
                 .iter()
@@ -546,6 +596,12 @@ impl Game<'_> {
                 .filter(|s| &*s.item != "minecraft:air" && s.count > 0),
             Slot::Dragon(id, i) => self.dragon.get(*id)?.equipment.get(*i).cloned(),
             Slot::Frame(id) => self.item_frames.iter().find(|f| f.id == *id)?.item.clone(),
+            Slot::Display(id) => {
+                let item = self.persist.raw.get(id)?.get("item")?;
+                horizon_client::lan::provenance::maybe_disk_codec(self.provenance_on(), || {
+                    horizon_client::save::item_from_nbt(item)
+                })
+            }
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| slots.get(*i).cloned().flatten())
                 .flatten(),
@@ -1017,6 +1073,39 @@ impl Game<'_> {
                 }
                 changed
             }
+            // `AbstractChestedHorse.getSlot`'s access: empty takes the chest
+            // off with what it holds, a chest puts an empty one on.
+            Slot::MountChest(id) => {
+                let chested = match &stack {
+                    None => false,
+                    Some(s) if &*s.item == "minecraft:chest" => true,
+                    Some(_) => return false,
+                };
+                let Some(m) = self.mobs.iter_mut().find(|m| m.id == *id) else {
+                    return false;
+                };
+                if m.extra.chested != chested {
+                    m.extra.chested = chested;
+                    // createInventory: open menus of the old one close.
+                    m.extra.items.clear();
+                    self.invalidate_mount_windows(*id);
+                    self.mount_menu_written(*id, true);
+                }
+                true
+            }
+            Slot::Mount(id, i) => {
+                let set = self
+                    .edit_entity_slots(*id, |slots, _| match slots.get_mut(*i) {
+                        Some(slot) => {
+                            *slot = stack;
+                            true
+                        }
+                        None => false,
+                    })
+                    .unwrap_or(false);
+                self.mount_menu_written(*id, false);
+                set
+            }
             Slot::Stand(id, i) => {
                 // LivingEntity.onEquipItem: all stand slots emit; the new
                 // stack's EQUIPPABLE presence chooses equip versus unequip.
@@ -1081,6 +1170,28 @@ impl Game<'_> {
                 }
                 None => false,
             },
+            // `ItemDisplay.setItemStack`: the display is kept as the compound it saves.
+            Slot::Display(id) => {
+                let tag = self.persist.raw.entry(*id);
+                let Tag::Compound(saved) = tag.or_insert_with(|| Tag::Compound(Default::default()))
+                else {
+                    return false;
+                };
+                match stack {
+                    Some(stack) => {
+                        // The stack keeps its id here; `write_display_nbt` leaves it out of `/data get`.
+                        let item = horizon_client::lan::provenance::maybe_disk_codec(
+                            stack.stack_id.is_tracked(),
+                            || horizon_client::save::item_to_nbt(&stack),
+                        );
+                        saved.insert("item".into(), item);
+                    }
+                    None => {
+                        saved.remove(&"item".into());
+                    }
+                }
+                true
+            }
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| match slots.get_mut(*i) {
                     Some(slot) => {
@@ -1301,24 +1412,11 @@ impl Game<'_> {
         origin: [f64; 3],
         depth: u32,
     ) -> Option<ItemStack> {
-        use horizon_core::random::RandomSource;
+        use horizon_core::{identifier::full, random::RandomSource};
         use serde_json::Value;
         if depth > 16 {
             return stack;
         }
-        let int = |v: &Value, rng: &mut horizon_core::random::LegacyRandom| -> i32 {
-            if let Some(n) = v.as_f64() {
-                return n as i32;
-            }
-            let min = v["min"].as_f64().unwrap_or(0.) as i32;
-            let max = v["max"].as_f64().unwrap_or(0.) as i32;
-            match v["type"].as_str().unwrap_or("minecraft:constant") {
-                "minecraft:uniform" | "uniform" => rng
-                    .next_int_between_inclusive(min, max.max(min))
-                    .unwrap_or(min),
-                _ => v["value"].as_f64().unwrap_or(0.) as i32,
-            }
-        };
         let m = modifier.json;
         match m {
             Value::Array(_) => modifier.elements().fold(stack, |s, f| {
@@ -1345,8 +1443,8 @@ impl Game<'_> {
                 {
                     return Some(stack);
                 }
-                match m["type"].as_str().unwrap_or("") {
-                    "minecraft:sequence" | "sequence" => {
+                match &*full(m["type"].as_str().unwrap_or("")) {
+                    "minecraft:sequence" => {
                         #[allow(clippy::manual_try_fold)]
                         return modifier
                             .field("functions")
@@ -1364,7 +1462,15 @@ impl Game<'_> {
                         }
                     }
                     "minecraft:set_count" => {
-                        let n = int(&m["count"], rng);
+                        let Some(n) = horizon_items::items::int_provider_with(
+                            &m["count"],
+                            rng,
+                            |condition| self.conditions_hold(condition, this, origin),
+                        ) else {
+                            // Preserve the source stack when an invalid inline provider reaches
+                            // this command path instead of clearing it as a zero count.
+                            return Some(stack);
+                        };
                         let base = if m["add"].as_bool() == Some(true) {
                             stack.count as i32
                         } else {
@@ -1378,14 +1484,25 @@ impl Game<'_> {
                         stack.count = (base + n).clamp(0, max as i32) as u32;
                     }
                     "minecraft:limit_count" => {
-                        let min = m["limit"]["min"].as_i64().or(m["limit"].as_i64());
-                        let max = m["limit"]["max"].as_i64().or(m["limit"].as_i64());
-                        if let Some(min) = min {
-                            stack.count = stack.count.max(min as u32);
+                        let mut known = true;
+                        let count = horizon_world::loot::limited_count(
+                            &m["limit"],
+                            stack.count as i32,
+                            |bound| {
+                                horizon_items::items::int_provider_with(bound, rng, |condition| {
+                                    self.conditions_hold(condition, this, origin)
+                                })
+                                .unwrap_or_else(|| {
+                                    known = false;
+                                    0
+                                })
+                            },
+                        );
+                        // As for `set_count`, a provider Horizon can't evaluate keeps the stack.
+                        if !known {
+                            return Some(stack);
                         }
-                        if let Some(max) = max {
-                            stack.count = stack.count.min(max as u32);
-                        }
+                        stack.count = count.max(0) as u32;
                     }
                     "minecraft:set_damage" => {
                         let max = self
@@ -1394,13 +1511,20 @@ impl Game<'_> {
                             .get(&stack.item)
                             .map_or(0, |i| i.max_damage);
                         if max > 0 {
-                            let f = match m["damage"].as_f64() {
-                                Some(f) => f as f32,
-                                None => {
-                                    let lo = m["damage"]["min"].as_f64().unwrap_or(0.) as f32;
-                                    let hi = m["damage"]["max"].as_f64().unwrap_or(0.) as f32;
-                                    lo + rng.next_float() * (hi - lo)
-                                }
+                            let damage = &m["damage"];
+                            let f = if let Some(f) = damage.as_f64() {
+                                f as f32
+                            } else if let (Some(lo), Some(hi)) =
+                                (damage["min"].as_f64(), damage["max"].as_f64())
+                            {
+                                lo as f32 + rng.next_float() * (hi as f32 - lo as f32)
+                            } else {
+                                // ContextFloatProvider.getFloat: an ArithmeticException or a
+                                // non-finite value reads as 0.
+                                self.provider_float(damage, &ComputeContext::default(), 0)
+                                    .ok()
+                                    .filter(|f| f.is_finite())
+                                    .unwrap_or(0.)
                             };
                             let base = if m["add"].as_bool() == Some(true) {
                                 1. - stack.damage as f32 / max as f32
@@ -1428,28 +1552,60 @@ impl Game<'_> {
                         }
                     }
                     "minecraft:set_enchantments" => {
-                        let add = m["add"].as_bool() == Some(true);
-                        let d = std::sync::Arc::make_mut(
-                            stack.extra.get_or_insert_with(Default::default),
-                        );
-                        let target = if &*stack.item == "minecraft:enchanted_book" {
-                            &mut d.stored_enchantments
-                        } else {
-                            &mut d.enchantments
-                        };
-                        for (id, level) in m["enchantments"].as_object().into_iter().flatten() {
-                            let n = int(level, rng).clamp(0, 255) as u32;
-                            let id: std::sync::Arc<str> = if id.contains(':') {
-                                id.as_str().into()
-                            } else {
-                                format!("minecraft:{id}").into()
-                            };
-                            match target.iter_mut().find(|(e, _)| *e == id) {
-                                Some(e) => e.1 = if add { e.1 + n } else { n },
-                                None => target.push((id, n)),
-                            }
-                            target.retain(|(_, l)| *l > 0);
+                        // SetEnchantmentsFunction transmutes a book with its
+                        // component patch and count, before the command limits
+                        // the result to the new stack's maximum size.
+                        if &*stack.item == "minecraft:book" {
+                            stack = stack.transmute("minecraft:enchanted_book", stack.count);
                         }
+                        let removal = if &*stack.item == "minecraft:enchanted_book" {
+                            "!minecraft:stored_enchantments"
+                        } else {
+                            "!minecraft:enchantments"
+                        };
+                        // EnchantmentHelper.updateEnchantments does not ask
+                        // the providers when the component has been removed.
+                        if stack.data().is_some_and(|d| d.other(removal).is_some()) {
+                            return (stack.count > 0).then_some(stack);
+                        }
+                        let add = m["add"].as_bool() == Some(true);
+                        let updates: Vec<_> = m["enchantments"]
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|(id, provider)| {
+                                let provided = horizon_items::items::int_provider_with(
+                                    provider,
+                                    rng,
+                                    |condition| self.conditions_hold(condition, this, origin),
+                                )?;
+                                let id: std::sync::Arc<str> = if id.contains(':') {
+                                    id.as_str().into()
+                                } else {
+                                    format!("minecraft:{id}").into()
+                                };
+                                Some((id, provided))
+                            })
+                            .collect();
+                        let mut levels = stack.crafting_enchantments().to_vec();
+                        for (id, provided) in updates {
+                            let previous = if add {
+                                levels
+                                    .iter()
+                                    .find(|(e, _)| *e == id)
+                                    .map_or(0, |(_, l)| *l as i32)
+                            } else {
+                                0
+                            };
+                            // Vanilla adds Java ints before clamping. In
+                            // particular a negative provider reduces a level.
+                            horizon_client::item_data::set_level(
+                                &mut levels,
+                                &id,
+                                previous.wrapping_add(provided).clamp(0, 255) as u32,
+                            );
+                        }
+                        stack.set_crafting_enchantments(levels);
                     }
                     "minecraft:set_potion" => {
                         if let Some(p) = m["id"].as_str() {
@@ -1484,7 +1640,7 @@ impl Game<'_> {
                         };
                         set_custom_data(&mut stack, &tag);
                     }
-                    "minecraft:set_components" | "set_components" => {
+                    "minecraft:set_components" => {
                         // SetComponentsFunction.run validates before ItemCommands limits the count.
                         let components = modifier.field("components");
                         let patch = components.snbt.map_or_else(
@@ -1554,7 +1710,7 @@ impl Game<'_> {
                             c.insert("minecraft:tooltip_display".into(), Tag::compound(display));
                         });
                     }
-                    "minecraft:filtered" | "filtered" => {
+                    "minecraft:filtered" => {
                         let pass = self.loot_item_filter(&m["item_filter"], &stack);
                         let branch = modifier.field(if pass { "on_pass" } else { "on_fail" });
                         if branch.json.is_null() {
@@ -1690,7 +1846,9 @@ impl Game<'_> {
                 // 26.4 `modifyItems`: a TrackingSlotSelector over the slot
                 // source's collection visits empty slots too, and
                 // CountingModifier counts every successful set.
-                if !self.select_slot(candidate, &mut selected, false) {
+                if !self.select_slot(candidate, &mut selected, |g, f| {
+                    g.slot_filter(&candidate.slot, f)
+                }) {
                     continue;
                 }
                 let slot = &candidate.slot;
@@ -1868,7 +2026,9 @@ impl Game<'_> {
                     );
                     continue;
                 }
-                if !self.select_slot(candidate, &mut selected, false) {
+                if !self.select_slot(candidate, &mut selected, |g, f| {
+                    g.slot_filter(&candidate.slot, f)
+                }) {
                     continue;
                 }
                 let slot = &candidate.slot;
@@ -3771,6 +3931,46 @@ mod registered_slot_source_preservation_tests {
         assert_eq!(game.world.game_time, clock);
     }
 
+    /// `SlotCollection.Limited` makes a `LimitingSelector` per target, and one inside
+    /// a filter counts the slots the filter then turns down.
+    #[test]
+    #[ignore = "daily"]
+    fn a_slot_limit_counts_anew_for_every_target_and_before_an_outer_filter() {
+        let mut resources = None;
+        let (mut game, _) = scene(&mut resources, "slot-source-limit-per-target-world");
+        for x in [4, 8] {
+            assert!(game.run_command(&format!(
+                "summon minecraft:armor_stand {x} 101 0 {{NoGravity:1b,Tags:[\"limited\"]}}"
+            )));
+        }
+        let feet = r#"{type:"limit_slots",limit:1,slot_source:{type:"slot_range",slots:"armor.feet"}}"#;
+        assert!(game.run_command(&format!(
+            "item fill entity @e[tag=limited] {feet} with minecraft:iron_boots"
+        )));
+        for x in [4, 8] {
+            assert!(game.run_command(&format!(
+                "execute if items entity @e[tag=limited,x={x},y=101,z=0,distance=..1] armor.feet minecraft:iron_boots"
+            )));
+        }
+        // The scene's chest holds dirt in slot 1 and stone in slot 3.
+        let stone = |limit: i32| {
+            format!(
+                r#"{{type:"filtered",item_filter:{{items:"minecraft:stone"}},slot_source:{{type:"limit_slots",limit:{limit},slot_source:{{type:"slot_range",slots:"container.*"}}}}}}"#
+            )
+        };
+        let item = |game: &mut Game<'_>| {
+            game.slot_get(&Slot::Block([0, 100, 0], 3))
+                .map(|stack| stack.item.to_string())
+        };
+        for (limit, held) in [(3, "minecraft:stone"), (4, "minecraft:emerald")] {
+            game.run_command(&format!(
+                "item fill block 0 100 0 {} with minecraft:emerald",
+                stone(limit)
+            ));
+            assert_eq!(item(&mut game).as_deref(), Some(held), "{limit}");
+        }
+    }
+
     /// `Codec.INT` gives `limit:1b` and `limit:2.5d` their `Number.intValue()`:
     /// a read counts that many slots and a write changes that many.
     #[test]
@@ -3862,6 +4062,8 @@ mod set_custom_data_tests {
 }
 
 #[cfg(test)]
+mod item_display_tests;
+#[cfg(test)]
 mod item_entity_contents_tests;
 
 #[cfg(test)]
@@ -3885,3 +4087,9 @@ mod container_slots_tests {
         assert!(slots("weapon.mainhand", 27).is_empty());
     }
 }
+
+#[cfg(test)]
+mod mount_chest_tests;
+
+#[cfg(test)]
+mod set_enchantments_tests;

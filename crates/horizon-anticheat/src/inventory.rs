@@ -1,5 +1,6 @@
 //! Inventory interaction check (`[anticheat.inventory]`, default `log_only`):
-//! detects impossible container click bursts or clicking while actively sprinting in survival.
+//! detects impossible container click bursts, and clicks between which the player went on
+//! sprinting. Times are the client's own ticks, so a lag spike's backlog is judged as it was played.
 //! Zero heap allocations.
 use crate::InventoryConfig;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -28,25 +29,47 @@ const QUICK_CRAFT: i32 = 5;
 
 #[derive(Clone, Debug, Default)]
 pub struct InventoryTracker {
-    window_start_ms: f64,
+    window_start: u64,
     clicks_in_window: u16,
-    /// The last quick move: its tick's time and its item's hash.
-    quick_move: Option<(f64, u64)>,
+    /// The last quick move: its tick and its item's hash.
+    quick_move: Option<(u64, u64)>,
     /// The last click's slot, button and input, when a key made it.
     key: Option<(i16, i8, i32)>,
+    /// The client ticks the player sprinted and moved on in since a click, all of them.
+    sprinted: Option<u8>,
+    /// Clicks heard after such ticks that the game has not handled yet.
+    sprinting_clicks: u8,
 }
 
+/// An open screen lets go of the movement keys, so vanilla's client stops sprinting in its next
+/// tick: it can't sprint on for this many between two clicks.
+const SPRINTED_TICKS: u8 = 2;
+
 impl InventoryTracker {
+    /// A click as it arrives, among the packets that say whether the player sprints.
+    pub fn arrived(&mut self) {
+        if self.sprinted.is_some_and(|ticks| ticks >= SPRINTED_TICKS) {
+            self.sprinting_clicks = self.sprinting_clicks.saturating_add(1);
+        }
+        self.sprinted = Some(0);
+    }
+
+    /// A client tick ended in which the player was `sprinting` and moved, or not.
+    pub fn tick_end(&mut self, sprinting: bool) {
+        self.sprinted = (self.sprinted)
+            .filter(|_| sprinting)
+            .map(|ticks| ticks.saturating_add(1));
+    }
+
     /// [`Self::on_click`] for each action of the player. `AbstractContainerScreen` sends many
     /// packets for some of them, and those count once:
     /// - a drag (`quickCraftToSlots`): a start, one packet for each slot, and an end;
     /// - a Shift double-click (`handleDoublePress`): a quick move of each stack of one item, sent
-    ///   at once (`now_ms` is the same for every packet of a server tick);
+    ///   in one tick;
     /// - a held drop or hotbar key: the same click again at the keyboard's repeat rate.
     pub fn on_packet(
         &mut self,
-        now_ms: f64,
-        sprinting_moving: bool,
+        tick: u64,
         click: ContainerClick<'_>,
         cfg: &InventoryConfig,
     ) -> Option<InventoryFoul> {
@@ -60,38 +83,37 @@ impl InventoryTracker {
             .map(|item| {
                 let mut hash = DefaultHasher::new();
                 item.hash(&mut hash);
-                (now_ms, hash.finish())
+                (tick, hash.finish())
             });
         let same_quick_move = quick_move.is_some() && self.quick_move == quick_move;
         self.quick_move = quick_move;
+        let sprinting = self.sprinting_clicks > 0;
+        self.sprinting_clicks = self.sprinting_clicks.saturating_sub(1);
         // `getQuickcraftHeader`: 0 starts a drag, 1 adds a slot, 2 ends it.
         let drag_step = click.input == QUICK_CRAFT && matches!(click.button & 3, 1 | 2);
-        if repeated_key || same_quick_move || drag_step {
+        if !sprinting && (repeated_key || same_quick_move || drag_step) {
             return None;
         }
-        self.on_click(now_ms, sprinting_moving, cfg)
+        self.on_click(tick, sprinting, cfg)
     }
 
     pub fn on_click(
         &mut self,
-        now_ms: f64,
-        sprinting_moving: bool,
+        tick: u64,
+        sprinting: bool,
         cfg: &InventoryConfig,
     ) -> Option<InventoryFoul> {
-        if !now_ms.is_finite() {
-            return None;
-        }
-        if now_ms - self.window_start_ms > 1000.0 || self.clicks_in_window == 0 {
-            self.window_start_ms = now_ms;
+        if tick.saturating_sub(self.window_start) >= 20 || self.clicks_in_window == 0 {
+            self.window_start = tick;
             self.clicks_in_window = 1;
         } else {
             self.clicks_in_window = self.clicks_in_window.saturating_add(1);
         }
 
-        if sprinting_moving || self.clicks_in_window > cfg.max_clicks_per_second {
+        if sprinting || self.clicks_in_window > cfg.max_clicks_per_second {
             return Some(InventoryFoul {
                 clicks_in_window: self.clicks_in_window,
-                moving_while_open: sprinting_moving,
+                moving_while_open: sprinting,
             });
         }
         None
@@ -107,16 +129,35 @@ mod tests {
         let cfg = InventoryConfig::default();
         let mut inv = InventoryTracker::default();
         for i in 0..8 {
-            assert_eq!(inv.on_click(1000.0 + i as f64 * 110.0, false, &cfg), None);
+            assert_eq!(inv.on_click(20 + i * 2, false, &cfg), None);
         }
     }
 
     #[test]
-    fn sprinting_or_burst_inventory_clicks_are_caught() {
+    fn only_a_sprint_that_goes_on_between_clicks_is_caught() {
         let cfg = InventoryConfig::default();
-        let mut inv = InventoryTracker::default();
-        let foul = inv.on_click(1000.0, true, &cfg).expect("sprinting click");
-        assert!(foul.moving_while_open);
+        // The fouls of two clicks with these ticks between them, sprinting or not.
+        let fouls = |ticks: &[bool]| {
+            let mut inv = InventoryTracker::default();
+            inv.tick_end(true);
+            inv.arrived();
+            ticks.iter().for_each(|&sprinting| inv.tick_end(sprinting));
+            inv.arrived();
+            // The game handles both only now, with the sprint as it is after them.
+            let click = click(0, 0, 0, None);
+            [(); 2].map(|()| inv.on_packet(40, click, &cfg).is_some())
+        };
+        assert_eq!(
+            fouls(&[true, true]),
+            [true, false],
+            "an inventory-move cheat"
+        );
+        // A chest opened on the run: the click comes before the tick that stops the sprint.
+        assert_eq!(fouls(&[]), [false; 2]);
+        assert_eq!(fouls(&[true]), [false; 2]);
+        // Closed, sprinted on and opened again.
+        assert_eq!(fouls(&[false, true, true, true, false]), [false; 2]);
+        assert_eq!(fouls(&[false, true, true, true]), [false; 2]);
     }
 
     fn click(slot: i16, button: i8, input: i32, item: Option<&str>) -> ContainerClick<'_> {
@@ -134,7 +175,7 @@ mod tests {
         let mut inv = InventoryTracker::default();
         clicks
             .into_iter()
-            .filter(|&c| inv.on_packet(1000.0, false, c, &cfg).is_some())
+            .filter(|&c| inv.on_packet(20, c, &cfg).is_some())
             .count()
     }
 
@@ -170,8 +211,15 @@ mod tests {
         let mut inv = InventoryTracker::default();
         let spread = (0..30).filter(|&i| {
             let c = click(i, 0, QUICK_MOVE, Some("minecraft:stone"));
-            let now = 1000.0 + f64::from(i) * 30.0;
-            inv.on_packet(now, false, c, &cfg).is_some()
+            inv.on_packet(20 + u64::from(i.unsigned_abs()) / 2, c, &cfg)
+                .is_some()
+        });
+        assert_eq!(spread.count(), 0, "two of a tick are one action");
+        let spread = (0..30).filter(|&i| {
+            let item = ["minecraft:stone", "minecraft:dirt"][i as usize % 2];
+            let c = click(i, 0, QUICK_MOVE, Some(item));
+            inv.on_packet(60 + u64::from(i.unsigned_abs()) / 2, c, &cfg)
+                .is_some()
         });
         assert_eq!(spread.count(), 10);
     }

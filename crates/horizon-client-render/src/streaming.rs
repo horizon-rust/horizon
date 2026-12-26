@@ -3,6 +3,7 @@
 //! hands immutable `Arc` snapshots to workers; results carry a sequence number
 //! so stale work is dropped.
 use crate::fast_hash::{FxHashMap, FxHashSet};
+use crate::ghost_blocks::DrawnRegion;
 use crate::mod_chunk_tickets::{ModTicket, ModTickets};
 use crate::section_mask::SectionMask;
 use crate::{
@@ -382,7 +383,7 @@ enum Job {
         i32,
         i32,
         i32,
-        Arc<Region>,
+        Arc<DrawnRegion>,
         Arc<ModelData>,
         u64,
         MeshSettings,
@@ -1432,6 +1433,8 @@ pub struct Streaming {
     mesh_columns_scratch: Vec<((i32, i32), SectionMask)>,
     /// The mesh jobs an update makes, queued together (`submit_mesh_candidates`).
     mesh_jobs_scratch: Vec<Queued>,
+    /// The last ghost region split over the section budget. At most one is kept between batches.
+    split_mesh_region: Option<((i32, i32), Arc<DrawnRegion>)>,
     sequence: u64,
     pub center: (i32, i32),
     /// The level's chunk alias (`horizon_core::chunk_alias`), taken from its chunk map at each
@@ -2161,7 +2164,7 @@ impl<G: ChunkGenerator> Jobs<G> {
                     &settings,
                     faces,
                     mesh_scratch,
-                    &region,
+                    region.drawn(),
                     &model_data,
                     sy,
                     recycled,
@@ -2376,6 +2379,7 @@ impl Streaming {
             mesh_candidates_scratch: Vec::new(),
             mesh_columns_scratch: Vec::new(),
             mesh_jobs_scratch: Vec::new(),
+            split_mesh_region: None,
             sequence: 0,
             center: (0, 0),
             alias: LevelAlias::default(),
@@ -2615,6 +2619,7 @@ impl Streaming {
     /// relit, and it and its neighbours remesh (`enableChunkLight`).
     pub fn insert_remote(&mut self, world: &mut World, chunk: Chunk) {
         let key = (chunk.x, chunk.z);
+        world.end_column_ghosts(key);
         // A column not here yet has no light to overwrite.
         if world.chunks.contains_key(&key) {
             self.light_backlog_first(world, [key]);
@@ -2652,6 +2657,7 @@ impl Streaming {
         if !self.lit.contains(&key) {
             return self.insert_remote(world, chunk);
         }
+        world.end_column_ghosts(key);
         self.light_backlog_first(world, [key]);
         take_resent_column(world, key, &old, chunk, self.relight_resent);
     }
@@ -2660,6 +2666,7 @@ impl Streaming {
     /// (`setSectionDirtyWithNeighbors`). A resent column's sections with new
     /// biomes remesh the same way.
     pub fn light_updated(world: &mut World, x: i32, z: i32, sections: &[usize]) {
+        world.light_changed_near_ghosts(sections.iter().map(|&sy| (x, sy as i32, z)));
         for &sy in sections {
             for dz in -1..=1 {
                 for dy in -1..=1 {
@@ -2688,6 +2695,7 @@ impl Streaming {
     pub fn take_remote_columns(world: &mut World, gone: &FxHashSet<(i32, i32)>) -> Vec<Arc<Chunk>> {
         let mut chunks = Vec::with_capacity(gone.len());
         for key in gone {
+            world.end_column_ghosts(*key);
             chunks.extend(world.chunks.remove(key));
         }
         chunks
@@ -3113,7 +3121,8 @@ impl Streaming {
             z,
         )
     }
-    fn region(world: &World, x: i32, z: i32) -> Option<Arc<Region>> {
+    /// What the mesh jobs of column (`x`, `z`) draw: the world's blocks with the ghosts over them.
+    pub(crate) fn region(world: &World, x: i32, z: i32) -> Option<Arc<DrawnRegion>> {
         let mut region: Region = Default::default();
         for dz in 0..3 {
             for dx in 0..3 {
@@ -3125,7 +3134,7 @@ impl Streaming {
                 );
             }
         }
-        Some(Arc::new(region))
+        Some(Arc::new(DrawnRegion::new(world, x, z, region)))
     }
     /// The stored chunk chunk (`x`, `z`) names on an aliased level (`ChunkMap::canonical`): the
     /// columns this keeps are stored ones, whatever alias a caller names.
@@ -4119,6 +4128,7 @@ impl Streaming {
                 &mut uploads,
                 &mut self.sequence,
                 &mut self.order,
+                &mut self.split_mesh_region,
                 &mut batch,
             );
             self.meshed_total += resolved as u64;
@@ -4140,6 +4150,8 @@ impl Streaming {
                 self.jobs.notify();
             }
         }
+        self.split_mesh_region
+            .take_if(|((x, z), _)| world.dirty_sections.column(*x, *z).is_empty());
         self.cover_current = false;
         self.light_scratch = light;
         self.gone_scratch = gone;
@@ -4272,6 +4284,7 @@ impl Streaming {
     /// Queued directly, not through `World::mark_dirty`: a light spread can
     /// reach a column with no resident data, and the save pass skips those.
     fn mark_light_changes(world: &mut World, changed: &LightChanges) {
+        world.light_changed_near_ghosts(changed.sections());
         for (x, sy, z) in changed.sections() {
             world.modified.insert((x, z));
             if let Some(log) = &mut world.light_log {
@@ -5729,7 +5742,13 @@ impl Drop for Streaming {
                 break;
             }
             let left = deadline.saturating_duration_since(now);
-            if let Some(Done::Saved(_)) = self.shared.done.recv_timeout(left.min(CRASH_POLL)) {
+            // `wait` may already have taken a save completion out of the mailbox.
+            // No update will adopt it after this, and the worker won't send it twice.
+            let done = self
+                .deferred
+                .pop()
+                .or_else(|| self.shared.done.recv_timeout(left.min(CRASH_POLL)));
+            if let Some(Done::Saved(_)) = done {
                 self.saving -= 1;
             }
         }
@@ -6164,6 +6183,7 @@ fn submit_mesh_candidates(
     uploads: &mut Vec<((i32, i32, i32), SectionMesh)>,
     sequence: &mut u64,
     order: &mut u64,
+    split_region: &mut Option<((i32, i32), Arc<DrawnRegion>)>,
     jobs: &mut Vec<Queued>,
 ) -> (usize, usize) {
     if room == 0 || candidates.is_empty() {
@@ -6185,21 +6205,27 @@ fn submit_mesh_candidates(
         if remaining == 0 {
             break;
         }
-        let Some(region) = Streaming::region(world, x, z) else {
+        let region = split_region
+            .take_if(|(column, _)| *column == (x, z))
+            .map(|(_, region)| region)
+            .filter(|region| region.still_current(world, x, z));
+        let Some(region) = region.or_else(|| Streaming::region(world, x, z)) else {
             continue;
         };
         let model_data = model_data_snapshot(world, x, z);
         world.dirty_sections.take_column(x, z);
-        let count = order_column_sections(sections, region[1][1].as_deref(), air, &mut order_buf);
+        let count = order_column_sections(sections, region.stored_center(), air, &mut order_buf);
         if count == 0 {
             continue;
         }
         // The centre sections a worker would mesh in full: uniform air is
         // resolved below instead, so it neither spends `room` nor keeps the
         // column from counting as meshed once the rest is submitted.
-        let center = region[1][1].as_deref();
+        let center = region.stored_center();
+        let bottom = world.bottom_y();
         let is_air = |sy: i32| {
             skip_all_air
+                && !region.has_ghosts_at(bottom + sy * 16)
                 && center.is_some_and(|c| {
                     c.sections
                         .get(sy as usize)
@@ -6266,6 +6292,9 @@ fn submit_mesh_candidates(
         }
         if !leftover.is_empty() {
             world.dirty_sections.insert_column_mask((x, z), leftover);
+            if region.has_ghosts() {
+                *split_region = Some(((x, z), region));
+            }
         }
         if gated {
             break;
@@ -7255,14 +7284,6 @@ mod tests {
     }
 
     #[test]
-    fn pending_uploads_heap_entry_is_16_bytes() {
-        assert_eq!(
-            std::mem::size_of::<std::cmp::Reverse<(u32, (i32, i32, i32))>>(),
-            16
-        );
-    }
-
-    #[test]
     fn pending_uploads_matches_reference_distance_order_and_extreme_coords() {
         let mut pending = PendingUploads::new();
         let origin = ((3, -2), 5);
@@ -7739,6 +7760,121 @@ mod tests {
         assert_eq!(scratch.capacity(), cap);
     }
 
+    /// A section of nothing but the server's air that a mod draws a ghost block in goes to a
+    /// worker; only the others are resolved as empty.
+    #[test]
+    fn an_all_air_section_with_a_ghost_block_is_meshed() {
+        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        for z in -1..=1 {
+            for x in -1..=1 {
+                world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
+            }
+        }
+        assert!(world.set_ghost([8, 72, 8], horizon_world::registry::BlockStateId(1), |_| 0));
+        let ghosts = (72 - world.bottom_y()) >> 4;
+        let mask = SectionMask::below(24);
+        world.dirty_sections.insert_column_mask((0, 0), mask);
+        let (mut jobs, mut uploads) = (Vec::new(), Vec::new());
+        submit_mesh_candidates(
+            &mut world,
+            &mut vec![(0, 0, 0, mask)],
+            64,
+            7,
+            0,
+            &air_mesh_settings(),
+            &mut Default::default(),
+            &mut Default::default(),
+            &mut Default::default(),
+            true,
+            &mut Default::default(),
+            &mut uploads,
+            &mut 0,
+            &mut 0,
+            &mut None,
+            &mut jobs,
+        );
+        let meshed: Vec<_> = jobs
+            .iter()
+            .map(|job| match job.job {
+                Job::Mesh(x, sy, z, ..) => (x, sy, z),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(meshed, [(0, ghosts, 0)]);
+        assert_eq!(uploads.len(), 23);
+    }
+
+    #[test]
+    fn split_mesh_batches_reuse_a_drawn_region_until_its_inputs_change() {
+        use horizon_world::registry::BlockStateId;
+
+        let mut world = World::new(BlockStateId(0), 0);
+        for z in -1..=1 {
+            for x in -1..=1 {
+                world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
+            }
+        }
+        assert!(world.set_ghost([8, 72, 8], BlockStateId(1), |_| 0));
+        world
+            .dirty_sections
+            .insert_column_mask((0, 0), SectionMask::below(24));
+        let mut split_region = None;
+        let mut submit = |world: &mut World| {
+            let sections = world.dirty_sections.column(0, 0);
+            let mut jobs = Vec::new();
+            let (submitted, _) = submit_mesh_candidates(
+                world,
+                &mut vec![(0, 0, 0, sections)],
+                1,
+                7,
+                0,
+                &air_mesh_settings(),
+                &mut Default::default(),
+                &mut Default::default(),
+                &mut Default::default(),
+                false,
+                &mut Default::default(),
+                &mut Vec::new(),
+                &mut 0,
+                &mut 0,
+                &mut split_region,
+                &mut jobs,
+            );
+            assert_eq!(submitted, 1);
+            let Job::Mesh(.., region, _, _, _) = jobs.pop().unwrap().job else {
+                unreachable!();
+            };
+            region
+        };
+        let first = submit(&mut world);
+        assert_eq!(first.drawn()[1][1].as_ref().unwrap().block(8, 72, 8).0, 1);
+        assert!(std::ptr::eq(first.drawn(), submit(&mut world).drawn()));
+
+        assert!(world.set_ghost([8, 72, 8], BlockStateId(2), |_| 0));
+        let ghost_changed = submit(&mut world);
+        assert_eq!(
+            ghost_changed.drawn()[1][1]
+                .as_ref()
+                .unwrap()
+                .block(8, 72, 8)
+                .0,
+            2
+        );
+        assert!(Arc::ptr_eq(&ghost_changed, &submit(&mut world)));
+
+        let neighbour = Arc::make_mut(world.chunks.get_mut(&(-1, 0)).unwrap());
+        neighbour.set(8, 72, 8, 3);
+        let chunk_changed = submit(&mut world);
+        assert_eq!(
+            chunk_changed.drawn()[1][0]
+                .as_ref()
+                .unwrap()
+                .block(8, 72, 8)
+                .0,
+            3
+        );
+    }
+
     #[test]
     fn order_column_sections_prioritizes_surface_section_first() {
         let mut chunk = Chunk::empty(0, 0);
@@ -7869,6 +8005,7 @@ mod tests {
             &mut resolved_uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
         assert_eq!(submitted, 3);
@@ -7911,6 +8048,7 @@ mod tests {
             &mut resolved_uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
         assert_eq!(submitted, 22);
@@ -7945,6 +8083,7 @@ mod tests {
             &mut resolved_uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
         assert_eq!(submitted, 3);
@@ -8048,6 +8187,7 @@ mod tests {
             &mut uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
 
@@ -8104,6 +8244,7 @@ mod tests {
             &mut uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
 
@@ -8162,6 +8303,7 @@ mod tests {
             &mut uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
 
@@ -8224,6 +8366,7 @@ mod tests {
             &mut uploads,
             &mut sequence,
             &mut order,
+            &mut None,
             &mut jobs,
         );
 

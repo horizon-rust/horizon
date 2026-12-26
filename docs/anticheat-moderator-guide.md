@@ -14,14 +14,14 @@ With the default settings only `combat` and `ground` alert you and open cases: `
 4. **Always label reviewed cases** with `/anticheat label <id> <cheat|legit|unsure> [note]` so calibration metrics stay accurate.
 
 ## Command Reference
-- `/anticheat status` — Check enabled state, budget skips, jitter skips, active case count, and the export (`off`, `on` or `failing`).
+- `/anticheat status` — Check enabled state, budget skips, jitter skips, active case count, and the export (off, on or failing) with the number of events it lost.
 - `/anticheat alerts on|off` — Toggle chat alerts for your own session.
 - `/anticheat top` — The players with the most flags in the last 15 minutes, each with their checks and highest level; `/anticheat top <minutes>` looks back up to 60. Labels are not here but in `/anticheat history`.
 - `/anticheat cases [check]` — Priority-sorted list of cases (highest severity & confidence first).
-- `/anticheat case <id>` — Full case breakdown (`Why`, `Ruled out`, `Data`, ping/jitter/MSPT, location, sample count).
+- `/anticheat case <id>` — Full case breakdown (`Why`, what the check measured, `Ruled out`, `Data`, ping/jitter/MSPT, location); `/anticheat case <id> samples` lists the moves before the flag.
 - `/anticheat history <player>` — Session/historical profile for a player (VL resets on disconnect, review history stays bounded).
-- `/anticheat spectate <id>` — Switches you to spectator mode and teleports to the flag location.
-- `/anticheat label <id> <cheat|legit|unsure> [note]` — Records your verdict into the case store and, when it is on, the hash-chained JSONL export. The answer warns you when the export is failing.
+- `/anticheat spectate <id>` — Switches you to spectator mode and teleports to the flag location. When something keeps you in your old mode, it says so and does not move you.
+- `/anticheat label <id> <cheat|legit|unsure> [note]` — Records your verdict into the case store and, when it is on, the hash-chained JSONL export. The answer warns you when the export is failing. Cases and labels last until the server stops; only the export keeps them.
 
 ## Per-Check Triage Guide
 - **`timer`:**
@@ -38,7 +38,7 @@ With the default settings only `combat` and `ground` alert you and open cases: `
   - *Cheat indicators:* Multiple independent combat signals (`reach` + `rotation` snap + `combat` no-swing) in the same case.
 - **`world_interaction` / `inventory`:**
   - *Legit causes:* Haste II + Efficiency V instant mining; lag-coalesced block breaks.
-  - *Cheat indicators:* `Nuker` (3+ survival breaks in 1 tick) or clicking containers while actively sprinting.
+  - *Cheat indicators:* `Nuker` (3+ survival breaks in 1 client tick) or sprinting on between container clicks.
 
 ## Manual Real-Client Verification Checklist
 The following scenarios require a live graphical client (`horizon-client`) for final sign-off on SMP:

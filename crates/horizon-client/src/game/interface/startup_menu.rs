@@ -515,6 +515,7 @@ pub(super) fn spawn_loader(
                     let prepared = root.prepared().to_path_buf();
                     super::resource_load::load_resources_with_source(
                         root,
+                        Some(&mod_sources),
                         super::pack_finders::data_packs(&mod_sources),
                         world.as_deref(),
                         &vanilla_root,
@@ -948,7 +949,10 @@ impl Loading {
             Action::Sounds => self.open_menu_options(Page::Sound),
             Action::Credits => self.open_menu_options(Page::Credits),
             Action::Mods => {
-                list_menu_mods(&mut self.settings.mods);
+                if let Some(options) = &self.options {
+                    let native = &options.mods.native;
+                    list_menu_mods(&mut self.settings.mods, &Game::game_dir(), native);
+                }
                 self.open_menu_options(Page::Mods);
             }
             Action::OpenUri(uri) => super::packs::open_uri(&uri),
@@ -1654,12 +1658,16 @@ impl Loading {
 }
 
 /// The Mods screen before a game exists lists the installed packages as `Game::start_mods`
-/// does, without what loading finds out (refusals, the native mods built in).
-pub(super) fn list_menu_mods(mods: &mut horizon_client::mod_list::ModList) {
-    use horizon_client::mod_list::{DIR, Installed, ModInfo};
+/// does, without what loading finds out (the content mods' refusals, the native mods' settings).
+pub(super) fn list_menu_mods(
+    mods: &mut horizon_client::mod_list::ModList,
+    dir: &std::path::Path,
+    native: &horizon_mod_package::runtime::Runtime,
+) {
+    use horizon_client::mod_list::{DIR, Installed, ModInfo, NATIVE_DIR, NativePage};
     mods.installed.clear();
     mods.info.clear();
-    for path in horizon_mod_package::find(&Game::game_dir().join(DIR)) {
+    for path in horizon_mod_package::find(&dir.join(DIR)) {
         let Ok(package) = horizon_mod_package::Package::read(&path) else {
             continue;
         };
@@ -1675,6 +1683,26 @@ pub(super) fn list_menu_mods(mods: &mut horizon_client::mod_list::ModList) {
             native: None,
         });
     }
+    for package in native.packages().iter().chain(native.refused()) {
+        let m = &package.manifest;
+        if !m.default_enabled {
+            mods.default_off.insert(m.id.clone());
+        }
+        mods.info
+            .insert(m.id.clone(), ModInfo::of(m, package.icon.as_ref()));
+        // A mod with a native version built in is that one.
+        mods.installed.retain(|row| row.id != m.id);
+        mods.installed.push(Installed {
+            id: m.id.clone(),
+            title: format!("{} {}", m.name, m.version),
+            description: m.description.clone(),
+            problem: crate::entry::code_refusal(&m.id)
+                .map(|why| horizon_client::lang::tr("horizon.mods.screen.not_loaded", &[&why])),
+            dev: false,
+            native: Some(NativePage::default()),
+        });
+    }
+    super::mods::not_built(&dir.join(NATIVE_DIR), native.built(), mods);
 }
 
 #[cfg(test)]

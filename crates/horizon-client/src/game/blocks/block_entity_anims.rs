@@ -6,10 +6,11 @@
 use super::Game;
 use horizon_client::{
     block_entity_anim::{
-        BellEntity, ConduitServer, ConduitTarget, EndGateway, Shulker, ShulkerStatus, Ticker,
-        closer_to_center_than,
+        BellEntity, BlockEntityAnims, ConduitServer, ConduitTarget, EndGateway, Shulker,
+        ShulkerStatus, Ticker, closer_to_center_than,
     },
     block_entity_render::{AnimKind, BlockAnim},
+    chunk::block_entity::SignData,
     collisions::{SceneCollisions, no_collision_empty},
     containers::BlockEntity,
     effects::EffectInstance,
@@ -927,7 +928,17 @@ impl Game<'_> {
     }
     /// Block-entity animation state for a known render `kind`, avoiding `world.block()`,
     /// `BlockFacts` lookup, and unrelated animation map probes per block entity.
+    /// A client mod's ghost block is at rest, whatever the server's under it does.
     pub(super) fn block_anim_for(&self, pos: [i32; 3], kind: AnimKind, partial: f32) -> BlockAnim {
+        if self.world.ghost_at(pos).is_some() {
+            return BlockEntityAnims::default().block_anim_for(
+                pos,
+                kind,
+                self.world.game_time,
+                partial,
+                Default::default(),
+            );
+        }
         let sherds = if kind == AnimKind::DecoratedPot {
             self.pot_sherds(pos)
         } else {
@@ -941,17 +952,28 @@ impl Game<'_> {
         self.be_anims.chests.entry(pos).or_default().tick();
     }
     /// `ChestLidController.getOpenness(partial)` at `pos`.
-    pub(super) fn chest_lid(&self, pos: [i32; 3], partial: f32) -> f32 {
+    pub(in crate::game) fn chest_lid(&self, pos: [i32; 3], partial: f32) -> f32 {
         self.be_anims.lid(pos, partial)
+    }
+    /// The block entity whose data the model drawn at `pos` shows: none for a client mod's ghost
+    /// block, which is drawn blank over the server's.
+    pub(super) fn drawn_block_entity(&self, pos: [i32; 3]) -> Option<&BlockEntity> {
+        let entity = self.world.block_entities.get(&(pos[0], pos[1], pos[2]))?;
+        self.world.ghost_at(pos).is_none().then_some(entity)
+    }
+    /// What the sign drawn at `pos` says.
+    pub(in crate::game) fn drawn_sign(&self, pos: [i32; 3]) -> Option<&SignData> {
+        match self.drawn_block_entity(pos) {
+            Some(BlockEntity::Sign(sign)) => Some(sign),
+            _ => None,
+        }
     }
     /// `SkullBlockRenderer.getPlayerSkin`: the skin sprite of the profile of
     /// the player head at `pos`. The skin download is started here; while it
     /// is in flight (or when it cannot be got) the profile's default skin
     /// stands in. A head with no profile answers None: `SKIN_BY_TYPE`.
     pub(super) fn skull_skin_at(&self, pos: [i32; 3]) -> Option<String> {
-        let Some(BlockEntity::Skull(skull)) =
-            self.world.block_entities.get(&(pos[0], pos[1], pos[2]))
-        else {
+        let Some(BlockEntity::Skull(skull)) = self.drawn_block_entity(pos) else {
             return None;
         };
         let skin = skull.skin.as_ref()?;

@@ -35,6 +35,11 @@ pub struct DigPackets {
 }
 
 impl DigPackets {
+    /// The client ticks heard.
+    pub fn client_ticks(&self) -> u64 {
+        self.client_ticks
+    }
+
     pub fn tick_end(&mut self) {
         self.client_ticks = self.client_ticks.saturating_add(1);
     }
@@ -93,6 +98,8 @@ impl DigPackets {
 pub struct WorldTracker {
     dig_pos: Option<[i32; 3]>,
     dig_start_tick: u64,
+    /// The client tick of the last START, by [`crate::Player::action_tick`].
+    pub started: u64,
     /// The fastest progress per tick seen during the dig.
     dig_best: f32,
     break_tick: u64,
@@ -148,7 +155,9 @@ impl WorldTracker {
         })
     }
 
-    /// A dig the server completed: several distinct ones in one tick are a nuker's.
+    /// A survival block the player's digging removed, by a START that broke it at once, a STOP or a
+    /// dig the server finished. `tick` is the client's ([`crate::Player::action_tick`]): a vanilla
+    /// client breaks at most one block in each, however many of them one server tick hears.
     pub fn on_block_broken(
         &mut self,
         tick: u64,
@@ -164,20 +173,18 @@ impl WorldTracker {
         })
     }
 
-    /// Checks sustained abnormal block placement bursts (e.g. scaffold/fast-place).
+    /// Checks sustained abnormal block placement bursts (e.g. scaffold/fast-place), in the ticks
+    /// of [`Self::on_block_broken`].
     pub fn on_block_place(&mut self, tick: u64, cfg: &WorldInteractionConfig) -> Option<WorldFoul> {
-        if tick.saturating_sub(self.place_window_start) > 20 || self.places_in_window == 0 {
+        if tick.saturating_sub(self.place_window_start) >= 20 || self.places_in_window == 0 {
             self.place_window_start = tick;
             self.places_in_window = 1;
             return None;
         }
         self.places_in_window = self.places_in_window.saturating_add(1);
-        if self.places_in_window > cfg.max_places_per_second {
-            return Some(WorldFoul::Scaffold {
-                places_in_window: self.places_in_window,
-            });
-        }
-        None
+        (self.places_in_window > cfg.max_places_per_second).then_some(WorldFoul::Scaffold {
+            places_in_window: self.places_in_window,
+        })
     }
 }
 

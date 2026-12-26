@@ -554,6 +554,11 @@ impl Game<'_> {
                 // `DamageSource.getDirectEntity`: the command's `by` entity, which the
                 // damage type cannot name (`/damage ... trident by @s` has a player direct).
                 let direct_type = self.command_direct_type(by);
+                // Capture before as_guest changes who occupies the local player slot.
+                let direct_holder = by.and_then(|t| {
+                    self.holder_name(t)
+                        .map(|name| Box::new((name, cause.is_none_or(|c| c == t))))
+                });
                 // Keep the source in scope across the replaceable mob damage call.
                 let previous_bullet_damage =
                     std::mem::replace(&mut self.command_damage_by_shulker_bullet, bullet);
@@ -570,6 +575,7 @@ impl Game<'_> {
                                 && let Some(m) = g.mobs.iter_mut().find(|m| m.id == id)
                             {
                                 m.last_direct = Some(direct.clone());
+                                m.last_direct_holder = direct_holder;
                             }
                             hurt
                         })
@@ -585,6 +591,7 @@ impl Game<'_> {
                         && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
                     {
                         m.last_direct = Some(direct.clone());
+                        m.last_direct_holder = direct_holder;
                     }
                     hurt
                 };
@@ -1543,12 +1550,6 @@ impl Game<'_> {
                     "attribute.base.set" => {
                         self.write_attribute(target, attribute, AttributeWrite::Base(value_arg))
                             .ok_or_else(|| no_attribute(&name, &description))?;
-                        // onAttributeUpdated: a lowered max_health clamps health.
-                        if attribute == "minecraft:max_health"
-                            && let Some(player) = self.player.as_mut()
-                        {
-                            let _ = player.clamp_health_to_max();
-                        }
                         Ok(Some((
                             1,
                             Text::translate(
@@ -1563,13 +1564,7 @@ impl Game<'_> {
                         let v = self
                             .player
                             .as_mut()
-                            .and_then(|p| {
-                                let v = p.attributes.value(Some(key), ValueKind::Base).ok();
-                                if attribute == "minecraft:max_health" {
-                                    let _ = p.clamp_health_to_max();
-                                }
-                                v
-                            })
+                            .and_then(|p| p.attributes.value(Some(key), ValueKind::Base).ok())
                             .unwrap_or(0.0);
                         Ok(Some((
                             1,
@@ -1598,12 +1593,6 @@ impl Game<'_> {
                                     name.clone(),
                                 ],
                             ));
-                        }
-                        // onAttributeUpdated: a lowered max_health clamps health.
-                        if attribute == "minecraft:max_health"
-                            && let Some(player) = self.player.as_mut()
-                        {
-                            let _ = player.clamp_health_to_max();
                         }
                         Ok(Some((
                             1,

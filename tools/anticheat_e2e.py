@@ -921,7 +921,7 @@ def exported_events(text):
         row = json.loads(line)
         # The hash covers the payload as written: `payload` is the envelope's last field.
         payload = line.split('"payload":', 1)[1][:-1]
-        digest = hashlib.sha256(f'{row["seq"]}:{row["prev_hash"]}:{payload}'.encode()).hexdigest()
+        digest = hashlib.sha256(f'{row["seq"]}:{row["prev_hash"]}:{row["written_at_ms"]}:{payload}'.encode()).hexdigest()
         if row['integrity_hash'] != digest:
             raise Failed(f'export row {number}: its hash does not match its content: {line}')
         if (row['seq'], row['prev_hash']) != expected:
@@ -967,11 +967,12 @@ def check_moderator_flow(bins, scratch, out, seconds):
                          + '\n'.join(server.since(0)[seen:][-20:]))
 
         player, note = 'MNoSwing0', 'verified by e2e'
-        ask('anticheat status', r'Anticheat: enabled=true, .*cases=[1-9]')
+        ask('anticheat status', r'Anticheat: on, .*cases: [1-9]\d*, export: on \(0 events lost\)')
         case, check = ask('anticheat cases', rf'#(\d+) {player} \| (combat) \| ').groups()
         ask('anticheat top', player)
-        ask(f'anticheat case {case}', rf'Case #{case} .+ {player} \({check}, ')
-        ask(f'anticheat label {case} cheat {note}', rf"#{case}\b.*labeled as 'cheat'")
+        ask(f'anticheat case {case}', rf'Case #{case}: {player}, {check}, ')
+        ask(f'anticheat case {case}', r'Measured: .+ allowed')
+        ask(f'anticheat label {case} cheat {note}', rf'Case #{case} labelled cheat by Console')
         ask(f'anticheat case {case}', rf'Label: cheat by Console \({note}\)')
     finally:
         server.stop()

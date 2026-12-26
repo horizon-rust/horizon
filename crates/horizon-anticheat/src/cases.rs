@@ -15,8 +15,6 @@ pub struct HistorySample {
     pub dyaw: f32,
     pub dpitch: f32,
     pub on_ground: bool,
-    pub effect_bits: u16,
-    pub dt_ms: u16,
 }
 
 const HISTORY_RING_CAP: usize = 16;
@@ -292,6 +290,35 @@ pub struct FlagReport<'a> {
     pub samples: Vec<HistorySample>,
 }
 
+#[cfg(test)]
+impl<'a> FlagReport<'a> {
+    pub(crate) fn of(ctx: &crate::FlagContext, player_name: &'a str, why: &'a str) -> Self {
+        Self {
+            player_id: ctx.player_id,
+            player_name,
+            check: ctx.check,
+            now_ms: ctx.timestamp_ms,
+            vl: ctx.vl,
+            confidence: ctx.confidence,
+            severity: ctx.severity,
+            alert: true,
+            ping_ms: ctx.ping_ms,
+            jitter_ms: ctx.jitter_ms,
+            server_tick_ms: ctx.server_tick_ms,
+            why,
+            ruled_out: RuledOutFactors::default(),
+            data_reliability: "ok",
+            flag_pos: [0.0; 3],
+            dimension: "minecraft:overworld",
+            evidence: CheckEvidence::Generic {
+                observed: ctx.observed,
+                expected: ctx.expected,
+            },
+            samples: Vec::new(),
+        }
+    }
+}
+
 /// Chat alert decision returned by [`CaseStore::record_flag`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AlertDecision {
@@ -304,6 +331,8 @@ pub enum AlertDecision {
 #[derive(Debug)]
 pub struct CaseStore {
     next_id: u64,
+    /// Milliseconds since 1970, when the numbers follow the time.
+    clock: Option<fn() -> u64>,
     cases: VecDeque<Case>,
     profiles: HashMap<u128, PlayerProfile>,
     alert_agg: HashMap<(u128, usize), AlertAgg>,
@@ -315,6 +344,7 @@ impl Default for CaseStore {
     fn default() -> Self {
         Self {
             next_id: 1,
+            clock: None,
             cases: VecDeque::with_capacity(MAX_CASES),
             profiles: HashMap::new(),
             alert_agg: HashMap::new(),
@@ -324,7 +354,28 @@ impl Default for CaseStore {
     }
 }
 
+/// 2026-01-01T00:00:00Z.
+const FIRST_CASE_MS: u64 = 1_767_225_600_000;
+
 impl CaseStore {
+    /// A store whose numbers no other run of the server used: each is at least the seconds since
+    /// 2026 (an int until 2094, as the commands take), above the one before it and above
+    /// `last_id`, the last one in the export.
+    pub fn numbered_by_time(clock: fn() -> u64, last_id: u64) -> Self {
+        Self {
+            next_id: last_id.saturating_add(1),
+            clock: Some(clock),
+            ..Self::default()
+        }
+    }
+
+    fn new_id(&mut self) -> u64 {
+        let seconds = (self.clock).map_or(0, |now| now().saturating_sub(FIRST_CASE_MS) / 1000);
+        let id = self.next_id.max(seconds);
+        self.next_id = id.saturating_add(1);
+        id
+    }
+
     pub fn record_flag(&mut self, report: FlagReport<'_>) -> (u64, AlertDecision) {
         let family = CheckFamily::of(report.check);
         let check_bit = 1u32 << (report.check as u32);
@@ -388,8 +439,7 @@ impl CaseStore {
                 // The history lists only cases that can still be opened; its totals stay.
                 owner.recent_case_ids.retain(|id| *id != evicted.id);
             }
-            let id = self.next_id;
-            self.next_id = self.next_id.saturating_add(1);
+            let id = self.new_id();
             self.cases.push_back(Case {
                 id,
                 player_id: report.player_id,

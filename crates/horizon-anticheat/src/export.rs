@@ -7,10 +7,10 @@
 //! leave a valid chain, so it doesn't prove who wrote the file or that it is complete.
 //!
 //! Routing to external services is intentionally out of scope for the anti-cheat itself.
-use crate::{BreakerTrip, FlagContext};
+use crate::{BreakerTrip, Case, FlagContext};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,6 +23,8 @@ pub struct ExportConfig {
     pub enabled: bool,
     pub path: String,
     pub max_mb: u64,
+    /// The longest a record is kept, in days: a file is moved to a backup after a fifth of it and
+    /// deleted when its first record reaches it, also when no event comes. 0 keeps every file.
     pub retention_days: u32,
 }
 
@@ -75,11 +77,16 @@ pub enum ExportEvent {
     },
     ModeratorLabel {
         case_id: u64,
+        player_id: String,
+        player_name: String,
         decision: String,
         moderator: String,
         note: String,
         at_ms: f64,
     },
+    /// `count` events before this record are missing from the export: the queue was full, or they
+    /// could not be written.
+    EventsLost { count: u64 },
 }
 
 impl ExportEvent {
@@ -103,6 +110,20 @@ impl ExportEvent {
         }
     }
 
+    /// The label of `case`, when it has one.
+    pub fn from_label(case: &Case) -> Option<Self> {
+        let label = case.label.as_ref()?;
+        Some(Self::ModeratorLabel {
+            case_id: case.id,
+            player_id: format!("{:032x}", case.player_id),
+            player_name: case.player_name.clone(),
+            decision: label.decision.as_str().to_owned(),
+            moderator: label.moderator.clone(),
+            note: label.note.clone(),
+            at_ms: label.at_ms,
+        })
+    }
+
     pub fn from_breaker(trip: &BreakerTrip) -> Self {
         Self::CircuitBreaker {
             check: trip.check.name().to_owned(),
@@ -113,13 +134,17 @@ impl ExportEvent {
     }
 }
 
-/// Versioned envelope with an unkeyed chained hash (`SHA-256(seq ":" prev_hash ":" payload_json)`).
+/// Versioned envelope with an unkeyed chained hash
+/// (`SHA-256(seq ":" prev_hash ":" written_at_ms ":" payload_json)`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportEnvelope {
     pub schema_version: u32,
     pub seq: u64,
     pub prev_hash: String,
     pub integrity_hash: String,
+    /// When the record was written, in milliseconds since 1970. The times in the payload count
+    /// from the server's start.
+    pub written_at_ms: u64,
     pub payload: ExportEvent,
 }
 
@@ -137,12 +162,28 @@ pub struct Exporter {
     written_bytes: u64,
     /// The file there can't be continued: move it to a backup before the next record.
     must_rotate: bool,
+    /// When the first record of the current file was written.
+    first_at_ms: Option<u64>,
+    /// The highest case number at the end of the file that was continued.
+    last_case_id: u64,
+    /// Milliseconds since 1970.
+    clock: fn() -> u64,
     /// Why the last record was not written, until one is again.
     failure: Option<String>,
     hooks: Vec<Arc<dyn AnticheatHook>>,
 }
 
 const MAX_ROTATED_BACKUPS: u32 = 5;
+const DAY_MS: u64 = 86_400_000;
+/// Far more than one record takes.
+const MAX_RECORD: u64 = 1 << 20;
+
+/// Milliseconds since 1970.
+pub fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
 
 fn rotated_backup_path(base: &Path, idx: u32) -> PathBuf {
     let mut name = base.as_os_str().to_os_string();
@@ -163,18 +204,29 @@ fn rotate_export_files(base: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes the backups last written more than `retention_days` ago; 0 keeps them.
-fn delete_old_backups(base: &Path, retention_days: u32) {
+/// When the first record of the file at `path` was written. A file that doesn't start with a
+/// record goes by its last write.
+fn first_record_ms(path: &Path) -> Option<u64> {
+    let file = File::open(path).ok()?;
+    let modified = file.metadata().ok()?.modified().ok();
+    let mut first = String::new();
+    let read = io::BufReader::new(file.take(MAX_RECORD)).read_line(&mut first);
+    let record = read.ok().and_then(|_| read_link(&first));
+    record.map(|link| link.written_at_ms).or_else(|| {
+        let since = modified?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(since.as_millis() as u64)
+    })
+}
+
+/// Deletes the backups whose first record is `retention_days` old; 0 keeps them.
+fn delete_old_backups(base: &Path, retention_days: u32, now_ms: u64) {
     if retention_days == 0 {
         return;
     }
-    let max_age = std::time::Duration::from_secs(u64::from(retention_days) * 86_400);
-    let now = std::time::SystemTime::now();
+    let max_age = u64::from(retention_days) * DAY_MS;
     for idx in 1..=MAX_ROTATED_BACKUPS {
         let p = rotated_backup_path(base, idx);
-        if let Ok(modified) = std::fs::metadata(&p).and_then(|meta| meta.modified())
-            && now.duration_since(modified).is_ok_and(|age| age > max_age)
-        {
+        if first_record_ms(&p).is_some_and(|first| now_ms.saturating_sub(first) >= max_age) {
             let _ = std::fs::remove_file(&p);
         }
     }
@@ -186,6 +238,7 @@ struct ChainLink {
     seq: u64,
     prev_hash: String,
     integrity_hash: String,
+    written_at_ms: u64,
 }
 
 /// The record in `line`, when its hash is the one of its content. The payload is hashed as it
@@ -195,31 +248,48 @@ fn read_link(line: &str) -> Option<ChainLink> {
     // The payload is the envelope's last field, and none before it can hold this text.
     let (_, payload) = line.split_once("\"payload\":")?;
     let payload = payload.trim_end().strip_suffix('}')?;
-    let chained = format!("{}:{}:{payload}", link.seq, link.prev_hash);
+    let chained = format!(
+        "{}:{}:{}:{payload}",
+        link.seq, link.prev_hash, link.written_at_ms
+    );
     (sha256_hex(chained.as_bytes()) == link.integrity_hash).then_some(link)
 }
 
-/// The last record of the export at `path`, or `None` when it can't be continued: cut off in the
-/// middle of a record (the server was killed), or no export.
-fn last_link(path: &Path) -> io::Result<Option<ChainLink>> {
-    /// Far more than one record takes.
-    const TAIL: u64 = 1 << 20;
+/// The case a flag or a label is about.
+fn case_id(line: &str) -> Option<u64> {
+    let record: serde_json::Value = serde_json::from_str(line).ok()?;
+    record.get("payload")?.get("case_id")?.as_u64()
+}
+
+/// The last record of the export at `path` and the highest case number among its last ones, or
+/// `None` when it can't be continued: cut off in the middle of a record (the server was killed),
+/// or no export.
+fn last_link(path: &Path) -> io::Result<Option<(ChainLink, u64)>> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+    file.seek(SeekFrom::Start(len.saturating_sub(MAX_RECORD)))?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;
     let Some(lines) = tail.strip_suffix(b"\n") else {
         return Ok(None);
     };
-    let last = lines.rsplit(|b| *b == b'\n').next().unwrap_or_default();
-    Ok(std::str::from_utf8(last).ok().and_then(read_link))
+    let mut newest_first = (lines.rsplit(|b| *b == b'\n')).map(|l| std::str::from_utf8(l).ok());
+    let Some(last) = newest_first.next().flatten() else {
+        return Ok(None);
+    };
+    let cases = newest_first.flatten().filter_map(case_id);
+    let highest = cases.chain(case_id(last)).max().unwrap_or(0);
+    Ok(read_link(last).map(|link| (link, highest)))
 }
 
 impl Exporter {
     /// Continues the chain of the export already at the config's path, so that a restart does not
     /// use up a backup.
     pub fn new(config: ExportConfig) -> Self {
+        Self::with_clock(config, unix_ms)
+    }
+
+    fn with_clock(config: ExportConfig, clock: fn() -> u64) -> Self {
         let mut exporter = Self {
             config,
             seq: 0,
@@ -227,17 +297,21 @@ impl Exporter {
             writer: None,
             written_bytes: 0,
             must_rotate: false,
+            first_at_ms: None,
+            last_case_id: 0,
+            clock,
             failure: None,
             hooks: Vec::new(),
         };
         if exporter.config.enabled {
             let base = PathBuf::from(&exporter.config.path);
-            delete_old_backups(&base, exporter.config.retention_days);
             if let Ok(len) = base.metadata().map(|m| m.len())
                 && len > 0
             {
+                exporter.first_at_ms = first_record_ms(&base);
                 match last_link(&base) {
-                    Ok(Some(link)) => {
+                    Ok(Some((link, last_case_id))) => {
+                        exporter.last_case_id = last_case_id;
                         exporter.seq = link.seq.saturating_add(1);
                         exporter.prev_hash = link.integrity_hash;
                         exporter.written_bytes = len;
@@ -245,8 +319,49 @@ impl Exporter {
                     Ok(None) | Err(_) => exporter.must_rotate = true,
                 }
             }
+            exporter.clean_up();
         }
         exporter
+    }
+
+    /// The highest case number at the end of the export that was continued: the cases of this run
+    /// go on above it.
+    pub fn last_case_id(&self) -> u64 {
+        self.last_case_id
+    }
+
+    /// Moves the current file to a backup once its first record is a fifth of `retention_days`
+    /// old, and deletes the backups that reached it. The server calls it every hour too, for a
+    /// file no event comes to.
+    pub fn clean_up(&mut self) {
+        if !self.config.enabled {
+            return;
+        }
+        let now_ms = (self.clock)();
+        let period =
+            u64::from(self.config.retention_days) * DAY_MS / u64::from(MAX_ROTATED_BACKUPS);
+        if period > 0
+            && (self.first_at_ms).is_some_and(|first| now_ms.saturating_sub(first) >= period)
+            && let Err(e) = self.rotate()
+        {
+            self.failure = Some(e);
+        }
+        let base = Path::new(&self.config.path);
+        delete_old_backups(base, self.config.retention_days, now_ms);
+    }
+
+    /// Moves the current file to a backup; the next record starts a new one.
+    fn rotate(&mut self) -> Result<(), String> {
+        self.writer = None;
+        let base = Path::new(&self.config.path);
+        rotate_export_files(base)
+            .map_err(|e| format!("{}: moving it to a backup: {e}", base.display()))?;
+        self.must_rotate = false;
+        self.first_at_ms = None;
+        self.written_bytes = 0;
+        self.seq = 0;
+        self.prev_hash = "0".repeat(64);
+        Ok(())
     }
 
     /// Why the export is not writing: the file and the error of the last record. The next record
@@ -266,28 +381,22 @@ impl Exporter {
         let max_bytes = self.config.max_mb.saturating_mul(1024 * 1024);
         if self.config.enabled
             && (self.must_rotate || (max_bytes > 0 && self.written_bytes >= max_bytes))
+            && let Err(e) = self.rotate()
         {
-            self.writer = None;
-            let base = PathBuf::from(&self.config.path);
-            if let Err(e) = rotate_export_files(&base) {
-                self.failure = Some(format!("{}: moving it to a backup: {e}", base.display()));
-                return None;
-            }
-            delete_old_backups(&base, self.config.retention_days);
-            self.must_rotate = false;
-            self.written_bytes = 0;
-            self.seq = 0;
-            self.prev_hash = "0".repeat(64);
+            self.failure = Some(e);
+            return None;
         }
         let payload_json = serde_json::to_string(&payload).ok()?;
         let seq = self.seq;
-        let chained = format!("{seq}:{}:{payload_json}", self.prev_hash);
+        let written_at_ms = (self.clock)();
+        let chained = format!("{seq}:{}:{written_at_ms}:{payload_json}", self.prev_hash);
         let integrity_hash = sha256_hex(chained.as_bytes());
         let env = ExportEnvelope {
             schema_version: EXPORT_SCHEMA_VERSION,
             seq,
             prev_hash: self.prev_hash.clone(),
             integrity_hash: integrity_hash.clone(),
+            written_at_ms,
             payload,
         };
         if self.config.enabled {
@@ -297,6 +406,7 @@ impl Exporter {
                 return None;
             }
             self.failure = None;
+            self.first_at_ms.get_or_insert(written_at_ms);
         }
         self.seq = self.seq.saturating_add(1);
         self.prev_hash = integrity_hash;
@@ -483,6 +593,8 @@ mod tests {
         let e2 = exp
             .emit(ExportEvent::ModeratorLabel {
                 case_id: 1,
+                player_id: "1".into(),
+                player_name: "Steve".into(),
                 decision: "cheat".into(),
                 moderator: "Mod".into(),
                 note: "confirmed".into(),
@@ -517,11 +629,15 @@ mod tests {
             self.0.join("events.jsonl")
         }
         fn start(&self) -> Exporter {
-            Exporter::new(ExportConfig {
+            self.start_at(unix_ms)
+        }
+        fn start_at(&self, clock: fn() -> u64) -> Exporter {
+            let config = ExportConfig {
                 enabled: true,
                 path: self.path().to_str().unwrap().into(),
                 ..ExportConfig::default()
-            })
+            };
+            Exporter::with_clock(config, clock)
         }
         fn text(&self) -> String {
             std::fs::read_to_string(self.path()).unwrap()
@@ -539,6 +655,8 @@ mod tests {
     fn label(at_ms: f64) -> ExportEvent {
         ExportEvent::ModeratorLabel {
             case_id: 1,
+            player_id: "1".into(),
+            player_name: "Steve".into(),
             decision: "cheat".into(),
             moderator: "Mod".into(),
             note: "said \"payload\":{} — twice".into(),
@@ -575,6 +693,113 @@ mod tests {
             assert!(verify_chain(&folder.text()));
         }
         assert_eq!(folder.backups(), 3);
+    }
+
+    /// 14 days: a file is moved after 2.8 of them, and deleted when its first record is 14 old.
+    #[test]
+    fn retention_covers_a_file_no_event_comes_to() {
+        const START: u64 = 1_800_000_000_000;
+        let folder = Folder::new("retention");
+        folder.start_at(|| START).emit(label(1.0)).unwrap();
+
+        // Two days on, a restart goes on with it.
+        let mut exporter = folder.start_at(|| START + 2 * DAY_MS);
+        exporter.emit(label(2.0)).unwrap();
+        assert_eq!((folder.text().lines().count(), folder.backups()), (2, 0));
+
+        // On the third day it is moved, without an event.
+        exporter.clock = || START + 3 * DAY_MS;
+        exporter.clean_up();
+        assert!(!folder.path().exists());
+        assert!(rotated_backup_path(&folder.path(), 1).exists());
+        assert_eq!(exporter.emit(label(3.0)).unwrap().seq, 0);
+        assert!(verify_chain(&folder.text()));
+
+        exporter.clock = || START + 14 * DAY_MS - 1;
+        exporter.clean_up();
+        assert!(rotated_backup_path(&folder.path(), 2).exists());
+        // Its first record is 14 days old: gone. The one of the third day is a backup.
+        exporter.clock = || START + 14 * DAY_MS;
+        exporter.clean_up();
+        assert!(!rotated_backup_path(&folder.path(), 2).exists());
+        assert!(rotated_backup_path(&folder.path(), 1).exists());
+        exporter.clock = || START + 17 * DAY_MS;
+        exporter.clean_up();
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+    }
+
+    /// Case numbers go on over a restart, so a label in the file is about one player's case,
+    /// also when the restart follows within the second or the clock was set back.
+    #[test]
+    fn a_label_joins_one_case_over_restarts() {
+        use crate::cases::{CaseStore, FlagReport, LabelDecision};
+        let folder = Folder::new("cases");
+        let clocks: [fn() -> u64; 3] = [
+            || 1_800_000_000_000,
+            || 1_800_000_000_500,
+            || 1_700_000_000_000,
+        ];
+        for (run, clock) in clocks.into_iter().enumerate() {
+            let mut exporter = folder.start_at(clock);
+            let mut store = CaseStore::numbered_by_time(clock, exporter.last_case_id());
+            for player in 0..3u128 {
+                let player_id = run as u128 * 10 + player;
+                let ctx = FlagContext {
+                    player_id,
+                    check: Check::Reach,
+                    timestamp_ms: 1000.0,
+                    vl: 4.0,
+                    confidence: 0.75,
+                    severity: Severity::High,
+                    ping_ms: 30,
+                    jitter_ms: 4,
+                    server_tick_ms: 10.0,
+                    observed: 4.2,
+                    expected: 3.4,
+                    temp_restriction_applied: false,
+                };
+                let name = format!("Player{player_id}");
+                let (id, _) = store.record_flag(FlagReport::of(&ctx, &name, "reach"));
+                assert!(i32::try_from(id).is_ok(), "the commands take an int");
+                exporter
+                    .emit(ExportEvent::from_flag(&ctx, &name, id, "reach"))
+                    .unwrap();
+                let case = store.label_case(id, LabelDecision::Cheat, "Mod", "", 2000.0);
+                exporter
+                    .emit(ExportEvent::from_label(case.unwrap()).unwrap())
+                    .unwrap();
+            }
+        }
+        assert!(verify_chain(&folder.text()));
+        let events: Vec<ExportEvent> = (folder.text().lines())
+            .map(|line| {
+                serde_json::from_str::<ExportEnvelope>(line)
+                    .unwrap()
+                    .payload
+            })
+            .collect();
+        let mut labels = 0;
+        for event in &events {
+            let ExportEvent::ModeratorLabel {
+                case_id, player_id, ..
+            } = event
+            else {
+                continue;
+            };
+            labels += 1;
+            let flagged: Vec<&String> = (events.iter())
+                .filter_map(|e| match e {
+                    ExportEvent::Flag {
+                        case_id: flagged,
+                        player_id,
+                        ..
+                    } if flagged == case_id => Some(player_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(flagged, [player_id]);
+        }
+        assert_eq!(labels, 9);
     }
 
     /// Times as the server's clock has them: `serde_json` reads some back one bit off.

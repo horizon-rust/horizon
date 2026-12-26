@@ -31,7 +31,7 @@ pub use cases::{
     AlertDecision, Case, CaseLabel, CaseStore, CheckEvidence, CheckFamily, FlagReport, HistoryRing,
     HistorySample, LabelDecision, PlayerProfile, RecommendedAction,
 };
-pub use export::{AnticheatHook, ExportConfig, ExportEnvelope, ExportEvent, Exporter};
+pub use export::{AnticheatHook, ExportConfig, ExportEnvelope, ExportEvent, Exporter, unix_ms};
 pub use fp_guard::{
     BreakerTrip, CircuitBreaker, CircuitBreakerConfig, GraceConfig, GraceReason, GraceState,
     JitterConfig, RuledOutFactors, SignalKind, SkipMetrics,
@@ -358,7 +358,7 @@ macro_rules! checks {
 checks! {
     /// Timer: more client ticks than the server's clock allows (a sped-up game).
     /// Logs only by default; supports jitter and tick-spike tolerance scaling.
-    timer: Timer => TimerConfig [CheckMode::LogOnly, 2.0, 2.0, 0.05, 0, 2] {
+    timer: Timer => TimerConfig [CheckMode::LogOnly, 2.0, 5.0, 0.05, 0, 2] {
         /// How far ahead of the clock, in milliseconds, a client may get before it is flagged.
         tolerance_ms: f64 = 300.0,
         /// The most time, in milliseconds, a quiet connection banks for the ticks that follow.
@@ -441,10 +441,11 @@ checks! {
         max_drift_clicks: f64 = 1.1,
     }
 
-    /// Criticals: repeated hits claiming airborne/ground mismatch.
+    /// Criticals: hits claimed in the air after a hop too low for a jump, made up so that the
+    /// server counts them as critical.
     criticals: Criticals => CriticalsConfig [CheckMode::LogOnly, 6.0, 8.0, 0.5, 0, 3] {
-        /// Minimum fall distance (blocks) expected for a legitimate critical hit.
-        min_fall_distance: f64 = 0.01,
+        /// A rise of at least this many blocks is taken for a real jump (its first tick rises 0.42).
+        max_hop: f64 = 0.2,
     }
 
     /// WorldInteraction: fast-break, nuker, and scaffold/fast-place cadence anomalies.
@@ -453,11 +454,12 @@ checks! {
         fast_break_factor: f64 = 0.55,
         /// Maximum distinct survival block breaks allowed in a single client tick.
         max_breaks_per_tick: u16 = 2,
-        /// Maximum block placements per second before flagging fast-place/scaffold burst.
-        max_places_per_second: u16 = 16,
+        /// Maximum block placements per second before flagging fast-place/scaffold burst. A held use
+        /// key places five; fast clicking places one for each click.
+        max_places_per_second: u16 = 30,
     }
 
-    /// Inventory: clicking inside open containers while actively sprinting or at impossible burst rates.
+    /// Inventory: clicking inside open containers while sprinting on, or at impossible burst rates.
     inventory: Inventory => InventoryConfig [CheckMode::LogOnly, 6.0, 8.0, 0.5, 0, 2] {
         /// Maximum container clicks per second before flagging.
         max_clicks_per_second: u16 = 20,
@@ -588,8 +590,8 @@ impl Config {
         {
             return Err("anticheat.autoclicker: max_drift_clicks must be >= 0".into());
         }
-        if !self.criticals.min_fall_distance.is_finite() || self.criticals.min_fall_distance < 0.0 {
-            return Err("anticheat.criticals: min_fall_distance must be >= 0".into());
+        if !self.criticals.max_hop.is_finite() || self.criticals.max_hop < 0.0 {
+            return Err("anticheat.criticals: max_hop must be >= 0".into());
         }
         if !self.world_interaction.fast_break_factor.is_finite()
             || !(0.0..=1.0).contains(&self.world_interaction.fast_break_factor)
@@ -659,6 +661,10 @@ pub struct Player {
     pub digs: world::DigPackets,
     /// Inventory click tracker.
     pub inventory_tracker: inventory::InventoryTracker,
+    /// Its height since the ground last held it, for `criticals`.
+    pub hop: combat::Hop,
+    /// The client ticks whose packets the game has handled.
+    pub handled_ticks: u64,
     /// Wall-clock timestamp (ms) of the player's most recent attack (for rotation combat window).
     pub last_attack_ms: f64,
     pub timer: timer::Balance,
@@ -700,6 +706,8 @@ impl Default for Player {
             world_tracker: world::WorldTracker::default(),
             digs: world::DigPackets::default(),
             inventory_tracker: inventory::InventoryTracker::default(),
+            hop: combat::Hop::default(),
+            handled_ticks: 0,
             last_attack_ms: f64::NEG_INFINITY,
         }
     }
@@ -718,6 +726,16 @@ const OBSERVATION_WINDOW_MS: f64 = 5000.0;
 const MAX_VL: f32 = 200.0;
 
 impl Player {
+    /// The client tick of the packet the game handles now: one server tick may handle many after a
+    /// lag spike. Server ticks for a client that never ended one.
+    pub fn action_tick(&self, server_tick: u64) -> u64 {
+        if self.handled_ticks > 0 {
+            self.handled_ticks
+        } else {
+            server_tick
+        }
+    }
+
     /// The check's violation level at server tick `tick`.
     pub fn vl(&self, config: &Config, check: Check, tick: u64) -> f32 {
         self.vl_at(config, check, tick as f64 * TICK_MS)

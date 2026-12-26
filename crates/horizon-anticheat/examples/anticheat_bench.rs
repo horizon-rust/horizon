@@ -267,9 +267,9 @@ fn fixtures() {
     );
 
     let mut p = Player::default();
-    let sprinting = p.inventory_tracker.on_click(1000.0, true, &cfg.inventory);
+    let sprinting = p.inventory_tracker.on_click(20, true, &cfg.inventory);
     check(
-        "inventory, a click while sprinting",
+        "inventory, a sprint that goes on between clicks",
         sprinting.is_some(),
         true,
     );
@@ -424,11 +424,12 @@ fn dig_trace(rng: &mut Rng, share: f64, cfg: &Config) -> bool {
 
 fn container_trace(rng: &mut Rng, per_second: f64, cfg: &Config) -> bool {
     let mut p = Player::default();
-    let mut now = 1000.0;
+    // In client ticks.
+    let mut now = 20.0;
     (0..60).any(|_| {
-        now += 1000.0 / per_second * rng.range(0.7, 1.3);
+        now += 20.0 / per_second * rng.range(0.7, 1.3);
         p.inventory_tracker
-            .on_click(now, false, &cfg.inventory)
+            .on_click(now as u64, false, &cfg.inventory)
             .is_some()
     })
 }

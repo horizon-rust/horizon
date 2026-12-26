@@ -17,9 +17,9 @@ def export(*payloads):
     rows, previous = [], '0' * 64
     for seq, payload in enumerate(payloads):
         text = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
-        digest = hashlib.sha256(f'{seq}:{previous}:{text}'.encode()).hexdigest()
+        digest = hashlib.sha256(f'{seq}:{previous}:1700000000000:{text}'.encode()).hexdigest()
         rows.append(f'{{"schema_version":1,"seq":{seq},"prev_hash":"{previous}","integrity_hash":"{digest}",'
-                    f'"payload":{text}}}')
+                    f'"written_at_ms":1700000000000,"payload":{text}}}')
         previous = digest
     return rows
 

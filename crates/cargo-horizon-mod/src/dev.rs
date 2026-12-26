@@ -1219,6 +1219,10 @@ pub(crate) fn assemble_run_plan(
         fs::copy(project_dir.join(name), content_dest.join(name))
             .map_err(|e| format!("{name}: {e}"))?;
     }
+    let icon = project_dir.join("icon.png");
+    if icon.is_file() {
+        fs::copy(&icon, content_dest.join("icon.png")).map_err(|e| format!("icon.png: {e}"))?;
+    }
     for sub in ["assets", "data"] {
         let src = project_dir.join(sub);
         if src.is_dir() {
