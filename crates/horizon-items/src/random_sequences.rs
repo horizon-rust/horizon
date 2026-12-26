@@ -1,4 +1,5 @@
 //! `RandomSequences`: the named random streams `/random` draws from.
+use horizon_core::identifier::full;
 use horizon_core::random::{XoroshiroRandom, mix_stafford13, seed_from_hash};
 use std::collections::BTreeMap;
 
@@ -47,9 +48,11 @@ fn create(id: &str, world_seed: i64, salt: i32, world: bool, with_id: bool) -> X
     XoroshiroRandom::from_state(mix_stafford13(lo), mix_stafford13(hi))
 }
 impl RandomSequences {
-    /// `RandomSequences.get`: the caller's draws on it mark the data dirty.
+    /// `RandomSequences.get`: the caller's draws on it mark the data dirty. A table may name
+    /// its sequence without a namespace.
     pub fn get(&mut self, id: &str, world_seed: i64) -> &mut XoroshiroRandom {
         self.settle();
+        let id = &*full(id);
         let (salt, w, i) = (self.salt, self.include_world_seed, self.include_sequence_id);
         let random = self
             .sequences
@@ -207,8 +210,9 @@ impl RandomSequences {
                     _ => None,
                 };
                 if let Some((lo, hi)) = words {
+                    let id = full(&id.to_string_lossy()).into_owned();
                     out.sequences
-                        .insert(id.to_string_lossy(), XoroshiroRandom::from_state(lo, hi));
+                        .insert(id, XoroshiroRandom::from_state(lo, hi));
                 }
             }
         }
@@ -313,6 +317,22 @@ mod tests {
             .next_int_bound(1_000_000)
             .unwrap();
         assert_eq!(next, again);
+    }
+
+    /// `Identifier.CODEC`: a sequence named without a namespace is `minecraft`'s, so
+    /// `/random reset` finds it, also when an older save kept it as written.
+    #[test]
+    fn a_sequence_without_a_namespace_is_minecrafts() {
+        let mut sequences = RandomSequences::default();
+        let first = sequences.get("x", 42).next_long();
+        assert_eq!(sequences.ids(), ["minecraft:x"]);
+        sequences.reset("minecraft:x", 42);
+        assert_eq!(sequences.get(":x", 42).next_long(), first);
+        let stream = sequences.get("x", 42).clone();
+        let mut old = RandomSequences::default();
+        old.sequences.insert("x".to_owned(), stream);
+        let loaded = RandomSequences::from_nbt(&old.to_nbt());
+        assert_eq!(loaded.ids(), ["minecraft:x"]);
     }
 
     #[test]

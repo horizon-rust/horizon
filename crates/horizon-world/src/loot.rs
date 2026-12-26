@@ -363,15 +363,13 @@ impl ExplorationMap {
     /// skipping known structures).
     pub fn from_json(f: &Value) -> Self {
         Self {
-            destination: f["destination"]
-                .as_str()
-                .unwrap_or("#minecraft:on_treasure_maps")
-                .trim_start_matches('#')
-                .to_owned(),
-            decoration: f["decoration"]
-                .as_str()
-                .unwrap_or("minecraft:mansion")
-                .to_owned(),
+            destination: loot_id(
+                f["destination"]
+                    .as_str()
+                    .unwrap_or("#minecraft:on_treasure_maps")
+                    .trim_start_matches('#'),
+            ),
+            decoration: loot_id(f["decoration"].as_str().unwrap_or("minecraft:mansion")),
             zoom: f["zoom"].as_u64().unwrap_or(2) as u8,
             search_radius: f["search_radius"].as_i64().unwrap_or(50) as i32,
             skip_existing_chunks: f["skip_existing_chunks"].as_bool().unwrap_or(true),
@@ -2714,6 +2712,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
     /// attacker's (0 without one), then what the death's `enchanted_level`
     /// makes of it, up to what a table reads.
     fn attacker_level(&mut self, enchantment: &str) -> i32 {
+        let enchantment = &*full(enchantment);
         let data = self.data;
         let level = self
             .living_attacker()
@@ -2912,12 +2911,12 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
         match c {
             Value::Null => true,
             Value::Array(list) => list.iter().all(|c| self.condition(c)),
-            Value::String(id) => match data.predicates.get(id) {
-                Some(p) => {
+            Value::String(id) => {
+                let id = &*full(id);
+                data.predicates.get(id).is_some_and(|p| {
                     nesting::follow("predicate", id).is_some_and(|_active| self.condition(p))
-                }
-                None => false,
-            },
+                })
+            }
             Value::Object(_) => match &*full(c["type"].as_str().unwrap_or("")) {
                 "minecraft:inverted" => !self.condition(&c["term"]),
                 "minecraft:all_of" => c["terms"]
@@ -4090,11 +4089,8 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
         };
         match &*full(entry["type"].as_str().unwrap_or("")) {
             "minecraft:item" => {
-                emit(
-                    self,
-                    LootStack::new(entry["name"].as_str().unwrap_or("minecraft:air")),
-                    out,
-                );
+                let name = full(entry["name"].as_str().unwrap_or("minecraft:air"));
+                emit(self, LootStack::new(&name), out);
                 true
             }
             "minecraft:tag" => {
@@ -4116,6 +4112,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
                 let mut rolled: Vec<LootStack> = Vec::new();
                 match &entry["value"] {
                     Value::String(name) => {
+                        let name = &*full(name);
                         if let Some(table) = data.tables.get(name) {
                             self.table_raw(name, table, &mut |_, stack| rolled.push(stack));
                         }
@@ -4228,8 +4225,8 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
         };
         match &*full(entry["type"].as_str().unwrap_or("")) {
             "minecraft:item" => {
-                let stack = LootStack::new(entry["name"].as_str().unwrap_or("minecraft:air"));
-                out(self, stack);
+                let name = full(entry["name"].as_str().unwrap_or("minecraft:air"));
+                out(self, LootStack::new(&name));
             }
             "minecraft:tag" => match &choice.item {
                 Some(item) => out(self, LootStack::new(item)),
@@ -4241,6 +4238,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
             },
             "minecraft:loot_table" => match &entry["value"] {
                 Value::String(name) => {
+                    let name = &*full(name);
                     if let Some(table) = self.data.tables.get(name) {
                         self.table_raw(name, table, &mut out);
                     }
@@ -6985,6 +6983,81 @@ mod native_kinds_tests {
         assert_eq!(level_value(&linear, 3), 8.0);
     }
 
+    /// `Identifier.CODEC` reads the ids in loot data, so one written without a namespace, or with
+    /// an empty one, is `minecraft`'s.
+    #[test]
+    fn an_id_without_a_namespace_is_minecrafts() {
+        use serde_json::json;
+        let one = |entry: Value| json!({"pools":[{"rolls":1,"entries":[entry]}]});
+        let mut data = table("bare_ids", "{}");
+        data.predicates.insert(
+            "minecraft:always".to_owned(),
+            json!({"type":"minecraft:all_of","terms":[]}),
+        );
+        for empty in ["", ":"] {
+            let id = |path: &str| format!("{empty}{path}");
+            let nested = json!({"type":"minecraft:loot_table","value":id("nested")});
+            let set_contents = json!({"type":"minecraft:set_contents",
+                "component":"minecraft:bundle_contents","entries":[
+                    {"type":"minecraft:item","name":id("dirt")},nested]});
+            let looting = json!({"type":"minecraft:enchanted_count_increase",
+                "enchantment":id("looting"),"count":2.0});
+            data.tables = Arc::new(
+                [
+                    (
+                        "minecraft:nested".to_owned(),
+                        one(json!({"type":"minecraft:item","name":id("clay")})),
+                    ),
+                    ("test:nested".to_owned(), one(nested)),
+                    (
+                        "test:item".to_owned(),
+                        one(json!({"type":"minecraft:item","name":id("bundle"),
+                            "condition":id("always"),"modifier":[set_contents,looting]})),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let mut heard = Vec::new();
+            let mut roll = |table: &str| {
+                data.roll_death_entity(
+                    table,
+                    &mut LegacyRandom::new(1),
+                    &EntityLootParams::default(),
+                    &mut |_, enchantment: &str, level| {
+                        heard.push(enchantment.to_owned());
+                        level
+                    },
+                )
+            };
+            assert_eq!(roll("test:nested")[0].item, "minecraft:clay");
+            let bundle = roll("test:item").remove(0);
+            assert_eq!(bundle.item, "minecraft:bundle");
+            let stack = |item: &str| Tag::compound([("id", Tag::String(item.into()))]);
+            assert_eq!(
+                data.list(&bundle, "minecraft:bundle_contents"),
+                [stack("minecraft:dirt"), stack("minecraft:clay")]
+            );
+            assert_eq!(heard, ["minecraft:looting"]);
+
+            let map = json!({"destination":format!("#{}", id("village")),"decoration":id("red_x")});
+            let map = ExplorationMap::from_json(&map);
+            assert_eq!(map.destination, "minecraft:village");
+            assert_eq!(map.decoration, "minecraft:red_x");
+
+            let pig = LootEntity::new("minecraft:pig");
+            for (types, holds) in [
+                (json!(id("pig")), true),
+                (json!([id("cow"), id("pig")]), true),
+                (json!(id("cow")), false),
+            ] {
+                let predicate = json!({"minecraft:entity_type":types});
+                let matches = data.entity_matches(&predicate, Some(&pig));
+                assert_eq!(matches, holds, "{predicate}");
+            }
+        }
+    }
+
     #[test]
     fn an_unknown_minecraft_function_is_skipped() {
         let data = table(
@@ -8097,15 +8170,7 @@ impl LootData {
         };
         let data = self;
         parts.iter().all(|(key, v)| match key.as_str() {
-            "minecraft:entity_type" => match v.as_str() {
-                Some(s) => match s.strip_prefix('#') {
-                    Some(tag) => data.in_tag("entity_type", tag, &e.kind),
-                    None => s == e.kind,
-                },
-                None => v
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(&e.kind))),
-            },
+            "minecraft:entity_type" => data.holder_set("entity_type", v).contains(&e.kind),
             "minecraft:flags" => v.as_object().into_iter().flatten().all(|(flag, want)| {
                 let want = want.as_bool().unwrap_or(false);
                 match flag.as_str() {

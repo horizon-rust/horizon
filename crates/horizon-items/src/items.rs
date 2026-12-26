@@ -1626,8 +1626,8 @@ impl Items {
     }
     fn block_matches(&self, spec: &str, block: &str) -> bool {
         match spec.strip_prefix('#') {
-            Some(tag) => self.block_in_tag(tag, block),
-            None => spec == block,
+            Some(tag) => self.block_in_tag(&full(tag), block),
+            None => full(spec) == block,
         }
     }
     /// A published HolderSet (`#tag`, an id or a list of ids) resolved from
@@ -1638,6 +1638,7 @@ impl Items {
         match v {
             Value::String(s) => match s.strip_prefix('#') {
                 Some(tag) => {
+                    let tag = &*full(tag);
                     let members = match registry {
                         "block" => self.tag_members(TagRegistry::Block, tag),
                         "item" => self.tag_members(TagRegistry::Item, tag),
@@ -1650,12 +1651,12 @@ impl Items {
                     };
                     members.map(<[String]>::to_vec).unwrap_or_default()
                 }
-                None => vec![s.clone()],
+                None => vec![loot_namespaced(s)],
             },
             Value::Array(a) => a
                 .iter()
                 .filter_map(Value::as_str)
-                .map(str::to_owned)
+                .map(loot_namespaced)
                 .collect(),
             _ => Vec::new(),
         }
@@ -2736,6 +2737,7 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// (a player's, 0 without one), as `levels` leaves it, up to what a table
     /// reads.
     fn attacker_level(&self, id: &str, random: &mut R) -> u32 {
+        let id = &*full(id);
         let level = if self.killed_by_player && self.block.is_empty() {
             self.enchantment_level(id)
         } else {
@@ -2749,6 +2751,7 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// The level `ApplyBonusCount.run` and `BonusLevelTableCondition.test`
     /// use: the tool's, as the game leaves it, up to what a table reads.
     fn bonus_level(&self, id: &str, random: &mut R) -> i32 {
+        let id = &*full(id);
         let level = self.enchantment_level(id);
         let level = self
             .block_levels
@@ -3039,7 +3042,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 let Some(name) = e["name"].as_str().filter(|s| !s.is_empty()) else {
                     return Ok(false);
                 };
-                let mut stack = ItemStack::new(name, 1);
+                let mut stack = ItemStack::new(&full(name), 1);
                 if self.modify(&e["modifier"], &mut stack, random) {
                     return Err(());
                 }
@@ -3123,7 +3126,8 @@ impl<R: RandomSource> LootContext<'_, R> {
                     return false;
                 };
                 if weight > 0 {
-                    out.push((weight, ItemStack::new(name, 1), e["modifier"].clone(), true));
+                    let stack = ItemStack::new(&full(name), 1);
+                    out.push((weight, stack, e["modifier"].clone(), true));
                 }
                 true
             }
@@ -3206,32 +3210,7 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// A tag entry's `items` (`HolderSet`): a tag's members in `TagLoader`
     /// order, one item id, or a list of ids.
     fn tag_items(&self, v: &Value) -> Vec<String> {
-        match v {
-            Value::String(s) => match s.strip_prefix('#') {
-                Some(tag) => {
-                    // `ResourceLocation`: an unqualified tag name defaults to
-                    // the `minecraft` namespace (as in `Items::item_in_tag`).
-                    let normalized;
-                    let tag = if !tag.contains(':') || tag.starts_with(':') {
-                        normalized = format!("minecraft:{}", tag.strip_prefix(':').unwrap_or(tag));
-                        normalized.as_str()
-                    } else {
-                        tag
-                    };
-                    self.items
-                        .tag_members(TagRegistry::Item, tag)
-                        .map(<[String]>::to_vec)
-                        .unwrap_or_default()
-                }
-                None => vec![s.clone()],
-            },
-            Value::Array(a) => a
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect(),
-            _ => Vec::new(),
-        }
+        self.items.holder_set("item", v)
     }
     /// One `LootPool.addRandomItem`. Returns true when vanilla would have
     /// thrown out of the roll: the effective weights total in a wrapping
@@ -3310,7 +3289,11 @@ impl<R: RandomSource> LootContext<'_, R> {
             return false;
         };
         let (name, table) = match &entry["value"] {
-            Value::String(name) => (Some(name.as_str()), self.items.loot.get(name.as_str())),
+            Value::String(name) => {
+                let name = full(name);
+                let table = self.items.loot.get(&name);
+                (Some(name), table)
+            }
             // An inline table is its own node of the JSON that holds it: it cannot loop.
             inline @ Value::Object(_) => (None, Some(inline)),
             _ => return false,
@@ -3318,7 +3301,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         let Some(table) = table else {
             return false;
         };
-        let entered = name.is_none_or(|name| {
+        let entered = name.as_deref().is_none_or(|name| {
             NESTED_ROLLS.with(|v| {
                 let mut v = v.borrow_mut();
                 let fresh = !v.iter().any(|n| n == name);
@@ -3524,7 +3507,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 "minecraft:set_potion" => {
                     if let Some(id) = f["id"].as_str() {
                         *stack = std::mem::replace(stack, ItemStack::new("minecraft:air", 0))
-                            .with_potion(id);
+                            .with_potion(&full(id));
                     }
                 }
                 // EnchantWithLevelsFunction: EnchantmentHelper.enchantItem on
