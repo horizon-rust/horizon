@@ -847,7 +847,7 @@ pub(super) fn damaged_prepared(root: &std::path::Path) -> Option<String> {
     if serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
         return Some("horizon-resources.json is not valid JSON".into());
     }
-    if !root.join("registries.json").is_file() {
+    if horizon_protocol::registry::Builtin::find(root).is_none() {
         return Some("registries.json is missing".into());
     }
     for entry in std::fs::read_dir(root).ok()?.flatten() {

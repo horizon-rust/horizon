@@ -1563,13 +1563,17 @@ pub fn is_prepared(tag: &str) -> bool {
         &PREPARED,
         &version_dir(tag),
         std::time::Instant::now(),
-        || prepared_at(&resources(tag)),
+        || {
+            complete_reports_for(tag);
+            prepared_at(&resources(tag))
+        },
     )
 }
 
 /// Whether `tag` is prepared, checked on the disk now: `research-lock.json`, the manifest and
 /// every prepared table are read. The answer replaces the one [`is_prepared`] keeps.
 pub fn check_prepared(tag: &str) -> bool {
+    complete_reports_for(tag);
     checked_prepared(
         &PREPARED,
         &version_dir(tag),
@@ -1587,6 +1591,19 @@ fn checked_prepared(
     let prepared = prepared_at(resources);
     lock_prepared(cache).put(dir, prepared, now);
     prepared
+}
+
+/// Completes the runtime reports before a launch, page or hosted server judges the prepared
+/// folder. Older preparations left them in `.local/datagen/out/reports`, and copies made by
+/// `reuse_prepared` leave them out until a matching source is found.
+pub(crate) fn complete_reports_for(tag: &str) -> bool {
+    complete_reports(&versions_dir(), &prepared_in(tag))
+}
+
+/// The same report repair for callers that validate an explicit versions directory, such as the
+/// managed-server setup tests.
+pub(crate) fn complete_reports_in(versions: &Path, tag: &str) -> bool {
+    complete_reports(versions, tag)
 }
 
 /// Marks `tag`'s prepared resources (its base's, for a native build) as needing a new
@@ -2110,6 +2127,7 @@ pub(crate) fn reuse_prepared_for(tag: &str) {
     let about = crate::native_mods::about(tag);
     let tag = about.as_ref().map_or(tag, |about| about.base.as_str());
     reuse_prepared(&versions_dir(), tag);
+    complete_reports_for(tag);
     complete_assets(tag);
     forget_prepared();
     spawn_cache_preparation(tag);
@@ -8934,6 +8952,105 @@ pub fn {f}("
             ready(tag),
             Err(NotReady::Unprepared(tag.to_owned())),
             "a manifest without registries.json must be prepared again"
+        );
+
+        // The launcher page's cached preparation check repairs an older folder from its own
+        // generator output before deciding whether Play needs preparation.
+        let scratch_tag = "nightly-scratch-runtime-reports";
+        let scratch = version_dir(scratch_tag);
+        fs::create_dir_all(scratch.join(".local/horizon-client/26.4")).unwrap();
+        fs::write(scratch.join(COMPLETE), "").unwrap();
+        fs::write(
+            scratch.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4","server_sha1":"scratch"}}"#,
+        )
+        .unwrap();
+        fs::write(resources(scratch_tag).join(RESOURCES_MANIFEST), "{}").unwrap();
+        fs::create_dir_all(scratch.join(".local/datagen/out/reports")).unwrap();
+        fs::write(
+            scratch.join(".local/datagen/out/reports/registries.json"),
+            "{}",
+        )
+        .unwrap();
+        assert!(!resources(scratch_tag).join("registries.json").exists());
+        assert!(is_prepared(scratch_tag));
+        assert!(resources(scratch_tag).join("registries.json").is_file());
+
+        // A report-less donor is what older `reuse_prepared` could copy before readiness checked
+        // runtime reports. The current copy refuses that donor, and the new version remains
+        // unprepared instead of starting with a manifest that cannot load its registries.
+        let source = version_dir("nightly-report-donor");
+        fs::create_dir_all(source.join(".local/horizon-client/26.4.1")).unwrap();
+        fs::write(source.join(COMPLETE), "").unwrap();
+        fs::write(
+            source.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4.1","client_sha1":"client","server_sha1":"donor"}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("mods/horizon/src/test/java/dev/horizonlab/parity"))
+            .unwrap();
+        fs::write(
+            source.join(
+                "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java",
+            ),
+            "",
+        )
+        .unwrap();
+        fs::create_dir_all(source.join(PREPARER_CRATE).join("src")).unwrap();
+        fs::write(
+            source.join(PREPARER_CRATE).join("src/lib.rs"),
+            include_str!("../../crates/horizon-prepare/src/lib.rs"),
+        )
+        .unwrap();
+        fs::write(
+            resources("nightly-report-donor").join(RESOURCES_MANIFEST),
+            r#"{"schema":7}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(resources("nightly-report-donor").join("worldgen")).unwrap();
+        fs::write(
+            resources("nightly-report-donor").join("worldgen/biomes.json"),
+            "{}",
+        )
+        .unwrap();
+        let target = "nightly-report-copy";
+        let target_dir = version_dir(target);
+        fs::create_dir_all(target_dir.join(".local/horizon-client/26.4.1")).unwrap();
+        fs::write(target_dir.join(COMPLETE), "").unwrap();
+        fs::write(
+            target_dir.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4.1","client_sha1":"client","server_sha1":"target"}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(target_dir.join("mods/horizon/src/test/java/dev/horizonlab/parity"))
+            .unwrap();
+        fs::write(
+            target_dir.join(
+                "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java",
+            ),
+            "",
+        )
+        .unwrap();
+        fs::create_dir_all(target_dir.join(PREPARER_CRATE).join("src")).unwrap();
+        fs::write(
+            target_dir.join(PREPARER_CRATE).join("src/lib.rs"),
+            include_str!("../../crates/horizon-prepare/src/lib.rs"),
+        )
+        .unwrap();
+        assert_eq!(reuse_prepared(&versions_dir(), target), None);
+        // Different server pins correctly prevent a report copy, so this is the no-source case.
+        fs::write(
+            target_dir.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4.1","client_sha1":"client","server_sha1":"donor"}}"#,
+        )
+        .unwrap();
+        assert_eq!(reuse_prepared(&versions_dir(), target), None);
+        assert!(!resources(target).join(RESOURCES_MANIFEST).exists());
+        fs::remove_dir_all(source).unwrap();
+        assert_eq!(
+            ready(target),
+            Err(NotReady::Unprepared(target.to_owned())),
+            "reuse without a same-jar report source must still ask for preparation"
         );
     }
 
