@@ -2547,3 +2547,93 @@ fn kept_heads_follow_blocks_and_skins() {
     assert!(rest.is_empty());
     assert_eq!(placed.sections[0].instances.len(), 2);
 }
+
+/// A mesh no head uses any more is dropped, so walking past ever new player heads does not
+/// fill the mesh texture for good; and a head that is gone stops being drawn before its
+/// section is meshed again.
+#[test]
+fn kept_heads_drop_unused_meshes_and_removed_heads() {
+    use crate::block_entity_render::{SkullCandidates, SkullType, SkullWorld};
+    let renderer = renderer_with_shapes(
+        HashMap::from([("player_head", part(0.0))]),
+        vec![Kind::Skull {
+            kind: SkullType::Player,
+            wall: None,
+            segment: 0,
+            powered: false,
+        }],
+        HashMap::new(),
+    );
+    // More skins than the mesh texture has room for.
+    const SKINS: usize = 40_000;
+    let mut sprites = sprites("entity/player/slim/steve");
+    let rect = sprites["entity/player/slim/steve"];
+    sprites.extend((0..SKINS).map(|skin| (format!("skins/{skin}"), rect)));
+    let world = World::new(BlockStateId(0), 1);
+    let defaults = SceneDefaults::default();
+    // One head, showing a skin no earlier frame had.
+    let skin = Cell::new(0);
+    let skull = |_| Some(format!("skins/{}", skin.get()));
+    let scene = Scene {
+        skull: &skull,
+        ..defaults.scene(&world, &sprites)
+    };
+    let kept = |data_revision: u64, there: bool| {
+        let live = move |_, _| there;
+        let skull_world = SkullWorld {
+            data_revision,
+            live: &live,
+            profile: &|_| Some(1),
+            profiles_every_frame: false,
+        };
+        let candidates = SkullCandidates {
+            section: [0, 4, 0],
+            blocks: &[([1, 64, 2], 0)],
+            revision: StaticSectionRevision::default(),
+            in_view: true,
+        };
+        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, [candidates].into_iter());
+        (rest[0].len(), frame)
+    };
+    let (_, first) = kept(0, true);
+    let one = first.corners.len();
+    assert!(SKINS * one > 1 << 17);
+    for next in 1..SKINS {
+        skin.set(next);
+        kept(0, true);
+    }
+    let (rest, last) = kept(0, true);
+    assert_eq!((rest, last.sections.len()), (0, 1));
+    assert!(last.corners.len() < 1 << 17);
+
+    // A blank head is kept without a profile and picks one up when its data changes; turning
+    // per-frame profile heads on and off moves it between the two paths.
+    let profile = Cell::new(None);
+    let ask = |data_revision: u64, every_frame: bool| {
+        let get = |_| profile.get();
+        let skull_world = SkullWorld {
+            data_revision,
+            live: &|_, _| true,
+            profile: &get,
+            profiles_every_frame: every_frame,
+        };
+        let candidates = SkullCandidates {
+            section: [0, 4, 0],
+            blocks: &[([1, 64, 2], 0)],
+            revision: StaticSectionRevision::default(),
+            in_view: true,
+        };
+        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, [candidates].into_iter());
+        (rest[0].len(), frame.sections.len())
+    };
+    assert_eq!(ask(1, true), (0, 1));
+    profile.set(Some(7));
+    assert_eq!(ask(2, true), (1, 0));
+    assert_eq!(ask(2, false), (0, 1));
+    assert_eq!(ask(2, true), (1, 0));
+    assert_eq!(ask(2, false), (0, 1));
+
+    let (_, gone) = kept(3, false);
+    assert!(gone.sections.is_empty());
+    assert!(gone.corners.is_empty());
+}

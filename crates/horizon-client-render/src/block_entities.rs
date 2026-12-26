@@ -44,7 +44,8 @@ fn next_sign_revision() -> u64 {
     NEXT_SIGN_REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Monotonic sign-data revision owned by a [`BlockEntities`] store.
+/// Monotonic revision of the data signs and skulls draw from, owned by a [`BlockEntities`]
+/// store.
 /// Uses a process-wide counter so distinct worlds and dimension switches never collide.
 struct SignRevision(u64);
 
@@ -1286,7 +1287,7 @@ impl BlockEntities {
         replace_identity: bool,
     ) -> Option<BlockEntity> {
         let new_is_mod = matches!(entity, BlockEntity::Mod(_));
-        let new_is_sign = matches!(entity, BlockEntity::Sign(_) | BlockEntity::Skull(_));
+        let new_has_text = matches!(entity, BlockEntity::Sign(_) | BlockEntity::Skull(_));
         let same_type = |old: &BlockEntity| match (old, &entity) {
             (BlockEntity::Mod(old), BlockEntity::Mod(new)) => old.id() == new.id(),
             (old, new) => std::mem::discriminant(old) == std::mem::discriminant(new),
@@ -1310,7 +1311,7 @@ impl BlockEntities {
             // chunk's replacement is (`replaced`).
             self.replaced.insert(pos);
         }
-        if new_is_sign || matches!(old, Some(BlockEntity::Sign(_) | BlockEntity::Skull(_))) {
+        if new_has_text || matches!(old, Some(BlockEntity::Sign(_) | BlockEntity::Skull(_))) {
             self.bump_sign_revision();
         }
         if self.on_load_enabled && new_identity && new_is_mod {
@@ -1531,10 +1532,10 @@ impl BlockEntities {
         self.note_box(pos, Some(&entity));
         note_listed(&mut self.listed, pos, Some(&entity));
         self.note_sign_editor(pos, &entity);
-        let is_sign = matches!(entity, BlockEntity::Sign(_) | BlockEntity::Skull(_));
+        let has_text = matches!(entity, BlockEntity::Sign(_) | BlockEntity::Skull(_));
         index_chunk(&mut self.by_chunk, pos);
         let old = self.map.insert(pos, entity);
-        if is_sign || matches!(old, Some(BlockEntity::Sign(_) | BlockEntity::Skull(_))) {
+        if has_text || matches!(old, Some(BlockEntity::Sign(_) | BlockEntity::Skull(_))) {
             self.bump_sign_revision();
         }
         if old.is_none() && !self.live.contains_key(&pos) && !self.pending.contains_key(&pos) {
@@ -1599,12 +1600,12 @@ impl BlockEntities {
         let generations = &mut self.generations;
         let observer = self.attachment_observer.as_ref();
         let sign_editors = &mut self.sign_editors;
-        let mut sign_changed = false;
+        let mut text_changed = false;
         self.map.retain(|p, e| {
-            let was_sign = matches!(e, BlockEntity::Sign(_) | BlockEntity::Skull(_));
+            let had_text = matches!(e, BlockEntity::Sign(_) | BlockEntity::Skull(_));
             let kept = keep(p, e);
-            if was_sign && (!kept || may_mutate_kept) {
-                sign_changed = true;
+            if had_text && (!kept || may_mutate_kept) {
+                text_changed = true;
             }
             if !kept {
                 retire_attachments(attachments, observer, generations, p);
@@ -1617,11 +1618,11 @@ impl BlockEntities {
                 unindex_chunk(by_chunk, p);
                 sign_editors.remove(p);
             } else if matches!(e, BlockEntity::Sign(_) | BlockEntity::Skull(_)) && may_mutate_kept {
-                sign_changed = true;
+                text_changed = true;
             }
             kept
         });
-        if sign_changed {
+        if text_changed {
             self.bump_sign_revision();
         }
     }
@@ -1657,12 +1658,12 @@ impl BlockEntities {
             .flatten()
             .copied()
             .collect();
-        let mut removed_sign = false;
+        let mut removed_text = false;
         for p in &positions {
             let Some(removed) = self.map.remove(p) else {
                 continue;
             };
-            removed_sign |= matches!(removed, BlockEntity::Sign(_) | BlockEntity::Skull(_));
+            removed_text |= matches!(removed, BlockEntity::Sign(_) | BlockEntity::Skull(_));
             retire_attachments(
                 &mut self.attachments,
                 self.attachment_observer.as_ref(),
@@ -1679,7 +1680,7 @@ impl BlockEntities {
             self.sign_editors.remove(p);
             self.wake(p);
         }
-        if removed_sign {
+        if removed_text {
             self.bump_sign_revision();
         }
         self.retire_taken(gone);
@@ -1753,14 +1754,14 @@ impl BlockEntities {
             self.new_generation(p);
             self.wake(&p);
             let new_is_mod = matches!(e, BlockEntity::Mod(_));
-            let new_is_sign = matches!(e, BlockEntity::Sign(_) | BlockEntity::Skull(_));
+            let new_has_text = matches!(e, BlockEntity::Sign(_) | BlockEntity::Skull(_));
             self.note_box(p, Some(&e));
             note_listed(&mut self.listed, p, Some(&e));
             self.note_sign_editor(p, &e);
             index_chunk(&mut self.by_chunk, p);
             let old = self.map.insert(p, e);
             touched_sign |=
-                new_is_sign || matches!(old, Some(BlockEntity::Sign(_) | BlockEntity::Skull(_)));
+                new_has_text || matches!(old, Some(BlockEntity::Sign(_) | BlockEntity::Skull(_)));
             if old.is_some() {
                 self.replaced.insert(p);
             }

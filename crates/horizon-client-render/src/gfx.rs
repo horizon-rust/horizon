@@ -2,7 +2,8 @@
 use crate::{
     Result,
     block_entity_render::{
-        StaticCacheFrameStats, StaticSectionRevision, StaticSectionSnapshot, StillSkullFrame,
+        Rest, SkullCandidates, StaticCacheFrameStats, StaticSectionRevision, StaticSectionSnapshot,
+        StillSkullFrame,
     },
     environment::Sky,
     fast_hash::FxHashMap,
@@ -6626,6 +6627,9 @@ impl Renderer {
         }
         // The camera's transform was written by commands that never ran.
         self.static_entity_camera = None;
+        if let Some(skulls) = &mut self.skull_draws {
+            skulls.forget_uploads();
+        }
         self.cloud_rebuild.forget();
         self.border_stale = true;
         self.animations.forget();

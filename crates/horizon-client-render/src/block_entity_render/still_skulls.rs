@@ -77,7 +77,9 @@ impl std::ops::Deref for Rest<'_> {
 
 /// What the game knows of the heads that the [`Scene`] does not tell.
 pub struct SkullWorld<'a> {
-    /// `BlockEntities::skull_revision`: changes when a head's profile may have.
+    /// `BlockEntities::sign_revision`, which skulls bump too: changes when a head may have been
+    /// removed or replaced, or its profile changed. A client ticking a dragon or piglin head
+    /// leaves it alone.
     pub data_revision: u64,
     /// Whether the block entity still draws at its position (not carried by a piston).
     pub live: &'a dyn Fn([i32; 3], u32) -> bool,
@@ -96,6 +98,9 @@ struct KeptSection {
     /// `None` where the section has no still head: its blocks all draw every frame.
     rest: Option<Arc<[([i32; 3], u32)]>>,
     drawn: Option<SkullSection>,
+    /// The kept heads' positions, states and profiles, checked when the block entity data
+    /// changes: one may be gone before the remesh, and a blank head may have gained a profile.
+    heads: Vec<([i32; 3], u32, Option<u64>)>,
     /// Each distinct profile of the section's heads, a head with it and the skin it was built
     /// with.
     skins: Vec<(u64, [i32; 3], SkinLook)>,
@@ -109,10 +114,36 @@ pub(super) struct StillSkulls {
     corners_revision: u64,
     /// First corner and count of each mesh, by state and skin.
     meshes: FxHashMap<(u32, SkinLook), (u32, u32)>,
-    /// Atlas, light directions and models the meshes were made with.
-    built_for: Option<(u64, bool, usize)>,
+    /// Atlas, light directions and models the meshes were made with, and whether heads with a
+    /// profile were left out.
+    built_for: Option<(u64, bool, usize, bool)>,
     data_revision: u64,
     frame: u64,
+    /// A mesh did not fit since the last frame.
+    full: bool,
+}
+
+impl StillSkulls {
+    fn drop_meshes(&mut self) {
+        self.meshes.clear();
+        self.corners = Arc::default();
+        self.corners_revision = next_static_snapshot_revision();
+    }
+
+    /// The vertices of the meshes a kept section draws.
+    fn corners_in_use(&self) -> usize {
+        let used: crate::fast_hash::FxHashSet<u32> = self
+            .sections
+            .values()
+            .filter_map(|section| section.drawn.as_ref())
+            .flat_map(|drawn| drawn.instances.iter().map(|head| head.mesh))
+            .collect();
+        let used = self
+            .meshes
+            .values()
+            .filter(|(first, _)| used.contains(first));
+        used.map(|(_, count)| *count as usize).sum()
+    }
 }
 
 fn skin_look(scene: &Scene, pos: [i32; 3]) -> SkinLook {
@@ -140,19 +171,15 @@ impl BlockEntityRenderer {
             scene.atlas_revision,
             scene.nether,
             Arc::as_ptr(&shapes) as usize,
+            world.profiles_every_frame,
         );
         if kept.built_for != Some(built_for) {
             kept.built_for = Some(built_for);
             kept.sections.clear();
-            kept.meshes.clear();
-            kept.corners = Arc::default();
-            kept.corners_revision = next_static_snapshot_revision();
+            kept.drop_meshes();
         }
-        if kept.data_revision != world.data_revision {
-            kept.data_revision = world.data_revision;
-            // Only a head with a profile draws from its block entity's data.
-            kept.sections.retain(|_, section| section.skins.is_empty());
-        }
+        let data_changed = kept.data_revision != world.data_revision;
+        kept.data_revision = world.data_revision;
         kept.frame += 1;
         // Each profile is asked for its skin once a frame, however many heads hold it: the ask
         // also keeps a downloaded skin in the atlas.
@@ -165,6 +192,11 @@ impl BlockEntityRenderer {
                 .get(&candidate.section)
                 .is_some_and(|section| {
                     section.revision == candidate.revision
+                        && (!data_changed
+                            || section.heads.iter().all(|&(pos, state, profile)| {
+                                (world.live)(pos, state)
+                                    && self.profile(world, pos, state) == profile
+                            }))
                         && section.skins.iter().all(|(profile, pos, look)| {
                             looks
                                 .entry(*profile)
@@ -173,7 +205,8 @@ impl BlockEntityRenderer {
                         })
                 });
             if !built {
-                let section = self.build_skull_section(kept, &shapes, scene, world, &candidate);
+                let section =
+                    self.build_skull_section(kept, &shapes, scene, world, &candidate, &mut looks);
                 kept.sections.insert(candidate.section, section);
             }
             let section = kept
@@ -195,6 +228,21 @@ impl BlockEntityRenderer {
         kept.sections.retain(|_, section| section.seen == now);
         frame.corners = kept.corners.clone();
         frame.corners_revision = kept.corners_revision;
+        // Meshes no head uses any more go: all of them once no section has a head, and, when
+        // one did not fit, once a quarter of the room is unused. This frame keeps its copy; a
+        // view that needs more than the room keeps what fits and draws the rest every frame.
+        if std::mem::take(&mut kept.full) && kept.corners_in_use() <= MAX_CORNERS / 4 * 3 {
+            kept.sections.clear();
+            kept.drop_meshes();
+        } else if !kept.meshes.is_empty()
+            && kept
+                .sections
+                .values()
+                .all(|section| section.drawn.is_none())
+        {
+            kept.drop_meshes();
+            frame.corners = Arc::default();
+        }
         (rest, frame)
     }
 
@@ -213,6 +261,7 @@ impl BlockEntityRenderer {
         scene: &Scene,
         world: &SkullWorld,
         candidate: &SkullCandidates,
+        looks: &mut FxHashMap<u64, SkinLook>,
     ) -> KeptSection {
         let mut section = KeptSection {
             revision: candidate.revision,
@@ -222,12 +271,13 @@ impl BlockEntityRenderer {
         // Vertex count, then instance.
         let mut heads = Vec::<(u32, SkullInstance)>::new();
         for &(pos, state) in candidate.blocks {
-            let head = self.still_skull(kept, shapes, scene, world, pos, state);
+            let head = self.still_skull(kept, shapes, scene, world, pos, state, looks);
             match head {
                 Some((mesh, vertices, profile)) => {
                     if !(world.live)(pos, state) {
                         continue;
                     }
+                    let id = profile.as_ref().map(|(profile, _)| *profile);
                     if let Some((profile, look)) = profile
                         && !section.skins.iter().any(|(known, ..)| *known == profile)
                     {
@@ -236,6 +286,7 @@ impl BlockEntityRenderer {
                     let light = vertex_light(scene.world.light(pos[0], pos[1], pos[2]));
                     let block = pos;
                     heads.push((vertices, SkullInstance { block, mesh, light }));
+                    section.heads.push((pos, state, id));
                 }
                 None => rest.push((pos, state)),
             }
@@ -265,6 +316,17 @@ impl BlockEntityRenderer {
         section
     }
 
+    /// The profile of the head at `pos`: only a player head has one.
+    fn profile(&self, world: &SkullWorld, pos: [i32; 3], state: u32) -> Option<u64> {
+        match self.kind(state) {
+            Kind::Skull {
+                kind: SkullType::Player,
+                ..
+            } => (world.profile)(pos),
+            _ => None,
+        }
+    }
+
     /// The mesh of the head at `pos` if it holds still, with its profile's look.
     fn still_skull(
         &self,
@@ -274,6 +336,7 @@ impl BlockEntityRenderer {
         world: &SkullWorld,
         pos: [i32; 3],
         state: u32,
+        looks: &mut FxHashMap<u64, SkinLook>,
     ) -> Option<(u32, u32, Option<(u64, SkinLook)>)> {
         let kind = self.kind(state);
         let Kind::Skull {
@@ -290,15 +353,15 @@ impl BlockEntityRenderer {
         {
             return None;
         }
-        let profile = match skull {
-            SkullType::Player => (world.profile)(pos),
-            _ => None,
-        };
+        let profile = self.profile(world, pos, state);
         if profile.is_some() && world.profiles_every_frame {
             return None;
         }
         let look = match profile {
-            Some(_) => skin_look(scene, pos),
+            Some(profile) => looks
+                .entry(profile)
+                .or_insert_with(|| skin_look(scene, pos))
+                .clone(),
             None => SkinLook::default(),
         };
         let key = (state, look.clone());
@@ -318,7 +381,11 @@ impl BlockEntityRenderer {
                     true,
                     &mut vertices,
                 );
-                if vertices.is_empty() || kept.corners.len() + vertices.len() > MAX_CORNERS {
+                if vertices.is_empty() {
+                    return None;
+                }
+                if kept.corners.len() + vertices.len() > MAX_CORNERS {
+                    kept.full = true;
                     return None;
                 }
                 let first = kept.corners.len() as u32;

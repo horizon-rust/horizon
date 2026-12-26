@@ -686,6 +686,7 @@ impl Resolver {
     /// every frame, and unpacking the property and checking its signature each time was most
     /// of a frame with many heads.
     pub fn skin_for_game(&mut self, key: &NameOrId) -> Option<(String, String)> {
+        self.housekeeping();
         match self.entries.get_mut(key) {
             Some(Entry {
                 touched,
@@ -708,7 +709,8 @@ impl Resolver {
             }
         }
     }
-    fn state_with(&mut self, key: &NameOrId, paced: bool) -> Resolve {
+    /// Takes in the fetches' answers and, every so often, drops the profiles nobody asked for.
+    fn housekeeping(&mut self) {
         while let Ok((key, resolved)) = self.done.try_recv() {
             self.entries.insert(
                 key,
@@ -720,6 +722,9 @@ impl Resolver {
             );
         }
         self.sweep();
+    }
+    fn state_with(&mut self, key: &NameOrId, paced: bool) -> Resolve {
+        self.housekeeping();
         if let Some(entry) = self.entries.get_mut(key) {
             entry.touched = std::time::Instant::now();
             return match &entry.resolved {

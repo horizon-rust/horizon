@@ -1,7 +1,6 @@
 //! The sections on the GPU: uploading, fading, compacting and releasing their meshes.
 
 use super::*;
-use crate::block_entity_render::{Rest, SkullCandidates, StillSkullFrame};
 
 impl Renderer {
     pub fn has_section(&self, key: SectionKey) -> bool {

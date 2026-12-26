@@ -160,6 +160,14 @@ impl SkullDraws {
         true
     }
 
+    /// Uploads the meshes and instances again: their copies never reached the GPU.
+    pub(super) fn forget_uploads(&mut self) {
+        self.meshes = None;
+        self.corners_revision = 0;
+        self.sections.clear();
+        self.visible.clear();
+    }
+
     /// Drops the sections the frame's list no longer holds, once it has grown past it.
     pub(super) fn trim(&mut self) {
         // Sections out of view keep their buffers for when the camera turns back to them.
