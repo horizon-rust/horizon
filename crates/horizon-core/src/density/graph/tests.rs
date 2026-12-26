@@ -840,7 +840,7 @@ fn rows_above_the_sky_bound_hold_no_terrain() {
         sampler
             .sample_volume(&mut context, &mut values, volume)
             .unwrap();
-        for column in values.chunks_exact(384) {
+        for column in values.as_chunks::<384>().0 {
             assert!(column[..rows].iter().any(|value| *value > 0.0));
             assert!(column[rows..].iter().all(|value| *value < 0.0));
         }

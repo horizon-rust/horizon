@@ -143,7 +143,11 @@ impl SamplerContext {
             // NaN keeps its cells too.
             let top = values
                 .chunks_exact(rows)
-                .filter_map(|column| column.iter().rposition(|value| !(*value < -1e-3)))
+                .filter_map(|column| {
+                    column
+                        .iter()
+                        .rposition(|value| *value >= -1e-3 || value.is_nan())
+                })
                 .max();
             let cells = top.map_or(0, |row| row + 1);
             Ok(((first + cells) * height).min(sy))
