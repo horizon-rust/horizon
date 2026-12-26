@@ -2005,7 +2005,7 @@ impl Game<'_> {
                 .add_vector(Vec3::new(xd / dd * 4.0, 0.2, zd / dd * 4.0));
         }
     }
-    fn stand_can_freeze(&self, a: &ArmorStand) -> bool {
+    pub(in crate::game) fn stand_can_freeze(&self, a: &ArmorStand) -> bool {
         // LivingEntity.canFreeze checks both the type's current data pack
         // tags and freeze-immune wearables in any armor slot, including body.
         let immune = self
