@@ -34,6 +34,9 @@ use std::{
 mod criterion_view_tests;
 mod location_memo;
 #[cfg(test)]
+mod object_view_tests;
+mod object_views;
+#[cfg(test)]
 mod progress_tests;
 
 /// Capture the owning progress without changing its dates or requirement semantics.
@@ -905,9 +908,20 @@ impl Game<'_> {
             log::warn!("{e}");
         }
     }
-    /// The player as predicates see it.
-    /// The predicate view of a command target.
+    /// The predicate view of a command target, with what it rides (`Entity.getVehicle`).
     pub(super) fn entity_view_of(&self, t: super::commands::Target) -> EntityView {
+        let mut view = self.unmounted_view_of(t);
+        if view.vehicle.is_none()
+            && let Some(vehicle) = self.passenger_vehicle_target(t)
+        {
+            let vehicle = self.entity_view_of(vehicle);
+            view.vehicle = (!vehicle.kind.is_empty()).then(|| Box::new(vehicle));
+        }
+        view
+    }
+    /// [`Self::entity_view_of`] without the vehicle, which a passenger's view leaves out: its
+    /// vehicle is the entity whose passengers are being read.
+    fn unmounted_view_of(&self, t: super::commands::Target) -> EntityView {
         use super::commands::Target;
         let mut view = match t {
             Target::Player => self.player_entity(),
@@ -989,12 +1003,11 @@ impl Game<'_> {
                     ..EntityView::default()
                 }
             }
-            other => EntityView {
-                kind: self.target_type(other),
-                position: self.target_position(other).unwrap_or_default(),
-                ..EntityView::default()
-            },
+            other => self.object_entity(other),
         };
+        if let Some(id) = super::native_entities::target_id(t) {
+            view.passengers = self.passenger_views(id);
+        }
         view.entity_tags = Some(self.tags_of(t).into_iter().collect());
         view.custom_data = self.custom_data_of(t);
         view
@@ -1349,12 +1362,19 @@ impl Game<'_> {
         }
     }
     /// A minecart as the predicates see it, with its passenger. A cart has no
-    /// controlling passenger, so its known movement is its own velocity.
+    /// controlling passenger, so its known movement is its own velocity, which
+    /// `OldMinecartBehavior.getKnownMovement` cuts to 0.4 along x and z.
     fn cart_entity(&self, c: &super::minecarts::Minecart) -> EntityView {
         let target = super::commands::Target::Cart(c.id);
+        let limit = if self.minecart_improvements() {
+            f64::INFINITY
+        } else {
+            0.4
+        };
+        let [x, z] = [c.velocity.x, c.velocity.z].map(|v| v.clamp(-limit, limit));
         EntityView {
             movement: Some(adv::MovementView {
-                per_tick: [c.velocity.x, c.velocity.y, c.velocity.z],
+                per_tick: [x, c.velocity.y, z],
                 fall_distance: c.fall_distance,
             }),
             kind: self.target_type(target),
