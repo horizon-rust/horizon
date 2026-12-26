@@ -619,6 +619,22 @@ fn a_vindicator_that_was_named_johnny_stays_johnny() {
     let saved = crate::entity_nbt::mob_to_nbt(&loaded, [0; 4], Some(&silent), None, |_| None);
     assert_eq!(saved.get("Johnny"), None);
 }
+
+/// `VindicatorJohnnyAttackGoal`: `AbstractIllager.considersEntityAsAlly`
+/// keeps every illager out of the Johnny target list, even though the goal
+/// searches all living mobs.
+#[test]
+fn johnny_does_not_target_another_illager() {
+    for species in [
+        Species::Evoker,
+        Species::Illusioner,
+        Species::Pillager,
+        Species::Vindicator,
+    ] {
+        assert!(!johnny_can_target(species), "Johnny targeted {species:?}");
+    }
+    assert!(johnny_can_target(Species::Zombie));
+}
 /// `EvokerWololoSpellGoal` finds blue sheep with
 /// `TargetingConditions.forNonCombat().range(16)`: an invisible sheep at
 /// five blocks is out of range, one at two blocks is not.

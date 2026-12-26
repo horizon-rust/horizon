@@ -14,6 +14,18 @@ use horizon_core::geometry::trig::{DEG_TO_RAD, Mth};
 use horizon_core::{geometry::Vec3, random::RandomSource};
 use std::f32::consts::PI;
 
+/// `AbstractIllager.considersEntityAsAlly`: the four illagers in the vanilla
+/// `illager` tag are allies when neither entity is on a scoreboard team.
+fn johnny_can_target(species: Species) -> bool {
+    !matches!(
+        species,
+        Species::Evoker | Species::Illusioner | Species::Pillager | Species::Vindicator
+    )
+}
+fn johnny_prey(s: &super::Seen) -> bool {
+    johnny_can_target(s.species)
+}
+
 /// The target selector of `Pillager.registerGoals`,
 /// `Vindicator.registerGoals` and `Evoker.registerGoals`; the evoker's player
 /// and villager goals keep an unseen target 300 ticks (`setUnseenMemoryTicks`).
@@ -85,7 +97,7 @@ pub fn register_vindicator(m: &mut Mob) {
     // front of the mob now, so a rename keeps the goal.
     m.ai.targets.add(
         4,
-        NearestTarget::new(Prey::Filter(|_| true), true)
+        NearestTarget::new(Prey::Filter(johnny_prey), true)
             .interval(0)
             .when(|m, _| m.extra.johnny),
     );
