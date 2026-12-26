@@ -283,7 +283,7 @@ def main():
     run_slices = commands.add_parser('slices')
     run_slices.add_argument('--family', required=True,
                             choices=['blockdata', 'commands', 'freeze', 'items', 'persist', 'player', 'retype',
-                                     'ride', 'shulker', 'spawn'])
+                                     'ride', 'shulker', 'spawn', 'passenger_tree', 'vector_lengths', 'block_chain'])
     run_slices.add_argument('--seed', type=int, default=1, help='the first seed of the first slice')
     run_slices.add_argument('--count', type=int, default=50, help='seeds per slice')
     run_slices.add_argument('--seeds', type=lambda text: [int(seed) for seed in text.split(',')],

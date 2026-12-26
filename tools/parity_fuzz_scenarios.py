@@ -389,8 +389,113 @@ def uuid_arg(n):
     return '{u%d}' % n
 
 
+def passenger_tree(rng, seed):
+    """Mount a one- or two-level tree with explicit reload and remount controls."""
+    root = rng.choice(['minecart', 'oak_boat', 'pig', 'villager'])
+    depth = rng.choice([1, 2])
+    riders = [rng.choice(['pig', 'villager', 'armor_stand']) for _ in range(depth)]
+    # Boats and minecarts have one mob seat. A nested tree still exercises two
+    # levels without relying on forced capacity or an unstable rider order.
+    if root in ('minecart', 'oak_boat'):
+        riders = [riders[0]]
+        depth = 1
+    kinds = [root, *riders]
+    steps = []
+    for n in rng.sample(range(len(kinds)), len(kinds)):
+        kind = kinds[n]
+        nbt = dict(MOVABLE[kind]) if kind in MOVABLE else {'NoAI': '1b', 'PersistenceRequired': '1b'}
+        steps.append({'k': 'summon', 'type': kind, 'n': n, 'at': [7.5 + 2 * n, 0, 7.5],
+                      'nbt': nbt, 'setup': True})
+    for rider in range(1, len(kinds)):
+        vehicle = rider - 1 if depth == 2 else 0
+        steps.append({'k': 'cmd', 'cmd': f'/ride {uuid_arg(rider)} mount {uuid_arg(vehicle)}',
+                      'at': [], 'uuids': True, 'setup': True})
+    reload = rng.choice([False, True])
+    for phase in ('mounted', 'reloaded' if reload else 'mounted_again'):
+        if phase == 'reloaded':
+            steps.append({'k': 'reload'})
+        for index in range(len(kinds) - 1):
+            steps.append({'k': 'read_entity', 'n': 0, 'path': f'Passengers[{index}].UUID',
+                          'subject': f'{phase} seat {index}'})
+        for n in range(1, len(kinds)):
+            steps.append({'k': 'read_entity', 'n': n, 'path': 'Pos',
+                          'subject': f'{phase} rider {n}'})
+    steps += [
+        {'k': 'read_entity', 'n': 0, 'path': 'Passengers', 'subject': 'root before remount'},
+    ]
+    if rng.choice([False, True]):
+        leaf = len(kinds) - 1
+        steps += [
+            {'k': 'cmd', 'cmd': f'/ride {uuid_arg(leaf)} dismount', 'at': [], 'uuids': True},
+            {'k': 'cmd', 'cmd': f'/ride {uuid_arg(leaf)} mount {uuid_arg(0)}',
+             'at': [], 'uuids': True},
+            {'k': 'read_entity', 'n': 0, 'path': 'Passengers[0].UUID', 'subject': 'root after remount'},
+        ]
+    return {'family': 'passenger_tree', 'seed': seed, 'steps': steps}
+
+
+def vector_lengths(rng, seed):
+    """Set one entity vector field to a short or oversized typed list, live and after reload."""
+    kind = rng.choice(['pig', 'armor_stand', 'villager'])
+    field = rng.choice(['Motion', 'Pos', 'Rotation'])
+    length = rng.randrange(6)
+    element = rng.choice(['0', '0.25f', '0.5d'])
+    values = '[' + ','.join(element for _ in range(length)) + ']'
+    nbt = {'NoGravity': '1b'}
+    if kind == 'pig':
+        nbt.update({'NoAI': '1b', 'PersistenceRequired': '1b'})
+    elif kind == 'villager':
+        nbt.update({'NoAI': '1b', 'PersistenceRequired': '1b'})
+    steps = [{'k': 'summon', 'type': kind, 'n': 0, 'at': [7.5, 0, 7.5],
+              'nbt': nbt, 'setup': True},
+             {'k': 'cmd', 'cmd': f'/data modify entity {uuid_arg(0)} {field} set value {values}',
+              'at': [], 'uuids': True, 'record': False}]
+    for phase in ('live', 'reloaded'):
+        if phase == 'reloaded':
+            steps.append({'k': 'reload'})
+        steps.append({'k': 'read_entity', 'n': 0, 'path': field,
+                      'subject': f'{phase} {kind} {field} length {length}'})
+    return {'family': 'vector_lengths', 'seed': seed, 'steps': steps}
+
+
+def block_chain(rng, seed):
+    """Place varied containers and a hopper directly, then read stable block state through reload-like ticks."""
+    base = [7, 0, 7]
+    chest = [7, 1, 7]
+    hopper = [7, 2, 7]
+    crop = [10, 1, 7]
+    container = rng.choice(['chest', 'trapped_chest', 'barrel'])
+    facing = rng.choice(['down', 'north', 'south', 'east', 'west'])
+    item = rng.choice(['iron_ingot', 'stone', 'wheat', 'diamond'])
+    count = rng.choice([1, 3, 8, 16])
+    crop_kind = rng.choice(['wheat', 'carrots', 'potatoes', 'beetroot'])
+    crop_age = rng.randrange(8 if crop_kind != 'beetroot' else 4)
+    pause = rng.choice([1, 3, 8, 20])
+    steps = [
+        {'k': 'block', 'block': 'stone', 'at': base},
+        {'k': 'block', 'block': 'water', 'at': [11, 1, 7]},
+        {'k': 'block', 'block': 'farmland', 'at': [10, 0, 7]},
+        {'k': 'block', 'block': container, 'at': chest,
+         'nbt': {'Items': f'[{{Slot:0b,id:"minecraft:{item}",count:{count}}}]'}},
+        {'k': 'block', 'block': f'hopper[facing={facing}]', 'at': hopper,
+         'nbt': {'Items': '[{Slot:1b,id:"minecraft:stone",count:2}]'}},
+        {'k': 'read_block', 'at': chest, 'path': 'Items', 'subject': 'hopper chest'},
+        {'k': 'read_block', 'at': hopper, 'path': 'Items', 'subject': 'hopper above'},
+        {'k': 'tick', 'n': pause},
+        {'k': 'read_block', 'at': chest, 'path': 'Items', 'subject': 'container after ticks'},
+        {'k': 'break', 'at': hopper},
+        {'k': 'break', 'at': chest},
+        {'k': 'block', 'block': f'{crop_kind}[age={crop_age}]', 'at': crop},
+        {'k': 'tick', 'n': pause},
+        {'k': 'read_block', 'at': crop, 'subject': 'crop after ticks'},
+    ]
+    return {'family': 'block_chain', 'seed': seed, 'player_at': [7.5, 0, 4.5],
+            'look': [0, 30], 'steps': steps}
+
+
 FAMILIES = {'persist': persist, 'spawn': spawn, 'shulker': shulker, 'retype': retype,
-            'freeze': freeze, 'ride': ride,
+            'freeze': freeze, 'ride': ride, 'passenger_tree': passenger_tree,
+            'vector_lengths': vector_lengths, 'block_chain': block_chain,
             'items': parity_fuzz_data.items, 'blockdata': parity_fuzz_data.blockdata,
             'commands': parity_fuzz_commands.commands, 'player': parity_fuzz_player.player}
 

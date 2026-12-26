@@ -115,14 +115,24 @@ def parse_snbt(text):
 # Lists whose order vanilla doesn't fix, compared sorted by this key: AttributeMap keeps its instances in an
 # Object2ObjectOpenHashMap keyed by Holder.Reference, which hashes by identity, so the saved order changes run to run.
 # `Tags` is Entity.tags, a HashSet of strings: saved in hash order, not the order the tags were added in.
-UNORDERED = {'attributes': 'id', 'Tags': None}
+UNORDERED = {'attributes': 'id', 'Tags': None, 'Items': 'inventory'}
+
+
+def unordered_key(name, value):
+    if name == 'Items':
+        return (
+            str(value.get('Slot', '')) if isinstance(value, dict) else '',
+            str(value.get('id', '')) if isinstance(value, dict) else '',
+            str(value.get('count', '')) if isinstance(value, dict) else '',
+        )
+    key = UNORDERED[name]
+    return str(value.get(key)) if key and isinstance(value, dict) else str(value)
 
 
 def diff(a, b, path=''):
     name = path.rsplit('.', 1)[-1]
     if name in UNORDERED and isinstance(a, list) and isinstance(b, list):
-        key = UNORDERED[name]
-        a, b = (sorted(v, key=lambda e: str(e.get(key)) if isinstance(e, dict) else str(e)) for v in (a, b))
+        a, b = (sorted(v, key=lambda value: unordered_key(name, value)) for v in (a, b))
     if isinstance(a, dict) and isinstance(b, dict):
         return [d for key in sorted(set(a) | set(b))
                 for d in (diff(a.get(key), b.get(key), f'{path}.{key}' if path else key))]
@@ -305,7 +315,8 @@ def render(scenario, slot, *, resync_slots=None):
             if step.get('uuids'):  # `{uN}`: the UUID of the entity summoned as n=N
                 text = re.sub(r'\{u(\d+)\}', lambda m: uuid_text(uuid_words(slot, int(m.group(1)))), text)
             # `{N}`: the step's Nth place. Not str.format: a command's SNBT has braces of its own.
-            op = cmd(re.sub(r'\{(\d+)\}', lambda m: at(step['at'][int(m.group(1))]), text), i)
+            op = cmd(re.sub(r'\{(\d+)\}', lambda m: at(step['at'][int(m.group(1))]), text), i,
+                     step.get('record', True))
             if 'guard' in step:
                 op['guard'] = step['guard']
             ops.append(op)
