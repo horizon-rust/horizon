@@ -1,7 +1,9 @@
 //! GPU renderer: terrain, sky, block outline and HUD. Camera-relative section origins keep world coordinates precise.
 use crate::{
     Result,
-    block_entity_render::{StaticCacheFrameStats, StaticSectionRevision, StaticSectionSnapshot},
+    block_entity_render::{
+        StaticCacheFrameStats, StaticSectionRevision, StaticSectionSnapshot, StillSkullFrame,
+    },
     environment::Sky,
     fast_hash::FxHashMap,
     graphics::GraphicsApi,
@@ -294,6 +296,7 @@ mod entity_outline;
 pub mod entity_pixel_test;
 mod fluid;
 mod prepared_model;
+mod still_skulls;
 pub use block_instances::BlockInstances;
 #[cfg(feature = "test-support")]
 thread_local! {
@@ -1730,6 +1733,8 @@ pub struct Frame<'a> {
     pub visible_static_block_entity_sections: &'a [[i32; 3]],
     /// Cache work for this frame, reported in bench summaries.
     pub static_block_entity_stats: StaticCacheFrameStats,
+    /// Skulls and heads that hold still, drawn as instances.
+    pub still_skulls: Option<&'a StillSkullFrame>,
     /// Which entity `entities`' vertices belong to: (first vertex, entity id), each run up
     /// to the next; id 0 for none. Frame generation follows these entities' own motion.
     pub entity_motion: &'a [(u32, u64)],
@@ -2387,6 +2392,8 @@ pub struct Renderer {
     entity_buffer: wgpu::Buffer,
     entity_capacity: u64,
     static_entity_sections: HashMap<[i32; 3], GpuStaticEntitySection>,
+    /// What draws `Frame::still_skulls`, made when a frame first has some.
+    skull_draws: Option<still_skulls::SkullDraws>,
     static_entity_pool: StaticEntityBufferPool,
     static_entity_indices: wgpu::Buffer,
     static_entity_index_quads: u32,
@@ -6120,6 +6127,7 @@ impl Renderer {
             entity_buffer,
             entity_capacity,
             static_entity_sections: HashMap::default(),
+            skull_draws: None,
             static_entity_pool: StaticEntityBufferPool::default(),
             static_entity_indices,
             static_entity_index_quads,
@@ -10824,6 +10832,15 @@ impl Renderer {
                 backstop,
             ));
         };
+        if !self.upload_still_skulls(&mut encoder, frame.still_skulls) {
+            return self.abandon_frame(frame_targets::Abandoned::grown(
+                encoder,
+                copies,
+                surface_frame,
+                fg_frames,
+                backstop,
+            ));
+        }
         self.entity_outline.prepare(
             &self.device,
             &mut self.uploads,
@@ -12664,6 +12681,17 @@ impl Renderer {
                 }
                 pass.set_bind_group(0, &self.group, &[]);
             }
+            if let Some(skulls) = self.skull_draws.as_ref().filter(|s| !s.is_empty()) {
+                pass.stage(self.own_timing.as_mut(), "still skulls");
+                skulls.draw(
+                    &mut pass,
+                    &self.entity_group,
+                    &self.static_entity_group,
+                    &self.indices,
+                    false,
+                );
+                pass.set_bind_group(0, &self.group, &[]);
+            }
             if entity_surface.is_some() && prepared {
                 drop(pass);
                 pass = plain_pass(&mut encoder);
@@ -14112,6 +14140,7 @@ impl Renderer {
             self.frame_lost = true;
             // Made or grown in this frame without scopes of its own, it may be invalid.
             self.block_draws = None;
+            self.skull_draws = None;
             if let Some(vis) = &mut self.visbuf {
                 vis.forget();
             }
