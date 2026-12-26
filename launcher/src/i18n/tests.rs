@@ -384,8 +384,13 @@ fn trf_fills_each_hole_once() {
     );
     assert_eq!(
         fill_holes("{a} and {b}", &[("a", "{b}"), ("b", "two")]),
-        fill_holes("{a} and {b}", &[("b", "two"), ("a", "{b}")])
+        "{b} and two"
     );
+    assert_eq!(
+        fill_holes("{a} and {b}", &[("b", "two"), ("a", "{b}")]),
+        "{b} and two"
+    );
+    assert_eq!(fill_holes("{x {name}", &[("name", "Alex")]), "{x Alex");
     assert_eq!(
         fill_holes("hi {name}, {other} and {unclosed", &[("name", "Alex")]),
         "hi Alex, {other} and {unclosed"

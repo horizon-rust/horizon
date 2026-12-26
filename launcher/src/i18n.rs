@@ -815,16 +815,24 @@ pub fn trf(en: &str, args: &[(&str, &str)]) -> String {
 }
 
 /// Fill `{name}` holes in one pass: a value containing `{other}` is data and stays as given,
-/// not template text for a later hole to fill.
+/// not template text for a later hole to fill. A stray `{` before another `{` is kept as text.
 fn fill_holes(template: &str, args: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find('{') {
-        let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find('}') else {
-            break;
-        };
         out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        let close = after_open.find('}');
+        let next_open = after_open.find('{');
+        if next_open.is_some_and(|n| close.is_none_or(|c| n < c)) {
+            out.push_str(&rest[..=open]);
+            rest = after_open;
+            continue;
+        }
+        let Some(close) = close else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
         match args.iter().find(|(key, _)| *key == &after_open[..close]) {
             Some((_, value)) => out.push_str(value),
             None => out.push_str(&rest[open..open + close + 2]),
