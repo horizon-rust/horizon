@@ -138,7 +138,7 @@ fn inventory_vehicles_survive_tree_save_restore_and_remount() {
             let extra = (kind == "donkey").then_some(",ChestedHorse:1b").unwrap_or("");
             assert!(g.run_command(&format!(
                 r#"summon minecraft:{kind} 4.5 300 4.5 {{UUID:[I;161,26,3,{root_uuid}],NoGravity:1b{extra},Items:[{{Slot:0b,id:"minecraft:{item}",count:{count}}}],Passengers:[{{id:"minecraft:pig",UUID:[I;161,26,3,{rider_uuid}],NoAI:1b,NoGravity:1b}}]}}"#
-            )));
+            )), "{kind} summon");
             let root = id(g, root_uuid).unwrap();
             let body = g.vehicle_tree_nbt(root).expect("inventory vehicle saves");
             let Some(Tag::List(items)) = body.get("Items") else {
@@ -160,7 +160,7 @@ fn inventory_vehicles_survive_tree_save_restore_and_remount() {
                 "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] dismount"
             )));
             assert!(g.run_command(&format!(
-                "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] mount @e[nbt={{UUID:[I;161,26,3,{restored}]}},limit=1]"
+                "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] mount @e[nbt={{UUID:[I;161,26,3,{root_uuid}]}},limit=1]"
             )));
             assert_eq!(g.vehicle_tree_nbt(restored).unwrap().get("Items"), body.get("Items"),
                        "{kind} inventory is unchanged after remount");
