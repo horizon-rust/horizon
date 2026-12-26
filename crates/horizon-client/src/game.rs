@@ -5039,9 +5039,11 @@ impl Game<'_> {
             // The stack as the removal left it: a listener may have swapped it.
             let held = self.held().cloned();
             // `ServerPlayerGameMode.destroyBlock` calls `mineBlock` for a block already
-            // gone too. A block a mod's part kept is not one.
+            // gone too, also when a `break_block` listener took it. A block a mod's part
+            // kept is still there.
+            let there = self.world.block(pos[0], pos[1], pos[2]);
             let gone = matches!(
-                &*facts.name,
+                &*self.res.facts().get(there).name,
                 "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
             );
             if removed || gone {
