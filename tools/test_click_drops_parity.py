@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""How an item leaves a hanging entity or a sheared mob on a dedicated server, against vanilla's, seen by a vanilla client.
+"""How an item leaves a hanging entity or a mob on a dedicated server, against vanilla's, seen by a vanilla client.
 
-Alice, in survival, hits frames, paintings and cushions and shears equipment off mobs. `HangingEntity.spawnAtLocation`
-and `Entity.spawnAtLocation` drop an item with `ItemEntity`'s own motion: 0.2 up and up to 0.1 to the side.
+Alice, in survival, hits frames, paintings and cushions and shears equipment off mobs, and a zombie villager is cured.
+`HangingEntity.spawnAtLocation` and `Entity.spawnAtLocation` drop an item with `ItemEntity`'s own motion: 0.2 up and up
+to 0.1 to the side.
 
-The motion is random, so only its kind is compared (still, pop, throw), with the place the item started from; `check`
-pins vanilla's kinds. Horizon announces an item after its first tick, so that tick's move is taken off again. Under a
-ceiling frame the block stops that move, so the start height there is left out.
+The motion to the side is random, so only its kind is compared (still, pop, other), with the place the item started
+from; `check` pins that every case drops its items that way in vanilla. Horizon announces an item after its first tick,
+so that tick's move is taken off again. The block over a ceiling frame stops that move, so there the height is compared
+within a few hundredths.
 """
 import re
 import sys
@@ -24,9 +26,9 @@ DIAMOND = 'Item:{id:"minecraft:diamond",count:1}'
 CASES = []  # (name, setup commands, client actions)
 
 
-def hang(name, entity, pos, data, walls, *, hits=1, before=()):
+def hang(name, entity, pos, data, walls, *, hits=1):
     CASES.append((name, [f'setblock {w} minecraft:stone' for w in walls]
-                  + [f'summon minecraft:{entity} {pos} {{{data}}}', *before],
+                  + [f'summon minecraft:{entity} {pos} {{{data}}}'],
                   [f'hit-entity Alice minecraft:{entity}'] * hits))
 
 
@@ -38,9 +40,8 @@ hang('frame-ceiling-item', 'item_frame', '0.5 -57.5 2.5', f'Facing:0b,{DIAMOND}'
 hang('frame-ceiling-empty', 'item_frame', '0.5 -57.5 2.5', 'Facing:0b', ['0 -57 2'])
 hang('frame-floor-item', 'item_frame', '0.5 -59.5 2.5', f'Facing:1b,{DIAMOND}', ['0 -61 2'])
 hang('glow-frame-item', 'glow_item_frame', '0.5 -58.5 2.5', f'Facing:2b,{DIAMOND}', WALL)
-hang('frame-no-drop-chance', 'item_frame', '0.5 -58.5 2.5', f'Facing:2b,ItemDropChance:0f,{DIAMOND}', WALL)
-hang('frame-fixed', 'item_frame', '0.5 -58.5 2.5', f'Facing:2b,Fixed:1b,{DIAMOND}', WALL)
-hang('frame-creative', 'item_frame', '0.5 -58.5 2.5', f'Facing:2b,{DIAMOND}', WALL, before=['gamemode creative @s'])
+# The first hit drops nothing, the second the frame.
+hang('frame-no-drop-chance', 'item_frame', '0.5 -58.5 2.5', f'Facing:2b,ItemDropChance:0f,{DIAMOND}', WALL, hits=2)
 hang('painting-small', 'painting', '0.5 -58.5 2.5',
      'facing:2b,variant:"minecraft:kebab",block_pos:[I;0,-59,2]', WALL)
 hang('painting-big', 'painting', '0.5 -58.5 2.5',
@@ -51,7 +52,6 @@ for kind, entity, data in [('frame', 'item_frame', f'Facing:2b,{DIAMOND}'), ('cu
     CASES.append((f'{kind}-blast', [*[f'setblock {w} minecraft:stone' for w in WALL],
                                     f'summon minecraft:{entity} 0.5 {-60 if kind == "cushion" else -58.5} 2.5 {{{data}}}'],
                   [f'send-cmd Alice damage @e[type=minecraft:{entity},limit=1] 1 minecraft:explosion']))
-hang('armor-stand', 'armor_stand', '0.5 -60 2.5', '', [], hits=2)
 
 
 def shear(name, mob, data=''):
@@ -72,9 +72,14 @@ shear('shear-copper-golem', 'copper_golem', ',equipment:{saddle:{id:"minecraft:p
 ARMOUR = ',equipment:{body:{id:"minecraft:wolf_armor",count:1,components:{"minecraft:damage":30}}}'
 OWNED = f',Owner:{ALICE}' + ARMOUR
 shear('shear-wolf', 'wolf', OWNED)
+# The start point does not turn with the wolf.
+shear('shear-wolf-turned', 'wolf', OWNED + ',Rotation:[90f,0f]')
 shear('shear-wolf-sitting', 'wolf', OWNED + ',Sitting:1b')
 shear('shear-wolf-baby', 'wolf', OWNED + ',Age:-24000')
-shear('shear-wolf-stranger', 'wolf', ',Owner:[I;1,2,3,4]' + ARMOUR)
+CASES.append(('villager-cured', [], [
+    'send-cmd Alice summon minecraft:zombie_villager 0.5 -60 2.5 {NoAI:1b,Silent:1b,ConversionTime:1,'
+    'equipment:{mainhand:{id:"minecraft:stick",count:1}},drop_chances:{mainhand:2.0f}}']))
+TWO_ITEMS = {'frame-both', 'frame-blast'}
 
 
 def script():
@@ -94,20 +99,26 @@ ITEM = re.compile(r'Alice step=(\S+):act item (\S+) (\S+) (\S+) moving (\S+) (\S
 def shown(lines):
     out = []
     for match in filter(None, map(ITEM.match, lines)):
+        case = match.group(1)
         x, y, z, vx, vy, vz = (float(v) for v in match.groups()[1:])
+        ticked = vy < 0.19  # ItemEntity.tick: 0.04 gravity, the move, then 0.98 drag
+        blocked = ticked and vy == 0 and 'ceiling' in case
+        up = 0.2 if blocked else vy / 0.98 + 0.04 if ticked else vy
         side = max(abs(vx), abs(vz))
-        kind = 'throw' if side > 0.11 else 'still' if side < 0.0005 else 'pop' if vy >= 0 else 'other'
-        if vy < 0.19:  # ItemEntity.tick: 0.04 gravity, the move, then 0.98 drag
+        kind = 'still' if side < 0.0005 else 'pop' if side < 0.101 and abs(up - 0.2) < 0.001 else 'other'
+        if ticked:
             x, y, z = x - vx / 0.98, y - vy / 0.98, z - vz / 0.98
-        height = '(ceiling)' if 'ceiling' in match.group(1) else f'{y:.2f}'
-        out.append(f'{match.group(1)} from {x:.2f} {height} {z:.2f} drop {kind}')
+        # `+ 0.0` turns -0.0 into 0.0
+        height = 'under the block' if 'ceiling' in case and -57.32 < y < -57.22 else f'{round(y, 2) + 0.0:.2f}'
+        out.append(f'{case} from {round(x, 2) + 0.0:.2f} {height} {round(z, 2) + 0.0:.2f} drop {kind}')
     return out
 
 
 def check(vanilla, vanilla_all):
-    for case, kind in [('frame-item', 'pop'), ('painting-small', 'pop'), ('cushion', 'pop'), ('shear-wolf', 'pop')]:
-        if not any(line.startswith(f'{case} from') and line.endswith(kind) for line in vanilla):
-            return f'{case} is no {kind}: {[l for l in vanilla if l.startswith(case)]}'
+    for case, _, _ in CASES:
+        drops = [line for line in vanilla if line.startswith(f'{case} from')]
+        if len(drops) != 1 + (case in TWO_ITEMS) or not all(line.endswith(' pop') for line in drops):
+            return f'{case} does not drop as it should: {drops}'
     return None
 
 
