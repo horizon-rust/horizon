@@ -291,6 +291,10 @@ struct ThreadState {
         reason = "`ring` points at a Ring, which must not move"
     )]
     rings: Mutex<Vec<Box<Ring>>>,
+    /// A snapshot can outlive registration. Read and written under REGISTRY.
+    exited: AtomicBool,
+    /// Exclusive ring consumer, including setup and the final drain after disarming.
+    claimed: AtomicBool,
     armed: AtomicBool,
     /// Bytes of stack each sample copies; 0 means the handler walks frame pointers instead.
     copy_bytes: AtomicUsize,
@@ -344,6 +348,7 @@ impl Drop for Registered {
     fn drop(&mut self) {
         let mut registry = REGISTRY.lock().unwrap();
         registry.retain(|s| !Arc::ptr_eq(s, &self.0));
+        self.0.exited.store(true, Relaxed);
         self.0.disarm();
         LOCAL.with(|l| l.set(std::ptr::null()));
     }
@@ -544,18 +549,24 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
         n => n,
     } * (1 + usize::from(config.wall));
     let ring_bytes = samples.max(2) * align8(HDR + copy.max(MAX_FRAMES * 8));
-    let registry = REGISTRY.lock().unwrap();
+    // Selectors may register threads, start another session, or panic. Never
+    // run them under the lock needed by registration and TLS destruction.
+    let mut threads = REGISTRY.lock().unwrap().clone();
+    threads.retain(|s| select(s.name));
+
+    // Keep the pthread alive through timer creation. A thread may have exited
+    // during selection, even if a replacement has the same name or tid.
+    let _registry = REGISTRY.lock().unwrap();
+    threads.retain(|s| !s.exited.load(Relaxed) && !s.claimed.swap(true, Acquire));
     let mut session = Session {
-        threads: Vec::new(),
+        threads,
         unwinder: None,
         unwound: 0,
         unwind_ns: 0,
         counted: false,
     };
-    for state in registry
-        .iter()
-        .filter(|s| select(s.name) && !s.armed.load(Acquire))
-    {
+    // Session owns every claim before the first fallible setup operation.
+    for state in &session.threads {
         state.ring_of(ring_bytes)?.clear();
         state.seen.store(0, Relaxed);
         for counter in [
@@ -570,7 +581,6 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
         }
         state.copy_bytes.store(copy, Relaxed);
         state.armed.store(true, Release);
-        session.threads.push(state.clone());
         *state.timer.lock().unwrap() = Some(os::arm(&state.target, config.hz)?);
         if config.wall {
             let period = 1_000_000_000 / u64::from(config.hz.max(1));
@@ -674,7 +684,10 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.threads.iter().for_each(|s| s.disarm());
+        for state in &self.threads {
+            state.disarm();
+            state.claimed.store(false, Release);
+        }
         if self.counted {
             SESSIONS.fetch_sub(1, Relaxed);
         }
