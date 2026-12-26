@@ -1,7 +1,6 @@
 //! Static block entities on the GPU: the frame's upload of their sections.
 
 use super::*;
-use crate::block_entity_render::StillSkullFrame;
 
 impl Renderer {
     /// Uploads the sections of static block entities that changed, and the camera's transform for
