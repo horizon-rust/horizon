@@ -2191,7 +2191,12 @@ fn entity_value(ids: &Ids, kind: i32, value: &mut Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buf::Codec;
+    use crate::{
+        adapter::pinned_ids::{entity_type as entity, item::BARRIER, particle_type},
+        entity_data::Particle,
+        item::{Slot, Stack, Template, component},
+    };
+    use horizon_core::nbt::Tag;
 
     /// `ClientboundTransferPacket` gained its properties map in 26.4: a 26.3 client gets the host
     /// and port alone, and a 26.3 server's packet reads as one with no properties.
@@ -2242,7 +2247,6 @@ mod tests {
 
     #[test]
     fn registry_entry_text_takes_the_1_21_4_compound_form() {
-        use horizon_core::nbt::Tag;
         let styled = Tag::compound([
             ("text", Tag::String("x".into())),
             (
@@ -2368,7 +2372,6 @@ mod tests {
 
     #[test]
     fn a_minecarts_display_block_takes_the_clients_state_id() {
-        use crate::entity_data::{Value, serializer};
         let s = ClientSession::new(ServerVersion::V1_21_4);
         s.writing.store(to_u8(State::Play), Ordering::Release);
         let add = play::Clientbound::AddEntity(play::AddEntity {
@@ -2404,7 +2407,6 @@ mod tests {
 
     #[test]
     fn a_cow_variant_id_is_the_identity_until_a_map_exists_then_renumbered() {
-        use std::sync::Arc;
         let ids = ServerVersion::V1_21_4.ids().unwrap();
         let mut value = Value::Id(5);
         assert!(entity_value(ids, serializer::COW_VARIANT, &mut value));
@@ -2559,8 +2561,8 @@ mod tests {
                 center: [1.0, 2.0, 3.0],
                 radius: 4.0,
                 block_count: 5,
-                particle: Some(crate::entity_data::Particle {
-                    id: crate::adapter::pinned_ids::particle_type::EXPLOSION,
+                particle: Some(Particle {
+                    id: particle_type::EXPLOSION,
                     data: None,
                 }),
                 sound: None,
@@ -2647,8 +2649,8 @@ mod tests {
             center: [1.0, 2.0, 3.0],
             radius: 4.0,
             block_count: 5,
-            particle: Some(crate::entity_data::Particle {
-                id: crate::adapter::pinned_ids::particle_type::EXPLOSION,
+            particle: Some(Particle {
+                id: particle_type::EXPLOSION,
                 data: None,
             }),
             sound: None,
@@ -3067,7 +3069,7 @@ mod tests {
         w.varint(84); // 1.21.4 lacks it
         w.varint(4);
         HolderSet::Items(vec![1035, 84]).write(&mut w);
-        SlotDisplay::ItemStack(crate::item::Stack::new(1035, 2)).write(&mut w);
+        SlotDisplay::ItemStack(Stack::new(1035, 2)).write(&mut w);
         HolderSet::Tag("minecraft:planks".into()).write(&mut w);
         SlotDisplay::Item(84).write(&mut w);
         HolderSet::Items(vec![84]).write(&mut w); // nothing left to input
@@ -3430,7 +3432,7 @@ mod tests {
             material: b(D::AnyFuel),
             pattern: TrimPattern::Direct {
                 asset: "a:b".into(),
-                description: horizon_core::nbt::Tag::String("T".into()),
+                description: Tag::String("T".into()),
                 decal: true,
             },
         };
@@ -3647,10 +3649,10 @@ mod tests {
         w.string("minecraft:a");
         w.bool(false);
         w.bool(true);
-        w.nbt(&horizon_core::nbt::Tag::String("T".into()));
-        w.nbt(&horizon_core::nbt::Tag::String("D".into()));
+        w.nbt(&Tag::String("T".into()));
+        w.nbt(&Tag::String("D".into()));
         // Cinnabar (pinned 40) has no 1.21.1 counterpart: a barrier.
-        crate::item::Template::write(&crate::item::Stack::new(40, 1), &mut w);
+        Template::write(&Stack::new(40, 1), &mut w);
         w.varint(0);
         w.i32(0);
         w.varint(0);
@@ -3692,7 +3694,7 @@ mod tests {
     /// pillar (12) is shown as quartz pillar (559 there), with the name and the custom data added.
     #[test]
     fn a_26_3_advancement_icon_takes_its_item_and_component_ids() {
-        use crate::item::{Component, Stack, component::BANNER_PATTERNS};
+        use crate::item::{Component, component::BANNER_PATTERNS};
         let mut banner = Stack::new(1442, 1);
         banner
             .added
@@ -3704,9 +3706,9 @@ mod tests {
             w.string("minecraft:a");
             w.bool(false);
             w.bool(true);
-            w.nbt(&horizon_core::nbt::Tag::String("T".into()));
-            w.nbt(&horizon_core::nbt::Tag::String("D".into()));
-            crate::item::Template::write(&icon, &mut w);
+            w.nbt(&Tag::String("T".into()));
+            w.nbt(&Tag::String("D".into()));
+            Template::write(&icon, &mut w);
             w.varint(0);
             w.i32(0);
             w.varint(0);
@@ -3740,7 +3742,7 @@ mod tests {
     #[test]
     fn a_26_3_client_gets_recipes_stats_and_explosions_in_its_ids() {
         use crate::adapter::ids::{STAT_KILLED, STAT_MINED};
-        use crate::adapter::pinned_ids::{entity_type, particle_type};
+        use crate::adapter::pinned_ids::entity_type;
         let ids = ServerVersion::V26_3.ids().unwrap();
 
         // Items used (stat type 2) counts white banners; 26.3 has no frostbite to have killed.
@@ -3773,7 +3775,7 @@ mod tests {
             .find(|&id| ids.sound_event.down(id).is_some_and(|own| own != id))
             .unwrap();
         let scattered = |id| play::ExplosionParticle {
-            particle: crate::entity_data::Particle { id, data: None },
+            particle: Particle { id, data: None },
             scaling: 1.0,
             speed: 0.5,
             weight: 1,
@@ -3782,7 +3784,7 @@ mod tests {
             center: [0.0; 3],
             radius: 4.0,
             block_count: 1,
-            particle: Some(crate::entity_data::Particle {
+            particle: Some(Particle {
                 id: particle_type::EXPLOSION,
                 data: None,
             }),
@@ -3813,9 +3815,7 @@ mod tests {
     /// can't be empty: every 26.4 item goes through each packet that shows an item's crumbs.
     #[test]
     fn a_26_3_client_gets_no_unknown_item_in_a_particle_or_template() {
-        use crate::adapter::pinned_ids::{item::BARRIER, particle_type};
-        use crate::entity_data::{Particle, ParticleData};
-        use crate::item::{Stack, Template};
+        use crate::entity_data::ParticleData;
         const ITEM_PARTICLE: i32 = 58;
         let ids = ServerVersion::V26_3.ids().unwrap();
         let own_particle = ids.particle_type.down(ITEM_PARTICLE).unwrap();
@@ -3912,8 +3912,7 @@ mod tests {
     /// bare side. The remainder of an eaten item is a stack that can't be empty.
     #[test]
     fn an_older_client_gets_no_unknown_item_in_a_pot_side_or_remainder() {
-        use crate::adapter::pinned_ids::item::BARRIER;
-        use crate::item::{Component, Slot, Stack, Template, component, write_value};
+        use crate::item::{Component, write_value};
         const BRICK: i32 = 1166;
         let down = |version: ServerVersion, kind, pinned: &Writer| {
             let _down = ids::renumbering(version.ids().unwrap(), ids::Way::Down);
@@ -3984,8 +3983,7 @@ mod tests {
     /// is a barrier there, and an empty slot in a container; a crossbow leaves an unknown projectile out.
     #[test]
     fn an_older_client_keeps_the_places_in_a_bundle_and_container() {
-        use crate::adapter::pinned_ids::item::BARRIER;
-        use crate::item::{Component, Stack, Template, component, write_value};
+        use crate::item::{Component, write_value};
         const APPLE: i32 = 900;
         // No stand-in either: every item 26.4 added has one.
         const LACKING: i32 = NOBODYS;
@@ -4051,7 +4049,6 @@ mod tests {
 
     #[test]
     fn a_1_21_4_advancement_title_takes_the_old_spelling_through_the_session() {
-        use horizon_core::nbt::Tag;
         let s = ClientSession::new(ServerVersion::V1_21_4);
         s.writing.store(to_u8(State::Play), Ordering::Release);
         let styled = Tag::compound([
@@ -4072,7 +4069,7 @@ mod tests {
         w.bool(true);
         w.nbt(&styled);
         w.nbt(&Tag::String("D".into()));
-        crate::item::Template::write(&crate::item::Stack::new(1, 1), &mut w);
+        Template::write(&Stack::new(1, 1), &mut w);
         w.varint(0);
         w.i32(0);
         w.varint(0);
@@ -4198,7 +4195,7 @@ mod tests {
             center: [1.0, 2.0, 3.0],
             radius: 6.5,
             block_count: 12,
-            particle: Some(crate::entity_data::Particle { id: 29, data: None }),
+            particle: Some(Particle { id: 29, data: None }),
             sound: Some((-1, Some(("minecraft:entity.generic.explode".into(), None)))),
             block_particles: Vec::new(),
         })
@@ -4394,7 +4391,7 @@ mod tests {
             let packet = play::Clientbound::OpenScreen(play::OpenScreen {
                 container: 1,
                 menu: pinned,
-                title: horizon_core::nbt::Tag::String("Brewing Stand".into()),
+                title: Tag::String("Brewing Stand".into()),
             });
             let sent = s.clientbound(&packet.encode()).unwrap().unwrap();
             let mut r = Reader::new(&sent);
@@ -4412,7 +4409,7 @@ mod tests {
             let screen = play::Clientbound::OpenScreen(play::OpenScreen {
                 container,
                 menu,
-                title: horizon_core::nbt::Tag::String("Brewing Stand".into()),
+                title: Tag::String("Brewing Stand".into()),
             });
             s.clientbound(&screen.encode()).unwrap()
         };
@@ -4785,7 +4782,7 @@ mod tests {
     /// 1.21.1 has no lunge: its mending is 1, 26.3's 2.
     #[test]
     fn a_1_21_1_creative_stack_takes_the_pinned_enchantment_after_one_it_lacks() {
-        use crate::item::{Component, component};
+        use crate::item::Component;
         let s = with_enchantments(ServerVersion::V1_21_1);
         // set_creative_mode_slot (50 in 1.21.1): slot 36, one diamond_sword (838 in 1.21.1) with one
         // component, enchantments (9 in 1.21.1): mending (1) at level 3, shown in the tooltip.
@@ -4815,8 +4812,6 @@ mod tests {
     /// whose only slot, the saddle, it has no slot for (so nothing else is sent). A 1.21.5 client gets the slot itself.
     #[test]
     fn a_saddle_reaches_a_client_through_1_21_4_as_the_boolean_it_reads() {
-        use crate::adapter::pinned_ids::entity_type as entity;
-        use crate::item::Stack;
         let add = play::Clientbound::AddEntity(play::AddEntity {
             id: 42,
             uuid: 7,
@@ -4852,8 +4847,6 @@ mod tests {
     /// (a level change) starts without it.
     #[test]
     fn a_horses_saddle_stays_a_flags_bit_for_a_client_through_1_21_4() {
-        use crate::adapter::pinned_ids::entity_type as entity;
-        use crate::item::Stack;
         let add = play::Clientbound::AddEntity(play::AddEntity {
             id: 42,
             uuid: 7,
@@ -4912,7 +4905,7 @@ mod tests {
     /// 1.21.6 (they have no saddle slot): its enchantments are renumbered once, not twice.
     #[test]
     fn a_1_21_1_client_is_sent_its_own_enchantment_once() {
-        use crate::item::{Component, Stack, component};
+        use crate::item::Component;
         let s = with_enchantments(ServerVersion::V1_21_1);
         let mut sword = Stack::new(1073, 1);
         sword.added.push((
@@ -4932,7 +4925,7 @@ mod tests {
         assert_eq!(r.u8().unwrap(), 0);
         let stack = {
             let _up = ids::renumbering(ServerVersion::V1_21_1.ids().unwrap(), Way::Up);
-            crate::item::Slot::read(&mut r).unwrap().unwrap()
+            Slot::read(&mut r).unwrap().unwrap()
         };
         // Mending is 1 in the client's numbering (renumbered twice, it was left out).
         assert_eq!(
@@ -4999,7 +4992,7 @@ mod tests {
 
     #[test]
     fn transformer_components_follow_the_filtered_26_3_registry() {
-        use crate::item::{Component, Slot, Stack, component};
+        use crate::item::Component;
         let s = with_registries(
             ServerVersion::V26_3,
             &[(
@@ -5149,7 +5142,7 @@ mod tests {
     /// call, yearn, dream), and no registry_data is sent: a goat horn's `instrument` component named the wrong horn.
     #[test]
     fn a_goat_horn_names_the_instrument_a_client_through_1_21_1_numbers() {
-        use crate::item::{Component, Stack, component};
+        use crate::item::Component;
         const INSTRUMENTS: [&str; 8] = [
             "minecraft:admire_goat_horn",
             "minecraft:call_goat_horn",
@@ -5179,9 +5172,9 @@ mod tests {
             assert_eq!(r.varint().unwrap(), 4);
             let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
             assert_eq!(r.u8().unwrap(), 1 | 0x80);
-            let admire = crate::item::Slot::read(&mut r).unwrap().unwrap();
+            let admire = Slot::read(&mut r).unwrap().unwrap();
             assert_eq!(r.u8().unwrap(), 0);
-            let yearn = crate::item::Slot::read(&mut r).unwrap().unwrap();
+            let yearn = Slot::read(&mut r).unwrap().unwrap();
             // admire is 4 and yearn 6 in the client's order (the component is the id plus one on the wire).
             assert_eq!(
                 admire.component(component::INSTRUMENT),
@@ -5212,7 +5205,7 @@ mod tests {
         r.varint().unwrap();
         r.u8().unwrap();
         let _up = ids::renumbering(ServerVersion::V1_21_3.ids().unwrap(), Way::Up);
-        let horn = crate::item::Slot::read(&mut r).unwrap().unwrap();
+        let horn = Slot::read(&mut r).unwrap().unwrap();
         assert_eq!(
             horn.component(component::INSTRUMENT),
             Some(&Component::Instrument(4))
@@ -5245,7 +5238,7 @@ mod tests {
             let screen = play::Clientbound::OpenScreen(play::OpenScreen {
                 container,
                 menu,
-                title: horizon_core::nbt::Tag::String("Enchant".into()),
+                title: Tag::String("Enchant".into()),
             });
             s.clientbound(&screen.encode()).unwrap().unwrap();
         };
@@ -5495,7 +5488,6 @@ mod tests {
 
     #[test]
     fn items_take_the_clients_ids_and_stand_ins() {
-        use crate::item::Stack;
         let s = in_play();
         let slot = |item: i32| {
             let p = play::Clientbound::SetCursorItem(play::SetCursorItem {
@@ -5505,7 +5497,7 @@ mod tests {
             let mut r = Reader::new(&sent);
             r.varint().unwrap();
             let mut payload = Reader::new(r.rest());
-            crate::item::Slot::read(&mut payload).unwrap().unwrap().item
+            Slot::read(&mut payload).unwrap().unwrap().item
         };
         // diamond: 1035 in 26.4, 926 in 26.2.
         assert_eq!(slot(1035), 926);
@@ -5519,8 +5511,7 @@ mod tests {
     /// 1.21.6's step read the stacks, already in the client's ids, as pinned ones.
     #[test]
     fn equipment_with_components_reaches_every_older_client() {
-        use crate::item::{Component, Stack, component};
-        use horizon_core::nbt::Tag;
+        use crate::item::Component;
         let mut hat = Stack::new(1035, 1);
         hat.added.push((
             component::CUSTOM_NAME,
@@ -5577,7 +5568,7 @@ mod tests {
         // set_creative_mode_slot: 26.2's 56 is 26.4's 57. Slot 36, three diamonds (926 in 26.2), no components.
         let mut w = Writer::new();
         w.i16(36);
-        crate::item::DelimitedSlot::write(&Some(crate::item::Stack::new(926, 3)), &mut w);
+        crate::item::DelimitedSlot::write(&Some(Stack::new(926, 3)), &mut w);
         let (id, payload) = s.serverbound(56, w.data).unwrap().unwrap();
         assert_eq!(id, packet_ids::play::serverbound::SET_CREATIVE_MODE_SLOT);
         match play::Serverbound::decode(id, &payload).unwrap() {
@@ -5593,7 +5584,6 @@ mod tests {
     /// 1.21.5 client left with "Invalid entity data item type for field 8" at the first item frame with an item.
     #[test]
     fn a_hanging_entitys_direction_is_not_sent_to_a_client_through_1_21_5() {
-        use crate::adapter::pinned_ids::entity_type as entity;
         let add = play::Clientbound::AddEntity(play::AddEntity {
             id: 469,
             uuid: 99,
@@ -5658,7 +5648,6 @@ mod tests {
     /// The local player is never sent an add_entity, so it is told apart by the login's entity id.
     #[test]
     fn a_player_s_own_fields_move_back_for_clients_through_1_21_8() {
-        use crate::adapter::pinned_ids::entity_type as entity;
         let login = play::Clientbound::Login(play::Login {
             player_id: 7,
             hardcore: false,
@@ -5737,7 +5726,6 @@ mod tests {
     /// equivalent (the way 26.2's and 1.21.8's tables do), not as nothing.
     #[test]
     fn a_1_21_10_to_26_1_client_is_shown_stand_ins_for_what_26_3_added() {
-        use crate::item::Stack;
         for (version, planks, map) in [
             (ServerVersion::V1_21_10, 38, 1104),
             (ServerVersion::V1_21_11, 38, 1104),
@@ -5752,7 +5740,7 @@ mod tests {
                 let mut r = Reader::new(&sent);
                 r.varint().unwrap();
                 let mut payload = Reader::new(r.rest());
-                crate::item::Slot::read(&mut payload).unwrap().unwrap().item
+                Slot::read(&mut payload).unwrap().unwrap().item
             };
             // poplar_planks (84) is birch_planks, ocean_monument_map (1263) a filled_map
             assert_eq!(slot(84), planks, "{version:?}");
@@ -5881,8 +5869,7 @@ mod tests {
     /// there either, so the sound after the particle stays where the client reads it.
     #[test]
     fn an_explosion_particle_keeps_no_options_for_a_client_through_1_21_8() {
-        use crate::adapter::pinned_ids::particle_type;
-        use crate::entity_data::{Particle, ParticleData as D};
+        use crate::entity_data::ParticleData as D;
         let send = |version, particle| {
             let packet = play::Clientbound::Explode(play::Explode {
                 center: [1.0, 2.0, 3.0],
@@ -5937,7 +5924,7 @@ mod tests {
     #[test]
     fn an_explode_for_a_1_21_11_client_takes_its_particle_and_sound_ids() {
         use crate::adapter::ids::{self, Way};
-        use crate::entity_data::{Particle, ParticleData as D};
+        use crate::entity_data::ParticleData as D;
         let packet = play::Clientbound::Explode(play::Explode {
             center: [1.0, 2.0, 3.0],
             radius: 3.0,
@@ -5972,7 +5959,6 @@ mod tests {
 
     #[test]
     fn an_explode_for_a_1_21_1_client_takes_its_particle_and_sound_ids() {
-        use crate::entity_data::Particle;
         let packet = play::Clientbound::Explode(play::Explode {
             center: [1.0, 2.0, 3.0],
             radius: 2.0,
@@ -6002,7 +5988,7 @@ mod tests {
 
     #[test]
     fn particles_with_options_are_written_as_1_20_6_and_1_21_1_read_them() {
-        use crate::entity_data::{Particle, ParticleData as D};
+        use crate::entity_data::ParticleData as D;
         let cases: [(i32, D, Option<&str>); 16] = [
             (1, D::State(1), Some(concat!("00000001", "01", "01"))),
             (2, D::State(1), Some(concat!("00000001", "02", "01"))),
@@ -6086,7 +6072,7 @@ mod tests {
     /// older read none (1.21.5 and 1.21.8 shown, as numbered there).
     #[test]
     fn effect_and_flash_options_start_with_1_21_9() {
-        use crate::entity_data::{Particle, ParticleData as D};
+        use crate::entity_data::ParticleData as D;
         let send = |version, id, data| {
             let packet = play::Clientbound::LevelParticles(play::LevelParticles {
                 particle: Particle {
@@ -6123,7 +6109,7 @@ mod tests {
     /// stack templates).
     #[test]
     fn a_decorated_pot_update_has_its_sherds_as_a_list_for_26_2_and_older() {
-        use horizon_core::nbt::{Compound, JavaString, Tag};
+        use horizon_core::nbt::{Compound, JavaString};
         let text = |s: &str| Tag::String(JavaString::from(s));
         let mut front = Compound::new();
         front.insert(
@@ -6176,7 +6162,7 @@ mod tests {
     /// 1.21.3: a target and a colour only).
     #[test]
     fn a_trail_particle_has_no_duration_for_a_1_21_3_client() {
-        use crate::entity_data::{Particle, ParticleData};
+        use crate::entity_data::ParticleData;
         let trail = play::Clientbound::LevelParticles(play::LevelParticles {
             particle: Particle {
                 id: 60,
@@ -6232,7 +6218,6 @@ mod tests {
     /// paddles and the bubble time move up by one.
     #[test]
     fn a_boat_of_any_wood_is_the_plain_boat_with_its_wood_for_a_client_through_1_21_1() {
-        use crate::adapter::pinned_ids::entity_type as entity;
         use packet_ids::play::clientbound as cb;
         let add = |kind: i32| {
             play::Clientbound::AddEntity(play::AddEntity {
@@ -6467,7 +6452,7 @@ mod tests {
             let sent = s
                 .clientbound(
                     &play::Clientbound::SetCursorItem(play::SetCursorItem {
-                        item: Some(crate::item::Stack::new(table, 3)),
+                        item: Some(Stack::new(table, 3)),
                     })
                     .encode(),
                 )
@@ -6515,7 +6500,7 @@ mod tests {
                 .clientbound(
                     &play::Clientbound::SetPlayerInventory(play::SetPlayerInventory {
                         slot: 40,
-                        item: Some(crate::item::Stack::new(table, 2)),
+                        item: Some(Stack::new(table, 2)),
                     })
                     .encode(),
                 )
@@ -6541,7 +6526,7 @@ mod tests {
     /// colour and custom effect. 26.3 also gets the custom name, which 1.21.1 has no field for.
     #[test]
     fn a_freezing_potion_in_a_slot_keeps_its_colour_effect_and_name() {
-        use crate::item::{Component, Slot, Stack, component::POTION_CONTENTS};
+        use crate::item::{Component, component::POTION_CONTENTS};
         const SPLASH_POTION: i32 = 1467;
         let contents = |potion: Option<i32>, name: Option<&str>| {
             let mut rest = Writer::new();
@@ -6607,7 +6592,7 @@ mod tests {
     /// 26.3's 2) is neither dropped as the pinned 1 nor sent as another enchantment.
     #[test]
     fn an_enchanted_cursor_and_inventory_slot_keep_their_enchantments() {
-        use crate::item::{Component, Stack, component};
+        use crate::item::Component;
         let s = with_enchantments(ServerVersion::V1_21_1);
         let sword = || {
             let mut sword = Stack::new(1050, 1);
@@ -6650,7 +6635,7 @@ mod tests {
             r.i16().unwrap();
             let stack = {
                 let _up = ids::renumbering(ServerVersion::V1_21_1.ids().unwrap(), Way::Up);
-                crate::item::Slot::read(&mut r).unwrap().unwrap()
+                Slot::read(&mut r).unwrap().unwrap()
             };
             assert_eq!(
                 stack.component(component::ENCHANTMENTS),

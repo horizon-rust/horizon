@@ -1386,11 +1386,11 @@ impl Step {
     pub fn progress(&self) -> Progress {
         let (stage, fraction) = match self {
             Self::Rust(done) => (Stage::Prepare, Some(*done)),
-            Self::Tool
-            | Self::Source(_)
-            | Self::Mixins
-            | Self::CachedMixins
-            | Self::Plan(..)
+            // Told in the middle of the mods' compile: the bar must not go back to its start.
+            Self::Tool | Self::Source(_) | Self::Mixins | Self::CachedMixins => {
+                (Stage::Compile, None)
+            }
+            Self::Plan(..)
             | Self::Crates
             | Self::LeftOut(_)
             | Self::Checking(_)
@@ -1984,12 +1984,17 @@ fn read_lock(dir: &Path) -> Result<String, String> {
 }
 
 fn source(revision: &str) -> Result<PathBuf, String> {
-    source_until(revision, &|| Ok(()))
+    source_until(revision, &|| Ok(()), &|_| {})
 }
 
 /// [`source`] that asks `stop` before the download and for each file unpacked (a build passes
-/// [`check_cancelled`]; internals sync, outside a build, never stops).
-fn source_until(revision: &str, stop: &dyn Fn() -> Result<(), String>) -> Result<PathBuf, String> {
+/// [`check_cancelled`]; internals sync, outside a build, never stops). `progress` hears
+/// [`Step::Source`] only when it isn't already here.
+fn source_until(
+    revision: &str,
+    stop: &dyn Fn() -> Result<(), String>,
+    progress: &dyn Fn(Step),
+) -> Result<PathBuf, String> {
     let dir = root().join("source").join(revision);
     // A developer install's commit is in no releases list: its own snapshot is the source.
     if let Some(snapshot) = crate::developer_install::source_snapshot(revision) {
@@ -2019,6 +2024,7 @@ fn source_until(revision: &str, stop: &dyn Fn() -> Result<(), String>) -> Result
         crate::storage::mark_used(&dir).map_err(cache_error)?;
         return Ok(dir);
     }
+    progress(Step::Source(revision.to_owned()));
     let partial = root().join("source").join(format!(".{revision}.partial"));
     let top = unpack_object_until(&key, &partial, u64::MAX, stop)?;
     fs::write(top.join(PIN), &pin).map_err(|e| e.to_string())?;
@@ -3349,6 +3355,7 @@ fn pipeline(
                     })
                 },
                 &|done, total| progress(Step::PrebuiltMods(Some((done, total)))),
+                progress,
             )
         };
         // Some of the mods, given as places in `resolution.order`, on the same route and into
@@ -3937,6 +3944,7 @@ fn carried_over(name: &std::ffi::OsStr, target: Target) -> bool {
 pub(crate) mod tests {
     use super::*;
     use crate::instances;
+    use horizon_platform::world::nbt::{self, Limits, Tag};
 
     #[test]
     fn nothing_to_build_says_so() {
@@ -3956,6 +3964,33 @@ pub(crate) mod tests {
             plan: Plan::Prebuilt,
         };
         assert_eq!(done.shown(), done.label());
+    }
+
+    /// Tweakeroo's functions are copied and patched in the middle of the compile, for most of a
+    /// minute: each step says so, and the bar neither goes back nor claims a number.
+    #[test]
+    fn patching_the_games_functions_keeps_the_build_stage() {
+        let steps = [
+            Step::PrebuiltMods(None),
+            Step::Tool,
+            Step::Source("0123456789abcdef".into()),
+            Step::Mixins,
+            Step::PrebuiltMods(None),
+        ];
+        for step in &steps {
+            let progress = step.progress();
+            assert_eq!((progress.stage, progress.fraction), (Stage::Compile, None));
+        }
+        assert_eq!(
+            steps.map(|step| step.shown()),
+            [
+                "Building mods",
+                "Getting the mod tools ready",
+                "Getting ready to build",
+                "Preparing your mods",
+                "Building mods",
+            ]
+        );
     }
 
     /// A stop during a source's unpack ends it before the next file, as a cancelled build
@@ -3989,7 +4024,6 @@ pub(crate) mod tests {
     /// A stop during a downloaded archive's unpack removes what was unpacked of it (#19300).
     #[test]
     fn a_stopped_archive_download_keeps_no_partial_folder() {
-        use std::io::{Read, Write};
         let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
             Vec::new(),
             flate2::Compression::fast(),
@@ -4037,7 +4071,6 @@ pub(crate) mod tests {
     /// (#19300).
     #[test]
     fn a_failed_request_while_stopping_ends_as_the_stop() {
-        use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/source.tar.gz", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -4139,7 +4172,6 @@ pub(crate) mod tests {
     }
     /// `tag` installed by the launcher's own install, from a local server.
     pub(crate) fn install_release(tag: &str, install: &str) -> Result<(), String> {
-        use std::io::Write;
         let (body, sha256) = archive(install);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let pinned = backend::Pinned {
@@ -4591,7 +4623,6 @@ pub(crate) mod tests {
     /// release and a switch to it. The native build reads its base's resources throughout.
     #[test]
     fn a_native_build_starts_from_a_release_the_launcher_installed() {
-        use std::io::Write;
         use std::net::TcpListener;
         if std::env::var_os("HORIZON_PLAYER_FLOW_CHILD").is_none() {
             let home = tempfile::tempdir().unwrap();
@@ -4834,7 +4865,6 @@ pub(crate) mod tests {
 
     /// Saves a world `name` with the mod `id` into the game folder `home`.
     fn save_world(home: &Path, name: &str, id: &str) {
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let world = home.join("saves").join(name);
         fs::create_dir_all(&world).unwrap();
         let record = Tag::compound([
@@ -5177,7 +5207,6 @@ pub(crate) mod tests {
     /// that world instead of repeating the full paragraph per mod.
     #[test]
     fn several_unfit_mods_in_one_world_warn_once_per_world() {
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let _guard = scratch_state();
         let home = dir("guard-worlds-grouped");
         let world = home.join("saves").join("Home");
@@ -5286,7 +5315,6 @@ pub(crate) mod tests {
     /// mods saved into the same world still keep their per-mod paragraphs.
     #[test]
     fn grouped_world_still_names_newer_and_unbuilt_mods() {
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let _guard = scratch_state();
         let home = dir("guard-worlds-grouped-mixed");
         let world = home.join("saves").join("Home");
@@ -5377,7 +5405,6 @@ pub(crate) mod tests {
     /// the same LevelName is not suppressed by the grouped world.
     #[test]
     fn grouped_world_does_not_suppress_another_world_with_same_display_name() {
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let _guard = scratch_state();
         let home = dir("guard-worlds-grouped-same-name");
         let record = |id: &str| {

@@ -568,6 +568,7 @@ fn tnt_seat(tnt: Vec3, rider_offset: f64) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_core::nbt::Tag;
 
     fn primed_tnt(at: Vec3) -> PrimedTnt {
         PrimedTnt {
@@ -598,10 +599,7 @@ mod tests {
 
     #[test]
     fn saved_block_state_follows_the_model_instead_of_raw_input() {
-        use {
-            horizon_core::nbt::Tag,
-            horizon_world::registry::{BlockRegistry, BlockStateId},
-        };
+        use horizon_world::registry::{BlockRegistry, BlockStateId};
         let unstable = Tag::compound([
             ("id", Tag::String("minecraft:tnt".into())),
             (
@@ -1233,12 +1231,7 @@ mod tests {
         game.add_primed_tnt(at, 0.0, 80, None, None);
         // Exercise the actual command teleport path rather than setting its flag.
         let id = game.tnts[0].id;
-        game.remember_tags(
-            id,
-            &horizon_core::nbt::Tag::Compound(
-                [("Silent".into(), horizon_core::nbt::Tag::Byte(1))].into(),
-            ),
-        );
+        game.remember_tags(id, &Tag::Compound([("Silent".into(), Tag::Byte(1))].into()));
         game.audio.heard.clear();
         game.teleport_to_in_level(
             Target::Tnt(id),
@@ -1386,7 +1379,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn portal_transfer_ordinary_nbt_cannot_supply_runtime_immunity() {
-        use horizon_core::nbt::Tag;
         let mut resources = None;
         let mut game = server_game(&mut resources).expect("set HORIZON_TEST_RESOURCES");
         for marker in [0, 1] {
@@ -1478,7 +1470,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn loaded_tnt_fuse_uses_numeric_short_and_saves_without_raw() {
-        use horizon_core::nbt::Tag;
         let mut resources = None;
         let Some(mut game) = server_game(&mut resources) else {
             return;
@@ -1567,7 +1558,6 @@ mod tests {
     #[ignore = "daily"]
     fn live_data_commands_adopt_into_the_existing_tnt() {
         use crate::game::commands::Target;
-        use horizon_core::nbt::Tag;
         let mut resources = None;
         let mut game = server_game(&mut resources).expect("prepared Game resources are required");
         game.build_registries();
@@ -1894,7 +1884,6 @@ mod tests {
         // An operator's commands.
         game.ui.registries.permission = 4;
         use crate::game::commands::Target;
-        use horizon_core::nbt::Tag;
         for kind in ["splash_potion", "lingering_potion", "experience_bottle"] {
             let stack = ItemStack::new(&format!("minecraft:{kind}"), 1);
             // The dispenser at (8, 100, 8) facing south.
@@ -1926,13 +1915,10 @@ mod tests {
     fn set_silent(game: &mut Game<'_>, id: u32, silent: bool) {
         game.remember_tags(
             id,
-            &horizon_core::nbt::Tag::Compound(
-                [(
-                    "Silent".into(),
-                    horizon_core::nbt::Tag::Byte(i8::from(silent)),
-                )]
-                .into_iter()
-                .collect(),
+            &Tag::Compound(
+                [("Silent".into(), Tag::Byte(i8::from(silent)))]
+                    .into_iter()
+                    .collect(),
             ),
         );
     }

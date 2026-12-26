@@ -2587,10 +2587,10 @@ impl OwnedHeap for HashedSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::{ServerVersion, ids::Way};
 
     #[test]
     fn hashed_stacks_go_to_an_older_side_and_back_in_its_ids() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let old = ServerVersion::V1_21_5.ids().unwrap();
         // An item whose id moved since 1.21.5.
         let moved = (1..2000)
@@ -2615,10 +2615,6 @@ mod tests {
     /// spelling when written down, and keeps the pinned spelling for a pinned client.
     #[test]
     fn item_text_takes_the_older_event_spelling_when_written_down() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let click = Tag::compound([
             ("text", Tag::String("x".into())),
             (
@@ -2662,10 +2658,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_repairable_items_take_pinned_ids_and_back() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // A HolderSet<Item> in 1.21.11 ids: emerald 899 (1036 pinned), stone 1.
         let mut stored = Writer::new();
@@ -2703,10 +2695,6 @@ mod tests {
 
     #[test]
     fn repairable_down_write_keeps_only_direct_counterparts() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // Pinned 278 has no 1.21.11 counterpart (its stand-in is 817, 687 there):
         // written down, it drops out instead of becoming a repair material.
@@ -2735,11 +2723,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_damage_resistant_types_take_pinned_ids_and_back() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
-        use std::sync::Arc;
         // Damage types are a synchronised registry: this fake maps pinned 5 to the
         // client's 7, and pinned 999 to its generic stand-in (0) downward, as the
         // real synced maps do.
@@ -2843,10 +2826,6 @@ mod tests {
 
     #[test]
     fn potion_custom_effects_written_down_drop_the_pinned_only_effect() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V1_21_8.ids().unwrap();
         fn details(w: &mut Writer) {
             w.varint(0);
@@ -2902,10 +2881,6 @@ mod tests {
     /// 26.3's `Potions` ends at `infested` (45); 26.4's `freezing` (46) and `long_freezing` (47) follow it.
     #[test]
     fn a_potion_an_older_client_lacks_is_written_as_no_potion() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let written = |version: ServerVersion, potion: i32| {
             let _down = ids::renumbering(version.ids().unwrap(), Way::Down);
             let contents = Component::Potion {
@@ -2930,10 +2905,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_typed_entity_data_takes_pinned_ids_and_back() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // 1.21.11 wire bytes: block_entity_data kind 58 (62 pinned) over chest (26 there,
         // 25 pinned), entity_data kind 56 (60 pinned) over a zombie (150 there, 154 pinned),
@@ -3000,10 +2971,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_predicate_blocks_take_pinned_ids() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // can_place_on with bamboo_planks (23 in 1.21.11, 24 pinned) as its only block.
         let mut place = Writer::new();
@@ -3068,10 +3035,6 @@ mod tests {
 
     #[test]
     fn mob_visibility_holders_take_pinned_entity_ids() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V26_2.ids().unwrap();
         let _up = ids::renumbering(old, Way::Up);
         // Holder [zombie 151 in 26.2, 156 pinned] + visibility 0.5.
@@ -3112,10 +3075,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_partial_matchers_take_pinned_component_ids() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // can_place_on with one predicate and three partial matchers: dyed_color
         // (42 in 1.21.11, 48 pinned), a predicate-type entry (0, unchanged), and
@@ -3165,10 +3124,6 @@ mod tests {
 
     #[test]
     fn stew_effects_written_down_drop_the_pinned_only_effect() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V1_21_8.ids().unwrap();
         let mut stack = Stack::new(1, 1);
         stack.added.push((
@@ -3195,10 +3150,6 @@ mod tests {
 
     #[test]
     fn consumable_effects_written_down_drop_the_pinned_only_effect() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         let old = ServerVersion::V1_21_8.ids().unwrap();
         fn details(w: &mut Writer) {
             w.varint(0);
@@ -3274,10 +3225,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_exact_matchers_read_with_pinned_kinds() {
-        use crate::adapter::{
-            ServerVersion,
-            ids::{self, Way},
-        };
         // Exact list: 1.21.11's dyed_color (42 there, 47 pinned) with its i32
         // colour, then custom_data (0 in both) with an empty NBT; the partial
         // list is empty. Read as pinned kinds, 42 would be the varint-shaped
@@ -3293,7 +3240,6 @@ mod tests {
 
     #[test]
     fn an_item_the_older_side_lacks_goes_as_no_stack_not_as_minus_one() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let old = ServerVersion::V1_21_5.ids().unwrap();
         let _down = ids::renumbering(old, Way::Down);
         let missing = (1..3000)
@@ -3314,7 +3260,6 @@ mod tests {
     /// client loses the last byte of that effect (1.21.8 read a float and then a stray bool and kicked).
     #[test]
     fn teleport_randomly_has_no_flag_for_older_clients() {
-        use crate::adapter::{ServerVersion, ids::Way};
         // consumeSeconds 1.0, animation EAT, sound present as holder 0, particles, one effect:
         // teleport_randomly 16.0, flag true.
         let pinned: [u8; 15] = [0x3f, 0x80, 0, 0, 1, 1, 1, 1, 1, 3, 0x41, 0x80, 0, 0, 1];
@@ -3333,7 +3278,6 @@ mod tests {
     /// and read from an older client the flag comes back.
     #[test]
     fn a_death_protection_converts_its_teleport_flag_like_a_consumable() {
-        use crate::adapter::{ServerVersion, ids::Way};
         // Two effects: teleport_randomly 16.0 with the flag, then clear_all_effects.
         let pinned: [u8; 8] = [2, 3, 0x41, 0x80, 0, 0, 1, 2];
         let older: [u8; 7] = [2, 3, 0x41, 0x80, 0, 0, 2];
@@ -3352,7 +3296,6 @@ mod tests {
     /// An older client writes teleport_randomly without the flag: reading its slot adds the flag (true).
     #[test]
     fn teleport_randomly_from_an_older_client_gets_the_flag() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let older: [u8; 13] = [0x3f, 0x80, 0, 0, 1, 1, 1, 1, 3, 0x41, 0x80, 0, 0];
         let pinned: [u8; 15] = [0x3f, 0x80, 0, 0, 1, 1, 1, 1, 1, 3, 0x41, 0x80, 0, 0, 1];
         for version in [ServerVersion::V1_21_8, ServerVersion::V26_2] {
@@ -3366,7 +3309,6 @@ mod tests {
 
     #[test]
     fn stacks_the_older_side_lacks_are_left_out_of_a_crossbow() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let _down = ids::renumbering(ServerVersion::V26_1.ids().unwrap(), Way::Down);
         // Pinned 38 is sulfur, which 26.1 has no id for; pinned 1 is stone, which it has as 1.
         let stacks = Component::Stacks(vec![Stack::new(38, 1), Stack::new(1, 2)]);
@@ -3905,7 +3847,6 @@ mod tests {
 
     #[test]
     fn a_direct_provides_trim_material_is_an_asset_group_for_1_21_5_to_26_2() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let mut pinned = Writer::new();
         pinned.varint(0);
         TrimMaterial {
@@ -3970,7 +3911,6 @@ mod tests {
 
     #[test]
     fn direct_trim_material_is_dispatched_through_slot_write_per_version() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let written = |version: ServerVersion, palette_id: &str| {
             let mut stack = Stack::new(1035, 1);
             stack.added = vec![(
@@ -4041,7 +3981,6 @@ mod tests {
 
     #[test]
     fn components_read_past_keep_their_bytes() {
-        use crate::adapter::{ServerVersion, ids::Way};
         // Vanilla 26.3's encoding (tools/test_item_wire_parity.py) of a chestplate's
         // armour trim (decoded: both holders are references), a banner's patterns
         // (one direct), a pot's sherds and a stew's effects: one server's
@@ -4206,7 +4145,6 @@ mod tests {
     /// zombie_nautilus/variant are EitherHolders: a flag set for the holder goes before the pinned holder.
     #[test]
     fn either_holder_components_are_written_with_their_flag_for_older_clients() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let written = |version: ServerVersion, added: Vec<(i32, Component)>| {
             let mut stack = Stack::new(1035, 1); // minecraft:diamond
             stack.added = added;
@@ -4256,7 +4194,6 @@ mod tests {
 
     #[test]
     fn bees_lose_the_entity_type_before_1_21_9() {
-        use crate::adapter::{ServerVersion, ids::Way};
         // Two occupants, each: entity type, an empty compound, ticks in hive, minimum ticks.
         let pinned = Component::Raw(vec![2, 5, 0x0a, 0, 100, 10, 1, 0x0a, 0, 0, 0]);
         let mut w = Writer::new();
@@ -4291,7 +4228,6 @@ mod tests {
     /// A client before 1.21.9 writes bees without the entity type: reading its creative slot puts a bee's type back.
     #[test]
     fn bees_from_a_client_before_1_21_9_get_the_bee_type() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let older = [2, 0x0a, 0, 100, 10, 0x0a, 0, 0, 0];
         let read = |version: ServerVersion| {
             let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
@@ -4305,7 +4241,6 @@ mod tests {
 
     #[test]
     fn entity_data_and_block_entity_data_follow_the_older_layout() {
-        use crate::adapter::{ServerVersion, ids::Way};
         // The pinned pig and an empty compound; 1.21.10 numbers the pig differently.
         let pig = crate::adapter::pinned_ids::entity_type::PIG as u8;
         let pig_1_21_10 = {
@@ -4377,7 +4312,6 @@ mod tests {
     /// not as a type VarInt followed by one: the bee gets its type back, a bare entity data is refused.
     #[test]
     fn older_layout_reads_bare_compounds_before_1_21_9() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let _up = ids::renumbering(ServerVersion::V1_21_8.ids().unwrap(), Way::Up);
         let bees = [1, 0x0a, 0, 100, 10];
         let Ok(Older::Rewritten(bytes)) = older_layout(component::BEES, &mut Reader::new(&bees))
@@ -4393,7 +4327,6 @@ mod tests {
     /// A client before 1.21.9 sends a bare compound, which is refused instead of read as a type id.
     #[test]
     fn entity_data_and_block_entity_data_from_a_client_are_renumbered_once() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let pig = crate::adapter::pinned_ids::entity_type::PIG as u8;
         let pig_1_21_10 = {
             let _down = ids::renumbering(ServerVersion::V1_21_10.ids().unwrap(), Way::Down);
@@ -4417,7 +4350,6 @@ mod tests {
     /// The pinned damage_resistant is a holder set: a 0, then the tag. A 1.21.11 client reads the bare tag.
     #[test]
     fn damage_resistant_tags_are_bare_for_1_21_11() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let _down = ids::renumbering(ServerVersion::V1_21_11.ids().unwrap(), Way::Down);
         let mut pinned: Vec<u8> = vec![0, 17];
         pinned.extend(b"minecraft:is_fire");
@@ -4437,7 +4369,6 @@ mod tests {
     /// Slot, DelimitedSlot, Template, and merchant costs instead of emitting malformed bytes.
     #[test]
     fn damage_resistant_down_roundtrips_tags_and_drops_direct_holder_sets_before_26_1() {
-        use crate::adapter::{ServerVersion, ids::Way};
         use crate::packets::play::{NetCost, NetOffer, Offers};
 
         let mut pinned_tag: Vec<u8> = vec![0, 17];
@@ -4607,7 +4538,6 @@ mod tests {
     /// A direct instrument's durability_damage VarInt is 26.3's alone: an older side gets the bytes without it.
     #[test]
     fn a_direct_instrument_has_no_durability_before_26_3() {
-        use crate::adapter::{ServerVersion, ids::Way};
         // Holder 0, sound "minecraft:x" with no fixed range, use duration 1.0, range 16.0, durability 2
         // (26.3 only), an empty description.
         let sound = b"minecraft:x";
@@ -4633,7 +4563,6 @@ mod tests {
     /// client read the HolderSet form as a tag id. Diamond 845 (0xcd 0x06), the tag as raw id 56.
     #[test]
     fn banner_pattern_tags_are_bare_for_1_21_5() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let version = ServerVersion::V1_21_5;
         let tag = vec![0, 3, b'a', b':', b'b'];
         let mut stack = Stack::new(1035, 1);
@@ -4659,7 +4588,6 @@ mod tests {
     /// (a 1.21.11 client threw "Invalid tag id" on bundle_contents and container written item-first).
     #[test]
     fn stacks_nested_in_components_are_count_first_for_1_21_11() {
-        use crate::adapter::{ServerVersion, ids::Way};
         let version = ServerVersion::V1_21_11;
         let _down = ids::renumbering(version.ids().unwrap(), Way::Down);
         // Pinned 1035 is diamond (898 = 0x82 0x07) in 1.21.11.

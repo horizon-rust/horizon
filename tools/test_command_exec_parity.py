@@ -568,10 +568,10 @@ def main():
         advancements.update(contact_advancements())
 
     try:
-        from .command_exec_groups import loot_command_context
+        from .command_exec_groups import enchantment_short_names, loot_command_context
         from .command_exec_groups.crossbow_effects import ENCHANTMENT, GROUP
     except ImportError:
-        from command_exec_groups import loot_command_context
+        from command_exec_groups import enchantment_short_names, loot_command_context
         from command_exec_groups.crossbow_effects import ENCHANTMENT, GROUP
     loot_context_group = any(name == loot_command_context.GROUP for name, _ in groups)
     if loot_context_group:
@@ -586,6 +586,9 @@ def main():
             path = world / 'datapacks/command-selector-fixture/data/crossbow_test/enchantment/volley.json'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(ENCHANTMENT), encoding='utf-8')
+        if any(name == enchantment_short_names.GROUP for name, _ in groups):
+            functions['short_names:ready'] = 'return 1\n'
+            enchantment_short_names.install(world)
         install_datapack_fixtures(world, predicates, functions, jars['server'], advancements, loot_tables, recipes=recipes)
         if loot_context_group:
             loot_command_context.install(world)
