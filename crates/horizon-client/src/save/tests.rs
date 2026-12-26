@@ -7211,12 +7211,22 @@ fn a_durable_metadata_file_replaces_the_old_one_and_tells_when_it_could_not() {
     let blocker = dir.path().join("arrivals.dat_new");
     std::fs::create_dir(&blocker).unwrap();
     writes.write(dat(3)).unwrap();
-    // The next file's success hides the error from the writer's own report.
+    // Only replacing this file recovers its failure, not another file's success.
     let other = LevelDat::durable(dir.path().join("level.dat"), tag(0));
     writes.write(other).unwrap();
-    writes.flush().unwrap();
+    assert!(
+        writes
+            .flush()
+            .unwrap_err()
+            .to_string()
+            .contains("arrivals.dat")
+    );
     assert!(failed.load(Ordering::Acquire));
     assert_eq!(super::read_dat(&path), Some(tag(2)));
+    std::fs::remove_dir(blocker).unwrap();
+    writes.write(dat(4)).unwrap();
+    writes.flush().unwrap();
+    assert_eq!(super::read_dat(&path), Some(tag(4)));
 }
 
 #[test]
