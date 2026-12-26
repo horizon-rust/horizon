@@ -1213,6 +1213,7 @@ mod tests {
                     (41, "minecraft:pig"),
                     (42, "minecraft:sheep"),
                     (43, "minecraft:cow"),
+                    (45, "minecraft:chicken"),
                 ] {
                     let kind = game.res.mob_types().get(name).unwrap().clone();
                     game.mobs.push(Mob::new(id, kind, Vec3::ZERO, 0.0));
@@ -1242,10 +1243,10 @@ mod tests {
                 assert!(game.run_command(boat));
                 assert_eq!(game.mobs[0].extra.mount, Some(44));
                 let vehicle = game.entity(44).unwrap();
-                let extra = game.entity(42).unwrap();
+                let extra = game.entity(45).unwrap();
                 events.lock().unwrap().clear();
                 assert!(game.entity_start_riding(extra, vehicle, true));
-                assert_eq!(game.mobs[2].extra.mount, Some(44));
+                assert_eq!(game.mobs[4].extra.mount, Some(44));
                 assert_eq!(*events.lock().unwrap(), [true]);
                 // /ride forces mob boarding: capacity alone must not suppress its hook.
                 game.mobs[0].extra.mount = None;
