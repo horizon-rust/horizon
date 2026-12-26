@@ -1155,7 +1155,7 @@ pub struct Graphics {
     pub api: GraphicsApi,
     /// Preferred solid-terrain rendering pipeline (`TerrainPipelineMode`, next start).
     pub terrain_pipeline: TerrainPipelineMode,
-    /// Backend hold after a GPU search watchdog timeout (`gfx::safe_start`): applied in memory
+    /// Backend hold after a GPU search timeout or repeated device loss (`gfx::safe_start`): applied
     /// without overwriting [`Graphics::api`] (`graphicsApi`) in `horizon-graphics.txt`, and
     /// dropped when the graphics driver changes (`watchdog_driver`) or `api` is changed.
     pub watchdog_api: Option<GraphicsApi>,

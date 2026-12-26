@@ -3,9 +3,9 @@
 //! recovery that keeps presenting frames for [`HEALTHY_AFTER_RECOVERY`], or a clean exit, removes
 //! it again. The next window client's start ([`take`]) turns a loss with HDR output on into a hold
 //! kept in that file (`Graphics::safe_start`, key `safeStart`): HDR output stays off on that
-//! driver until an HDR mode is chosen or the driver changes. A loss with HDR output off only says
-//! so in the log. Offscreen renderers, split-screen guests, dedicated servers and scripted starts
-//! never write the marker or take it.
+//! driver until an HDR mode is chosen or the driver changes. If that driver loses the device
+//! again with HDR held off, Auto tries the next backend. Offscreen renderers, split-screen
+//! guests, dedicated servers and scripted starts never write the marker or take it.
 use crate::graphics::{FILE, Graphics, GraphicsApi};
 use std::time::{Duration, Instant};
 
@@ -162,7 +162,7 @@ pub fn parse_marker(text: &str) -> Option<Loss> {
     };
     Some(Loss {
         driver: field("driver")?.trim().to_owned(),
-        hdr: field("hdr")?.trim() == "true",
+        hdr: field("hdr")?.trim().parse().ok()?,
     })
 }
 
@@ -172,35 +172,70 @@ pub fn parse_marker(text: &str) -> Option<Loss> {
 /// once the hold is saved, and stays when the settings file can't be read, so a later start
 /// tries again.
 pub fn take(dir: &std::path::Path) -> Option<String> {
+    take_with_env(
+        dir,
+        std::env::consts::OS,
+        GraphicsApi::from_env().is_some() || std::env::var_os("WGPU_BACKEND").is_some(),
+    )
+}
+
+fn take_with_env(dir: &std::path::Path, os: &str, env_override: bool) -> Option<String> {
     let marker = dir.join(MARKER);
     let text = std::fs::read_to_string(&marker).ok()?;
     let Some(loss) = parse_marker(&text) else {
         let _ = std::fs::remove_file(&marker);
         return None;
     };
-    if !loss.hdr {
-        log::warn!(
-            "Horizon renderer: the last start lost the graphics device with HDR output off, so HDR output was not the cause"
-        );
-        let _ = std::fs::remove_file(&marker);
-        return None;
-    }
     let file = dir.join(FILE);
     let settings = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             log::warn!(
-                "Horizon renderer: the last start lost the graphics device with HDR output on, but {FILE} can't be read ({e}); HDR output is not held back"
+                "Horizon renderer: the last start lost the graphics device, but {FILE} can't be read ({e}); keeping the marker"
             );
             return None;
         }
     };
+    let mut g = Graphics::parse(&settings);
+    if !loss.hdr {
+        // Only a second failed start on this exact driver warrants another API. The
+        // fingerprint starts with the wgpu backend (output::driver_fingerprint).
+        let lost = match loss.driver.split_once(' ') {
+            Some(("Vulkan", _)) => Some(GraphicsApi::Vulkan),
+            Some(("Dx12", _)) => Some(GraphicsApi::Dx12),
+            _ => None,
+        };
+        if !env_override
+            && g.api == GraphicsApi::Auto
+            && g.safe_start_holds_hdr(&loss.driver)
+            && let Some(lost) = lost
+            && g.watchdog_api.is_none_or(|api| api == lost)
+            && let Some(next) = fallback_api_for_hang(lost, os)
+        {
+            log::warn!(
+                "Horizon renderer: {} lost the device again with HDR held off; trying {}",
+                lost.name(),
+                next.name()
+            );
+            g.watchdog_api = Some(next);
+            g.watchdog_driver = None;
+            if let Err(e) = g.try_save(dir) {
+                log::warn!("Horizon renderer: could not save the graphics API hold ({e})");
+                return None;
+            }
+        } else {
+            log::warn!(
+                "Horizon renderer: the last start lost the graphics device with HDR output off"
+            );
+        }
+        let _ = std::fs::remove_file(&marker);
+        return None;
+    }
     log::warn!(
         "Horizon renderer: the last start lost the graphics device with HDR output on: HDR output is held back on that graphics driver ({})",
         loss.driver
     );
-    let mut g = Graphics::parse(&settings);
     g.safe_start = Some(loss.driver.clone());
     if std::fs::write(&file, g.serialize()).is_ok() {
         let _ = std::fs::remove_file(&marker);
@@ -308,6 +343,7 @@ mod tests {
         };
         assert_eq!(parse_marker(&text), Some(loss));
         assert_eq!(parse_marker("driver:x\n"), None);
+        assert_eq!(parse_marker("driver:x\nhdr:fal"), None);
     }
 
     /// A loss with HDR output on is saved as a hold on its driver, keeping the file's other
@@ -328,6 +364,34 @@ mod tests {
         let saved = Graphics::parse(&std::fs::read_to_string(dir.join(FILE)).unwrap());
         assert_eq!(saved.safe_start.as_deref(), Some(NV));
         assert_eq!(saved.hdr_failed_start.as_deref(), Some("other"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_tries_another_api_only_after_the_same_driver_loses_the_device_with_hdr_held() {
+        use GraphicsApi::{Auto, Dx12, OpenGl, Vulkan};
+        let dir = scratch("second_loss");
+        let run = |held: &str, api, env_override| {
+            Graphics {
+                api,
+                safe_start: Some(held.into()),
+                ..Graphics::default()
+            }
+            .try_save(&dir)
+            .unwrap();
+            std::fs::write(dir.join(MARKER), loss_text(Some(NV), false).unwrap()).unwrap();
+            assert_eq!(take_with_env(&dir, "windows", env_override), None);
+            let saved = Graphics::parse(&std::fs::read_to_string(dir.join(FILE)).unwrap());
+            assert_eq!(saved.api, api);
+            assert_eq!(saved.safe_start.as_deref(), Some(held));
+            saved.effective_api()
+        };
+        assert_eq!(run(NV_NEW, Auto, false), Auto);
+        assert_eq!(run(NV, Dx12, false), Dx12);
+        assert_eq!(run(NV, Vulkan, false), Vulkan);
+        assert_eq!(run(NV, Auto, true), Auto);
+        assert_eq!(run(NV, Auto, false), OpenGl);
+        assert!(!dir.join(MARKER).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
