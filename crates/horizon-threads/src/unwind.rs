@@ -178,6 +178,27 @@ pub(crate) fn walk_records(
     n
 }
 
+/// Probe a known readable record before arming explicit frame-pointer sampling.
+/// A sandbox can deny process_vm_readv even for our own stack. In that case
+/// use stack copies rather than counting a stream of PC-only samples.
+#[cfg(target_os = "linux")]
+pub(crate) fn native_reader_available() -> bool {
+    #[repr(align(16))]
+    struct Record([usize; 2]);
+    let record = Record([0, 1]);
+    let fp = record.0.as_ptr() as usize;
+    let bounds = StackBounds {
+        lo: fp,
+        hi: fp + 16,
+    };
+    let regs = Regs {
+        fp,
+        sp: fp,
+        ..Regs::default()
+    };
+    walk_native(regs, bounds, &mut [0; 2]) == 2
+}
+
 /// Native samples can land in code which repurposes FP, even in a build that
 /// keeps frame pointers. Don't pass those integers to `walk`: let the kernel
 /// read candidate records, stopping at an inaccessible word. Cache adjacent

@@ -1,4 +1,4 @@
-//! One emergency snapshot at a time. Only the requesting thread unwinds or symbolizes.
+//! One emergency snapshot at a time. A dedicated worker unwinds and symbolizes the copy.
 
 use std::cell::Cell;
 use std::fmt::Write;
@@ -6,7 +6,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::*};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::NoStack;
@@ -33,6 +33,8 @@ thread_local! {
 }
 
 pub(super) fn register() -> usize {
+    // Starting a thread can itself need the loader lock. Do it before a hang.
+    LazyLock::force(&FORMATTER);
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     LOCAL
         .try_with(|local| {
@@ -194,14 +196,73 @@ fn snapshot(key: usize, wait: Duration) -> Result<(Regs, Vec<u8>), NoStack> {
     Ok((regs, stack))
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+static FORMATTER: LazyLock<Option<mpsc::SyncSender<Job>>> = LazyLock::new(|| {
+    // At most one blocked formatter and one pending job, even if the loader never recovers.
+    let (tx, rx) = mpsc::sync_channel::<Job>(1);
+    std::thread::Builder::new()
+        .name("watchdog-symbols".into())
+        .spawn(move || {
+            for job in rx {
+                job();
+            }
+        })
+        .ok()?;
+    Some(tx)
+});
+
 pub(super) fn stack(key: usize, wait: Duration) -> Result<String, NoStack> {
+    stack_with(key, wait, format_stack)
+}
+
+fn stack_with(
+    key: usize,
+    wait: Duration,
+    format: impl FnOnce(Regs, Vec<u8>) -> String + Send + 'static,
+) -> Result<String, NoStack> {
+    let started = Instant::now();
     let (regs, stack) = snapshot(key, wait)?;
+    let (tx, rx) = mpsc::channel();
+    FORMATTER
+        .as_ref()
+        .ok_or(NoStack::Unsupported)?
+        .try_send(Box::new(move || {
+            if started.elapsed() < wait {
+                let _ = tx.send(format(regs, stack));
+            }
+        }))
+        .map_err(|_| NoStack::NoAnswer)?;
+    rx.recv_timeout(wait.saturating_sub(started.elapsed()))
+        .map_err(|_| NoStack::NoAnswer)
+}
+
+#[test]
+fn a_blocked_formatter_does_not_hold_the_watchdog() {
+    let _serial = super::tests::SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = register();
+    let (entered, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let before = Instant::now();
+    let result = stack_with(key, Duration::from_millis(100), move |_, _| {
+        entered.send(()).unwrap();
+        let _ = blocked.recv_timeout(Duration::from_secs(5));
+        String::new()
+    });
+    let _ = release.send(());
+    assert!(started.try_recv().is_ok());
+    assert_eq!(result, Err(NoStack::NoAnswer));
+    assert!(before.elapsed() < Duration::from_secs(2));
+}
+
+fn format_stack(regs: Regs, stack: Vec<u8>) -> String {
     let mut frames = [0; MAX_FRAMES];
     let depth = unwind(&regs, &stack, &mut frames);
     for pc in &mut frames[1..depth] {
         *pc = pc.saturating_sub(1);
     }
-    Ok(format_frames(&frames[..depth]))
+    format_frames(&frames[..depth])
 }
 
 #[cfg(not(target_vendor = "apple"))]
@@ -256,13 +317,31 @@ fn unwind(regs: &Regs, stack: &[u8], frames: &mut [usize]) -> usize {
             *pc &= ADDRESS;
         }
         let lr = regs.lr & ADDRESS;
-        if lr != 0 && (n == 1 || frames[1] != lr) {
+        // A non-leaf's live LR can still point just past its own last call.
+        // Only recover a missing caller when LR belongs to a different function
+        // and isn't already represented by the first saved return address.
+        if lr != 0
+            && (n == 1 || frames[1] != lr)
+            && let (Some(current), Some(caller)) =
+                (function_start(frames[0]), function_start(lr - 1))
+            && current != caller
+        {
             n = (n + 1).min(frames.len());
             frames.copy_within(1..n - 1, 2);
             frames[1] = lr;
         }
     }
     n
+}
+
+#[cfg(target_vendor = "apple")]
+fn function_start(pc: usize) -> Option<usize> {
+    // SAFETY: dladdr initializes the local result on success. Only compare addresses.
+    unsafe {
+        let mut info = std::mem::zeroed();
+        (libc::dladdr(pc as *const _, &mut info) != 0 && !info.dli_saddr.is_null())
+            .then_some(info.dli_saddr as usize)
+    }
 }
 
 #[cfg(target_vendor = "apple")]

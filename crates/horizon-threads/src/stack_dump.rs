@@ -46,7 +46,7 @@ impl Watched {
         imp::retire(self.key);
     }
 
-    /// Waits at most `wait` for a snapshot, then formats it like `std::backtrace::Backtrace`.
+    /// Allows `wait` for both the snapshot and formatting it like `std::backtrace::Backtrace`.
     pub fn stack(&self, wait: Duration) -> Result<String, NoStack> {
         #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
         {
@@ -76,7 +76,7 @@ mod tests {
     };
 
     #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
     #[inline(never)]

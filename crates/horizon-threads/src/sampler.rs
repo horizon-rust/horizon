@@ -522,7 +522,7 @@ pub struct Session {
 pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Session> {
     os::install_handler()?;
     let copy = match config.unwind {
-        Unwind::FramePointer => 0,
+        Unwind::FramePointer if unwind::native_reader_available() => 0,
         Unwind::Auto if unwind::frame_pointers_present() => 0,
         _ => config.stack_copy_kib.max(1) * 1024,
     };
