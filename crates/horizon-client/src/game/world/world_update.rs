@@ -480,6 +480,7 @@ impl Game<'_> {
     fn advance_chunk_streaming(&mut self) -> (Uploads, Vec<Arc<horizon_client::chunk::Chunk>>) {
         self.observe_light_edits();
         self.ask_edited_light_emission();
+        self.world.remesh_opened_ghosts();
         if let Some(p) = &self.player {
             let own = super::player_chunk(p.position);
             self.streaming.center = self

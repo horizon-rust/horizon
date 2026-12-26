@@ -6162,10 +6162,7 @@ impl Game<'_> {
                 atlas_revision: self.gui.atlas.revision,
                 nether: self.nether_lighting(),
                 lid: &|p: [i32; 3]| self.chest_lid(p, alpha as f32),
-                sign: &|p| match self.world.block_entities.get(&(p[0], p[1], p[2])) {
-                    Some(BlockEntity::Sign(sign)) => Some(sign),
-                    _ => None,
-                },
+                sign: &|p| self.drawn_sign(p),
                 sign_revision: Some(self.world.block_entities.sign_revision()),
                 banner: &|p, visit| self.visit_banner_layers_at(p, visit),
                 skull: &|p| self.skull_skin_at(p),
@@ -9162,7 +9159,7 @@ impl Game<'_> {
             && !self
                 .res
                 .facts()
-                .get(self.world.block(block[0], block[1], block[2]))
+                .get(self.world.drawn_block(block[0], block[1], block[2]))
                 .solid_render;
         // The cave culling search runs on its worker while the frame is prepared.
         if cave_culling

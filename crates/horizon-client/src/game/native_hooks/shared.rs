@@ -4400,8 +4400,9 @@ impl Game<'_> {
                     id: m.id.clone(),
                     title: [m.name.as_str(), " ", m.version.as_str()].concat(),
                     description: m.description.clone(),
-                    problem: crate::entry::code_refusal(&m.id)
-                        .map(|why| format!("Not loaded: {why}")),
+                    problem: crate::entry::code_refusal(&m.id).map(|why| {
+                        horizon_client::lang::tr("horizon.mods.screen.not_loaded", &[&why])
+                    }),
                     dev: false,
                     native: None,
                 }

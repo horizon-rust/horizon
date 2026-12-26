@@ -1088,6 +1088,11 @@ impl LevelAccess for GameLevel<'_> {
         {
             return None;
         }
+        if self.client_side {
+            // What the server has a block do here (a piston's push) ends a client mod's ghosts, as
+            // its block updates do.
+            self.world.end_ghost([pos.x, pos.y, pos.z]);
+        }
         let previous = self.world.block(pos.x, pos.y, pos.z);
         self.world
             .set_with_notification(pos.x, pos.y, pos.z, state, false)

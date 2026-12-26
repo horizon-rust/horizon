@@ -823,7 +823,8 @@ impl MobWorld<'_> {
                 bounds: s.bounds,
                 hitbox: s.hitbox,
                 alive: s.alive,
-                can_be_seen_as_enemy: !s.playing_dead,
+                // `LivingEntity.canBeSeenAsEnemy` and `Axolotl`'s own.
+                can_be_seen_as_enemy: !s.invulnerable && !s.playing_dead,
                 is_player: false,
                 creative: false,
                 passenger: s.passenger,

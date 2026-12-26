@@ -44,6 +44,11 @@
     "category": "immutable cache",
     "reason": "Empty or set-once resolved registry lookup returned when no installed Parts inventory supplies one."
   },
+  "content/attached_storage.rs::warn_unreadable::WARNED": {
+    "type": "std::sync::Mutex<Option<std::collections::HashSet<(&'staticstr,&'staticstr)>>,>",
+    "category": "diagnostic latch",
+    "reason": "Attachment types already warned about an unreadable saved value, so each is logged once per process. It only gates the log line, never whether a write is refused."
+  },
   "content/crash.rs::CURRENT_CRASH_OWNER": {
     "type": "Cell<CrashOwner>",
     "category": "crash owner",
