@@ -1238,10 +1238,13 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
     {
         return false;
     }
-    if let Some(d) = keyed(comps, "minecraft:damage").and_then(Value::as_u64)
-        && u64::from(it.damage) != d
-    {
-        return false;
+    if let Some(d) = keyed(comps, "minecraft:damage").and_then(Value::as_u64) {
+        // Only a stack that takes damage has the component: an empty slot and a stone have none.
+        let known = it.count == 0 || it.prototype.is_some();
+        let lacks = known && it.damage == 0 && it.component("minecraft:damage").is_none();
+        if lacks || u64::from(it.damage) != d {
+            return false;
+        }
     }
     // `DataComponentExactPredicate.test`: every other listed component equals
     // the stack's, both read the way a `set_components` patch is.

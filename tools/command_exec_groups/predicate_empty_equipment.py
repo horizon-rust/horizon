@@ -19,7 +19,8 @@ def cases(cmd, setup):
             ops += [check('if', target, f'equipment:{{{slot}:{item}}}')
                     for item in ('{}', '{count:0}', '{items:"air"}')]
             ops += [check('unless', target, f'equipment:{{{slot}:{item}}}')
-                    for item in ('{count:1}', '{items:"stone"}', '{predicates:{custom_data:"{a:1}"}}')]
+                    for item in ('{count:1}', '{items:"stone"}', '{predicates:{custom_data:"{a:1}"}}',
+                                 '{components:{damage:0}}')]
     ops += [check('if', zombie, 'equipment:{feet:{items:"stone"}}'),
             check('unless', zombie, 'equipment:{feet:{count:0}}'),
             # A numbered slot holds no custom data either while it is empty.
@@ -27,7 +28,11 @@ def cases(cmd, setup):
             check('unless', '@s', 'slots:{"hotbar.8":{predicates:{custom_data:"{a:1}"}}}')]
     ops += [cmd('/item replace entity @s weapon.mainhand with minecraft:stick'),
             check('unless', '@s', 'equipment:{mainhand:{count:0}}'),
-            check('if', '@s', 'equipment:{mainhand:{items:"stick"},offhand:{count:0}}')]
+            check('if', '@s', 'equipment:{mainhand:{items:"stick"},offhand:{count:0}}'),
+            check('unless', '@s', 'equipment:{mainhand:{components:{damage:0}}}'),
+            cmd('/item replace entity @s weapon.mainhand with minecraft:iron_sword'),
+            check('if', '@s', 'equipment:{mainhand:{components:{damage:0}}}'),
+            check('unless', '@s', 'equipment:{mainhand:{components:{damage:1}}}')]
     # A marker is no `LivingEntity` and has no slots to be empty.
     marker = '@e[type=minecraft:marker,tag=bare,limit=1]'
     ops += [cmd('/summon minecraft:marker 6.5 205 6.5 {Tags:["bare"]}', expect_result=1),

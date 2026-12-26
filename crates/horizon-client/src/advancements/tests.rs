@@ -1019,7 +1019,10 @@ fn item_damage_predicate_reads_durability_and_needs_the_component() {
     };
     let sword = json!({"minecraft:max_damage": 250, "minecraft:damage": 0});
     let new = view(json!({}), sword.clone());
-    let worn = view(json!({"minecraft:damage": 200}), sword);
+    let worn = ItemView {
+        damage: 200,
+        ..view(json!({"minecraft:damage": 200}), sword)
+    };
     let stone = view(json!({}), json!({"minecraft:max_stack_size": 64}));
     let test = |p: serde_json::Value, it| item(&json!({"predicates": {"damage": p}}), it, &Flat);
     assert!(test(json!({"durability": 250}), &new));
@@ -1031,6 +1034,14 @@ fn item_damage_predicate_reads_durability_and_needs_the_component() {
         !test(json!({"damage": {"max": 3}}), &stone),
         "stone takes no damage"
     );
+    let exact = |damage: u32, it| item(&json!({"components": {"damage": damage}}), it, &Flat);
+    assert!(exact(0, &new) && exact(200, &worn));
+    assert!(!exact(1, &new) && !exact(0, &worn));
+    let empty = ItemView {
+        id: "minecraft:air".into(),
+        ..Default::default()
+    };
+    assert!(!exact(0, &stone) && !exact(0, &empty));
 }
 /// `PassengerPredicate.matches`: ride_a_boat_with_a_goat's vehicle holds a goat.
 #[test]
