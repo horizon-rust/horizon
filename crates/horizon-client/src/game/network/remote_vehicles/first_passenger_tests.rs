@@ -1,6 +1,5 @@
 use crate::game::{
-    Game, native_client_session::tests::logged_client,
-    native_entity_refs::tests::with_client_game,
+    Game, native_client_session::tests::logged_client, native_entity_refs::tests::with_client_game,
 };
 use horizon_protocol::{
     item::Stack,
@@ -76,6 +75,8 @@ fn an_entity_with_a_taken_uuid_does_not_take_the_reins() {
         add(game, 32, 1, "minecraft:item_display");
         seat(game, 31, vec![32, 7]);
         assert!(drives(game));
+        add(game, 32, 42, "minecraft:item_display");
+        assert!(game.remote.as_ref().unwrap().tracked(32).is_none());
         // The UUID is free again once its holder leaves.
         remove(game, 31);
         add(game, 32, 1, "minecraft:item_display");

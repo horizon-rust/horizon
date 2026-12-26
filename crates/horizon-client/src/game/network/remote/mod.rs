@@ -2767,6 +2767,13 @@ impl Remote {
             .count();
         self.first_passenger = self.passenger_index == 0;
     }
+    /// The local player belongs to the level too, outside the tracked entity map.
+    fn uuid_taken(&self, id: i32, uuid: u128) -> bool {
+        (self.logged_in && self.profile == uuid && self.entity_id != id)
+            || self.entity_id_by_uuid(uuid).is_some_and(|holder| {
+                holder != id as u32 && !self.discarded.contains(&(holder as i32))
+            })
+    }
     /// The entity id of a tracked entity, by the UUID its spawn carried
     /// (`Level.getEntity(UUID)` for any entity, not only players).
     pub(super) fn entity_id_by_uuid(&self, uuid: u128) -> Option<u32> {
