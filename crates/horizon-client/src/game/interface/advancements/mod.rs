@@ -1113,7 +1113,7 @@ impl Game<'_> {
     pub(in crate::game) fn player_effect_views(&self) -> Vec<adv::EffectView> {
         effect_views(&self.potions.effects)
     }
-    /// [`Self::player_entity`] for `trigger`'s criteria: what the player
+    /// [`Self::player_entity_looking`] for `trigger`'s criteria: what the player
     /// looks at, and its level, statistics, advancements and recipes, only
     /// when one of them may ask (a ray against every entity and copies of
     /// the player's records otherwise), and its compound only when one of
@@ -4243,7 +4243,7 @@ mod tests {
             game.carts.push(Minecart::new(32440, CartKind::Rideable, at));
             game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
             let rides = |game: &Game<'_>, kind: &str| {
-                let player = game.player_entity();
+                let player = game.player_entity_looking(true, true);
                 let wanted = serde_json::json!({"minecraft:vehicle": {
                     "minecraft:entity_type": kind,
                     "minecraft:passenger": {"minecraft:entity_type": "minecraft:player"}}});
@@ -4254,7 +4254,7 @@ mod tests {
             assert!(rides(game, "minecraft:minecart"));
             assert!(!rides(game, "minecraft:oak_boat"));
             let cart_is = |game: &Game<'_>, wanted: serde_json::Value| {
-                let player = game.player_entity();
+                let player = game.player_entity_looking(true, true);
                 let wanted = serde_json::json!({"minecraft:vehicle": wanted});
                 adv::entity(&wanted, &player, &View(game), player.position)
             };
