@@ -55,23 +55,20 @@ impl Game<'_> {
                 self.native_player_save_to_file(player.uuid, &player.name, &directory);
             }
         }
-        let result = self.player_autosaves.writes_finished();
-        if std::mem::take(&mut self.pending_autosave_notification) {
-            return self.complete_autosave(result?, wait);
-        }
-        result
+        self.player_autosaves.writes_finished()
     }
 
     /// The initial poll and later ticks judge the same batch. Only unfinished work arms
     /// another poll: neither a failure nor a success can be announced by a later tick.
     /// Chunks may still be queued; this is not a durability barrier for the region writers.
-    fn complete_autosave(&mut self, players_finished: bool, wait: bool) -> Result<bool> {
-        let metadata_finished = if wait {
-            self.world_writes.flush()?;
-            true
-        } else {
-            self.world_writes.writes_finished()?
-        };
+    pub(super) fn complete_autosave(&mut self, players: Result<bool>, start: bool) -> Result<bool> {
+        if !start && !self.pending_autosave_notification {
+            return players;
+        }
+        let players_finished = players?;
+        // Player-only callers may wait for player files, but the tick thread must never wait
+        // here for the level.dat writer. The notification stays armed for a later poll.
+        let metadata_finished = self.world_writes.writes_finished()?;
         // A failed quarantine has no metadata completion, and can already be known
         // while the player or level.dat writer is still running.
         self.check_portal_arrivals_saved()?;
@@ -79,6 +76,7 @@ impl Game<'_> {
             arm_autosave_notification(&self.save, &mut self.pending_autosave_notification)?;
             return Ok(false);
         }
+        self.pending_autosave_notification = false;
         self.save.check_storage()?;
         self.check_player_saves()?;
         self.notify_game_saved(false);
@@ -124,9 +122,8 @@ impl Game<'_> {
         uuids
     }
 
-    /// `wait` makes this save synchronous: `level.dat` is written here, and a pending autosave
-    /// write of it is waited for. The autosave queues the tag its tick built and lets the
-    /// metadata writer put the file in place.
+    /// `wait` makes the player phase synchronous. The autosave queues the tag its tick built and
+    /// lets the metadata writer put the file in place without blocking the tick thread.
     pub(super) fn save_game_metadata(&mut self, wait: bool) -> Result<()> {
         // A closing or control save also supersedes any deferred announcement.
         self.pending_autosave_notification = false;
@@ -397,7 +394,7 @@ impl Game<'_> {
             if let Some(error) = limbo_error {
                 return Err(error);
             }
-            self.complete_autosave(players_finished, false)?;
+            self.complete_autosave(Ok(players_finished), true)?;
             if players_finished
                 && let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance())
             {
@@ -589,7 +586,7 @@ mod tests {
             let owner = PassOwner::default();
             let _scope = owner.scope();
             game.message = None;
-            assert!(!game.complete_autosave(false, false).unwrap());
+            assert!(!game.complete_autosave(Ok(false), true).unwrap());
             let lease = PassLease::enter();
             game.save_game().unwrap_err();
             drop(lease);
@@ -621,14 +618,14 @@ mod tests {
                 std::fs::create_dir_all(&blocker).unwrap();
                 // Players still in flight on the first poll. Finish the real metadata
                 // write before draining players, independent of worker scheduling.
-                assert!(!game.complete_autosave(false, false).unwrap());
+                assert!(!game.complete_autosave(Ok(false), true).unwrap());
                 game.regions.tasks.arrivals.clear();
                 game.save_portal_arrivals(false);
                 game.world_writes.flush().unwrap_err();
                 game.finish_player_autosaves(false).unwrap_err();
                 assert!(!game.pending_autosave_notification);
                 // The same failure with players already finished must not announce either.
-                game.complete_autosave(true, false).unwrap_err();
+                game.complete_autosave(Ok(true), false).unwrap_err();
                 assert!(game.message.is_none());
                 assert!(events.lock().unwrap().is_empty());
 

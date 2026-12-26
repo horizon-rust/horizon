@@ -2039,7 +2039,8 @@ impl Game<'_> {
         }
         // ClientLevel.tick: the sky flash fades in a frozen level too.
         self.tick_weather_effects();
-        let _ = span("player_autosaves", || self.finish_player_autosaves(false));
+        let players = span("player_autosaves", || self.finish_player_autosaves(false));
+        let _ = span("autosave_completion", || self.complete_autosave(players, false));
         if self.finish_arrivals_save() {
             self.save_portal_arrivals(false);
         }
