@@ -409,22 +409,24 @@ fn initial_recipes_use_the_owning_loads_conditions() {
     });
     let file = |name: &str, doc: &Value| {
         (
-            format!("recipe/testmod:{name}"),
+            format!("recipe/{name}"),
             vec![serde_json::to_vec(doc).unwrap()],
         )
     };
-    let plain = file("plain", &recipe);
+    let plain = file("testmod:plain", &recipe);
     recipe["neoforge:conditions"] = json!([{"type":"testmod:flag","value":true}]);
-    let yes = file("yes", &recipe);
+    let yes = file("testmod:yes", &recipe);
     recipe["neoforge:conditions"][0]["value"] = json!(false);
-    let no = file("no", &recipe);
+    let no = file("testmod:no", &recipe);
     let files = [plain, yes, no];
+    let count = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(AtomicUsize::new(0));
     mod_platform::testing::with_mods(
         vec![ModEntry::new(
             "testmod",
             Box::new(Registrant {
-                count: Arc::default(),
-                mode: Arc::default(),
+                count: count.clone(),
+                mode: mode.clone(),
             }),
         )]
         .into(),
@@ -443,6 +445,29 @@ fn initial_recipes_use_the_owning_loads_conditions() {
                     .collect::<Vec<_>>()
             };
             assert_eq!(ids(&overlay), ["testmod:plain", "testmod:yes"]);
+            // A setting can change between validation and discovery. The next
+            // load observes the new answer, never the second pass of this one.
+            use horizon_items::recipe_sources::{CheckedRecipes, check_files, collect_checked};
+            recipe["neoforge:conditions"][0]["value"] = json!("content");
+            let changing = PackOverlay {
+                files: &[file("minecraft:on", &recipe), file("testmod:off", &recipe)],
+                ..overlay
+            };
+            for before in [0, 1] {
+                mode.store(before, Ordering::SeqCst);
+                let mut checked = CheckedRecipes::default();
+                let start = count.load(Ordering::SeqCst);
+                let invalid =
+                    check_files(root, &changing, |_| true, |_, _| Ok(()), Some(&mut checked))
+                        .unwrap();
+                assert!(invalid.is_empty());
+                mode.store(1 - before, Ordering::SeqCst);
+                let mut errors = Vec::new();
+                let parsed = collect_checked(root, &changing, &mut errors, checked).unwrap();
+                assert!(errors.is_empty());
+                assert_eq!(parsed.len(), if before == 0 { 2 } else { 0 });
+                assert_eq!(count.load(Ordering::SeqCst), start + 2);
+            }
             assert!(mod_api::__private::set_mod_enabled("testmod", false));
             let next = world_rest::initial_conditions(root, Some(&mods)).unwrap();
             let disabled = next.recipe_overlay(&base);
@@ -451,7 +476,7 @@ fn initial_recipes_use_the_owning_loads_conditions() {
             assert!(mod_api::__private::set_mod_enabled("testmod", true));
             recipe["neoforge:conditions"][0]["type"] = json!("testmod:missing");
             let unknown = PackOverlay {
-                files: &[file("unknown", &recipe)],
+                files: &[file("testmod:unknown", &recipe)],
                 ..overlay
             };
             let errors = invalid_files(root, &unknown, |_| true, |_, _| Ok(())).unwrap();

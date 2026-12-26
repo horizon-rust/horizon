@@ -20,12 +20,23 @@ pub(super) fn without_invalid_recipes<'a>(
     items: &Items,
     changes: &horizon_assets::resource_source::ResourceSource,
 ) -> Result<std::borrow::Cow<'a, [(String, Vec<Vec<u8>>)]>> {
-    let skipped = horizon_client::crafting::mod_recipes::SkippedRecipes::find(
+    filter_recipes(root, overlay, items, changes, None)
+}
+
+fn filter_recipes<'a>(
+    root: &std::path::Path,
+    overlay: &horizon_world::loot::PackOverlay<'a>,
+    items: &Items,
+    changes: &horizon_assets::resource_source::ResourceSource,
+    checked: Option<&mut horizon_items::recipe_sources::CheckedRecipes>,
+) -> Result<std::borrow::Cow<'a, [(String, Vec<Vec<u8>>)]>> {
+    let skipped = horizon_client::crafting::mod_recipes::SkippedRecipes::check(
         root,
         overlay,
         items,
         |_, path| changes.owner_of(path).map(str::to_owned),
         |_| true,
+        checked,
     )?;
     if skipped.is_empty() {
         return Ok(overlay.files.into());
@@ -110,17 +121,24 @@ pub(super) fn load_world_rest(
         // The recipe tables, the stations and the recipe book read one folder:
         // hold its files so it is read once.
         let _recipe_files = horizon_client::json_folder::read(&root.join("data/minecraft/recipe"));
-        // A false recipe is absent, not invalid. Validate and read it with the same lookup.
+        // Keep both accepted and conditionally absent recipes for this load only.
         let recipe_overlay = &conditions.recipe_overlay(overlay);
+        let mut checked = horizon_items::recipe_sources::CheckedRecipes::default();
         let files = startup::time("rest.mod_recipes", || {
-            without_invalid_recipes(root, recipe_overlay, &items, resource_root.data_changes())
+            filter_recipes(
+                root,
+                recipe_overlay,
+                &items,
+                resource_root.data_changes(),
+                conditions.recipes.has_registered().then_some(&mut checked),
+            )
         })?;
         let sources = startup::time("rest.recipe_sources", || {
             let filtered = horizon_world::loot::PackOverlay {
                 files: &files,
                 ..*recipe_overlay
             };
-            lan::sync::initial_sources(root, &resources.core.item_data, &filtered)
+            lan::sync::initial_sources(root, &resources.core.item_data, &filtered, checked)
         })?;
         let overlay = &horizon_world::loot::PackOverlay {
             files: &files,
