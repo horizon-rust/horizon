@@ -213,7 +213,7 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
             .position(|bound| Arc::ptr_eq(&bound.sampler, &sampler) && bound.two_d == two_d)
         {
             if eager && self.densities[index].buffer.is_none() {
-                if volume.size() > 1 << 20 || self.retained_samples + volume.size() > 1 << 24 {
+                if !self.has_room(volume) {
                     return Err(DecodeError::Field("material density storage bound"));
                 }
                 let mut values = take_buffer(volume.size());
@@ -228,10 +228,7 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
             }
             return Ok(index);
         }
-        if self.densities.len() >= 32768
-            || (eager
-                && (volume.size() > 1 << 20 || self.retained_samples + volume.size() > 1 << 24))
-        {
+        if self.densities.len() >= 32768 || (eager && !self.has_room(volume)) {
             return Err(DecodeError::Field("material density storage bound"));
         }
         let mut buffer = None;
@@ -290,11 +287,11 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
                     || (bound.buffer).is_some_and(|buffer| self.buffers[buffer].volume == volume))
         }) {
             if eager {
-                self.fill_pending(index)?;
+                self.fill_rows(index)?;
             }
             return Ok(index);
         }
-        if self.densities.len() >= 32768 || volume.size() > 1 << 20 {
+        if self.densities.len() >= 32768 || (eager && !self.has_room(volume)) {
             return Err(DecodeError::Field("material density storage bound"));
         }
         let index = self.densities.len();
@@ -306,9 +303,20 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
             scalar_cache: Some(ScalarCache::Initial(revision)),
         });
         if eager {
-            self.fill_pending(index)?;
+            self.fill_rows(index)?;
         }
         Ok(index)
+    }
+    /// Whether `volume` fits in what one chunk's densities may hold.
+    fn has_room(&self, volume: DensityVolume) -> bool {
+        volume.size() <= 1 << 20 && self.retained_samples + volume.size() <= 1 << 24
+    }
+    /// [`Self::fill_pending`] for a density that must be prefilled.
+    fn fill_rows(&mut self, index: usize) -> Result<(), DecodeError> {
+        if (self.densities[index].pending).is_some_and(|volume| !self.has_room(volume)) {
+            return Err(DecodeError::Field("material density storage bound"));
+        }
+        Ok(self.fill_pending(index)?)
     }
     /// Samples the volume a density still waits for, if any. As in `bind`, a
     /// failed one stays registered.
@@ -337,6 +345,7 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
     ) -> Result<f32, MaterialRuleError> {
         if (self.densities[index].pending).is_some_and(|volume| {
             block_index(volume, [position.x, position.y, position.z]).is_some()
+                && self.has_room(volume)
         }) {
             self.fill_pending(index)?;
             return self.density(index, position, revision);

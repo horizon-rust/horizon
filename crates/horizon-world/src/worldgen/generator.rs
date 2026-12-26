@@ -436,9 +436,11 @@ impl ProtoChunk {
     pub fn baked_biomes(&self) -> &BlockBiomeChunk<BiomeId> {
         &self.baked_biomes
     }
-    /// [`Self::baked_biomes`], unless the quart biomes were replaced since.
+    /// [`Self::baked_biomes`], unless the quart biomes were replaced since or this chunk stands
+    /// in for an alias of itself: the zoom's answers belong to the place they were baked at.
     pub(super) fn current_block_biomes(&self) -> Option<Arc<BlockBiomeChunk<BiomeId>>> {
-        (!self.biomes_replaced).then(|| self.baked_biomes.clone())
+        (!self.biomes_replaced && self.baked_biomes.position() == self.biomes.position())
+            .then(|| self.baked_biomes.clone())
     }
     pub fn data(&self) -> &Arc<GeneratorData> {
         &self.data

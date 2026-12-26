@@ -206,9 +206,14 @@ impl CarverPath {
     }
 }
 
+/// A walk needs more memory than its [`Recorder`] may take.
+#[derive(Debug)]
+pub(super) struct TooLong;
+
 /// Keeps a walk that no target cuts short.
-#[derive(Default)]
 pub(super) struct Recorder {
+    /// The bytes the walk may still take.
+    room: usize,
     ellipsoids: Vec<Ellipsoid>,
     tunnels: Vec<Tunnel>,
     /// The tunnels entered and not left.
@@ -217,23 +222,35 @@ pub(super) struct Recorder {
     remaining: i32,
 }
 impl Recorder {
-    /// None when the walk carves nothing.
-    pub(super) fn finish(self) -> Option<CarverPath> {
+    pub(super) fn new(room: usize) -> Self {
+        Self {
+            room,
+            ellipsoids: Vec::new(),
+            tunnels: Vec::new(),
+            open: Vec::new(),
+            canyon: None,
+            remaining: 0,
+        }
+    }
+    /// The walk and the bytes left. No walk when it carves nothing.
+    pub(super) fn finish(self) -> (Option<CarverPath>, usize) {
         let mut area = Area::NONE;
         for tunnel in &self.tunnels {
             area.add(tunnel.area);
         }
-        (!self.ellipsoids.is_empty()).then(|| CarverPath {
+        let path = (!self.ellipsoids.is_empty()).then(|| CarverPath {
             ellipsoids: self.ellipsoids.into(),
             tunnels: self.tunnels.into(),
             canyon: self.canyon,
             area,
-        })
+        });
+        (path, self.room)
     }
 }
 impl Route for Recorder {
-    type Error = std::convert::Infallible;
+    type Error = TooLong;
     fn enter(&mut self, thickness: f32) {
+        self.room = self.room.saturating_sub(size_of::<Tunnel>());
         self.open.push(self.tunnels.len());
         let start = self.ellipsoids.len();
         self.tunnels.push(Tunnel {
@@ -265,6 +282,13 @@ impl Route for Recorder {
         vertical: f64,
         shape: Shape<'_>,
     ) -> Result<(), CarverError<Self::Error>> {
+        let width = match shape {
+            Shape::Canyon { width, .. } if self.canyon.is_none() => size_of_val(width),
+            _ => 0,
+        };
+        self.room = (self.room)
+            .checked_sub(size_of::<Ellipsoid>() + width)
+            .ok_or(CarveError::Output(TooLong))?;
         self.ellipsoids.push(Ellipsoid {
             center,
             horizontal,

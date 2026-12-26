@@ -150,8 +150,20 @@ impl<E: std::error::Error + 'static> std::error::Error for MaskGenerationError<E
 /// The walks of the carvers that start in one chunk. They don't depend on the chunk they carve,
 /// so the up to 289 chunks around the origin can share them.
 #[derive(Default)]
-pub struct CarverPaths(Box<[CarverPath]>);
+pub struct CarverPaths(Box<[Walk]>);
+enum Walk {
+    Kept(CarverPath),
+    /// Too long to keep: made anew for every chunk, from the carver's `random`.
+    Anew {
+        carver: Arc<WorldCarver>,
+        random: LegacyRandom,
+        context: WorldGenerationContext,
+        origin: ChunkPos,
+    },
+}
 impl CarverPaths {
+    /// The bytes one origin's kept walks may take. Vanilla's take a few dozen KiB at most.
+    const KEPT_BYTES: usize = 192 << 10;
     /// The walks from `origin`, its biome's ordered `carvers` seeded by the chunk `seeded`
     /// (`CoordinateMap::seed_chunk`). None when no carver starts there.
     pub fn from_origin<E>(
@@ -164,14 +176,15 @@ impl CarverPaths {
         if carvers.len() > 1024 {
             return Err(MaskGenerationError::TooManyCarvers);
         }
-        let mut paths = Vec::new();
+        let (mut paths, mut room) = (Vec::new(), Self::KEPT_BYTES);
         for (index, carver) in carvers.iter().enumerate() {
             let mut random = large_feature_random(world_seed.wrapping_add(index as i64), seeded);
             if !carver.is_start_chunk(&mut random) {
                 continue;
             }
-            let mut path = Recorder::default();
-            match &**carver {
+            let start = random.clone();
+            let mut path = Recorder::new(room);
+            let walked = match &**carver {
                 WorldCarver::Cave(cave) => cave.walk(context, &mut random, origin, &mut path),
                 WorldCarver::Canyon(canyon) => canyon.walk(
                     context,
@@ -180,9 +193,21 @@ impl CarverPaths {
                     carved_y(context, false),
                     &mut path,
                 ),
+            };
+            match walked.map_err(CarverError::of_walk) {
+                Ok(()) => {
+                    let (path, left) = path.finish();
+                    room = left;
+                    paths.extend(path.map(Walk::Kept));
+                }
+                Err(Some(error)) => return Err(MaskGenerationError::Carver(error)),
+                Err(None) => paths.push(Walk::Anew {
+                    carver: carver.clone(),
+                    random: start,
+                    context,
+                    origin,
+                }),
             }
-            .map_err(|error| MaskGenerationError::Carver(error.widen()))?;
-            paths.extend(path.finish());
         }
         Ok((!paths.is_empty()).then(|| Self(paths.into())))
     }
@@ -215,9 +240,18 @@ pub fn carving_mask<E>(
             let Some(paths) = paths(origin)? else {
                 continue;
             };
-            for path in &paths.0 {
-                path.carve(target, &mut mask)
-                    .map_err(MaskGenerationError::Carver)?;
+            for walk in &paths.0 {
+                match walk {
+                    Walk::Kept(path) => path.carve(target, &mut mask),
+                    Walk::Anew {
+                        carver,
+                        random,
+                        context,
+                        origin,
+                    } => (carver.carve(*context, &mut random.clone(), target, *origin, &mut mask))
+                        .map(|_| ()),
+                }
+                .map_err(MaskGenerationError::Carver)?;
             }
         }
     }
@@ -356,11 +390,21 @@ mod tests {
             }
         }
 
-        // The mask from kept walks is the one each carver carves by itself.
+        // The mask from kept walks, and from one too long to keep between them, is the one each
+        // carver carves by itself.
         let carver = Arc::new(WorldCarver::from_json(CAVE).unwrap());
-        let list: Vec<_> = (0..10).map(|_| Arc::clone(&carver)).collect();
+        let mut list: Vec<_> = (0..10).map(|_| Arc::clone(&carver)).collect();
+        let long = CAVE.replace(r#""max_inclusive":2}"#, r#""max_inclusive":400}"#);
+        list[4] = Arc::new(WorldCarver::from_json(&long).unwrap());
         let generation = WorldGenerationContext::new(0, 64, 32);
         let target = ChunkPos::new(3, -5);
+        let anew = (-8..=8).any(|x| {
+            let origin = ChunkPos::new(target.x + x, target.z);
+            CarverPaths::from_origin::<()>(world_seed, generation, origin, origin, &list)
+                .unwrap()
+                .is_some_and(|paths| paths.0.iter().any(|w| matches!(w, Walk::Anew { .. })))
+        });
+        assert!(anew, "expected a walk too long to keep");
         let mask = generate_carving_mask(world_seed, target, generation, false, |_| {
             Ok::<_, ()>(list.as_slice())
         })

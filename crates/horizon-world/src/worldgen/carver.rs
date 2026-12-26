@@ -54,18 +54,18 @@ impl<E: std::fmt::Display> std::fmt::Display for CarverError<E> {
     }
 }
 impl<E: std::error::Error + 'static> std::error::Error for CarverError<E> {}
-impl CarverError<std::convert::Infallible> {
-    /// This error, for an output that can fail.
-    fn widen<E>(self) -> CarverError<E> {
-        match self {
+impl CarverError<path::TooLong> {
+    /// This error for a walk's target. None when only the recording failed.
+    fn of_walk<E>(self) -> Option<CarverError<E>> {
+        Some(match self {
             Self::Random(e) => CarverError::Random(e),
-            Self::Geometry(CarveError::Output(never)) => match never {},
+            Self::Geometry(CarveError::Output(path::TooLong)) => return None,
             Self::Geometry(CarveError::IterationLimit) => {
                 CarverError::Geometry(CarveError::IterationLimit)
             }
             Self::IterationLimit => CarverError::IterationLimit,
             Self::InvalidBounds => CarverError::InvalidBounds,
-        }
+        })
     }
 }
 impl<E> From<InvalidBound> for CarverError<E> {
