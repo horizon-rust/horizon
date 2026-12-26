@@ -668,7 +668,7 @@ fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
                 ("CanPickUpLoot", flag.clone()),
                 ("Gossips", gossips.clone()),
             ]);
-            let id = super::super::loaded_pass::restore_disk_entities(true, || {
+            let id = crate::game::persist::loaded_pass::restore_disk_entities(true, || {
                 game.load_mob(tag, None)
             })
             .unwrap();
@@ -681,7 +681,7 @@ fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
             assert_eq!(saved.get("Gossips"), Some(&gossips));
             game.remove_vehicle_tree(id);
 
-            let id = super::super::loaded_pass::restore_disk_entities(true, || {
+            let id = crate::game::persist::loaded_pass::restore_disk_entities(true, || {
                 game.load_mob(saved, None)
             })
             .unwrap();
