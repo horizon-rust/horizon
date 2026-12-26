@@ -357,7 +357,7 @@ impl Game<'_> {
             self.cursor = metrics.project(pos.into());
         }
         if !self.internal_grab() {
-            set_cursor_visibility(window, !self.captured);
+            self.apply_native_cursor(window);
         }
     }
     /// `GLFW.glfwSetCursorPos` from a mod's screen (`ClientHost::set_pointer`; Create's
@@ -614,25 +614,7 @@ impl Game<'_> {
                 None
             };
             self.captured = self.capture_mode.is_some();
-            set_cursor_visibility(window, !self.captured);
-        }
-    }
-    /// A mouse reconnect can reset the OS cursor visibility while the game still owns the
-    /// pointer. Restore the hidden state after winit reports the device again, without taking a
-    /// pointer that belongs to a scripted run or another splitscreen player.
-    pub(super) fn recover_cursor_after_device_add(&mut self) {
-        if !should_recover_cursor_after_device_add(
-            self.captured,
-            self.focused,
-            self.keyboard_mouse,
-            self.internal_grab(),
-        ) {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        self.reassert_pointer_capture();
-        if self.captured && let Some(window) = &self.window {
-            set_cursor_visibility(window, false);
+            self.apply_native_cursor(window);
         }
     }
     /// `GuiGraphicsExtractor.applyCursor` -> `Window.selectCursor` at the end
@@ -648,22 +630,28 @@ impl Game<'_> {
         } else {
             Cursor::Arrow
         };
-        if effective == self.cursor_icon || !self.keyboard_mouse {
+        if !self.keyboard_mouse || effective == self.cursor_icon {
             return;
         }
-        if let Some(window) = &self.window {
-            window.set_cursor(match effective {
-                Cursor::Arrow => winit::window::CursorIcon::Default,
-                Cursor::PointingHand => winit::window::CursorIcon::Pointer,
-                Cursor::Ibeam => winit::window::CursorIcon::Text,
-                Cursor::NotAllowed => winit::window::CursorIcon::NotAllowed,
-                Cursor::ResizeNs => winit::window::CursorIcon::NsResize,
-                Cursor::ResizeEw => winit::window::CursorIcon::EwResize,
-                Cursor::ResizeAll => winit::window::CursorIcon::Move,
-                Cursor::Crosshair => winit::window::CursorIcon::Crosshair,
-            });
-        }
         self.cursor_icon = effective;
+        if !self.internal_grab() && let Some(window) = self.window.clone() {
+            self.apply_native_cursor(&window);
+        }
+    }
+
+    fn apply_native_cursor(&self, window: &Window) {
+        match native_cursor(self.captured, self.cursor_icon) {
+            NativeCursor::Hidden => {
+                if let Some(cursor) = &self.hidden_cursor {
+                    window.set_cursor(cursor.clone());
+                }
+                window.set_cursor_visible(false);
+            }
+            NativeCursor::Screen(cursor) => {
+                window.set_cursor(cursor_icon(cursor));
+                window.set_cursor_visible(true);
+            }
+        }
     }
     /// LevelLoadingScreen.onClose -> Gui.setScreen(null) -> grabMouse.
     pub(super) fn capture_loaded_world(&mut self) {
@@ -769,42 +757,40 @@ fn confined_grab_motion_scale(mode: Option<CursorGrabMode>, x11: bool) -> f64 {
     }
 }
 
-fn should_recover_cursor_after_device_add(
-    captured: bool,
-    focused: bool,
-    keyboard_mouse: bool,
-    internal_grab: bool,
-) -> bool {
-    captured && focused && keyboard_mouse && !internal_grab
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeCursor {
+    Hidden,
+    Screen(horizon_client::widgets::Cursor),
 }
 
-fn set_cursor_visibility(window: &Window, visible: bool) {
-    window.set_cursor_visible(visible);
-    #[cfg(target_os = "windows")]
-    repair_windows_cursor_visibility(visible);
+fn native_cursor(captured: bool, screen_cursor: horizon_client::widgets::Cursor) -> NativeCursor {
+    if captured {
+        NativeCursor::Hidden
+    } else {
+        NativeCursor::Screen(screen_cursor)
+    }
 }
 
-#[cfg(target_os = "windows")]
-fn repair_windows_cursor_visibility(visible: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::ShowCursor;
+fn cursor_icon(cursor: horizon_client::widgets::Cursor) -> winit::window::CursorIcon {
+    use horizon_client::widgets::Cursor;
 
-    // winit caches its HIDDEN flag, while Windows keeps a per-thread display counter. A device
-    // reconnect or another window can shift that counter after winit has cached HIDDEN=true, so a
-    // repeated Window::set_cursor_visible(false) would skip the native call. Converge the counter
-    // instead of assuming it is still at the value winit last wrote.
-    for _ in 0..128 {
-        let count = unsafe { ShowCursor(if visible { 1 } else { 0 }) };
-        if (visible && count >= 0) || (!visible && count < 0) {
-            break;
-        }
+    match cursor {
+        Cursor::Arrow => winit::window::CursorIcon::Default,
+        Cursor::PointingHand => winit::window::CursorIcon::Pointer,
+        Cursor::Ibeam => winit::window::CursorIcon::Text,
+        Cursor::NotAllowed => winit::window::CursorIcon::NotAllowed,
+        Cursor::ResizeNs => winit::window::CursorIcon::NsResize,
+        Cursor::ResizeEw => winit::window::CursorIcon::EwResize,
+        Cursor::ResizeAll => winit::window::CursorIcon::Move,
+        Cursor::Crosshair => winit::window::CursorIcon::Crosshair,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Grab, confined_grab_motion_scale, grab_hook_fires, grab_refused, grab_sets_miss_time,
-        should_recover_cursor_after_device_add, top_screen_pauses,
+        Grab, NativeCursor, confined_grab_motion_scale, grab_hook_fires, grab_refused,
+        grab_sets_miss_time, native_cursor, top_screen_pauses,
     };
 
     #[test]
@@ -895,65 +881,16 @@ mod tests {
     }
 
     #[test]
-    fn a_reconnected_mouse_only_recovers_a_real_captured_pointer() {
-        assert!(should_recover_cursor_after_device_add(true, true, true, false));
-        assert!(!should_recover_cursor_after_device_add(false, true, true, false));
-        assert!(!should_recover_cursor_after_device_add(true, false, true, false));
-        assert!(!should_recover_cursor_after_device_add(true, true, false, false));
-        assert!(!should_recover_cursor_after_device_add(true, true, true, true));
+    fn a_captured_pointer_uses_the_transparent_cursor_and_release_uses_the_screen_cursor() {
+        use horizon_client::widgets::Cursor;
+
+        assert_eq!(native_cursor(true, Cursor::PointingHand), NativeCursor::Hidden);
+        assert_eq!(
+            native_cursor(false, Cursor::PointingHand),
+            NativeCursor::Screen(Cursor::PointingHand)
+        );
     }
 
-    #[cfg(target_os = "windows")]
-    #[test]
-    #[ignore = "daily"]
-    fn windows_cursor_visibility_repairs_a_shifted_show_cursor_counter() {
-        use std::mem::size_of;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CURSORINFO, CURSOR_SHOWING, GetCursorInfo, ShowCursor,
-        };
-        use winit::{
-            dpi::PhysicalSize,
-            event_loop::EventLoop,
-            platform::windows::EventLoopBuilderExtWindows,
-            window::Window,
-        };
-
-        let mut builder = EventLoop::builder();
-        builder.with_any_thread(true);
-        let event_loop = builder.build().unwrap();
-        #[allow(deprecated)]
-        let window = event_loop
-            .create_window(
-                Window::default_attributes()
-                    .with_visible(true)
-                    .with_inner_size(PhysicalSize::new(320, 240)),
-            )
-            .unwrap();
-        window.focus_window();
-        let cursor_visible = || {
-            let mut info = CURSORINFO {
-                cbSize: size_of::<CURSORINFO>() as u32,
-                flags: 0,
-                hCursor: std::ptr::null_mut(),
-                ptScreenPos: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
-            };
-            unsafe { GetCursorInfo(&mut info) != 0 && info.flags & CURSOR_SHOWING != 0 }
-        };
-
-        repair_windows_cursor_visibility(true);
-        set_cursor_visibility(&window, false);
-        assert!(!cursor_visible(), "the cursor should start hidden");
-
-        // Simulate another owner moving the per-thread display counter up after winit cached its
-        // hidden state. The old retry of Window::set_cursor_visible(false) would leave it shown.
-        unsafe { ShowCursor(1) };
-        assert!(cursor_visible(), "the shifted counter made the cursor visible");
-        set_cursor_visibility(&window, false);
-        assert!(!cursor_visible(), "the repair must hide the cursor again");
-
-        set_cursor_visibility(&window, true);
-        assert!(cursor_visible(), "the repair must restore visibility");
-    }
     /// `MouseHandler.grabMouse` sets `missTime` only when it takes the
     /// pointer: a fresh grab in a focused window sets it, an already-held
     /// grab, a refused grab, a splitscreen secondary player, a guest action
