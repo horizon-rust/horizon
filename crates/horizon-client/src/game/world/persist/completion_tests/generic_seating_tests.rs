@@ -124,3 +124,47 @@ fn a_saved_cart_rider_uses_the_minecart_seat_height() {
         assert_eq!(pos[1], Tag::Double(300.1875_f64.to_bits()));
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn inventory_vehicles_survive_tree_save_restore_and_remount() {
+    with_game(|g| {
+        let cases = [
+            ("chest_boat", 1300, 1301, "diamond", 3),
+            ("chest_minecart", 1310, 1311, "iron_ingot", 5),
+            ("donkey", 1320, 1321, "apple", 7),
+        ];
+        for (kind, root_uuid, rider_uuid, item, count) in cases {
+            let extra = (kind == "donkey").then_some(",ChestedHorse:1b").unwrap_or("");
+            assert!(g.run_command(&format!(
+                r#"summon minecraft:{kind} 4.5 300 4.5 {{UUID:[I;161,26,3,{root_uuid}],NoGravity:1b{extra},Items:[{{Slot:0b,id:"minecraft:{item}",count:{count}}}],Passengers:[{{id:"minecraft:pig",UUID:[I;161,26,3,{rider_uuid}],NoAI:1b,NoGravity:1b}}]}}"#
+            )));
+            let root = id(g, root_uuid).unwrap();
+            let body = g.vehicle_tree_nbt(root).expect("inventory vehicle saves");
+            let Some(Tag::List(items)) = body.get("Items") else {
+                panic!("{kind} inventory is saved");
+            };
+            assert_eq!(items.len(), 1, "{kind} has one saved stack");
+            let (wrapper, _, attach) = g.parent_vehicle_tag(Some(root), &[]).unwrap();
+            g.remove_vehicle_tree(root);
+            let restored = match g.restore_saved_vehicle(attach, Some(&Tag::compound([(
+                "RootVehicle",
+                wrapper,
+            )]))) {
+                crate::game::persist::SavedVehicle::Restored(id) => id,
+                other => panic!("{kind} restores: {other:?}"),
+            };
+            let restored_body = g.vehicle_tree_nbt(restored).expect("restored inventory saves");
+            assert_eq!(restored_body.get("Items"), body.get("Items"), "{kind} item stack survives");
+            assert!(g.run_command(&format!(
+                "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] dismount"
+            )));
+            assert!(g.run_command(&format!(
+                "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] mount @e[nbt={{UUID:[I;161,26,3,{restored}]}},limit=1]"
+            )));
+            assert_eq!(g.vehicle_tree_nbt(restored).unwrap().get("Items"), body.get("Items"),
+                       "{kind} inventory is unchanged after remount");
+            g.remove_vehicle_tree(restored);
+        }
+    });
+}
