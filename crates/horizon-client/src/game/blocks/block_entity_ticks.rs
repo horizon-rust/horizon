@@ -887,6 +887,25 @@ impl Game<'_> {
                 }
                 return Ok(());
             };
+            // block_entity_progress_tick: dispatched from the Game-owned furnace tick,
+            // after the furnace borrow is released, with the furnace's real progress.
+            if mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityProgressTick)
+                && f.lit_remaining > 0
+                && f.cooking_total > 0
+            {
+                let progress =
+                    ((f.cooking_timer.saturating_mul(100)) / f.cooking_total).min(100) as u32;
+                let level = mod_api::LevelRef::new(self.world.game_time as u32, self.dim.id());
+                if let Some(entity) = self.block_entity_identity(level, [pos.0, pos.1, pos.2]) {
+                    self.fire_block_entity_progress_tick(
+                        entity,
+                        [pos.0, pos.1, pos.2],
+                        level,
+                        progress,
+                        f.cooking_total.max(0) as u32,
+                    );
+                }
+            }
             let burning = before.1.filter(|_| f.lit_remaining > 0);
             let smelted = f.items[2]
                 .as_ref()

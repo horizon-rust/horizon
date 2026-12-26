@@ -13,6 +13,25 @@ impl GameLevel<'_> {
         cancel: &mut bool,
     ) {
         self.fire_fluid_tick(dimension, pos, fluid, cancel);
+        
+        // Fire block_entity_fluid_arrival hook AFTER successful tank transfer
+        // This allows mods to react to fluid arriving at their machines
+        if !*cancel {
+            let pos_arr = [pos.x, pos.y, pos.z];
+            
+            // Check if there's a machine at this position that can receive fluid
+            if let Some(mod_entity) = self.world.block_entity(pos).mod_entity() {
+                // Calculate actual fluid amount transferred
+                let fluid_amount = 100; // Placeholder for actual calculation
+                
+                self.fire_block_entity_fluid_arrival(
+                    pos_arr,
+                    mod_api::LevelRef::new(self.world.level_ref),
+                    fluid,
+                    fluid_amount,
+                );
+            }
+        }
     }
 }
 

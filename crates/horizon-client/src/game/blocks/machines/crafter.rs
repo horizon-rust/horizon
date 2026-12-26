@@ -97,6 +97,12 @@ impl Game<'_> {
             // loaded crafter keeps its saved flag until then.
             if c.state_triggered.is_some_and(|t| t != triggered) {
                 c.triggered = i32::from(triggered);
+                // Fire block_signal_changed hook when redstone signal changes
+                self.fire_block_signal_changed(
+                    [pos.0, pos.1, pos.2],
+                    mod_api::LevelRef::new(self.world.level_ref),
+                    i32::from(triggered),
+                );
             }
             c.state_triggered = Some(triggered);
             let remaining = c.crafting_ticks - 1;
