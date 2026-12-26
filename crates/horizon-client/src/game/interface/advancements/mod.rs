@@ -1129,7 +1129,10 @@ impl Game<'_> {
     /// `EntityHasScoreCondition`: its holder is the player's name or the
     /// entity's UUID text, as `/scoreboard` writes it. An entity that was
     /// never given a UUID has no scores under any holder.
-    fn known_scores(&self, t: super::commands::Target) -> BTreeMap<String, i32> {
+    pub(in crate::game) fn known_scores(
+        &self,
+        t: super::commands::Target,
+    ) -> BTreeMap<String, i32> {
         use super::commands::Target;
         let holder = match t {
             Target::Player => Some(self.acting_player_name().to_owned()),
@@ -1139,14 +1142,14 @@ impl Game<'_> {
                 .map(horizon_client::save::uuid_text),
             _ => None,
         };
-        holder.map_or_else(BTreeMap::new, |holder| {
-            self.score
-                .board
-                .holder_scores(&holder)
-                .into_iter()
-                .map(|(objective, value)| (objective.name.clone(), value))
-                .collect()
-        })
+        holder.map_or_else(BTreeMap::new, |holder| self.holder_scores(&holder))
+    }
+    /// The score `holder` has in each objective that has one.
+    pub(in crate::game) fn holder_scores(&self, holder: &str) -> BTreeMap<String, i32> {
+        let scores = self.score.board.holder_scores(holder).into_iter();
+        scores
+            .map(|(objective, value)| (objective.name.clone(), value))
+            .collect()
     }
     /// The player's level, statistics, advancements and recipes that
     /// `asked` names, and its food, for `PlayerPredicate`; records not

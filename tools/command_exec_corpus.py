@@ -6738,6 +6738,14 @@ def structured_item_slots():
     ops += [cmd('/item fill entity @e[tag=h247,sort=nearest] ' + feet + ' with iron_boots')]
     for i in (1, 2):
         ops += [cmd(f'/execute if items entity 000000f7-0000-0000-0000-{i:012x} armor.feet iron_boots')]
+    # Every limit counts on its own, and one inside a filter counts before the filter.
+    one = '{type:"minecraft:limit_slots",limit:1,slot_source:' + all_slots + '}'
+    after = '{type:"minecraft:filtered",item_filter:{items:"minecraft:apple"},slot_source:' + limit + '}'
+    ops += clear() + [cmd('/item fill block 4 200 4 [' + one + ',' + limit + '] with gold_ingot')] + state()
+    ops += clear() + setup('/item replace block 4 200 4 container.1 with apple',
+                           '/item replace block 4 200 4 container.2 with apple')
+    ops += [cmd('/item fill block 4 200 4 ' + after + ' with emerald')] + state()
+    ops += [cmd('/item modify block 4 200 4 ' + after + ' {type:"minecraft:set_count",count:3}')] + state()
     # Named controls and composition boundaries; all expected replies come
     # from the same fresh official server, including rejection callbacks.
     ops += clear() + [cmd('/item fill block 4 200 4 container.3 with apple'),

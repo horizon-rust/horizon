@@ -60,8 +60,14 @@ pub(in crate::game) enum Slot {
 }
 struct SlotCandidate {
     slot: Slot,
-    filters: Vec<serde_json::Value>,
-    limit: usize,
+    /// The transforms around the slot, outermost first.
+    checks: Vec<SlotCheck>,
+}
+#[derive(Clone)]
+enum SlotCheck {
+    Filter(serde_json::Value),
+    /// How many more slots one `limit_slots` takes from this owner.
+    Limit(std::rc::Rc<std::cell::Cell<usize>>),
 }
 /// Whose slots a command addresses.
 #[derive(Clone, Debug, PartialEq)]
@@ -430,9 +436,8 @@ impl Game<'_> {
         self.loot_item_filter(filter, &stack)
     }
     /// `SlotCollection.modifySlots` / `replaceSlotItems`: filters inspect the
-    /// live stack when visited. Limits share the command's TrackingSelector
-    /// count across owners and group terms, and count selected empty slots
-    /// only for replacement (not modification).
+    /// live stack when visited. Each `limit_slots` counts anew for every owner
+    /// (`SlotCollection.Limited` makes its own `LimitingSelector`).
     fn command_slot_candidates(&mut self, owner: &Owner, raw: &str) -> R<Vec<SlotCandidate>> {
         if let Owner::Block(p) = owner
             && self.block_container_size(*p).is_none()
@@ -444,7 +449,7 @@ impl Game<'_> {
         }
         if let Some(source) = self.resolved_slot_source(raw)? {
             let mut out = Vec::new();
-            self.slot_candidates(owner, &source, &[], usize::MAX, &mut out);
+            self.slot_candidates(owner, &source, &[], &mut out);
             Ok(out)
         } else {
             Ok(self
@@ -452,25 +457,23 @@ impl Game<'_> {
                 .into_iter()
                 .map(|slot| SlotCandidate {
                     slot,
-                    filters: Vec::new(),
-                    limit: usize::MAX,
+                    checks: Vec::new(),
                 })
                 .collect())
         }
     }
     /// `CompositeSlotSource.provide` and `TransformedSlotSource.provide`:
-    /// carry each leaf's filters and selection bound into live writes.
+    /// carry each leaf's filters and limits into live writes.
     fn slot_candidates(
         &mut self,
         owner: &Owner,
         source: &serde_json::Value,
-        filters: &[serde_json::Value],
-        limit: usize,
+        checks: &[SlotCheck],
         out: &mut Vec<SlotCandidate>,
     ) {
         if let Some(terms) = source.as_array() {
             for term in terms {
-                self.slot_candidates(owner, term, filters, limit, out);
+                self.slot_candidates(owner, term, checks, out);
             }
             return;
         }
@@ -479,7 +482,7 @@ impl Game<'_> {
             "group" => {
                 if let Some(terms) = source["terms"].as_array() {
                     for term in terms {
-                        self.slot_candidates(owner, term, filters, limit, out);
+                        self.slot_candidates(owner, term, checks, out);
                     }
                 }
             }
@@ -490,8 +493,7 @@ impl Game<'_> {
                 for slot in self.slots_named(&owner, source["slots"].as_str().unwrap_or_default()) {
                     out.push(SlotCandidate {
                         slot,
-                        filters: filters.to_vec(),
-                        limit,
+                        checks: checks.to_vec(),
                     });
                 }
             }
@@ -500,43 +502,40 @@ impl Game<'_> {
                     for parent in self.inline_slots(owner, &source["slot_source"]) {
                         out.push(SlotCandidate {
                             slot: Slot::Contents(Box::new(parent), component),
-                            filters: filters.to_vec(),
-                            limit,
+                            checks: checks.to_vec(),
                         });
                     }
                 }
             }
             "filtered" => {
-                let mut filters = filters.to_vec();
-                filters.push(source["item_filter"].clone());
-                self.slot_candidates(owner, &source["slot_source"], &filters, limit, out);
+                let mut checks = checks.to_vec();
+                checks.push(SlotCheck::Filter(source["item_filter"].clone()));
+                self.slot_candidates(owner, &source["slot_source"], &checks, out);
             }
-            "limit_slots" => self.slot_candidates(
-                owner,
-                &source["slot_source"],
-                filters,
-                limit.min(slot_sources::limit(source)),
-                out,
-            ),
+            "limit_slots" => {
+                let mut checks = checks.to_vec();
+                let left = std::cell::Cell::new(slot_sources::limit(source));
+                checks.push(SlotCheck::Limit(left.into()));
+                self.slot_candidates(owner, &source["slot_source"], &checks, out);
+            }
             _ => {}
         }
     }
-    /// `SlotSelector.TrackingSelector.trySelectSlot`: count only slots that
-    /// pass the predicate, before attempting the setter.
+    /// `SlotSelector.trySelectSlot`: the innermost transform decides first, so a
+    /// limit counts what the transforms inside it let through, before the setter.
     fn select_slot(
         &mut self,
         candidate: &SlotCandidate,
         selected: &mut usize,
-        nonempty: bool,
+        mut filter: impl FnMut(&mut Self, &serde_json::Value) -> bool,
     ) -> bool {
-        if *selected >= candidate.limit
-            || (nonempty && self.slot_get(&candidate.slot).is_none())
-            || !candidate
-                .filters
-                .iter()
-                .all(|f| self.slot_filter(&candidate.slot, f))
-        {
-            return false;
+        for check in candidate.checks.iter().rev() {
+            match check {
+                SlotCheck::Filter(f) if !filter(self, f) => return false,
+                SlotCheck::Filter(_) => {}
+                SlotCheck::Limit(left) if left.get() == 0 => return false,
+                SlotCheck::Limit(left) => left.set(left.get() - 1),
+            }
         }
         *selected += 1;
         true
@@ -1783,7 +1782,9 @@ impl Game<'_> {
                 // 26.4 `modifyItems`: a TrackingSlotSelector over the slot
                 // source's collection visits empty slots too, and
                 // CountingModifier counts every successful set.
-                if !self.select_slot(candidate, &mut selected, false) {
+                if !self.select_slot(candidate, &mut selected, |g, f| {
+                    g.slot_filter(&candidate.slot, f)
+                }) {
                     continue;
                 }
                 let slot = &candidate.slot;
@@ -1961,7 +1962,9 @@ impl Game<'_> {
                     );
                     continue;
                 }
-                if !self.select_slot(candidate, &mut selected, false) {
+                if !self.select_slot(candidate, &mut selected, |g, f| {
+                    g.slot_filter(&candidate.slot, f)
+                }) {
                     continue;
                 }
                 let slot = &candidate.slot;
@@ -3862,6 +3865,46 @@ mod registered_slot_source_preservation_tests {
         }
         assert_eq!(game.block_entity_nbt([0, 100, 0]).as_ref(), Some(&before));
         assert_eq!(game.world.game_time, clock);
+    }
+
+    /// `SlotCollection.Limited` makes a `LimitingSelector` per target, and one inside
+    /// a filter counts the slots the filter then turns down.
+    #[test]
+    #[ignore = "daily"]
+    fn a_slot_limit_counts_anew_for_every_target_and_before_an_outer_filter() {
+        let mut resources = None;
+        let (mut game, _) = scene(&mut resources, "slot-source-limit-per-target-world");
+        for x in [4, 8] {
+            assert!(game.run_command(&format!(
+                "summon minecraft:armor_stand {x} 101 0 {{NoGravity:1b,Tags:[\"limited\"]}}"
+            )));
+        }
+        let feet = r#"{type:"limit_slots",limit:1,slot_source:{type:"slot_range",slots:"armor.feet"}}"#;
+        assert!(game.run_command(&format!(
+            "item fill entity @e[tag=limited] {feet} with minecraft:iron_boots"
+        )));
+        for x in [4, 8] {
+            assert!(game.run_command(&format!(
+                "execute if items entity @e[tag=limited,x={x},y=101,z=0,distance=..1] armor.feet minecraft:iron_boots"
+            )));
+        }
+        // The scene's chest holds dirt in slot 1 and stone in slot 3.
+        let stone = |limit: i32| {
+            format!(
+                r#"{{type:"filtered",item_filter:{{items:"minecraft:stone"}},slot_source:{{type:"limit_slots",limit:{limit},slot_source:{{type:"slot_range",slots:"container.*"}}}}}}"#
+            )
+        };
+        let item = |game: &mut Game<'_>| {
+            game.slot_get(&Slot::Block([0, 100, 0], 3))
+                .map(|stack| stack.item.to_string())
+        };
+        for (limit, held) in [(3, "minecraft:stone"), (4, "minecraft:emerald")] {
+            game.run_command(&format!(
+                "item fill block 0 100 0 {} with minecraft:emerald",
+                stone(limit)
+            ));
+            assert_eq!(item(&mut game).as_deref(), Some(held), "{limit}");
+        }
     }
 
     /// `Codec.INT` gives `limit:1b` and `limit:2.5d` their `Number.intValue()`:

@@ -1824,7 +1824,7 @@ impl Game<'_> {
                 * glam::Mat4::from_rotation_y((t.yaw - 90.0).to_radians())
                 * glam::Mat4::from_rotation_z((t.pitch + 90.0).to_radians());
             let l = self.trident_light(t);
-            if t.fire_ticks > 0 && seen {
+            if t.fire_ticks > 0 && seen && !self.entity_flames_hidden(t.id, "minecraft:trident") {
                 // The flames face the camera, turned round in the front view.
                 let fire_yaw =
                     if self.camera_type == horizon_client::camera::CameraType::ThirdPersonFront {
