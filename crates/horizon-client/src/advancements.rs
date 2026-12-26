@@ -1549,8 +1549,25 @@ fn movement(p: &Value, m: MovementView) -> bool {
         && movement_range(&p["fall_distance"], m.fall_distance, false)
 }
 
+/// The vehicle whose passenger is being matched, and the one it was itself reached from.
+#[derive(Clone, Copy)]
+struct Ridden<'a> {
+    vehicle: &'a EntityView,
+    below: Option<&'a Ridden<'a>>,
+}
+
 /// `EntityPredicate` (26.x keyed sub-predicates).
 pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> bool {
+    entity_on(v, e, None, w, origin)
+}
+/// [`entity`] for a passenger of `ridden`, whose own view leaves its vehicle out.
+fn entity_on(
+    v: &Value,
+    e: &EntityView,
+    ridden: Option<&Ridden<'_>>,
+    w: &dyn World,
+    origin: [f64; 3],
+) -> bool {
     if v.is_null() {
         return true;
     }
@@ -1600,15 +1617,23 @@ pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> boo
                 })
             }
             "minecraft:slots" => slots(p, e, w),
-            "minecraft:vehicle" => e
-                .vehicle
-                .as_ref()
-                .is_some_and(|veh| entity(p, veh, w, origin)),
+            "minecraft:vehicle" => match ridden {
+                Some(on) => entity_on(p, on.vehicle, on.below, w, origin),
+                None => e
+                    .vehicle
+                    .as_ref()
+                    .is_some_and(|veh| entity(p, veh, w, origin)),
+            },
             // PassengerPredicate.matches: any passenger matches the nested predicate.
-            "minecraft:passenger" => e
-                .passengers
-                .iter()
-                .any(|passenger| entity(p, passenger, w, origin)),
+            "minecraft:passenger" => {
+                let on = Ridden {
+                    vehicle: e,
+                    below: ridden,
+                };
+                e.passengers
+                    .iter()
+                    .any(|passenger| entity_on(p, passenger, Some(&on), w, origin))
+            }
             // `TargetedEntityPredicate.matches`: the target of the Mob, when
             // it has one, matches the nested predicate (a null target fails).
             "minecraft:targeted_entity" => e

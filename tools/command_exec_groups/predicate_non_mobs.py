@@ -64,8 +64,10 @@ def cases(cmd, setup):
         for rider in ('pig', 'armor_stand'):
             made, target = summon(kind, 'NoAI:1b,NoGravity:1b,'
                                         f'Passengers:[{{id:"{rider}",NoAI:1b,Tags:["rider"]}}]')
-            ops += made + check(target, f'passenger:{{entity_type:"{rider}"}}')
-            ops += check(target, 'passenger:{entity_type:"cow"}', 'vehicle:{}', holds=False)
+            ops += made + check(target, f'passenger:{{entity_type:"{rider}"}}',
+                                f'passenger:{{vehicle:{{entity_type:"{kind}"}}}}')
+            ops += check(target, 'passenger:{entity_type:"cow"}', 'passenger:{vehicle:{entity_type:"cow"}}',
+                         'vehicle:{}', holds=False)
             on = '@e[tag=rider,limit=1]'
             ops += check(on, f'vehicle:{{entity_type:"{kind}"}}', 'vehicle:{entity_tags:{any_of:["probe"]}}',
                          f'vehicle:{{passenger:{{entity_type:"{rider}"}}}}')
@@ -73,5 +75,6 @@ def cases(cmd, setup):
     made, target = summon('minecart', 'NoGravity:1b,Passengers:[{id:"pig",NoAI:1b,Tags:["rider"],'
                                       'Passengers:[{id:"chicken",NoAI:1b,Tags:["rider","top"]}]}]')
     ops += made + check('@e[tag=top,limit=1]', 'vehicle:{vehicle:{entity_type:"minecart"}}')
-    ops += check(target, 'passenger:{passenger:{entity_type:"chicken"}}') + clear()
+    ops += check(target, 'passenger:{passenger:{entity_type:"chicken"}}',
+                 'passenger:{passenger:{vehicle:{vehicle:{entity_type:"minecart"}}}}') + clear()
     return ops + [cmd('/tick unfreeze')] + setup('/team remove probe')

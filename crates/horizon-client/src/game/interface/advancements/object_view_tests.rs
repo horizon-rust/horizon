@@ -123,6 +123,8 @@ fn a_predicate_reads_the_vehicle_and_the_passengers() {
                 (below, json!({"passenger": is(rider)}), true),
                 (below, json!({"passenger": is("cow")}), false),
                 (below, json!({"vehicle": {}}), false),
+                (below, json!({"passenger": {"vehicle": is(vehicle)}}), true),
+                (below, json!({"passenger": {"vehicle": is("cow")}}), false),
                 (above, json!({"vehicle": is(vehicle)}), true),
                 (above, json!({"vehicle": is("cow")}), false),
                 (above, json!({"vehicle": {"passenger": is(rider)}}), true),
