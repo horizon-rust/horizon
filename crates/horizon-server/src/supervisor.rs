@@ -1081,10 +1081,11 @@ fn take_restart(shared: &Shared) -> bool {
     false
 }
 
-/// Only another signal escalates a graceful stop, including two signals between polls.
-/// Repeated console and API requests must let the game finish saving.
+/// Only a later signal escalates a graceful stop. Several between two polls are one: a start
+/// script that traps Ctrl-C hands it on right after the terminal did. Repeated console and API
+/// requests must let the game finish saving.
 fn force_stop_requested(stopping: bool, new_signals: u32) -> bool {
-    new_signals > 1 || (stopping && new_signals == 1)
+    stopping && new_signals > 0
 }
 
 /// Runs one engine process to its end: console lines in, the log out, and a clean `stop` when asked.

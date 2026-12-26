@@ -24,7 +24,7 @@ fn only_a_second_signal_forces_shutdown_while_saving() {
     assert!(!force_stop_requested(false, 1));
     assert!(!force_stop_requested(true, 0));
     assert!(force_stop_requested(true, 1));
-    assert!(force_stop_requested(false, 2));
+    assert!(!force_stop_requested(false, 2));
 }
 
 /// A backup refused during a restart is tried at the next tick, not after
