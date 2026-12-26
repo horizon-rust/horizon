@@ -8488,6 +8488,12 @@ impl Game<'_> {
             self.swing_arm();
             return Ok(true);
         }
+        // Horse, AbstractChestedHorse and ZombieHorse.mobInteract return
+        // `fedFood`'s result: offered its food, the click ends there whether
+        // the mount ate or not.
+        if self.food_offered_to_mount(index, &item) {
+            return Ok(true);
+        }
         // PiglinAi.mobInteract: hand over barter currency to admire.
         if self.mobs[index].alive() && held.as_ref().is_some_and(|h| self.give_piglin(index, h)) {
             self.swing_arm();
@@ -10568,7 +10574,9 @@ impl Game<'_> {
                     out,
                 );
                 self.lit_entity(start..out.len());
-                if a.arrow.as_ref().is_some_and(|s| s.on_fire()) {
+                if a.arrow.as_ref().is_some_and(|s| s.on_fire())
+                    && !self.entity_flames_hidden(a.id, a.entity_type())
+                {
                     flame_geometry(atlas, c, 0.5, 0.5, self.yaw, light, out);
                 }
                 return;
@@ -10699,7 +10707,7 @@ impl Game<'_> {
             // fire block burns (`ThrowableProjectile.tick`'s
             // `applyEffectsFromBlocks`), and ThrownItemRenderer draws the flame
             // over its box as any other entity renderer does.
-            if a.on_fire() {
+            if a.on_fire() && !self.entity_flames_hidden(a.id, a.entity_type()) {
                 let size = a.kind.size() as f32;
                 flame_geometry(atlas, c, size, size, self.yaw, light, out);
             }

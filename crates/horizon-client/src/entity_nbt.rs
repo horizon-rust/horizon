@@ -4326,7 +4326,7 @@ mod cushion_tests;
 /// (`yRot` = the 2D data value times 90, `xRot` 0); one on a floor or a
 /// ceiling looks straight down or up (`xRot` = -90 times the axis step).
 /// `facing` is the 3D data value (down, up, north, south, west, east).
-fn frame_rotation(facing: u8) -> [f32; 2] {
+pub fn frame_rotation(facing: u8) -> [f32; 2] {
     match facing {
         0 => [0.0, 90.0],
         1 => [0.0, -90.0],
@@ -4414,6 +4414,14 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
     let mut tag = base.tag(raw);
     // `equipment` is saved only when something is worn, `Marker` only when set.
     if let Tag::Compound(map) = &mut tag {
+        // Entity.saveWithoutId omits a thawed stand's counter even if the
+        // loaded tag explicitly stored zero. Keep the live raw tag untouched.
+        let frozen = number(get_map(map, "TicksFrozen")).unwrap_or(0) as i32;
+        if frozen > 0 {
+            put_map(map, "TicksFrozen", Tag::Int(frozen));
+        } else {
+            remove_map(map, "TicksFrozen");
+        }
         a.equipment.store(map);
     }
     put(&mut tag, "DisabledSlots", Tag::Int(a.disabled_slots));
@@ -5739,6 +5747,26 @@ mod loaded_rotation_tests {
     }
 
     /// vanilla 26.3's values (the parity rows): yaw `% 360`, pitch `% 360` clamped to +-90.
+    #[test]
+    fn oversized_entity_vectors_keep_the_first_components() {
+        let vector = |values: &[f64]| {
+            Tag::List(
+                values
+                    .iter()
+                    .map(|value| Tag::Double(value.to_bits()))
+                    .collect(),
+            )
+        };
+        let tag = Tag::compound([
+            ("Pos", vector(&[1.0, 2.0, 3.0, 4.0])),
+            ("Motion", vector(&[5.0, 6.0, 7.0, 8.0])),
+            ("Rotation", vector(&[90.0, 45.0, 180.0])),
+        ]);
+        assert_eq!(position(&tag), Some(Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(motion(&tag), Vec3::new(5.0, 6.0, 7.0));
+        assert_eq!(rotation(&tag), [90.0, 45.0]);
+    }
+
     #[test]
     fn a_saved_rotation_loads_like_vanilla() {
         assert_eq!(loaded_rotation(&tag(400.0, 100.0)), [40.0, 90.0]);

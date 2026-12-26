@@ -527,6 +527,7 @@ impl Game<'_> {
                 b.on_ground,
             )
         {
+            let from_y = b.position.y;
             // A step the collisions cut to under sqrt(1e-7) is dropped; the rest of the
             // move's effects still run.
             if horizon_client::entities::move_applies(movement, moved) {
@@ -546,7 +547,8 @@ impl Game<'_> {
             );
             // checkFallDamage saves lastYd before the collisions below zero it.
             b.last_yd = b.velocity.y;
-            b.fall_distance = self.boat_fall(&b, moved.y);
+            // `Entity.applyEffectsFromBlocks` sums the drop from the positions.
+            b.fall_distance = self.boat_fall(&b, b.position.y - from_y);
             if horizon_world::entity_move::horizontal_axis_blocked(movement.x, moved.x) {
                 b.velocity.x = 0.0;
             }
@@ -632,6 +634,12 @@ impl Game<'_> {
         self.tick_boats_now();
         self.vehicles_ticking(false);
     }
+    /// `Entity.rideTick`: a boat that rides something ticks from rest, then its vehicle seats it.
+    fn rest_riding_boat(&mut self, i: usize) {
+        if self.boats[i].velocity != Vec3::ZERO && self.vehicle_rides(self.boats[i].id) {
+            self.boats.update(i, |b| b.velocity = Vec3::ZERO);
+        }
+    }
     fn tick_boats_now(&mut self) {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
@@ -691,6 +699,8 @@ impl Game<'_> {
                     self.boat_server_passes(id, &driven, &ticking, &round);
                     break 'boat;
                 }
+                // Before the mods hear of the tick: a velocity they set in it counts.
+                self.rest_riding_boat(i);
                 let kind = if round.listening() {
                     self.boats[i].entity_type()
                 } else {

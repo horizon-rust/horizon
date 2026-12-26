@@ -339,7 +339,7 @@ impl ItemLookup for LootData {
         }
     }
     fn text_equals(&self, a: &Tag, b: &Tag) -> bool {
-        same_value(a, b, false)
+        same_text(a, b)
     }
 }
 
@@ -500,6 +500,11 @@ fn decoded(id: &str, tag: &Tag) -> Tag {
         }
         _ => tag.clone(),
     }
+}
+
+/// `MutableComponent.equals` on two saved text components.
+pub fn same_text(a: &Tag, b: &Tag) -> bool {
+    same_value(a, b, false)
 }
 
 /// Two saved values that decode alike: numbers by value whatever their width, a text

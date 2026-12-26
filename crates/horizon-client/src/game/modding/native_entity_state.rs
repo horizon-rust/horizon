@@ -1024,11 +1024,11 @@ mod tests {
             }))
             .unwrap();
             // A player AddEntity is refused until player info registers its
-            // UUID in the roster (`tab_players`).
+            // UUID in the roster (`tab_players`), and with the client's own (42).
             game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
                 actions: 1,
                 entries: vec![play::PlayerInfo {
-                    uuid: 42,
+                    uuid: 44,
                     name: Some("Remote".into()),
                     listed: Some(false),
                     ..Default::default()
@@ -1037,7 +1037,7 @@ mod tests {
             .unwrap();
             game.handle_packet(C::AddEntity(play::AddEntity {
                 id: 42,
-                uuid: 42,
+                uuid: 44,
                 kind: player_kind,
                 position: [2.0, 64.0, 1.0],
                 velocity: [0.0, 0.0, 0.0],

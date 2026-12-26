@@ -2367,13 +2367,19 @@ impl HudVertex {
     }
 }
 
-/// `BakedSheetGlyph.buildEffect`: a decoration uses a different UV corner order than a character.
+/// `BakedSheetGlyph.buildEffect`: a line or a background starts at its bottom left corner, a
+/// character at its top left one. A pack's shader sees it in `gl_VertexIndex` and in the UV.
 fn stamp_text_effect(vertices: &mut [HudVertex], effect: crate::font::PageGlyph) {
     let r = effect.glyph.rect.unwrap();
-    let uv = [[r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1], [r.u0, r.v0]];
-    for (i, v) in vertices.iter_mut().enumerate() {
-        v.glint_uv = uv[[0, 1, 2, 0, 2, 3][i % 6]];
-        v.set_font_page(effect.page);
+    let uv = [[r.u0, r.v0], [r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1]];
+    for quad in vertices.as_chunks_mut::<6>().0 {
+        // `HudBatch::quad` goes round from the top left.
+        let corners = [quad[5], quad[0], quad[1], quad[2]];
+        for (v, i) in quad.iter_mut().zip([0, 1, 2, 0, 2, 3]) {
+            *v = corners[i];
+            v.glint_uv = uv[i];
+            v.set_font_page(effect.page);
+        }
     }
 }
 /// Sutherland-Hodgman against one half plane, interpolating every attribute.
@@ -3468,6 +3474,17 @@ impl HudBatch {
         );
         self.blend_since(start, blend);
     }
+    /// `Font.prepareBackground`: the rectangle behind a world text. Vanilla draws it as an effect
+    /// glyph of the text itself, so it is a pack's `core/text` that draws it, not its `core/gui`.
+    pub fn text_background(&mut self, atlas: &HudAtlas, rect: [f32; 4], color: u32) {
+        let start = self.vertices.len();
+        self.fill_native(atlas, rect, color, Blend::Alpha);
+        if atlas.text_shaders.has_world()
+            && let Some(effect) = atlas.font.page_white()
+        {
+            stamp_text_effect(&mut self.vertices[start..], effect);
+        }
+    }
     /// Any four-cornered shape in one colour, corners in order round it.
     pub fn fill_quad(&mut self, atlas: &HudAtlas, corners: [[f32; 2]; 4], color: u32) {
         let w = atlas.white;
@@ -4061,12 +4078,7 @@ impl HudBatch {
         // PreparedTextBuilder.markBackground: one pixel round the advances,
         // from a pixel above the line to 9 below its top.
         let glyphs = self.vertices.split_off(start);
-        self.fill(atlas, x - 1.0, y - 1.0, advance + 1.0, 10.0, background);
-        if atlas.text_shaders.has_world()
-            && let Some(effect) = atlas.font.page_white()
-        {
-            stamp_text_effect(&mut self.vertices[start..], effect);
-        }
+        self.text_background(atlas, [x - 1.0, y - 1.0, advance + 1.0, 10.0], background);
         let behind = self.vertices.len() - start;
         self.vertices.extend(glyphs);
         behind

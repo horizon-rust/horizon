@@ -1136,6 +1136,8 @@ impl Game<'_> {
             let fluid_outputs_n = r.fluid_outputs.len();
             let extra_outputs_n = r.extra_outputs.len();
             let slots_n = r.slots.len();
+            let fluid_input_base = r.fluid_input_slot(0);
+            let fluid_output_base = r.fluid_output_slot(0);
             for j in 0..fluid_inputs_n {
                 let (sx, sy) = wells.fluid_input_pos(j);
                 if let Some(well) = self
@@ -1144,7 +1146,8 @@ impl Game<'_> {
                     .as_ref()
                     .and_then(|p| p.recipes[i].fluid_inputs.get(j))
                 {
-                    self.draw_fluid_well(batch, well, x + sx, y + sy);
+                    let slot = fluid_input_base + j;
+                    self.draw_fluid_well(batch, well, x + sx, y + sy, (i, slot));
                 }
             }
             for j in 0..extra_inputs_n {
@@ -1173,7 +1176,8 @@ impl Game<'_> {
                     .as_ref()
                     .and_then(|p| p.recipes[i].fluid_outputs.get(j))
                 {
-                    self.draw_fluid_well(batch, well, x + sx, y + sy);
+                    let slot = fluid_output_base + j;
+                    self.draw_fluid_well(batch, well, x + sx, y + sy, (i, slot));
                 }
             }
             for j in 0..extra_outputs_n {
@@ -1242,9 +1246,17 @@ impl Game<'_> {
     }
 
     /// A fluid's well: its slot, the sprite or colour in it and its amount
-    /// under it. The slot square takes clicks and keys, so it is a focus
-    /// target; the labelled widget stays the whole well, amount included.
-    fn draw_fluid_well(&self, batch: &mut HudBatch, well: &Well, x: f32, y: f32) {
+    /// under it. The slot square takes clicks and keys and is recorded as the
+    /// enabled labelled widget and focus target; amount text stays drawn
+    /// under it.
+    fn draw_fluid_well(
+        &self,
+        batch: &mut HudBatch,
+        well: &Well,
+        x: f32,
+        y: f32,
+        (recipe, slot): (usize, usize),
+    ) {
         let atlas = &self.gui.atlas;
         batch.sprite(atlas, "gui/sprites/container/slot", x, y);
         self.draw_sprite_or_tint(
@@ -1261,13 +1273,7 @@ impl Game<'_> {
             rgba(224, 224, 224, 255),
             true,
         );
-        horizon_client::widgets::record_as(
-            &well.label,
-            [x, y, FLUID_WELL, SLOT + FLUID_TEXT],
-            false,
-            horizon_client::widgets::Kind::Button,
-        );
-        horizon_client::widgets::target([x, y, SLOT, SLOT]);
+        record_fluid_well_widget(&well.label, (recipe, slot), x, y);
     }
 
     /// A generic extra well: its slot, icon (item, fluid, or sprite/tint),
@@ -1499,4 +1505,18 @@ impl Game<'_> {
         }
         false
     }
+}
+
+/// Record a fluid well as the enabled button it is: labelled with its
+/// recipe and slot so duplicate wells stay distinct, on the slot square
+/// that takes the press, which is also its focus target.
+fn record_fluid_well_widget(label: &str, (recipe, slot): (usize, usize), x: f32, y: f32) {
+    let rect = [x, y, SLOT, SLOT];
+    horizon_client::widgets::record_as(
+        &format!("{label} {recipe}:{slot}"),
+        rect,
+        true,
+        horizon_client::widgets::Kind::Button,
+    );
+    horizon_client::widgets::target(rect);
 }

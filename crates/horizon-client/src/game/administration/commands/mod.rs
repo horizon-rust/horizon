@@ -4117,8 +4117,7 @@ impl Game<'_> {
             .is_some_and(|f| f.is_file())
             || self
                 .fns
-                .store
-                .files
+                .data_files()
                 .get(&format!("tags/{ns}:{registry}/{path}"))
                 .is_some_and(|files| !files.is_empty())
     }
@@ -4178,8 +4177,7 @@ impl Game<'_> {
             // drops what the lower sources put in (`TagLoader.load`).
             let packed = self
                 .fns
-                .store
-                .files
+                .data_files()
                 .get(&format!("tags/{ns}:{registry}/{path}"))
                 .into_iter()
                 .flatten()

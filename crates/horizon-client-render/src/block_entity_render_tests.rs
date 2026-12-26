@@ -1052,6 +1052,50 @@ fn double_chest_cache_bypasses_both_halves_while_either_lid_is_open() {
 }
 
 #[test]
+fn only_the_real_half_of_a_double_chest_reacts_to_either_servers_lid() {
+    let renderer = chest_renderer_with(vec![
+        classified_chest("minecraft:chest", "north", "left"),
+        classified_chest("minecraft:chest", "north", "right"),
+        classified_chest("minecraft:chest", "north", "right"),
+    ]);
+    let mut world = World::new(BlockStateId(99), 1);
+    world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    world.set(0, 64, 0, BlockStateId(0)).unwrap();
+    world.set(1, 64, 0, BlockStateId(1)).unwrap();
+    // Draw a different state of the same right half (such as waterlogged).
+    assert!(world.set_ghost([1, 64, 0], BlockStateId(2), |_| 0));
+    let real = [([0, 64, 0], 0)];
+    let ghost = [([1, 64, 0], 2)];
+    let sprites = sprite_atlas(&["entity/chest/normal_left", "entity/chest/normal_right"]);
+    let defaults = SceneDefaults::default();
+    let closed = defaults.scene(&world, &sprites);
+    let real_closed = render_direct(&renderer, &closed, &real);
+    let ghost_closed = render_direct(&renderer, &closed, &ghost);
+    assert!(!ghost_closed.is_empty());
+
+    for event_x in [0, 1] {
+        let lid = |pos: [i32; 3]| if pos[0] == event_x { 0.6 } else { 0.0 };
+        let scene = Scene {
+            lid: &lid,
+            ..defaults.scene(&world, &sprites)
+        };
+        let options = CacheOptions {
+            chests: true,
+            ..Default::default()
+        };
+        let mut real_open = Vec::new();
+        renderer.render_with_cache_options(&scene, real.iter(), options, &mut real_open);
+        assert_vertices_move(&real_closed, &real_open);
+        assert_same_vertices(&real_open, &render_direct(&renderer, &scene, &real));
+
+        let mut ghost_still_closed = Vec::new();
+        renderer.render_with_cache_options(&scene, ghost.iter(), options, &mut ghost_still_closed);
+        assert_same_vertices(&ghost_closed, &ghost_still_closed);
+        assert_same_vertices(&ghost_closed, &render_direct(&renderer, &scene, &ghost));
+    }
+}
+
+#[test]
 fn decorated_pot_cache_tracks_sherds_and_bypasses_wobble_animation() {
     let renderer = decorated_pot_renderer();
     let world = World::new(BlockStateId(0), 1);

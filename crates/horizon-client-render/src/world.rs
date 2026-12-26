@@ -138,6 +138,8 @@ pub struct World {
     /// rebuilt synchronously before the frame draws (`SectionRenderDispatcher.rebuildSectionSync`)
     /// so a placed or broken block appears on the same frame as its selection outline.
     pub immediate_sections: DirtySections,
+    /// The block states client mods have drawn in place of the stored ones, never part of `chunks`.
+    pub ghosts: Arc<crate::ghost_blocks::GhostBlocks>,
     /// Nesting depth of active local player block-edit scopes; only writes made while `> 0`
     /// are recorded in `immediate_sections`.
     player_edit_depth: u32,
@@ -421,6 +423,7 @@ impl World {
             fast_lava: false,
             dirty_sections: Default::default(),
             immediate_sections: Default::default(),
+            ghosts: Default::default(),
             player_edit_depth: 0,
             dirty_light: Default::default(),
             seam_light: Default::default(),
@@ -968,6 +971,13 @@ impl World {
                     self.immediate_sections.insert_column_mask((cx, cz), mask);
                 }
             }
+        }
+    }
+    /// Queues the sections that draw the block at a stored position, or read it to draw theirs.
+    pub(crate) fn mark_drawn_dirty(&mut self, x: i32, y: i32, z: i32) {
+        if let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) {
+            let (min_y, sections) = (chunk.min_y(), chunk.sections.len() as i32);
+            self.mark_sections_dirty(x, y, z, min_y, sections);
         }
     }
     fn mark_sections_dirty(&mut self, x: i32, y: i32, z: i32, min_y: i32, sections: i32) {

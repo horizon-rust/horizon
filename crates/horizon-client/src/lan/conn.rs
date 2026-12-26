@@ -2569,6 +2569,33 @@ fn configure(
                 }
             }
             cfg::Serverbound::CustomPayload(p)
+                if p.channel == horizon_protocol::mod_list::VANILLA_CHANNEL =>
+            {
+                // Vanilla's diagnostic mirror: decoded and logged, never a
+                // gate. A malformed send is logged and ignored so the join
+                // continues; the horizon channel above stays authoritative.
+                match horizon_protocol::mod_list::decode_vanilla(&p.data) {
+                    Ok(entries) if !entries.is_empty() => {
+                        if let Some(log) = &shared.config.log {
+                            let line = format!(
+                                "{name} sent minecraft:mod_list with {} entries: {}",
+                                entries.len(),
+                                vanilla_mod_list_summary(&entries)
+                            );
+                            (log.write)("Server thread", "INFO", &line);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if let Some(log) = &shared.config.log {
+                            let line =
+                                format!("{name} sent an unreadable minecraft:mod_list ({error})");
+                            (log.write)("Server thread", "WARN", &line);
+                        }
+                    }
+                }
+            }
+            cfg::Serverbound::CustomPayload(p)
                 if p.channel == crate::datapack_net::OFFER_CHANNEL =>
             {
                 datapack_offer = Some(p.data);
@@ -2972,6 +2999,50 @@ fn mod_mismatch(difference: &horizon_protocol::mod_list::Difference) -> crate::t
         ));
     }
     text
+}
+
+/// A bounded flattening of a vanilla mod list for the server log, in
+/// `ClientDebugInfo.print`'s spirit: the first entries with their properties,
+/// then how many more there were. A client can send 8192 entries of 32
+/// properties, and the log line stays a line.
+fn vanilla_mod_list_summary(entries: &[horizon_protocol::mod_list::VanillaEntry]) -> String {
+    let mut shown = String::new();
+    for entry in entries.iter().take(8) {
+        if !shown.is_empty() {
+            shown.push_str(", ");
+        }
+        shown.push_str(&escape_log_field(&entry.id));
+        if !entry.properties.is_empty() {
+            let properties: Vec<String> = entry
+                .properties
+                .iter()
+                .take(4)
+                .map(|(key, value)| {
+                    format!("{}={}", escape_log_field(key), escape_log_field(value))
+                })
+                .collect();
+            shown.push_str(&format!("{{{}}}", properties.join(",")));
+            if entry.properties.len() > 4 {
+                shown.push_str(",…");
+            }
+        }
+    }
+    if entries.len() > 8 {
+        shown.push_str(&format!(", +{} more", entries.len() - 8));
+    }
+    shown
+}
+
+fn escape_log_field(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_default());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
 }
 
 /// A mod list that breaks a cap is refused whole, never compared in part or
@@ -5237,6 +5308,104 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// Vanilla's `minecraft:mod_list` is a diagnostic mirror, never a gate: an
+    /// empty send (what a vanilla client sends), a populated one and malformed
+    /// ones are logged or ignored, and configuration finishes either way.
+    #[test]
+    fn vanilla_mod_list_never_blocks_configuration() {
+        use horizon_protocol::mod_list::{self, VanillaEntry};
+
+        let oversized = {
+            let mut w = horizon_protocol::buf::Writer::new();
+            w.varint(mod_list::VANILLA_MAX_ENTRIES as i32 + 1);
+            w.data
+        };
+        for payload in [
+            vec![0],
+            mod_list::encode_vanilla(&[VanillaEntry {
+                id: "example:ruby".into(),
+                properties: vec![("version".into(), "1.0".into())],
+            }]),
+            oversized,
+            vec![0xFF],
+        ] {
+            let config = crate::lan::NetConfig {
+                announce: false,
+                listen: false,
+                ..crate::lan::NetConfig::lan(0, "Owner - World".into(), 8)
+            };
+            let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
+            let mut c = Connection::local(lan.connect_local().unwrap());
+            c.reader
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            login_profile(&mut c, "Owner");
+            c.send(
+                &login::Serverbound::LoginAcknowledged(horizon_protocol::packets::Empty).encode(),
+            )
+            .unwrap();
+            let mut brand = horizon_protocol::buf::Writer::new();
+            brand.string("vanilla");
+            c.send(
+                &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                    channel: "minecraft:brand".into(),
+                    data: brand.data,
+                })
+                .encode(),
+            )
+            .unwrap();
+            c.send(
+                &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                    channel: mod_list::VANILLA_CHANNEL.into(),
+                    data: payload,
+                })
+                .encode(),
+            )
+            .unwrap();
+            loop {
+                let (id, payload) = c.recv().unwrap();
+                match cfg::Clientbound::decode(id, &payload).unwrap() {
+                    cfg::Clientbound::CustomPayload(p)
+                        if p.channel == horizon_protocol::payload_negotiation::CHANNEL =>
+                    {
+                        use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
+                        if Control::decode(&p.data).unwrap() == Control::Query {
+                            c.send(
+                                &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                                    channel: CHANNEL.into(),
+                                    data: Control::Offer(Manifest::default()).encode().unwrap(),
+                                })
+                                .encode(),
+                            )
+                            .unwrap();
+                        }
+                    }
+                    cfg::Clientbound::SelectKnownPacks(p) => c
+                        .send(&cfg::Serverbound::SelectKnownPacks(p).encode())
+                        .unwrap(),
+                    cfg::Clientbound::FinishConfiguration(_) => break,
+                    cfg::Clientbound::Disconnect(d) => panic!(
+                        "vanilla mod list blocked configuration: {}",
+                        horizon_protocol::text::plain(&d.reason, &Default::default())
+                    ),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vanilla_mod_list_summary_escapes_control_values() {
+        use horizon_protocol::mod_list::VanillaEntry;
+
+        let summary = vanilla_mod_list_summary(&[VanillaEntry {
+            id: "example:ruby".into(),
+            properties: vec![("version".into(), "1.0\n[forged]".into())],
+        }]);
+        assert_eq!(summary, r#"example:ruby{version=1.0\n[forged]}"#);
+        assert!(!summary.contains('\n'));
     }
 
     #[test]

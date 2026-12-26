@@ -29,6 +29,8 @@ const FRAME_PAD: i32 = 2;
 /// A list row is its icon and 2 px above and below.
 const ICON: i32 = 24;
 const ROW_H: i32 = ICON + 4;
+/// The icon in the row of a mod without one, as a pack's on the pack screen.
+const UNKNOWN_ICON: &str = "textures/misc/unknown_pack.png";
 /// The tallest the panel's image gets.
 const BANNER_H: i32 = 50;
 /// The panel's button row.
@@ -397,6 +399,19 @@ impl ModsScreen {
         screen.place();
         screen.refresh();
         screen
+    }
+
+    /// Gives Minecraft or Horizon, which no package describes, its icon.
+    pub fn set_icon(&mut self, id: &str, icon: Option<Arc<[u8]>>) {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.index.is_none() && e.id == id);
+        if let (Some(entry), Some(icon)) = (entry, icon) {
+            let key = format!("mod/{id}/icon");
+            self.icons.insert(key.clone(), icon);
+            entry.icon = Some(key);
+        }
     }
 
     fn geo(&self) -> Geo {
@@ -1239,11 +1254,9 @@ impl ModsScreen {
                 );
             }
             let (cx, cy) = (left + 2, top + 2);
-            let mut text_left = cx + 2;
-            if let Some(icon) = &e.icon {
-                d::blit(out, icon, cx, cy, (0.0, 0.0), ICON, ICON, [ICON, ICON]);
-                text_left += ICON + 4;
-            }
+            let icon = e.icon.as_deref().unwrap_or(UNKNOWN_ICON);
+            d::blit(out, icon, cx, cy, (0.0, 0.0), ICON, ICON, [ICON, ICON]);
+            let text_left = cx + 2 + ICON + 4;
             let room = row_w - (text_left - cx) - 4;
             if room <= 0 {
                 continue;

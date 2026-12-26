@@ -8,6 +8,7 @@ mod loot_functions;
 #[path = "loot_query.rs"]
 mod loot_query;
 use crate::{Result, blocks::BlockFacts};
+use horizon_core::identifier::full;
 use horizon_core::random::RandomSource;
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use horizon_world::{
@@ -2563,6 +2564,129 @@ struct LootContext<'a, R> {
     /// [`BlockLootRoll::dynamic`]; other rolls have none.
     dynamic: &'a [ItemStack],
 }
+/// `ContextIntProvider.getInt` outside a roll, for `/item modify`.
+pub fn int_provider(v: &Value, random: &mut impl RandomSource) -> i32 {
+    LootContext::int_number(v, random)
+}
+
+/// Evaluate an integer provider used by `/item modify`, including providers
+/// that choose their value from command predicates.
+pub fn int_provider_with(
+    v: &Value,
+    random: &mut impl RandomSource,
+    mut condition: impl FnMut(&Value) -> bool,
+) -> Option<i32> {
+    fn resolve(
+        value: &Value,
+        random: &mut impl RandomSource,
+        mut condition: &mut impl FnMut(&Value) -> bool,
+    ) -> Option<Value> {
+        let Value::Object(object) = value else {
+            return Some(value.clone());
+        };
+        let kind = full(object.get("type").and_then(Value::as_str).unwrap_or(""));
+        if kind == "minecraft:conditional" {
+            let key = if condition(object.get("condition")?) {
+                "on_true"
+            } else {
+                "on_false"
+            };
+            return resolve(object.get(key).unwrap_or(&Value::Null), random, condition)
+                .or(Some(Value::Number(0.into())));
+        }
+        if kind == "minecraft:number_dispatcher" {
+            let selected = object
+                .get("cases")
+                .and_then(Value::as_array)
+                .and_then(|cases| {
+                    cases
+                        .iter()
+                        .find(|case| case.get("condition").is_some_and(&mut condition))
+                })
+                .and_then(|case| case.get("value"))
+                .or_else(|| object.get("default"));
+            return resolve(selected.unwrap_or(&Value::Null), random, condition)
+                .or(Some(Value::Number(0.into())));
+        }
+        if kind == "minecraft:weighted_list" {
+            let entries = object.get("distribution")?.as_array()?;
+            let weight = |entry: &Value| {
+                entry
+                    .get("weight")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0)
+                    .trunc()
+                    .max(0.0) as u64
+            };
+            let total = entries
+                .iter()
+                .map(weight)
+                .try_fold(0u64, u64::checked_add)?;
+            if total == 0 {
+                return None;
+            }
+            let total = i32::try_from(total).ok()?;
+            let mut pick = u64::try_from(random.next_int_bound(total).ok()?).ok()?;
+            let chosen = entries.iter().find(|entry| {
+                let weight = weight(entry);
+                if pick < weight {
+                    true
+                } else {
+                    pick -= weight;
+                    false
+                }
+            })?;
+            return resolve(chosen.get("data")?, random, condition);
+        }
+        let mut copy = object.clone();
+        for value in copy.values_mut() {
+            *value = resolve(value, random, condition)?;
+        }
+        Some(Value::Object(copy))
+    }
+    fn known(value: &Value, int: bool) -> bool {
+        if value.is_number() {
+            return true;
+        }
+        let object = match value.as_object() {
+            Some(object) => object,
+            None => return false,
+        };
+        let kind = full(object.get("type").and_then(Value::as_str).unwrap_or(""));
+        let field = |key: &str, integer| object.get(key).is_some_and(|v| known(v, integer));
+        match kind.as_ref() {
+            "minecraft:constant" => field("value", int),
+            "minecraft:uniform" => field("min", int) && field("max", int),
+            "minecraft:from_float" => int && field("input", false),
+            "minecraft:from_int" => !int && field("input", true),
+            "minecraft:binomial" => int && field("n", true) && field("p", false),
+            "minecraft:add" | "minecraft:mul" | "minecraft:avg" | "minecraft:min"
+            | "minecraft:max" => object
+                .get("inputs")
+                .and_then(Value::as_array)
+                .is_some_and(|xs| xs.iter().all(|x| known(x, int))),
+            "minecraft:sub" | "minecraft:div" | "minecraft:mod" => {
+                field("left", int) && field("right", int)
+            }
+            "minecraft:floor_div" | "minecraft:floor_mod" => {
+                int && field("left", true) && field("right", true)
+            }
+            "minecraft:pow" => field("base", int) && field("exponent", int),
+            "minecraft:abs" | "minecraft:negate" => field("input", int),
+            "minecraft:length" => {
+                !int && object
+                    .get("inputs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|xs| xs.iter().all(|x| known(x, int)))
+            }
+            "minecraft:floor" | "minecraft:ceil" | "minecraft:round" | "minecraft:truncate"
+            | "minecraft:sqrt" | "minecraft:sin" | "minecraft:cos" => !int && field("input", int),
+            _ => false,
+        }
+    }
+    let value = resolve(v, random, &mut condition)?;
+    known(&value, true).then(|| LootContext::int_number(&value, random))
+}
 impl<'a, R> LootContext<'a, R> {
     fn new(
         items: &'a Items,
@@ -2626,11 +2750,11 @@ impl<R: RandomSource> LootContext<'_, R> {
     fn number(v: &Value, random: &mut R) -> f32 {
         match v {
             Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
-            Value::Object(o) => match o
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("minecraft:uniform")
-            {
+            Value::Object(o) => match &*full(
+                o.get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("minecraft:uniform"),
+            ) {
                 "minecraft:constant" => {
                     o.get("value").and_then(Value::as_f64).unwrap_or(0.0) as f32
                 }
@@ -2655,11 +2779,9 @@ impl<R: RandomSource> LootContext<'_, R> {
         }
     }
     fn int_number(v: &Value, random: &mut R) -> i32 {
+        let kind = v["type"].as_str().map(full);
         if let Value::Object(o) = v
-            && o.get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("minecraft:uniform")
-                == "minecraft:uniform"
+            && kind.as_deref().is_none_or(|k| k == "minecraft:uniform")
         {
             let min = Self::int_number(o.get("min").unwrap_or(&Value::Null), random);
             let max = Self::int_number(o.get("max").unwrap_or(&Value::Null), random);
@@ -2669,27 +2791,24 @@ impl<R: RandomSource> LootContext<'_, R> {
                 min + random.next_int_bound(max - min + 1).unwrap_or(0)
             };
         }
-        if v["type"].as_str() == Some("minecraft:from_float") {
+        if kind.as_deref() == Some("minecraft:from_float") {
             return horizon_world::loot::number_math::from_float(Self::number(&v["input"], random));
         }
         if let Some(n) = horizon_world::loot::number_math::int(v, |x| Self::int_number(x, random)) {
             return n;
         }
         // An int provider only, whose `n` is one too.
-        if v["type"].as_str() == Some("minecraft:binomial") {
+        if kind.as_deref() == Some("minecraft:binomial") {
             let n = Self::int_number(&v["n"], random);
             let p = Self::number(&v["p"], random);
             return (0..n).filter(|_| random.next_float() < p).count() as i32;
         }
         // An int provider's constant goes through Codec.INT, which takes
         // `Number.intValue`: 2.5 is 2 and -2.5 is -2, not rounded.
-        let constant = match v {
-            Value::Object(o)
-                if o.get("type").and_then(Value::as_str) == Some("minecraft:constant") =>
-            {
-                o.get("value").unwrap_or(&Value::Null)
-            }
-            _ => v,
+        let constant = if kind.as_deref() == Some("minecraft:constant") {
+            &v["value"]
+        } else {
+            v
         };
         if let Value::Number(n) = constant {
             // `intValue` keeps the low 32 bits of the integer (a decimal is
@@ -2717,7 +2836,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             Value::Object(o) => (o.get("type").and_then(Value::as_str).unwrap_or(""), c),
             _ => return false,
         };
-        match kind {
+        match &*full(kind) {
             // ExplosionCondition: 1 / radius under a decaying explosion.
             "minecraft:survives_explosion" => self
                 .explosion_radius
@@ -2972,7 +3091,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         if !self.conditions(e, random) {
             return Ok(false);
         }
-        match e["type"].as_str().unwrap_or("") {
+        match &*full(e["type"].as_str().unwrap_or("")) {
             "minecraft:item" => {
                 let Some(name) = e["name"].as_str().filter(|s| !s.is_empty()) else {
                     return Ok(false);
@@ -3055,7 +3174,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             return false;
         }
         let weight = Self::effective_weight(e, self.luck);
-        match e["type"].as_str().unwrap_or("") {
+        match &*full(e["type"].as_str().unwrap_or("")) {
             "minecraft:item" => {
                 let Some(name) = e["name"].as_str().filter(|s| !s.is_empty()) else {
                     return false;
@@ -3332,7 +3451,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             if !self.conditions(f, random) {
                 continue;
             }
-            match f["type"].as_str().or(f["function"].as_str()).unwrap_or("") {
+            match &*full(f["type"].as_str().or(f["function"].as_str()).unwrap_or("")) {
                 "minecraft:set_count" => {
                     let n = Self::int_number(&f["count"], random);
                     let base = if f["add"].as_bool() == Some(true) {
@@ -3381,7 +3500,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let level = self.bonus_level(f["enchantment"].as_str().unwrap_or(""), random);
                     let count = stack.count as i32;
                     let params = &f["parameters"];
-                    stack.count = match f["formula"].as_str().unwrap_or("") {
+                    stack.count = match &*full(f["formula"].as_str().unwrap_or("")) {
                         "minecraft:ore_drops" if level > 0 => {
                             let bound = level.saturating_add(2);
                             let bonus = (random.next_int_bound(bound).unwrap_or(0) - 1).max(0);
@@ -4517,6 +4636,25 @@ mod tests {
     use super::*;
     use horizon_core::random::LegacyRandom;
     use serde_json::json;
+
+    /// `BinomialDistributionGenerator.getIntUnsafe` reads `n` as an int: a uniform 0 to 1 is `Mth.nextInt`'s,
+    /// which gives both. A chance of 1 makes every trial count, so the result is `n`.
+    #[test]
+    fn a_binomial_count_draws_its_trials_as_an_integer() {
+        let count = json!({"type":"minecraft:binomial","n":{"type":"minecraft:uniform","min":0,"max":1},"p":1.0});
+        let mut random = LegacyRandom::new(7);
+        let mut vanilla = LegacyRandom::new(7);
+        let mut seen = [0; 2];
+        for roll in 0..32 {
+            let trials = vanilla.next_int_bound(2).unwrap();
+            for _ in 0..trials {
+                vanilla.next_float();
+            }
+            assert_eq!(int_provider(&count, &mut random), trials, "roll {roll}");
+            seen[trials as usize] += 1;
+        }
+        assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+    }
 
     /// `Instrument.DIRECT_CODEC` reads `durability_damage` as a non-negative
     /// int that defaults to 0: the built-in instruments leave it out, and a

@@ -98,6 +98,7 @@ jobs:
       windows_wasm_cache: ${{ steps.answers.outputs.windows_wasm_cache }}
       android: ${{ steps.answers.outputs.android }}
       wgpu_hal: ${{ steps.answers.outputs.wgpu_hal }}
+      macos_lint: ${{ steps.answers.outputs.macos_lint }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,7 +107,8 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
       # The Rust parts' answers: `required` (needs_rust) for the lint, server build and Rust tests parts, `mod_api`
-      # for the mod API part, `windows_wasm_cache` for the focused Windows job, and `android` for the cross-check.
+      # for the mod API part, `windows_wasm_cache` for the focused Windows job, `android` for the cross-check, and
+      # `macos_lint` for native-clippy's macOS leg.
       # Only a pull request asks.
       - name: Does this pull request need Rust checks?
         if: github.event_name == 'pull_request'
@@ -140,10 +142,11 @@ jobs:
           WINDOWS_WASM_CACHE: ${{ steps.rust.outputs.windows_wasm_cache }}
           ANDROID: ${{ steps.rust.outputs.android }}
           WGPU_HAL: ${{ steps.rust.outputs.wgpu_hal }}
+          MACOS_LINT: ${{ steps.rust.outputs.macos_lint }}
         run: |
           for answer in "rust=$RUST" "launcher=$LAUNCHER" "mod_api=$MOD_API" \
             "extension_pair=$EXTENSION_PAIR" "windows_wasm_cache=$WINDOWS_WASM_CACHE" "android=$ANDROID" \
-            "wgpu_hal=$WGPU_HAL"; do
+            "wgpu_hal=$WGPU_HAL" "macos_lint=$MACOS_LINT"; do
             name=${answer%%=*} value=${answer#*=}
             case "$value" in
               true | false) ;;
@@ -352,12 +355,13 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # A pull request gets the macOS leg when it touches code that names a platform (rust_changes.py's
+      # needs_macos_lint); main's pushes and try runs always have it.
       matrix:
-        include:
-          - os: windows-2025
-            runner: blacksmith-8vcpu-windows-2025
-          - os: macos-15
-            runner: blacksmith-6vcpu-macos-15
+        include: >-
+          ${{ fromJSON(needs.verify-scope.outputs.macos_lint == 'false'
+          && '[{"os":"windows-2025","runner":"blacksmith-8vcpu-windows-2025"}]'
+          || '[{"os":"windows-2025","runner":"blacksmith-8vcpu-windows-2025"},{"os":"macos-15","runner":"blacksmith-6vcpu-macos-15"}]') }}
     defaults:
       run:
         shell: bash

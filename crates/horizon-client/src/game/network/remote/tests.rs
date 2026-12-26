@@ -1845,8 +1845,9 @@ pub(crate) fn connect_menu_test(
         login::Serverbound::decode(id, &body).unwrap(),
         login::Serverbound::LoginAcknowledged(_)
     ));
-    reader.recv().unwrap();
-    reader.recv().unwrap();
+    reader.recv().unwrap(); // Brand.
+    reader.recv().unwrap(); // Mod list.
+    reader.recv().unwrap(); // Client information.
     writer
         .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
         .unwrap();

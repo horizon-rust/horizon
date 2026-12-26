@@ -7134,7 +7134,7 @@ pub(crate) fn floats(values: &[f32]) -> Tag {
 }
 pub(crate) fn read_doubles<const N: usize>(tag: Option<&Tag>) -> Option<[f64; N]> {
     match tag? {
-        Tag::List(l) if l.len() == N => {
+        Tag::List(l) if l.len() >= N => {
             let mut out = [0.0; N];
             for (o, v) in out.iter_mut().zip(l) {
                 *o = float(Some(v))?;

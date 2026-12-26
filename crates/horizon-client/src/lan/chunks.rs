@@ -1159,6 +1159,16 @@ impl Prepared {
         self.write_with_tag_slot().0
     }
 
+    /// [`Self::write`], in shared storage when several clients are sent it.
+    fn write_body(&self, shared: bool) -> super::Body {
+        let body = self.write();
+        if shared {
+            super::Body::shared(body)
+        } else {
+            super::Body::Owned(body)
+        }
+    }
+
     fn write_with_tag_slot(&self) -> (Vec<u8>, usize) {
         let lights = light_sections(&self.sections, self.around, SectionLight::of);
         let buffer: usize = self.wires.iter().map(|w| w.len()).sum();
@@ -1192,22 +1202,23 @@ impl Prepared {
 /// Bodies to finish, each taken by whichever thread is free first. A body
 /// another thread is still writing is waited for (`OnceLock::get_or_init`).
 struct Bodies {
-    columns: Vec<Prepared>,
+    /// Each column, and whether its body goes in shared storage.
+    columns: Vec<(Prepared, bool)>,
     /// Columns that may not be sent: whoever sends one compresses it.
     later: crate::fast_hash::FxHashSet<usize>,
     next: AtomicUsize,
-    done: Vec<OnceLock<std::sync::Mutex<Vec<u8>>>>,
+    done: Vec<OnceLock<std::sync::Mutex<super::Body>>>,
 }
 impl Bodies {
     /// Take work until none is left.
     fn run(&self) {
         loop {
             let i = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(column) = self.columns.get(i) else {
+            let Some((column, shared)) = self.columns.get(i) else {
                 return;
             };
             self.done[i].get_or_init(|| {
-                let body = column.write();
+                let body = column.write_body(*shared);
                 // Compression is the other big cost of a column: do it here, on every core,
                 // not on each connection's writer thread.
                 if !self.later.contains(&i) {
@@ -2254,21 +2265,31 @@ impl ChunkEncoder {
         world: &crate::world::World,
         protos: &dyn Fn(i32, i32) -> Option<SectionMask>,
     ) -> Vec<Vec<u8>> {
-        self.bodies_sending(chunks, world, protos, Default::default())
+        self.bodies_sending(chunks, world, protos, |_| false, Default::default())
+            .into_iter()
+            .map(super::Body::into_vec)
+            .collect()
     }
 
-    /// [`Self::bodies_with`], leaving the columns at `later` uncompressed: each goes to one
-    /// client that may hold it already and be sent a reference instead.
+    /// [`Self::bodies_with`], those of the columns `shared` picks in shared storage: that is a
+    /// copy of the whole body, so it is made where the body is written. The columns at `later`
+    /// stay uncompressed: each goes to one client that may hold it already and be sent a
+    /// reference instead.
     pub(super) fn bodies_sending(
         &self,
         chunks: &[&Chunk],
         world: &crate::world::World,
         protos: &dyn Fn(i32, i32) -> Option<SectionMask>,
+        shared: impl Fn(usize) -> bool,
         later: crate::fast_hash::FxHashSet<usize>,
-    ) -> Vec<Vec<u8>> {
-        let columns: Vec<Prepared> = chunks
+    ) -> Vec<super::Body> {
+        let columns: Vec<(Prepared, bool)> = chunks
             .iter()
-            .map(|c| self.prepare(c, &world.block_entities, self.around(c, world, protos)))
+            .enumerate()
+            .map(|(j, c)| {
+                let around = self.around(c, world, protos);
+                (self.prepare(c, &world.block_entities, around), shared(j))
+            })
             .collect();
         let pool = if columns.len() >= BODIES_MIN {
             warm_pool()
@@ -2276,7 +2297,7 @@ impl ChunkEncoder {
             None
         };
         let Some(pool) = pool else {
-            return columns.iter().map(Prepared::write).collect();
+            return columns.iter().map(|(c, s)| c.write_body(*s)).collect();
         };
         let job = Arc::new(Bodies {
             done: columns.iter().map(|_| OnceLock::new()).collect(),
@@ -2290,9 +2311,9 @@ impl ChunkEncoder {
         job.columns
             .iter()
             .zip(&job.done)
-            .map(|(c, done)| {
-                let body = done.get_or_init(|| std::sync::Mutex::new(c.write()));
-                std::mem::take(&mut *body.lock().unwrap())
+            .map(|((c, shared), done)| {
+                let body = done.get_or_init(|| std::sync::Mutex::new(c.write_body(*shared)));
+                std::mem::replace(&mut *body.lock().unwrap(), Vec::new().into())
             })
             .collect()
     }

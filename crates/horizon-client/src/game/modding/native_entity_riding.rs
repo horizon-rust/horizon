@@ -645,6 +645,20 @@ impl Game<'_> {
             Target::Mob(id) => {
                 horizon_client::mobs::riders::link(&mut self.mobs, id, vehicle_id);
                 self.seat_mob(id);
+                // Keep automatic and command mounts in their boarding order. The
+                // live links contain riders that have no saved slot yet.
+                let live = self.ordered_live_passengers(vehicle_id);
+                let slots = self.persist.passenger_slots.entry(vehicle_id).or_default();
+                let mut seen = std::collections::HashSet::new();
+                for rider in live {
+                    if seen.insert(rider)
+                        && !slots.iter().any(
+                            |slot| matches!(slot, crate::game::persist::PassengerSlot::Live(id) if *id == rider),
+                        )
+                    {
+                        slots.push(crate::game::persist::PassengerSlot::Live(rider));
+                    }
+                }
                 // `Mob.startRiding`: `dropLeash()`, before the rider is seated.
                 self.break_leash(id, true, false);
             }
@@ -731,14 +745,17 @@ impl Game<'_> {
         match vehicle {
             Target::Boat(id) => {
                 let index = self.boats.iter().position(|b| b.id == id)?;
-                if self.boat_passengers(id) >= self.boats[index].max_passengers()
-                    || (!force && self.boats[index].under_water())
+                if !force
+                    && (self.boat_passengers(id) >= self.boats[index].max_passengers()
+                        || self.boats[index].under_water())
                 {
                     return None;
                 }
             }
             Target::Cart(id) => {
-                if !self.carts.iter().any(|cart| cart.id == id) || self.seat_counts(id).0 != 0 {
+                if !self.carts.iter().any(|cart| cart.id == id)
+                    || (!force && self.seat_counts(id).0 != 0)
+                {
                     return None;
                 }
             }
@@ -827,8 +844,8 @@ impl Game<'_> {
     /// unsupported entity pairs, stale or held-out handles, a full stored
     /// vehicle, a cycle, or a canceled mount or dismount. Normal mob capacity
     /// follows its species and is bypassed by force; minecarts store one passenger and boats store one
-    /// mob and up to two passengers in total. Generic seats admit one passenger unless forced.
-    /// `force` bypasses normal admission checks, not these storage limits.
+    /// mob and up to two passengers in total for ordinary boarding. Generic seats admit one passenger
+    /// unless forced. `force` bypasses normal admission checks, including vehicle capacity.
     /// Player boarding cooldown and the strider's
     /// eye-in-lava admission check are not yet represented by the game.
     pub(super) fn entity_start_riding(
@@ -1122,6 +1139,63 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn forced_ride_keeps_mount_order_and_bypasses_vehicle_capacity() {
+        use super::super::{
+            boats::Boat,
+            minecarts::{CartKind, Minecart},
+        };
+
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+            game.mobs.push(Mob::new(71, pig.clone(), Vec3::ZERO, 0.0));
+            game.mobs.push(Mob::new(73, pig, Vec3::ZERO, 0.0));
+            game.mobs.push(Mob::new(74, cow, Vec3::ZERO, 0.0));
+            game.boats
+                .push(Boat::new(70, "oak".into(), Vec3::ZERO, 0.0));
+            game.carts
+                .push(Minecart::new(72, CartKind::Rideable, Vec3::ZERO));
+            assert!(game.ride_mount(Target::Mob(71), Target::Boat(70)).is_ok());
+            assert!(game.ride_mount(Target::Cart(72), Target::Boat(70)).is_ok());
+            assert_eq!(
+                game.ordered_passenger_slots(70)
+                    .into_iter()
+                    .filter_map(|slot| match slot {
+                        crate::game::persist::PassengerSlot::Live(id) => Some(id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                [71, 72]
+            );
+            // `Entity.startRiding(force = true)` skips AbstractBoat's
+            // canAddPassenger capacity check. The attachment lookup clamps a
+            // passenger past the last defined boat seat to that last seat,
+            // while the saved and network passenger order keeps all riders.
+            assert!(game.ride_mount(Target::Mob(74), Target::Boat(70)).is_ok());
+            assert_eq!(
+                game.ordered_passenger_slots(70)
+                    .into_iter()
+                    .filter_map(|slot| match slot {
+                        crate::game::persist::PassengerSlot::Live(id) => Some(id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                [71, 72, 74]
+            );
+
+            game.carts
+                .push(Minecart::new(80, CartKind::Rideable, Vec3::ZERO));
+            let extra_pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            game.mobs.push(Mob::new(75, extra_pig, Vec3::ZERO, 0.0));
+            assert!(game.ride_mount(Target::Mob(73), Target::Cart(80)).is_ok());
+            assert!(game.ride_mount(Target::Mob(75), Target::Cart(80)).is_ok());
+            assert_eq!(game.seat_counts(80).0, 2);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn full_vehicle_checks_distinguish_forced_mobs_from_storage_limits() {
         use super::super::boats::Boat;
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -1139,6 +1213,7 @@ mod tests {
                     (41, "minecraft:pig"),
                     (42, "minecraft:sheep"),
                     (43, "minecraft:cow"),
+                    (45, "minecraft:chicken"),
                 ] {
                     let kind = game.res.mob_types().get(name).unwrap().clone();
                     game.mobs.push(Mob::new(id, kind, Vec3::ZERO, 0.0));
@@ -1163,12 +1238,19 @@ mod tests {
                     let vehicle = game.entity(id).unwrap();
                     assert!(!game.entity_start_riding(rider, vehicle, false));
                 }
-                // Boats keep their storage limit even for commands and forced handles.
-                assert!(!game.run_command(boat));
+                // `/ride` uses `startRiding(force = true)`, so a full boat still
+                // accepts a passenger. Its existing passengers remain in order.
+                assert!(game.run_command(boat));
+                assert_eq!(game.mobs[0].extra.mount, Some(44));
                 let vehicle = game.entity(44).unwrap();
-                assert!(!game.entity_start_riding(rider, vehicle, true));
-                assert!(events.lock().unwrap().is_empty());
+                let extra = game.entity(45).unwrap();
+                events.lock().unwrap().clear();
+                assert!(game.entity_start_riding(extra, vehicle, true));
+                assert_eq!(game.mobs[4].extra.mount, Some(44));
+                assert_eq!(*events.lock().unwrap(), [true]);
                 // /ride forces mob boarding: capacity alone must not suppress its hook.
+                game.mobs[0].extra.mount = None;
+                events.lock().unwrap().clear();
                 assert!(game.run_command(pig));
                 assert_eq!(*events.lock().unwrap(), [true]);
                 assert_eq!(game.mobs[0].extra.mount, Some(41));

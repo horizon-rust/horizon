@@ -3290,7 +3290,7 @@ const GRAPHICS_FILE: &str = "horizon-graphics.txt";
 /// tries Vulkan or OpenGL again, so an Intel HD 4000 whose OpenGL driver crashes gets WARP
 /// (#18291). Linux: OpenGL after Vulkan, where Auto also runs Mesa's hasvk on Ivy Bridge and
 /// Haswell, which Mesa itself calls incomplete there (#4293); nothing after OpenGL, which Auto
-/// reached only because Vulkan had no device. `None` where the game has no other API (macOS:
+/// normally reaches only because Vulkan had no device (see `start_crash_action_with_env`). `None` where the game has no other API (macOS:
 /// Metal only).
 pub fn start_crash_fallback(crashed: StartCrash, os: &str) -> Option<(&'static str, &'static str)> {
     match (crashed, os) {
@@ -3493,7 +3493,21 @@ fn start_crash_action_with_env<S: AsRef<str>>(
             })
         }
         ConfiguredApi::Auto => {
-            let (api, label) = start_crash_fallback(crashed, os)?;
+            let (api, label) = start_crash_fallback(crashed, os).or_else(|| {
+                // Auto may have bypassed a usable Vulkan driver after device losses.
+                // A native OpenGL crash cannot leave the game's own loss marker.
+                if crashed != StartCrash::OpenGl || os != "linux" {
+                    return None;
+                }
+                let text = crate::instances::read_text_capped(
+                    &run_home.join(GRAPHICS_FILE),
+                    crate::instances::MAX_TEXT_FILE,
+                )
+                .ok()?;
+                text.lines()
+                    .any(|line| line.starts_with("lostDriver:Vulkan "))
+                    .then_some(("auto", "Auto"))
+            })?;
             match switch_after_start_crash(run_home, game_home, api, build) {
                 Ok(true) => Some(StartCrashAction::Switched {
                     crashed: crashed.label(),
@@ -3581,7 +3595,7 @@ fn options_choose_api(home: &Path) -> bool {
 }
 
 /// Sets `graphicsApi:<api>` in `home`'s graphics settings when it is unset or `auto` and options.txt
-/// names no API either, keeping every other line. True when it changed; a player's own choice stays.
+/// names no API either. Drop automatic API holds that could override the new choice.
 pub fn switch_from_auto(home: &Path, api: &str) -> Result<bool, String> {
     if options_choose_api(home) {
         return Ok(false);
@@ -3615,6 +3629,8 @@ pub fn switch_from_auto(home: &Path, api: &str) -> Result<bool, String> {
                     placed = true;
                 }
             }
+            Some((key, _))
+                if matches!(key.trim(), "watchdogApi" | "watchdogDriver" | "lostDriver") => {}
             _ => lines.push(line.to_owned()),
         }
     }
@@ -3622,7 +3638,8 @@ pub fn switch_from_auto(home: &Path, api: &str) -> Result<bool, String> {
         lines.push(format!("graphicsApi:{api}"));
     }
     fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
-    fs::write(&path, lines.join("\n") + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+    horizon_platform::settings_file::write(&path, &(lines.join("\n") + "\n"))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(true)
 }
 
@@ -7079,7 +7096,15 @@ pub fn {f}("
             "sky:false\ngraphicsApi:auto\nfog:true\n",
         )
         .unwrap();
+        #[cfg(unix)]
+        let mut open = fs::File::open(home.join(GRAPHICS_FILE)).unwrap();
         assert_eq!(switch_from_auto(&home, "dx12"), Ok(true));
+        #[cfg(unix)]
+        {
+            let mut old = String::new();
+            std::io::Read::read_to_string(&mut open, &mut old).unwrap();
+            assert_eq!(old, "sky:false\ngraphicsApi:auto\nfog:true\n");
+        }
         assert_eq!(
             fs::read_to_string(home.join(GRAPHICS_FILE)).unwrap(),
             "sky:false\ngraphicsApi:dx12\nfog:true\n"
@@ -7160,6 +7185,64 @@ pub fn {f}("
         .unwrap();
         assert_eq!(switch_from_auto(&home, "dx12"), Ok(true));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn linux_opengl_start_crash_releases_deferred_vulkan_only_on_auto() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(GRAPHICS_FILE);
+        let crash = || {
+            start_crash_action_with_env(
+                ["Horizon renderer: GPU (Gl, IntegratedGpu)"],
+                "linux",
+                home.path(),
+                home.path(),
+                "",
+                None,
+                false,
+            )
+        };
+        fs::write(
+            &file,
+            "graphicsApi:auto\nlostDriver:Vulkan GPU\nvsync:true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crash(),
+            Some(StartCrashAction::Switched {
+                crashed: "OpenGL",
+                api_label: "Auto"
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "graphicsApi:auto\nvsync:true\n"
+        );
+        assert_eq!(crash(), None);
+        let manual = "graphicsApi:opengl\nlostDriver:Vulkan GPU\n";
+        fs::write(&file, manual).unwrap();
+        assert!(matches!(crash(), Some(StartCrashAction::Manual { .. })));
+        assert_eq!(fs::read_to_string(file).unwrap(), manual);
+    }
+
+    #[test]
+    fn launcher_switch_after_an_opengl_crash_replaces_the_games_api_holds() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(GRAPHICS_FILE);
+        fs::write(
+            &file,
+            "graphicsApi:auto\nwatchdogApi:opengl\nwatchdogDriver:Gl gpu\nlostDriver:Dx12 gpu\nsafeStart:Dx12 gpu\n",
+        )
+        .unwrap();
+        assert_eq!(
+            switch_after_start_crash(home.path(), home.path(), "dx12", "nightly-1"),
+            Ok(true)
+        );
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            "graphicsApi:dx12\nsafeStart:Dx12 gpu\n"
+        );
+        assert_eq!(switch_from_auto(home.path(), "vulkan"), Ok(false));
     }
 
     /// An instance that chose its own API crashes: neither its home nor the game home switches.

@@ -916,6 +916,114 @@ fn fluid_well_clicks_use_appended_slot_indices() {
     }
 }
 
+/// Fluid wells register as enabled slot-square buttons labelled with their
+/// recipe and slot, so duplicate fluids stay distinct and match their target.
+#[test]
+fn fluid_wells_record_as_enabled_slot_widgets() {
+    resolve_panel_fluids();
+    let (stone, stone_item) = stone_pair();
+    let shown = Shown {
+        layout: BrowserLayout::Single,
+        width: 1,
+        height: 1,
+        slots: vec![
+            vec![(stone.clone(), stone_item.clone())],
+            vec![(stone, stone_item)],
+        ],
+        chances: vec![None],
+        fluid_inputs: vec![fluid(1000), fluid(1000)],
+        fluid_outputs: vec![fluid(1000)],
+        extra_inputs: Vec::new(),
+        extra_outputs: Vec::new(),
+        note: String::new(),
+        action: None,
+    };
+    assert_eq!(shown.fluid_input_slot(0), 2);
+    assert_eq!(shown.fluid_input_slot(1), 3);
+    assert_eq!(shown.fluid_output_slot(0), 4);
+    drop(horizon_client::widgets::take());
+    let pages = pages_of(shown);
+    let layout = test_layout(8, 220.0);
+    let top = pages.cached(&layout).top;
+    let wells = pages.recipes[0].well_layout(layout.width());
+    let r = &pages.recipes[0];
+    assert_eq!(r.fluid_inputs[0].label, r.fluid_inputs[1].label);
+    assert_eq!(r.fluid_inputs[0].label, r.fluid_outputs[0].label);
+    let entries = [
+        (
+            wells.fluid_input_pos(0),
+            r.fluid_input_slot(0),
+            &r.fluid_inputs[0].label,
+        ),
+        (
+            wells.fluid_input_pos(1),
+            r.fluid_input_slot(1),
+            &r.fluid_inputs[1].label,
+        ),
+        (
+            wells.fluid_output_pos(0),
+            r.fluid_output_slot(0),
+            &r.fluid_outputs[0].label,
+        ),
+    ];
+    for &((x, y), slot, label) in &entries {
+        record_fluid_well_widget(label, (0, slot), x, top + y);
+    }
+    horizon_client::widgets::end_frame(1);
+
+    let rects: Vec<[f32; 4]> = entries
+        .iter()
+        .map(|((x, y), _, _)| [*x, top + *y, SLOT, SLOT])
+        .collect();
+    let widgets = horizon_client::widgets::last();
+    assert_eq!(widgets.len(), 3);
+    for (widget, rect) in widgets.iter().zip(&rects) {
+        assert!(widget.enabled);
+        assert_eq!(widget.kind, horizon_client::widgets::Kind::Button);
+        assert_eq!([widget.x, widget.y, widget.w, widget.h], *rect);
+    }
+    let labels: Vec<&str> = widgets.iter().map(|w| w.label.as_str()).collect();
+    for (label, suffix) in labels.iter().zip([" 0:2", " 0:3", " 0:4"]) {
+        assert!(
+            label.ends_with(suffix),
+            "{label:?} does not end with {suffix:?}"
+        );
+    }
+    for (i, a) in labels.iter().enumerate() {
+        for b in &labels[i + 1..] {
+            assert_ne!(a, b, "duplicate well labels collide");
+        }
+    }
+    let targets = horizon_client::widgets::last_targets();
+    assert_eq!(targets.len(), 3);
+    for (target, rect) in targets.iter().zip(&rects) {
+        assert_eq!(target.rect, *rect);
+        assert_eq!(target.kind, horizon_client::widgets::Kind::Button);
+    }
+    let labelled = horizon_client::widgets::last_labelled();
+    let nodes = horizon_client::widgets::tree(&labelled, &targets, None);
+    assert_eq!(nodes.len(), 3);
+    for node in &nodes {
+        assert!(node.label.is_some(), "unlabelled node: {node:?}");
+        assert!(node.enabled, "disabled node: {node:?}");
+    }
+    for ((x, y), slot, _) in &entries {
+        let centre = (*x + SLOT / 2.0, top + *y + SLOT / 2.0);
+        let Some(hover) = pages.hover_at(&layout, centre) else {
+            panic!("no well under the centre of ({x}, {y})");
+        };
+        assert_eq!(
+            recipe_hover_click(hover, false),
+            Some(BrowserEvent::SlotClicked {
+                recipe: 0,
+                slot: *slot as u32,
+                stack: None,
+                right: false,
+            })
+        );
+    }
+}
+
 /// Existing slot, result and extra-well indices stay put; kept fluid wells
 /// follow them, counting empty item slots.
 #[test]
