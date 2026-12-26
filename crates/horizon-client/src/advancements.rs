@@ -894,11 +894,19 @@ impl ItemView {
 fn decoded_component(id: &str, want: &horizon_core::nbt::Tag) -> horizon_core::nbt::Tag {
     let patch = horizon_core::nbt::Tag::Compound([(id.into(), want.clone())].into());
     let (damage, data) = crate::item_data::decode_components(Some(&patch));
-    crate::item_data::components_tag(damage, data.as_deref())
+    let mut decoded = crate::item_data::components_tag(damage, data.as_deref())
         .as_ref()
         .and_then(|c| c.get(id))
         .cloned()
-        .unwrap_or_else(|| want.clone())
+        .unwrap_or_else(|| want.clone());
+    // PotionContents.CODEC accepts a bare potion or a record. Only the holder
+    // uses the default namespace, never the record's literal custom name.
+    if id == "minecraft:potion_contents"
+        && let Some(horizon_core::nbt::Tag::String(potion)) = decoded.get_mut("potion")
+    {
+        *potion = full(&potion.to_string_lossy()).as_ref().into();
+    }
+    decoded
 }
 /// Whether a wanted component equals the stack's. A prototype keeps the numbers
 /// and defaults its data file wrote, so both sides are read before comparing.

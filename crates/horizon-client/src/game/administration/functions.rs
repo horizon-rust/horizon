@@ -139,8 +139,12 @@ impl TimerQueue {
 /// One successful server data reload, shared by every resident region.
 pub(super) type DataResources = Arc<[(ResourceSource, Option<PackFilter>)]>;
 
+type PredicateTags = HashMap<String, HashMap<String, std::collections::HashSet<String>>>;
+
 #[derive(Default)]
 pub(super) struct FnState {
+    /// Expanded fallback tags, including misses, for the current data pack selection.
+    pub(super) predicate_tags: std::sync::Mutex<PredicateTags>,
     pub store: DataStore,
     /// The `#minecraft:tick` functions, resolved once per store (`ServerFunctionManager`
     /// keeps `ticking` from the last reload): `None` until the first tick after the store was
@@ -185,6 +189,7 @@ impl FnState {
             return;
         }
         self.store.functions.clone_from(&from.store.functions);
+        self.predicate_tags = Default::default();
         self.store
             .function_tags
             .clone_from(&from.store.function_tags);
@@ -209,11 +214,13 @@ impl FnState {
         let next = Arc::clone(&current);
         drop(current);
         self.resources = next;
+        self.predicate_tags = Default::default();
         true
     }
     /// Installs a reloaded store; what was resolved from the old one is dropped.
     fn replace_store(&mut self, store: DataStore) {
         self.store = store;
+        self.predicate_tags = Default::default();
         self.ticking = None;
     }
     /// The functions of `#minecraft:tick`, resolved when first asked for after a reload.

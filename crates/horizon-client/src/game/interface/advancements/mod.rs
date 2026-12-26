@@ -462,11 +462,28 @@ impl adv::World for View<'_, '_> {
                 .is_some_and(|source| self.0.health_resources.damage.in_tag(source, tag)),
             // The registries only a predicate names (trims, attributes, enchantments):
             // read from the packs' files, as the commands do.
-            _ => self
-                .0
-                .tag_entries(registry, tag)
-                .iter()
-                .any(|member| adv::full(member) == id),
+            _ => {
+                let mut tags = self
+                    .0
+                    .fns
+                    .predicate_tags
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(members) = tags.get(registry).and_then(|tags| tags.get(tag)) {
+                    return members.contains(id);
+                }
+                let members: std::collections::HashSet<_> = self
+                    .0
+                    .tag_entries(registry, tag)
+                    .iter()
+                    .map(|member| adv::full(member).into_owned())
+                    .collect();
+                let found = members.contains(id);
+                tags.entry(registry.to_owned())
+                    .or_default()
+                    .insert(tag.to_owned(), members);
+                found
+            }
         }
     }
 }

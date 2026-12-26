@@ -861,6 +861,34 @@ fn item_predicates_test_books_fireworks_trims_and_containers() {
         assert!(!test(&yes, &stick), "a stick has no {kind}");
     }
 }
+#[test]
+fn potion_contents_only_normalizes_the_potion_holder() {
+    use serde_json::json;
+    let matches = |want, have| {
+        same_component(
+            "minecraft:potion_contents",
+            &crate::scoreboard::json_to_tag(&want),
+            &crate::scoreboard::json_to_tag(&have),
+        )
+    };
+    let swift = json!({"potion":"minecraft:swiftness"});
+    for want in [
+        json!("swiftness"),
+        json!("minecraft:swiftness"),
+        json!({"potion":"swiftness"}),
+    ] {
+        assert!(matches(want.clone(), swift.clone()));
+        assert!(matches(swift.clone(), want));
+    }
+    assert!(!matches(json!("poison"), swift.clone()));
+    let named = json!({"potion":"swiftness","custom_name":"swift"});
+    assert!(!matches(named.clone(), swift));
+    assert!(!matches(
+        named,
+        json!({"potion":"swiftness","custom_name":"minecraft:swift"})
+    ));
+}
+
 /// An unpatched rocket holds its item's default fireworks, whose numbers are as
 /// the data file wrote them; naming every field still equals them.
 #[test]

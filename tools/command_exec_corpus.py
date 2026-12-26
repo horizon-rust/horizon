@@ -3096,6 +3096,12 @@ def advancement_reward_fixtures(group_names):
                 'minecraft:container': {'items': {'contains': [nested]}}}}
             fixtures[f'h28906:box_{name}'] = {'criteria': {'held': {
                 'trigger': 'minecraft:inventory_changed', 'conditions': {'items': [box]}}}}
+        for name, potion in [('short', 'swiftness'), ('full', 'minecraft:swiftness'), ('wrong', 'poison')]:
+            nested = {'items': 'minecraft:potion', 'components': {'minecraft:potion_contents': potion}}
+            box = {'items': 'minecraft:shulker_box', 'predicates': {
+                'minecraft:container': {'items': {'contains': [nested]}}}}
+            fixtures[f'h28906:potion_{name}'] = {'criteria': {'held': {
+                'trigger': 'minecraft:inventory_changed', 'conditions': {'items': [box]}}}}
         fixtures['h12904:both'] = {'criteria': {'held': {'trigger': 'minecraft:inventory_changed',
             'conditions': {'items': [{'items': 'minecraft:iron_sword'}, {'items': 'minecraft:stone'}]}}}}
         fixtures['h12904:helmet'] = {'criteria': {'held': {'trigger': 'minecraft:inventory_changed',
@@ -7410,6 +7416,13 @@ def inventory_changed_components():
             cmd('/item replace entity @s hotbar.5 with shulker_box[container=[{slot:0,item:{id:"minecraft:iron_sword",'
                 'count:1,components:{"minecraft:max_damage":100,"minecraft:damage":5}}}]]', expect_result=1),
             {'op': 'tick', 'n': 2}, granted('h28906:box_worn', True), granted('h28906:box_new', False)]
+    # The potion inside the box uses the compound form. Both spellings of its ID must match.
+    for name in ('short', 'full', 'wrong'):
+        ops += setup('/advancement revoke @s only h28906:potion_' + name)
+    ops += [cmd('/item replace entity @s hotbar.5 with shulker_box[container=[{slot:0,item:{id:"minecraft:potion",'
+                'count:1,components:{"minecraft:potion_contents":{potion:"minecraft:swiftness"}}}}]]', expect_result=1),
+            {'op': 'tick', 'n': 2}, granted('h28906:potion_short', True), granted('h28906:potion_full', True),
+            granted('h28906:potion_wrong', False)]
     # A chest has no armor or offhand slots. The next player menu broadcast
     # sees both changes against the equipment held before opening the chest.
     ops += setup('/setblock 8 229 8 stone', '/tp @s 8.5 230 8.5 0 0', '/setblock 10 230 8 chest',
