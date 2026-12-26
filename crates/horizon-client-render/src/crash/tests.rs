@@ -544,34 +544,6 @@ fn a_dedicated_servers_report_names_its_server_thread_and_no_render_settings() {
 }
 
 #[test]
-fn graphics_loss_details_keep_the_driver_on_one_line() {
-    clear_detail("First graphics device loss");
-    clear_detail("Latest graphics device loss");
-    record_device_loss(
-        "Vulkan test GPU\nreport injection",
-        wgpu::DeviceLostReason::Unknown,
-        "driver message",
-    );
-    let detail = details()
-        .into_iter()
-        .find(|(key, _)| {
-            *key == "First graphics device loss" || *key == "Latest graphics device loss"
-        })
-        .map(|(_, value)| value);
-    assert_eq!(
-        detail.as_deref().map(|value| {
-            value
-                .split_once(' ')
-                .map(|(_, rest)| rest.to_owned())
-                .unwrap_or_default()
-        }),
-        Some("Vulkan test GPU report injection (Unknown: driver message)".to_owned())
-    );
-    clear_detail("First graphics device loss");
-    clear_detail("Latest graphics device loss");
-}
-
-#[test]
 fn stacks_start_at_the_panicking_frame() {
     let bt = format!(
         "   0: horizon_client::crash::panic_report\n             at {root}/src/crash.rs:296:16\n   1: std::panicking::panic_with_hook\n             at /rustc/abc/library/std/src/panicking.rs:823:13\n   2: core::panicking::panic_fmt\n             at /rustc/abc/library/core/src/panicking.rs:80:14\n   3: horizon_client::crash::debug_crash_tick\n             at {root}/src/crash.rs:359:9\n   4: winit::dispatch\n             at /home/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/winit-0.30.13/src/event_loop.rs:642:56\n   5: main\n",

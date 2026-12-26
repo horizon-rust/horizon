@@ -363,6 +363,15 @@ mod tests {
         super::device_loss(&lost, "Dx12 GPU", Unknown, "removed");
         super::device_loss(&lost, "Gl GPU", Destroyed, "shutdown");
         let details = crate::crash::system_details("client");
+        // Recording a loss latches the first loss for the process lifetime; keep the
+        // driver sanitization check in this same sequence rather than a competing test.
+        super::device_loss(
+            &lost,
+            "Vulkan test GPU\nreport injection",
+            Unknown,
+            "driver message",
+        );
+        let sanitized_details = crate::crash::system_details("client");
         crate::crash::clear_detail("First graphics device loss");
         crate::crash::clear_detail("Latest graphics device loss");
         assert!(
@@ -378,6 +387,22 @@ mod tests {
                 .any(|(key, value)| key == "Latest graphics device loss"
                     && value.contains("Dx12 GPU")
                     && value.contains("Unknown: removed"))
+        );
+        let latest = sanitized_details
+            .iter()
+            .find(|(key, _)| key == "Latest graphics device loss")
+            .and_then(|(_, value)| value.split_once(' ').map(|(_, rest)| rest));
+        assert_eq!(
+            latest,
+            Some("Vulkan test GPU report injection (Unknown: driver message)")
+        );
+        assert_eq!(
+            sanitized_details
+                .iter()
+                .find(|(key, _)| key == "First graphics device loss"),
+            details
+                .iter()
+                .find(|(key, _)| key == "First graphics device loss")
         );
     }
 
