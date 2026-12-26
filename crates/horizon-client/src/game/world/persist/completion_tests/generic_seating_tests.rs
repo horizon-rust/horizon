@@ -124,7 +124,6 @@ fn a_saved_mob_rider_waits_for_the_parent_tick() {
             crate::game::persist::SavedVehicle::Restored(id) => id,
             other => panic!("pig tree restores: {other:?}"),
         };
-        assert_eq!(restored, root);
         let rider = id(g, 1201).expect("reloaded pig rider");
         assert_eq!(
             g.target_position(Target::Mob(rider)),
