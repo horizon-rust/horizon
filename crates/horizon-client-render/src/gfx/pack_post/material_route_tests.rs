@@ -220,3 +220,117 @@ fn authored_material_programs_render_and_legacy_draws_stay_unsplit() {
         }
     }
 }
+
+/// The block outline comes toward the camera before the pack's transform, as in vanilla's
+/// rendertype_lines.vsh, so its whole width shows over the face it runs along: an upright edge 4
+/// pixels wide in a wall turned a little away. Level with the wall, the half on the near side of
+/// the edge would be behind it.
+#[test]
+fn a_packs_outline_shows_its_whole_width_over_the_face_it_lies_on() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+    const ATTRS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+    let layouts = [Some(wgpu::VertexBufferLayout {
+        array_stride: 12,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRS,
+    })];
+    let transformed =
+        "#version 120\nvarying vec4 c; void main(){gl_Position=ftransform(); c=gl_Color;}";
+    let coloured = "#version 120\nvarying vec4 c; void main(){gl_FragData[0]=c;}";
+    let files = vec![
+        ("final.vsh".into(), VERTEX.into()),
+        ("final.fsh".into(), "#version 120\nuniform sampler2D colortex0; varying vec2 uv; void main(){gl_FragColor=texture2D(colortex0,uv);}".into()),
+        ("gbuffers_terrain.vsh".into(), transformed.into()),
+        ("gbuffers_terrain.fsh".into(), coloured.into()),
+        ("gbuffers_basic.vsh".into(), transformed.into()),
+        ("gbuffers_basic.fsh".into(), coloured.into()),
+    ];
+    let color = gpu.texture(T::Rgba8Unorm);
+    let depth = gpu.texture(T::Depth32Float);
+    gpu.clear(&color, &depth, 0.);
+    let mut post = gpu.load(
+        files,
+        World {
+            atlas: None,
+            material_maps: None,
+            lightmap: color.clone(),
+            terrain: Some(Geometry {
+                buffers: &layouts,
+                table: None,
+                depth_write: true,
+                atlas: None,
+                material_maps: false,
+                ids: None,
+                cull: false,
+            }),
+            block_ids: &[],
+            sprite_rects: &[],
+            celestial: None,
+            gui_size: SIZE,
+            clouds: None,
+            weather: false,
+            hand: false,
+        },
+        horizon_shaders::GameInputs {
+            terrain: Some(horizon_shaders::GbuffersInputs {
+                declarations: "layout(location=0)in vec3 fixture_position;\n".into(),
+                body: "hz_Vertex=vec4(fixture_position,1.0);hz_Color=vec4(0.0,0.0,1.0,1.0);".into(),
+                ..Default::default()
+            }),
+            lines: Some(super::super::pack_lines::inputs()),
+            ..Default::default()
+        },
+    );
+    assert!(post.has_lines(), "{:?}", post.notes);
+    let buffer = |contents: &[u8]| {
+        use wgpu::util::DeviceExt;
+        gpu.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents,
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+    };
+    // Looking along +z at a wall 3 blocks away, a hundredth nearer a block to one side.
+    let wall = |x: f32, y: f32| [x, y, 3.0 + x * 0.01];
+    let corners = [
+        wall(-9., -9.),
+        wall(9., -9.),
+        wall(9., 9.),
+        wall(-9., -9.),
+        wall(9., 9.),
+        wall(-9., 9.),
+    ];
+    let vertices = buffer(bytemuck::cast_slice(&corners));
+    let red = f32::from_bits(0xffff_0000);
+    let ([ax, ay, az], [bx, by, bz]) = (wall(0., -9.), wall(0., 9.));
+    let edge = [ax, ay, az, bx, by, bz, red, 4.0];
+    post.set_lines(Some(Lines {
+        edges: buffer(bytemuck::cast_slice(&edge)),
+        count: 1,
+    }));
+    let hud = HudBatch::scratch(SIZE);
+    let frame = fixture_frame(&hud);
+    let pixels = gpu.render(
+        &mut post,
+        &color,
+        &depth,
+        &frame,
+        &mut |rp, list, _, _, _| {
+            if list == TerrainList::Solid {
+                rp.set_vertex_buffer(0, vertices.slice(..));
+                rp.draw(0..6, 0..1);
+            }
+        },
+    );
+    for row in pixels.chunks_exact(SIZE[0] as usize) {
+        let edge: String = row
+            .iter()
+            .map(|p| if p[0] > 128 { 'r' } else { 'b' })
+            .collect();
+        assert_eq!(edge, "bbbbbbrrrrbbbbbb");
+    }
+}
