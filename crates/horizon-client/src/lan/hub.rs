@@ -6320,7 +6320,9 @@ impl Hub {
         // client tick, so insta-mined drops fell further and further behind (#28642).
         // Only one START a turn, and no ABORT or STOP after it: the game breaks a one-hit
         // block in the player tick, from its one dig slot, so a second START or a stale
-        // ABORT handled before then would take the break away.
+        // ABORT handled before then would take the break away. And the other uses of a click
+        // (Minecraft.startUseItem tries one hand, then the other), unless a START comes before
+        // them: they need the block gone (#29184).
         loop {
             // What came with the player from another game is done first (`Guest::unhandled`): what is read
             // meanwhile would pile up behind it with its credit given back.
@@ -6349,7 +6351,10 @@ impl Hub {
                     && matches!(
                         self.guests[i].inbox.front(),
                         Some(InboxItem::Packet(
-                            S::PlayerAction(play::PlayerAction { action: 0, .. }),
+                            S::PlayerAction(play::PlayerAction { action: 0, .. })
+                                | S::UseItemOn(_)
+                                | S::UseItem(_)
+                                | S::Interact(_),
                             _
                         ))
                     ))
