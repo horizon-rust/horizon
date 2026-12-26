@@ -38,10 +38,7 @@ pub enum Msg {
     Playing(Option<u64>),
     OfficialPlayers(Option<u64>),
     Storage(Result<Box<crate::storage::Report>, String>),
-    Releases(Result<Vec<Release>, String>),
-    /// The release list as GitHub (or its mirror) answered it just now, never a kept copy: a
-    /// failed Stable download may be offered again.
-    ReleasesFromNetwork(Vec<Release>),
+    Releases(Result<ReleaseCatalog, String>),
     /// Home's Stable update moved on to this build, `nightly` having moved on since the offer.
     StableRetry(Release),
     Links(Links),

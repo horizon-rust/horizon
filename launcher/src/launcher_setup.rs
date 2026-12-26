@@ -651,14 +651,7 @@ impl Launcher {
         // A failed Stable download is offered again only after a list read from the network.
         let failed = self.stable_failed.is_some();
         std::thread::spawn(move || {
-            if let Some(list) = failed
-                .then(backend::releases_from_network)
-                .and_then(Result::ok)
-            {
-                let _ = tx.send(Msg::ReleasesFromNetwork(list));
-            }
-            // A failed Stable's read above was already the network's.
-            let updates = backend::releases_and_updates(fresh && !failed, |releases| {
+            let updates = backend::releases_and_updates(fresh || failed, |releases| {
                 if releases.is_ok() {
                     let _ = tx.send(Msg::Releases(releases));
                 }
@@ -816,7 +809,7 @@ impl Launcher {
         self.notes.clear();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Releases(backend::releases()));
+            let _ = tx.send(Msg::Releases(backend::release_catalog()));
         });
     }
 

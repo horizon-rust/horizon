@@ -84,23 +84,19 @@ impl Launcher {
                         self.perf.record_since("launcher.release_list_ms", checked);
                     }
                     let ok = r.is_ok();
-                    if let Ok(list) = &r {
-                        horizon_launcher::nightly::note_published(list);
+                    if let Ok(catalog) = &r {
+                        horizon_launcher::nightly::note_published(&catalog.builds);
+                        if catalog.source == backend::ReleaseSource::Network {
+                            self.stable_failed = None;
+                        }
                     }
-                    self.releases = r.map_or_else(Load::Failed, Load::Ready);
+                    self.releases =
+                        r.map_or_else(Load::Failed, |catalog| Load::Ready(catalog.builds));
                     if ok {
                         // Nightlies of one day are ordered by when they came out, known now, and
                         // installed builds name their Minecraft version where the list doesn't.
                         self.refresh_installed();
                     }
-                    self.notes.clear();
-                    self.stale_list = stale_list();
-                }
-                Msg::ReleasesFromNetwork(list) => {
-                    horizon_launcher::nightly::note_published(&list);
-                    self.stable_failed = None;
-                    self.releases = Load::Ready(list);
-                    self.refresh_installed();
                     self.notes.clear();
                     self.stale_list = stale_list();
                 }

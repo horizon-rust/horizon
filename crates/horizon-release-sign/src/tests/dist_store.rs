@@ -286,6 +286,7 @@ fn the_same_seq_with_other_bytes_is_refused_and_the_record_kept() {
     );
     let done = refresh(&dir, &anchor, &built_in(&[PRIMARY]), hosts.fetch()).unwrap();
     assert_eq!(title(&done.snapshot), "first");
+    assert_eq!(done.release_source, ReleaseSource::Stored);
     assert_eq!(
         done.snapshot.refused.len(),
         1,
