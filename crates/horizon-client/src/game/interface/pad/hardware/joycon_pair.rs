@@ -191,9 +191,48 @@ pub(super) fn merge(
     out
 }
 
+/// The sideways SDL rows assign the rail buttons to the bumpers and omit ZL/ZR.
+/// hid-nintendo still supplies the four upright buttons as Linux EV_KEY events.
+/// gilrs keeps their native codes in the state even for unmapped buttons.
+pub(super) fn shoulders(out: &mut PadState, half: Half, pressed: impl Iterator<Item = u32>) {
+    let (bumper, side, l_or_r, zl_or_zr) = match half {
+        Half::Left => (Button::LeftBumper, 0, 0x10136, 0x10138), // BTN_TL, BTN_TL2
+        Half::Right => (Button::RightBumper, 1, 0x10137, 0x10139), // BTN_TR, BTN_TR2
+    };
+    out.set(bumper, false);
+    out.triggers[side] = 0.0;
+    for code in pressed {
+        if code == l_or_r {
+            out.set(bumper, true);
+        } else if code == zl_or_zr {
+            out.triggers[side] = 1.0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_linux_shoulders_are_independent_of_the_side_rail_buttons() {
+        for (half, bumper, l, z, side) in [
+            (Half::Left, Button::LeftBumper, 0x10136, 0x10138, 0),
+            (Half::Right, Button::RightBumper, 0x10137, 0x10139, 1),
+        ] {
+            for pressed in [vec![l], vec![z], vec![l, z], vec![l ^ 1, z ^ 1]] {
+                let mut out = PadState::default();
+                out.set(bumper, true); // the sideways mapping picked up a rail button
+                shoulders(&mut out, half, pressed.iter().copied());
+                assert_eq!(out.held(bumper), pressed.contains(&l));
+                assert_eq!(
+                    out.triggers[side],
+                    if pressed.contains(&z) { 1.0 } else { 0.0 }
+                );
+                assert_eq!(out.triggers[1 - side], 0.0);
+            }
+        }
+    }
 
     #[test]
     fn identifies_left_and_right_joycons_only() {
