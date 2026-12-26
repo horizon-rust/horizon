@@ -152,9 +152,10 @@ impl MobMint {
             transfers: Default::default(),
         }
     }
-    /// `stacks` were the dying entity's own.
+    /// `stacks` were the dying entity's own. One with an ID is known as that by it.
     pub(super) fn moves(&self, stacks: &[ItemStack]) {
-        self.transfers.borrow_mut().extend_from_slice(stacks);
+        let untracked = stacks.iter().filter(|stack| !stack.stack_id.is_tracked());
+        self.transfers.borrow_mut().extend(untracked.cloned());
     }
     fn report(&self, game: &Game<'_>, stack: &mut ItemStack, pos: [f64; 3]) {
         let mut remaining = stack.count;

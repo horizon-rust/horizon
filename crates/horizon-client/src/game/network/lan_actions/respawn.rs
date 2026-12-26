@@ -403,7 +403,7 @@ impl Game<'_> {
             .clone()
             .filter(|_| !mod_api::__private::mods().is_empty());
         // The hit `living_death` hears with it, for the drops too.
-        let hit = blow
+        let hit = fatal
             .as_ref()
             .and_then(|(damage_type, _)| self.guest_death_hit(gi, damage_type));
         if dying && self.guest_death_canceled(gi, conn) {
@@ -736,7 +736,8 @@ impl Game<'_> {
                     .and_then(|c| c.player_credit(self.world.game_time));
                 let hurt = super::death_state::death_source(hit.as_deref(), damage_type, *causing);
                 let killer = credit.and_then(|credit| self.resolve_player_credit(credit));
-                loot = self.guest_death_loot(conn, id, &hurt, killer);
+                let projectile = hit.as_ref().and_then(|hit| hit.projectile);
+                loot = self.guest_death_loot(conn, id, &hurt, projectile, killer);
                 if !loot.is_empty() && self.provenance_on() {
                     let killer = self.provenance_player_actor(credit.map(|credit| credit.0));
                     dropping.mint = Some(crate::game::creatures::MobMint::new(killer));

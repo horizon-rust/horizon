@@ -112,13 +112,15 @@ impl Game<'_> {
         })
     }
     /// `LivingEntity.dropFromLootTable` for guest `conn`, who died as `entity` of `hurt`: what
-    /// `minecraft:entities/player` gives, an empty table that data packs fill. `killer` is the
-    /// player who hurt them last, `None` inside for the one in place.
+    /// `minecraft:entities/player` gives, an empty table that data packs fill. `projectile` is
+    /// the type of the one that hit them, gone by now. `killer` is the player who hurt them
+    /// last, `None` inside for the one in place.
     pub(in crate::game) fn guest_death_loot(
         &mut self,
         conn: u32,
         entity: i32,
         hurt: &HurtSource<'_>,
+        projectile: Option<&str>,
         killer: Option<Option<u32>>,
     ) -> Vec<ItemStack> {
         const TABLE: &str = "minecraft:entities/player";
@@ -128,8 +130,6 @@ impl Game<'_> {
             return Vec::new();
         }
         let source = self.blow_loot_entity(hurt.causing);
-        // A blow recorded without listeners names no projectile; its damage type does.
-        let projectile = horizon_client::advancements::recorded_projectile(hurt.damage_type);
         let direct = match projectile {
             Some(kind) => Some(LootEntity {
                 kind: kind.into(),
@@ -146,7 +146,7 @@ impl Game<'_> {
                 kind: hurt.damage_type.into(),
                 source,
                 direct,
-                is_direct: Some(projectile.is_none() && hurt.direct == hurt.causing),
+                is_direct: Some(hurt.direct == hurt.causing),
             }),
             luck: killer.map_or(0.0, |guest| self.player_luck_for(guest)),
             player: killer.map(|guest| self.killer_loot_entity(guest)),
@@ -179,7 +179,11 @@ impl Game<'_> {
         if !mod_api::__private::listened(mod_api::HookId::EnchantedEntityLoot) {
             return None;
         }
-        let (Target::Mob(_) | Target::Stand(_) | Target::Dragon(_) | Target::Guest(_)) = target
+        let (Target::Mob(_)
+        | Target::Stand(_)
+        | Target::Dragon(_)
+        | Target::Player
+        | Target::Guest(_)) = target
         else {
             return None;
         };
