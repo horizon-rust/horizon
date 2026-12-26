@@ -28,12 +28,12 @@ pub fn bred_animals(
     };
     let pair = |a, b| test("parent", Some(a)) && test("partner", Some(b));
     let [a, b] = parents;
-    player(c, me, w) && (pair(a, b) || pair(b, a)) && test("child", child)
+    test("child", child) && (pair(a, b) || pair(b, a)) && player(c, me, w)
 }
 /// `ChangeDimensionTrigger.TriggerInstance.matches`, on whole level ids.
 pub fn changed_dimension(c: &Value, me: &EntityView, from: &str, to: &str, w: &dyn World) -> bool {
     let is = |key: &str, id: &str| c[key].as_str().is_none_or(|want| full(want) == id);
-    player(c, me, w) && is("from", from) && is("to", to)
+    is("from", from) && is("to", to) && player(c, me, w)
 }
 /// `RecipeUnlockedTrigger.TriggerInstance.matches`, on a whole recipe id. The
 /// field is required: without it, or with a malformed entry, nothing matches.
@@ -60,5 +60,5 @@ pub fn used_on_block(
         tool,
         block_pos: Some(pos),
     };
-    player(c, me, w) && conditions(&c["location"], &location, w)
+    conditions(&c["location"], &location, w) && player(c, me, w)
 }

@@ -3103,6 +3103,18 @@ def advancement_reward_fixtures(group_names):
                                  'ingredients': [{'items': 'minecraft:' + item, 'count': 1} for item in items]}}}}
                          for name, items in [('both', ['blue_dye', 'gunpowder']), ('absent', ['diamond']),
                                              ('twice', ['gunpowder', 'gunpowder'])]})
+    if 'advancement player conditions' in group_names:
+        def entity_test(predicate):
+            return {'type': 'minecraft:entity_properties', 'entity': 'this', 'predicate': predicate}
+        for trigger in ('placed_block', 'item_used_on_block', 'recipe_unlocked'):
+            for kind in ('player', 'pig'):
+                conditions = {'player': entity_test({'minecraft:entity_type': 'minecraft:' + kind})}
+                if trigger == 'recipe_unlocked':
+                    conditions['recipes'] = ['minecraft:stick'] if kind == 'player' else 'minecraft:stick'
+                else:
+                    conditions['location'] = entity_test({'minecraft:distance': {'horizontal': {'min': 1.9}}})
+                fixtures[f'h28916:{trigger}_{kind}'] = {'criteria': {'event': {
+                    'trigger': 'minecraft:' + trigger, 'conditions': conditions}}}
     if 'advancement reward functions' in group_names:
         def advancement(function=None):
             value = {'criteria': {'never': {'trigger': 'minecraft:impossible'}}}
@@ -7408,6 +7420,25 @@ def inventory_changed_components():
     return ops + setup('/clear @s')
 
 
+def advancement_player_conditions():
+    """Both the placed block and the clicked campfire are two blocks from the player (#28916)."""
+    ops = setup('/gamemode creative', '/clear @s', '/fill 8 229 8 10 229 8 stone',
+                '/setblock 10 230 8 air', '/tp @s 8.5 230 8.5 0 0', '/recipe take @s minecraft:stick')
+    for trigger in ('recipe_unlocked', 'placed_block', 'item_used_on_block'):
+        for kind in ('player', 'pig'):
+            ops += setup(f'/advancement revoke @s only h28916:{trigger}_{kind}')
+        if trigger == 'recipe_unlocked':
+            ops += [cmd('/recipe give @s minecraft:stick', expect_result=1)]
+        else:
+            place = trigger == 'placed_block'
+            ops += setup('/item replace entity @s weapon.mainhand with ' + ('campfire' if place else 'beef'))
+            ops += [{'op': 'use_block', 'pos': [10, 229 if place else 230, 8], 'face': 1},
+                    cmd('/execute if block 10 230 8 campfire', expect_result=1)]
+        for kind, sign in [('player', 'if'), ('pig', 'unless')]:
+            ops += [cmd(f'/execute {sign} entity @s[advancements={{h28916:{trigger}_{kind}=true}}]', expect_result=1)]
+    return ops + setup('/clear @s', '/fill 8 229 8 10 230 8 air', '/recipe take @s minecraft:stick')
+
+
 def advancement_reward_functions():
     """Function-only impossible advancements isolate reward dispatch from triggers and XP/loot."""
     ops = setup('/forceload add 0 0 15 15', '/setblock 8 229 8 stone',
@@ -9469,6 +9500,7 @@ def groups():
         ('mob team command names', mob_team_command_names()),
         ('bell server glow', bell_server_glow()),
         ('advancement reward functions', advancement_reward_functions()),
+        ('advancement player conditions', advancement_player_conditions()),
         ('projectile nbt predicates', projectile_nbt_predicates()),
         ('inventory changed components', inventory_changed_components()),
         ('named weather predicates', named_weather_predicates()),
