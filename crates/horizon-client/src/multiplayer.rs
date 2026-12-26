@@ -88,11 +88,13 @@ fn player_list(players: &serde_json::Value, online: i64) -> Vec<Text> {
     lines
 }
 type Pings = Arc<Mutex<HashMap<String, Ping>>>;
-/// A saved server being dragged: where it is now, and whether it moved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A saved server being dragged: where it is now, and the list state before it moved.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Held {
     row: usize,
     moved: bool,
+    previous_servers: Vec<ServerEntry>,
+    previous_selected: Option<usize>,
 }
 /// Server icons by address as 64x64 RGBA (FaviconTexture), from servers.dat
 /// and then from each ping's favicon.
@@ -2045,6 +2047,8 @@ impl Screen {
                         *held = Some(Held {
                             row: k,
                             moved: false,
+                            previous_servers: servers.clone(),
+                            previous_selected: *selected,
                         });
                     }
                 }
@@ -2280,10 +2284,8 @@ impl Screen {
             {
                 let server = servers.remove(held.row);
                 servers.insert(to, server);
-                *held = Held {
-                    row: to,
-                    moved: true,
-                };
+                held.row = to;
+                held.moved = true;
                 *selected = Some(to);
             }
         }
@@ -2293,6 +2295,7 @@ impl Screen {
     pub fn release(&mut self, saves: &Path) {
         if let Self::List {
             servers,
+            selected,
             scroll,
             held,
             save_error,
@@ -2300,8 +2303,14 @@ impl Screen {
         } = self
         {
             scroll.release();
-            if held.take().is_some_and(|h| h.moved) {
-                *save_error = !save_servers(&servers_file(saves), servers);
+            if let Some(held) = held.take().filter(|h| h.moved) {
+                if !save_servers(&servers_file(saves), servers) {
+                    *servers = held.previous_servers;
+                    *selected = held.previous_selected;
+                    *save_error = true;
+                } else {
+                    *save_error = false;
+                }
             }
         }
     }
@@ -3370,6 +3379,36 @@ mod tests {
             _ => panic!("Enter did not join the second server"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_drag_restores_the_order_and_selection_from_before_the_drag() {
+        let (_dir, saves, _file) = server_list_with_save_error();
+        let mut screen = Screen::list(&saves);
+        let size = (427.0, 240.0);
+        let row = |i: f32| 37.0 + 10.0 + i * ROW_HEIGHT;
+        let order = |screen: &Screen| match screen {
+            Screen::List {
+                servers,
+                selected,
+                save_error,
+                ..
+            } => (
+                servers.iter().map(|s| s.name.clone()).collect::<String>(),
+                *selected,
+                *save_error,
+            ),
+            _ => unreachable!(),
+        };
+        assert_eq!(order(&screen), ("ab".into(), None, true));
+        assert!(matches!(
+            screen.click(None, 130.0, row(0.0), size, &saves),
+            Outcome::None
+        ));
+        screen.drag(row(1.0), size);
+        assert_eq!(order(&screen), ("ba".into(), Some(1), true));
+        screen.release(&saves);
+        assert_eq!(order(&screen), ("ab".into(), Some(0), true));
     }
 
     #[test]
