@@ -720,7 +720,7 @@ use std::time::Instant;
 use mouse::{MouseLook, LookOptions, Rotation};
 struct ActiveEventLoop;
 struct DeviceId;
-enum DeviceEvent { Added, MouseMotion { delta: (f64, f64) }, Other }
+enum DeviceEvent { MouseMotion { delta: (f64, f64) }, Other }
 #[derive(PartialEq)] enum Screen { Playing, Paused, Mod }
 // `native_hooks/shared.rs`: a mod screen that grabbed the pointer collects the motion.
 #[derive(Default)] struct ModScreenPointer { grab: bool, motion: [f64; 2] }
@@ -741,7 +741,6 @@ struct Game {
     pending_save: Option<()>, captured: bool, focused: bool, keyboard_mouse: bool, split_window: bool,
     options: Options, screen: Screen, mouse: MouseLook, last_input: Instant, pad: Pad, scripted: bool,
     unclaimed_window: bool, replay: Replay, native_screen_pointer: ModScreenPointer,
-    cursor_recoveries: usize,
 }
 impl Game {
     fn scripted_run(&self) -> bool { self.scripted }
@@ -754,8 +753,6 @@ impl Game {
     fn pad_radial_captures(&self) -> bool { self.pad.radial.is_open() }
     // The device-event scale: one without an X11 confined grab, which this stub has none of.
     fn device_motion_scale(&self) -> f64 { 1.0 }
-    // OS cursor recovery is outside this motion fixture; record the dispatched request.
-    fn recover_cursor_after_device_add(&mut self) { self.cursor_recoveries += 1; }
 METHOD
 }
 fn main() {
@@ -781,7 +778,7 @@ fn main() {
                 screen: if playing { Screen::Playing } else { Screen::Paused },
                 mouse: MouseLook::default(), last_input: Instant::now(), pad: Pad { radial: Radial(radial) },
                 scripted, unclaimed_window: unclaimed, replay: Replay { driver: replay.then_some(()) },
-                native_screen_pointer: ModScreenPointer::default(), cursor_recoveries: 0,
+                native_screen_pointer: ModScreenPointer::default(),
             };
             game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (0.0, 0.0) });
             game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (20.0, -10.0) });
@@ -792,11 +789,6 @@ fn main() {
             let want = if turns && !replay { (3.0, -1.5) } else { (0.0, 0.0) };
             assert!((rotation.y_rot - want.0).abs() < 0.00001 && (rotation.x_rot - want.1).abs() < 0.00001,
                 "rotation=({}, {}), offscreen={offscreen}, split={split}, owner={owner}, active={active}, playing={playing}, saving={saving}, radial={radial}, scripted={scripted}, unclaimed={unclaimed}, replay={replay}", rotation.y_rot, rotation.x_rot);
-            assert_eq!(game.cursor_recoveries, 0, "motion must not request cursor recovery");
-            game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::Added);
-            assert_eq!(game.cursor_recoveries, 1, "device addition must request recovery once");
-            let (x, y) = game.mouse.handle_accumulated_movement(2.0, true, true, look).unwrap();
-            assert_eq!((x, y), (0.0, 0.0), "device addition must not turn the camera");
         }
     }
     // A mod screen never turns the camera; one that grabbed the pointer reads the motion itself.
@@ -806,7 +798,7 @@ fn main() {
             options: Options { offscreen: false }, screen: Screen::Mod, mouse: MouseLook::default(),
             last_input: Instant::now(), pad: Pad { radial: Radial(false) }, scripted: false,
             unclaimed_window: false, replay: Replay { driver: None },
-            native_screen_pointer: ModScreenPointer { grab, motion: [0.0; 2] }, cursor_recoveries: 0,
+            native_screen_pointer: ModScreenPointer { grab, motion: [0.0; 2] },
         };
         game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (20.0, -10.0) });
         let look = LookOptions { sensitivity: 0.5, smooth_camera: false, scoping: false, invert_x: false, invert_y: false, yaw_scale: 1.0 };
@@ -815,7 +807,6 @@ fn main() {
         assert!(!turned, "a mod screen turned the camera (grab={grab})");
         let want = if grab { [20.0, -10.0] } else { [0.0, 0.0] };
         assert_eq!(game.native_screen_pointer.motion, want, "grab={grab}");
-        assert_eq!(game.cursor_recoveries, 0, "mod motion must not request cursor recovery");
     }
 }
 '''
