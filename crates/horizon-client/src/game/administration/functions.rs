@@ -182,7 +182,7 @@ pub(super) struct FnState {
 }
 impl FnState {
     /// Raw data-pack files from the active snapshot.
-    fn data_files(&self) -> &DataFiles {
+    pub(super) fn data_files(&self) -> &DataFiles {
         &self.files
     }
     /// A region's game takes what the server's game loaded from the world's packs: the functions, their tags, the
