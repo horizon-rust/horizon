@@ -358,6 +358,7 @@ impl Game<'_> {
         }
         if !self.internal_grab() {
             self.apply_native_cursor(window);
+            window.set_cursor_visible(!self.captured);
         }
     }
     /// `GLFW.glfwSetCursorPos` from a mod's screen (`ClientHost::set_pointer`; Create's
@@ -615,6 +616,7 @@ impl Game<'_> {
             };
             self.captured = self.capture_mode.is_some();
             self.apply_native_cursor(window);
+            window.set_cursor_visible(!self.captured);
         }
     }
     /// `GuiGraphicsExtractor.applyCursor` -> `Window.selectCursor` at the end
@@ -634,22 +636,20 @@ impl Game<'_> {
             return;
         }
         self.cursor_icon = effective;
-        if !self.internal_grab() && let Some(window) = self.window.clone() {
+        if !self.internal_grab() && !self.captured && let Some(window) = self.window.clone() {
             self.apply_native_cursor(&window);
         }
     }
 
-    fn apply_native_cursor(&self, window: &Window) {
+    pub(super) fn apply_native_cursor(&self, window: &Window) {
         match native_cursor(self.captured, self.cursor_icon) {
             NativeCursor::Hidden => {
                 if let Some(cursor) = &self.hidden_cursor {
                     window.set_cursor(cursor.clone());
                 }
-                window.set_cursor_visible(false);
             }
             NativeCursor::Screen(cursor) => {
                 window.set_cursor(cursor_icon(cursor));
-                window.set_cursor_visible(true);
             }
         }
     }
@@ -885,6 +885,18 @@ mod tests {
         use horizon_client::widgets::Cursor;
 
         assert_eq!(native_cursor(true, Cursor::PointingHand), NativeCursor::Hidden);
+        assert_eq!(
+            native_cursor(false, Cursor::PointingHand),
+            NativeCursor::Screen(Cursor::PointingHand)
+        );
+    }
+
+    #[test]
+    fn a_controller_hidden_pointer_stays_hidden_when_its_icon_changes() {
+        use horizon_client::widgets::Cursor;
+
+        // `pad_show_os_pointer(false)` owns visibility. Icon selection must not change it.
+        assert_eq!(native_cursor(false, Cursor::Arrow), NativeCursor::Screen(Cursor::Arrow));
         assert_eq!(
             native_cursor(false, Cursor::PointingHand),
             NativeCursor::Screen(Cursor::PointingHand)
