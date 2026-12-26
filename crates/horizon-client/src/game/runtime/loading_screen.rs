@@ -822,15 +822,17 @@ pub(super) fn missing_resources(
         });
         return Some(format!(
             "Horizon's prepared game files are missing: no horizon-resources.json in {}\n\
-             {launcher}horizon-prepare --prepare, or pass --resources <folder>",
+             {launcher}{}, or pass --resources <folder>",
             shown.display(),
+            horizon_protocol::registry::PREPARE_COMMAND,
         ));
     }
     damaged_prepared(root).map(|problem| {
         format!(
             "Horizon's prepared game files are damaged: {problem} in {}\n\
-             Prepare them again with the launcher, or: horizon-prepare --prepare",
-            shown.display()
+             Prepare them again with the launcher, or: {}",
+            shown.display(),
+            horizon_protocol::registry::PREPARE_COMMAND,
         )
     })
 }
@@ -853,9 +855,6 @@ pub(super) fn damaged_prepared(root: &std::path::Path) -> Option<String> {
     for entry in std::fs::read_dir(root).ok()?.flatten() {
         let path = entry.path();
         if path.extension() != Some(std::ffi::OsStr::new("json")) {
-            continue;
-        }
-        if path.file_name() == Some(std::ffi::OsStr::new("commands.json")) {
             continue;
         }
         if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == 0) {

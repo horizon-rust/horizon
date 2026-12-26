@@ -1625,7 +1625,7 @@ pub fn unprepare(tag: &str) -> Result<(), String> {
 /// prepared resources are missing, damaged or from another version: every such refusal of the
 /// game names the preparer, which the launcher runs itself.
 pub fn crash_needs_prepare(summary: &str) -> bool {
-    summary.contains("horizon-prepare")
+    summary.contains(horizon_platform::protocol::PREPARE_COMMAND)
 }
 
 /// Drops what [`is_prepared`] remembers: a preparation, install or removal changed the disk.
@@ -1653,7 +1653,6 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     entries.flatten().all(|entry| {
         let path = entry.path();
         path.extension() != Some(std::ffi::OsStr::new("json"))
-            || path.file_name() == Some(std::ffi::OsStr::new("commands.json"))
             || fs::metadata(&path).is_ok_and(|meta| meta.len() > 0)
     })
 }
@@ -2345,7 +2344,7 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
     for name in wanting() {
         let Some(from) = sources.iter().map(|s| s.join(name)).find(|p| parses(p)) else {
             complete = false;
-            if damaged(&to.join(name)) {
+            if damaged(&to.join(name)) && name != "commands.json" {
                 remove_damaged_report(&to, &reports(&target), name);
             }
             continue;
@@ -2361,7 +2360,7 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
         });
         if copied.is_err() {
             let _ = fs::remove_file(&partial);
-            if damaged(&to.join(name)) {
+            if damaged(&to.join(name)) && name != "commands.json" {
                 let _ = fs::write(to.join(REPORT_DAMAGED), "");
             }
             complete = false;
@@ -8904,6 +8903,13 @@ pub fn {f}("
         for name in REQUIRED_RUNTIME_REPORTS {
             fs::write(dir.join(name), "{}").unwrap();
         }
+        assert!(prepared_at(&dir));
+
+        // A missing command report is accepted so an older installation can be repaired from a
+        // matching source, while a killed export that left an empty one needs preparation again.
+        fs::write(dir.join("commands.json"), "").unwrap();
+        assert!(!prepared_at(&dir), "an empty command report is not prepared");
+        fs::write(dir.join("commands.json"), "{}\n").unwrap();
         assert!(prepared_at(&dir));
 
         // A killed export left the biggest table empty: Play must prepare

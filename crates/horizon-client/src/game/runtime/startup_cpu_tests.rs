@@ -30,6 +30,12 @@ fn a_folder_without_prepared_files_is_named_before_loading() {
     // LAN's command loader treats an absent report as no built-in command tree.
     assert_eq!(missing_resources(&root, None), None);
 
+    std::fs::write(root.join("commands.json"), "").unwrap();
+    let damaged = missing_resources(&root, None).expect("an empty command report is damaged");
+    assert!(damaged.contains("commands.json"), "{damaged}");
+    assert!(damaged.contains("horizon-prepare --prepare"), "{damaged}");
+    std::fs::remove_file(root.join("commands.json")).unwrap();
+
     // Development checkouts keep the report in the data generator's output beside the prepared
     // folder. The same lookup is valid for a prepared folder copied from that checkout.
     let checkout = root.join("checkout");

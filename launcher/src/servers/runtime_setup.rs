@@ -160,7 +160,12 @@ fn validate_host_source(versions: &Path, tag: &str) -> Result<(PathBuf, String),
     let source_tag = source
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("{tag}: the prepared resource source has no version name"))?;
+        .ok_or_else(|| {
+            trf(
+                "{tag}: the prepared resource source has no version name",
+                &[("tag", tag)],
+            )
+        })?;
     backend::complete_reports_in(versions, source_tag);
     if !backend::prepared_at(&source.join(".local/horizon-client").join(&game_version)) {
         return Err(trf(

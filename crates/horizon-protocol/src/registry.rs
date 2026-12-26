@@ -42,6 +42,9 @@ impl Ids {
 pub struct Builtin {
     pub registries: HashMap<String, Ids>,
 }
+
+/// The repair command shown when prepared resources are incomplete.
+pub const PREPARE_COMMAND: &str = "horizon-prepare --prepare";
 /// The names of both kinds of registry a connection knows: the built-in ones
 /// first (as a hub's `SyncData::id` does), then those the server synced.
 pub struct SyncedNames<'a> {
@@ -162,7 +165,9 @@ impl Builtin {
     pub fn require(resources: &Path) -> Result<std::path::PathBuf> {
         Self::find(resources).ok_or_else(|| {
             Error::new(
-                "registries.json is missing from prepared resources. Prepare again in the launcher, then try again.",
+                format!(
+                    "registries.json is missing from prepared resources. Prepare again in the launcher, then run {PREPARE_COMMAND}."
+                ),
             )
         })
     }
