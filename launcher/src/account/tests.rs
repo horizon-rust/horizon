@@ -4186,16 +4186,10 @@ fn not_tls() -> u16 {
     answering(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
 }
 
-/// Reserve a loopback port without listening. Holding an outgoing connection instead
-/// lets Linux reuse its source port for another peer, including a connection to itself.
+/// A loopback port nothing listens on. Holding one instead doesn't work everywhere: macOS drops connections
+/// to a socket that is only bound, and Linux can give a held connection's port to another peer.
 fn refused_port() -> u16 {
-    static HELD: OnceLock<tokio::net::TcpSocket> = OnceLock::new();
-    let socket = HELD.get_or_init(|| {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
-        socket
-    });
-    socket.local_addr().unwrap().port()
+    1
 }
 
 /// What a secret looks like in the log: as text, or as the decimal bytes ureq prints a cut-off
