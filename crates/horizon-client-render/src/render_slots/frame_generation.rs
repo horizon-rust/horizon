@@ -10,7 +10,8 @@
 //! The player's own Frame Generation setting does not matter to the mod's frames, and applies
 //! as before where the mod asks for none. Nothing is asked where nothing can be made between
 //! two frames: the title screen, a menu that blurs the world, a `shaders/` pack's own post
-//! passes, HDR output, and a world bent by a mod (`Frame::world_warp`).
+//! passes, HDR output, and a world bent by a mod (`Frame::world_warp`). Nor is it after the made
+//! frames had no video memory, until the window's surface is configured again.
 
 use std::sync::OnceLock;
 

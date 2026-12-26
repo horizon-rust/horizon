@@ -6913,6 +6913,7 @@ impl Renderer {
         self.remake_depth();
         // Effects that had no room try again at the new size (#13624).
         self.frame_gen.no_room = false;
+        self.frame_gen.mod_no_room = false;
         if let Some(oit) = &mut self.oit {
             oit.no_room = false;
         }
@@ -8404,7 +8405,7 @@ impl Renderer {
         // the title screen.
         let fg = !frame.gui_only
             && self.frame_export.is_none()
-            && !(self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room)
+            && !(self.frame_gen.paused || self.frame_gen.refused)
             // Without HDR, the frame is the surface's format, except a native pack's float
             // frame, which draws through a readback stand-in.
             && (self.hdr.as_ref()).map_or(
@@ -8424,7 +8425,8 @@ impl Renderer {
         let config = self.surface_config();
         let mod_can = fg && self.hdr.is_none() && frame.world_warp.is_none();
         let by_mod = self.frame_gen.ask_mod(&self.device, &config, mod_can) > 0;
-        let fg = fg && (by_mod || self.frame_gen.on && self.frame_gen.supported);
+        let own = self.frame_gen.on && self.frame_gen.supported && !self.frame_gen.no_room;
+        let fg = fg && (by_mod || own);
         // Why frame generation stayed off while the player asked for it, once per
         // condition change: a wrong-looking refusal is otherwise invisible.
         if !fg && self.frame_gen.on && self.frame_export.is_none() && !frame.title {
@@ -8470,14 +8472,19 @@ impl Renderer {
         let queued = self.queue.take_waited();
         let acquire = Instant::now();
         // Its frames and world target are made here, before the frame is drawn: without the room
-        // for them (#13624) frame generation is off until the surface is configured again.
+        // for them (#13624) whoever makes them is off until the surface is configured again.
         let fg_frames = if fg {
             // The world target takes the frame's format: a pack's output pass draws
             // its composed picture onto it directly, and the engine's resolve does
             // the same without a pack.
             let format = self.output.frame.format;
             let (device, frame_gen) = (&self.device, &mut self.frame_gen);
-            let made = frame_targets::made(device, frame_targets::Kind::FrameGeneration, || {
+            let kind = if by_mod {
+                frame_targets::Kind::ModFrameGeneration
+            } else {
+                frame_targets::Kind::FrameGeneration
+            };
+            let made = frame_targets::made(device, kind, || {
                 let frames = frame_gen.frames(
                     device,
                     &self.queue,

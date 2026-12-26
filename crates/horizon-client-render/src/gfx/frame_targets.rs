@@ -23,6 +23,7 @@ pub(crate) enum Kind {
     Transparency,
     Visibility,
     FrameGeneration,
+    ModFrameGeneration,
     ShadowDraws,
     Buffers,
     SceneDepth,
@@ -42,6 +43,9 @@ impl Kind {
             Kind::Transparency => "Improved Transparency is off until the window's size changes",
             Kind::Visibility => "solid terrain draws without the visibility buffer",
             Kind::FrameGeneration => "frame generation is off until the window's size changes",
+            Kind::ModFrameGeneration => {
+                "a mod's frame generation is off until the window's size changes"
+            }
             Kind::ShadowDraws => {
                 "a shader pack's shadow map takes its solid terrain from the flat list until there \
                  is room for its indirect draws"

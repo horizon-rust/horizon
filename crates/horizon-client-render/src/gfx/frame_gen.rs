@@ -80,9 +80,11 @@ pub struct FrameGen {
     /// the new size: the present thread's copy would overrun, a validation error that is
     /// fatal there. Frame generation stays off until the next attempt (`stop_to_configure`).
     pub refused: bool,
-    /// Its frames or targets had no room (#13624): off until the surface is configured again
-    /// (`stop_to_configure`).
+    /// Horizon's own frames or targets had no room (#13624): off until the surface is
+    /// configured again (`stop_to_configure`).
     pub no_room: bool,
+    /// The same of a mod's frames: it is not asked for any, and Horizon's own may be made.
+    pub mod_no_room: bool,
     gpu: Option<Gpu>,
     presenter: Option<Presenter>,
     /// How many frames a mod makes before this one; 0 where Horizon makes its own, or none.
@@ -178,6 +180,7 @@ impl FrameGen {
             paused: false,
             refused: false,
             no_room: false,
+            mod_no_room: false,
             gpu: None,
             presenter: None,
             by_mod: 0,
@@ -199,18 +202,23 @@ impl FrameGen {
     pub fn stop_to_configure(&mut self) {
         self.refused = false;
         self.no_room = false;
+        self.mod_no_room = false;
         self.stop();
     }
 
-    /// There was no room for its frames or targets: stopped, nothing it made is kept, and it
-    /// is off until the surface is configured again.
+    /// There was no room for its frames or targets: stopped, nothing it made is kept, and
+    /// whoever was making them, a mod or Horizon, is off until the surface is configured again.
     pub(super) fn out_of_room(&mut self) {
+        if self.by_mod() {
+            self.mod_no_room = true;
+        } else {
+            self.no_room = true;
+        }
         self.stop();
         self.gpu = None;
         self.offscreen = None;
         self.mod_world = None;
         self.motion = None;
-        self.no_room = true;
     }
 
     /// Ends frame generation's frames and present thread: before the surface is
@@ -310,7 +318,7 @@ impl FrameGen {
         can: bool,
     ) -> u32 {
         let before = self.by_mod();
-        self.by_mod = match slot::listener().filter(|_| can) {
+        self.by_mod = match slot::listener().filter(|_| can && !self.mod_no_room) {
             Some(generator) => {
                 let size = [config.width, config.height];
                 let format = config.format.remove_srgb_suffix();
@@ -1157,6 +1165,22 @@ mod tests {
         Vertex {
             pos: pos.into(),
             ..bytemuck::Zeroable::zeroed()
+        }
+    }
+
+    /// A mod whose frames had no room leaves Horizon's own free to be made, and the other way
+    /// round; both may try again once the surface is configured.
+    #[test]
+    fn no_room_stops_only_who_was_making_frames() {
+        for by_mod in [2, 0] {
+            let mut frame_gen = FrameGen::new(true);
+            frame_gen.by_mod = by_mod;
+            frame_gen.out_of_room();
+            assert_eq!(frame_gen.mod_no_room, by_mod > 0);
+            assert_eq!(frame_gen.no_room, by_mod == 0);
+            assert!(!frame_gen.by_mod());
+            frame_gen.stop_to_configure();
+            assert!(!frame_gen.mod_no_room && !frame_gen.no_room);
         }
     }
 

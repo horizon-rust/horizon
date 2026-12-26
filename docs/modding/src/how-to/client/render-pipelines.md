@@ -466,7 +466,9 @@ functions of `mod_render::render`, both or neither:
 - `native_frame_generation` runs once the frame is drawn, hand and HUD included. It writes every one of
   `NativeFrameGeneration::made`, in the order they are shown, then calls `mark_handled()`.
 
-Where a mod asks for frames, Horizon's own generator neither runs nor allocates anything.
+Where a mod asks for frames, Horizon's own generator neither runs nor allocates anything. Without the
+video memory for them, the mod is not asked again until the window's size or output changes, and the
+player's own setting applies meanwhile.
 
 | `NativeFrameGeneration` | |
 | --- | --- |
