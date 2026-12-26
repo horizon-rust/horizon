@@ -885,7 +885,7 @@ pub mod pack_uniforms;
 mod pack_visibility;
 mod pack_weather;
 mod pass_timing_api;
-mod prepass_tune;
+mod tune;
 use pass_timing_api::{after_culling_pass, pixel_count, world_pass_after_culling};
 mod not_drawn;
 pub use not_drawn::NotDrawn;
@@ -5662,10 +5662,11 @@ impl Renderer {
         // (`mesher::packed`): only the origins stay a vertex buffer, at slot 1.
         // Quad culling's passes are made with the renderer, not by the first frame that culls:
         // compiling them then would be a hitch.
-        let quad_hiz = cull
-            .as_ref()
-            .and_then(cull::Cull::hiz_read_layout)
-            .filter(|_| quad_cull::wanted(&adapter.get_info(), &device));
+        let quad_hiz = cull.as_ref().and_then(cull::Cull::hiz_read_layout).zip(
+            quad_cull::wanted(&adapter.get_info(), &device)
+                // Measured needs the GPU's times; without them nothing changes.
+                .filter(|&mode| mode == quad_cull::Mode::Always || gpu_timer.is_some()),
+        );
         let (solid, solid_opaque, solid_cutout, solid_mirror, flipped, quad_cull) = match &flat {
             Some(f) => {
                 let pulled_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -5706,8 +5707,8 @@ impl Renderer {
                     );
                     let flipped =
                         section("Terrain solid (flipped)", "vs_section", "fs_solid", front);
-                    let quad_cull = quad_hiz.and_then(|hiz| {
-                        quad_cull::QuadCull::new(&device, &terrain_shader(), hiz)
+                    let quad_cull = quad_hiz.and_then(|(hiz, mode)| {
+                        quad_cull::QuadCull::new(&device, &terrain_shader(), hiz, mode)
                     });
                 }
                 (
@@ -9473,14 +9474,28 @@ impl Renderer {
         );
         // Where quads are culled one by one, every frame culls: they hide far more than
         // whole sections do.
-        let quads_wanted = self.quad_cull.as_ref().is_some_and(|q| q.gate.on())
-            && !self.drew_flat
+        let quads_able = !self.drew_flat
             && self.visbuf.is_none()
             && mirror_plane.is_none()
             && (self.external.as_deref())
                 .filter(|_| !frame.title)
                 .and_then(|n| n.terrain_layers())
                 .is_none();
+        if let Some(quads) = &mut self.quad_cull {
+            quads.begin_frame();
+        }
+        let quads_key = tune::Key {
+            // The last frame's render size.
+            pixels: {
+                let [width, height] = self
+                    .world_post
+                    .size()
+                    .unwrap_or([self.config.width, self.config.height]);
+                width as f32 * height as f32
+            },
+            sections: self.sections.len() as f32,
+            msaa: false,
+        };
         let mut cull = self
             .cull
             .as_mut()
@@ -9501,7 +9516,10 @@ impl Renderer {
                     && visible.len() >= c.min_sections
             })
             .and_then(|cull| {
-                let always = quads_wanted && cull.hiz_read_layout().is_some();
+                let always = quads_able
+                    && cull.hiz_read_layout().is_some()
+                    && (self.quad_cull.as_mut())
+                        .is_some_and(|q| q.wants(quads_key, Instant::now()));
                 cull.begin(&self.device, always).then_some(cull)
             });
         self.phase2_draws.clear();
@@ -11525,15 +11543,23 @@ impl Renderer {
             }
         }
         laps.lap("r_mirror");
-        // A pack's solid terrain may draw with or without its depth pre-pass, whichever its
-        // frames' GPU times favour (`prepass_tune`). Without timestamps it keeps the pre-pass.
-        if let (Some(native), Some(timer)) = (&mut self.external, &mut self.gpu_timer) {
+        // A pack's solid terrain may draw with or without its depth pre-pass, and an integrated
+        // GPU's frames with or without per-quad culling, whichever their GPU times favour
+        // (`tune`). Without timestamps a pack keeps the pre-pass, and quads go unculled there.
+        if let Some(timer) = &mut self.gpu_timer {
             for (mark, ms) in timer.marked.drain(..) {
-                native.prepass_sample(mark, ms);
+                if let Some(native) = &mut self.external {
+                    native.prepass_sample(mark, ms);
+                }
+                if let Some(quads) = &mut self.quad_cull {
+                    quads.sample(mark, ms);
+                }
             }
-            if !frame.title {
+            if let Some(native) = &mut self.external
+                && !frame.title
+            {
                 let size = world_depth.texture().size();
-                let key = prepass_tune::Key {
+                let key = tune::Key {
                     pixels: size.width as f32 * size.height as f32,
                     sections: self.sections.len() as f32,
                     msaa: msaa_on,
@@ -11682,6 +11708,7 @@ impl Renderer {
             let mut quads_culled = false;
             if let Some(quads) = &mut self.quad_cull
                 && quads.gate.listed(listed)
+                && quads.allowed()
                 && culling
                 && !flat_frame
                 && !mesh_frame
@@ -11715,7 +11742,12 @@ impl Renderer {
                 );
             }
             if let Some(quads) = &mut self.quad_cull {
-                quads.end_frame(quads_culled);
+                // Never the same frame as the pre-pass's: a pack's terrain is not culled by quad.
+                if let Some(mark) = quads.end_frame(quads_culled)
+                    && let Some(timer) = &mut self.gpu_timer
+                {
+                    timer.mark(Some(mark));
+                }
             }
             let world_pixels = pixel_count(world_depth);
             let first_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

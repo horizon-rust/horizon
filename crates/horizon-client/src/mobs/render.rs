@@ -3109,7 +3109,7 @@ fn posed_body(
 }
 /// The humanoid parts of a body drawn with `poses`, for the mods' post hooks and layers: read from the poses the
 /// draw already made, so nothing is posed twice; fixed-size, nothing allocated.
-fn posed_parts(poses: &Poses) -> Option<mod_api::PosedParts> {
+pub fn posed_parts(poses: &Poses) -> Option<mod_api::PosedParts> {
     mod_api::PosedParts::new(|part| {
         let name = part.model_name();
         Some((poses.pose_of(name)?, !poses.is_hidden_named(name)))
@@ -3125,7 +3125,7 @@ pub fn hides_cape(m: &Mob, hidden: &mod_api::HiddenParts) -> bool {
 // Validate names against this frame's model before mutating its body poses; the cape is a
 // part of the cape layer's model (`hides_cape`), which the body's poses don't hold.
 // Return the borrowed name so a repeated refusal never allocates an error string.
-fn hide_parts<'a>(
+pub fn hide_parts<'a>(
     poses: &mut Poses,
     hidden: &'a mod_api::HiddenParts,
     has_cape: bool,
@@ -3170,7 +3170,7 @@ impl HiddenPartReports {
     }
 }
 
-fn report_unknown_hidden_part(kind: &str, name: &str) {
+pub fn report_unknown_hidden_part(kind: &str, name: &str) {
     // Shared by every renderer, including mirror views and different render threads.
     static REPORTS: std::sync::Mutex<Option<HiddenPartReports>> = std::sync::Mutex::new(None);
     let mut reports = REPORTS

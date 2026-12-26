@@ -10,7 +10,7 @@ RecipeCraftedTrigger.trigger	port	crates/horizon-client/src/game/interface/advan
 RecipeCraftedTrigger.TriggerInstance.craftedItem	skip:data		criterion factory
 RecipeCraftedTrigger.TriggerInstance.matches	port	crates/horizon-client/src/advancements.rs::recipe_crafted	the recipe and one used stack per ingredient predicate
 RecipeUnlockedTrigger.unlocked	skip:data		criterion factory
-RecipeUnlockedTrigger.TriggerInstance.matches	port	crates/horizon-client/src/game/interface/advancements/mod.rs::Game::recipe_unlocked	matched by recipe id
+RecipeUnlockedTrigger.TriggerInstance.matches	port	crates/horizon-client/src/advancements/player_triggers.rs::recipe_unlocked	the player and the recipe id
 ShotCrossbowTrigger.TriggerInstance.shotCrossbow	skip:data		criterion factory
 ShotCrossbowTrigger.TriggerInstance.matches	port	crates/horizon-client/src/game/interface/advancements/mod.rs::Game::trigger_item	fired from crossbow.rs with the shot item
 SlideDownBlockTrigger.TriggerInstance.slidesDownBlock	skip:data		criterion factory

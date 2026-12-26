@@ -21,6 +21,7 @@ use horizon_core::{
     random::RandomSource,
 };
 use horizon_world::attributes::{Modifier, Operation};
+use mod_api::HiddenParts;
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     sync::Arc,
@@ -2838,6 +2839,7 @@ impl Game<'_> {
         // The stands' models posed on the GPU path (`mobs::skin`), when it runs this frame.
         let skinning = self.skinning();
         let epoch = skinning.then(|| self.stand_epoch());
+        let hooks = self.stand_hooks();
         move |a, out| {
             if self.hides_as_camera(a.id) {
                 return;
@@ -2906,18 +2908,40 @@ impl Game<'_> {
                 p.length_squared(),
                 self.settings.horizon.simple_distant_decorations,
             );
-            let skinned = if let Some(epoch) = &epoch {
+            let frame = super::native_stand_draw::StandFrame {
+                partial: alpha as f32,
+                camera,
+                light: packed,
+                model: glam::Mat4::from_translation(at) * local,
+            };
+            let hidden = self.mod_stand_pre(&hooks, a, frame, out);
+            let drawn = hidden.is_some();
+            // A name no part of the model has refuses the model, as a mob's does.
+            let hidden = hidden
+                .as_ref()
+                .filter(|hidden| hidden.is_empty() || self.stand_has_parts(a, hidden));
+            let skinned = if let Some(hidden) = hidden
+                && let Some(epoch) = &epoch
+            {
                 let mut models = self.skin_models.borrow_mut();
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                self.kept_armor_stand(a, (at, local), packed, far, epoch, &mut skin, out);
+                self.kept_armor_stand(a, (at, local), packed, far, hidden, epoch, &mut skin, out);
                 Some((mark, skin.bounds))
             } else {
-                let base = glam::Mat4::from_translation(at) * local;
-                self.armor_stand_vertices(a, base, packed, far, None, out);
+                if let Some(hidden) = hidden {
+                    self.armor_stand_vertices(a, frame.model, packed, far, hidden, None, out);
+                }
                 None
             };
+            if drawn {
+                let parts = hooks
+                    .reads_parts()
+                    .then(|| self.stand_posed_parts(a, hidden))
+                    .flatten();
+                self.mod_stand_post(&hooks, a, parts, frame, out);
+            }
             if culling.rays_only() {
                 self.ray_only(out, entity_start);
             } else if !self.tracked_entity_glowing(a.id) {
@@ -2936,6 +2960,8 @@ impl Game<'_> {
         packed: u32,
         // Simple Distant Decorations: empty hands.
         far: bool,
+        // The parts a mod's `render_living_pre` hid.
+        hidden: &HiddenParts,
         mut skin: Option<&mut horizon_client::mobs::skin::Skin>,
         out: &mut Vec<Vertex>,
     ) {
@@ -2943,8 +2969,8 @@ impl Game<'_> {
         let Some(model) = self.stand_model(a) else {
             return;
         };
-        let (poses, hidden) = stand_poses(a, model);
-        self.armor_stand_body(a, base, &hidden, packed, &mut skin, out);
+        let (poses, drawn) = stand_poses(a, model, hidden);
+        self.armor_stand_body(a, base, &drawn, packed, &mut skin, out);
         if stand_holds_items(a) {
             self.armor_stand_items(
                 a,
@@ -2969,6 +2995,38 @@ impl Game<'_> {
         (if a.small { &assets.small } else { &assets.main }).as_ref()
     }
 
+    /// Whether the stand's model has every part `hidden` names; one it lacks is reported once.
+    fn stand_has_parts(&self, a: &ArmorStand, hidden: &HiddenParts) -> bool {
+        use horizon_client::mobs::render::{hide_parts, report_unknown_hidden_part};
+        let Some(model) = self.stand_model(a) else {
+            return true;
+        };
+        let mut poses = Poses::pooled();
+        poses.reset(model);
+        hide_parts(&mut poses, hidden, false)
+            .inspect_err(|name| report_unknown_hidden_part(TYPE_ID, name))
+            .is_ok()
+    }
+
+    /// The stand's humanoid parts as its model drew them, for the mods' layers and post hook: the
+    /// arms of a stand without `ShowArms` keep their pose and read as not visible, as in vanilla.
+    /// None when its model didn't draw (`hidden` is None).
+    fn stand_posed_parts(
+        &self,
+        a: &ArmorStand,
+        hidden: Option<&HiddenParts>,
+    ) -> Option<mod_api::PosedParts> {
+        let (mut poses, _) = stand_poses(a, self.stand_model(a)?, &HiddenParts::default());
+        for name in hidden?.names() {
+            poses.visible(name, false);
+        }
+        if !a.show_arms {
+            poses.visible("left_arm", false);
+            poses.visible("right_arm", false);
+        }
+        horizon_client::mobs::render::posed_parts(&poses)
+    }
+
     /// `armor_stand_vertices` on the GPU path: the body and the armour are
     /// posed once and pushed again until something they are drawn from changes.
     /// Held and head items, and the wings, are drawn each frame.
@@ -2979,6 +3037,7 @@ impl Game<'_> {
         (at, local): (glam::Vec3, glam::Mat4),
         packed: u32,
         far: bool,
+        hidden: &HiddenParts,
         epoch: &StandEpoch,
         skin: &mut horizon_client::mobs::skin::Skin,
         out: &mut Vec<Vertex>,
@@ -2989,15 +3048,17 @@ impl Game<'_> {
         };
         let mut draws = self.stand_draws.borrow_mut();
         let kept = match draws.entry(a.id) {
-            Entry::Occupied(e) if e.get().key.matches(a, local, packed, epoch) => e.into_mut(),
+            Entry::Occupied(e) if e.get().key.matches(a, local, packed, hidden, epoch) => {
+                e.into_mut()
+            }
             entry => {
-                let fresh = self.keep_armor_stand(a, model, local, packed, epoch, skin);
+                let fresh = self.keep_armor_stand(a, model, local, packed, hidden, epoch, skin);
                 entry.insert_entry(fresh).into_mut()
             }
         };
         // A model the GPU path cannot take draws into `out`, so is drawn anew each frame.
         let Some((body, armor)) = &kept.draws else {
-            self.armor_stand_vertices(a, base, packed, far, Some(skin), out);
+            self.armor_stand_vertices(a, base, packed, far, hidden, Some(skin), out);
             return;
         };
         skin.replay(body, at);
@@ -3021,15 +3082,16 @@ impl Game<'_> {
         model: &Arc<Part>,
         local: glam::Mat4,
         packed: u32,
+        hidden: &HiddenParts,
         epoch: &StandEpoch,
         skin: &mut horizon_client::mobs::skin::Skin,
     ) -> StandDraw {
         use horizon_client::mobs::render::part_matrix;
-        let (poses, hidden) = stand_poses(a, model);
+        let (poses, drawn) = stand_poses(a, model, hidden);
         let mut unposed = Vec::new();
         let body = skin.record(|skin| {
             let skin = &mut Some(skin);
-            self.armor_stand_body(a, local, &hidden, packed, skin, &mut unposed);
+            self.armor_stand_body(a, local, &drawn, packed, skin, &mut unposed);
         });
         let armor = skin.record(|skin| {
             self.armor_stand_armor(a, local, packed, &mut Some(skin), &mut unposed);
@@ -3038,7 +3100,7 @@ impl Game<'_> {
         self.armor_stand_wings(a, local, packed, &mut wings);
         StandDraw {
             wings: !wings.is_empty(),
-            key: StandKey::new(a, local, packed, epoch),
+            key: StandKey::new(a, local, packed, hidden, epoch),
             draws: unposed.is_empty().then_some((body, armor)),
             anchors: STAND_ANCHORS.map(|name| {
                 stand_holds_items(a)
@@ -3325,7 +3387,15 @@ impl Game<'_> {
             * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0))
             * glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.501, 0.0));
         let mut verts = Vec::new();
-        self.armor_stand_vertices(&stand, base, 240 | 240 << 8, false, None, &mut verts);
+        self.armor_stand_vertices(
+            &stand,
+            base,
+            240 | 240 << 8,
+            false,
+            &HiddenParts::default(),
+            None,
+            &mut verts,
+        );
         // ARMOR_STAND_ANGLE: rotationXYZ(0.43633232, 0, PI).
         let gui =
             glam::Mat4::from_translation(glam::Vec3::new((x0 + x1) / 2.0, (y0 + y1) / 2.0, 0.0))
@@ -3370,6 +3440,8 @@ struct StandKey {
     flags: [bool; 6],
     /// Feet, legs, chest, head.
     worn: [Option<ItemStack>; 4],
+    /// The parts a mod hid; none when it hid nothing.
+    hidden: Option<HiddenParts>,
     epoch: StandEpoch,
 }
 
@@ -3385,20 +3457,38 @@ impl StandKey {
         ]
     }
 
-    fn new(a: &ArmorStand, local: glam::Mat4, packed: u32, epoch: &StandEpoch) -> Self {
+    fn new(
+        a: &ArmorStand,
+        local: glam::Mat4,
+        packed: u32,
+        hidden: &HiddenParts,
+        epoch: &StandEpoch,
+    ) -> Self {
         Self {
             local: local.to_cols_array().map(f32::to_bits),
             pose: a.pose.map(|p| p.map(f32::to_bits)),
             packed,
             flags: Self::flags(a),
             worn: std::array::from_fn(|i| a.equipment[i + 2].clone()),
+            hidden: (!hidden.is_empty()).then_some(*hidden),
             epoch: *epoch,
         }
     }
 
-    fn matches(&self, a: &ArmorStand, local: glam::Mat4, packed: u32, epoch: &StandEpoch) -> bool {
+    fn matches(
+        &self,
+        a: &ArmorStand,
+        local: glam::Mat4,
+        packed: u32,
+        hidden: &HiddenParts,
+        epoch: &StandEpoch,
+    ) -> bool {
         self.packed == packed
             && self.epoch == *epoch
+            && self
+                .hidden
+                .as_ref()
+                .map_or(hidden.is_empty(), |kept| kept == hidden)
             && self.local == local.to_cols_array().map(f32::to_bits)
             && self.pose == a.pose.map(|p| p.map(f32::to_bits))
             && self.flags == Self::flags(a)
@@ -3416,9 +3506,11 @@ fn stand_holds_items(a: &ArmorStand) -> bool {
 
 /// `ArmorStandModel.setupAnim`: the poses items hang from, and the poses the
 /// body draws with, its hidden parts scaled away (`visible` only skips drawing).
+/// The parts a mod hid (`by_mod`) only leave the body: items still hang from them.
 fn stand_poses(
     a: &ArmorStand,
     model: &Part,
+    by_mod: &HiddenParts,
 ) -> (
     horizon_client::mobs::anim::PooledPoses,
     horizon_client::mobs::anim::PooledPoses,
@@ -3442,6 +3534,9 @@ fn stand_poses(
     }
     if a.no_base_plate {
         hide("base_plate");
+    }
+    for name in by_mod.names() {
+        drawn.visible(name, false);
     }
     (posed, drawn)
 }

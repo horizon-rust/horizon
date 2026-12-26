@@ -899,17 +899,41 @@ fn components_tag(
             Component::WrittenBook(b)
                 if creative.is_some()
                     && (!(0..=3).contains(&b.generation)
-                        || b.title.encode_utf16().count() > 32) =>
+                        || b.title.encode_utf16().count() > 32
+                        || b.title_filtered
+                            .as_ref()
+                            .is_some_and(|t| t.encode_utf16().count() > 32)) =>
             {
                 return None;
             }
-            Component::WrittenBook(b) => Tag::compound([
-                ("title", Tag::String(b.title.as_str().into())),
-                ("author", Tag::String(b.author.as_str().into())),
-                ("generation", Tag::Int(b.generation)),
-                ("pages", Tag::List(b.pages.clone())),
-                ("resolved", Tag::Byte(i8::from(b.resolved))),
-            ]),
+            Component::WrittenBook(b) => {
+                let filterable = |raw: Tag, filtered: Option<Tag>| {
+                    Tag::compound(
+                        [("raw", raw)]
+                            .into_iter()
+                            .chain(filtered.map(|f| ("filtered", f))),
+                    )
+                };
+                let title = filterable(
+                    Tag::String(b.title.as_str().into()),
+                    b.title_filtered.as_deref().map(|f| Tag::String(f.into())),
+                );
+                let pages = b
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, page)| {
+                        filterable(page.clone(), b.pages_filtered.get(i).cloned().flatten())
+                    })
+                    .collect();
+                Tag::compound([
+                    ("title", title),
+                    ("author", Tag::String(b.author.as_str().into())),
+                    ("generation", Tag::Int(b.generation)),
+                    ("pages", Tag::List(pages)),
+                    ("resolved", Tag::Byte(i8::from(b.resolved))),
+                ])
+            }
             Component::Fireworks { flight, explosions } => Tag::compound([
                 ("flight_duration", Tag::Byte(*flight as i8)),
                 (

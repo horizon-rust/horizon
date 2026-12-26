@@ -2250,3 +2250,41 @@ fn same_named_system_default_can_play_after_preferred_output_fails() {
         .or_else(|| attempt(OutputAttempt::SystemDefault, Ok("default stream")));
     assert_eq!(stream, Some("default stream"));
 }
+
+#[cfg(feature = "audio")]
+#[test]
+fn refused_mix_format_keeps_the_device_at_its_original_rate_and_channels() {
+    use cpal::{SampleFormat as F, SampleRate, SupportedBufferSize, SupportedStreamConfigRange};
+    let range = |format, channels, hz| {
+        SupportedStreamConfigRange::new(
+            channels,
+            SampleRate(hz),
+            SampleRate(hz),
+            SupportedBufferSize::Unknown,
+            format,
+        )
+    };
+    let default = range(F::I16, 2, 48000).with_max_sample_rate();
+    let result = open_format(
+        default,
+        || {
+            [
+                range(F::F32, 1, 48000),
+                range(F::F32, 2, 44100),
+                range(F::F32, 2, 48000),
+            ]
+            .into_iter()
+        },
+        |config| {
+            if config.sample_format() == F::I16 {
+                return Err(cpal::BuildStreamError::StreamConfigNotSupported.into());
+            }
+            Ok((
+                config.sample_format(),
+                config.channels(),
+                config.sample_rate().0,
+            ))
+        },
+    );
+    assert_eq!(result.unwrap(), (F::F32, 2, 48000));
+}

@@ -736,6 +736,9 @@ impl Game<'_> {
                 }) {
                     continue;
                 }
+                if self.entity_flames_hidden(m.id, &m.kind.id) {
+                    continue;
+                }
                 self.mark_entity(out.len(), &m.kind.id);
                 horizon_client::fire_render::flames(
                     [at.x, at.y, at.z],
@@ -780,7 +783,8 @@ impl Game<'_> {
                     p.dimensions.width,
                     p.dimensions.height,
                 )
-            }) {
+            }) && !self.own_flames_hidden()
+            {
                 horizon_client::fire_render::flames(
                     [feet.x, feet.y, feet.z],
                     p.dimensions.width,
