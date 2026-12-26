@@ -278,16 +278,20 @@ fn failed_arrivals_quarantine_prevents_autosave_success_until_retry() {
         server.load_portal_arrivals();
         let uuid = cow_leaves(server, 930, Dim::Nether);
         server.message = None;
-        let error = server.save_game_with(false).unwrap_err().to_string();
-        assert!(error.contains("horizon_portal_arrivals.dat"), "{error}");
-        server.finish_player_autosaves(true).unwrap();
+        // A non-waiting save reports its writer failure at the later completion poll.
+        server.save_game_with(false).unwrap();
+        server.world_writes.flush().unwrap_err();
+        let players = server.finish_player_autosaves(true);
+        assert!(server.complete_autosave(players, false).is_err());
         assert!(server.message.is_none());
         assert!(path.is_dir());
 
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, b"damaged arrivals").unwrap();
         server.save_game_with(false).unwrap();
-        server.finish_player_autosaves(true).unwrap();
+        server.world_writes.flush().unwrap();
+        let players = server.finish_player_autosaves(true);
+        assert!(server.complete_autosave(players, false).unwrap());
         assert!(server.message.is_some());
         assert_eq!(on_their_way(server, &[uuid]), [true]);
         assert_eq!(

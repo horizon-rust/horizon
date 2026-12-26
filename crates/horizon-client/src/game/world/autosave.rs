@@ -625,8 +625,8 @@ mod tests {
                 game.regions.tasks.arrivals.clear();
                 game.save_portal_arrivals(false);
                 game.world_writes.flush().unwrap_err();
-                game.finish_player_autosaves(false).unwrap_err();
-                assert!(!game.pending_autosave_notification);
+                let players = game.finish_player_autosaves(false);
+                assert!(game.complete_autosave(players, false).is_err());
                 // The same failure with players already finished must not announce either.
                 game.complete_autosave(Ok(true), false).unwrap_err();
                 assert!(game.message.is_none());
@@ -634,8 +634,9 @@ mod tests {
 
                 std::fs::remove_dir(blocker).unwrap();
                 game.save_game_with(false).unwrap();
-                game.finish_player_autosaves(true).unwrap();
-                game.finish_player_autosaves(false).unwrap();
+                let players = game.finish_player_autosaves(true);
+                game.world_writes.flush().unwrap();
+                assert!(game.complete_autosave(players, false).unwrap());
                 assert!(path.is_file());
                 assert!(game.message.is_some());
                 assert_eq!(
@@ -684,8 +685,11 @@ mod tests {
                 events.lock().unwrap().clear();
                 std::fs::remove_file(&marker_path).unwrap();
                 game.save_game_with(false).unwrap();
-                // Told once the players' files are written: a tick's poll, waited for here.
-                game.finish_player_autosaves(true).unwrap();
+                // Player completion is separate from the world announcement. Drain the
+                // metadata writer, then perform the later world-completion poll explicitly.
+                let players = game.finish_player_autosaves(true);
+                game.world_writes.flush().unwrap();
+                assert!(game.complete_autosave(players, false).unwrap());
                 assert_eq!(
                     *events.lock().unwrap(),
                     vec![
