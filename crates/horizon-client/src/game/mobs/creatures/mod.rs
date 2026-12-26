@@ -8769,6 +8769,9 @@ impl Game<'_> {
             {
                 m.extra.color = collar_dye_color.expect("the guard checked");
                 consume = true;
+                // Level.playSound(player, this, DYE_USE, PLAYERS): the player's
+                // own client plays it (`remote_mob_answers`).
+                self.play_mob_bound_sound(index, "minecraft:item.dye.use", 7, 1.0, 1.0, true);
             }
             // Wolf.mobInteract: Animal.mobInteract first breeds an adult or
             // grows a baby with the food; only when it did not does the owner
@@ -8834,6 +8837,8 @@ impl Game<'_> {
                 m.extra.color = collar_dye_color.expect("the guard checked");
                 m.persistent = true;
                 consume = true;
+                // Level.playSound(null, this, DYE_USE, PLAYERS), on the server only.
+                self.play_mob_bound_sound(index, "minecraft:item.dye.use", 7, 1.0, 1.0, false);
             }
             Species::Cat
                 if m.extra.tame
