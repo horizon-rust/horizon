@@ -191,7 +191,7 @@ pub fn nbt_asked_in(v: &Value) -> bool {
         Value::String(_) => true,
         Value::Array(list) => list.iter().any(nbt_asked_in),
         Value::Object(o) => o.iter().any(|(key, value)| match key.as_str() {
-            "nbt" | "minecraft:nbt" => true,
+            _ if full(key) == "minecraft:nbt" => true,
             "term" | "terms" | "functions" | "modifier" | "on_pass" | "on_fail" => {
                 nbt_asked_in(value)
             }

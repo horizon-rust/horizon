@@ -2784,6 +2784,7 @@ fn a_command_builds_the_entitys_nbt_for_a_predicate_that_may_test_it() {
     };
     for (v, asks) in [
         (entity(json!({"nbt": "{Tags:[\"a\"]}"})), true),
+        (entity(json!({":nbt": "{}"})), true),
         (
             json!({"type": "all_of", "terms": [entity(json!({"minecraft:nbt": "{}"}))]}),
             true,
