@@ -310,6 +310,21 @@ class GitChangedPathsTests(unittest.TestCase):
         lib_rs.unlink()
         deleted_key = assert_matches_shell(False)
         self.assertNotEqual(deleted_key, clean_key)
+
+        # Replacing a tracked file with a directory hits the non-regular branch in both scripts.
+        lib_rs.mkdir()
+        dir_key = assert_matches_shell(False)
+        self.assertNotIn(dir_key, (clean_key, deleted_key))
+        lib_rs.rmdir()
+
+        # Replacing a tracked parent directory with a regular file matches bash's missing-path handling.
+        parent = lib_rs.parent
+        parent.rmdir()
+        parent.write_text("not a directory\n", encoding="utf-8", newline="\n")
+        parent_file_key = assert_matches_shell(False)
+        self.assertNotEqual(parent_file_key, clean_key)
+        parent.unlink()
+        parent.mkdir()
         self.git("checkout", "--", "crates/horizon-prepare/src/lib.rs")
         self.assertEqual(assert_matches_shell(True), clean_key)
 
@@ -322,7 +337,7 @@ class GitChangedPathsTests(unittest.TestCase):
             lib_rs.chmod(0o644)
             self.assertEqual(assert_matches_shell(True), clean_key)
 
-            # Dangling symlink target changes and non-regular files change the key without being opened.
+            # Dangling symlink target changes alter the key without following the symlink.
             link = self.root / "crates/horizon-prepare/link"
             link.symlink_to("target-a")
             link_a = assert_matches_shell(False)
@@ -332,10 +347,13 @@ class GitChangedPathsTests(unittest.TestCase):
             self.assertNotIn(link_a, (clean_key, link_b))
             self.assertNotEqual(link_b, clean_key)
             link.unlink()
-            pipe = self.root / "crates/horizon-prepare/pipe"
-            os.mkfifo(pipe)
-            self.assertNotEqual(assert_matches_shell(False), clean_key)
-            pipe.unlink()
+
+            # Replace a tracked file with a FIFO (Git skips untracked FIFOs) to ensure neither script opens it.
+            lib_rs.unlink()
+            os.mkfifo(lib_rs)
+            self.assertNotIn(assert_matches_shell(False), (clean_key, deleted_key))
+            lib_rs.unlink()
+            self.git("checkout", "--", "crates/horizon-prepare/src/lib.rs")
             self.assertEqual(assert_matches_shell(True), clean_key)
 
 
