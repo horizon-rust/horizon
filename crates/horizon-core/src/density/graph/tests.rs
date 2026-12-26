@@ -770,3 +770,84 @@ fn rung2_leaves_26_4_upscale_on_the_cpu() {
     assert_eq!(blockers[0].node_kind, "Upscale");
     assert_eq!(blockers[0].reason, ProgramExportReason::NeedsContext);
 }
+
+#[test]
+fn rows_above_the_sky_bound_hold_no_terrain() {
+    let mut noises = crate::noise::NormalNoise::builder();
+    noises.set_base_octave(-5).set_octave_count(3).unwrap();
+    let mut graph = DensityGraph::new();
+    let noise = graph
+        .register_noise("horizon:hills".to_owned(), noises.build().unwrap())
+        .unwrap();
+    let mut insert = |node| graph.insert(node).unwrap();
+    let zero = insert(GraphNode::Constant(0.0));
+    let mut noise_at = |y_scale| {
+        insert(GraphNode::Noise {
+            noise,
+            xz_scale: 1.0,
+            y_scale,
+            shift_x: zero,
+            shift_y: zero,
+            shift_z: zero,
+        })
+    };
+    // Vanilla's shape: a 3D noise and a height that a 2D noise moves, on a 4x8x4 lattice.
+    let (solid, hills) = (noise_at(1.0), noise_at(0.0));
+    let height = insert(GraphNode::Gradient {
+        axis: Axis::Y,
+        tiling: TilingMode::ClampToEdge,
+        from: -64,
+        to: 320,
+        low: 4.0,
+        high: -20.0,
+    });
+    let mut add = |left, right| {
+        insert(GraphNode::Binary {
+            kind: GraphBinary::Add,
+            left,
+            right,
+        })
+    };
+    let column = add(height, hills);
+    let sum = add(column, solid);
+    let density = insert(GraphNode::Upscale {
+        input: sum,
+        axes: [4, 8, 4].map(|cell_size| UpscaleAxis {
+            mode: UpscaleMode::InterpolateLinear,
+            cell_size,
+        }),
+    });
+    let alone = insert(GraphNode::Upscale {
+        input: solid,
+        axes: [4, 8, 4].map(|cell_size| UpscaleAxis {
+            mode: UpscaleMode::NearestNeighbor,
+            cell_size,
+        }),
+    });
+    assert!(graph.sky_bound(alone).is_none());
+    let bound = graph.sky_bound(density).unwrap();
+    let mut compiler = DensityCompiler::new_seeded(graph, 1, false);
+    let sampler = compiler.get_sampler(density).unwrap();
+    let sky = compiler.get_sampler(bound.function).unwrap();
+    let mut context = SamplerContext::default();
+    let mut values = vec![0.0; 16 * 384 * 16];
+    for chunk in 0..32 {
+        let volume = DensityVolume::new([16, 384, 16], [chunk * 176, -64, 0], [1; 3]).unwrap();
+        let rows = context
+            .rows_below_sky(sky.as_ref(), bound.cell, volume, -64)
+            .unwrap();
+        assert!(rows < 200, "{rows} rows");
+        sampler
+            .sample_volume(&mut context, &mut values, volume)
+            .unwrap();
+        for column in values.chunks_exact(384) {
+            assert!(column[..rows].iter().any(|value| *value > 0.0));
+            assert!(column[rows..].iter().all(|value| *value < 0.0));
+        }
+        // Rows up to `keep` count whatever the density, in whole cells.
+        assert_eq!(
+            context.rows_below_sky(sky.as_ref(), bound.cell, volume, 250),
+            Ok(320)
+        );
+    }
+}

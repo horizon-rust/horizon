@@ -5,9 +5,11 @@ use super::*;
 use std::collections::HashMap;
 mod compiler;
 mod seeded;
+mod sky;
 #[cfg(test)]
 mod tests;
 pub use compiler::{DensityCompiler, MAX_PROGRAM_NODES, ProgramExportError, ProgramExportReason};
+pub use sky::SkyBound;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FunctionId(usize);

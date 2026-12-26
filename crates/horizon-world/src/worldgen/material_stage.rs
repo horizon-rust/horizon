@@ -797,6 +797,9 @@ pub struct FusedTerrainInputs<'a, R: RandomSource, S: MaterialSurfaceQueries> {
     pub surface: S,
     pub preliminary_surface: Arc<dyn DensitySampler>,
     pub density_context: &'a mut SamplerContext,
+    /// Rows of the noise volume, from the bottom, that can hold anything but air
+    /// ([`SamplerContext::rows_below_sky`]).
+    pub rows: usize,
 }
 
 /// The 26.4 `DimensionType.WAY_BELOW_MIN_Y` sentinel a solid run reaching
@@ -891,6 +894,7 @@ where
         surface,
         preliminary_surface,
         density_context,
+        rows,
     } = inputs;
     let [sx, sy, sz] = volume.sizes();
     let [bx0, by0, bz0] = volume.minimum();
@@ -913,7 +917,12 @@ where
         })
         .unwrap_or_default();
     let result = (|| -> Result<(), SurfaceError> {
-        let size = volume.size();
+        // Above `rows` the density is negative and the aquifer gives air.
+        let rows = rows.min(sy);
+        let sampled = DensityVolume::new([16, rows.max(1) as i32, 16], [bx0, by0, bz0], [1; 3])
+            .map_err(|_| SurfaceError::InvalidVolume)?;
+        let sy = sampled.sizes()[1];
+        let size = sampled.size();
         if density.len() < size {
             density.resize(size, 0.0);
         }
@@ -926,7 +935,7 @@ where
             air_above.unwrap_or(i32::MAX)
         };
         density_context
-            .sample_terrain(final_density, &mut density[..size], volume, limit)
+            .sample_terrain(final_density, &mut density[..size], sampled, limit)
             .map_err(|e| SurfaceError::from(TerrainError::from(e)))?;
         // 26.4 `DensityVolume` is X-outermost: `y + (z + x * sizeZ) * sizeY`.
         let index = |x: usize, y: usize, z: usize| (z + x * sz) * sy + y;
@@ -983,6 +992,7 @@ where
                 column_tops[col_idx] = top;
             }
         }
+        let sy = volume.sizes()[1];
         // Material-rule worker over the noise volume up to the highest y an
         // ore vein can place a block at, sharing the pipeline sampler context
         // as `build_surface_shared` does.
@@ -1889,6 +1899,7 @@ mod tests {
                     },
                     preliminary_surface: Arc::new(Field(if level == 0 { |_| 0. } else { |_| 4. })),
                     density_context: &mut SamplerContext::default(),
+                    rows: 128,
                 },
                 &test_extensions(root),
                 WATER,
