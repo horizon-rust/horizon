@@ -130,7 +130,7 @@ fn a_saved_cart_rider_uses_the_minecart_seat_height() {
 fn inventory_vehicles_survive_tree_save_restore_and_remount() {
     with_game(|g| {
         let cases = [
-            ("chest_boat", 1300, 1301, "diamond", 3),
+            ("oak_chest_boat", 1300, 1301, "diamond", 3),
             ("chest_minecart", 1310, 1311, "iron_ingot", 5),
             ("donkey", 1320, 1321, "apple", 7),
         ];
