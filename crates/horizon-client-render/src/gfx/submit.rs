@@ -121,11 +121,13 @@ impl Queue {
                     // copies were staged ahead of the frame (steady-state frames).
                     let ahead = first.and_then(|first| {
                         out_of_memory(device, || {
-                            queue.submit([first]);
+                            crate::spans::time("submit ahead", || queue.submit([first]));
                         })
                         .1
                     });
-                    let (commands, lost) = out_of_memory(device, || job.encoder.finish());
+                    let (commands, lost) = out_of_memory(device, || {
+                        crate::spans::time("encoder finish", || job.encoder.finish())
+                    });
                     // Given up where finishing it ran out of video memory (#13624), as its
                     // commands may hold what failed: its readbacks (`after`) still start, as one
                     // never started would hold its slot for good, its image is presented as wgpu
@@ -136,7 +138,11 @@ impl Queue {
                         all
                     });
                     let (submission, failed) =
-                        out_of_memory(device, || queue.submit(commands.into_iter().flatten()));
+                        out_of_memory(device, || {
+                            crate::spans::time("submit frame", || {
+                                queue.submit(commands.into_iter().flatten())
+                            })
+                        });
                     if ahead.is_some() {
                         lost_copies.store(true, Ordering::Release);
                     }
@@ -148,7 +154,7 @@ impl Queue {
                         after();
                     }
                     if let Some(surface) = job.surface {
-                        queue.present(surface);
+                        crate::spans::time("present", || queue.present(surface));
                     }
                     if done_tx.send(submission).is_err() {
                         break;

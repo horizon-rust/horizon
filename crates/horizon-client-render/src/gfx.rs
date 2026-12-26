@@ -23,13 +23,36 @@ use pack_atlas::TerrainInput;
 use shadow_lists::ShadowRanges;
 use std::{
     collections::HashMap,
+    fmt::Arguments,
+    fs::{File, OpenOptions},
+    io::Write,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 use world_features::QuadCounts;
+
+/// Optional per-frame diagnostics for a single controlled performance capture.
+/// The file is enabled only when the caller provides `HORIZON_PERF_DIAGNOSTICS`.
+fn perf_diagnostics(args: Arguments<'_>) {
+    static FILE: OnceLock<Mutex<Option<File>>> = OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let file = std::env::var_os("HORIZON_PERF_DIAGNOSTICS").and_then(|path| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+        });
+        Mutex::new(file)
+    });
+    let mut file = file.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(file) = file.as_mut() {
+        let _ = writeln!(file, "{args}");
+    }
+}
 // RenderPipelines.CRUMBLING: dst * src + src * dst, alpha replaced.
 const CRUMBLING_BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
@@ -9326,6 +9349,10 @@ impl Renderer {
                     backstop,
                 ));
             };
+            perf_diagnostics(format_args!(
+                "resource_grow name=section_origins old={} new={capacity}",
+                self.instance_capacity
+            ));
             self.instance_capacity = capacity;
             self.instances = buffer;
         }
@@ -10064,6 +10091,10 @@ impl Renderer {
                         backstop,
                     ));
                 };
+                perf_diagnostics(format_args!(
+                    "resource_grow name=debug_lines old={} new={capacity}",
+                    self.debug_line_capacity
+                ));
                 self.debug_line_capacity = capacity;
                 self.debug_line_buffer = buffer;
             }
@@ -10570,6 +10601,10 @@ impl Renderer {
                     backstop,
                 ));
             };
+            perf_diagnostics(format_args!(
+                "resource_grow name=entity_vertices old={} new={capacity}",
+                self.entity_capacity
+            ));
             self.entity_capacity = capacity;
             self.entity_buffer = buffer;
         }
@@ -10723,6 +10758,10 @@ impl Renderer {
                 ));
             };
             self.prepared_instance_buffer = buffer;
+            perf_diagnostics(format_args!(
+                "resource_grow name=prepared_instances old={} new={slots}",
+                self.prepared_instance_capacity
+            ));
             self.prepared_instance_capacity = slots;
         }
         if prepared_count > 0 {
@@ -10920,6 +10959,10 @@ impl Renderer {
                     backstop,
                 ));
             };
+            perf_diagnostics(format_args!(
+                "resource_grow name=index_quads old={} new={quads}",
+                self.index_quads
+            ));
             self.index_quads = quads;
             self.indices = indices;
         }
@@ -10973,6 +11016,10 @@ impl Renderer {
                         backstop,
                     ));
                 };
+                perf_diagnostics(format_args!(
+                    "resource_grow name=screen_vertices old={} new={capacity}",
+                    self.screen_capacity
+                ));
                 self.screen_capacity = capacity;
                 self.screen_buffer = buffer;
             }
@@ -11316,6 +11363,18 @@ impl Renderer {
         } else {
             self.show_stats(serial, cpu);
         }
+        perf_diagnostics(format_args!(
+            "frame={serial} size={}x{} listed={listed} gpu_solid={gpu_solid} section_draws={section_draws} section_draw_calls={section_draw_calls} world_quads={world_quads} visible_lods={} index_quads={} instance_capacity={} entity_capacity={} prepared_instance_capacity={} screen_capacity={} debug_line_capacity={}",
+            self.config.width,
+            self.config.height,
+            visible_lods.len(),
+            self.index_quads,
+            self.instance_capacity,
+            self.entity_capacity,
+            self.prepared_instance_capacity,
+            self.screen_capacity,
+            self.debug_line_capacity,
+        ));
         self.set_up_pack_timing();
         laps.lap("r_uploads");
         self.ray_prepare(&mut encoder, camera, frame);
