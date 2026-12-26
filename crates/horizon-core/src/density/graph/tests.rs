@@ -864,7 +864,7 @@ fn rows_above_the_sky_bound_hold_no_terrain() {
 }
 
 #[test]
-fn sky_bound_refuses_sums_that_rise_between_corners() {
+fn sky_bound_refuses_graphs_that_can_rise_between_corners() {
     let mut graph = DensityGraph::new();
     // Interpolated from one height of a cell to the next: straight lines between two corners.
     let mut line = |low, high| {
@@ -884,6 +884,8 @@ fn sky_bound_refuses_sums_that_rise_between_corners() {
         graph.insert(GraphNode::Upscale { input, axes }).unwrap()
     };
     let (rising, falling) = (line(-2.0, 2.0), line(1.25, -0.75));
+    // Rounding at this size is more than the height of the upper corner.
+    let steep = line(-1.0e6, -0.002);
     let clamped = graph
         .insert(GraphNode::Clamp {
             input: rising,
@@ -898,10 +900,10 @@ fn sky_bound_refuses_sums_that_rise_between_corners() {
     };
     // -0.75 at both corners and 0.25 between them.
     let bent = join(GraphBinary::Add, clamped, falling);
-    let straight = join(GraphBinary::Add, rising, falling);
     let highest = join(GraphBinary::Maximum, clamped, falling);
     assert!(graph.sky_bound(bent).is_none());
-    assert!(graph.sky_bound(straight).is_some());
+    assert!(graph.sky_bound(steep).is_none());
+    assert!(graph.sky_bound(rising).is_some());
     assert!(graph.sky_bound(highest).is_some());
 }
 
@@ -918,8 +920,8 @@ fn sky_bound_of_a_choice_is_never_below_either_branch() {
         high,
     };
     let zero = insert(GraphNode::Constant(0.0));
-    let huge = insert(GraphNode::Constant(1e6));
-    let below = insert(GraphNode::Constant(-1e6));
+    let huge = insert(GraphNode::Constant(400.0));
+    let below = insert(GraphNode::Constant(-401.0));
     let height = insert(gradient(4.0, -4.0));
     let ends = insert(gradient(-3.0, 5.0));
     let mut add = |left, right| {

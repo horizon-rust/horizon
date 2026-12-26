@@ -20,14 +20,9 @@ enum Holds {
     /// At every point.
     Points,
     /// At the corners of cells of this size. A value between them is at or below the largest of
-    /// its cell's corners.
-    Corners {
-        cell: [i32; 3],
-        /// The bounded function is itself at or below the interpolation of the corners, which a
-        /// sum of two keeps. After a clamp or a cube only the largest corner bounds it, and two
-        /// such functions can sum to more between their corners than at any of them.
-        linear: bool,
-    },
+    /// its cell's corners, which a step that never falls as its input grows keeps. A sum of two
+    /// such functions doesn't: it can be higher between two corners than at both.
+    Corners([i32; 3]),
 }
 
 #[derive(Clone, Copy)]
@@ -35,18 +30,11 @@ struct Upper {
     id: FunctionId,
     holds: Holds,
 }
-impl Upper {
-    /// This bound's lattice, for a step that keeps the largest corner but not the interpolation.
-    fn bent(self) -> Holds {
-        match self.holds {
-            Holds::Corners { cell, .. } => Holds::Corners {
-                cell,
-                linear: false,
-            },
-            holds => holds,
-        }
-    }
-}
+
+/// The largest value a function at the corners may reach either way. Interpolating greater ones
+/// rounds by an amount that is not small next to what [`SamplerContext::rows_below_sky`] leaves
+/// for it.
+const LARGEST: f32 = 1024.0;
 
 impl DensityGraph {
     /// The sky bound of `density`, for a chunk with no world fields bound (no beardifier, no
@@ -60,7 +48,7 @@ impl DensityGraph {
             uppers: HashMap::new(),
         }
         .upper(density)?;
-        let Holds::Corners { cell, .. } = upper.holds else {
+        let Holds::Corners(cell) = upper.holds else {
             return None;
         };
         Some(SkyBound {
@@ -169,7 +157,12 @@ impl SkyBuilder<'_> {
         if let Some(known) = self.uppers.get(&id) {
             return *known;
         }
-        let upper = self.new_upper(id);
+        let mut upper = self.new_upper(id);
+        if matches!(upper, Some(upper) if matches!(upper.holds, Holds::Corners(_)))
+            && self.small(id).is_none()
+        {
+            upper = None;
+        }
         self.uppers.insert(id, upper);
         upper
     }
@@ -202,13 +195,13 @@ impl SkyBuilder<'_> {
                 | GraphUnary::QuarterNegative
                 | GraphUnary::Squeeze => {
                     let input = self.upper(input)?;
-                    self.insert(GraphNode::Unary { kind, input: input.id }, input.bent())
+                    self.insert(GraphNode::Unary { kind, input: input.id }, input.holds)
                 }
                 _ => self.largest(id),
             },
             GraphNode::Clamp { input, min, max } => {
                 let input = self.upper(input)?;
-                self.insert(GraphNode::Clamp { input: input.id, min, max }, input.bent())
+                self.insert(GraphNode::Clamp { input: input.id, min, max }, input.holds)
             }
             GraphNode::Binary { kind, left, right } => self.binary(kind, left, right),
             GraphNode::Lerp { alpha, first, second } => {
@@ -257,12 +250,21 @@ impl SkyBuilder<'_> {
         }
     }
 
-    fn at_corners(&mut self, input: FunctionId, cell: [i32; 3]) -> Option<Upper> {
-        let input = self.upper(input)?;
+    /// None when `id` can be further from 0 than [`LARGEST`].
+    fn small(&self, id: FunctionId) -> Option<()> {
+        let range = self.range(id)?;
+        (range.min() >= -LARGEST && range.max() <= LARGEST).then_some(())
+    }
+
+    fn at_corners(&mut self, input_id: FunctionId, cell: [i32; 3]) -> Option<Upper> {
+        let input = self.upper(input_id)?;
         let holds = match input.holds {
-            Holds::Corners { .. } => return None,
+            Holds::Corners(_) => return None,
             Holds::Constant => Holds::Constant,
-            Holds::Points => Holds::Corners { cell, linear: true },
+            Holds::Points => {
+                self.small(input_id)?;
+                Holds::Corners(cell)
+            }
         };
         Some(Upper { holds, ..input })
     }
@@ -274,13 +276,6 @@ impl SkyBuilder<'_> {
                 let holds = match (left.holds, right.holds) {
                     (holds, Holds::Constant) | (Holds::Constant, holds) => holds,
                     (Holds::Points, Holds::Points) => Holds::Points,
-                    (
-                        Holds::Corners { cell, linear: true },
-                        Holds::Corners {
-                            cell: other,
-                            linear: true,
-                        },
-                    ) if cell == other => left.holds,
                     _ => return None,
                 };
                 self.insert(
@@ -344,7 +339,7 @@ impl SkyBuilder<'_> {
 /// Where a function holds that at each point is one of `left` and `right`, or above both: the
 /// largest corner of the two bounds each of them.
 fn largest_corner(left: Upper, right: Upper) -> Option<Holds> {
-    match (left.bent(), right.bent()) {
+    match (left.holds, right.holds) {
         (holds, Holds::Constant) | (Holds::Constant, holds) => Some(holds),
         (left, right) => (left == right).then_some(left),
     }
