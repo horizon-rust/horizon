@@ -3,4 +3,4 @@ horizon-client game::allay_pickup_cooldown_tests::an_allay_takes_a_drop_by_its_b
 horizon-client game::sulfur_cubes::tests::a_sulfur_cube_swallows_by_box_reach lib daily resources
 horizon-client game::villagers::pickup_reach_tests::a_villager_picks_up_what_its_grown_box_overlaps lib daily resources
 horizon-client game::villagers::pickup_reach_tests::a_villager_without_can_pick_up_loot_leaves_bread lib daily resources
-horizon-client game::persist::tests::a_saved_cured_villager_restores_pickup_ability lib daily resources
+horizon-client game::persist::tests::saved_villagers_keep_explicit_pickup_flags_with_cure_gossip lib daily resources

@@ -649,9 +649,9 @@ fn entity(kind: &str) -> Tag {
 
 #[test]
 #[ignore = "daily"]
-fn a_saved_cured_villager_restores_pickup_ability() {
+fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
     super::super::native_entity_refs::tests::with_game(|game| {
-        let saved = |uuid: [i32; 4], cured: bool| {
+        for (cured, pickup) in [(true, false), (true, true), (false, false), (false, true)] {
             let gossips = if cured {
                 Tag::List(vec![Tag::compound([
                     ("Type", Tag::String("major_positive".into())),
@@ -661,23 +661,29 @@ fn a_saved_cured_villager_restores_pickup_ability() {
             } else {
                 Tag::List(Vec::new())
             };
-            Tag::compound([
+            let flag = Tag::Byte(i8::from(pickup));
+            let tag = Tag::compound([
                 ("id", Tag::String("minecraft:villager".into())),
-                ("UUID", Tag::IntArray(uuid.to_vec())),
-                ("CanPickUpLoot", Tag::Byte(0)),
-                ("Gossips", gossips),
-            ])
-        };
-        let cured = game.load_mob(saved([1, 2, 3, 4], true), None).unwrap();
-        let ordinary = game.load_mob(saved([1, 2, 3, 5], false), None).unwrap();
-        assert!(game.mobs.iter().find(|m| m.id == cured).unwrap().extra.pick_up_loot);
-        assert!(!game
-            .mobs
-            .iter()
-            .find(|m| m.id == ordinary)
-            .unwrap()
-            .extra
-            .pick_up_loot);
+                ("UUID", Tag::IntArray(vec![1, 2, 3, 5])),
+                ("CanPickUpLoot", flag.clone()),
+                ("Gossips", gossips.clone()),
+            ]);
+            let id = game.load_mob(tag, None).unwrap();
+            let index = game.mobs.iter().position(|m| m.id == id).unwrap();
+            assert_eq!(game.mobs[index].extra.pick_up_loot, pickup);
+            let saved = game.mob_object_nbt(MobObject::Resident(index));
+            assert_eq!(saved.get("CanPickUpLoot"), Some(&flag));
+            assert_eq!(saved.get("Gossips"), Some(&gossips));
+            game.remove_vehicle_tree(id);
+
+            let id = game.load_mob(saved, None).unwrap();
+            let index = game.mobs.iter().position(|m| m.id == id).unwrap();
+            assert_eq!(game.mobs[index].extra.pick_up_loot, pickup);
+            let restored = game.mob_object_nbt(MobObject::Resident(index));
+            assert_eq!(restored.get("CanPickUpLoot"), Some(&flag));
+            assert_eq!(restored.get("Gossips"), Some(&gossips));
+            game.remove_vehicle_tree(id);
+        }
     });
 }
 
