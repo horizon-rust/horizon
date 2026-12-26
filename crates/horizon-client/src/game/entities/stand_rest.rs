@@ -60,6 +60,19 @@ impl Game<'_> {
             ],
         )?;
         let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        let facts = self.res.facts();
+        let in_powder_snow = if crate::game::entity::Entity::no_physics(a, a.no_physics) {
+            false
+        } else {
+            !horizon_client::powder_snow::contacts(
+                a.previous,
+                a.position,
+                a.bounds(),
+                false,
+                |p| &*facts.get(self.world.block(p.x, p.y, p.z)).name == "minecraft:powder_snow",
+            )
+            .is_empty()
+        };
         Some(horizon_client::entities::StandRestKey {
             position: bits(a.position),
             velocity: bits(a.velocity),
@@ -69,6 +82,9 @@ impl Game<'_> {
             fall_distance: a.enchantment_fall_distance.to_bits(),
             gravity: horizon_client::entity_rules::EntityRules::get_gravity(a).to_bits(),
             support: a.support,
+            freezing_effect: a.has_effect("minecraft:freezing"),
+            in_powder_snow,
+            can_freeze: self.stand_can_freeze(a),
             flags: [
                 a.marker,
                 a.no_gravity,

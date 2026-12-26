@@ -235,20 +235,35 @@ fn a_capped_stand_resting_with_endless_freezing_wakes_when_cleared() {
     assert!(game.run_command(
         r#"summon armor_stand 8.5 200 8.5 {NoGravity:1b,TicksFrozen:140,active_effects:[{id:"minecraft:freezing",duration:-1}]}"#
     ));
-    let initial = saved_tag(&game, 0);
+    // The first tick creates the stand's movement_speed attribute instance.
+    // Settle that unrelated initialization before checking the freeze rest path.
+    game.tick_armor_stands().unwrap();
+    assert_eq!(
+        crate::game::boats::saved_ticks_frozen(&saved_tag(&game, 0)),
+        140
+    );
+    assert!(game.armor_stands[0].rest.is_some());
+    game.armor_stands[0].sync_dirty = false;
     for _ in 0..100 {
         game.tick_armor_stands().unwrap();
+        assert_eq!(
+            crate::game::boats::saved_ticks_frozen(&saved_tag(&game, 0)),
+            140
+        );
+        assert!(game.armor_stands[0].rest.is_some());
+        assert!(!game.armor_stands[0].sync_dirty);
     }
-    assert_eq!(saved_tag(&game, 0), initial);
-    assert!(game.armor_stands[0].rest.is_some());
     assert!(
         game.run_command("effect clear @e[type=minecraft:armor_stand,limit=1] minecraft:freezing")
     );
+    game.armor_stands[0].sync_dirty = false;
     game.tick_armor_stands().unwrap();
     assert_eq!(
         crate::game::boats::saved_ticks_frozen(&saved_tag(&game, 0)),
         138
     );
+    assert!(game.armor_stands[0].rest.is_none());
+    assert!(game.armor_stands[0].sync_dirty);
 }
 
 #[test]

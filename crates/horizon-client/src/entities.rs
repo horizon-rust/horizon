@@ -2417,6 +2417,9 @@ pub struct StandRestKey {
     pub fall_distance: u64,
     pub gravity: u64,
     pub support: horizon_world::ground_support::GroundState,
+    pub freezing_effect: bool,
+    pub in_powder_snow: bool,
+    pub can_freeze: bool,
     /// marker, no_gravity, invisible, small, leather boots, no_physics set, no_physics value.
     pub flags: [bool; 7],
     pub blocks: crate::world::RegionStamp,
