@@ -8,9 +8,9 @@ use crate::item_data::Levels;
 use crate::items::{ItemStack, Items};
 pub use holder_sets::HolderSetBinding;
 use horizon_client_core::{lang, text::Text};
-use horizon_core::identifier::full;
 use horizon_core::nbt::Tag;
 use horizon_core::random::{InvalidBound, LegacyRandom, RandomSource};
+pub use horizon_world::loot::apply_value_effect;
 use horizon_world::tag_layers::TagLayers;
 use serde_json::Value;
 use std::{
@@ -94,7 +94,7 @@ impl DamageValueEffect {
         custom: &mut impl FnMut(usize, &horizon_core::nbt::Tag, u32, f32) -> f32,
     ) -> f32 {
         match self {
-            Self::Builtin(effect) => apply_value_effect(effect, level, random, value),
+            Self::Builtin(effect) => apply_value_effect(effect, level as i32, random, value),
             Self::AllOf(nodes) => nodes.iter().fold(value, |value, node| {
                 node.apply(level, random, value, custom)
             }),
@@ -1279,7 +1279,7 @@ impl Enchantments {
             {
                 continue;
             }
-            value = apply_value_effect(&effect["effect"], level, random, value);
+            value = apply_value_effect(&effect["effect"], level as i32, random, value);
         }
         value
     }
@@ -1294,7 +1294,7 @@ impl Enchantments {
     ) -> f32 {
         for (id, level) in stack.all_enchantments().iter() {
             if let Some(effect) = self.get(id).and_then(|e| e.effects.get(component)) {
-                value = apply_value_effect(effect, *level, random, value);
+                value = apply_value_effect(effect, *level as i32, random, value);
             }
         }
         value
@@ -1774,50 +1774,7 @@ fn next_int<R: RandomSource>(random: &mut R, bound: i32) -> i32 {
 }
 /// `LevelBasedValue.calculate`.
 pub fn level_value(v: &Value, level: u32) -> f32 {
-    let l = level as f32;
-    match v {
-        Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
-        Value::Object(o) => {
-            let f = |k: &str| o.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            match &*full(o.get("type").and_then(Value::as_str).unwrap_or("")) {
-                "minecraft:linear" => f("base") + f("per_level_above_first") * (l - 1.0),
-                "minecraft:levels_squared" => l * l + f("added"),
-                "minecraft:clamped" => {
-                    let value = level_value(&o["value"], level);
-                    let (min, max) = (f("min"), f("max"));
-                    // Mth.clamp compares the lower bound first and uses Math.min.
-                    // Unlike f32::clamp it cannot panic when decoding missed bad bounds.
-                    if value < min {
-                        min
-                    } else if value.is_nan() || value.total_cmp(&max).is_le() {
-                        value
-                    } else {
-                        max
-                    }
-                }
-                "minecraft:fraction" => {
-                    let d = level_value(&o["denominator"], level);
-                    if d == 0.0 {
-                        0.0
-                    } else {
-                        level_value(&o["numerator"], level) / d
-                    }
-                }
-                "minecraft:exponent" => {
-                    level_value(&o["base"], level).powf(level_value(&o["power"], level))
-                }
-                "minecraft:lookup" => {
-                    let values = o.get("values").and_then(Value::as_array);
-                    match values.and_then(|a| a.get(level as usize - 1)) {
-                        Some(v) => v.as_f64().unwrap_or(0.0) as f32,
-                        None => level_value(&o["fallback"], level),
-                    }
-                }
-                _ => f("value"),
-            }
-        }
-        _ => 0.0,
-    }
+    horizon_world::loot::level_value(v, level as i32)
 }
 /// Bounds of a value effect's result over every random outcome, for an input
 /// known only to be in `value`: contains every value [`apply_value_effect`] can
@@ -1848,12 +1805,12 @@ fn value_effect_bounds(effect: &Value, level: u32, value: (f32, f32)) -> (f32, f
         }
         "minecraft:remove_binomial" => {
             // `remove_binomial` keeps `n - removed`: a negative `n` is unchanged,
-            // and for a non-negative `n` the result is between 0 and `n`.
+            // and a fraction of a non-negative one can lose a whole one.
             let p = level_value(&effect["chance"], level);
             if p <= 0.0 || hi < 0.0 {
                 (lo, hi)
             } else {
-                (lo.min(0.0), hi)
+                (lo.min(-1.0), hi)
             }
         }
         "minecraft:all_of" => effect["effects"]
@@ -1872,47 +1829,6 @@ fn exponential_factor(effect: &Value, level: u32) -> f64 {
         f64::from(level_value(&effect["base"], level)),
         f64::from(level_value(&effect["exponent"], level)),
     )
-}
-
-/// `EnchantmentValueEffect.process`.
-pub fn apply_value_effect(
-    effect: &Value,
-    level: u32,
-    random: &mut LegacyRandom,
-    value: f32,
-) -> f32 {
-    match effect["type"].as_str().unwrap_or("") {
-        "minecraft:add" => value + level_value(&effect["value"], level),
-        "minecraft:multiply" => value * level_value(&effect["factor"], level),
-        "minecraft:set" => level_value(&effect["value"], level),
-        "minecraft:exponential" => (f64::from(value) * exponential_factor(effect, level)) as f32,
-        "minecraft:remove_binomial" => {
-            let p = level_value(&effect["chance"], level);
-            let n = value;
-            // Normal approximation for large counts (written as vanilla's negated tests).
-            let large = n > 128.0 && n * p >= 20.0 && n * (1.0 - p) >= 20.0;
-            let removed = if large {
-                let miu = (f64::from(n) * f64::from(p)).floor();
-                let sigma = (f64::from(n) * f64::from(p) * f64::from(1.0 - p)).sqrt();
-                ((miu + random.next_gaussian() * sigma).round() as i32).clamp(0, n as i32)
-            } else {
-                let mut d = 0;
-                for _ in 0..n as i32 {
-                    if random.next_float() < p {
-                        d += 1;
-                    }
-                }
-                d
-            };
-            n - removed as f32
-        }
-        "minecraft:all_of" => effect["effects"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .fold(value, |v, e| apply_value_effect(e, level, random, v)),
-        _ => value,
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
