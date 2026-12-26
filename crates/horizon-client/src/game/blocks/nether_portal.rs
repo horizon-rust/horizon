@@ -2806,6 +2806,11 @@ impl Game<'_> {
         }
     }
 
+    /// The region round may still queue a replacement of the arrivals file.
+    pub(super) fn portal_arrivals_save_pending(&self) -> bool {
+        self.portals.saving.is_some()
+    }
+
     /// Takes what a save has in its new level off the list, once every region has written its part and the writers
     /// have it all on the disk. Whether that was now: the file is to be written again then.
     pub(super) fn finish_arrivals_save(&mut self) -> bool {

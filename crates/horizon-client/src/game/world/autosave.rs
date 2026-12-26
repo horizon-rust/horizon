@@ -64,7 +64,7 @@ impl Game<'_> {
 
     /// The initial poll and later ticks judge the same batch. Only unfinished work arms
     /// another poll: neither a failure nor a success can be announced by a later tick.
-    /// Chunks may still be queued; this is not a durability barrier for the region writers.
+    /// The tick queues the final arrivals snapshot after the regions report their round.
     fn complete_autosave(&mut self, players_finished: bool, wait: bool) -> Result<bool> {
         let metadata_finished = if wait {
             self.world_writes.flush()?;
@@ -75,7 +75,7 @@ impl Game<'_> {
         // A failed quarantine has no metadata completion, and can already be known
         // while the player or level.dat writer is still running.
         self.check_portal_arrivals_saved()?;
-        if !players_finished || !metadata_finished {
+        if !players_finished || !metadata_finished || self.portal_arrivals_save_pending() {
             arm_autosave_notification(&self.save, &mut self.pending_autosave_notification)?;
             return Ok(false);
         }
@@ -634,6 +634,10 @@ mod tests {
 
                 std::fs::remove_dir(blocker).unwrap();
                 game.save_game_with(false).unwrap();
+                game.save.flush().unwrap();
+                if game.finish_arrivals_save() {
+                    game.save_portal_arrivals(false);
+                }
                 game.finish_player_autosaves(true).unwrap();
                 game.finish_player_autosaves(false).unwrap();
                 assert!(path.is_file());
@@ -684,7 +688,11 @@ mod tests {
                 events.lock().unwrap().clear();
                 std::fs::remove_file(&marker_path).unwrap();
                 game.save_game_with(false).unwrap();
-                // Told once the players' files are written: a tick's poll, waited for here.
+                // Drive the tick's arrivals replacement before draining the writers.
+                game.save.flush().unwrap();
+                if game.finish_arrivals_save() {
+                    game.save_portal_arrivals(false);
+                }
                 game.finish_player_autosaves(true).unwrap();
                 assert_eq!(
                     *events.lock().unwrap(),

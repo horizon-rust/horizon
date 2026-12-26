@@ -287,6 +287,10 @@ fn failed_arrivals_quarantine_prevents_autosave_success_until_retry() {
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, b"damaged arrivals").unwrap();
         server.save_game_with(false).unwrap();
+        server.save.flush().unwrap();
+        if server.finish_arrivals_save() {
+            server.save_portal_arrivals(false);
+        }
         server.finish_player_autosaves(true).unwrap();
         assert!(server.message.is_some());
         assert_eq!(on_their_way(server, &[uuid]), [true]);
@@ -450,6 +454,45 @@ fn resident(server: &mut Game<'_>, region: Box<Game<'static>>, shared: Arc<SetSh
         shared,
     };
     server.regions.resident.insert(server.dim, set);
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_late_arrivals_write_failure_prevents_autosave_success() {
+    with_region(|server, mut region, shared| {
+        let uuid = cow_leaves(server, 930, server.dim);
+        server.route_portal_arrivals(Some(&shared));
+        region.run_region_tasks();
+        light_the_exit(&mut region);
+        region.land_portal_arrivals();
+        resident(server, region, shared);
+        server.message = None;
+        server.save_game_with(false).unwrap();
+        // Drain the first snapshot and every player while the region still owes its part.
+        assert!(!server.finish_player_autosaves(true).unwrap());
+        assert!(server.message.is_none());
+        assert_eq!(on_their_way(server, &[uuid]), [true]);
+
+        let ask = server.save_ask();
+        let set = server.regions.resident.get_mut(&server.dim).unwrap();
+        let region = set.games[0].game.as_deref_mut().unwrap();
+        region.take_save_ask(ask);
+        region.save_region_if_due();
+        server.save.flush().unwrap();
+        assert!(server.finish_arrivals_save());
+        let blocker = file(server).with_extension("dat_new");
+        std::fs::create_dir(&blocker).unwrap();
+        server.save_portal_arrivals(false);
+        server.finish_player_autosaves(true).unwrap_err();
+        server.finish_player_autosaves(false).unwrap();
+        assert!(server.message.is_none());
+        assert_eq!(on_their_way(server, &[uuid]), [true]);
+
+        std::fs::remove_dir(blocker).unwrap();
+        server.save_game().unwrap();
+        assert!(server.message.is_some());
+        assert_eq!(on_their_way(server, &[uuid]), [false]);
+    });
 }
 
 /// An autosave has begun, and the region comes home before it has written its part. Then the server dies.
