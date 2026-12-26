@@ -510,6 +510,7 @@ def player_state():
         cmd('/enchant @s minecraft:efficiency 3'),
         cmd('/enchant @s minecraft:sharpness'),
         cmd('/enchant @s minecraft:efficiency 9'),
+        cmd('/enchant @e[tag=absent_target] minecraft:protection 7'),
         cmd('/item replace entity @s armor.head with minecraft:golden_helmet'),
         cmd('/clear @s minecraft:golden_helmet 0'),
         cmd('/item modify entity @s weapon.mainhand {type:"minecraft:set_count",count:1}'),
