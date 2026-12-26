@@ -4495,17 +4495,20 @@ impl Hub {
         let encoding = std::time::Instant::now();
         self.encoder.warm(chunks);
         // A column one batch takes keeps its own buffer. One that several take is
-        // copied into shared storage once, and each batch queues a reference to it.
-        returning
-            .retain(|&j| columns.uses[j] == 1 && !self.encoder.in_zone((chunks[j].x, chunks[j].z)));
-        let bodies = self
+        // copied into shared storage once, and each batch queues a reference to it. Shared also
+        // when another player is, or will be, sent the column: its frame is compressed once for
+        // them all.
+        let shared =
+            |j: usize| columns.uses[j] != 1 || self.encoder.in_zone((chunks[j].x, chunks[j].z));
+        returning.retain(|&j| !shared(j));
+        let mut encoded = self
             .encoder
-            .bodies_sending(chunks, world, &protos, returning);
+            .bodies_sending(chunks, world, &protos, shared, returning);
         super::chunk_cache::stats()
             .body_ns
             .fetch_add(encoding.elapsed().as_nanos() as u64, Ordering::Relaxed);
         // Before the sections' bytes are dropped: the hash lists their block entity blocks.
-        let hashes: Vec<_> = bodies
+        let hashes: Vec<_> = encoded
             .iter()
             .enumerate()
             .map(|(j, body)| {
@@ -4513,20 +4516,6 @@ impl Hub {
                     .contains(&j)
                     .then(|| self.chunk_hash(chunks[j], world, &protos, body))
                     .flatten()
-            })
-            .collect();
-        let mut encoded: Vec<super::Body> = bodies
-            .into_iter()
-            .zip(&columns.uses)
-            .zip(chunks)
-            .map(|((body, &uses), chunk)| {
-                // Shared also when another player is, or will be, sent the column: its frame
-                // is compressed once for them all.
-                if uses == 1 && !self.encoder.in_zone((chunk.x, chunk.z)) {
-                    super::Body::Owned(body)
-                } else {
-                    super::Body::shared(body)
-                }
             })
             .collect();
         self.encoder.clear_batch_wire(chunks);
