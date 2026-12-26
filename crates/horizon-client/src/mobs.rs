@@ -5044,12 +5044,19 @@ impl Mob {
         let after_effects = amount;
         // ... then, with damage left and outside `#bypasses_enchantments` (a
         // warden's sonic boom), CombatRules.getDamageAfterMagicAbsorb's
-        // enchantment protection (#11308).
+        // enchantment protection (#11308), which `#bypasses_effects` skips too.
         let enchanted = amount > 0.0 && !source.kind.bypasses_enchantments();
-        if enchanted {
-            let epf = gear::protection(self, source.kind);
+        if enchanted && !source.kind.bypasses_effects() {
+            let epf = match level.tags() {
+                Some(items) => {
+                    let attack = level.attack();
+                    self.enchantment_protection(items, &source, attack, level.random())
+                }
+                // A level without the enchantment registry knows the vanilla protections.
+                None => gear::protection(self, source.kind),
+            };
             if epf > 0.0 {
-                amount *= 1.0 - epf / 25.0;
+                amount *= 1.0 - epf.min(20.0) / 25.0;
             }
         }
         amount = container.reduce(

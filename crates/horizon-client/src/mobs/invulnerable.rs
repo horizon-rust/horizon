@@ -1,5 +1,6 @@
 //! Who may hurt a mob: `LivingEntity.isInvulnerableTo`'s `Entity.isInvulnerableToBase` term,
-//! and the dead-or-removed guard every damage hook runs after (`LivingIncomingDamageEvent`).
+//! and the dead-or-removed guard every damage hook runs after (`LivingIncomingDamageEvent`);
+//! and what its enchantments make of a hit (`isImmuneToDamage`, `getDamageProtection`).
 use super::{Damage, Mob, Species, Who, gear};
 use crate::health::Attack;
 use horizon_core::equipment_slot::EquipmentSlot;
@@ -64,9 +65,89 @@ impl Mob {
             .map_or(&[], crate::items::ItemStack::enchantments)
     }
 
+    /// `EnchantmentHelper.runIterationOnEquipment`: over `EquipmentSlot.VALUES`, each
+    /// enchantment in a slot it works in (`Enchantment.matchingSlot`), with its level.
+    fn working_enchantments<'a>(
+        &'a self,
+        enchantments: &'a crate::enchant::Enchantments,
+    ) -> impl Iterator<Item = (&'a str, u32, &'a crate::enchant::Enchantment)> {
+        EquipmentSlot::ALL.into_iter().flat_map(move |slot| {
+            self.slot_enchantment_levels(slot)
+                .iter()
+                .filter_map(move |(id, level)| {
+                    let def = enchantments.get(id)?;
+                    def.slots
+                        .iter()
+                        .any(|group| slot_group_covers(group, slot))
+                        .then_some((&**id, *level, def))
+                })
+        })
+    }
+
+    /// `Enchantment.damageContext`: the victim, the source and its entities, with ORIGIN the
+    /// victim's position, so an effect gated on a location can hold.
+    fn damage_context<'a>(
+        &'a self,
+        items: &'a crate::items::Items,
+        source: &Damage,
+        attack: &Attack,
+    ) -> crate::enchant::EffectContext<'a> {
+        let hurt = crate::health::mob_source(source, attack);
+        let attacker = match source.attacker {
+            Some(Who::Player) => Some("minecraft:player"),
+            Some(Who::Mob(_)) => source.attacker_species.map(super::species::vanilla_id),
+            None => None,
+        };
+        let is_direct = hurt.causing == hurt.direct;
+        crate::enchant::EffectContext {
+            items: Some(items),
+            damage_type: Some(hurt.damage_type),
+            is_direct,
+            this: Some(&self.kind.id),
+            attacker,
+            // A projectile's own type is not known here; the attacker is the
+            // direct one of a melee blow.
+            direct_attacker: attacker.filter(|_| is_direct),
+            origin: Some([self.position.x, self.position.y, self.position.z]),
+            ..Default::default()
+        }
+    }
+
+    /// `EnchantmentHelper.getDamageProtection`: the `minecraft:damage_protection` effects of
+    /// what the mob has on, run over one value from 0. As `Enchantment.modifyDamageProtection`
+    /// has it, their requirements draw from the level's random and the effects from the mob's.
+    pub(super) fn enchantment_protection(
+        &mut self,
+        items: &crate::items::Items,
+        source: &Damage,
+        attack: &Attack,
+        level_random: &mut horizon_core::random::LevelRandom,
+    ) -> f32 {
+        const COMPONENT: &str = "minecraft:damage_protection";
+        let mut random = self.random.clone();
+        let mut context = None;
+        let mut protection = 0.0;
+        for (id, level, def) in self.working_enchantments(&items.enchantments) {
+            if def.effects[COMPONENT].is_null() {
+                continue;
+            }
+            let ctx = context.get_or_insert_with(|| self.damage_context(items, source, attack));
+            protection = items.enchantments.modify_entity_value_with(
+                id,
+                level,
+                COMPONENT,
+                ctx,
+                level_random,
+                &mut random,
+                protection,
+            );
+        }
+        self.random = random;
+        protection
+    }
+
     /// `EnchantmentHelper.isImmuneToDamage`, the second term of `LivingEntity.isInvulnerableTo`:
-    /// over `EquipmentSlot.VALUES`, each enchantment in a slot it works in
-    /// (`Enchantment.matchingSlot`) asks `Enchantment.isImmuneToDamage`, whether one of its
+    /// each worn enchantment asks `Enchantment.isImmuneToDamage`, whether one of its
     /// `minecraft:damage_immunity` effects' requirements hold for `source` (Frost Walker's
     /// `#burn_from_stepping` outside `#bypasses_invulnerability`: magma, a campfire). The first
     /// immune answer ends the asking, and with it the requirements' draws.
@@ -79,50 +160,17 @@ impl Mob {
     ) -> bool {
         let enchantments = &items.enchantments;
         let mut context = None;
-        for slot in EquipmentSlot::ALL {
-            for (id, level) in self.slot_enchantment_levels(slot) {
-                let Some(def) = enchantments.get(id) else {
-                    continue;
-                };
-                if !def.slots.iter().any(|group| slot_group_covers(group, slot)) {
-                    continue;
-                }
-                let Some(effects) = def.effects["minecraft:damage_immunity"].as_array() else {
-                    continue;
-                };
-                // `Enchantment.damageContext`: the victim, the source and its
-                // entities, with ORIGIN the victim's position, so a
-                // location-gated `damage_immunity` effect can hold.
-                let ctx = context.get_or_insert_with(|| {
-                    let hurt = crate::health::mob_source(source, attack);
-                    let attacker = match source.attacker {
-                        Some(Who::Player) => Some("minecraft:player"),
-                        Some(Who::Mob(_)) => {
-                            source.attacker_species.map(super::species::vanilla_id)
-                        }
-                        None => None,
-                    };
-                    let is_direct = hurt.causing == hurt.direct;
-                    crate::enchant::EffectContext {
-                        items: Some(items),
-                        damage_type: Some(hurt.damage_type),
-                        is_direct,
-                        this: Some(&self.kind.id),
-                        attacker,
-                        // A projectile's own type is not known here; the attacker is the
-                        // direct one of a melee blow.
-                        direct_attacker: attacker.filter(|_| is_direct),
-                        origin: Some([self.position.x, self.position.y, self.position.z]),
-                        ..Default::default()
-                    }
-                });
-                if effects.iter().any(|effect| {
-                    effect
-                        .get("requirements")
-                        .is_none_or(|r| enchantments.condition(r, *level, ctx, random))
-                }) {
-                    return true;
-                }
+        for (_, level, def) in self.working_enchantments(enchantments) {
+            let Some(effects) = def.effects["minecraft:damage_immunity"].as_array() else {
+                continue;
+            };
+            let ctx = context.get_or_insert_with(|| self.damage_context(items, source, attack));
+            if effects.iter().any(|effect| {
+                effect
+                    .get("requirements")
+                    .is_none_or(|r| enchantments.condition(r, level, ctx, random))
+            }) {
+                return true;
             }
         }
         false
@@ -183,12 +231,16 @@ mod tests {
         items
     }
 
-    fn zombie_with_frost_walker(slot: usize) -> Mob {
+    fn zombie() -> Mob {
         let mut kind = crate::mobs::sensor_scan_tests::kind();
         let k = Arc::make_mut(&mut kind);
         k.id = "minecraft:zombie".into();
         k.species = crate::mobs::Species::Zombie;
-        let mut m = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
+        Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0)
+    }
+
+    fn zombie_with_frost_walker(slot: usize) -> Mob {
+        let mut m = zombie();
         let mut boots = crate::items::ItemStack::new("minecraft:iron_boots", 1);
         boots.data_mut().enchantments = vec![(Arc::from("minecraft:frost_walker"), 1)];
         crate::mobs::finalize::set_item_stack(&mut m, slot, boots);
@@ -221,5 +273,61 @@ mod tests {
             1.0,
             Damage::of(DamageKind::Cactus)
         ));
+    }
+
+    /// `EnchantmentHelper.getDamageProtection`: a data pack's `damage_protection` takes 4% a
+    /// point off a hit on a mob, by its level, its slots and its requirements.
+    #[test]
+    fn a_data_pack_protection_takes_its_points_off_a_hit() {
+        use crate::mobs::finalize::{CHEST, MAINHAND};
+        let guard = serde_json::json!({
+            "slots": ["armor"],
+            "effects": {"minecraft:damage_protection": [{"effect": {
+                "type": "minecraft:add",
+                "value": {"type": "minecraft:linear", "base": 5, "per_level_above_first": 5}
+            }}]}
+        });
+        let fire_guard = serde_json::json!({
+            "slots": ["armor"],
+            "effects": {"minecraft:damage_protection": [{
+                "effect": {"type": "minecraft:add", "value": 10},
+                "requirements": {
+                    "type": "minecraft:damage_source_properties",
+                    "predicate": {"tags": [{"expected": true, "id": "#minecraft:is_fire"}]}
+                }
+            }]}
+        });
+        let mut enchantments = crate::enchant::Enchantments::default()
+            .with_entries([("test:guard", &guard), ("test:fire_guard", &fire_guard)])
+            .unwrap()
+            .unwrap();
+        enchantments.damage_tags.insert(
+            "minecraft:is_fire".to_owned(),
+            std::iter::once("minecraft:on_fire".to_owned()).collect(),
+        );
+        let mut items = crate::items::Items::empty();
+        items.enchantments = Arc::new(enchantments);
+        let mut level = crate::health::TestLevel::new(0);
+        for (slot, id, enchantment_level, kind, left) in [
+            (CHEST, "test:guard", 1, DamageKind::Generic, 0.8),
+            (CHEST, "test:guard", 2, DamageKind::Generic, 0.6),
+            // Points past 20 count as 20.
+            (CHEST, "test:guard", 9, DamageKind::Generic, 0.2),
+            (MAINHAND, "test:guard", 1, DamageKind::Generic, 1.0),
+            (CHEST, "test:fire_guard", 1, DamageKind::OnFire, 0.6),
+            (CHEST, "test:fire_guard", 1, DamageKind::Generic, 1.0),
+        ] {
+            let mut mob = zombie();
+            let mut stack = crate::items::ItemStack::new("minecraft:leather_chestplate", 1);
+            stack.data_mut().enchantments = vec![(Arc::from(id), enchantment_level)];
+            crate::mobs::finalize::set_item_stack(&mut mob, slot, stack);
+            let health = mob.health;
+            assert!(mob.damage(&mut level.level_with(&items), 1.0, Damage::of(kind)));
+            let taken = health - mob.health;
+            assert!(
+                (taken - left).abs() < 1e-5,
+                "{id} {enchantment_level} in slot {slot} against {kind:?} let {taken} through"
+            );
+        }
     }
 }
