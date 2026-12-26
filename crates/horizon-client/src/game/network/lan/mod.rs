@@ -2514,9 +2514,11 @@ impl Game<'_> {
             e.needs_sync = d.needs_sync;
             e.vertical_collision = d.vertical_collision;
             e.horizontal_collision = d.horizontal_collision;
-            // Entity.DATA_SHARED_FLAGS_ID: glowing 0x40 (the Glowing tag).
-            if self.tracked_entity_glowing(d.id) {
-                e.meta.push((0, serializer::BYTE, Value::Byte(0x40)));
+            // Entity.DATA_SHARED_FLAGS_ID: on fire 1, glowing 0x40 (the Glowing tag).
+            let flags = i8::from(d.fire_ticks > 0)
+                | i8::from(self.tracked_entity_glowing(d.id)) << 6;
+            if flags != 0 {
+                e.meta.push((0, serializer::BYTE, Value::Byte(flags)));
             }
             // Entity.DATA_NO_GRAVITY: Entity.isNoGravity.
             if d.no_gravity {
@@ -8573,3 +8575,5 @@ mod spawn_location_hook_tests {
 
 #[cfg(test)]
 mod no_gravity_sync_tests;
+#[cfg(test)]
+mod on_fire_sync_tests;
