@@ -1696,7 +1696,8 @@ pub(super) fn list_menu_mods(
             id: m.id.clone(),
             title: format!("{} {}", m.name, m.version),
             description: m.description.clone(),
-            problem: crate::entry::code_refusal(&m.id).map(|why| format!("Not loaded: {why}")),
+            problem: crate::entry::code_refusal(&m.id)
+                .map(|why| horizon_client::lang::tr("horizon.mods.screen.not_loaded", &[&why])),
             dev: false,
             native: Some(NativePage::default()),
         });

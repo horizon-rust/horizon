@@ -216,9 +216,6 @@ fn assemble_run_plan_stages_native_mods_json_and_scratch_dirs() {
     write_native_project(&mod_dir, "", "");
     fs::create_dir_all(mod_dir.join("assets/greeter")).unwrap();
     fs::write(mod_dir.join("assets/greeter/test.txt"), "hello").unwrap();
-    // The smallest valid icon: one pixel.
-    let icon = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\xdac`\0\0\0\x02\0\x01\xe5'\xde\xfc\0\0\0\0IEND\xaeB`\x82";
-    fs::write(mod_dir.join("icon.png"), icon).unwrap();
 
     let out_dir = mod_dir.join("target/out");
     fs::create_dir_all(&out_dir).unwrap();
@@ -255,7 +252,7 @@ fn assemble_run_plan_stages_native_mods_json_and_scratch_dirs() {
         "// mod root\n"
     );
     assert!(package.path.join("assets/greeter/test.txt").is_file());
-    assert_eq!(package.icon.as_ref().map(|i| i.bytes()), Some(&icon[..]));
+    assert!(package.icon.is_none());
     assert!(!package.path.join("target").exists());
 
     let record: serde_json::Value =
@@ -287,7 +284,13 @@ fn assemble_run_plan_stages_native_mods_json_and_scratch_dirs() {
         "--home".into(),
         "/my/home".into(),
     ];
+    // The smallest valid icon, one pixel, is staged too.
+    let icon = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\xdac`\0\0\0\x02\0\x01\xe5'\xde\xfc\0\0\0\0IEND\xaeB`\x82";
+    fs::write(mod_dir.join("icon.png"), icon).unwrap();
     let custom = assemble_run_plan(&built, &mod_dir, None, &custom_extra).unwrap();
+    let packages = horizon_mod_package::packages::adjacent_manifests(&custom.program).unwrap();
+    let staged = packages[0].icon.as_ref();
+    assert_eq!(staged.map(|i| i.bytes()), Some(&icon[..]));
     let custom_args: Vec<String> = custom
         .args
         .iter()
