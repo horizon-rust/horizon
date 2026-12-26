@@ -1092,6 +1092,8 @@ fn compute_source_fingerprint(commit: &str, entry: &str, staged: &Path) -> Resul
     collect_files(staged, staged, &mut files)?;
     files.sort();
     let mut hasher = Sha256::new();
+    // Older registry builds could overwrite the library without removing its API key.
+    hasher.update(b"native-publication-v2\0");
     hasher.update(commit.as_bytes());
     hasher.update(entry.as_bytes());
     for (rel, path) in files {
