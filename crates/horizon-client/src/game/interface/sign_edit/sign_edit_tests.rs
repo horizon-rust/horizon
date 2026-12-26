@@ -295,6 +295,24 @@ fn a_sign_lets_its_editor_go_when_they_walk_away_or_leave() {
     assert!(w.opened(B), "the sign stayed A's after A left the world");
 }
 
+/// With a chunk alias the sign is stored once, and its editor stands at any alias of the place:
+/// they keep the sign there, and lose it past the same distance.
+#[test]
+fn a_sign_keeps_its_editor_at_another_alias() {
+    let mut resources = None;
+    let mut w = Edits::new(&[oak_sign()], &mut resources);
+    w.click(A, SIGN);
+    assert!(w.opened(A));
+    crate::game::block_entity_anims::repeat_every_4_chunks(&mut w.game.world);
+    let key = (SIGN[0], SIGN[1], SIGN[2]);
+    w.move_to(A, [64.0 + 6.5, 100.0, 4.5]);
+    w.game.tick_sign_editors();
+    assert_eq!(w.game.world.block_entities.sign_editor(&key), Some(A_UUID));
+    w.move_to(A, [64.0 + 16.5, 100.0, 4.5]);
+    w.game.tick_sign_editors();
+    assert_eq!(w.game.world.block_entities.sign_editor(&key), None);
+}
+
 /// `SignBlock.useItemOn`: `otherPlayerIsEditingSign` refuses a dye while
 /// somebody edits the sign, so nothing is coloured and no dye is used up.
 #[test]

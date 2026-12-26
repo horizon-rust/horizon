@@ -1786,9 +1786,24 @@ impl Game<'_> {
                 }
             }
             SculkKind::Sensor | SculkKind::Calibrated | SculkKind::Shrieker => {
-                let tick = entity
+                let mut tick = entity
                     .vibration
                     .tick(time, adjacent, true, |d| d.floor() as i32);
+                // Heard in the listener's stored frame; the particle, the click and the shriek
+                // are at its alias nearest the players.
+                let stored = key;
+                let key = self.in_view(&self.alias_viewers(), stored);
+                for info in [
+                    tick.started.as_mut().map(|(info, _)| info),
+                    tick.resumed.as_mut().map(|(info, _)| info),
+                    tick.received.as_mut(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    info.pos[0] += f64::from(key.0 - stored.0);
+                    info.pos[2] += f64::from(key.2 - stored.2);
+                }
                 if let Some((info, travel)) = tick.started {
                     let source = PositionSource::Block([key.0, key.1, key.2]);
                     self.vibration_particle(source, info.pos, center(key), travel);
