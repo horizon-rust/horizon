@@ -74,7 +74,8 @@ fn h13076_loaded_anger_end_time_is_kept() {
 #[ignore = "daily"]
 fn h29367_an_angry_neutral_mob_keeps_its_anger_target_without_a_target() {
     with_game(|game| {
-        let expected = Tag::IntArray(crate::entity_nbt::player_uuid().to_vec());
+        // The single player's offline UUID, a01e3843-e521-3998-958a-f459800e4d11.
+        let expected = Tag::IntArray(vec![-1608632253, -450807400, -1786055591, -2146546415]);
         for (n, kind) in [(1, "enderman"), (2, "zombified_piglin")] {
             let cmd = format!(
                 "summon {kind} {} 200 4.5 {{UUID:[I;262,3,0,{n}],NoAI:1b,NoGravity:1b,PersistenceRequired:1b}}",
