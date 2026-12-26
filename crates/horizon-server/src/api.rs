@@ -268,7 +268,7 @@ pub const ROUTES: [Route; 32] = [
         path: "/api/v1/config",
         takes: "`{\"changes\": {\"world.difficulty\": \"hard\", ...}}`",
         answers: "`saved`, `applied` (taken by the running game at once), `restart` (from the next start), `running`",
-        what: "Change settings as `config set` does; not `engine.*`, `panel.*`, `api.*`, nor RCON, query or management keys",
+        what: "Change settings as `config set` does. Only the host can change `engine.*`, `panel.*`, `api.*`, `mod_http.*`, RCON, query and management keys",
     },
     Route {
         method: "POST",
@@ -558,7 +558,8 @@ impl Shared {
                     shared.update.lock().unwrap().busy =
                         Some(format!("Downloading {} ({})", release.tag, release.asset));
                     let archive = update::download(&install, &release)?;
-                    let unpacked = update::unpack(&install, &archive, &release.tag);
+                    let unpacked =
+                        update::unpack(&install, &archive, &release.tag, Some(&shared.dir));
                     let _ = std::fs::remove_file(&archive);
                     unpacked.map(|_| Some(release.tag))
                 })();
