@@ -1627,6 +1627,17 @@ where
                 .registry
                 .default_state("minecraft:water")
                 .ok_or_else(|| stage("surface")("missing minecraft:water"))?;
+            // The sky bound holds without world fields and in unmapped columns.
+            let rows = match (self.router.sky(), aquifer.air_above_y()) {
+                (Some((bound, cell)), Some(limit))
+                    if shares_surfaces && self.coordinate_map.is_none() =>
+                {
+                    context
+                        .rows_below_sky(bound, cell, volume, limit)
+                        .map_err(stage("noise"))?
+                }
+                _ => height as usize,
+            };
             build_terrain_fused(
                 &mut chunk,
                 &self.rule,
@@ -1645,6 +1656,7 @@ where
                     },
                     preliminary_surface: self.preliminary.clone(),
                     density_context: context,
+                    rows,
                 },
                 &self.extensions,
                 water_block,
@@ -2727,8 +2739,7 @@ where
                 decoration.decorate(
                     &self.data,
                     self.seed,
-                    self.feature_seed_salt
-                        .load(std::sync::atomic::Ordering::Relaxed),
+                    self.feature_seed_salt(),
                     self.dimension.as_deref(),
                     self.generation(),
                     worker,
@@ -2783,10 +2794,7 @@ where
             self.router.get(RouterField::Erosion).as_ref(),
         );
         let mut context = SamplerContext::cached();
-        let feature_seed = self.seed
-            ^ self
-                .feature_seed_salt
-                .load(std::sync::atomic::Ordering::Relaxed);
+        let feature_seed = self.seed ^ self.feature_seed_salt();
         decoration.origins(feature_seed, chunk, |position| {
             let quart = [position[0] >> 2, position[1] >> 2, position[2] >> 2];
             resolver.sample(&mut context, quart).ok() == Some("minecraft:small_end_islands")
@@ -2819,9 +2827,7 @@ where
             recipe.coordinate_map.clone(),
             recipe.dimension.as_deref(),
         );
-        let salt = self
-            .feature_seed_salt
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let salt = self.feature_seed_salt();
         Some(built.map(|generator| {
             let generator = match &recipe.dimension {
                 Some(dimension) => generator.with_chunk_shaper(dimension, seed),
@@ -4873,6 +4879,13 @@ mod tests {
         )
         .unwrap()
         .worker();
+        // Packed as saves are, which drops the order the blocks joined the palette in.
+        let saved = |terrain: &TerrainChunk<'_, _>, section| {
+            let tag = terrain.section(section).unwrap().to_nbt().unwrap();
+            crate::chunk::PalettedContainer::from_nbt(&tag, 4096, 4)
+                .unwrap()
+                .to_nbt()
+        };
         assert!(pipeline.identity_end_surface(ChunkPos::new(0, 0)));
         for pos in [
             ChunkPos::new(0, 0),
@@ -4893,8 +4906,8 @@ mod tests {
             );
             for section in 0..actual.terrain.height() as usize / 16 {
                 assert_eq!(
-                    actual.terrain.section(section).unwrap().to_nbt().unwrap(),
-                    expected.terrain.section(section).unwrap().to_nbt().unwrap()
+                    saved(&actual.terrain, section),
+                    saved(&expected.terrain, section)
                 );
             }
             for kind in HeightmapType::ALL {

@@ -10,6 +10,7 @@ pub use holder_sets::HolderSetBinding;
 use horizon_client_core::{lang, text::Text};
 use horizon_core::nbt::Tag;
 use horizon_core::random::{InvalidBound, LegacyRandom, RandomSource};
+use horizon_world::enchantment_ids;
 pub use horizon_world::loot::apply_value_effect;
 use horizon_world::tag_layers::TagLayers;
 use serde_json::Value;
@@ -421,7 +422,8 @@ fn parse_entry(
         )
         .into());
     }
-    let native_post_attack = v["effects"]["minecraft:post_attack"]
+    let effects = enchantment_ids::effects(&v["effects"]);
+    let native_post_attack = effects["minecraft:post_attack"]
         .as_array()
         .into_iter()
         .flatten()
@@ -472,7 +474,7 @@ fn parse_entry(
             .map(crate::primary_items::holder_spec_list),
         exclusive: exclusive.into_iter().collect(),
         slots: string_list(&v["slots"]),
-        effects: v["effects"].clone(),
+        effects,
     })
 }
 
@@ -589,7 +591,7 @@ impl Enchantments {
             .iter()
             .filter_map(|(id, v)| {
                 match resolve_damage_effects(
-                    &v["effects"],
+                    &enchantment_ids::effects(&v["effects"]),
                     DAMAGE_EFFECT_IDS.get().map_or(&[], Vec::as_slice),
                 ) {
                     Ok(Some(nodes)) => {
@@ -691,7 +693,7 @@ impl Enchantments {
                 Err(error) => return Err(error),
             };
             let nodes = match resolve_damage_effects(
-                &v["effects"],
+                &e.effects,
                 DAMAGE_EFFECT_IDS.get().map_or(&[], Vec::as_slice),
             ) {
                 Ok(nodes) => nodes,
@@ -1243,17 +1245,37 @@ impl Enchantments {
         mut value: f32,
     ) -> f32 {
         for (id, level) in stack.all_enchantments().iter() {
-            if let Some(e) = self.get(id) {
-                value = self.apply_filtered_value(
-                    &e.effects[component],
-                    *level,
-                    ctx,
-                    (entity_random, Some(level_random)),
-                    value,
-                );
-            }
+            value = self.modify_entity_value_with(
+                id,
+                *level,
+                component,
+                ctx,
+                level_random,
+                entity_random,
+                value,
+            );
         }
         value
+    }
+    /// [`Self::modify_entity_value`] of one enchantment at `level`.
+    pub fn modify_entity_value_with(
+        &self,
+        id: &str,
+        level: u32,
+        component: &str,
+        ctx: &EffectContext<'_>,
+        level_random: &mut horizon_core::random::LevelRandom,
+        entity_random: &mut horizon_core::random::EntityRandom,
+        value: f32,
+    ) -> f32 {
+        let Some(e) = self.get(id) else { return value };
+        self.apply_filtered_value(
+            &e.effects[component],
+            level,
+            ctx,
+            (entity_random, Some(level_random)),
+            value,
+        )
     }
 
     fn apply_filtered_value(
@@ -2575,6 +2597,32 @@ pub mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Vanilla 26.4.1 takes the damage of a fall off in the harness group
+    /// `enchantment short names`.
+    #[test]
+    fn an_enchantment_with_short_names_has_its_effect() {
+        let cost = json!({"base": 1, "per_level_above_first": 0});
+        let guard = json!({"description": "Guard", "supported_items": "minecraft:iron_boots",
+            "weight": 1, "max_level": 1, "min_cost": cost, "max_cost": cost, "anvil_cost": 1,
+            "slots": ["armor"], "effects": {"damage_protection": [{
+                "effect": {"type": "add", "value": 5},
+                "requirements": {"type": "damage_source_properties",
+                    "predicate": {"tags": [{"id": "#is_fall", "expected": true}]}}}]}});
+        let table = sample().with_entries([("test:guard", &guard)]);
+        let table = table.unwrap().unwrap();
+        let protection = |damage_type| {
+            let ctx = EffectContext {
+                damage_type: Some(damage_type),
+                ..Default::default()
+            };
+            let mut random = LegacyRandom::new(0);
+            let part = "minecraft:damage_protection";
+            table.modify_value_with("test:guard", 1, part, &ctx, &mut random, 0.0)
+        };
+        assert_eq!(protection("minecraft:fall"), 5.0);
+        assert_eq!(protection("minecraft:lava"), 0.0);
+    }
+
     /// A small registry built from literal JSON matching the vanilla files.
     pub fn sample() -> Enchantments {
         let defs = [
@@ -3337,7 +3385,6 @@ mod ignite_tests {
                 definition("minecraft:piercing", 1, 4),
                 definition("minecraft:sharpness", 2, 5),
             ],
-            index: HashMap::new(),
             ..Default::default()
         };
         registry_hold.index = registry_hold

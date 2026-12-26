@@ -466,6 +466,22 @@ fn a_glide_ended_this_tick_reaches_its_client_a_tick_later() {
     );
 }
 
+fn guest_motion() -> Option<crate::motion::PlayerMotion> {
+    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client")
+                .join(horizon_core::VANILLA_VERSION)
+        });
+    if !root.join("movement-properties.nbt").exists() {
+        return None;
+    }
+    let assets = crate::assets::Assets::load(&root).unwrap();
+    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
+    Some(crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap())
+}
+
 /// A mod-held pose (`EntityRef::set_pose` with `hold`) outranks the glide-end delay in
 /// `own_pose`: landing from a glide while held publishes the held pose (what the watchers
 /// already see), not one tick of `FallFlying`, and the glide-end marker is still consumed.
@@ -491,20 +507,9 @@ fn a_held_pose_outranks_the_glide_end_pose_for_its_owner() {
         }
         sent
     }
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.set_held_pose(Pose::Crouching, true).unwrap();
     let (mut hub, rx) = hub_with_a_guest();
     hub.guests.update(0, |g| g.motion = Some(Box::new(body)));
@@ -2785,20 +2790,9 @@ fn sent_frozen(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<i32> {
 
 #[test]
 fn a_guests_frozen_ticks_go_to_its_client() {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.ticks_frozen = 140;
     let (mut hub, rx) = hub_with_a_guest();
     {
@@ -2820,20 +2814,9 @@ fn a_guests_frozen_ticks_go_to_its_client() {
 /// client's new player (built from zero data) is told again.
 #[test]
 fn a_guests_no_gravity_flag_reaches_its_client() {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.no_gravity = true;
     let (mut hub, rx) = hub_with_a_guest();
     hub.guests.update(0, |g| g.motion = Some(Box::new(body)));
@@ -3356,6 +3339,48 @@ fn drain_then_move(
         })
         .collect();
     (hub, handled, before)
+}
+
+/// `Minecraft.startUseItem` tries the main hand, then the off hand, in one client tick, and vanilla
+/// handles every try in the tick it came in, before the move behind them.
+#[test]
+fn every_use_of_a_click_goes_before_the_move_behind_it() {
+    let use_on = |hand| {
+        S::UseItemOn(play::UseItemOn {
+            hand,
+            pos: [0; 3],
+            face: 1,
+            cursor: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border: false,
+            sequence: 1,
+        })
+    };
+    let use_item = S::UseItem(play::UseItem {
+        hand: 0,
+        sequence: 2,
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    let (hub, handled, _) = drain_then_move(use_on(1), |guest| {
+        for packet in [use_on(0), use_item] {
+            guest.inbox.push_back(InboxItem::uncredited(packet));
+        }
+    });
+    assert!(
+        matches!(
+            handled[..],
+            [S::UseItemOn(_), S::UseItem(_), S::UseItemOn(_)]
+        ),
+        "the game was handed {handled:?}"
+    );
+    assert!(
+        matches!(
+            hub.guests[0].inbox.iter().collect::<Vec<_>>()[..],
+            [InboxItem::Packet(S::MovePlayerPos(_), _)]
+        ),
+        "the move did not wait for the next tick"
+    );
 }
 
 /// #8423: a RELEASE_USE_ITEM shoots from the player's position and known
@@ -5110,11 +5135,8 @@ fn online_players_named_is_online_players_filtered_by_name() {
     assert!(conns("dave").is_empty());
 }
 
-#[test]
-fn blatant_setback_discards_unconsumed_movement() {
-    use crate::lan::prediction::Over;
-
-    let (mut hub, _rx) = hub_with_a_guest();
+fn hub_with_setbacks() -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
+    let (mut hub, rx) = hub_with_a_guest();
     let mut config = horizon_anticheat::Config {
         log: String::new(),
         ..horizon_anticheat::Config::default()
@@ -5123,6 +5145,14 @@ fn blatant_setback_discards_unconsumed_movement() {
     config.blatant.restrict = 1.0;
     config.blatant.min_samples = 1;
     hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    (hub, rx)
+}
+
+#[test]
+fn blatant_setback_discards_unconsumed_movement() {
+    use crate::lan::prediction::Over;
+
+    let (mut hub, _rx) = hub_with_setbacks();
 
     let conn = hub.guests[0].conn;
     let trusted = [0.5, 65.0, 0.5];
@@ -5199,15 +5229,7 @@ fn blatant_setback_discards_unconsumed_movement() {
 fn blatant_setback_keeps_the_accepted_prefix() {
     use crate::lan::prediction::Over;
 
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
     hub.guests.update(0, |g| g.load_timeout = 0);
 
     let conn = hub.guests[0].conn;
@@ -5260,15 +5282,7 @@ fn blatant_setback_keeps_the_accepted_prefix() {
 }
 
 fn setback_hub() -> Hub {
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
     hub.guests.update(0, |g| g.load_timeout = 0);
     hub
 }
@@ -5556,15 +5570,7 @@ fn blatant_setback_keeps_positionless_landings() {
 fn blatant_setback_keeps_a_command_teleport_pending() {
     use crate::lan::prediction::Over;
 
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
 
     let conn = hub.guests[0].conn;
     let before = hub.guests[0].position;

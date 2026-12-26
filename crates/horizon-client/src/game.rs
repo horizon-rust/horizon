@@ -2913,7 +2913,6 @@ impl Game<'_> {
         dir: [f64; 3],
         reach: f64,
     ) -> Option<Hit> {
-        use horizon_core::geometry::{Aabb, Vec3};
         use std::borrow::Cow;
         let facts = self.res.facts().get(state);
         let cached = self.collision.cached_shapes();
@@ -4037,7 +4036,7 @@ impl Game<'_> {
     /// so it stays linear in the pistons moving: a clock of a thousand pistons
     /// ends two thousand moves at once.
     fn sync_moving_pistons(&mut self) {
-        use horizon_client::fast_hash::{FxHashMap, FxHashSet};
+        use horizon_client::fast_hash::FxHashSet;
         let previous = std::mem::take(&mut self.world.moving_pistons);
         let current: Vec<_> = self
             .block_ticks
@@ -5645,6 +5644,7 @@ impl Game<'_> {
             // `entityTickList.forEach`); the rest tick here, ahead of a
             // later shulker's push.
             late_stands = self.late_armor_stand_joins();
+            self.ordered.hold_after_late_stands(&late_stands);
             horizon_client::spans::time("tick_armor_stands", || {
                 self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))
             })?;
@@ -5693,23 +5693,51 @@ impl Game<'_> {
         if running {
             self.ordered_before(ordered_tick::Batch::Mobs)?;
             horizon_client::spans::time("tick_mobs", || self.tick_mobs())?;
+            let late_cut = self.ordered.late_stand_cut();
             // The stands an earlier shulker can reach travel now, behind its
             // lid push (delivered with the mobs' events above); stands that
             // joined during the tick wait for the next one, as in vanilla.
-            if !late_stands.is_empty() {
-                let born = self.ordered.born;
+            // Each stand ticks at its own join, with the ordered entities that
+            // joined before it drained first.
+            let mut late_joins: Vec<_> = late_stands.iter().copied().collect();
+            late_joins.sort_unstable();
+            let born = self.ordered.born;
+            let mut moved_stands = Vec::new();
+            for join in late_joins {
+                let cut = join.min(self.ordered.general_min());
+                self.ordered_before_cut(cut)?;
                 let moved = horizon_client::spans::time("tick_armor_stands_late", || {
-                    self.tick_armor_stands_if(|a| late_stands.contains(&a.join) && a.join < born)
+                    self.tick_armor_stands_if(|a| a.join == join && a.join < born)
                 })?;
-                if !moved.is_empty() {
-                    // `positionRider` for the late stands' passengers: the
-                    // mobs' seating ran before these stands travelled, so a
-                    // rider would sit where its stand stood last tick. Only
-                    // the moved stands' passengers are re-seated (their
-                    // chains included) — a second full seating pass would
-                    // re-run the boat seats, which are not idempotent.
-                    self.position_stand_riders(&moved);
-                }
+                moved_stands.extend(moved);
+            }
+            if !moved_stands.is_empty() {
+                // `positionRider` for the late stands' passengers: the
+                // mobs' seating ran before these stands travelled, so a
+                // rider would sit where its stand stood last tick. Only
+                // the moved stands' passengers are re-seated (their
+                // chains included) — a second full seating pass would
+                // re-run the boat seats, which are not idempotent.
+                self.position_stand_riders(&moved_stands);
+            }
+            if late_cut < horizon_client::join_seq::JoinSeq::MAX {
+                let late_projectile_min = self
+                    .creatures
+                    .projectiles
+                    .iter()
+                    .filter(|p| p.join >= late_cut)
+                    .map(|p| p.join)
+                    .min()
+                    .unwrap_or(horizon_client::join_seq::JoinSeq::MAX);
+                let cut = late_projectile_min.min(self.ordered.general_min());
+                self.ordered_before_cut(cut)?;
+                horizon_client::spans::time("tick_projectiles_late", || {
+                    self.tick_projectiles_until(
+                        late_cut,
+                        horizon_client::join_seq::JoinSeq::MAX,
+                        false,
+                    )
+                })?;
             }
             // Dead, despawned or gone into a hive.
             span("mods_leaves_flush", || self.native_leaves_flush());
@@ -6664,7 +6692,6 @@ impl Game<'_> {
         prepared: world_loading::PreparedWorld,
         sync: Option<lan::sync::SyncPreload>,
     ) -> Result<()> {
-        use horizon_client::spans::startup;
         self.reset_tutorial();
         // Another world: its generator, not the last one's Density line.
         self.debug_density.borrow_mut().clear();

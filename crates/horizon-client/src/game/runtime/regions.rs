@@ -2549,7 +2549,7 @@ impl Game<'_> {
         }
     }
 
-    /// The chunks of the Overworld joins' 7x7 areas (`spawn_area_missing`) that `shared`'s regions own.
+    /// The chunks of the Overworld joins' 7x7 areas (`spawn_area_to_load`) that `shared`'s regions own.
     fn join_area_in_regions(&self, shared: &SetShared) -> FxHashSet<(i32, i32)> {
         if self.dim != super::Dim::Overworld {
             return FxHashSet::default();
@@ -3357,6 +3357,7 @@ impl Game<'_> {
         self.handle_vehicle_portals();
         self.ordered_before(super::ordered_tick::Batch::ArmorStands)?;
         let late_stands = self.late_armor_stand_joins();
+        self.ordered.hold_after_late_stands(&late_stands);
         self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))?;
         self.tick_cushions();
         self.ordered_before(super::ordered_tick::Batch::Boats)?;
@@ -3398,13 +3399,32 @@ impl Game<'_> {
         if self.region_abandoned() {
             return Ok(());
         }
-        if !late_stands.is_empty() {
-            let born = self.ordered.born;
-            let moved =
-                self.tick_armor_stands_if(|a| late_stands.contains(&a.join) && a.join < born)?;
-            if !moved.is_empty() {
-                self.position_stand_riders(&moved);
-            }
+        let late_cut = self.ordered.late_stand_cut();
+        let mut late_joins: Vec<_> = late_stands.iter().copied().collect();
+        late_joins.sort_unstable();
+        let born = self.ordered.born;
+        let mut moved_stands = Vec::new();
+        for join in late_joins {
+            let cut = join.min(self.ordered.general_min());
+            self.ordered_before_cut(cut)?;
+            let moved = self.tick_armor_stands_if(|a| a.join == join && a.join < born)?;
+            moved_stands.extend(moved);
+        }
+        if !moved_stands.is_empty() {
+            self.position_stand_riders(&moved_stands);
+        }
+        if late_cut < horizon_client::join_seq::JoinSeq::MAX {
+            let late_projectile_min = self
+                .creatures
+                .projectiles
+                .iter()
+                .filter(|p| p.join >= late_cut)
+                .map(|p| p.join)
+                .min()
+                .unwrap_or(horizon_client::join_seq::JoinSeq::MAX);
+            let cut = late_projectile_min.min(self.ordered.general_min());
+            self.ordered_before_cut(cut)?;
+            self.tick_projectiles_until(late_cut, horizon_client::join_seq::JoinSeq::MAX, false)?;
         }
         self.native_leaves_flush();
         self.recheck_golem_openers();
@@ -5154,6 +5174,7 @@ mod idle_kick_tests;
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use horizon_core::geometry::Vec3;
 
     thread_local! {
         /// A test that ticks a whole server by regions turns them on for its own thread: the environment
@@ -5381,7 +5402,6 @@ pub(super) mod tests {
         far_chunk: i32,
         test: impl FnOnce(&mut Game<'_>, Box<Game<'static>>, Arc<SetShared>, Arc<Spares>),
     ) {
-        use horizon_core::geometry::Vec3;
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let far = f64::from(far_chunk * 16);
             game.lan
@@ -7553,7 +7573,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn worker_region_resolves_end_gateway_travel_and_arrivals() {
-        use horizon_core::geometry::Vec3;
         with_worker_region(Dim::End, |game, _| {
             let gateway = game
                 .pack
@@ -7633,7 +7652,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn worker_region_ticks_knots_eyes_general_and_spares_give_clears_state() {
-        use horizon_core::geometry::Vec3;
         struct RegionTestMod(Arc<AtomicU32>);
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for RegionTestMod {
@@ -7906,8 +7924,6 @@ pub(super) mod tests {
     fn spares_give_caps_pool_and_clears_recycled_state() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             crate::game::native_guest_turn_tests::with_guests(|game| {
-                use horizon_core::geometry::Vec3;
-
                 let spares = Spares::default();
                 let mut spare = spare_game(game);
 
@@ -8009,8 +8025,6 @@ pub(super) mod tests {
     fn worker_region_tick_drains_residency_journal_and_maintains_encoder_cache() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, _spare, _shared, _spares| {
-                use horizon_core::geometry::Vec3;
-
                 let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
                 let producer = a.resident_entities.table.borrow().producer();
                 for id in 900..910 {
@@ -8208,7 +8222,7 @@ pub(super) mod tests {
         use crate::game::native_sound_refs::tests::packets;
         use horizon_client::lan::PlayerSender;
         use horizon_protocol::packets::play::Clientbound;
-        use std::sync::{atomic::AtomicUsize, mpsc};
+        use std::sync::mpsc;
 
         fn overlays(rx: &mpsc::Receiver<horizon_client::lan::Out>) -> usize {
             packets(rx)
@@ -8593,7 +8607,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn region_handoff_preserves_join_lifecycle_dragon_live_and_gateway_arrivals() {
-        use horizon_core::geometry::Vec3;
         use std::sync::Mutex;
 
         struct LifecycleMod {
@@ -8790,7 +8803,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn dragons_cross_regions_by_where_they_stand() {
         use crate::game::dragon::Dragon;
-        use horizon_core::geometry::Vec3;
 
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, _shared, spares| {
@@ -8843,7 +8855,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn worker_region_ticks_higher_block_entities_and_defers_mid_pass_spawns() {
         use horizon_client::projectiles::{Projectile, ProjectileKind};
-        use horizon_core::geometry::Vec3;
 
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, _shared, spares| {
@@ -8946,7 +8957,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn general_row_indexed_attachments_rebind_across_lend_parcel_and_return() {
-        use horizon_core::geometry::Vec3;
         use mod_api::{AttachmentQueries, AttachmentType, Holder};
 
         static TAG: AttachmentType<i32> = AttachmentType {
@@ -9106,7 +9116,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn worker_region_routes_foreign_end_gateway_arrival_to_server_or_owner() {
-        use horizon_core::geometry::Vec3;
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, _shared, spares| {
                 spares.give(spare);
@@ -9223,7 +9232,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn unsaved_distant_end_gateway_find_resolves_across_owner_and_updates_source() {
-        use horizon_core::geometry::Vec3;
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, _spare, shared, _spares| {
                 a.dim = Dim::End;
@@ -9385,7 +9393,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn region_worker_thread_installs_block_state_tls_and_fires_block_hooks() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
 
         const PROTECTED: [i32; 3] = [2, 64, 2];
