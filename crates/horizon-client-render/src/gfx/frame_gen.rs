@@ -322,6 +322,10 @@ impl FrameGen {
         };
         if self.by_mod() != before {
             self.previous = None; // Whoever makes them now has not seen the last frame.
+            if self.by_mod() {
+                self.gpu = None;
+                self.motion = None;
+            }
         }
         self.by_mod
     }
@@ -770,6 +774,7 @@ impl super::Renderer {
             &self.frame_gen.mod_world,
             &self.frame_gen.mod_input,
         ) else {
+            self.frame_gen.previous = None; // The mod has not seen this frame.
             return 0;
         };
         let views: Vec<_> = (frames.made[..made].iter())
@@ -958,8 +963,8 @@ struct Pace {
     /// The next one's time.
     due: Instant,
     /// When the last real frame's first one was due.
-    first: Instant,
-    /// The time between two real frames.
+    first: Option<Instant>,
+    /// The time between two real frames, zero until it is known.
     period: Duration,
 }
 
@@ -967,7 +972,7 @@ impl Pace {
     fn new(now: Instant) -> Self {
         Self {
             due: now,
-            first: now,
+            first: None,
             period: Duration::ZERO,
         }
     }
@@ -975,14 +980,18 @@ impl Pace {
     /// `count` frames to show are `ready`: the time between two of them.
     fn begin(&mut self, ready: Instant, count: usize) -> Duration {
         // Ready before their time, they waited for this thread: go faster. Late, they tell
-        // the real pace.
-        self.period = if ready < self.due {
-            self.period.mul_f32(0.97)
-        } else {
-            self.period.mul_f32(0.8) + (ready - self.first).mul_f32(0.2)
+        // the real pace. One long frame counts for little: too long a period holds the next
+        // frames back, and only shrinks slowly.
+        self.period = match self.first {
+            None => Duration::ZERO,
+            Some(first) if self.period.is_zero() => (ready - first).min(Duration::from_millis(16)),
+            Some(_) if ready < self.due => self.period.mul_f32(0.97),
+            Some(first) => {
+                self.period.mul_f32(0.8) + (ready - first).min(self.period * 2).mul_f32(0.2)
+            }
         }
         .min(Duration::from_millis(250));
-        self.first = self.due.max(ready);
+        self.first = Some(self.due.max(ready));
         self.period / count as u32
     }
 
@@ -1172,6 +1181,29 @@ mod tests {
             let early = pace.due - Duration::from_millis(1);
             pace.begin(early, count);
             assert!(pace.period < before);
+        }
+    }
+
+    /// Evenly spaced from the second set on. A long frame, the first one or a later one, does
+    /// not hold back those after it: they only come faster for a while, to catch up.
+    #[test]
+    fn a_long_frame_does_not_slow_the_next_ones() {
+        let real = Duration::from_millis(12);
+        let long = Duration::from_millis(200);
+        for long_at in [None, Some(1), Some(50)] {
+            let mut now = Instant::now();
+            let mut pace = Pace::new(now);
+            for i in 0..100 {
+                now += if long_at == Some(i) { long } else { real };
+                let step = pace.begin(now, 2);
+                if i > 0 {
+                    let gap = step.as_secs_f32() * 2.0 / real.as_secs_f32();
+                    assert!(gap < 1.4, "{long_at:?}, set {i}: {gap}");
+                    assert!(long_at.is_some() || gap > 0.9, "set {i}: {gap}");
+                }
+                pace.wait(now, step);
+                pace.wait(now, step);
+            }
         }
     }
 
