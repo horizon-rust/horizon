@@ -9161,11 +9161,6 @@ impl Game<'_> {
                 force: false,
             });
         }
-        // PlayerInteractTrigger: the item used on the mob, once the interaction took.
-        if !fed_mob_left && let Some(stack) = &held {
-            let target = self.mob_entity(&self.mobs[index]);
-            self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
-        }
         // Turtle.ageBoundaryReached: food that finishes a baby's growth.
         if baby_turtle && !self.mobs[index].is_baby() {
             self.handle_mob_events(vec![MobEvent::GiftLoot {
@@ -9300,6 +9295,11 @@ impl Game<'_> {
                         .add_vector(Vec3::new(spread[0], spread[1], spread[2]));
                 }
             }
+        }
+        // PlayerInteractTrigger: the item used on the mob, once the interaction took.
+        if !fed_mob_left && let Some(stack) = &held {
+            let target = self.mob_entity(&self.mobs[index]);
+            self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
         }
         Ok(true)
     }

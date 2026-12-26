@@ -197,12 +197,15 @@ fn a_fed_mob_gives_the_items_container_back() {
         ("iron_golem", "minecraft:iron_ingot", false),
     ] {
         let mut stack = ItemStack::new(item, 2);
-        let stick = Tag::compound([("id", Tag::String("minecraft:stick".into()))]);
+        let sticks = Tag::compound([
+            ("id", Tag::String("minecraft:stick".into())),
+            ("count", Tag::Int(2)),
+        ]);
         stack
             .data_mut()
-            .set_other("minecraft:use_remainder", Some(stick));
+            .set_other("minecraft:use_remainder", Some(sticks));
         let mut left = vec![format!("1 {item}")];
-        left.extend(given_back.then(|| "1 minecraft:stick".to_owned()));
+        left.extend(given_back.then(|| "2 minecraft:stick".to_owned()));
         assert_eq!(feed(kind, stack), left, "{kind}");
     }
 }
