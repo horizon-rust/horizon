@@ -137,11 +137,12 @@ fn a_saved_cart_rider_uses_the_minecart_seat_height() {
         // The reload boundary clears the vehicle's current-tick marker. The
         // retained passenger must keep its saved position until the cart's
         // first tick, matching passenger_tree seed 19.
-        g.carts
-            .iter_mut()
-            .find(|cart| cart.id == restored_cart)
-            .expect("reloaded cart object")
-            .last_tick = None;
+        let cart_index = g
+            .carts
+            .iter()
+            .position(|cart| cart.id == restored_cart)
+            .expect("reloaded cart object");
+        g.carts.update(cart_index, |cart| cart.last_tick = None);
         g.position_saved_passengers();
         let before_tick = g
             .vehicle_tree_nbt(restored_cart)
