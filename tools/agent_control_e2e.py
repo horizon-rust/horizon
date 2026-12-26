@@ -171,7 +171,8 @@ class Mcp:
             raise Failed(f'no MCP tool {tool}')
         result = self.rpc('tools/call', {'name': tool, 'arguments': args})
         texts = [c for c in result['content'] if c['type'] == 'text']
-        reply = json.loads(texts[-1]['text']) if texts else {}
+        # The first text is the reply. Tools such as wait_for append an untrusted-data notice.
+        reply = json.loads(texts[0]['text']) if texts else {}
         images = [c for c in result['content'] if c['type'] == 'image']
         if images:
             reply['_image'] = base64.b64decode(images[0]['data'])
