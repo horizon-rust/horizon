@@ -763,6 +763,12 @@ impl Game<'_> {
         self.entity_tree_may_travel(id, to, cause, &mut Vec::new())
     }
 
+    /// Whether a mod hears of an entity about to change level.
+    pub(super) fn native_hears_travel(&self) -> bool {
+        self.native_authoritative()
+            && mod_api::__private::listened(mod_api::HookId::EntityTravelToDimension)
+    }
+
     fn entity_tree_may_travel(
         &mut self,
         id: u32,
@@ -770,9 +776,7 @@ impl Game<'_> {
         cause: TravelCause,
         visited: &mut Vec<u32>,
     ) -> bool {
-        if !self.native_authoritative()
-            || !mod_api::__private::listened(mod_api::HookId::EntityTravelToDimension)
-        {
+        if !self.native_hears_travel() {
             return true;
         }
         let Some(epoch) = self.native_lifecycle.epoch() else {
@@ -3333,16 +3337,25 @@ pub(super) mod credits_respawn_tests {
             2,
         );
         guest.dimension = "minecraft:overworld".into();
-        guest.saved = Some(horizon_core::nbt::Tag::compound([(
-            "NeoForgeData",
-            horizon_core::nbt::Tag::compound([
-                ("outside", horizon_core::nbt::Tag::Int(1)),
-                (
-                    "PlayerPersisted",
-                    horizon_core::nbt::Tag::compound([("inside", horizon_core::nbt::Tag::Int(2))]),
-                ),
-            ]),
-        )]));
+        guest.saved = Some(horizon_core::nbt::Tag::compound([
+            (
+                "raid_omen_position",
+                horizon_core::nbt::Tag::IntArray(vec![1, 64, 2]),
+            ),
+            (
+                "NeoForgeData",
+                horizon_core::nbt::Tag::compound([
+                    ("outside", horizon_core::nbt::Tag::Int(1)),
+                    (
+                        "PlayerPersisted",
+                        horizon_core::nbt::Tag::compound([(
+                            "inside",
+                            horizon_core::nbt::Tag::Int(2),
+                        )]),
+                    ),
+                ]),
+            ),
+        ]));
         guest.placed = true;
         guest.won_game = true;
         guest.loaded = true;
@@ -3364,6 +3377,14 @@ pub(super) mod credits_respawn_tests {
             "PlayerList.respawn's new player keeps no item cooldown"
         );
         let guest = &host.hub.guests[0];
+        assert!(
+            guest
+                .saved
+                .as_ref()
+                .unwrap()
+                .get("raid_omen_position")
+                .is_none()
+        );
         assert_eq!(guest.load_timeout, 60);
         assert!(guest.loading);
         assert!(!guest.client_loaded());

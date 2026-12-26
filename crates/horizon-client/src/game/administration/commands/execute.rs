@@ -240,6 +240,22 @@ impl Game<'_> {
                 .iter()
                 .find(|t| t.id == id)
                 .map_or([0.0; 2], |t| t.rotation),
+            Target::Item(id) => self
+                .dropped
+                .iter()
+                .find(|item| item.id == id)
+                .map_or([0.0; 2], |item| item.rotation),
+            Target::Orb(id) => self
+                .orbs
+                .iter()
+                .find(|o| o.id == id)
+                .map_or([0.0; 2], |o| o.rotation),
+            Target::Projectile(id) => self
+                .creatures
+                .projectiles
+                .iter()
+                .find(|p| p.id == id)
+                .map_or([0.0; 2], |p| [p.yaw, p.pitch]),
             Target::Falling(id) => self
                 .falling
                 .iter()
@@ -304,6 +320,14 @@ impl Game<'_> {
                         ]
                     })
             }
+            // A frame's rotation is its facing's (`ItemFrame.setDirection`), as its save has it.
+            Target::Frame(id) => self
+                .item_frames
+                .iter()
+                .find(|f| f.id == id)
+                .map_or([0.0; 2], |f| {
+                    horizon_client::entity_nbt::frame_rotation(f.facing)
+                }),
             _ => [0.0; 2],
         }
     }
@@ -445,10 +469,14 @@ impl Game<'_> {
     }
     /// EntityAnchorArgument.Anchor.apply.
     pub(super) fn anchor_position(&self, s: &Source) -> [f64; 3] {
-        match s.entity {
-            Some(t) if s.eyes => [s.pos[0], s.pos[1] + self.target_eye_height(t), s.pos[2]],
-            _ => s.pos,
-        }
+        let Some(t) = s.entity.filter(|_| s.eyes) else {
+            return s.pos;
+        };
+        let height = match self.command_source_eyes {
+            Some((of, height)) if of == t => height,
+            _ => self.target_eye_height(t),
+        };
+        [s.pos[0], s.pos[1] + height, s.pos[2]]
     }
     /// Evaluate `f` with `source` as the command source, in the source's
     /// level (`CommandSourceStack.getLevel`): a server puts that level in
@@ -458,6 +486,12 @@ impl Game<'_> {
         source: Source,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        // The anchor's entity can be in another level than the source.
+        let eyes = source.entity.filter(|_| source.eyes).and_then(|t| {
+            let height = self.beside(t, |g| g.target_eye_height(t))?;
+            Some((t, height))
+        });
+        let previous_eyes = std::mem::replace(&mut self.command_source_eyes, eyes);
         let previous = self.command_source.replace(source);
         // Opening a level can call mods after the swap, before it returns.
         let mut back = Some(self.dim);
@@ -469,6 +503,7 @@ impl Game<'_> {
             self.enter_command_level(back);
         }
         self.command_source = previous;
+        self.command_source_eyes = previous_eyes;
         out.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
     /// `CommandSourceStack.getLevel`: the source's own level (`execute in`,
@@ -1011,12 +1046,19 @@ impl Game<'_> {
                 .into_iter()
                 .filter_map(|t| {
                     // CommandSourceStack.withLevel(entity.level()).
-                    let level = self.target_level(t);
+                    let (level, pos, rot) = self.beside(t, |g| {
+                        (
+                            g.target_level(t),
+                            g.target_position(t),
+                            g.target_rotation(t),
+                        )
+                    })?;
                     Some(Source {
-                        pos: self.target_position(t)?,
-                        rot: self.target_rotation(t),
+                        pos: pos?,
+                        rot,
                         dimension: level,
-                        level: (level != self.dim).then_some(level),
+                        // A second `at` in the level the first one named stays there.
+                        level: (level != self.dim || s.level == Some(level)).then_some(level),
                         ..s
                     })
                 })
@@ -1027,7 +1069,7 @@ impl Game<'_> {
                     // withPosition keeps the anchor (only `positioned <pos>`
                     // resets it to the feet).
                     Some(Source {
-                        pos: self.target_position(t)?,
+                        pos: self.beside(t, |g| g.target_position(t))??,
                         ..s
                     })
                 })
@@ -1058,9 +1100,9 @@ impl Game<'_> {
             }
             "rotated" if c.has("as") => targets(self)?
                 .into_iter()
-                .map(|t| Source {
-                    rot: self.target_rotation(t),
-                    ..s
+                .filter_map(|t| {
+                    let rot = self.beside(t, |g| g.target_rotation(t))?;
+                    Some(Source { rot, ..s })
                 })
                 .collect(),
             "rotated" => {
@@ -1075,13 +1117,11 @@ impl Game<'_> {
                 targets(self)?
                     .into_iter()
                     .filter_map(|t| {
-                        let p = self.target_position(t)?;
-                        let y = if eyes {
-                            p[1] + self.target_eye_height(t)
-                        } else {
-                            p[1]
-                        };
-                        Some(self.facing(s, [p[0], y, p[2]]))
+                        let (p, eye_height) =
+                            self.beside(t, |g| (g.target_position(t), g.target_eye_height(t)))?;
+                        let [x, y, z] = p?;
+                        let y = if eyes { y + eye_height } else { y };
+                        Some(self.facing(s, [x, y, z]))
                     })
                     .collect()
             }
@@ -1138,10 +1178,33 @@ impl Game<'_> {
                     ..s
                 }]
             }
-            "on" => self.relation(c, s),
+            "on" => {
+                let Some(t) = s.entity else {
+                    return Ok(Vec::new());
+                };
+                // A guest is known in every level; what it rides is only in its own.
+                let back = self.enter_command_level(self.target_level(t));
+                let found = self.beside(t, |g| g.relation(c, s));
+                if let Some(back) = back {
+                    self.enter_command_level(back);
+                }
+                found.unwrap_or_default()
+            }
             "store" => vec![self.store_source(c, s)?],
             _ => return Err(err("command.unknown.command", &[])),
         })
+    }
+    /// Evaluate `f` where `t` is (`Entity.level()`): the level in place, or the other loaded
+    /// one a selector found it in. None when no level holds it.
+    pub(in crate::game) fn beside<T>(
+        &mut self,
+        t: Target,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        if self.target_position(t).is_some() {
+            return Some(f(self));
+        }
+        self.in_target_level(t, f)
     }
     /// `ExecuteCommand.createRelationOperations`: the entities `on <relation>` reaches.
     fn relation(&mut self, c: &Context, s: Source) -> Vec<Source> {
@@ -1161,16 +1224,7 @@ impl Game<'_> {
                     .and_then(|u| {
                         self.target_by_uuid(horizon_client::lan::playerdata::ints_uuid(u))
                     })
-                    .filter(|owner| {
-                        matches!(
-                            owner,
-                            Target::Player
-                                | Target::Guest(_)
-                                | Target::Mob(_)
-                                | Target::Stand(_)
-                                | Target::Dragon(_)
-                        )
-                    })
+                    .filter(is_living)
                     .into_iter()
                     .collect(),
                 _ => Vec::new(),
@@ -1205,7 +1259,7 @@ impl Game<'_> {
                     .collect()
             }
             // TraceableEntity.getOwner: who shot a projectile, who threw an
-            // item, who summoned a vex.
+            // item, who summoned a vex, who lit a TNT.
             Some("origin") => match entity {
                 Target::Projectile(id) => self
                     .creatures
@@ -1258,6 +1312,16 @@ impl Game<'_> {
                     .map(|m| m.extra.counter2 as u32)
                     .filter(|owner| *owner != 0)
                     .map(Target::Mob)
+                    .into_iter()
+                    .collect(),
+                // Projectile.getOwner is any entity; the others go through
+                // EntityReference.getLivingEntity.
+                Target::Trident(_) | Target::Rocket(_) => {
+                    self.stored_owner(entity).into_iter().collect()
+                }
+                Target::Tnt(_) | Target::Fangs(_) | Target::Cloud(_) => self
+                    .stored_owner(entity)
+                    .filter(is_living)
                     .into_iter()
                     .collect(),
                 _ => Vec::new(),
@@ -1315,6 +1379,22 @@ impl Game<'_> {
                         })
                         .into_iter()
                         .collect(),
+                    // Interaction.getTarget and getLastAttacker:
+                    // Level.getPlayerByUUID, so only a player of its own level.
+                    Target::Other(id) => self
+                        .others
+                        .iter()
+                        .find(|o| o.id == id)
+                        .and_then(|o| o.interaction)
+                        .and_then(|i| if attacker { i.attack } else { i.interaction })
+                        .and_then(|action| {
+                            self.target_by_uuid(horizon_client::lan::playerdata::ints_uuid(
+                                action.player,
+                            ))
+                        })
+                        .filter(|t| t.is_player() && self.target_level(*t) == self.dim)
+                        .into_iter()
+                        .collect(),
                     _ => Vec::new(),
                 }
             }
@@ -1322,12 +1402,38 @@ impl Game<'_> {
         };
         found
             .into_iter()
-            .filter(|t| self.target_position(*t).is_some())
+            // Not Entity.isRemoved: a dead player's body leaves its level.
+            .filter(|t| self.target_position(*t).is_some() && !self.player_body_removed(*t))
             .map(|t| Source {
                 entity: Some(t),
                 ..s
             })
             .collect()
+    }
+    /// `TraceableEntity.getOwner` for the entities that keep their owner as a
+    /// UUID (`EntityReference`), looked up now: an owner who left is nobody.
+    fn stored_owner(&mut self, entity: Target) -> Option<Target> {
+        use horizon_client::mobs::Who;
+        let uuid = match entity {
+            Target::Tnt(id) => self.tnt_owner_reference(id),
+            Target::Trident(id) => self.tridents.iter().find(|t| t.id == id)?.owner_uuid,
+            Target::Rocket(id) => {
+                let r = self.rockets.iter().find(|r| r.id == id)?;
+                let (owner, guest, uuid) = (r.owner, r.guest, r.owner_uuid);
+                uuid.or_else(|| self.tnt_owner_uuid(owner, guest))
+            }
+            Target::Fangs(id) => {
+                let f = self.fangs.list.iter().find(|f| f.id == id)?;
+                let (owner, uuid) = ((f.owner != 0).then_some(Who::Mob(f.owner)), f.owner_uuid);
+                uuid.or_else(|| self.tnt_owner_uuid(owner, None))
+            }
+            Target::Cloud(id) => {
+                let cloud = self.breath_clouds.iter().find(|c| c.id == id)?;
+                cloud.potion.as_ref()?.owner_uuid
+            }
+            _ => None,
+        }?;
+        self.target_by_uuid(horizon_client::lan::playerdata::ints_uuid(uuid))
     }
     /// The players among `Entity.getPassengers` of `vehicle`: the player in
     /// place when it rides it, then the other players of the server riding it.
@@ -1791,6 +1897,15 @@ impl Game<'_> {
     }
 }
 
+/// `LivingEntity`, the only owners `EntityReference.getLivingEntity` resolves:
+/// a marker or a display with that UUID is none.
+fn is_living(target: &Target) -> bool {
+    matches!(
+        target,
+        Target::Player | Target::Guest(_) | Target::Mob(_) | Target::Stand(_) | Target::Dragon(_)
+    )
+}
+
 /// Whether `uuid` is the player in place (`Target::Player`): during a guest's turn that is the guest, not the
 /// level's own player (the world owner), whom `Level.getEntity(UUID)` finds only while they are in the level.
 fn is_player_in_place(
@@ -1807,6 +1922,14 @@ fn is_player_in_place(
 #[cfg(test)]
 #[path = "execute_facing_tests.rs"]
 mod execute_facing_tests;
+
+#[cfg(test)]
+#[path = "execute_levels_tests.rs"]
+mod execute_levels_tests;
+
+#[cfg(test)]
+#[path = "execute_relation_tests.rs"]
+mod execute_relation_tests;
 
 #[cfg(test)]
 mod tests {

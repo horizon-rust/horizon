@@ -2,8 +2,9 @@
 """Run tests/ as `python -m unittest discover -s tests` does, with several processes.
 
 Top-level test modules run separately. Each importable package runs as one discovery so its initializer's tests
-and its `load_tests` hook are honored. If discovery sees a package hook, its test modules also run separately so
-it cannot leave a module out. A failing workload's whole output is printed, and any failure exits with status 1.
+and its `load_tests` hook are honored. If discovery sees a package hook, its immediate test modules and child
+packages also run separately so their tests cannot be left out. A failing workload's whole output is printed,
+and any failure exits with status 1.
 
 Linux and macOS fork from this process with the common standard-library imports already loaded.
 Windows uses fresh `python -c` interpreters.
@@ -52,15 +53,6 @@ def preload():
         __import__(name)
 
 
-def modules(folder, package):
-    """Every test module in `folder` and the packages under it, as (dotted name, path)."""
-    for path in sorted(folder.iterdir()):
-        if path.is_file() and path.name.startswith("test") and path.suffix == ".py":
-            yield package + path.stem, path
-        elif path.is_dir() and (path / "__init__.py").is_file():
-            yield from modules(path, f"{package}{path.name}.")
-
-
 def package_loader():
     """Report package hooks from the isolated discovery worker."""
     import unittest
@@ -77,27 +69,27 @@ def package_loader():
     return PackageLoader()
 
 
-def workloads(folder):
-    """Top-level test modules and importable packages, without importing test code."""
+def workloads(folder, prefix=""):
+    """Immediate test modules and importable packages, without importing test code."""
     for path in sorted(folder.iterdir()):
         if path.is_file() and path.name.startswith("test") and path.suffix == ".py":
-            yield path.stem, path
+            yield prefix + path.stem, path
         elif path.is_dir() and (path / "__init__.py").is_file():
-            yield path.name, path
+            yield prefix + path.name, path
 
 
 def extra_workloads(workload, output):
-    """Keep package hook markers internal and schedule the modules the hook could omit."""
+    """Schedule each child of a package whose hook may have skipped it."""
     name, path = workload
     if path.is_dir() and PACKAGE_HOOK in output:
-        return list(modules(path, f"{name}.")), output.replace(PACKAGE_HOOK, "\n")
+        return list(workloads(path, f"{name}.")), output.replace(PACKAGE_HOOK, "\n")
     return [], output
 
 
 def test_arguments(workload):
     name, path = workload
     if path.is_dir():
-        return ["discover", "-s", f"tests/{name}", "-t", "tests"]
+        return ["discover", "-s", path.relative_to(ROOT).as_posix(), "-t", "tests"]
     return [name]
 
 
@@ -158,9 +150,10 @@ def child(arguments, output):
         os.dup2(output.fileno(), 2)
         # Subprocess workloads start in ROOT. A fork keeps the original working directory.
         os.chdir(ROOT)
-        # A script's sys.path starts with its own directory; `python -c` starts with the working directory (ROOT).
-        here = os.path.dirname(os.path.abspath(__file__))
-        sys.path[:] = ["" if entry == here else entry for entry in sys.path]
+        # A script's sys.path starts with its own directory, links resolved; `python -c` starts with the working
+        # directory (ROOT). Only that entry: PYTHONPATH may name the same directory.
+        if sys.path[0] == os.path.dirname(os.path.realpath(__file__)):
+            sys.path[0] = ""
         # The namespace `python -c` hands the module: __main__ holds only what LOAD imports, argv is its own.
         main = types.ModuleType("__main__")
         sys.modules["__main__"] = main

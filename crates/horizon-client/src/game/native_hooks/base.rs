@@ -4851,6 +4851,32 @@ impl Game<'_> {
         }
         draw_gui_sprite(&self.gui.atlas, batch, name, src, dst, tint)
     }
+    /// A quad of corners `corners` (in GUI pixels, in order round it) showing sprite `name`, with
+    /// `uv` the texture coordinates of each corner in sprite units, every texel multiplied by
+    /// `tint` (`0xAARRGGBB`) when there is one. Atlas sprite UVs must stay in `0..=1`; dynamic
+    /// textures sample with their own sampler. False, with nothing drawn, when there is no such
+    /// sprite, a corner, UV or `translation` is not finite, or an atlas sprite UV is outside
+    /// `0..=1`.
+    pub(in crate::game) fn native_sprite_quad(
+        &self,
+        batch: &mut HudBatch,
+        name: &str,
+        corners: [[f32; 2]; 4],
+        uv: [[f32; 2]; 4],
+        tint: Option<u32>,
+        translation: [f32; 2],
+    ) -> bool {
+        draw_sprite_quad(
+            &self.gui.atlas,
+            &self.dynamic_textures,
+            batch,
+            name,
+            corners,
+            uv,
+            tint,
+            translation,
+        )
+    }
     /// Item `item`'s icon (`mymod:machine`) with its top left at `at`,
     /// `size` GUI pixels square (16 in a slot); false for an unknown item.
     pub(in crate::game) fn native_item(
@@ -5277,10 +5303,14 @@ impl Game<'_> {
         if Self::another_mods(mod_id) {
             return None;
         }
-        self.stored_setting(mod_id, key)
+        mod_settings::read_kept(&self.native_data_dir(mod_id), mod_id, key)
     }
     pub(super) fn stored_setting(&self, mod_id: &str, key: &str) -> Option<String> {
         mod_settings::read_raw(&self.native_data_dir(mod_id), mod_id, key)
+    }
+    /// A text or list setting as kept, untrimmed.
+    pub(super) fn whole_setting(&self, mod_id: &str, key: &str) -> Option<String> {
+        mod_settings::read_whole(&self.native_data_dir(mod_id), mod_id, key)
     }
     /// Keeps a mod's setting `key`. A mod's hook or part keeps only its own mod's.
     pub(in crate::game) fn set_setting(&self, mod_id: &str, key: &str, value: &str) {
@@ -5297,7 +5327,7 @@ impl Game<'_> {
         mod_api::content::crash::current_native_mod().is_some_and(|running| running != mod_id)
     }
     /// Shows the panel beside container screens with these items (at most
-    /// 8192), as the game's own slots in pages, with a search box; the
+    /// 65536), as the game's own slots in pages, with a search box; the
     /// player's clicks, searches and keys over items come back as
     /// `native_panel_event`. The panel is the last mod's to show one; empty
     /// items and no recipe page take yours away.

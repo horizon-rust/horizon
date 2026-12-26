@@ -515,6 +515,7 @@ pub(super) fn spawn_loader(
                     let prepared = root.prepared().to_path_buf();
                     super::resource_load::load_resources_with_source(
                         root,
+                        Some(&mod_sources),
                         super::pack_finders::data_packs(&mod_sources),
                         world.as_deref(),
                         &vanilla_root,
@@ -1479,15 +1480,17 @@ impl Loading {
             horizon_client::ui_theme::draw_boot(
                 &self.boot,
                 batch,
-                // The boot sound is a Horizon extra; a fork without them boots silent.
-                if cfg!(feature = "horizon-extras") {
-                    self.settings.master_volume
-                } else {
-                    0.0
-                },
+                self.boot_volume(),
                 &self.vanilla_root,
                 &self.settings.sound_device,
             );
+            if cfg!(feature = "horizon-extras") {
+                horizon_client::ui_theme::draw_boot_log(
+                    &self.boot,
+                    batch,
+                    &horizon_client::logging::recent_lines(),
+                );
+            }
             return;
         };
         // Players can also take over after a mouse tab switch, before another key.

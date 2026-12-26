@@ -50,10 +50,15 @@ impl Game<'_> {
             .lan
             .as_ref()
             .is_some_and(|host| host.hub.provenance_on());
+        let restored = restore.as_ref().map(|r| r.batch);
+        let mut from_disk = HashSet::new();
         for (batch, (key, tags)) in loaded.into_iter().enumerate() {
             let count = tags.len();
+            // What a player's file or the game itself brings is in no record yet.
+            let mut stored = Some(batch) != restored;
             for pending in tags {
                 let (tag, reason) = pending.into_parts();
+                stored &= !is_fresh(&tag);
                 self.spawn_loaded_entity_inner(key, tag, None, reason, provenance);
             }
             if provenance
@@ -79,7 +84,11 @@ impl Game<'_> {
                 }
             }
             self.native_entities_load(self.dim.id(), [key.0, key.1], count);
+            if stored {
+                from_disk.insert(key);
+            }
         }
+        self.note_entities_stored(&from_disk);
         for arrival in arrivals {
             self.arrival_landed(arrival);
         }
@@ -182,7 +191,7 @@ impl Game<'_> {
         // Live portal transfers carry their own ownership and passenger state.
         // What rides the copy may not be one: it is looked at on its own, and gets
         // off, as a rider of a vehicle that is not in the level is never saved. A
-        // mod's record is admitted or refused whole.
+        // mod's record is admitted whole, so whoever is live is taken out first.
         let whole = super::super::general::quarantined_kind(&kind)
             || super::super::general::general_type_catalog()
                 .slot(&kind)
@@ -198,6 +207,17 @@ impl Game<'_> {
                 for rider in riders {
                     self.spawn_loaded_entity_inner(key, rider, None, reason, disk_provenance);
                 }
+            }
+            return;
+        }
+        if from_disk
+            && !moved
+            && transferred.is_none()
+            && let Some(rest) = self.rest_of_general_tree(&tag)
+        {
+            log::warn!("loading the saved {kind} in chunk {key:?} without those of it that are live");
+            for tree in rest {
+                self.spawn_loaded_entity_inner(key, tree, None, reason, disk_provenance);
             }
             return;
         }

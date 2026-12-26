@@ -249,6 +249,41 @@ In a `gui_paint` buffer the same call is `GuiDraw::Triangles(Vec<[GuiVertex; 3]>
   translation), the whole call is refused and draws nothing.
 - **Wire layout.** `GuiDraw` gained the `Triangles` variant: rebuild wasm mods against the new SDK.
 
+## Rotated and cropped sprites
+
+`DrawContext::sprite_quad(name, corners, uv, tint)` draws a sprite or a live dynamic texture as one
+textured quad. `corners` are its four corners in GUI pixels in order round it, and `uv` gives each
+corner's texture coordinate in sprite units: `[0.0, 0.0]` is the sprite's top left and `[1.0, 1.0]`
+its bottom right. For a GUI sprite every UV must stay in `0.0..=1.0`; a live dynamic texture
+samples UVs with its own sampler (repeat by default). A rotated map tile, a tilted inventory
+preview or a skewed panel is one call.
+
+```rust,ignore
+fn gui_render_post(&self, _: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
+    let centre = [40.0, 40.0];
+    let (sin, cos) = 45.0f32.to_radians().sin_cos();
+    let corners = [[-16.0, -16.0], [16.0, -16.0], [16.0, 16.0], [-16.0, 16.0]]
+        .map(|[x, y]| [centre[0] + x * cos - y * sin, centre[1] + x * sin + y * cos]);
+    event.batch.sprite_quad(
+        "mymod:map_tile",
+        corners,
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        None,
+    );
+}
+```
+
+- **Sprites and textures.** The names are those `sprite` takes: GUI sprites, registered atlas sprites
+  and live dynamic textures. A live dynamic texture binds its own texture, so rotating cached tiles
+  needs no pixel copy.
+- **Pose and clip.** The quad follows the current translation / pose and the hook call's clip
+  (`push_clip`) as `triangles` does.
+- **Tint.** `tint` is straight-alpha ARGB (`0xAARRGGBB`) that multiplies every texel; `None` leaves
+  the colours unchanged.
+- **Refusals.** An unknown or freed sprite, a GUI sprite UV outside `0.0..=1.0`, or a corner, UV
+  or translation that is NaN or infinite (before or after translation), returns `false` and
+  draws nothing.
+
 ## Branded loading overlay (native client)
 
 Implement `ModHooks::loading_overlay_style` to change the branded startup,
@@ -436,6 +471,34 @@ the timer. Fade times default to 10, 70 and 20 ticks; a negative value in
 `set_title_times` keeps the current time for that part, and
 `set_title_times(10, 70, 20)` restores the defaults. Read what is showing with
 `client_titles()`.
+
+## Replacing text in the Tab list, sidebar and text displays
+
+`drawn_text(kind, text)` is asked for each text just before it is drawn: Tab list names, `list` objective numbers,
+header and footer; the sidebar's title, lines and the number or text beside them; and text display entities. `kind` is
+a `DrawnTextKind`; match it with a `_` arm, more may be added. `text` is a component tree (a name is often a team
+prefix, the name and a suffix), so look in `children` too, and in a translation's `arguments`. A call does not mean the
+text ends up on screen: a spectator's Tab score, or a text display culled at its glyphs, can still be asked about.
+
+```rust
+fn drawn_text(&self, _: &dyn ClientHost, event: &mut DrawnTextEvent<'_>) {
+    fn hide(text: &mut mod_api::Text) {
+        use mod_api::text::TextContent;
+        match &mut text.content {
+            TextContent::Literal(s) => *s = s.replace("Steve", "Alex"),
+            TextContent::Translatable { arguments, .. } => arguments.iter_mut().for_each(hide),
+            _ => {}
+        }
+        text.children.iter_mut().for_each(hide);
+    }
+    hide(event.text);
+}
+```
+
+Column widths, the sidebar's width, a text display's wrapping and its background follow your text. Only the drawing
+changes: `client_tab_list`, `client_sidebar` and `client_display_text` still read what the server sent, and the list
+keeps its order. It is asked every frame, so a changed answer shows at once. Chat, name tags and tooltips have hooks of
+their own (`client_chat_received`, `render_name_tag`).
 
 ## Who the Tab list shows
 
