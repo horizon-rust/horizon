@@ -4885,6 +4885,13 @@ mod tests {
         )
         .unwrap()
         .worker();
+        // Packed as saves are, which drops the order the blocks joined the palette in.
+        let saved = |terrain: &TerrainChunk<'_, _>, section| {
+            let tag = terrain.section(section).unwrap().to_nbt().unwrap();
+            crate::chunk::PalettedContainer::from_nbt(&tag, 4096, 4)
+                .unwrap()
+                .to_nbt()
+        };
         assert!(pipeline.identity_end_surface(ChunkPos::new(0, 0)));
         for pos in [
             ChunkPos::new(0, 0),
@@ -4905,8 +4912,8 @@ mod tests {
             );
             for section in 0..actual.terrain.height() as usize / 16 {
                 assert_eq!(
-                    actual.terrain.section(section).unwrap().to_nbt().unwrap(),
-                    expected.terrain.section(section).unwrap().to_nbt().unwrap()
+                    saved(&actual.terrain, section),
+                    saved(&expected.terrain, section)
                 );
             }
             for kind in HeightmapType::ALL {
