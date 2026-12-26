@@ -2086,11 +2086,11 @@ impl Game<'_> {
             .get(&id)
             .map_or(0, crate::game::boats::saved_ticks_frozen);
         let frozen = if freezing_tick {
-            frozen
+            saved_frozen
                 .wrapping_add(1)
                 .min(horizon_client::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE)
         } else {
-            frozen
+            saved_frozen
         };
         let in_snow = !snow.is_empty();
         if !in_snow && frozen == 0 && !freezing_tick {
