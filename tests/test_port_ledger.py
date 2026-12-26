@@ -165,6 +165,14 @@ class PortLedgerParsedStoreTests(unittest.TestCase):
         self.assertIn("net/minecraft/test/Thing#other", changed["ported"])
         self.assertEqual(changed, self.build("fresh")[0])
 
+    def test_a_failed_parse_is_retried_after_the_file_is_readable_again(self):
+        with mock.patch.object(port_ledger, "parse_java", return_value=port_ledger.ParseFailure()):
+            failed, _ = self.build()
+        retry, read = self.build()
+        self.assertEqual(read, [])  # Rust stayed warm. The Java file had to be parsed again.
+        self.assertEqual(retry, self.build("fresh")[0])
+        self.assertNotEqual(failed, retry)
+
     def test_removed_and_renamed_files_leave_nothing_behind(self):
         self.build()
         self.files = ["crates/example/tests/a.rs"]

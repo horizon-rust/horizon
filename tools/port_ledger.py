@@ -456,13 +456,18 @@ def java_supertypes(header):
     return names
 
 
+class ParseFailure(list):
+    """An input parser could not read its file, so its empty result must not be cached."""
+
+
 def parse_java(path_and_root):
     path, root = path_and_root
     rel = os.path.relpath(path, root).replace(os.sep, "/")
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return []
+        # `parsed` treats this marker as a transient read failure and deliberately leaves the content key uncached.
+        return ParseFailure()
     code, strings = blank_java(text)
     starts = line_starts(text)
     package = (re.search(r"^\s*package\s+([\w.]+)\s*;", code, re.M) or [None, ""])[1].replace(".", "/")
@@ -1285,14 +1290,24 @@ def parsed(kind, items, key, parse):
     except Exception:
         pass  # no store, or a damaged one (which can raise nearly anything): parse everything
     missing = [(k, item) for k, item in inputs if k not in known]
+    failed = set()
+    values = {}
     if missing:
-        known.update(zip([k for k, _ in missing], parse([item for _, item in missing])))
-    results = {k: known[k] for k, _ in inputs}
+        for (k, _), value in zip(missing, parse([item for _, item in missing])):
+            if isinstance(value, ParseFailure):
+                # A transient read failure must be retried on the next build, even when the file's content key is
+                # unchanged. Callers receive the parser's empty result shape while this build continues.
+                failed.add(k)
+                values[k] = []
+            else:
+                known[k] = value
+                values[k] = value
+    results = {k: values[k] if k in values else known[k] for k, _ in inputs}
     if missing or len(results) != len(known):
         # A file saved since its key was taken may have been parsed with its new content: not kept under the old key.
         changed = {k for k, item in missing if key(item) != k}
-        # Written before `build` links the results, which changes them in place.
-        write_store(store, (version, {k: v for k, v in results.items() if k not in changed}))
+        # Written before `build` links the results, which changes them in place. Failed reads are omitted so they retry.
+        write_store(store, (version, {k: v for k, v in results.items() if k not in changed and k not in failed}))
     return list(results.values())
 
 
