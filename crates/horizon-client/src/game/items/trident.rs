@@ -1324,7 +1324,10 @@ impl Game<'_> {
                             self.evaluate_weapon_damage(&t.stack, Some((attacker, id)), ctx, 8.0);
                         t.dealt_damage = true;
                         let mut hurt_at = None;
-                        let aim = self.attacker_aim(Some(Who::Player));
+                        // A guest catcher uses a mob id for collision, but the
+                        // damage and statistics still belong to that player.
+                        let thrower = owner.map(|_| Who::Player).or(owner_who);
+                        let aim = self.attacker_aim(thrower);
                         let mut attack = self.attack_of(attacker as i32);
                         attack.projectile = Some(t.id as i32);
                         attack.projectile_entity = Some((
@@ -1349,7 +1352,7 @@ impl Game<'_> {
                                 damage,
                                 Damage {
                                     kind: DamageKind::Trident,
-                                    attacker: Some(Who::Player),
+                                    attacker: thrower,
                                     from,
                                     attacker_species: None,
                                     direct: true,
@@ -1375,7 +1378,9 @@ impl Game<'_> {
                         }
                         let _ = self.handle_mob_events(hurt_events);
                         self.settle_creaking_hurt(id);
-                        self.award_shot_stats(t.guest, dealt);
+                        if let Some(player) = owner {
+                            self.award_shot_stats(player.guest, dealt);
+                        }
                         // ThrownTrident.onHitEntity on a boat or minecart:
                         // VehicleEntity.hurtServer takes the damage; an item
                         // frame's ItemFrame.hurtServer.
@@ -2366,6 +2371,8 @@ mod tests {
                          owner: Option<[i32; 4]>| {
                 let mut mob = Mob::new(victim_id, pig.clone(), feet, 0.0);
                 mob.no_ai = true;
+                mob.add_effect("minecraft:absorption", 600, 0);
+                mob.absorption = 1.0;
                 let mut chest = super::ItemStack::new("minecraft:iron_chestplate", 1);
                 chest.enchant("trident_test:thornback", 1);
                 finalize::set_item_stack(&mut mob, finalize::CHEST, chest);
@@ -2404,6 +2411,10 @@ mod tests {
             );
             assert!(mob_health(game, 9201) < 10.0, "the hit itself landed");
             assert_eq!(mob_fire(game, 9201), 0, "attacker is the player");
+            let absorbed = |game: &super::Game<'_>| {
+                game.stats.get("custom", "minecraft:damage_dealt_absorbed")
+            };
+            assert_eq!(absorbed(game), 10);
             assert!(
                 player_health(game) < before,
                 "thornback answers the player owner"
@@ -2422,6 +2433,7 @@ mod tests {
             );
             assert!(mob_health(game, 9202) < 10.0, "the hit itself landed");
             assert_eq!(mob_fire(game, 9202), 80, "attacker is the drowned owner");
+            assert_eq!(absorbed(game), 10, "a drowned's hit is not the player's");
             assert!(
                 mob_health(game, 9101) < owner_before,
                 "thornback lands on the mob owner"
@@ -2439,6 +2451,7 @@ mod tests {
             throw(game, 9203, 9303, Vec3::new(2.5, 64.0, 14.5), None);
             assert!(mob_health(game, 9203) < 10.0, "the hit itself landed");
             assert_eq!(mob_fire(game, 9203), 0, "no drowned attacker");
+            assert_eq!(absorbed(game), 10, "a dispenser has no player owner");
             assert_eq!(player_health(game), player_before);
             assert_eq!(mob_health(game, 9101), owner_before);
             let _ = std::fs::remove_dir_all(root);
