@@ -876,63 +876,57 @@ impl Game<'_> {
             let mut present = FxHashSet::default();
             let mut plans = Vec::new();
             let mut register = |game: &mut Game<'_>, index: usize| {
-                let indexed = game.begin_save_index();
-                let root = |id| {
-                    super::persist::root_vehicle(id, |v| {
-                        if game.persist.off_level.contains_key(&v) {
-                            game.passenger_object_vehicle(v)
+                game.with_save_index(|game| {
+                    let ridden: FxHashSet<_> = game
+                        .lan
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|h| {
+                            game.ridden_by_others(&h.hub.guests, game.dim.id(), None, true)
+                        })
+                        .map(|id| game.save_root(id))
+                        .collect();
+                    let mut plan = Vec::new();
+                    // The root decides whether and where the whole tree saves.
+                    // Its passengers need neither a chunk save of their own nor residency.
+                    let inventory = game.collect_save_entity_inventory();
+                    let saveable: FxHashMap<_, _> = inventory
+                        .iter()
+                        .filter(|e| e.saveable)
+                        .map(|e| (e.id, e))
+                        .collect();
+                    for id in inventory
+                        .iter()
+                        .map(|e| e.id)
+                        .chain(game.persist.off_level.keys().copied())
+                    {
+                        let vehicle = game.save_root(id);
+                        let Some(entity) = saveable.get(&vehicle) else {
+                            continue;
+                        };
+                        let key = game.world.chunks.canonical(entity.chunk);
+                        let Some(to) = columns.get(&key).copied().or_else(|| writer(key, index))
+                        else {
+                            log::error!(
+                                "regions: no writer at stop for {} {} in unloaded chunk {:?} of {}",
+                                entity.kind,
+                                vehicle,
+                                key,
+                                game.dim.id()
+                            );
+                            continue;
+                        };
+                        let uuid = game.persist.uuids.get(&id).copied();
+                        if to == index || ridden.contains(&vehicle) {
+                            if let Some(uuid) = uuid {
+                                present.insert((to, uuid));
+                            }
                         } else {
-                            game.save_vehicle_of(v)
+                            plan.push((id, uuid, to));
                         }
-                    })
-                };
-                let ridden: FxHashSet<_> = game
-                    .lan
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|h| game.ridden_by_others(&h.hub.guests, game.dim.id(), None, true))
-                    .map(root)
-                    .collect();
-                let mut plan = Vec::new();
-                // The root decides whether and where the whole tree saves.
-                // Its passengers need neither a chunk save of their own nor residency.
-                let inventory = game.collect_save_entity_inventory();
-                let saveable: FxHashMap<_, _> = inventory
-                    .iter()
-                    .filter(|e| e.saveable)
-                    .map(|e| (e.id, e))
-                    .collect();
-                for id in inventory
-                    .iter()
-                    .map(|e| e.id)
-                    .chain(game.persist.off_level.keys().copied())
-                {
-                    let vehicle = root(id);
-                    let Some(entity) = saveable.get(&vehicle) else {
-                        continue;
-                    };
-                    let key = game.world.chunks.canonical(entity.chunk);
-                    let Some(to) = columns.get(&key).copied().or_else(|| writer(key, index)) else {
-                        log::error!(
-                            "regions: no writer at stop for {} {} in unloaded chunk {:?} of {}",
-                            entity.kind,
-                            vehicle,
-                            key,
-                            game.dim.id()
-                        );
-                        continue;
-                    };
-                    let uuid = game.persist.uuids.get(&id).copied();
-                    if to == index || ridden.contains(&vehicle) {
-                        if let Some(uuid) = uuid {
-                            present.insert((to, uuid));
-                        }
-                    } else {
-                        plan.push((id, uuid, to));
                     }
-                }
-                game.end_save_index(indexed);
-                plans.push(plan);
+                    plans.push(plan);
+                });
             };
             register(self, 0);
             for (index, w) in workers.iter_mut().enumerate() {
@@ -1063,20 +1057,19 @@ impl Game<'_> {
             // Recover a retained rider before deleting the vehicle's slots.
             // The next pass routes it by its own position.
             if moving.is_none() {
-                let indexed = self.begin_save_index();
-                let detached: Vec<_> = self
-                    .persist
-                    .off_level
-                    .keys()
-                    .copied()
-                    .filter(|id| {
-                        !dest.contains_key(id)
-                            && self
-                                .passenger_object_vehicle(*id)
-                                .is_some_and(|v| dest.contains_key(&v))
-                    })
-                    .collect();
-                self.end_save_index(indexed);
+                let detached: Vec<_> = self.with_save_index(|game| {
+                    game.persist
+                        .off_level
+                        .keys()
+                        .copied()
+                        .filter(|id| {
+                            !dest.contains_key(id)
+                                && game
+                                    .passenger_object_vehicle(*id)
+                                    .is_some_and(|v| dest.contains_key(&v))
+                        })
+                        .collect()
+                });
                 for id in detached {
                     use super::persist::OffLevel;
                     match self.persist.off_level.remove(&id).unwrap() {
