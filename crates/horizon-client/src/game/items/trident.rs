@@ -1340,7 +1340,9 @@ impl Game<'_> {
                             })
                             .map(std::sync::Arc::new);
                         let mut hurt_events = Vec::new();
+                        let mut dealt = (0, 0);
                         if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
+                            let pending = super::mace::swap_dealt_stats(m, (0, 0));
                             let from = Some([t.position.x, t.position.y, t.position.z]);
                             let hurt = m.damage_projectile(
                                 crate::game::entity::damage_level_of!(self, &attack),
@@ -1359,6 +1361,7 @@ impl Game<'_> {
                                 aim,
                                 [t.velocity.x, t.velocity.z],
                             );
+                            dealt = super::mace::swap_dealt_stats(m, pending);
                             if hurt {
                                 hurt_at = Some([m.position.x, m.position.y, m.position.z]);
                             }
@@ -1372,7 +1375,7 @@ impl Game<'_> {
                         }
                         let _ = self.handle_mob_events(hurt_events);
                         self.settle_creaking_hurt(id);
-                        self.settle_dealt_stats_of(t.guest);
+                        self.award_shot_stats(t.guest, dealt);
                         // ThrownTrident.onHitEntity on a boat or minecart:
                         // VehicleEntity.hurtServer takes the damage; an item
                         // frame's ItemFrame.hurtServer.
