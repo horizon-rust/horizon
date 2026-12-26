@@ -829,7 +829,7 @@ impl VanillaLodSampler {
                 top.state = self.snowy_grass.unwrap_or(top.state);
             }
             // As `minecraft:cannot_support_snow_layer` has it.
-            let holds = !matches!(name, "minecraft:ice" | "minecraft:packed_ice");
+            let holds = name != "minecraft:ice";
             column.mark_snow(|_| holds);
         }
         column
@@ -1059,8 +1059,8 @@ mod tests {
         }
         Ok(())
     }
-    /// Snowy mountains beside a river: the preview and the generated columns
-    /// that replace it both have snow, nearly everywhere the same.
+    /// Snowy mountains beside a river, and frozen peaks: the preview and the generated
+    /// columns that replace it both have snow, nearly everywhere the same.
     #[test]
     #[ignore = "daily"]
     fn far_previews_and_generated_columns_have_the_same_snow() -> crate::Result<()> {
@@ -1087,7 +1087,7 @@ mod tests {
             top.light & crate::lod::SNOW_ON_TOP != 0
         };
         let (mut layers, mut previewed, mut same) = (0, 0, 0);
-        for (x, z) in [(12, 85), (12, 90), (16, 95), (4, 90)] {
+        for (x, z) in [(12, 85), (12, 90), (16, 95), (4, 90), (149, -167)] {
             let chunk = decorated_region(&mut worker, (x, z), &AtomicBool::new(false))?.unwrap();
             let real = columns(&chunk, &terrain.biome_map, &terrain.dimension);
             let preview = sampler.grid(x * 16, z * 16, 1, 16);
@@ -1101,10 +1101,10 @@ mod tests {
                 same += usize::from(snowy(preview) == layer);
             }
         }
-        assert!(layers > 256, "{layers} of 1024 columns have a snow layer");
+        assert!(layers > 512, "{layers} of 1280 columns have a snow layer");
         assert!(
-            same > 900,
-            "{same} of 1024 alike: {layers} with snow, {previewed} previewed"
+            same > 1156,
+            "{same} of 1280 alike: {layers} with snow, {previewed} previewed"
         );
         Ok(())
     }
