@@ -136,20 +136,24 @@ impl Parses {
 /// [`parse`], for a module walk: a walk reads a file's inner attributes, its `mod` declarations
 /// and its `include!`s, so a file whose own items hold none of them is answered without parsing it.
 pub(crate) fn parse_layout(path: &Path, source: &str) -> Result<syn::File, String> {
-    let source = crate::outline::outline(&expand(path, source)?);
-    if !crate::outline::shapes_a_walk(&source) {
+    let source = expand(path, source)?;
+    let outline = crate::outline::outline(&source);
+    if (outline.as_deref()).is_some_and(|outline| !crate::outline::shapes_a_walk(outline)) {
         return Ok(syn::File {
             shebang: None,
             attrs: Vec::new(),
             items: Vec::new(),
         });
     }
+    // A source without an outline ends early: parsing it whole says where.
+    let source = outline.unwrap_or(source);
     syn::parse_file(&source).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// [`parse`] without function bodies ([`crate::outline::outline`]), for a reader of declarations.
 pub(crate) fn parse_outline(path: &Path, source: &str) -> Result<syn::File, String> {
-    let source = crate::outline::outline(&expand(path, source)?);
+    let source = expand(path, source)?;
+    let source = crate::outline::outline(&source).unwrap_or(source);
     syn::parse_file(&source).map_err(|e| format!("{}: {e}", path.display()))
 }
 
