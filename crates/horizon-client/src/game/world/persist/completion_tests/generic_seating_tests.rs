@@ -1,6 +1,7 @@
 use super::{id, with_game};
 use crate::game::commands::Target;
 use horizon_core::geometry::Vec3;
+use horizon_core::nbt::Tag;
 
 #[test]
 #[ignore = "daily"]
