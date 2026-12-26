@@ -11332,7 +11332,10 @@ impl Renderer {
         // Phase 2 of occlusion culling draws over the depth, and a shader pack or TAA reads it.
         // Post effects (a resource pack's chains, `use_depth_buffer`) read the world's depth
         // after the world pass, as `GameRenderer.render` hands them the main target's.
-        let post_reads_depth = !frame.title && !frame.post_effects.effects.is_empty();
+        // So may a pack's `entity_outline` chain, before the hand.
+        let post_reads_depth = !frame.title
+            && (!frame.post_effects.effects.is_empty()
+                || self.entity_outline.packed(frame.post_effects.root));
         let keep_depth = pack_reads_world
             || post_reads_depth
             || (taa && self.world_post.taa)
@@ -14307,6 +14310,61 @@ impl Renderer {
             timing,
         );
     }
+    /// The world's depth for the post chains: the window's, or 4x MSAA's resolved one where it
+    /// drew at the window's size (100% scale); a smaller one doesn't fit the frame.
+    fn post_depth(&self, overlay: &Overlay) -> Option<&wgpu::TextureView> {
+        if overlay.world_depth {
+            return Some(self.depth.as_ref().expect(WINDOW_DEPTH));
+        }
+        self.world_post
+            .depth_at([self.config.width, self.config.height])
+            .filter(|_| overlay.msaa_depth)
+    }
+
+    /// Runs a resource pack's own `entity_outline` chain over the world and the silhouettes.
+    /// Returns false while it compiles, or when it failed to.
+    fn pack_outline(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame,
+        (target_texture, view_target): (&wgpu::Texture, &wgpu::TextureView),
+        overlay: &Overlay,
+        mut timing: Option<&mut pack_timing::PassTiming>,
+    ) -> bool {
+        let mut post = self
+            .post_effects
+            .take()
+            .unwrap_or_else(|| crate::post_chain::PostEffects::new(&self.device));
+        post.preload(
+            &self.device,
+            &self.queue,
+            frame.post_effects.root,
+            std::iter::once(crate::post_chain::OUTLINE).chain(crate::spectator_shaders::chains()),
+            target_texture.format(),
+        );
+        let outline = self.entity_outline.silhouettes(
+            encoder,
+            &self.entity_group,
+            &self.indices,
+            &self.entity_buffer,
+            timing.as_deref_mut(),
+        );
+        let ran = outline.is_some_and(|outline| {
+            post.apply_outline(
+                &self.device,
+                &self.queue,
+                encoder,
+                (target_texture, view_target),
+                [self.config.width, self.config.height],
+                self.post_depth(overlay),
+                outline,
+                &frame.post_effects,
+                timing,
+            )
+        });
+        self.post_effects = Some(post);
+        ran
+    }
     /// What draws over the world, on the real frame and frame generation's made one:
     /// the hand, entity outlines, post effects, screen effects, the debug crosshair and
     /// the HUD. Returns the world icon's readback, taken on the real frame.
@@ -14332,6 +14390,20 @@ impl Renderer {
         if let Some(hdr) = &self.hdr {
             hdr.begin_staged(&mut self.uploads, encoder, world);
         }
+        // LevelRenderer.render: a pack's `entity_outline` chain, after the main pass and before
+        // the hand. Until it has compiled, vanilla's own draws below.
+        let packed_outline = world
+            && target_texture
+                .usage()
+                .contains(wgpu::TextureUsages::COPY_SRC)
+            && self.entity_outline.packed(frame.post_effects.root)
+            && self.pack_outline(
+                encoder,
+                frame,
+                (target_texture, view_target),
+                overlay,
+                timing.as_mut(),
+            );
         if overlay.hand_quads > 0 {
             let attachments = [Some(wgpu::RenderPassColorAttachment {
                 view: view_target,
@@ -14391,6 +14463,7 @@ impl Renderer {
                 &self.entity_group,
                 &self.indices,
                 &self.entity_buffer,
+                packed_outline,
                 timing.as_mut(),
             );
         }
@@ -14409,9 +14482,10 @@ impl Renderer {
                 .contains(wgpu::TextureUsages::COPY_SRC)
         {
             let device = &self.device;
-            let post = self
+            let mut post = self
                 .post_effects
-                .get_or_insert_with(|| crate::post_chain::PostEffects::new(device));
+                .take()
+                .unwrap_or_else(|| crate::post_chain::PostEffects::new(device));
             // The chains a spectated mob applies compile in the background from the
             // first frame in a world, not in the frame that first needs one.
             post.preload(
@@ -14421,14 +14495,7 @@ impl Renderer {
                 crate::spectator_shaders::chains(),
                 target_texture.format(),
             );
-            // The world's depth: the window's, or 4x MSAA's resolved one where it drew at the
-            // window's size (100% scale); a smaller one doesn't fit the frame.
             let window = [self.config.width, self.config.height];
-            let depth = if overlay.world_depth {
-                Some(self.depth.as_ref().expect(WINDOW_DEPTH))
-            } else {
-                (self.world_post.depth_at(window)).filter(|_| overlay.msaa_depth)
-            };
             post.apply(
                 &self.device,
                 &self.queue,
@@ -14436,10 +14503,11 @@ impl Renderer {
                 target_texture,
                 view_target,
                 window,
-                depth,
+                self.post_depth(overlay),
                 &frame.post_effects,
                 timing.as_mut(),
             );
+            self.post_effects = Some(post);
         }
         // The layered frame's light eases into the peak, before the camera overlays draw on it,
         // unless a 0.2 pack's own `[tonemap]` did.
