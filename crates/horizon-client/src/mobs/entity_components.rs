@@ -4,7 +4,8 @@ use super::{
     Mob, Species,
     finalize::{sound_name, variant_component},
     pack_variants::qualified,
-    render::{DYE_NAMES, VILLAGER_TYPES},
+    render::DYE_NAMES,
+    villager_types,
 };
 use crate::entity_nbt::TROPICAL_PATTERNS;
 
@@ -47,8 +48,8 @@ pub fn reported(m: &Mob) -> Vec<(&'static str, String)> {
             out.push(("minecraft:tropical_fish/pattern_color", color));
         }
         Species::Villager | Species::ZombieVillager => {
-            let kind = VILLAGER_TYPES[usize::from(m.extra.variant) % VILLAGER_TYPES.len()];
-            out.push(("minecraft:villager/variant", qualified(kind)));
+            let kind = villager_types::type_id(m).to_owned();
+            out.push(("minecraft:villager/variant", kind));
         }
         _ => {}
     }
@@ -128,6 +129,8 @@ mod tests {
                 &villager,
                 &[("minecraft:villager/variant", "minecraft:desert")],
             );
+            villager_types::set_type(&mut villager, "example:cave");
+            has(&villager, &[("minecraft:villager/variant", "example:cave")]);
         }
         let mut shulker = mob(Species::Shulker);
         // 255 is the saved byte -1.
