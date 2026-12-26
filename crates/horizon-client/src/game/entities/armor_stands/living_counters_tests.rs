@@ -211,3 +211,18 @@ fn a_stand_portal_cooldown_ticks_in_the_portal_pass() {
     let said = get(&mut game);
     assert!(said.ends_with(": 0"), "spent: {said}");
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_stand_freezes_before_the_effect_expires_then_thaws() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    assert!(game.run_command(
+        r#"summon armor_stand 8.5 200 8.5 {TicksFrozen:4,active_effects:[{id:"minecraft:freezing",duration:2}]}"#
+    ));
+    for expected in [5, 4, 2, 0] {
+        game.tick_armor_stands().unwrap();
+        let saved = saved_tag(&game, 0);
+        assert_eq!(crate::game::boats::saved_ticks_frozen(&saved), expected);
+    }
+}

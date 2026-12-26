@@ -4414,6 +4414,14 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
     let mut tag = base.tag(raw);
     // `equipment` is saved only when something is worn, `Marker` only when set.
     if let Tag::Compound(map) = &mut tag {
+        // Entity.saveWithoutId omits a thawed stand's counter even if the
+        // loaded tag explicitly stored zero. Keep the live raw tag untouched.
+        let frozen = number(get_map(map, "TicksFrozen")).unwrap_or(0) as i32;
+        if frozen > 0 {
+            put_map(map, "TicksFrozen", Tag::Int(frozen));
+        } else {
+            remove_map(map, "TicksFrozen");
+        }
         a.equipment.store(map);
     }
     put(&mut tag, "DisabledSlots", Tag::Int(a.disabled_slots));
