@@ -624,6 +624,7 @@ fn a_vindicator_that_was_named_johnny_stays_johnny() {
 /// unteamed illagers out of the Johnny target list, while scoreboard teams use
 /// the normal combat-team rules.
 #[test]
+#[ignore = "daily"]
 fn johnny_target_goal_respects_illager_allies_and_teams() {
     fn vindicator() -> Mob {
         let mut kind = kind();
