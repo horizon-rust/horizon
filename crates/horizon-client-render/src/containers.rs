@@ -475,6 +475,18 @@ pub fn locked_message(title: &horizon_core::nbt::Tag) -> horizon_core::nbt::Tag 
     ])
 }
 
+/// `MenuType.JUKEBOX`: the 9x3 chest menu (`JukeboxMenu`) of a single chest on a jukebox. Its one
+/// data slot is the jukebox's playlist position.
+pub const JUKEBOX_MENU: &str = "minecraft:jukebox";
+
+/// Rows of a `ChestMenu` type: `generic_9xN`, and the [`JUKEBOX_MENU`]'s three.
+pub fn chest_menu_rows(menu: &str) -> Option<usize> {
+    if menu == JUKEBOX_MENU {
+        return Some(3);
+    }
+    menu.strip_prefix("minecraft:generic_9x")?.parse().ok()
+}
+
 /// The menu a container vehicle's `createMenu` builds (`ContainerEntity`):
 /// `AbstractChestBoat.createMenu` and `MinecartChest.createMenu` are
 /// `ChestMenu.threeRows` (a 9x3 menu), `MinecartHopper.createMenu` is a
