@@ -977,8 +977,12 @@ impl Pace {
         }
     }
 
-    /// `count` frames to show are `ready`: the time between two of them.
-    fn begin(&mut self, ready: Instant, count: usize) -> Duration {
+    /// `count` frames to show are `ready`: the time between two of them. The first one shows
+    /// `at_once`, or waits for its time.
+    fn begin(&mut self, ready: Instant, count: usize, at_once: bool) -> Duration {
+        if at_once {
+            self.due = ready;
+        }
         // Ready before their time, they waited for this thread: go faster. Late, they tell
         // the real pace. One long frame counts for little: too long a period holds the next
         // frames back, and only shrinks slowly.
@@ -1106,7 +1110,7 @@ impl Presenter {
                     } else {
                         made.iter().chain([&frames.real]).collect()
                     };
-                    let step = pace.begin(Instant::now(), pictures.len());
+                    let step = pace.begin(Instant::now(), pictures.len(), !by_mod);
                     for picture in pictures {
                         // ponytail: sleep pacing; a spin for the last half millisecond
                         // if it shows uneven on some systems.
@@ -1167,7 +1171,7 @@ mod tests {
             let mut shown = Vec::new();
             for i in 1..200 {
                 let mut now = start + real * i;
-                let step = pace.begin(now, count);
+                let step = pace.begin(now, count, false);
                 for _ in 0..count {
                     now += pace.wait(now, step);
                     shown.push(now);
@@ -1179,7 +1183,7 @@ mod tests {
             }
             let before = pace.period;
             let early = pace.due - Duration::from_millis(1);
-            pace.begin(early, count);
+            pace.begin(early, count, false);
             assert!(pace.period < before);
         }
     }
@@ -1195,7 +1199,7 @@ mod tests {
             let mut pace = Pace::new(now);
             for i in 0..100 {
                 now += if long_at == Some(i) { long } else { real };
-                let step = pace.begin(now, 2);
+                let step = pace.begin(now, 2, false);
                 if i > 0 {
                     let gap = step.as_secs_f32() * 2.0 / real.as_secs_f32();
                     assert!(gap < 1.4, "{long_at:?}, set {i}: {gap}");
@@ -1204,6 +1208,20 @@ mod tests {
                 pace.wait(now, step);
                 pace.wait(now, step);
             }
+        }
+    }
+
+    /// Horizon's own made frame never waits; the real one comes half a real frame later.
+    #[test]
+    fn horizon_s_made_frame_shows_at_once() {
+        let mut now = Instant::now();
+        let mut pace = Pace::new(now);
+        pace.begin(now, 2, true);
+        for real in [12, 12, 5, 12].map(Duration::from_millis) {
+            now += real;
+            let step = pace.begin(now, 2, true);
+            assert_eq!(pace.wait(now, step), Duration::ZERO);
+            assert_eq!(pace.wait(now, step), step);
         }
     }
 
