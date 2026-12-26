@@ -3088,6 +3088,14 @@ def advancement_reward_fixtures(group_names):
         fixtures.update({'h24861:worn': sword({'minecraft:damage': {'damage': 5}}),
                          'h24861:sharp': sword({'minecraft:enchantments': [{'enchantments': 'minecraft:sharpness'}]}),
                          'h24861:smite': sword({'minecraft:enchantments': [{'enchantments': 'minecraft:smite'}]})})
+        for name, remaining in [('worn', 95), ('new', 100)]:
+            damage = {'minecraft:damage': {'damage': 5, 'durability': remaining}}
+            fixtures[f'h28906:{name}'] = sword(damage)
+            nested = {'items': 'minecraft:iron_sword', 'predicates': damage}
+            box = {'items': 'minecraft:shulker_box', 'predicates': {
+                'minecraft:container': {'items': {'contains': [nested]}}}}
+            fixtures[f'h28906:box_{name}'] = {'criteria': {'held': {
+                'trigger': 'minecraft:inventory_changed', 'conditions': {'items': [box]}}}}
         fixtures['h12904:both'] = {'criteria': {'held': {'trigger': 'minecraft:inventory_changed',
             'conditions': {'items': [{'items': 'minecraft:iron_sword'}, {'items': 'minecraft:stone'}]}}}}
         fixtures['h12904:helmet'] = {'criteria': {'held': {'trigger': 'minecraft:inventory_changed',
@@ -3096,6 +3104,13 @@ def advancement_reward_fixtures(group_names):
         fixtures.update({f'h295:{name}': {'criteria': {'crafted': {
                              'trigger': 'minecraft:crafter_recipe_crafted', 'conditions': {'recipes': recipe}}}}
                          for name, recipe in [('custom_crafted', 'parity:aaa_star'), ('wrong_recipe', 'parity:zzz_star')]})
+        # `ingredients` take a stack each, from the grid before the craft uses it up (#28909).
+        fixtures.update({f'h28909:{name}': {'criteria': {'crafted': {
+                             'trigger': 'minecraft:crafter_recipe_crafted', 'conditions': {
+                                 'recipes': 'parity:aaa_star',
+                                 'ingredients': [{'items': 'minecraft:' + item, 'count': 1} for item in items]}}}}
+                         for name, items in [('both', ['blue_dye', 'gunpowder']), ('absent', ['diamond']),
+                                             ('twice', ['gunpowder', 'gunpowder'])]})
     if 'advancement reward functions' in group_names:
         def advancement(function=None):
             value = {'criteria': {'never': {'trigger': 'minecraft:impossible'}}}
@@ -7279,7 +7294,8 @@ def crafting_recipe_priority(world=True):
     if world:
         # Open-air ejection exercises the existing trigger route, independently
         # of insertion into a chest. The wrong recipe is a negative control.
-        for advancement in ['h295:custom_crafted', 'h295:wrong_recipe']:
+        for advancement in ['h295:custom_crafted', 'h295:wrong_recipe', 'h28909:both', 'h28909:absent',
+                            'h28909:twice']:
             ops += [cmd('/advancement grant @s only ' + advancement, expect_result=1),
                     cmd('/advancement revoke @s only ' + advancement, expect_result=1),
                     cmd('/execute unless entity @s[advancements={' + advancement + '=true}]', expect_result=1)]
@@ -7302,7 +7318,10 @@ def crafting_recipe_priority(world=True):
                 cmd('/execute unless data block 4 200 4 Items[]', expect_result=1),
                 cmd('/execute if entity @e[type=item,nbt={Item:{id:"minecraft:diamond",count:1}}]', expect_result=1),
                 cmd('/execute if entity @s[advancements={h295:custom_crafted=true}]', expect_result=1),
-                cmd('/execute unless entity @s[advancements={h295:wrong_recipe=true}]', expect_result=1)]
+                cmd('/execute unless entity @s[advancements={h295:wrong_recipe=true}]', expect_result=1),
+                cmd('/execute if entity @s[advancements={h28909:both=true}]', expect_result=1),
+                cmd('/execute unless entity @s[advancements={h28909:absent=true}]', expect_result=1),
+                cmd('/execute unless entity @s[advancements={h28909:twice=true}]', expect_result=1)]
         ops += setup('/execute store result score elapsed recipe_order run time query gametime',
                      '/scoreboard players operation elapsed recipe_order -= start recipe_order')
         ops += [cmd('/scoreboard players get elapsed recipe_order', expect_result=10)]
@@ -7382,6 +7401,15 @@ def inventory_changed_components():
             granted('h24861:worn', False), granted('h12904:both', True),
             cmd('/item replace entity @s hotbar.3 with iron_sword[damage=5]'), {'op': 'tick', 'n': 2},
             granted('h24861:worn', True)]
+    # The same worn sword in a player slot and in a box. Both predicates agree on damage,
+    # only one agrees on durability (#28906).
+    for name in ('worn', 'new', 'box_worn', 'box_new'):
+        ops += setup('/advancement revoke @s only h28906:' + name)
+    ops += [cmd('/item replace entity @s hotbar.4 with iron_sword[max_damage=100,damage=5]', expect_result=1),
+            {'op': 'tick', 'n': 2}, granted('h28906:worn', True), granted('h28906:new', False),
+            cmd('/item replace entity @s hotbar.5 with shulker_box[container=[{slot:0,item:{id:"minecraft:iron_sword",'
+                'count:1,components:{"minecraft:max_damage":100,"minecraft:damage":5}}}]]', expect_result=1),
+            {'op': 'tick', 'n': 2}, granted('h28906:box_worn', True), granted('h28906:box_new', False)]
     # A chest has no armor or offhand slots. The next player menu broadcast
     # sees both changes against the equipment held before opening the chest.
     ops += setup('/setblock 8 229 8 stone', '/tp @s 8.5 230 8.5 0 0', '/setblock 10 230 8 chest',

@@ -2486,6 +2486,7 @@ dependencies = [
  "horizon-shaders",
  "horizon-system",
  "horizon-telemetry",
+ "horizon-test-macros",
  "horizon-threads",
  "horizon-world",
  "log",
@@ -3628,6 +3629,10 @@ dependencies = [
  "sha2 0.10.9",
  "ureq",
 ]
+
+[[package]]
+name = "horizon-test-macros"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-theme"

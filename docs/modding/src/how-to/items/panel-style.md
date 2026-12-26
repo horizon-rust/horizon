@@ -37,5 +37,8 @@ then set `width` and `height` for a `Grid`, a `note` (a cooking time) or an `act
 a second. At most 4096 recipes and 16 tabs are shown; an empty list of views shows the items again.
 
 The player's clicks come back as `panel_event`: `SlotClicked` (the recipe, the slot, results after
-the slots, and the stack shown), `Action`, `Back`, `Tab` and `Page`. Sending the same title and tab
-again keeps the page the player turned to.
+the slots, extra wells after the results, fluid inputs and outputs after the extra wells, and the
+stack shown, `None` for a fluid well), `Action`, `Back`, `Tab` and `Page`. A key pressed while the
+pointer is on a fluid well, plain or an extra well with a fluid icon, comes back as `KeyOverFluid`
+with the key, recipe, slot, and fluid shown. Sending the same title and tab again keeps the page the
+player turned to.

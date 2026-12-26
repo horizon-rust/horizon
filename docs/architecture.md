@@ -118,6 +118,7 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-protocol` | Network protocol 779: codecs, framing, encryption, `packets/{handshake,status,login,configuration,play}.rs`, `entity_data.rs` |
 | `horizon-assets` | Resource decoding: block-state and item models, baking, atlases |
 | `horizon-prepare` | Builds `.local/horizon-client/26.4.1` from the player's own Minecraft install (runs the Java exporters) |
+| `horizon-test-macros` | horizon-client's `#[test]`: `HORIZON_SKIP_DAILY_TESTS=1` builds its unit tests without the daily ones, still type-checked |
 | `horizon-game-discovery` | Directory-derived `game/` module declarations for builds: area folders, `.game-area` markers, header cfg/visibility |
 | `horizon-server` | `horizon-server`: `server.toml`, CLI, supervisor of the headless game ([hosting.md](hosting.md)) |
 | `horizon-server-launch` | Shared dedicated-server configuration, install layout and engine commands for the supervisor and launcher |

@@ -113,7 +113,7 @@ AttributeModifiersPredicate.matches	port	crates/horizon-world/src/item_predicate
 AttributeModifiersPredicate.EntryPredicate.test	port	crates/horizon-world/src/item_predicate.rs::matches_attribute_entry_predicate	the commands, loot filters and `advancements.rs::item` test it
 BundlePredicate.matches	port	crates/horizon-world/src/item_predicate.rs::eval_sub_predicate	the commands, loot filters and `advancements.rs::item` test it
 ContainerPredicate.matches	port	crates/horizon-world/src/item_predicate.rs::eval_sub_predicate	the commands, loot filters and `advancements.rs::item` test it
-net/minecraft/core/component/predicates/DamagePredicate#matches	inline	crates/horizon-client/src/advancements.rs::item	gap: minor: only the damage range; the durability range (max damage minus damage) is not checked
+net/minecraft/core/component/predicates/DamagePredicate#matches	port	crates/horizon-world/src/item_predicate.rs::eval_sub_predicate	the commands, loot filters and advancements check damage and remaining durability
 DataComponentPredicate.Single.wrapCodec	skip:java		codec
 DataComponentPredicate.Type.unpackType	skip:java		codec helper
 EnchantmentsPredicate.matches	inline	crates/horizon-client/src/advancements.rs::item	the enchantments predicate inside item()

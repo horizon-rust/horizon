@@ -241,9 +241,15 @@ impl Game<'_> {
                     yaw: m.yaw,
                     pitch: m.head_pitch,
                 };
+                let pace = interpolation_pace(r.session.server_version());
                 let handler = r.stepped.entry(id).or_insert_with(|| {
-                    let interval = horizon_client::lan::tracking::settings(&m.kind.id).1;
-                    SteppedInterpolation::new(interval as i32)
+                    let interval = horizon_client::lan::tracking::settings(&m.kind.id).1 as i32;
+                    let handler = SteppedInterpolation::paced(interval, pace);
+                    if &*m.kind.id == "minecraft:player" {
+                        handler.over(3)
+                    } else {
+                        handler
+                    }
                 });
                 if let Some(at) = stepped_move(handler, packet, entity, position, path, rotation) {
                     // snapTo: setOldPosAndRot too.
@@ -263,10 +269,11 @@ impl Game<'_> {
                     yaw: a.yaw,
                     pitch: 0.0,
                 };
+                let pace = interpolation_pace(r.session.server_version());
                 let handler = r.stepped.entry(id).or_insert_with(|| {
                     let interval =
                         horizon_client::lan::tracking::settings("minecraft:armor_stand").1;
-                    SteppedInterpolation::new(interval as i32)
+                    SteppedInterpolation::paced(interval as i32, pace)
                 });
                 if let Some(at) = stepped_move(handler, packet, entity, position, path, rotation) {
                     a.snap(
