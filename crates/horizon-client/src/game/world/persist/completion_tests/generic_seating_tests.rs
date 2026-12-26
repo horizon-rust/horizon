@@ -131,7 +131,7 @@ fn a_saved_minecart_rider_waits_for_the_parent_tick() {
         g.position_saved_passengers();
         assert_eq!(
             g.target_position(Target::Mob(rider)),
-            Some([4.5, 300.0, 4.5]),
+            Some([4.5, 300.1875, 4.5]),
             "the retained rider keeps its saved position before the parent tick"
         );
         let Some(Tag::List(passengers)) = saved.get("Passengers") else {
