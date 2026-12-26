@@ -1111,6 +1111,16 @@ def start_sidecars(server, args, port, bot_lines, stop):
     return threads, procs
 
 
+def horizon_server_env(regions_on, region_profile):
+    env = lab.game_env(HORIZON_TRACE_MOVEMENT=1, HORIZON_REGIONS=int(regions_on))
+    if regions_on:
+        # The benchmark's region mode must agree with the mode the game uses.
+        env.update(HORIZON_PARALLEL_TICK='1', HORIZON_REGION_THREADS='1')
+    if region_profile:
+        env['HORIZON_REGION_PROFILE'] = '1'
+    return env
+
+
 def run_once(kind, bots, behaviour, args, out, regions=None):
     """One run. `regions` is None for a server without the setting (or when --regions is plain on or off), else
     True or False, the side of a `--regions alternate` pair."""
@@ -1155,9 +1165,7 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
     if args.nice:
         command = ['nice', '-n', str(args.nice), *command]
     started = time.time()
-    env = lab.game_env(HORIZON_TRACE_MOVEMENT=1) if kind == 'horizon' else None
-    if env is not None and args.region_profile:
-        env['HORIZON_REGION_PROFILE'] = '1'
+    env = horizon_server_env(args.regions_on, args.region_profile) if kind == 'horizon' else None
     server = Server(command, directory, out / f'{name}.log', env=env)
     try:
         server.wait_for(PUMPKIN_READY if kind == 'pumpkin' else DONE, 600)

@@ -251,6 +251,9 @@ Change one condition at a time.
 
 ### Reading the report
 
+The benchmark applies its selected `--regions` mode to the Horizon child process even if the shell sets
+`HORIZON_REGIONS`. Regions-on runs also enable parallel ticking and region threads for that process.
+
 `region_pairs` compares each alternate round against regions off. Positive percentages mean higher cost.
 Pairs with errors, incomplete populations, missing CPU or chunk samples, no measured region ticks, or
 unequal work under the benchmark's chunk rule carry an exclusion reason. Equal chunk rates alone do not
