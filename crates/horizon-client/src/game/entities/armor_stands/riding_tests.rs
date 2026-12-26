@@ -119,6 +119,10 @@ fn a_riding_boat_and_cart_keep_one_tick_of_gravity() {
         };
         assert_eq!(boat.fall_distance, fall, "tick {tick}");
     }
+    // A dismount must take effect even after earlier ticks looked up the rider.
+    assert!(game.run_command("ride @e[tag=boat,limit=1] dismount"));
+    game.tick_boats();
+    assert!(game.boats[0].velocity.y < -0.04);
 }
 
 /// `Entity.startRiding` seats nobody in what rides them: a boat or a cart on a pig does not take the pig

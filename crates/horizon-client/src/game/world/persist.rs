@@ -104,6 +104,50 @@ pub(super) enum PassengerSlot {
     Saved(Tag),
 }
 
+/// Keep the first vehicle in slot iteration order for each live rider. A tick
+/// can ask once per moving boat or cart. Any write (including a hook or a
+/// region transfer) invalidates the index before handing out the mutable map.
+#[derive(Default)]
+pub(super) struct PassengerSlots {
+    slots: HashMap<u32, Vec<PassengerSlot>>,
+    vehicles: std::sync::OnceLock<HashMap<u32, u32>>,
+}
+
+impl PassengerSlots {
+    fn vehicle(&self, rider: u32) -> Option<u32> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let vehicles = self.vehicles.get_or_init(|| {
+            let mut vehicles = HashMap::new();
+            for (&vehicle, seats) in &self.slots {
+                for seat in seats {
+                    if let PassengerSlot::Live(id) = seat {
+                        vehicles.entry(*id).or_insert(vehicle);
+                    }
+                }
+            }
+            vehicles
+        });
+        vehicles.get(&rider).copied()
+    }
+}
+
+impl std::ops::Deref for PassengerSlots {
+    type Target = HashMap<u32, Vec<PassengerSlot>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.slots
+    }
+}
+
+impl std::ops::DerefMut for PassengerSlots {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.vehicles.take();
+        &mut self.slots
+    }
+}
+
 /// An entity object retained by passenger links but refused level residency.
 /// Queries and tracking never visit this store; internal topology and saving do.
 /// Boats and minecarts can also be retained as refused transferred riders.
@@ -240,7 +284,7 @@ pub struct EntityMemory {
     /// Passengers that ride a vehicle, in load order: live entity IDs or unspawned tags.
     /// (`passenger_graph.rs`; mob riders also keep `extra.mount`, which stays authoritative
     /// for the mob objects above.)
-    pub(super) passenger_slots: HashMap<u32, Vec<PassengerSlot>>,
+    pub(super) passenger_slots: PassengerSlots,
     /// The level's entities indexed for the save that runs now (`save_index.rs`).
     pub(super) save_index: Option<Box<save_index::SaveIndex>>,
     /// Removed boat/cart objects are never part of level residency.
@@ -345,8 +389,18 @@ pub(super) struct TransferredVehicleTree {
     kind: VehicleTreeKind,
     name: String,
     pub(super) state: super::entity_initialization::TransferredEntityState,
-    /// `None` is an unspawned saved slot, at exactly the same NBT child index.
-    passengers: Vec<Option<TransferredVehicleTree>>,
+    /// How many of the riders in the tag's `Passengers`, the first ones, are data of a saved record and no passengers.
+    kept: usize,
+    /// The riders, in boarding order.
+    passengers: Vec<TransferredPassenger>,
+}
+
+#[derive(Debug)]
+struct TransferredPassenger {
+    /// Whether it is in the vehicle's `MOB_PASSENGERS`, not its `Passengers`: at the index it has among its like here.
+    mob: bool,
+    /// `None` is an unspawned saved slot.
+    tree: Option<TransferredVehicleTree>,
 }
 
 pub(super) struct RestoredVehicleTree {
@@ -579,10 +633,8 @@ pub(super) fn collect_tag_uuids(
     if let Some(u) = entity_nbt::uuid(tag) {
         out.insert(u);
     }
-    if let Some(Tag::List(passengers)) = tag.get("Passengers") {
-        for p in passengers {
-            collect_tag_uuids(p, out);
-        }
+    for rider in entity_nbt::riders(tag) {
+        collect_tag_uuids(rider, out);
     }
 }
 pub(in crate::game) fn block_entity_pos(tag: &Tag) -> [i32; 3] {
@@ -1530,11 +1582,9 @@ impl Game<'_> {
         if !self.saved_vehicle_accepts(tag) {
             return;
         }
-        if let Some(Tag::List(list)) = tag.get("Passengers") {
-            for p in list.iter().filter(|p| self.passenger_creatable(p)) {
-                uuids.extend(entity_nbt::uuid(p));
-                self.rider_uuids(p, uuids);
-            }
+        for p in entity_nbt::riders(tag).filter(|p| self.passenger_creatable(p)) {
+            uuids.extend(entity_nbt::uuid(p));
+            self.rider_uuids(p, uuids);
         }
     }
 
@@ -3501,16 +3551,20 @@ fn strip_finalize(tag: &mut Tag) {
 /// `riders` under `tag`'s `Passengers`, after the passengers it kept from
 /// loading (`Entity.saveWithoutId`).
 pub(super) fn add_passengers(tag: &mut Tag, riders: Vec<Tag>) {
+    add_riders(tag, "Passengers", riders);
+}
+/// The same under `key`, one of the [`entity_nbt::rider_keys`].
+fn add_riders(tag: &mut Tag, key: &str, riders: Vec<Tag>) {
     if let Tag::Compound(c) = tag {
-        let mut list = match c.get(&"Passengers".into()) {
+        let mut list = match c.get(&key.into()) {
             Some(Tag::List(l)) => l.clone(),
             _ => Vec::new(),
         };
         list.extend(riders);
         if list.is_empty() {
-            c.remove(&"Passengers".into());
+            c.remove(&key.into());
         } else {
-            c.insert("Passengers".into(), Tag::List(list));
+            c.insert(key.into(), Tag::List(list));
         }
     }
 }

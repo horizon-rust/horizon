@@ -220,18 +220,12 @@ pub(super) fn projectile_box(p: &horizon_client::projectiles::Projectile) -> (f3
     let [w, h, _] = p.dims();
     (w, h)
 }
-/// `Entity.calculatePassengerTransition`: the riders under `tag`'s
-/// `Passengers`, and theirs, keep their place on the vehicle: they move by
+/// `Entity.calculatePassengerTransition`: the riders of `tag`, and
+/// theirs, keep their place on the vehicle: they move by
 /// what it moved and turn by what it turned, pitch included (leaving the End
 /// adds the world spawn's pitch to vehicle and riders alike).
 fn move_passengers(tag: &mut Tag, by: Vec3, turn: [f32; 2]) {
-    let Tag::Compound(c) = tag else {
-        return;
-    };
-    let Some(Tag::List(riders)) = c.get_mut(&"Passengers".into()) else {
-        return;
-    };
-    for rider in riders {
+    horizon_client::entity_nbt::for_each_rider(tag, |rider| {
         if let Some(at) = horizon_client::entity_nbt::position(rider)
             && let Tag::Compound(r) = rider
         {
@@ -251,7 +245,7 @@ fn move_passengers(tag: &mut Tag, by: Vec3, turn: [f32; 2]) {
             }
         }
         move_passengers(rider, by, turn);
-    }
+    });
 }
 fn doubles(values: [f64; 3]) -> Tag {
     Tag::List(values.iter().map(|v| Tag::Double(v.to_bits())).collect())
@@ -4205,3 +4199,7 @@ mod stand_tests;
 #[cfg(test)]
 #[path = "tests/nether_portal_region_border_tests.rs"]
 mod region_border_tests;
+
+#[cfg(test)]
+#[path = "nether_portal/mob_rider_tests.rs"]
+mod mob_rider_tests;

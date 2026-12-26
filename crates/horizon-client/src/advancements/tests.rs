@@ -304,6 +304,9 @@ impl World for Flat {
     fn weather(&self) -> (bool, bool) {
         (false, false)
     }
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        (clock == "minecraft:overworld").then_some(38000)
+    }
     fn biome(&self, _: [i32; 3]) -> String {
         "minecraft:plains".into()
     }
@@ -433,6 +436,29 @@ fn weather_conditions_leave_absent_fields_unconstrained_and_compose() {
         &ctx,
         &Flat
     ));
+}
+/// `TimeCheck.test` through the predicate view: `Flat`'s Overworld clock is at
+/// 38000, the second day's 14000.
+#[test]
+fn time_conditions_ask_the_worlds_clock() {
+    let ctx = Entities {
+        this: None,
+        origin: [0.0; 3],
+        tool: None,
+        block_pos: None,
+    };
+    let check = |clock: &str, value: serde_json::Value| {
+        let c = serde_json::json!({"type": "minecraft:time_check", "clock": clock,
+            "period": 24000, "value": value});
+        conditions(&c, &ctx, &Flat)
+    };
+    let night = serde_json::json!({"min": 13000, "max": 23000});
+    assert!(check("minecraft:overworld", night.clone()));
+    assert!(!check(
+        "minecraft:overworld",
+        serde_json::json!({"max": 12999})
+    ));
+    assert!(!check("test:unknown", night));
 }
 /// A `recipe_crafted` criterion names `minecraft:x`; the craft hands
 /// the recipe book and the trigger the same whole id (`award_crafted`

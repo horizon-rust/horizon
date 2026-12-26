@@ -447,6 +447,8 @@ struct GameLevel<'w> {
     /// The named clocks' total ticks this tick (`ClockManager.getTotalTicks`),
     /// for the level's timeline environment attributes.
     clock_times: Vec<(&'w str, i64)>,
+    /// The int providers a loot roll's `time_check` may name.
+    int_providers: Arc<HashMap<String, serde_json::Value>>,
     raining: bool,
     thundering: bool,
     /// The world's enabled feature flags as this side knows them (`LevelReader.enabledFeatures`).
@@ -3211,6 +3213,8 @@ impl Game<'_> {
                 day_time: self.world.day_time,
                 raining: weather && rain > 0.2,
                 thundering: weather && thunder > 0.9,
+                clocks: self.loot_clocks(),
+                int_providers: world_providers!(self).shared_ints(),
             }),
             // `Level.getBiome` at ORIGIN: the chunk holds the biome even
             // outside the build height, so only a missing chunk has none.
@@ -3674,6 +3678,7 @@ impl Game<'_> {
             darken,
             environment,
             clock_times,
+            int_providers: world_providers!(self).shared_ints(),
             raining: rain > 0.2,
             thundering: thunder > 0.9,
             enabled_features: self
@@ -6294,7 +6299,7 @@ impl Game<'_> {
         self.transient_block_geometry(camera, &mut out);
         // Beams: `gbuffers_beaconbeam`, not a block entity's program (5.4 has no stage for them).
         self.mark_stage(out.len(), "NONE");
-        self.beacon_geometry(camera, alpha, &mut out);
+        self.beacon_geometry(camera, alpha, billboard_frustum, &mut out);
         // Breaking progress overlays (destroy_stage_0..9): ours and the other players'.
         self.mark_stage(out.len(), "DESTROY");
         for &(pos, stage) in &cracks {
@@ -7321,6 +7326,17 @@ impl Game<'_> {
             .transformers()
             .apply(self.items(), registry, id, face_name, &around)
             .map(|(_, t, state)| (t, state))
+            .or_else(|| {
+                // `DataMapHooks.appendDatamapTransformers`: appenders after the
+                // transformer's own list, then transformables.
+                self.block_transform_appenders()?.apply(
+                    self.items(),
+                    registry,
+                    id,
+                    face_name,
+                    &around,
+                )
+            })
             .or_else(|| {
                 // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
                 self.transformables()?

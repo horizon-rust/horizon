@@ -3882,16 +3882,16 @@ fn not_tls() -> u16 {
     answering(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
 }
 
-/// A loopback port the tests own that nothing listens on: the local end of a connection held open
-/// for the whole run, so no other program can take the port. Connecting to it is refused.
+/// Reserve a loopback port without listening. Holding an outgoing connection instead
+/// lets Linux reuse its source port for another peer, including a connection to itself.
 fn refused_port() -> u16 {
-    static HELD: OnceLock<(std::net::TcpStream, std::net::TcpStream)> = OnceLock::new();
-    let (client, _) = HELD.get_or_init(|| {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        (client, listener.accept().unwrap().0)
+    static HELD: OnceLock<tokio::net::TcpSocket> = OnceLock::new();
+    let socket = HELD.get_or_init(|| {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        socket
     });
-    client.local_addr().unwrap().port()
+    socket.local_addr().unwrap().port()
 }
 
 /// What a secret looks like in the log: as text, or as the decimal bytes ureq prints a cut-off

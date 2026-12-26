@@ -1432,18 +1432,17 @@ impl Game<'_> {
             let m = &self.mobs[j as usize];
             !m.removed && m.extra.mount != Some(id) && hitbox.intersects(m.bounds())
         });
-        if !near.is_empty() {
-            let under = self.vehicles_under(id);
-            near.retain(|&j| !under.contains(&self.mobs[j as usize].id));
-        }
         let candidates: Vec<u32> = if near.is_empty() {
             Vec::new()
         } else {
             let (teams, own) = (self.mob_teams(), self.team_with_owner(id, || None));
+            // `Entity.startRiding` and `Entity.push` both refuse what carries the cart.
+            let carriers = self.vehicle_carriers(id);
             near.iter()
                 .map(|&j| &self.mobs[j as usize])
                 .filter(|m| {
                     offered_pickup(m.pushable(), m.species(), m.alive())
+                        && !carriers.contains(&m.id)
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
                 .map(|m| m.id)
@@ -1511,7 +1510,8 @@ impl Game<'_> {
         vertical_collision: bool,
     ) -> bool {
         let mut picked_up = false;
-        let under = self.vehicles_under(c.id);
+        // `Entity.startRiding` and `Entity.push` both refuse what carries the cart.
+        let carriers = self.vehicle_carriers(c.id);
         if c.kind == CartKind::Rideable && !self.cart_is_vehicle(c.id) {
             let hitbox = c
                 .bounds()
@@ -1523,7 +1523,7 @@ impl Game<'_> {
                 .find(|m| {
                     !m.removed
                         && m.extra.mount != Some(c.id)
-                        && !under.contains(&m.id)
+                        && !carriers.contains(&m.id)
                         && hitbox.intersects(m.bounds())
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
@@ -1563,7 +1563,6 @@ impl Game<'_> {
                 .iter()
                 .filter(|m| {
                     !m.removed
-                        && !under.contains(&m.id)
                         && hitbox.intersects(m.bounds())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
@@ -1579,7 +1578,7 @@ impl Game<'_> {
                         m.species(),
                         &*m.kind.id == "minecraft:player",
                         m.extra.mount.is_some(),
-                        m.extra.mount == Some(c.id),
+                        m.extra.mount == Some(c.id) || carriers.contains(&m.id),
                     )
                 };
                 if !(player
@@ -1591,7 +1590,7 @@ impl Game<'_> {
                 }
                 pushed = true;
                 // `Entity.push(cart)` is a no-op for this cart's own
-                // passenger (`isPassengerOfSameVehicle`), which the
+                // passenger or carrier (`isPassengerOfSameVehicle`), which the
                 // pickup above may just have boarded: vanilla still
                 // counts the push, so the move does not continue, but
                 // no impulse passes either way.

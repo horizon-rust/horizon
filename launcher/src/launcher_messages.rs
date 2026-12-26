@@ -310,7 +310,7 @@ impl Launcher {
                                     .as_ref()
                                     .is_some_and(|s| self.installed.contains(s))
                             {
-                                self.settings.selection_from(&saved);
+                                self.use_saved_selection(&saved);
                             }
                             // An instance's own version leaves the selection where it is, unless
                             // an instance on the Nightly channel is pinned to it and the
@@ -374,7 +374,7 @@ impl Launcher {
                     self.removing.retain(|t| *t != tag);
                     self.refresh_installed();
                     if self.settings_save_error.is_none() {
-                        self.settings.selection_from(&Settings::load());
+                        self.use_saved_selection(&Settings::load());
                     }
                     self.settings.keep_installed_selection(&self.installed);
                     if let Err(e) = result {

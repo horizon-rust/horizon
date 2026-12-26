@@ -772,6 +772,10 @@ pub trait World {
     fn dimension(&self) -> &str;
     /// Effective rain/thunder booleans, including the level's dimension rules.
     fn weather(&self) -> (bool, bool);
+    /// `ClockManager.getTotalTicks` of a clock; `None` in a context without clocks.
+    fn clock_time(&self, _clock: &str) -> Option<i64> {
+        None
+    }
     fn biome(&self, pos: [i32; 3]) -> String;
     /// Evaluate `f` with the biome id at `pos` without forcing a `String` allocation.
     fn check_biome(&self, pos: [i32; 3], f: &mut dyn FnMut(&str) -> bool) -> bool {
@@ -795,6 +799,10 @@ pub trait World {
     fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool;
     /// The block entity's `saveWithFullMetadata` at `pos`, `None` without one.
     fn block_entity_nbt(&self, _pos: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
+        None
+    }
+    /// `Registries.CONTEXT_INT_PROVIDER`; `None` in a context without one.
+    fn int_providers(&self) -> Option<&std::collections::HashMap<String, Value>> {
         None
     }
     /// Read-only contents of a loaded named predicate, when this context
@@ -2245,6 +2253,7 @@ pub fn literal_random_chance(v: &Value, draw: &mut dyn FnMut() -> f32) -> Option
 }
 
 fn condition_leaf(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
+    use horizon_world::loot::level_checks;
     match v {
         Value::Object(o) if o.contains_key("condition") || o.contains_key("type") => {
             let ty = o
@@ -2310,11 +2319,19 @@ fn condition_leaf(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
                 }),
                 "minecraft:match_tool" => ctx.tool.is_some_and(|t| item(&v["predicate"], t, w)),
                 "minecraft:weather_check" => {
-                    // WeatherCheck.test: absent fields impose no constraint.
                     let (rain, thunder) = w.weather();
-                    v["raining"].as_bool().is_none_or(|r| r == rain)
-                        && v["thundering"].as_bool().is_none_or(|t| t == thunder)
+                    level_checks::weather_check(v, rain, thunder)
                 }
+                // Constant bounds, given inline or by name.
+                "minecraft:time_check" => level_checks::checked_clock(v)
+                    .and_then(|clock| w.clock_time(&clock))
+                    .is_some_and(|total| {
+                        let none = Default::default();
+                        let named = w.int_providers().unwrap_or(&none);
+                        level_checks::time_check(v, total, &mut |bound| {
+                            level_checks::constant_int(bound, named)
+                        })
+                    }),
                 _ => false,
             }
         }

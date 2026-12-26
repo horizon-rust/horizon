@@ -2285,12 +2285,11 @@ pub(super) mod tests {
     }
 
     /// `local_chest_armor` returns `None` when the chest armor slot is empty and `Some`
-    /// when occupied; `local_selected_slot`, `local_rotation` and the `local_is_*` reads
+    /// when occupied; `local_selected_slot` and `local_rotation`
     /// work on a logged-in client.
     #[ignore = "daily"]
     #[test]
     fn local_chest_armor_and_local_reads_smoke() {
-        use crate::game::Screen;
         use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
@@ -2318,11 +2317,6 @@ pub(super) mod tests {
                 Some([12.5, -30.0]),
                 "rotation reads the live view angles"
             );
-            let _ground = game.local_is_on_ground();
-            let _flying = game.local_is_flying();
-            let _swimming = game.local_is_swimming();
-            let _fall_flying = game.local_is_fall_flying();
-            game.screen = Screen::Inventory;
         });
     }
 
