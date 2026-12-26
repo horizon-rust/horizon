@@ -518,6 +518,28 @@ fn a_session_file_is_written_as_its_game_starts() {
     assert!(started_with(&mut game, &file).unwrap().contains("mc-token"));
 }
 
+/// The disk can fill up, or the folder go, while the game is prepared.
+#[test]
+fn a_game_whose_session_file_cannot_be_written_does_not_start() {
+    let home = tempfile::tempdir().unwrap();
+    let pass = Launch {
+        session: Some((notch(), secrets("mc-token", true))),
+        ..Launch::default()
+    };
+    let file = session_file(home.path(), pass, Vec::new()).file.unwrap();
+    std::fs::remove_dir_all(home.path().join("sessions")).unwrap();
+    let mut game = std::process::Command::new("game");
+    game.arg("--session-file").arg(&file);
+    let mut started = false;
+    let result = crate::backend::starting(&mut game, |_| {
+        started = true;
+        Ok(())
+    });
+    assert!(!started);
+    let error = result.unwrap_err();
+    assert!(error.contains(&*file.to_string_lossy()), "{error}");
+}
+
 #[test]
 fn splitscreen_gets_the_other_accounts_that_still_hold() {
     let store = MemoryStore::default();

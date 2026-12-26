@@ -115,7 +115,7 @@ pub fn starting<T>(
 ) -> Result<T, String> {
     // Asked first: starting it takes the record this goes by out of the command.
     let game = crate::refusals::runs_horizon_directly(cmd);
-    crate::account::write_sessions(cmd);
+    crate::account::write_sessions(cmd)?;
     start(cmd).map_err(|error| {
         match game && crate::rust_toolchain::blocked_by_app_control(&error) {
             true => format!("{}\n\n{error}", crate::rust_toolchain::app_control_game()),

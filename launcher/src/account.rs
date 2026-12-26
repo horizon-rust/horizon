@@ -3300,8 +3300,9 @@ fn launch_session_file(
     Ok(path)
 }
 
-/// Writes the session files `cmd` was given, just before it starts.
-pub(crate) fn write_sessions(cmd: &std::process::Command) {
+/// Writes the session files `cmd` was given, just before it starts. After an error it must not:
+/// its game would find no session.
+pub(crate) fn write_sessions(cmd: &std::process::Command) -> Result<(), String> {
     // By their random names: `HORIZON_ACCOUNT_SESSIONS` holds the paths as JSON.
     let given = |path: &Path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -3311,12 +3312,13 @@ pub(crate) fn write_sessions(cmd: &std::process::Command) {
     };
     let mut unwritten = UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     for (path, body) in unwritten.extract_if(.., |(path, _)| given(path)) {
-        write_launch_session_file(path, &body);
+        write_launch_session_file(path, &body)?;
     }
+    Ok(())
 }
 
 /// Writes a session file for a game that starts now (see [`UNREAD`]).
-fn write_launch_session_file(path: PathBuf, body: &str) {
+fn write_launch_session_file(path: PathBuf, body: &str) -> Result<(), String> {
     let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
     if unread.is_empty() {
         // One reaper while files wait; it ends with the list (under its lock, so a file added
@@ -3332,10 +3334,18 @@ fn write_launch_session_file(path: PathBuf, body: &str) {
                 }
             });
     }
-    if let Err(e) = write_private(&path, body) {
-        log_line(format_args!("Horizon: {}: {e}", path.display()));
-    }
+    let written = write_private(&path, body).map_err(|e| {
+        crate::i18n::trf(
+            "Could not write {path}: {error}",
+            &[
+                ("path", &path.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    });
+    // Also when only a part was written.
     unread.push(path);
+    written
 }
 
 /// Deletes the files of `unread` older than `life` (the game would refuse them) and forgets
