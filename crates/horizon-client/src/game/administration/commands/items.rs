@@ -911,6 +911,12 @@ impl Game<'_> {
             }
             self.limit_block_stack(pos, item);
         }
+        // `Fireball.setItem` keeps one of the stack.
+        if let (Slot::Projectile(id), Some(item)) = (slot, &mut stack)
+            && (self.creatures.projectiles.iter()).any(|p| p.id == *id && p.kind.is_item_fireball())
+        {
+            item.count = item.count.min(1);
+        }
         let event = stack
             .as_mut()
             .and_then(|stack| self.prepare_command_slot_mint(slot, stack, original));
@@ -2489,6 +2495,28 @@ mod ender_mint_tests {
             ));
             assert_eq!(*mints.lock().unwrap(), vec![("minecraft:dirt".into(), 64)]);
             assert_eq!(game.slot_get(&slot).unwrap().count, 64);
+        });
+    }
+
+    /// `Fireball.setItem` keeps one of the stack, so one is what was made.
+    #[test]
+    #[ignore = "daily"]
+    fn a_command_mint_for_a_fireball_records_the_one_it_keeps() {
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
+        with_guests(|game| {
+            let mints = Arc::new(Mutex::new(Vec::new()));
+            let sink: Arc<Mints> = Arc::new(Mints(mints.clone()));
+            game.lan.as_mut().unwrap().hub.set_provenance(Some(sink));
+            let at = horizon_core::geometry::Vec3::new(4.5, 70.0, 4.5);
+            let mut fireball = Projectile::new(ProjectileKind::SmallFireball, at, None);
+            fireball.id = 900;
+            game.creatures.projectiles.push(fireball);
+            assert!(game.slot_set_minted_by_command(
+                &Slot::Projectile(900),
+                Some(ItemStack::new("minecraft:dirt", 3)),
+                None,
+            ));
+            assert_eq!(*mints.lock().unwrap(), vec![("minecraft:dirt".into(), 1)]);
         });
     }
 

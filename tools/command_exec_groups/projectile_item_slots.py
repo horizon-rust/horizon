@@ -43,4 +43,16 @@ def cases(cmd, setup):
         ops += [cmd(f'/summon minecraft:{kind} 4.5 210 4.5 {{Tags:["slots"],NoGravity:1b}}', expect_result=1),
                 cmd(f'/item replace entity {one(kind)} contents with minecraft:stone'),
                 cmd(f'/execute unless items entity {one(kind)} contents *', expect_result=1)]
-    return ops + [cmd('/tick unfreeze')] + setup('/kill @e[tag=slots]')
+    ops += [cmd('/tick unfreeze'), *setup('/kill @e[tag=slots]')]
+    # `AbstractArrow.tryPickup` offers a copy of the stack and `Inventory.add` is false when some of it is left: the
+    # player keeps the two that fit, and the arrow all five.
+    ops += setup('/gamemode survival @s', '/setblock 6 203 6 minecraft:stone', '/tp @s 6.5 204 6.5', '/clear @s',
+                 *(f'/item replace entity @s container.{slot} with minecraft:stone 64' for slot in range(1, 36)),
+                 '/item replace entity @s container.0 with minecraft:arrow 62')
+    ops += [cmd('/summon minecraft:arrow 6.5 203.98 6.5 {Tags:["slots"],pickup:1b,inGround:1b,'
+                'inBlockState:{Name:"minecraft:stone"}}', expect_result=1),
+            cmd(f'/item replace entity {one("arrow")} contents with minecraft:arrow 5', expect_result=1),
+            {'op': 'player_loop', 'label': 'five arrows and room for two', 'n': 3},
+            cmd('/clear @s minecraft:arrow 0', expect_result=64),
+            cmd(f'/execute if items entity {one("arrow")} contents minecraft:arrow', expect_result=5)]
+    return ops + setup('/kill @e[tag=slots]', '/clear @s', '/gamemode creative @s')
