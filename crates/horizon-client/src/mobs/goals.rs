@@ -2259,6 +2259,14 @@ impl Goal for HurtByTarget {
             let tamable = m.is_tamable_animal();
             let owner = m.extra.tame.then_some(m.extra.owner).flatten();
             let player = cx.w.selected_player().map(|p| p.uuid);
+            // `HurtByTargetGoal.alertOthers` treats each recipient as the
+            // attacker and the original attacker as its target. Resolve the
+            // target snapshot once before filtering recipients.
+            let attacker_team = cx.w.teams.of(by);
+            let attacker_seen = match by {
+                Who::Mob(id) => cx.w.seen(id),
+                Who::Player => None,
+            };
             let ids: Vec<u32> =
                 cx.w.others
                     .iter()
@@ -2287,6 +2295,24 @@ impl Goal for HurtByTarget {
                             && s.tame
                             && s.owner.is_some()
                             && s.owner == player)
+                    })
+                    // `HurtByTargetGoal.alertOthers` skips recipients allied
+                    // with the attacker, including scoreboard-team allies.
+                    .filter(|s| {
+                        !target_is_ally(
+                            cx.w,
+                            cx.w.teams.of(Who::Mob(s.id)),
+                            matches!(
+                                s.species,
+                                Species::Pillager
+                                    | Species::Vindicator
+                                    | Species::Evoker
+                                    | Species::Illusioner
+                            ),
+                            cx.w.entity_type_is("minecraft:illager_friends", &s.kind.id),
+                            attacker_team,
+                            attacker_seen,
+                        )
                     })
                     .map(|s| s.id)
                     .collect();
@@ -4380,6 +4406,64 @@ mod hurt_by_ally_tests {
                 assert!(!goal.can_use(&mut victim, &mut cx));
                 assert_eq!(victim.ai.target, None);
                 assert!(events.is_empty());
+            }),
+            "vanilla data is missing"
+        );
+    }
+
+    /// `HurtByTargetGoal.alertOthers` skips recipients allied with the attacker, while
+    /// an unaffiliated recipient still receives the attacker's target.
+    #[test]
+    #[ignore = "daily"]
+    fn alert_others_skips_the_attackers_scoreboard_allies() {
+        assert!(
+            with_test_world(&[], |w, types| {
+                let kind = Arc::new(types.types["minecraft:zombie"].clone());
+                let seen = [
+                    Mob::new(2, kind.clone(), Vec3::new(2.5, 64.0, 0.5), 0.0)
+                        .seen(None, &crate::items::Items::empty()),
+                    Mob::new(3, kind.clone(), Vec3::new(3.5, 64.0, 0.5), 0.0)
+                        .seen(None, &crate::items::Items::empty()),
+                    Mob::new(4, kind.clone(), Vec3::new(4.5, 64.0, 0.5), 0.0)
+                        .seen(None, &crate::items::Items::empty()),
+                ];
+                let mut board = crate::scoreboard::Scoreboard::default();
+                board.add_team("red");
+                let red = board.teams.iter().find(|team| team.name == "red");
+                let mut w = w.clone();
+                w.others = &seen;
+                w.teams = Arc::new(crate::mobs::Teams {
+                    player: None,
+                    mobs: [(2, red), (3, red)]
+                        .into_iter()
+                        .filter_map(|(id, team)| Some((id, team?)))
+                        .collect(),
+                });
+                let mut victim = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+                victim.ai.last_hurt_by = Some(Who::Mob(2));
+                victim.ai.last_hurt_by_time = 5;
+                let mut goal = HurtByTarget::new().alert();
+                let mut level = TestLevel::new(0);
+                let mut events = Vec::new();
+                let mut cx = Cx {
+                    w: &w,
+                    level: &mut level.level(),
+                    events: &mut events,
+                };
+                assert!(goal.can_use(&mut victim, &mut cx));
+                goal.start(&mut victim, &mut cx);
+                let alerted: Vec<_> = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        MobEvent::SetTarget {
+                            mob,
+                            target: Who::Mob(2),
+                            ..
+                        } => Some(*mob),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(alerted, [4]);
             }),
             "vanilla data is missing"
         );
