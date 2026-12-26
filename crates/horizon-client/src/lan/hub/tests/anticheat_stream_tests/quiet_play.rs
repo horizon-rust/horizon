@@ -1,7 +1,7 @@
 //! Ordinary play that a check with statistics or limits could take for a cheat: fighting, building
 //! and sorting a chest on foot, riding, gliding, beside a moving piston, in and out of spectator,
-//! through a lag spike, and with a mod that attacks behind the tick's move. None of the checks
-//! that judge it flags; a made-up critical hit is.
+//! and with a mod that attacks behind the tick's move, each as it comes and through lag spikes.
+//! None of the checks that judge it flags; a made-up critical hit is.
 use super::*;
 
 /// What `quiet` turns on besides: the checks an honest player's play is measured by.
@@ -22,8 +22,6 @@ enum Play {
     Gliding,
     Piston,
     Spectator,
-    /// The packets of this many client ticks come at once.
-    Lag(usize),
     LateAttack,
 }
 
@@ -69,11 +67,11 @@ fn ordinary_play_is_not_flagged() {
         Play::Gliding,
         Play::Piston,
         Play::Spectator,
-        Play::Lag(10),
-        Play::Lag(40),
         Play::LateAttack,
     ];
-    for play in plays {
+    // The packets of this many client ticks come at once.
+    let lags = [1, 10, 40];
+    for (play, lag) in plays.into_iter().flat_map(|p| lags.map(|lag| (p, lag))) {
         for seed in seeds(3) {
             let mut rng = Rng::new(seed);
             let mut world = scene(f, Yard::Bare, &mut rng);
@@ -159,8 +157,7 @@ fn ordinary_play_is_not_flagged() {
                     }
                 }
                 held.extend(packets);
-                let batch = if let Play::Lag(ticks) = play { ticks as u64 } else { 1 };
-                let ready = (t + 1) % batch == 0;
+                let ready = (t + 1) % lag == 0;
                 let sent = if ready { std::mem::take(&mut held) } else { Vec::new() };
                 serve(&mut bench, sent);
             }
@@ -168,9 +165,9 @@ fn ordinary_play_is_not_flagged() {
                 serve(&mut bench, Vec::new());
             }
             assert!(bench.hub.guests[0].inbox.is_empty());
-            assert_eq!(bench.kicked(), None, "{play:?}");
+            assert_eq!(bench.kicked(), None, "{play:?}, lag {lag}");
             assert!(hits > 60 && clicks > 10 && blocks > 100, "{hits}, {clicks}, {blocks}");
-            assert_eq!(worst.0, 0.0, "{play:?}, seed {seed}: {:?}", worst.1);
+            assert_eq!(worst.0, 0.0, "{play:?}, lag {lag}, seed {seed}: {:?}", worst.1);
         }
     }
 }
