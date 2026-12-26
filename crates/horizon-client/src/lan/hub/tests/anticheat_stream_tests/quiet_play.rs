@@ -26,10 +26,7 @@ enum Play {
 }
 
 fn attack() -> [S; 2] {
-    [
-        S::Attack(play::Attack { id: 99 }),
-        S::Punch(Empty),
-    ]
+    [S::Attack(play::Attack { id: 99 }), S::Punch(Empty)]
 }
 
 fn container_click(slot: i16) -> S {
@@ -136,12 +133,18 @@ fn ordinary_play_is_not_flagged() {
                     }
                     packets.retain(|p| !matches!(p, S::MovePlayerPos(_)));
                 }
-                let pongs = packets.iter().take_while(|p| matches!(p, S::Pong(_) | S::AcceptTeleportation(_)));
+                let pongs = packets
+                    .iter()
+                    .take_while(|p| matches!(p, S::Pong(_) | S::AcceptTeleportation(_)));
                 let first = pongs.count();
                 if !sorting && !spectating && t >= next_hit {
                     next_hit = t + 1 + rng.below(4);
                     hits += 1;
-                    let at = if play == Play::LateAttack { packets.len() - 1 } else { first };
+                    let at = if play == Play::LateAttack {
+                        packets.len() - 1
+                    } else {
+                        first
+                    };
                     packets.splice(at..at, attack());
                 }
                 // The first click comes a tick after the keys are let go.
@@ -158,7 +161,11 @@ fn ordinary_play_is_not_flagged() {
                 }
                 held.extend(packets);
                 let ready = (t + 1) % lag == 0;
-                let sent = if ready { std::mem::take(&mut held) } else { Vec::new() };
+                let sent = if ready {
+                    std::mem::take(&mut held)
+                } else {
+                    Vec::new()
+                };
                 serve(&mut bench, sent);
             }
             for _ in 0..400 {
@@ -166,8 +173,15 @@ fn ordinary_play_is_not_flagged() {
             }
             assert!(bench.hub.guests[0].inbox.is_empty());
             assert_eq!(bench.kicked(), None, "{play:?}, lag {lag}");
-            assert!(hits > 60 && clicks > 10 && blocks > 100, "{hits}, {clicks}, {blocks}");
-            assert_eq!(worst.0, 0.0, "{play:?}, lag {lag}, seed {seed}: {:?}", worst.1);
+            assert!(
+                hits > 60 && clicks > 10 && blocks > 100,
+                "{hits}, {clicks}, {blocks}"
+            );
+            assert_eq!(
+                worst.0, 0.0,
+                "{play:?}, lag {lag}, seed {seed}: {:?}",
+                worst.1
+            );
         }
     }
 }

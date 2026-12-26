@@ -1045,17 +1045,23 @@ fn every_block_a_dig_removes_counts_once_toward_the_nuker() {
                 });
             };
             let grass = game.res.facts().states.iter();
-            let grass = grass.clone().position(|f| &*f.name == "minecraft:short_grass");
+            let grass = grass
+                .clone()
+                .position(|f| &*f.name == "minecraft:short_grass");
             let grass = BlockStateId(grass.unwrap() as u32);
             let mut now = 100;
             // Digs three stones for 16 ticks each to 70 %, and (`instant`) grass broken by its
             // START; every break in one client tick, or one a client tick. Gives the level.
             let mut level = |game: &mut Game<'_>, stones: i32, instant: bool, apart: bool| {
                 now += 100;
-                game.lan.as_mut().unwrap().hub.set_anticheat(horizon_anticheat::Config {
-                    log: String::new(),
-                    ..Default::default()
-                });
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .set_anticheat(horizon_anticheat::Config {
+                        log: String::new(),
+                        ..Default::default()
+                    });
                 game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
                     g.anticheat = Default::default();
                     g.anticheat.handled_ticks = 1;
@@ -1107,7 +1113,10 @@ fn every_block_a_dig_removes_counts_once_toward_the_nuker() {
             };
             assert_eq!(level(game, 2, false, false), 0.0);
             assert!(level(game, 3, false, false) > 0.0);
-            assert!(level(game, 2, true, false) > 0.0, "the START's break counts");
+            assert!(
+                level(game, 2, true, false) > 0.0,
+                "the START's break counts"
+            );
             assert_eq!(level(game, 1, true, false), 0.0, "and once");
             assert_eq!(level(game, 3, true, true), 0.0, "one a client tick");
             // A mod or a rule kept the block: nothing broke, however often it is dug.
