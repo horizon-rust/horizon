@@ -3581,7 +3581,7 @@ fn options_choose_api(home: &Path) -> bool {
 }
 
 /// Sets `graphicsApi:<api>` in `home`'s graphics settings when it is unset or `auto` and options.txt
-/// names no API either, keeping every other line. True when it changed; a player's own choice stays.
+/// names no API either. Drop automatic API holds that could override the new choice.
 pub fn switch_from_auto(home: &Path, api: &str) -> Result<bool, String> {
     if options_choose_api(home) {
         return Ok(false);
@@ -3615,6 +3615,8 @@ pub fn switch_from_auto(home: &Path, api: &str) -> Result<bool, String> {
                     placed = true;
                 }
             }
+            Some((key, _))
+                if matches!(key.trim(), "watchdogApi" | "watchdogDriver" | "lostDriver") => {}
             _ => lines.push(line.to_owned()),
         }
     }
@@ -7160,6 +7162,26 @@ pub fn {f}("
         .unwrap();
         assert_eq!(switch_from_auto(&home, "dx12"), Ok(true));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn launcher_switch_after_an_opengl_crash_replaces_the_games_api_holds() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(GRAPHICS_FILE);
+        fs::write(
+            &file,
+            "graphicsApi:auto\nwatchdogApi:opengl\nwatchdogDriver:Gl gpu\nlostDriver:Dx12 gpu\nsafeStart:Dx12 gpu\n",
+        )
+        .unwrap();
+        assert_eq!(
+            switch_after_start_crash(home.path(), home.path(), "dx12", "nightly-1"),
+            Ok(true)
+        );
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            "graphicsApi:dx12\nsafeStart:Dx12 gpu\n"
+        );
+        assert_eq!(switch_from_auto(home.path(), "vulkan"), Ok(false));
     }
 
     /// An instance that chose its own API crashes: neither its home nor the game home switches.

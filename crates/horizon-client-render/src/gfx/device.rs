@@ -761,6 +761,20 @@ async fn open_backend(
     // shortly after the first frame on some cards (#18073); skip it under Auto so
     // DirectX 12 runs on the same driver instead of the game dying uncatchably.
     let adapter_info = adapter.get_info();
+    // Defer this exact driver only on Auto's hardware pass. If every other backend
+    // fails, the last pass can still use it instead of leaving the game unstartable.
+    let defer = |info: &wgpu::AdapterInfo| {
+        !offscreen
+            && !allow_cpu
+            && policy_api == GraphicsApi::Auto
+            && super::safe_start::skip_after_loss(info)
+    };
+    if defer(&adapter_info) {
+        return Err(NoDevice::Failed(format!(
+            "{name}: repeated device loss on {}, trying another backend",
+            adapter_info.name
+        )));
+    }
     if skip_vulkan_for_old_nvidia(policy_api, std::env::consts::OS, &adapter_info) {
         log::warn!(
             "Horizon renderer: skipping {} on Vulkan: NVIDIA driver {} is older than 430 and \
@@ -872,6 +886,7 @@ async fn open_backend(
                         .as_ref()
                         .is_none_or(|s| !s.get_capabilities(other).formats.is_empty()),
                     tried: tried.contains(&info)
+                        || defer(&info)
                         || skip_vulkan_for_old_nvidia(policy_api, std::env::consts::OS, &info),
                 }
             })

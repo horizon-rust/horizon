@@ -7278,6 +7278,7 @@ impl Renderer {
     pub fn output(&self) -> output::EffectiveOutput {
         output::EffectiveOutput {
             msaa: self.msaa_offered(),
+            api: self.graphics_api(),
             ..self.output_with_rays()
         }
     }

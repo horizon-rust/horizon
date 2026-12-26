@@ -1155,12 +1155,14 @@ pub struct Graphics {
     pub api: GraphicsApi,
     /// Preferred solid-terrain rendering pipeline (`TerrainPipelineMode`, next start).
     pub terrain_pipeline: TerrainPipelineMode,
-    /// Backend hold after a GPU search timeout or repeated device loss (`gfx::safe_start`): applied
+    /// Backend hold after a GPU search watchdog timeout (`gfx::safe_start`): applied in memory
     /// without overwriting [`Graphics::api`] (`graphicsApi`) in `horizon-graphics.txt`, and
     /// dropped when the graphics driver changes (`watchdog_driver`) or `api` is changed.
     pub watchdog_api: Option<GraphicsApi>,
     /// Graphics driver on which [`Graphics::watchdog_api`] settled (`watchdogDriver`).
     pub watchdog_driver: Option<String>,
+    /// Auto defers this exact adapter and backend after two consecutive failed starts.
+    pub lost_driver: Option<String>,
     /// Translucent quads in vertex buffers of their own (`gfx`'s translucent arena), so their
     /// back-to-front draws go out in a few calls, for a little more video memory. On by
     /// default (Translucent Batching, Advanced graphics); read when a renderer is made (start,
@@ -1239,6 +1241,7 @@ impl Default for Graphics {
             terrain_pipeline: TerrainPipelineMode::Auto,
             watchdog_api: None,
             watchdog_driver: None,
+            lost_driver: None,
             translucent_batching: true,
             shader_pack: String::new(),
         }
@@ -1431,6 +1434,7 @@ impl Graphics {
                 "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default(),
                 "terrainPipeline" => g.terrain_pipeline = TerrainPipelineMode::parse(value),
                 "watchdogApi" => g.watchdog_api = GraphicsApi::from_name(value),
+                "lostDriver" => g.lost_driver = Some(value.to_owned()),
                 "watchdogDriver" => g.watchdog_driver = Some(value.to_owned()),
                 "pickedShaderPack" => g.shader_pack = value.to_owned(),
                 "overlay" => {
@@ -1541,6 +1545,9 @@ impl Graphics {
         }
         if let Some(driver) = &self.safe_start {
             text += &format!("safeStart:{driver}\n");
+        }
+        if let Some(driver) = &self.lost_driver {
+            text += &format!("lostDriver:{driver}\n");
         }
         if let Some(api) = self.watchdog_api {
             text += &format!("watchdogApi:{}\n", api.name());
@@ -1952,6 +1959,7 @@ mod tests {
             api: GraphicsApi::Dx12,
             terrain_pipeline: TerrainPipelineMode::Flat,
             watchdog_api: Some(GraphicsApi::OpenGl),
+            lost_driver: Some("Vulkan 10de:25a9 NVIDIA GPU".into()),
             watchdog_driver: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             translucent_batching: false,
             shader_pack: "Golden Hour".into(),
