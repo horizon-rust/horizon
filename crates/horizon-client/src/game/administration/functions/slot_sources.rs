@@ -30,7 +30,7 @@ impl Game<'_> {
             .keys()
             .map(|id| horizon_client::command::args::normalize(id))
             .collect();
-        let loaded = Self::pack_tag_ids(&self.fns.files, "item");
+        let loaded = Self::pack_tag_ids(self.fns.data_files(), "item");
         let candidate = Self::pack_tag_ids(&store.files, "item");
         let mut tags: std::collections::BTreeSet<String> = self
             .ui

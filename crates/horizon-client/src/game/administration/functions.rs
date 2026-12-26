@@ -149,7 +149,7 @@ pub(super) struct FnState {
     pub store: DataStore,
     /// Raw data-pack files are immutable after a load. Regions share this snapshot with the
     /// server instead of cloning every file on a reload handoff.
-    pub(super) files: Arc<DataFiles>,
+    files: Arc<DataFiles>,
     /// Monotonically changes whenever the server installs a new function store.
     revision: u64,
     /// The `#minecraft:tick` functions, resolved once per store (`ServerFunctionManager`
@@ -181,6 +181,10 @@ pub(super) struct FnState {
     pack_changes_waiting: Vec<(String, Context)>,
 }
 impl FnState {
+    /// Raw data-pack files from the active snapshot.
+    fn data_files(&self) -> &DataFiles {
+        &self.files
+    }
     /// A region's game takes what the server's game loaded from the world's packs: the functions, their tags, the
     /// predicates and item modifiers they name. A region never loads packs itself (a reload is the server
     /// thread's); it is copied when the server's differs in size (a reload), not at every lend.
@@ -917,7 +921,7 @@ impl Game<'_> {
         // `/effect give|clear` take a `ResourceOrTagArgument`, whose parse
         // checks the tag against this registry.
         let mut effect_tags = self.ui.registries.tags("minecraft:mob_effect").to_vec();
-        for id in self.fns.files.keys() {
+        for id in self.fns.data_files().keys() {
             if let Some(rest) = id.strip_prefix("tags/")
                 && let Some((ns, path)) = rest.split_once(':')
                 && let Some(path) = path.strip_prefix("mob_effect/")
@@ -1009,8 +1013,7 @@ impl Game<'_> {
         let mut ids = crate::game::chat::resource_recipe_ids(&self.options.resources);
         ids.extend(
             self.fns
-                .store
-                .files
+                .data_files()
                 .keys()
                 .filter_map(|id| id.strip_prefix("recipe/").map(str::to_owned)),
         );
@@ -3342,6 +3345,7 @@ mod tests {
             );
             assert!(game.items().item_tags["test:sample"].contains("minecraft:stone"));
             assert!(game.stations().recipe_index.contains("test:sample"));
+            assert!(game.ui.registries.recipes.contains(&"test:sample".to_owned()));
             // Changes on disk must not make the first tick reload any table.
             std::fs::write(&function, "scoreboard objectives add changed dummy\n").unwrap();
             std::fs::write(
@@ -3376,6 +3380,11 @@ mod tests {
                 r#"{"pack":{"description":"Feature fixture"},"features":{"enabled":["test:feature"]}}"#,
             )
             .unwrap();
+            std::fs::write(
+                pack.join("data/test/recipe/reloaded.json"),
+                r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:dirt"],"result":{"id":"minecraft:emerald","count":1}}"#,
+            )
+            .unwrap();
             let stack = game
                 .reload_datapacks(false, &["test:feature".into()])
                 .unwrap();
@@ -3384,6 +3393,8 @@ mod tests {
                     .tags
                     .contains(&"test:feature_marker".to_owned())
             );
+            assert!(!game.ui.registries.recipes.contains(&"test:sample".to_owned()));
+            assert!(game.ui.registries.recipes.contains(&"test:reloaded".to_owned()));
             (game.world_tables, game.health_resources, _) = game
                 .stage_world_tables(&stack, false, &game.options.resources.clone())
                 .unwrap();
