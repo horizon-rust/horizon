@@ -2601,7 +2601,7 @@ pub fn int_provider_with(
                 .and_then(|cases| {
                     cases
                         .iter()
-                        .find(|case| case.get("condition").is_some_and(|c| condition(c)))
+                        .find(|case| case.get("condition").is_some_and(&mut condition))
                 })
                 .and_then(|case| case.get("value"))
                 .or_else(|| object.get("default"));
