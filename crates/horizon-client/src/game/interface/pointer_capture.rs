@@ -617,6 +617,24 @@ impl Game<'_> {
             window.set_cursor_visible(!self.captured);
         }
     }
+    /// A mouse reconnect can reset the OS cursor visibility while the game still owns the
+    /// pointer. Restore the hidden state after winit reports the device again, without taking a
+    /// pointer that belongs to a scripted run or another splitscreen player.
+    pub(super) fn recover_cursor_after_device_add(&mut self) {
+        if !should_recover_cursor_after_device_add(
+            self.captured,
+            self.focused,
+            self.keyboard_mouse,
+            self.internal_grab(),
+        ) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        self.reassert_pointer_capture();
+        if self.captured && let Some(window) = &self.window {
+            window.set_cursor_visible(false);
+        }
+    }
     /// `GuiGraphicsExtractor.applyCursor` -> `Window.selectCursor` at the end
     /// of a frame: the cursor the frame's widgets asked for, set on the window
     /// only when it changes.
@@ -751,11 +769,20 @@ fn confined_grab_motion_scale(mode: Option<CursorGrabMode>, x11: bool) -> f64 {
     }
 }
 
+fn should_recover_cursor_after_device_add(
+    captured: bool,
+    focused: bool,
+    keyboard_mouse: bool,
+    internal_grab: bool,
+) -> bool {
+    captured && focused && keyboard_mouse && !internal_grab
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Grab, confined_grab_motion_scale, grab_hook_fires, grab_refused, grab_sets_miss_time,
-        top_screen_pauses,
+        should_recover_cursor_after_device_add, top_screen_pauses,
     };
 
     #[test]
@@ -843,6 +870,15 @@ mod tests {
         assert!(!grab_hook_fires(true, true, true, false));
         assert!(!grab_hook_fires(true, false, false, false));
         assert!(!grab_hook_fires(true, false, true, true));
+    }
+
+    #[test]
+    fn a_reconnected_mouse_only_recovers_a_real_captured_pointer() {
+        assert!(should_recover_cursor_after_device_add(true, true, true, false));
+        assert!(!should_recover_cursor_after_device_add(false, true, true, false));
+        assert!(!should_recover_cursor_after_device_add(true, false, true, false));
+        assert!(!should_recover_cursor_after_device_add(true, true, false, false));
+        assert!(!should_recover_cursor_after_device_add(true, true, true, true));
     }
     /// `MouseHandler.grabMouse` sets `missTime` only when it takes the
     /// pointer: a fresh grab in a focused window sets it, an already-held

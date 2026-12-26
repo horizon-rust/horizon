@@ -772,6 +772,10 @@ impl ApplicationHandler for Game<'_> {
         if self.window.is_none() {
             return;
         }
+        if matches!(&event, DeviceEvent::Added) {
+            self.recover_cursor_after_device_add();
+            return;
+        }
         // A mod's own screen that grabbed the pointer reads its motion itself.
         if !self.scripted_run()
             && self.captured
