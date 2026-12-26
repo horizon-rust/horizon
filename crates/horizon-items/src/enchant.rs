@@ -3,6 +3,7 @@
 //! rules used by the enchanting table, display names, and evaluation of the
 //! value/attribute effect components (`LevelBasedValue`, `EnchantmentValueEffect`
 //! and the loot-condition subset that enchantment requirements use).
+mod full_ids;
 mod holder_sets;
 use crate::item_data::Levels;
 use crate::items::{ItemStack, Items};
@@ -421,7 +422,8 @@ fn parse_entry(
         )
         .into());
     }
-    let native_post_attack = v["effects"]["minecraft:post_attack"]
+    let effects = full_ids::effects(&v["effects"]);
+    let native_post_attack = effects["minecraft:post_attack"]
         .as_array()
         .into_iter()
         .flatten()
@@ -472,7 +474,7 @@ fn parse_entry(
             .map(crate::primary_items::holder_spec_list),
         exclusive: exclusive.into_iter().collect(),
         slots: string_list(&v["slots"]),
-        effects: v["effects"].clone(),
+        effects,
     })
 }
 
@@ -589,7 +591,7 @@ impl Enchantments {
             .iter()
             .filter_map(|(id, v)| {
                 match resolve_damage_effects(
-                    &v["effects"],
+                    &full_ids::effects(&v["effects"]),
                     DAMAGE_EFFECT_IDS.get().map_or(&[], Vec::as_slice),
                 ) {
                     Ok(Some(nodes)) => {
@@ -691,7 +693,7 @@ impl Enchantments {
                 Err(error) => return Err(error),
             };
             let nodes = match resolve_damage_effects(
-                &v["effects"],
+                &e.effects,
                 DAMAGE_EFFECT_IDS.get().map_or(&[], Vec::as_slice),
             ) {
                 Ok(nodes) => nodes,
