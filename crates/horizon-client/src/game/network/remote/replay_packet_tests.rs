@@ -89,3 +89,25 @@ fn anonymous_players_spawn_from_the_snapshot_and_the_stream() {
         }
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn rewinding_before_the_recorders_swing_clears_it() {
+    with_client_game(|game| {
+        game.init_remote_for_replay().unwrap();
+        game.remote.as_mut().unwrap().entity_id = 1;
+        let swing = C::SwingAnimation(play::SwingAnimation {
+            id: 1,
+            hand: 0,
+            kind: 0,
+            duration: 6,
+        });
+        record_and_open(game, &[(100, swing)]);
+        game.export_replay_to(100.).unwrap();
+        assert!(game.swing.swinging());
+        game.seek_studio_replay(0).unwrap();
+        assert!(!game.swing.swinging());
+        game.seek_studio_replay(100).unwrap();
+        assert!(game.swing.swinging());
+    });
+}
