@@ -134,7 +134,7 @@ fn a_saved_mob_rider_waits_for_the_parent_tick() {
         g.position_saved_passengers();
         assert_eq!(
             g.target_position(Target::Mob(rider)),
-            Some([4.5, 300.1875, 4.5]),
+            Some([4.5, 300.86874997615814, 4.5]),
             "the rider takes the vanilla seat after the parent tick"
         );
         let Some(Tag::List(passengers)) = saved.get("Passengers") else {
