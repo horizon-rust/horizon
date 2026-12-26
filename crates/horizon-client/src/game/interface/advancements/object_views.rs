@@ -195,7 +195,7 @@ impl Game<'_> {
             .ordered_live_passengers(vehicle)
             .into_iter()
             .filter_map(|id| self.level_entity(id as i32))
-            .map(|rider| self.unmounted_view_of(rider))
+            .map(|rider| self.unmounted_view_of(rider, true))
             .collect();
         for (_, id, player) in self.seated_passengers(vehicle) {
             if !player {
@@ -206,7 +206,7 @@ impl Game<'_> {
             } else if let Some(host) = &self.lan
                 && let Some(guest) = host.hub.guests.find_entity(id as i32, |_| true)
             {
-                views.push(self.unmounted_view_of(Target::Guest(guest.conn)));
+                views.push(self.unmounted_view_of(Target::Guest(guest.conn), true));
             }
         }
         views

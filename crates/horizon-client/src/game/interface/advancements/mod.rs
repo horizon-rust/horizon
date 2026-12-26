@@ -910,9 +910,19 @@ impl Game<'_> {
     }
     /// The predicate view of a command target, with what it rides (`Entity.getVehicle`).
     pub(super) fn entity_view_of(&self, t: super::commands::Target) -> EntityView {
-        let mut view = self.unmounted_view_of(t);
-        if let Some(vehicle) = self.passenger_vehicle_target(t) {
-            let vehicle = self.entity_view_of(vehicle);
+        self.mounted_view_of(t, true, true)
+    }
+    /// [`Self::entity_view_of`] with its vehicle and its passengers only where they are asked
+    /// for: every one of a vehicle's passengers would read all the others.
+    fn mounted_view_of(
+        &self,
+        t: super::commands::Target,
+        vehicle: bool,
+        passengers: bool,
+    ) -> EntityView {
+        let mut view = self.unmounted_view_of(t, passengers);
+        if vehicle && let Some(vehicle) = self.passenger_vehicle_target(t) {
+            let vehicle = self.mounted_view_of(vehicle, true, passengers);
             if !vehicle.kind.is_empty() {
                 view.vehicle = Some(Box::new(vehicle));
             }
@@ -921,7 +931,7 @@ impl Game<'_> {
     }
     /// [`Self::entity_view_of`] without the vehicle, which a passenger's view leaves out: its
     /// vehicle is the entity whose passengers are being read.
-    fn unmounted_view_of(&self, t: super::commands::Target) -> EntityView {
+    fn unmounted_view_of(&self, t: super::commands::Target, passengers: bool) -> EntityView {
         use super::commands::Target;
         let mut view = match t {
             Target::Player => self.player_snapshot(true, true, false),
@@ -1005,7 +1015,7 @@ impl Game<'_> {
             }
             other => self.object_entity(other),
         };
-        if let Some(id) = super::native_entities::target_id(t) {
+        if passengers && let Some(id) = super::native_entities::target_id(t) {
             view.passengers = self.passenger_views(id);
         }
         view.entity_tags = Some(self.tags_of(t).into_iter().collect());
@@ -1055,8 +1065,9 @@ impl Game<'_> {
     }
     /// [`Self::entity_view_of`] for testing `predicate` (a predicate, a list
     /// of conditions or an item modifier): the player with the level,
-    /// statistics, advancements and recipes it may ask for, and nothing
-    /// copied when it asks for none.
+    /// statistics, advancements and recipes it may ask for, the entity with
+    /// its vehicle and passengers likewise, and nothing copied when it asks
+    /// for none.
     pub(super) fn entity_view_asked(
         &self,
         t: super::commands::Target,
@@ -1064,14 +1075,15 @@ impl Game<'_> {
     ) -> EntityView {
         self.entity_view_asking(t, adv::facts_asked_in(predicate))
     }
-    /// [`Self::entity_view_of`] with the player's records `asked` names.
+    /// [`Self::entity_view_of`] with the player's records, the vehicle and the
+    /// passengers `asked` names.
     pub(super) fn entity_view_asking(
         &self,
         t: super::commands::Target,
         asked: adv::FactsAsked,
     ) -> EntityView {
         use super::commands::Target;
-        let mut view = self.entity_view_of(t);
+        let mut view = self.mounted_view_of(t, asked.vehicle, asked.passengers);
         match t {
             Target::Player => view.player_facts = self.player_facts(asked),
             Target::Guest(conn) => view.player_facts = self.guest_facts(conn, asked),

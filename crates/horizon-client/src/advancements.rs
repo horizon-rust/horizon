@@ -107,12 +107,16 @@ pub struct TickFilter {
 }
 /// Which of `PlayerPredicate`'s level, `stats`, `advancements` and `recipes`
 /// a trigger's criteria may test: only those are filled in its player view.
+/// Of a command's predicate, also whether it may test what an entity rides
+/// and who rides it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FactsAsked {
     pub level: bool,
     pub stats: bool,
     pub advancements: bool,
     pub recipes: bool,
+    pub vehicle: bool,
+    pub passengers: bool,
 }
 impl FactsAsked {
     pub const ALL: Self = Self {
@@ -120,6 +124,8 @@ impl FactsAsked {
         stats: true,
         advancements: true,
         recipes: true,
+        vehicle: true,
+        passengers: true,
     };
     /// Asked by either.
     pub fn or(self, other: Self) -> Self {
@@ -128,14 +134,16 @@ impl FactsAsked {
             stats: self.stats || other.stats,
             advancements: self.advancements || other.advancements,
             recipes: self.recipes || other.recipes,
+            vehicle: self.vehicle || other.vehicle,
+            passengers: self.passengers || other.passengers,
         }
     }
 }
 /// What `v` (a predicate, a list of conditions or an item modifier) may ask
 /// of the player's level, statistics, advancements and recipes: the fields
-/// of its player predicates, and all four for a `minecraft:reference` to a
-/// predicate file. Walked without reading anything else, for the commands
-/// that test a predicate on the player.
+/// of its player predicates; and of the entity's vehicle and passengers. All
+/// of it for a `minecraft:reference` to a predicate file. Walked without
+/// reading anything else, for the commands that test a predicate.
 pub fn facts_asked_in(v: &Value) -> FactsAsked {
     let mut asked = FactsAsked::default();
     let mut todo = vec![v];
@@ -153,6 +161,8 @@ pub fn facts_asked_in(v: &Value) -> FactsAsked {
                     return FactsAsked::ALL;
                 }
                 for (key, value) in o {
+                    asked.vehicle |= full(key) == "minecraft:vehicle";
+                    asked.passengers |= full(key) == "minecraft:passenger";
                     if full(key) == "minecraft:type_specific/player"
                         && let Some(p) = value.as_object()
                     {
@@ -161,6 +171,7 @@ pub fn facts_asked_in(v: &Value) -> FactsAsked {
                             stats: p.contains_key("stats"),
                             advancements: p.contains_key("advancements"),
                             recipes: p.contains_key("recipes"),
+                            ..FactsAsked::default()
                         });
                     }
                     todo.push(value);
@@ -406,6 +417,7 @@ impl Tree {
                     stats: json.contains("\"stats\""),
                     advancements: json.contains("\"advancements\""),
                     recipes: json.contains("\"recipes\""),
+                    ..FactsAsked::default()
                 }
             } else {
                 continue;

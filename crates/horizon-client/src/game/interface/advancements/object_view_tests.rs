@@ -17,7 +17,7 @@ fn holds(game: &Game<'_>, target: Target, predicate: &Value) -> bool {
     let condition = json!({
         "type": "minecraft:entity_properties", "entity": "this", "predicate": predicate
     });
-    let view = game.entity_view_of(target);
+    let view = game.entity_view_asked(target, &condition);
     game.conditions_hold(&condition, Some(&view), view.position)
 }
 

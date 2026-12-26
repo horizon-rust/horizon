@@ -2682,7 +2682,7 @@ fn a_player_condition_naming_a_predicate_file_asks_for_everything() {
     assert!(!tree.may_look(inline) && !tree.may_test_nbt(inline) && !tree.may_test_slots(inline));
 }
 #[test]
-fn a_command_predicate_asks_only_the_player_facts_it_names() {
+fn a_command_predicate_asks_only_the_facts_it_names() {
     let player = |p: Value| {
         json!({"condition": "minecraft:entity_properties", "entity": "this",
             "predicate": {"type_specific/player": p}})
@@ -2731,6 +2731,24 @@ fn a_command_predicate_asks_only_the_player_facts_it_names() {
                 {"advancements": {"minecraft:story/root": true}}))]}),
             FactsAsked {
                 advancements: true,
+                ..none
+            },
+        ),
+        // What an entity rides, and who rides it.
+        (
+            json!({"condition": "minecraft:entity_properties", "entity": "this",
+            "predicate": {"vehicle": {"entity_type": "minecraft:pig"}}}),
+            FactsAsked {
+                vehicle: true,
+                ..none
+            },
+        ),
+        (
+            json!({"condition": "minecraft:inverted", "term": {
+            "condition": "minecraft:entity_properties", "entity": "this",
+            "predicate": {"minecraft:passenger": {}}}}),
+            FactsAsked {
+                passengers: true,
                 ..none
             },
         ),
