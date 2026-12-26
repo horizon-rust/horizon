@@ -449,12 +449,19 @@ fn connection(shared: &Arc<Shared>, settings: &Settings, stream: TcpStream) {
     let Ok(socket) = Socket::new(link) else {
         return;
     };
+    let Ok(abort) = stream.try_clone() else {
+        return;
+    };
     std::thread::scope(|scope| {
         let (registered, queue) = shared.management.register(stream);
+        let (finished, done) = mpsc::channel::<()>();
         let client = registered.1;
         let writer = std::thread::Builder::new()
             .name("management-writer".into())
-            .spawn_scoped(scope, || write_frames(&socket, queue));
+            .spawn_scoped(scope, || {
+                write_frames(&socket, queue);
+                drop(finished);
+            });
         if writer.is_err() {
             socket.close(1011);
             return;
@@ -466,8 +473,12 @@ fn connection(shared: &Arc<Shared>, settings: &Settings, stream: TcpStream) {
                 None => {}
             }
         }
-        // Drop the only sender before joining the writer and releasing the connection slot.
+        // Allow replies and the Close echo to drain, but don't let partial writes
+        // keep resetting the socket timeout after the reader has gone away.
         drop(registered);
+        if done.recv_timeout(Duration::from_secs(10)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let _ = abort.shutdown(std::net::Shutdown::Both);
+        }
     });
 }
 
