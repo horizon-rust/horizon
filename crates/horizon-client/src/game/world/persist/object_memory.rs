@@ -1,5 +1,5 @@
 //! Object-owned passenger memory and typed transfer loading.
-use super::{loaded_pass::decode_disk_entity, *};
+use super::{loaded_pass::{decode_disk_entity, disk_entity_load_active}, *};
 
 fn decode_saved_mob(
     tag: &Tag,
@@ -15,7 +15,8 @@ fn decode_saved_mob(
         // with the zombie villager's usually-false flag. Vanilla's cure gossip
         // is the durable marker that distinguishes those old saves from a
         // villager deliberately saved with pickup disabled.
-        if mob.species() == horizon_client::mobs::Species::Villager
+        if disk_entity_load_active()
+            && mob.species() == horizon_client::mobs::Species::Villager
             && !mob.extra.pick_up_loot
             && horizon_client::mobs::villager::ext(&mob).is_some_and(|e| {
                 e.gossips.entries().any(|(_, kind, value)| {

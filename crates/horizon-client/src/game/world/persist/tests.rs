@@ -668,8 +668,14 @@ fn a_saved_cured_villager_restores_pickup_ability() {
                 ("Gossips", gossips),
             ])
         };
-        let cured = game.load_mob(saved([1, 2, 3, 4], true), None).unwrap();
-        let ordinary = game.load_mob(saved([1, 2, 3, 5], false), None).unwrap();
+        let cured = super::super::loaded_pass::restore_disk_entities(true, || {
+            game.load_mob(saved([1, 2, 3, 4], true), None)
+        })
+        .unwrap();
+        let ordinary = super::super::loaded_pass::restore_disk_entities(true, || {
+            game.load_mob(saved([1, 2, 3, 5], false), None)
+        })
+        .unwrap();
         assert!(game.mobs.iter().find(|m| m.id == cured).unwrap().extra.pick_up_loot);
         assert!(!game
             .mobs
