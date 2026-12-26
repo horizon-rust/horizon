@@ -1,6 +1,6 @@
 //! `/item` (ItemCommands) and `if items`/`if slots`: addressing the item
 //! slots of the player, mobs, armor stands, item frames and containers.
-use super::{Arg, Context, Game, R, Target, err};
+use super::{Arg, Context, Game, R, Target, compute::ComputeContext, err};
 use crate::game::mount_menu;
 use horizon_client::{
     command::{
@@ -1445,14 +1445,25 @@ impl Game<'_> {
                         stack.count = (base + n).clamp(0, max as i32) as u32;
                     }
                     "minecraft:limit_count" => {
-                        let min = m["limit"]["min"].as_i64().or(m["limit"].as_i64());
-                        let max = m["limit"]["max"].as_i64().or(m["limit"].as_i64());
-                        if let Some(min) = min {
-                            stack.count = stack.count.max(min as u32);
+                        let mut known = true;
+                        let count = horizon_world::loot::limited_count(
+                            &m["limit"],
+                            stack.count as i32,
+                            |bound| {
+                                horizon_items::items::int_provider_with(bound, rng, |condition| {
+                                    self.conditions_hold(condition, this, origin)
+                                })
+                                .unwrap_or_else(|| {
+                                    known = false;
+                                    0
+                                })
+                            },
+                        );
+                        // As for `set_count`, a provider Horizon can't evaluate keeps the stack.
+                        if !known {
+                            return Some(stack);
                         }
-                        if let Some(max) = max {
-                            stack.count = stack.count.min(max as u32);
-                        }
+                        stack.count = count.max(0) as u32;
                     }
                     "minecraft:set_damage" => {
                         let max = self
@@ -1461,13 +1472,20 @@ impl Game<'_> {
                             .get(&stack.item)
                             .map_or(0, |i| i.max_damage);
                         if max > 0 {
-                            let f = match m["damage"].as_f64() {
-                                Some(f) => f as f32,
-                                None => {
-                                    let lo = m["damage"]["min"].as_f64().unwrap_or(0.) as f32;
-                                    let hi = m["damage"]["max"].as_f64().unwrap_or(0.) as f32;
-                                    lo + rng.next_float() * (hi - lo)
-                                }
+                            let damage = &m["damage"];
+                            let f = if let Some(f) = damage.as_f64() {
+                                f as f32
+                            } else if let (Some(lo), Some(hi)) =
+                                (damage["min"].as_f64(), damage["max"].as_f64())
+                            {
+                                lo as f32 + rng.next_float() * (hi as f32 - lo as f32)
+                            } else {
+                                // ContextFloatProvider.getFloat: an ArithmeticException or a
+                                // non-finite value reads as 0.
+                                self.provider_float(damage, &ComputeContext::default(), 0)
+                                    .ok()
+                                    .filter(|f| f.is_finite())
+                                    .unwrap_or(0.)
                             };
                             let base = if m["add"].as_bool() == Some(true) {
                                 1. - stack.damage as f32 / max as f32
