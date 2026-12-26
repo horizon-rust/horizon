@@ -21,6 +21,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+#[path = "graphics_tuning/transaction_tests.rs"]
+mod transaction_tests;
 #[path = "graphics_tuning/world.rs"]
 mod world;
 
@@ -62,6 +65,18 @@ impl Journal {
 
     fn save(&self, session: &Session) -> io::Result<()> {
         write_json(&self.path, session)
+    }
+
+    /// Under the session lock, never replace a previous recovery copy.
+    fn preserve_invalid(&self) -> io::Result<PathBuf> {
+        for index in 0u64.. {
+            let backup = self.path.with_extension(format!("corrupt-{index}.json"));
+            if !backup.try_exists()? {
+                fs::rename(&self.path, &backup)?;
+                return Ok(backup);
+            }
+        }
+        unreachable!()
     }
 
     fn run_trial(
@@ -400,6 +415,39 @@ struct Tuning {
 struct Undo {
     before: Profile,
     after: Profile,
+}
+
+/// The graphics write commits the change. After it succeeds the caller must update
+/// live settings (including render distance), even if retiring the undo file fails.
+fn commit_profile(
+    file: &Path,
+    current: &mut Option<Undo>,
+    next: Option<Undo>,
+    save_graphics: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if next.is_some() {
+        write_json(file, &next)?;
+        if let Err(error) = save_graphics() {
+            if let Err(rollback) = write_json(file, current) {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{error}; could not restore {}: {rollback}", file.display()),
+                ));
+            }
+            return Err(error);
+        }
+    } else {
+        save_graphics()?;
+        // A leftover record is inactive: undo requires the exact applied profile.
+        if let Err(error) = write_json(file, &next) {
+            log::warn!(
+                "Horizon graphics benchmark: couldn't retire {}: {error}",
+                file.display()
+            );
+        }
+    }
+    *current = next;
+    Ok(())
 }
 
 impl Tuning {
@@ -746,22 +794,11 @@ pub(super) fn action(action: BenchmarkAction, settings: &mut Settings) -> bool {
                 .to_path_buf();
             let result = Journal::lock(&tuning.dir, &tuning.identity).and_then(|journal| {
                 let undo_file = undo_path(&journal.dir, &tuning.options_path);
-                if matches!(action, BenchmarkAction::Apply(_)) {
-                    let previous_undo = tuning.undo.clone();
-                    let undo = Some(Undo { before, after });
-                    write_json(&undo_file, &undo)?;
-                    if let Err(error) = g.try_save(&options_dir) {
-                        let _ = write_json(&undo_file, &previous_undo);
-                        return Err(error);
-                    }
-                    tuning.undo = undo;
-                } else {
-                    // Keep the undo record durable until the restored graphics file is written.
-                    g.try_save(&options_dir)?;
-                    write_json(&undo_file, &None::<Undo>)?;
-                    tuning.undo = None;
-                }
-                Ok(())
+                let next =
+                    matches!(action, BenchmarkAction::Apply(_)).then_some(Undo { before, after });
+                commit_profile(&undo_file, &mut tuning.undo, next, || {
+                    g.try_save(&options_dir)
+                })
             });
             if let Err(error) = result {
                 tuning.error = true;
@@ -786,12 +823,7 @@ fn start(tuning: &mut Tuning, mode: Option<Mode>) {
         let current = match Journal::load(&tuning.dir, &tuning.identity) {
             Ok(session) => session,
             Err(error) if error.kind() == io::ErrorKind::InvalidData && mode.is_some() => {
-                let stamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                let backup = journal.path.with_extension(format!("corrupt-{stamp}.json"));
-                let _ = fs::rename(&journal.path, &backup);
+                let backup = journal.preserve_invalid()?;
                 log::warn!(
                     "Horizon graphics benchmark: preserved invalid journal at {}: {error}",
                     backup.display()
