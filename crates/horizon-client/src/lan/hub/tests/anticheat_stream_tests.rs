@@ -498,17 +498,15 @@ impl<'a> Bench<'a> {
                 HostEvent::TickEnd(conn, known) => self.hub.client_tick_end(conn, known),
                 HostEvent::Warn(line) => self.warns.push(line),
                 // What the game tells the anticheat of the packets it handles.
-                HostEvent::Packet(conn, packet) => {
-                    match &*packet {
-                        S::ContainerClick(click) => {
-                            self.hub.anticheat_container_click(conn, click);
-                        }
-                        S::UseItemOn(_) => {
-                            self.hub.anticheat_block_place(conn);
-                        }
-                        _ => {}
+                HostEvent::Packet(conn, packet) => match &*packet {
+                    S::ContainerClick(click) => {
+                        self.hub.anticheat_container_click(conn, click);
                     }
-                }
+                    S::UseItemOn(_) => {
+                        self.hub.anticheat_block_place(conn);
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }

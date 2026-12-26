@@ -1263,9 +1263,8 @@ impl Hub {
         }
         let ticks = self.ticks;
         let cfg = ac.config.world_interaction.clone();
-        if let Some(horizon_anticheat::world::WorldFoul::Scaffold { places_in_window }) = self
-            .guests
-            .update(i, |g| {
+        if let Some(horizon_anticheat::world::WorldFoul::Scaffold { places_in_window }) =
+            self.guests.update(i, |g| {
                 let tick = g.anticheat.action_tick(ticks);
                 g.anticheat.world_tracker.on_block_place(tick, &cfg)
             })
