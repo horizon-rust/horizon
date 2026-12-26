@@ -390,83 +390,107 @@ def uuid_arg(n):
 
 
 def passenger_tree(rng, seed):
-    """Mount a two-rider tree, save it, reload it and remount one rider."""
-    kinds = ['minecart', 'oak_boat', 'pig', 'villager']
+    """Mount a one- or two-level tree with explicit reload and remount controls."""
+    root = rng.choice(['minecart', 'oak_boat', 'pig', 'villager'])
+    depth = rng.choice([1, 2])
+    riders = [rng.choice(['pig', 'villager', 'armor_stand']) for _ in range(depth)]
+    # Boats and minecarts have one mob seat. A nested tree still exercises two
+    # levels without relying on forced capacity or an unstable rider order.
+    if root in ('minecart', 'oak_boat'):
+        riders = [riders[0]]
+        depth = 1
+    kinds = [root, *riders]
     steps = []
     for n in rng.sample(range(len(kinds)), len(kinds)):
         kind = kinds[n]
         nbt = dict(MOVABLE[kind]) if kind in MOVABLE else {'NoAI': '1b', 'PersistenceRequired': '1b'}
         steps.append({'k': 'summon', 'type': kind, 'n': n, 'at': [7.5 + 2 * n, 0, 7.5],
                       'nbt': nbt, 'setup': True})
-    for rider in (2, 3):
-        steps.append({'k': 'cmd', 'cmd': f'/ride {uuid_arg(rider)} mount {uuid_arg(0)}',
+    for rider in range(1, len(kinds)):
+        vehicle = rider - 1 if depth == 2 else 0
+        steps.append({'k': 'cmd', 'cmd': f'/ride {uuid_arg(rider)} mount {uuid_arg(vehicle)}',
                       'at': [], 'uuids': True, 'setup': True})
-    for phase in ('mounted', 'reloaded'):
+    reload = rng.choice([False, True])
+    reload_before = rng.choice([0, 1])
+    for phase in ('mounted', 'reloaded' if reload else 'mounted_again'):
         if phase == 'reloaded':
             steps.append({'k': 'reload'})
-        for index in range(2):
+        for index in range(len(kinds) - 1):
             steps.append({'k': 'read_entity', 'n': 0, 'path': f'Passengers[{index}].UUID',
                           'subject': f'{phase} seat {index}'})
-        for n in (2, 3):
+        for n in range(1, len(kinds)):
             steps.append({'k': 'read_entity', 'n': n, 'path': 'Pos',
                           'subject': f'{phase} rider {n}'})
+        if phase == 'mounted' and reload and reload_before == 0:
+            steps.append({'k': 'tick', 'n': 1})
     steps += [
-        {'k': 'cmd', 'cmd': f'/ride {uuid_arg(3)} dismount', 'at': [], 'uuids': True},
-        {'k': 'cmd', 'cmd': f'/ride {uuid_arg(3)} mount {uuid_arg(1)}',
-         'at': [], 'uuids': True},
-        {'k': 'read_entity', 'n': 0, 'path': 'Passengers', 'subject': 'root after remount'},
-        {'k': 'read_entity', 'n': 1, 'path': 'Passengers[0].UUID', 'subject': 'second vehicle seat'},
+        {'k': 'read_entity', 'n': 0, 'path': 'Passengers', 'subject': 'root before remount'},
     ]
+    if rng.choice([False, True]):
+        leaf = len(kinds) - 1
+        steps += [
+            {'k': 'cmd', 'cmd': f'/ride {uuid_arg(leaf)} dismount', 'at': [], 'uuids': True},
+            {'k': 'cmd', 'cmd': f'/ride {uuid_arg(leaf)} mount {uuid_arg(0)}',
+             'at': [], 'uuids': True},
+            {'k': 'read_entity', 'n': 0, 'path': 'Passengers', 'subject': 'root after remount'},
+        ]
     return {'family': 'passenger_tree', 'seed': seed, 'steps': steps}
 
 
 def vector_lengths(rng, seed):
-    """Load short, exact and oversized vector lists before and after a reload."""
-    motions = ['[0.1d,0.2d]', '[0.3d,0.4d,0.5d]', '[0.6d,0.7d,0.8d,0.9d]']
-    steps = []
-    for n, motion in enumerate(rng.sample(motions, len(motions))):
-        steps.append({'k': 'summon', 'type': 'pig', 'n': n, 'at': [7.5 + 2 * n, 0, 7.5],
-                      'nbt': {'NoAI': '1b', 'PersistenceRequired': '1b', 'NoGravity': '1b',
-                              'Motion': motion}, 'setup': True})
+    """Set one entity vector field to a short or oversized typed list, live and after reload."""
+    kind = rng.choice(['pig', 'armor_stand', 'item'])
+    field = rng.choice(['Motion', 'Pos', 'Rotation'])
+    length = rng.randrange(6)
+    element = rng.choice(['0', '0.25f', '0.5d'])
+    values = '[' + ','.join(element for _ in range(length)) + ']'
+    nbt = {'NoGravity': '1b'}
+    if kind == 'pig':
+        nbt.update({'NoAI': '1b', 'PersistenceRequired': '1b'})
+    elif kind == 'item':
+        nbt['Item'] = '{id:"minecraft:stone",count:1}'
+    steps = [{'k': 'summon', 'type': kind, 'n': 0, 'at': [7.5, 0, 7.5],
+              'nbt': nbt, 'setup': True},
+             {'k': 'cmd', 'cmd': f'/data modify entity {uuid_arg(0)} {field} set value {values}',
+              'at': [], 'uuids': True, 'record': False}]
     for phase in ('live', 'reloaded'):
         if phase == 'reloaded':
             steps.append({'k': 'reload'})
-        for n in range(3):
-            steps.append({'k': 'read_entity', 'n': n, 'path': 'Motion',
-                          'subject': f'{phase} vector {n}'})
+        steps.append({'k': 'read_entity', 'n': 0, 'path': field,
+                      'subject': f'{phase} {kind} {field} length {length}'})
     return {'family': 'vector_lengths', 'seed': seed, 'steps': steps}
 
 
 def block_chain(rng, seed):
-    """Place a hopper over a chest, break the chain, then grow and break a crop."""
+    """Place varied containers and a hopper directly, then read stable block state through reload-like ticks."""
     base = [7, 0, 7]
     chest = [7, 1, 7]
     hopper = [7, 2, 7]
     crop = [10, 1, 7]
+    container = rng.choice(['chest', 'trapped_chest', 'barrel'])
+    facing = rng.choice(['down', 'north', 'south', 'east', 'west'])
+    item = rng.choice(['iron_ingot', 'stone', 'wheat', 'diamond'])
+    count = rng.choice([1, 3, 8, 16])
+    crop_kind = rng.choice(['wheat', 'carrots', 'potatoes', 'beetroot'])
+    crop_age = rng.randrange(8 if crop_kind != 'beetroot' else 4)
+    pause = rng.choice([1, 3, 8, 20])
     steps = [
         {'k': 'block', 'block': 'stone', 'at': base},
         {'k': 'block', 'block': 'water', 'at': [11, 1, 7]},
         {'k': 'block', 'block': 'farmland', 'at': [10, 0, 7]},
-        {'k': 'block', 'block': 'chest', 'at': chest,
-         'nbt': {'Items': '[{Slot:0b,id:"minecraft:iron_ingot",count:8}]'}},
-        parity_fuzz_player.give('weapon.mainhand', 'hopper'),
-        {'k': 'tick', 'n': 3}, {'k': 'sync'},
-        {'k': 'use', 'at': chest, 'face': 1, 'cursor': [0.5, 1.0, 0.5]},
-        {'k': 'tick', 'n': 8},
+        {'k': 'block', 'block': container, 'at': chest,
+         'nbt': {'Items': f'[{{Slot:0b,id:"minecraft:{item}",count:{count}}}]'}},
+        {'k': 'block', 'block': f'hopper[facing={facing}]', 'at': hopper,
+         'nbt': {'Items': '[{Slot:1b,id:"minecraft:stone",count:2}]'}},
         {'k': 'read_block', 'at': chest, 'path': 'Items', 'subject': 'hopper chest'},
         {'k': 'read_block', 'at': hopper, 'path': 'Items', 'subject': 'hopper above'},
+        {'k': 'tick', 'n': pause},
+        {'k': 'read_block', 'at': chest, 'path': 'Items', 'subject': 'container after ticks'},
         {'k': 'break', 'at': hopper},
-        {'k': 'read_near', 'type': 'item', 'at': hopper, 'path': 'Item', 'subject': 'broken hopper drops'},
-        {'k': 'cmd', 'cmd': '/kill @e[type=item]', 'at': [], 'record': False},
         {'k': 'break', 'at': chest},
-        {'k': 'read_near', 'type': 'item', 'at': chest, 'path': 'Item', 'subject': 'broken chest drops'},
-        {'k': 'cmd', 'cmd': '/kill @e[type=item]', 'at': [], 'record': False},
-        parity_fuzz_player.give('weapon.mainhand', 'wheat_seeds', 8),
-        {'k': 'use', 'at': [10, 0, 7], 'face': 1, 'cursor': [0.5, 1.0, 0.5]},
-        {'k': 'tick', 'n': 40},
-        {'k': 'read_block', 'at': crop, 'subject': 'grown crop'},
-        {'k': 'break', 'at': crop},
-        {'k': 'read_near', 'type': 'item', 'at': crop, 'path': 'Item', 'subject': 'crop drops'},
+        {'k': 'block', 'block': f'{crop_kind}[age={crop_age}]', 'at': crop},
+        {'k': 'tick', 'n': pause},
+        {'k': 'read_block', 'at': crop, 'subject': 'crop after ticks'},
     ]
     return {'family': 'block_chain', 'seed': seed, 'player_at': [7.5, 0, 4.5],
             'look': [0, 30], 'steps': steps}

@@ -212,6 +212,13 @@ class FamilyTests(unittest.TestCase):
                 self.assertTrue(fuzz.runnable(scenario), (name, seed))
                 self.assertTrue(any(op.get('read') for op in fuzz.render(scenario, 1)), (name, seed))
 
+    def test_new_family_seeds_produce_distinct_scenes(self):
+        for name in ('passenger_tree', 'vector_lengths', 'block_chain'):
+            family = families.FAMILIES[name]
+            scenes = {json.dumps(family(random.Random(seed), seed), sort_keys=True)
+                      for seed in range(50)}
+            self.assertGreaterEqual(len(scenes), 40, (name, len(scenes)))
+
 
 class TransitionTests(unittest.TestCase):
     def test_freezing_samples_both_sides_of_leaving_snow(self):
