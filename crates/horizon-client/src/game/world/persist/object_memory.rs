@@ -966,23 +966,10 @@ impl Game<'_> {
         if let Some([x, z]) = self.saved_passenger_horizontal_position(Target::Mob(id))
             && let Tag::Compound(compound) = tag
         {
-            // `ServerLevel.save` reaches a passenger after `tickPassenger` has
-            // applied `Entity.positionRider`. Object-memory saves can happen
-            // before the next ordinary rider tick, so derive the same seat
-            // point here instead of persisting the rider's stale pre-mount Y.
-            let index = self
-                .mobs
-                .iter()
-                .enumerate()
-                .map(|(i, mob)| (mob.id, i))
-                .collect();
-            let y = self
-                .mob_at(object)
-                .extra
-                .mount
-                .and_then(|vehicle| self.passenger_riding_position(vehicle, None, None, &index))
-                .map_or(self.mob_at(object).position.y, |seat| seat.y);
-            let pos = [x, y, z];
+            // `Entity.saveWithoutId` writes the rider's current Y. Seating is
+            // performed by `tickPassenger` before the save, never by the
+            // serializer itself.
+            let pos = [x, self.mob_at(object).position.y, z];
             compound.insert(
                 "Pos".into(),
                 Tag::List(pos.map(|v| Tag::Double(v.to_bits())).into()),

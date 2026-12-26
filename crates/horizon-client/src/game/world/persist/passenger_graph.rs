@@ -410,6 +410,7 @@ impl Game<'_> {
                     || self
                         .mob_object(parent)
                         .is_some_and(|mob| self.mob_vehicle_is_lazy(mob, &lazy, &entity_ticking))
+                    || !self.passenger_vehicle_ticked(parent)
                 {
                     return false;
                 }
@@ -457,6 +458,29 @@ impl Game<'_> {
                 moved.insert(id);
             }
         }
+    }
+
+    /// `ServerLevel.tickPassenger` seats a passenger only after its vehicle
+    /// has had its own tick. Loading or retaining a tree must leave the saved
+    /// position alone until that boundary, including for boats and minecarts.
+    fn passenger_vehicle_ticked(&self, id: u32) -> bool {
+        if self.mob_object(id).is_some() {
+            return self.creatures.ticked.contains(&id);
+        }
+        if self
+            .boats
+            .iter()
+            .any(|boat| boat.id == id && boat.last_tick == Some(self.ticks))
+            || self
+                .carts
+                .iter()
+                .any(|cart| cart.id == id && cart.last_tick == Some(self.ticks))
+        {
+            return true;
+        }
+        // General entities and the local player have their own tick paths.
+        // Their existing seating path remains authoritative.
+        true
     }
 
     /// Entity.positionRider's MoveFunction is setPos, not a teleport: no

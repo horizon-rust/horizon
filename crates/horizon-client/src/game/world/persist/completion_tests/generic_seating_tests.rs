@@ -114,12 +114,37 @@ fn a_saved_cart_rider_uses_the_minecart_seat_height() {
             r#"summon minecraft:minecart 4.5 300 4.5 {UUID:[I;161,26,3,1200],NoGravity:1b,Passengers:[{id:"minecraft:pig",UUID:[I;161,26,3,1201],NoAI:1b,NoGravity:1b}]}"#
         ));
         let cart = id(g, 1200).unwrap();
-        let saved = g.vehicle_tree_nbt(cart).expect("cart tree saves");
+        let saved = g.vehicle_tree_nbt(cart).expect("cart tree saves before a tick");
         let Some(Tag::List(passengers)) = saved.get("Passengers") else {
             panic!("the rider is saved under the cart");
         };
         let Some(Tag::List(pos)) = passengers[0].get("Pos") else {
             panic!("the rider has a saved position");
+        };
+        assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
+
+        // A retained or freshly loaded tree does not get a seat update before
+        // the vehicle's tick. This is the save/load control for
+        // `Entity.saveWithoutId` and `EntityType.loadEntityRecursive`.
+        g.position_saved_passengers();
+        let before_tick = g.vehicle_tree_nbt(cart).expect("cart tree saves before tick");
+        let Tag::List(passengers) = before_tick.get("Passengers").unwrap() else {
+            panic!("the rider is saved under the cart before tick");
+        };
+        let Tag::List(pos) = passengers[0].get("Pos").unwrap() else {
+            panic!("the rider has a saved position before tick");
+        };
+        assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
+
+        // `tickPassenger` -> `rideTick` -> `positionRider` seats the rider
+        // before a subsequent save.
+        g.sync_riders();
+        let saved_after_tick = g.vehicle_tree_nbt(cart).expect("cart tree saves after tick");
+        let Tag::List(passengers) = saved_after_tick.get("Passengers").unwrap() else {
+            panic!("the rider is saved under the cart after tick");
+        };
+        let Tag::List(pos) = passengers[0].get("Pos").unwrap() else {
+            panic!("the rider has a saved position after tick");
         };
         assert_eq!(pos[1], Tag::Double(300.1875_f64.to_bits()));
     });
@@ -135,7 +160,11 @@ fn inventory_vehicles_survive_tree_save_restore_and_remount() {
             ("donkey", 1320, 1321, "apple", 7),
         ];
         for (kind, root_uuid, rider_uuid, item, count) in cases {
-            let extra = (kind == "donkey").then_some(",ChestedHorse:1b").unwrap_or("");
+            let extra = if kind == "donkey" {
+                ",ChestedHorse:1b"
+            } else {
+                ""
+            };
             assert!(g.run_command(&format!(
                 r#"summon minecraft:{kind} 4.5 300 4.5 {{UUID:[I;161,26,3,{root_uuid}],NoGravity:1b{extra},Items:[{{Slot:0b,id:"minecraft:{item}",count:{count}}}],Passengers:[{{id:"minecraft:pig",UUID:[I;161,26,3,{rider_uuid}],NoAI:1b,NoGravity:1b}}]}}"#
             )), "{kind} summon");
