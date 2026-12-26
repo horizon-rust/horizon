@@ -785,6 +785,11 @@ impl Game<'_> {
         m.extra.swing_stab = m.anim.swing_animation.kind == 2;
         m.hurt_time = hurt;
     }
+    /// Face `yaw`, as a control command asks: the local player's `yRot` is never wrapped
+    /// (`Entity.turn` only adds to it), so turn the shortest way from where it is.
+    pub(in crate::game) fn face_yaw(&mut self, yaw: f32) {
+        self.yaw += crate::camera::wrap_degrees(yaw - self.yaw);
+    }
     /// `Entity.turn` for the player, by the mouse, a pad, the arrow keys or an
     /// agent's `turn`.
     /// The model's old pitch is the player's `xRotO`, which the turn moves

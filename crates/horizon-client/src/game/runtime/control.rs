@@ -398,7 +398,7 @@ impl Game<'_> {
         let d = [b.x - a.x, b.y - a.y, b.z - a.z];
         let at = Vec3::new(a.x + d[0] * t, a.y + d[1] * t, a.z + d[2] * t);
         // Minecraft yaw: 0 faces +Z, 90 faces -X.
-        self.yaw = (-d[0]).atan2(d[2]).to_degrees() as f32;
+        let yaw = (-d[0]).atan2(d[2]).to_degrees() as f32;
         self.pitch = flight.pitch;
         if let Some(player) = self.player.as_mut() {
             player.position = at;
@@ -408,6 +408,7 @@ impl Game<'_> {
             player.flying = true;
             self.previous_position = at;
         }
+        self.face_yaw(yaw);
         self.notify_export_view_move(at);
         if t >= 1.0
             && let Some(flight) = self.flight.take()
@@ -827,6 +828,16 @@ impl Game<'_> {
                 .ok_or_else(|| format!("missing argument {i} for {}", words[0]))
         };
         let ok = || Ok(Some(json!({ "ok": true })));
+        // Another server's world changes only through its own commands, typed as the
+        // player's; `getblock` and `container` read what this client has of it.
+        if self.integrated.is_none()
+            && self.remote.is_some()
+            && matches!(words.first(), Some(&("setblock" | "fill")))
+        {
+            let command = format!("/{}", words.join(" "));
+            self.chat_as_typed(command, json!({ "ok": true, "sent": true }), true, reply);
+            return Ok(None);
+        }
         if let Some(value) = self.block_command(&words)? {
             return Ok(Some(value));
         }
@@ -1414,7 +1425,7 @@ impl Game<'_> {
                 ok()
             }
             "look" => {
-                self.yaw = arg(1)?.parse()?;
+                self.face_yaw(arg(1)?.parse()?);
                 self.pitch = arg(2)?.parse::<f32>()?.clamp(-90.0, 90.0);
                 ok()
             }
@@ -1611,8 +1622,8 @@ impl Game<'_> {
                 let text = line.trim_start().strip_prefix("chat").unwrap_or("").trim();
                 if self.remote.is_some() {
                     // As typed into the chat screen: history, then the client chat event.
-                    self.handle_chat_input(text);
-                    return ok();
+                    self.chat_as_typed(text.to_owned(), json!({ "ok": true }), false, reply);
+                    return Ok(None);
                 }
                 self.require_world()?;
                 // As if typed: a client mod's command runs before the line

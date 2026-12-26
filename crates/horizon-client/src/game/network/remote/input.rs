@@ -352,8 +352,9 @@ impl Game<'_> {
                 if self.spectator() {
                     return Ok(true);
                 }
+                let whole_stack = self.agent.drop_stack;
                 if let Some(r) = self.remote.as_mut() {
-                    r.pending_keys.push(key);
+                    r.pending_keys.push((key, whole_stack));
                 }
                 Ok(true)
             }
@@ -366,7 +367,7 @@ impl Game<'_> {
                     return Ok(true);
                 }
                 if let Some(r) = self.remote.as_mut() {
-                    r.pending_keys.push(key);
+                    r.pending_keys.push((key, false));
                 }
                 Ok(true)
             }

@@ -22,13 +22,14 @@ impl Game<'_> {
             .as_mut()
             .map(|r| r.pending_keys.take_tick())
             .unwrap_or_default();
-        for key in pending {
+        for (key, whole_stack) in pending {
             match key {
                 KeyCode::KeyF if !self.spectator() => self.remote_swap_hands(),
                 KeyCode::KeyQ if !self.spectator() => {
                     // Minecraft.hasControlDown: the physical keys, so a toggled
                     // sprint on Left Control does not make Q drop the stack.
-                    let all = self.has_control_down() || self.input_takes_stack_drop();
+                    let all =
+                        whole_stack || self.has_control_down() || self.input_takes_stack_drop();
                     self.remote_drop(all);
                 }
                 KeyCode::KeyE

@@ -1639,6 +1639,7 @@ impl Game<'_> {
         // unless a client mod owns the command.
         if self.remote.is_some() {
             if let Some(command) = message.strip_prefix('/')
+                && !self.agent.mods_passed
                 && self.client_mod_command(command)
             {
                 return;

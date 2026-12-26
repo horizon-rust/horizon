@@ -83,7 +83,7 @@ impl ChatSubmitHost for Game<'_> {
 }
 
 impl Game<'_> {
-    pub(super) fn submit_chat_line(&mut self, screen: ChatScreen, message: &str) {
+    pub(in crate::game) fn submit_chat_line(&mut self, screen: ChatScreen, message: &str) {
         finish_chat_submit(self, screen, message);
     }
 }

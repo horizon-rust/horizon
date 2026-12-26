@@ -3,6 +3,8 @@
 //! like a player (walk, look, break, place, use, click buttons). Actions that
 //! take time run as a task advanced every frame and reply when they finish or
 //! time out, so `horizon-ctl break 10 64 3` returns what the block dropped.
+#[path = "agent_deferred.rs"]
+mod agent_deferred;
 #[path = "agent_aim.rs"]
 mod aim;
 #[path = "agent_navigation.rs"]
@@ -24,7 +26,7 @@ use horizon_world::registry::BlockStateId;
 use navigation::{Cell, Node, Plan, Progress};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::mpsc::Sender,
     time::{Duration, Instant},
 };
@@ -347,6 +349,12 @@ struct Glide {
 pub(super) struct Agent {
     task: Option<Task>,
     glide: Option<Glide>,
+    drop: Option<agent_deferred::PendingDrop>,
+    chats: VecDeque<agent_deferred::PendingChat>,
+    /// The drop key being pressed is `drop all`'s.
+    pub(in crate::game) drop_stack: bool,
+    /// The chat line being submitted is a command no client mod took.
+    pub(in crate::game) mods_passed: bool,
     /// Control-fixture barrier: hold simulation and packet handling, not transport threads.
     pub hold_server: bool,
 }
@@ -1005,7 +1013,7 @@ impl Game<'_> {
     fn face_point(&mut self, at: [f64; 3]) -> Result<()> {
         let eye = self.eye_position().ok_or("no player")?;
         let (yaw, pitch) = yaw_pitch(eye, at);
-        self.yaw = yaw;
+        self.face_yaw(yaw);
         self.pitch = pitch.clamp(-90.0, 90.0);
         Ok(())
     }
@@ -1047,8 +1055,9 @@ impl Game<'_> {
             let _ = t.reply.send(reply.clone());
         }
         if let Some(g) = self.agent.glide.take() {
-            let _ = g.reply.send(reply);
+            let _ = g.reply.send(reply.clone());
         }
+        self.cancel_deferred(&json!({ "error": why, "cancelled": true }));
         self.release_agent_keys();
     }
     fn release_agent_keys(&mut self) {
@@ -1140,7 +1149,7 @@ impl Game<'_> {
 
     /// A deferred agent action (goto, break, wait...) is still running.
     pub(super) fn agent_busy(&self) -> bool {
-        self.agent.task.is_some()
+        self.agent.task.is_some() || self.agent.drop.is_some() || !self.agent.chats.is_empty()
     }
 
     /// Agent commands; `Handled::No` when `words[0]` is not one of them.
@@ -1412,10 +1421,10 @@ impl Game<'_> {
                 let Some(over) = over else {
                     return ok(value);
                 };
-                // Turn there with the mouse instead: the shorter way round.
+                // Turn there with the mouse instead.
                 let target = (self.yaw, self.pitch);
                 (self.yaw, self.pitch) = before;
-                let dyaw = f64::from(target.0 - before.0 + 180.0).rem_euclid(360.0) - 180.0;
+                let dyaw = f64::from(target.0 - before.0);
                 let dpitch = f64::from(target.1 - before.1);
                 let motion =
                     horizon_client::mouse::motion_for_turn(dyaw, dpitch, self.look_options());
@@ -1607,19 +1616,9 @@ impl Game<'_> {
             "drop" => {
                 self.require_playing_screen()?;
                 let all = a.pos.first() == Some(&"all");
-                let before = self.held().map(|s| self.stack_value(s));
-                if self.remote.is_some() {
-                    // As Q does on a server (and on the single-player server
-                    // thread): the server throws the stack, the client predicts it.
-                    if !self.spectator() {
-                        self.remote_drop(all);
-                    }
-                } else {
-                    self.drop_held(all);
-                }
-                ok(
-                    json!({ "ok": true, "dropped_from": before, "held": self.held().map(|s| self.stack_value(s)) }),
-                )
+                Ok(self
+                    .agent_drop(all, reply)?
+                    .map_or(Handled::Deferred, Handled::Reply))
             }
             "open-inventory" => {
                 self.require_playing_screen()?;
@@ -1813,8 +1812,8 @@ impl Game<'_> {
                     return ok(json!({ "ok": true, "chat": chat }));
                 }
                 if self.remote.is_some() {
-                    self.send_signed_chat_input(&command);
-                    return ok(json!({ "ok": true }));
+                    self.chat_as_typed(command, json!({ "ok": true }), true, reply);
+                    return Ok(Handled::Deferred);
                 }
                 self.as_console(|g| g.handle_chat_input(&command));
                 ok(json!({ "ok": true, "chat": self.ui.chat.recent_lines(5) }))
@@ -1996,7 +1995,9 @@ impl Game<'_> {
 
     /// Advance the running agent task; reply when it ends.
     pub(super) fn advance_agent(&mut self) {
+        self.advance_drop();
         self.advance_glide();
+        self.advance_chat();
         let Some(mut task) = self.agent.task.take() else {
             return;
         };
@@ -2043,6 +2044,9 @@ impl Game<'_> {
             && kind.moves_player()
         {
             return Some(json!({ "error": why, "position": self.position() }));
+        }
+        if self.pause_for_chat(kind) {
+            return None;
         }
         match kind {
             TaskKind::Move { keys, until, from } => {
@@ -2105,6 +2109,8 @@ impl Game<'_> {
                 if let Some(s) = sneak
                     && let Some(at) = s.click_tick
                 {
+                    // Again after a chat screen released it.
+                    self.keys.press(KeyCode::ShiftLeft, Source::Agent);
                     if self.ticks < at && !timed_out && interrupted.is_none() {
                         return None;
                     }
@@ -2291,7 +2297,7 @@ impl Game<'_> {
         };
         let d = [aim[0] - p[0], aim[2] - p[2]];
         if d[0].abs() + d[1].abs() > 1e-3 {
-            self.yaw = (-d[0]).atan2(d[1]).to_degrees() as f32;
+            self.face_yaw((-d[0]).atan2(d[1]).to_degrees() as f32);
         }
         self.keys.press(KeyCode::KeyW, Source::Agent);
         if g.sprint {
@@ -2367,7 +2373,8 @@ impl Game<'_> {
                     let _ = self.agent_mouse(MouseButton::Left, false);
                     return Some(json!({ "error": e.to_string(), "pos": b.pos }));
                 }
-                if !self.left {
+                // After a screen, the miss time clears on a tick with attack up.
+                if !self.left && self.clicks.miss_time == 0 {
                     let _ = self.agent_mouse(MouseButton::Left, true);
                 }
                 return None;
