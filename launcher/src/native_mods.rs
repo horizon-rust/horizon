@@ -1386,11 +1386,11 @@ impl Step {
     pub fn progress(&self) -> Progress {
         let (stage, fraction) = match self {
             Self::Rust(done) => (Stage::Prepare, Some(*done)),
-            Self::Tool
-            | Self::Source(_)
-            | Self::Mixins
-            | Self::CachedMixins
-            | Self::Plan(..)
+            // Told in the middle of the mods' compile: the bar must not go back to its start.
+            Self::Tool | Self::Source(_) | Self::Mixins | Self::CachedMixins => {
+                (Stage::Compile, None)
+            }
+            Self::Plan(..)
             | Self::Crates
             | Self::LeftOut(_)
             | Self::Checking(_)
@@ -1984,12 +1984,17 @@ fn read_lock(dir: &Path) -> Result<String, String> {
 }
 
 fn source(revision: &str) -> Result<PathBuf, String> {
-    source_until(revision, &|| Ok(()))
+    source_until(revision, &|| Ok(()), &|_| {})
 }
 
 /// [`source`] that asks `stop` before the download and for each file unpacked (a build passes
-/// [`check_cancelled`]; internals sync, outside a build, never stops).
-fn source_until(revision: &str, stop: &dyn Fn() -> Result<(), String>) -> Result<PathBuf, String> {
+/// [`check_cancelled`]; internals sync, outside a build, never stops). `progress` hears
+/// [`Step::Source`] only when it isn't already here.
+fn source_until(
+    revision: &str,
+    stop: &dyn Fn() -> Result<(), String>,
+    progress: &dyn Fn(Step),
+) -> Result<PathBuf, String> {
     let dir = root().join("source").join(revision);
     // A developer install's commit is in no releases list: its own snapshot is the source.
     if let Some(snapshot) = crate::developer_install::source_snapshot(revision) {
@@ -2019,6 +2024,7 @@ fn source_until(revision: &str, stop: &dyn Fn() -> Result<(), String>) -> Result
         crate::storage::mark_used(&dir).map_err(cache_error)?;
         return Ok(dir);
     }
+    progress(Step::Source(revision.to_owned()));
     let partial = root().join("source").join(format!(".{revision}.partial"));
     let top = unpack_object_until(&key, &partial, u64::MAX, stop)?;
     fs::write(top.join(PIN), &pin).map_err(|e| e.to_string())?;
@@ -3349,6 +3355,7 @@ fn pipeline(
                     })
                 },
                 &|done, total| progress(Step::PrebuiltMods(Some((done, total)))),
+                progress,
             )
         };
         // Some of the mods, given as places in `resolution.order`, on the same route and into
@@ -3956,6 +3963,33 @@ pub(crate) mod tests {
             plan: Plan::Prebuilt,
         };
         assert_eq!(done.shown(), done.label());
+    }
+
+    /// Tweakeroo's functions are copied and patched in the middle of the compile, for most of a
+    /// minute: each step says so, and the bar neither goes back nor claims a number.
+    #[test]
+    fn patching_the_games_functions_keeps_the_build_stage() {
+        let steps = [
+            Step::PrebuiltMods(None),
+            Step::Tool,
+            Step::Source("0123456789abcdef".into()),
+            Step::Mixins,
+            Step::PrebuiltMods(None),
+        ];
+        for step in &steps {
+            let progress = step.progress();
+            assert_eq!((progress.stage, progress.fraction), (Stage::Compile, None));
+        }
+        assert_eq!(
+            steps.map(|step| step.shown()),
+            [
+                "Building mods",
+                "Getting the mod tools ready",
+                "Getting ready to build",
+                "Preparing your mods",
+                "Building mods",
+            ]
+        );
     }
 
     /// A stop during a source's unpack ends it before the next file, as a cancelled build
