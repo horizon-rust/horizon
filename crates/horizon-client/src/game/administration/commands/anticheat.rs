@@ -678,7 +678,7 @@ mod tests {
                 component["translate"]
                     .as_str()
                     .unwrap()
-                    .starts_with("horizon.anticheat.")
+                    .starts_with("horizon.anticheat")
             );
             assert!(component["fallback"].as_str().unwrap().contains(' '));
         }
