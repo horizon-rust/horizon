@@ -81,8 +81,7 @@ impl NoiseRouter {
         let sky = compiler
             .graph_mut()
             .sky_bound(self.function(RouterField::FinalDensity))
-            .map(|bound| Ok::<_, CompileError>((compiler.get_sampler(bound.function)?, bound.cell)))
-            .transpose()?;
+            .and_then(|bound| Some((compiler.get_sampler(bound.function).ok()?, bound.cell)));
         Ok(RouterSamplers { samplers, sky })
     }
     /// Compile only the six climate roots, in vanilla's sampler-binding order.

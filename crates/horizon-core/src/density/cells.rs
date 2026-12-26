@@ -117,14 +117,18 @@ impl SamplerContext {
     ) -> Result<usize, SampleError> {
         let ([sx, sy, sz], [x, y, z]) = (volume.sizes(), volume.minimum());
         let aligned = volume.steps() == [1; 3]
+            && cell.iter().all(|size| *size > 0)
             && (0..3).all(|axis| {
                 volume.sizes()[axis].is_multiple_of(cell[axis] as usize)
                     && volume.minimum()[axis].rem_euclid(cell[axis]) == 0
             });
+        if !aligned {
+            return Ok(sy);
+        }
         let height = cell[1] as usize;
         let kept = (i64::from(keep) - i64::from(y) + 1).clamp(0, sy as i64) as usize;
         let first = kept.div_ceil(height);
-        if !aligned || first * height >= sy {
+        if first * height >= sy {
             return Ok(sy);
         }
         let corners = DensityVolume::new(

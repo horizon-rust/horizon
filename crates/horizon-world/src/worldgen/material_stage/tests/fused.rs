@@ -332,7 +332,8 @@ impl<'a> Case<'a> {
                 surface: self.columns(),
                 preliminary_surface: self.preliminary(),
                 density_context: &mut SamplerContext::cached(),
-                rows: HEIGHT as usize,
+                // Every hill and pool ends below: rows above are air.
+                rows: 96,
             },
             &test_extensions(self.root()),
             WATER,
