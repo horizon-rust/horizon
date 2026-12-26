@@ -103,7 +103,7 @@ impl InventoryTracker {
         sprinting: bool,
         cfg: &InventoryConfig,
     ) -> Option<InventoryFoul> {
-        if tick.saturating_sub(self.window_start) >= 20 || self.clicks_in_window == 0 {
+        if crate::second_over(self.window_start, tick) || self.clicks_in_window == 0 {
             self.window_start = tick;
             self.clicks_in_window = 1;
         } else {
@@ -130,6 +130,17 @@ mod tests {
         let mut inv = InventoryTracker::default();
         for i in 0..8 {
             assert_eq!(inv.on_click(20 + i * 2, false, &cfg), None);
+        }
+    }
+
+    /// The first click came before the client's first tick end, on the server's clock.
+    #[test]
+    fn a_window_ends_when_the_clients_own_clock_takes_over() {
+        let cfg = InventoryConfig::default();
+        let mut inv = InventoryTracker::default();
+        assert_eq!(inv.on_click(1_000_000, false, &cfg), None);
+        for i in 1..100 {
+            assert_eq!(inv.on_click(i * 2, false, &cfg), None, "click {i}");
         }
     }
 

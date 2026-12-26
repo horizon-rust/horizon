@@ -176,7 +176,7 @@ impl WorldTracker {
     /// Checks sustained abnormal block placement bursts (e.g. scaffold/fast-place), in the ticks
     /// of [`Self::on_block_broken`].
     pub fn on_block_place(&mut self, tick: u64, cfg: &WorldInteractionConfig) -> Option<WorldFoul> {
-        if tick.saturating_sub(self.place_window_start) >= 20 || self.places_in_window == 0 {
+        if crate::second_over(self.place_window_start, tick) || self.places_in_window == 0 {
             self.place_window_start = tick;
             self.places_in_window = 1;
             return None;
@@ -211,6 +211,17 @@ mod tests {
         assert_eq!(wt.on_block_broken(120, &cfg), None);
         for t in 0..8 {
             assert_eq!(wt.on_block_place(200 + t * 2, &cfg), None);
+        }
+    }
+
+    /// The first block came before the client's first tick end, on the server's clock.
+    #[test]
+    fn a_window_ends_when_the_clients_own_clock_takes_over() {
+        let cfg = WorldInteractionConfig::default();
+        let mut wt = WorldTracker::default();
+        assert_eq!(wt.on_block_place(1_000_000, &cfg), None);
+        for t in 1..200 {
+            assert_eq!(wt.on_block_place(t, &cfg), None, "client tick {t}");
         }
     }
 

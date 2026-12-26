@@ -696,6 +696,12 @@ impl Default for Player {
 /// What [`Player::vl`] and [`Player::flag`] count a server tick as, in milliseconds.
 const TICK_MS: f64 = 50.0;
 
+/// Whether a second that began at tick `start` is over at `tick`, both by [`Player::action_tick`].
+/// A tick before `start` is: the client's own clock took over from the server's.
+fn second_over(start: u64, tick: u64) -> bool {
+    tick.checked_sub(start).is_none_or(|ticks| ticks >= 20)
+}
+
 /// A second, in milliseconds.
 const SECOND_MS: f64 = 1000.0;
 
