@@ -10,7 +10,6 @@
 use super::{Game, lan_vehicles::ridden_known_movement, view_vector};
 pub(super) use horizon_client::spear::hits_in_reach;
 use horizon_client::{
-    attack_strength::delay,
     collisions::SceneCollisions,
     first_person::Hand,
     items::ItemStack,
@@ -696,12 +695,16 @@ impl Game<'_> {
         }
     }
 
-    /// `Player.cannotAttackWithItem` for the held item: a spear needs its
-    /// `minimum_attack_charge` of 1, counting `tolerance` ticks more than the
-    /// `ticker` ticks charged.
+    /// `Player.cannotAttackWithItem` for the held item: it needs its
+    /// `minimum_attack_charge` (1 for a spear, none for most items), counting
+    /// `tolerance` ticks more than the `ticker` ticks charged.
     pub(super) fn cannot_attack_with_item(&self, ticker: i32, tolerance: i32) -> bool {
-        self.held().is_some_and(|s| Kinetic::of(&s.item).is_some())
-            && (ticker + tolerance) as f32 / delay(self.main_hand_attack_speed()) < 1.0
+        use horizon_client::attack_strength::{needed_charge, too_early};
+        let Some(stack) = self.held() else {
+            return false;
+        };
+        let needed = needed_charge(&self.pack.item_renderer.models, stack);
+        too_early(needed, ticker + tolerance, self.main_hand_attack_speed())
     }
 
     /// `PiercingWeapon.attack` of the spear in the main hand, for a left
@@ -711,6 +714,7 @@ impl Game<'_> {
     pub(super) fn jab(&mut self) -> Option<&'static str> {
         let stack = self.held()?.clone();
         let kinetic = Kinetic::of(&stack.item)?;
+        let animation = self.attack_animation();
         let eye = self.eye_position()?;
         let eye = Vec3::new(eye[0], eye[1], eye[2]);
         let look = view_vector(self.yaw, self.pitch);
@@ -752,7 +756,7 @@ impl Game<'_> {
         // swingAndResetAttackStrength (ServerPlayer): a swing that starts
         // resets the attack strength.
         let swings = self.swings_started;
-        self.swing_hand(Hand::Main, kinetic.attack_animation());
+        self.swing_hand(Hand::Main, animation);
         if self.swings_started != swings {
             self.reset_attack_strength();
         }

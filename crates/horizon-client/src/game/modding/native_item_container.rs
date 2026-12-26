@@ -565,6 +565,13 @@ mod tests {
                 ),
                 "{id}"
             );
+            assert!(
+                mod_api::__private::parts_installation::builtin_item_capability_registered(
+                    mod_api::ITEM_STORAGE.name,
+                    id
+                ),
+                "{id}"
+            );
         }
         for id in [
             "minecraft:stone",
@@ -577,6 +584,13 @@ mod tests {
             assert!(
                 !mod_api::__private::parts_installation::builtin_item_capability_registered(
                     mod_api::ITEM_ITEMS.name,
+                    id
+                ),
+                "{id}"
+            );
+            assert!(
+                !mod_api::__private::parts_installation::builtin_item_capability_registered(
+                    mod_api::ITEM_STORAGE.name,
                     id
                 ),
                 "{id}"
