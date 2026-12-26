@@ -8786,6 +8786,9 @@ impl Game<'_> {
             {
                 m.extra.color = collar_dye_color.expect("the guard checked");
                 consume = true;
+                // Level.playSound(player, this, DYE_USE, PLAYERS): the player's
+                // own client plays it (`remote_mob_answers`).
+                self.play_mob_bound_sound(index, "minecraft:item.dye.use", 7, 1.0, 1.0, true);
             }
             // Wolf.mobInteract: Animal.mobInteract first breeds an adult or
             // grows a baby with the food; only when it did not does the owner
@@ -8851,6 +8854,8 @@ impl Game<'_> {
                 m.extra.color = collar_dye_color.expect("the guard checked");
                 m.persistent = true;
                 consume = true;
+                // Level.playSound(null, this, DYE_USE, PLAYERS), on the server only.
+                self.play_mob_bound_sound(index, "minecraft:item.dye.use", 7, 1.0, 1.0, false);
             }
             Species::Cat
                 if m.extra.tame
@@ -11350,6 +11355,7 @@ mod tests {
     use super::thrown_item_quad;
     use super::{ProjectileKind, is_item_billboard};
     use horizon_client::camera::CameraType;
+    use horizon_client::{mobs::Mob, save::uuid_text};
 
     #[test]
     #[ignore = "daily"]
@@ -11386,10 +11392,7 @@ mod tests {
     #[ignore = "daily"]
     fn conversion_transfers_tags_and_team() {
         use super::super::commands::Target;
-        use horizon_client::{
-            mobs::{Mob, conversion::Params},
-            save::uuid_text,
-        };
+        use horizon_client::mobs::conversion::Params;
         use horizon_core::geometry::Vec3;
 
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -11432,7 +11435,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn split_cube_children_inherit_the_parents_team() {
-        use horizon_client::{mobs::Mob, save::uuid_text};
         use horizon_core::geometry::Vec3;
 
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -11474,10 +11476,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_summoned_vex_joins_its_summoners_team() {
-        use horizon_client::{
-            mobs::{Mob, MobEvent, SpawnSetup, Species},
-            save::uuid_text,
-        };
+        use horizon_client::mobs::{MobEvent, SpawnSetup, Species};
         use horizon_core::geometry::Vec3;
 
         for teamed in [true, false] {
@@ -11531,7 +11530,7 @@ mod tests {
     #[ignore = "daily"]
     fn wolf_owner_rejoining_receives_the_kill_statistic() {
         use horizon_client::advancements::{Advancement, Criterion, Rewards, Tree};
-        use horizon_client::mobs::{Damage, Mob, Who};
+        use horizon_client::mobs::{Damage, Who};
         use horizon_core::{geometry::Vec3, position::BlockPos};
         use std::sync::Arc;
 
@@ -11651,7 +11650,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn dead_mob_keeps_player_kill_credit_until_memory_expires_or_body_leaves() {
-        use horizon_client::mobs::{Damage, Mob};
+        use horizon_client::mobs::Damage;
         use horizon_client::motion::PlayerMotion;
         use horizon_core::geometry::Vec3;
         use std::sync::Arc;
@@ -12227,7 +12226,7 @@ mod damage_type_tests {
     /// A cow's type with only what a hurt and a push read: armor enough to
     /// show a source that bypasses it.
     fn cow_type() -> std::sync::Arc<horizon_client::mobs::MobType> {
-        use horizon_client::mobs::{Anim, Brain, MobType, Part, Species};
+        use horizon_client::mobs::{Anim, Brain, MobType, Part};
         std::sync::Arc::new(MobType {
             shadow: None,
             id: "minecraft:cow".into(),
@@ -12693,7 +12692,6 @@ mod cat_gift_loot_tests {
     #[test]
     #[ignore = "daily"]
     fn a_cats_morning_gift_is_rolled_from_the_tables_random_sequence() {
-        use horizon_core::random::RandomSource;
         use horizon_world::loot::EntityLootParams;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.load_server_loot();
@@ -13125,7 +13123,6 @@ mod loaded_mob_arrow_permission_tests {
     use crate::game::native_entity_refs::tests::with_game;
     use horizon_client::{entity_nbt, save};
     use horizon_core::nbt::Tag;
-    use horizon_core::position::BlockPos;
 
     fn parse(text: &str) -> Tag {
         let (tag, used) = horizon_core::nbt::parse_snbt(text).unwrap();

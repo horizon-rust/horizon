@@ -1007,3 +1007,9 @@ horizon_client::game::machines::crafter::Game<'_>::trigger_crafter_recipe_crafte
 horizon_client::game::machines::crafter::recipe_matches  #28909
 # The table a kill rolls comes from the body itself, so a roll no longer names its kind.
 horizon_client::game::loot_rolls::KillRoll<'_>::kind  #29142
+# A shown recipe resolves its stacks and wells page by page, so Shown keeps counts and a cache instead.
+horizon_client::game::native_panel_recipes::Shown::extra_inputs  #29091
+horizon_client::game::native_panel_recipes::Shown::extra_outputs  #29091
+horizon_client::game::native_panel_recipes::Shown::fluid_inputs  #29091
+horizon_client::game::native_panel_recipes::Shown::fluid_outputs  #29091
+horizon_client::game::native_panel_recipes::Shown::slots  #29091
