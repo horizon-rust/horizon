@@ -235,7 +235,10 @@ fn case_lines(c: &Case) -> Vec<Text> {
 /// `/anticheat case <id> samples`: the moves up to the flag, oldest first.
 fn sample_lines(c: &Case) -> Vec<Text> {
     let last = c.samples.last().map_or(0, |s| s.tick);
-    let header = say("horizon.anticheat.sample.header", &[&c.id, &c.samples.len()]);
+    let header = say(
+        "horizon.anticheat.sample.header",
+        &[&c.id, &c.samples.len()],
+    );
     std::iter::once(header)
         .chain(c.samples.iter().map(|s| sample(s, last)))
         .collect()
@@ -527,17 +530,11 @@ impl Game<'_> {
                 };
                 let cid = *raw_id as u64;
                 if self.lan_acting.is_none() {
-                    self.feedback_unbroadcast(say(
-                        "horizon.anticheat.spectate.in_game",
-                        &[],
-                    ));
+                    self.feedback_unbroadcast(say("horizon.anticheat.spectate.in_game", &[]));
                     return Ok(0);
                 }
                 if self.ui.registries.permission < 2 {
-                    self.feedback_unbroadcast(say(
-                        "horizon.anticheat.spectate.permission",
-                        &[],
-                    ));
+                    self.feedback_unbroadcast(say("horizon.anticheat.spectate.permission", &[]));
                     return Ok(0);
                 }
                 let target = {
@@ -670,7 +667,9 @@ mod tests {
         let text = |lines: Vec<Text>| lines.iter().map(Text::plain).collect::<Vec<_>>();
         let shown = text(case_lines(case));
         assert!(
-            shown.iter().any(|l| l.contains("4.35 blocks") && l.contains("3.47 allowed")),
+            shown
+                .iter()
+                .any(|l| l.contains("4.35 blocks") && l.contains("3.47 allowed")),
             "{shown:#?}"
         );
         assert!(shown[0].starts_with("Case #1: Steve, reach, high, confidence 65%"));
@@ -682,7 +681,12 @@ mod tests {
         // A client without Horizon's texts reads the English in the component.
         for line in case_lines(case) {
             let component = line.component();
-            assert!(component["translate"].as_str().unwrap().starts_with("horizon.anticheat."));
+            assert!(
+                component["translate"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("horizon.anticheat.")
+            );
             assert!(component["fallback"].as_str().unwrap().contains(' '));
         }
     }
