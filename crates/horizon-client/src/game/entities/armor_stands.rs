@@ -760,12 +760,15 @@ impl Game<'_> {
         }
         Some((pos, stand))
     }
+    /// `ArmorStandItem.useOn`: a stand where it fits. Under a block, or where anything is in
+    /// the way, is its FAIL, which ends the click, so the off hand gets no turn.
     pub(super) fn place_armor_stand(&mut self, hit: &super::Hit, stack: &ItemStack) -> bool {
         if &*stack.item != "minecraft:armor_stand" {
             return false;
         }
         let Some((pos, mut stand)) = self.armor_stand_spawn(hit, stack) else {
-            return false;
+            self.use_failed = true;
+            return true;
         };
         // EntityType.create(.., tryMoveDown, movedUp): the new stand falls onto what is under it,
         // up to two blocks (a bottom slab, the block under replaced grass).
