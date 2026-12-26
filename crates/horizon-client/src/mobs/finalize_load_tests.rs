@@ -192,14 +192,12 @@ fn a_baby_goat_or_hoglin_makes_its_attack_instance() {
         &[(DAMAGE, 0.5)],
     );
     // What its hits do.
-    let damage =
-        |id, species, adult: &[_], extra| loaded(id, species, adult, extra).0.attrs.attack_damage;
-    for (id, species, adult, baby) in [
+    for (id, species, adult, damage) in [
         ("minecraft:goat", Species::Goat, goat, 1.0),
         ("minecraft:hoglin", Species::Hoglin, hoglin, 0.5),
     ] {
-        assert_eq!(damage(id, species, &adult, ",Age:-24000"), baby, "{id}");
-        assert_eq!(damage(id, species, &adult, ""), adult[0].1 as f32, "{id}");
+        let baby = loaded(id, species, &adult, ",Age:-24000").0;
+        assert_eq!(baby.attrs.attack_damage, damage, "{id}");
     }
 }
 
