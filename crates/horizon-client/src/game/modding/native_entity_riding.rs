@@ -650,7 +650,7 @@ impl Game<'_> {
                     .passenger_slots
                     .entry(vehicle_id)
                     .or_default()
-                    .push(super::super::persist::PassengerSlot::Live(id));
+                    .push(crate::game::persist::PassengerSlot::Live(id));
                 // `Mob.startRiding`: `dropLeash()`, before the rider is seated.
                 self.break_leash(id, true, false);
             }
@@ -1153,7 +1153,7 @@ mod tests {
                 game.ordered_passenger_slots(70)
                     .into_iter()
                     .filter_map(|slot| match slot {
-                        super::super::persist::PassengerSlot::Live(id) => Some(id),
+                        crate::game::persist::PassengerSlot::Live(id) => Some(id),
                         _ => None,
                     })
                     .collect::<Vec<_>>(),
