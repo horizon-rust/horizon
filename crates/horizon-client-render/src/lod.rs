@@ -3175,6 +3175,8 @@ struct Shared {
     stop: AtomicBool,
     /// Reduced far detail: samplers approximate wide cells.
     approximate: AtomicBool,
+    /// The near view's biome blend radius in blocks.
+    biome_blend: std::sync::atomic::AtomicU8,
     /// Tiles' quads get their looks: `mesh::Mesher::looks`.
     looks: std::sync::atomic::AtomicU8,
     /// A `shaders/` pack draws the terrain: `mesh::Mesher::shader_pack`.
@@ -3483,6 +3485,12 @@ pub struct Counters {
     pub mesh_jobs: u64,
 }
 impl Lod {
+    /// Set before the first update. A graphics reload replaces both mesh pools.
+    pub fn set_biome_blend(&self, radius: i32) {
+        self.shared
+            .biome_blend
+            .store(radius.clamp(0, 7) as u8, Ordering::Relaxed);
+    }
     /// Tiles meshed from now on carry their quads' looks for a shader pack that reads them
     /// (`Mesher::looks`), with the Nether's face shades where `nether`.
     pub fn set_looks(&self, looks: bool, nether: bool) {
@@ -3533,6 +3541,7 @@ impl Lod {
             mesh_wake: Condvar::new(),
             stop: AtomicBool::new(false),
             approximate: AtomicBool::new(false),
+            biome_blend: Default::default(),
             looks: Default::default(),
             shader_pack: AtomicBool::new(false),
             detail_widths: std::sync::atomic::AtomicU8::new(0),
@@ -3585,6 +3594,7 @@ impl Lod {
                                 let input = job.snapshot.mesh_input(job.key, job.finer);
                                 let columns = input.columns();
                                 let edges = input.edges();
+                                mesher.biome_blend = shared.biome_blend.load(Ordering::Relaxed);
                                 mesher.looks = shared.looks.load(Ordering::Relaxed);
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
                                 let mut mesh = mesher.mesh(
@@ -5394,6 +5404,28 @@ impl Lod {
         }
         self.cutout = self.cutout_pending.take();
     }
+    /// A coarser leaf without its first sample is not active yet. Two
+    /// replans before sampling completes can move that leaf more than
+    /// one level above the drawn tile. A reversal can request the tile itself.
+    fn awaiting_replacement_sample(&self, key: TileKey) -> bool {
+        let Some((_, _, distance, ..)) = self.area else {
+            return false;
+        };
+        // A parent at the edge of the view may reach farther than the plan.
+        if key.reach(self.plan.camera) > (i64::from(distance.min(MAX_CHUNKS)) * 16).pow(2) {
+            return false;
+        }
+        let mut leaf = key;
+        while !self.plan.nodes.contains(&leaf) {
+            if leaf.level >= MAX_LEVEL {
+                return false;
+            }
+            leaf = leaf.parent();
+        }
+        self.complete.get(&leaf) == Some(&false)
+            && !self.plan.split.contains(&leaf)
+            && !self.retry.contains_key(&leaf)
+    }
     /// Releases tiles whose every overlapping replacement already has a mesh.
     /// Quadtree tiles are nested or disjoint, so blocking is an ancestor test:
     /// O(pending + unm meshed active) tree walks, not pending x active.
@@ -5401,18 +5433,31 @@ impl Lod {
         if self.removed_pending.is_empty() {
             return;
         }
+        // A server may never supply a missing column or answer a request.
+        let local = !self.keeps_observed
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|source| source.waiting_samplers().is_none());
         let mut blocked = FxHashSet::default();
         for &removed in &self.removed_pending {
             let mut node = removed;
+            let mut covered = false;
             loop {
-                if self.active.contains(&node) && !self.meshed.contains(&node) {
-                    blocked.insert(removed);
-                    break;
+                if self.active.contains(&node) {
+                    covered = true;
+                    if !self.meshed.contains(&node) {
+                        blocked.insert(removed);
+                        break;
+                    }
                 }
                 if node.level >= MAX_LEVEL {
                     break;
                 }
                 node = node.parent();
+            }
+            if !covered && local && self.awaiting_replacement_sample(removed) {
+                blocked.insert(removed);
             }
         }
         for &active in &self.unmeshed {
@@ -7106,19 +7151,22 @@ mod tests {
         assert_eq!(kelp.surface.unwrap().water, Some((63, BlockStateId(2))));
         assert_eq!(kelp.surface.unwrap().height, 40);
     }
+    fn span(min: i16, max: i16, state: u32) -> Span {
+        Span {
+            min,
+            max,
+            state: BlockStateId(state),
+            biome: 0,
+            light: 240,
+        }
+    }
+
     /// A crown that covers the cell fills it and keeps the lone trunk under
     /// it; the same crown over one corner of a cell sixteen times wider
     /// covers only 16 of its 256 columns, so it does not fill that cell, and
     /// its trunk still stands.
     #[test]
     fn coarse_voxels_keep_a_crown_that_covers_the_cell_and_its_trunk() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7153,13 +7201,6 @@ mod tests {
     /// stays, so a crown drawn at a finer width keeps its support.
     #[test]
     fn sparse_canopy_over_grass_does_not_fill_a_wide_footprint() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         // 16x16 footprint, grass everywhere, one tree in its top-left cell:
         // trunk at (0, 0), leaves on 4 columns of the 16 there (and of the
         // 256 in the whole footprint): three over grass and one, at (2, 2),
@@ -7198,13 +7239,6 @@ mod tests {
     /// boundary is a strict majority of the footprint's columns.
     #[test]
     fn a_crown_covering_most_of_a_cell_keeps_its_leaves_and_trunk() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7242,13 +7276,6 @@ mod tests {
     /// was before, instead of being flattened to the majority height.
     #[test]
     fn sloped_ground_keeps_minority_peaks() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7269,13 +7296,6 @@ mod tests {
     /// of 16) is still emitted, and no crown is left hanging.
     #[test]
     fn a_cave_under_a_trunk_keeps_the_trunk_and_its_majority_crown() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let floor = MIN_Y as i16;
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
@@ -7318,13 +7338,6 @@ mod tests {
     /// crown is dropped, and the rooted trunk still stands.
     #[test]
     fn a_cave_under_the_whole_footprint_keeps_the_roof_trunk_and_crown() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let floor = MIN_Y as i16;
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
@@ -7369,13 +7382,6 @@ mod tests {
     /// sparse floating crown on its own is still not drawn.
     #[test]
     fn floating_leaves_do_not_cut_a_rooted_trunk() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7406,13 +7412,6 @@ mod tests {
     /// terrace is rooted and its minority top stays drawn.
     #[test]
     fn a_floating_islands_terraces_stay_rooted() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(50, 60, 1)].into(),
@@ -7436,13 +7435,6 @@ mod tests {
     /// does. (Before, one overhanging column filled the cell.)
     #[test]
     fn an_overhang_over_open_air_is_drawn_only_when_it_covers_the_cell() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 60, 1)].into(),
@@ -7474,13 +7466,6 @@ mod tests {
     /// crown only clips (8 of 16) stays grass, so a 6x6 crown is one cell wide.
     #[test]
     fn a_wide_crown_draws_its_majority_cells_and_not_the_cells_it_clips() {
-        let span = |min, max, state| Span {
-            min,
-            max,
-            state: BlockStateId(state),
-            biome: 0,
-            light: 240,
-        };
         let mut columns: [Column; 256] = std::array::from_fn(|_| Column {
             surface: None,
             spans: vec![span(0, 4, 1)].into(),
@@ -7863,29 +7848,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn slab_materials_survive_chunk_summaries_and_draw_far_faces() -> crate::Result<()> {
-        use crate::{assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables};
-        let root = std::path::PathBuf::from(
-            std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
-        );
-        let assets = Arc::new(Assets::load(&root)?);
-        let resource_root = crate::resource_source::ResourceRoot::directory(root.clone());
-        let render = Arc::new(assets.reload(&resource_root)?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
-        let context = WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
-            tables: Arc::new(MeshTables::new(
-                &assets,
-                &render,
-                &facts,
-                crate::models::load_visibility(&root, assets.registry)?,
-                None,
-            )?),
-            assets: assets.clone(),
-            render,
-            biomes: Arc::new(Biomes::load(&resource_root)?),
-            hidden_states: Arc::from([]),
-            part_tables: Default::default(),
-        };
+        let (context, facts) = test_context()?;
         let kinds = state_kinds(&facts);
         let mut chunk = Chunk::empty(0, 0);
         let mut mesher = mesh::Mesher::default();
@@ -7974,31 +7937,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn far_faces_give_off_their_blocks_light_level() -> crate::Result<()> {
-        use crate::{assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables};
-        let root = std::path::PathBuf::from(
-            std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
-        );
-        let assets = Arc::new(Assets::load(&root)?);
-        let resource_root = crate::resource_source::ResourceRoot::directory(root.clone());
-        let render = Arc::new(assets.reload(&resource_root)?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
-        let context = WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
-            tables: Arc::new(MeshTables::new(
-                &assets,
-                &render,
-                &facts,
-                crate::models::load_visibility(&root, assets.registry)?,
-                None,
-            )?),
-            assets: assets.clone(),
-            render,
-            biomes: Arc::new(Biomes::load(&resource_root)?),
-            hidden_states: Arc::from([]),
-            part_tables: Default::default(),
-        };
+        let (context, facts) = test_context()?;
         let kinds = state_kinds(&facts);
-        let registry = assets.registry;
+        let registry = context.assets.registry;
         let state = |name: &str, properties: &[(&str, &str)]| {
             let mut state = registry
                 .state(registry.default_state(name).unwrap())
@@ -8109,41 +8050,56 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn real_mesh_clips_near_chunks_and_preserves_water_and_edited_surfaces() -> crate::Result<()> {
-        use crate::{
-            assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables,
-            testgen::TestTerrain,
-        };
-        let root = std::path::PathBuf::from(
-            std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
-        );
-        let assets = Arc::new(Assets::load(&root)?);
-        let render = Arc::new(assets.reload(
-            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        )?);
-        let facts = BlockFacts::load(&root, assets.registry)?;
-        let biomes = Arc::new(Biomes::load(
-            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        )?);
-        let tables = Arc::new(MeshTables::new(
-            &assets,
-            &render,
-            &facts,
-            crate::models::load_visibility(&root, assets.registry)?,
-            None,
-        )?);
-        let context = Arc::new(WorkerContext {
-            light: Arc::new(LightTables::load(&root, assets.registry, &facts)?),
-            tables,
-            assets: assets.clone(),
-            render,
-            biomes: biomes.clone(),
-            hidden_states: Arc::from([]),
-            part_tables: Default::default(),
-        });
+        use crate::testgen::TestTerrain;
+        let (context, facts) = test_context()?;
+        let assets = Arc::clone(&context.assets);
+        let biomes = Arc::clone(&context.biomes);
         let source = Arc::new(TestTerrain::new(assets.registry, &biomes)?);
-        let mut lod = Lod::new(source, context);
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
+        // A shallow stream and falling water over a source have different
+        // exposed heights. Both retain the flow sprite on their walls.
+        let kinds = state_kinds(&facts);
+        let still = context.render.sprite_layers["minecraft:block/water_still"] as u16;
+        let flow = context.render.sprite_layers["minecraft:block/water_flow"] as u16;
+        let mut stream = Chunk::empty(0, 0);
+        stream.set(7, 93, 3, stone.0);
+        stream.set(7, 94, 3, water.0);
+        let mut state = assets.registry.state(water).unwrap().clone();
+        for (level, amount) in [("7", 1.), ("8", 8.)] {
+            state.properties.insert("level".into(), level.into());
+            stream.set(7, 95, 3, assets.registry.id(&state).unwrap().0);
+            let columns = summarize(&stream, &kinds);
+            let mesh = mesh::Mesher::default().mesh(
+                ORIGIN,
+                &columns
+                    .iter()
+                    .map(|c| c.spans.as_slice())
+                    .collect::<Vec<_>>(),
+                &FxHashSet::default(),
+                None,
+                &context,
+                &Default::default(),
+                &[],
+            );
+            let mut cap = false;
+            let mut wall = false;
+            for q in mesh.translucent.as_chunks::<4>().0 {
+                let horizontal = q.iter().all(|v| v.pos[1] == q[0].pos[1]);
+                assert!(
+                    q.iter()
+                        .all(|v| v.layer == if horizontal { still } else { flow })
+                );
+                if horizontal {
+                    assert!((q[0].pos[1] - (95. + amount / 9. - 0.001)).abs() < 0.00001);
+                    cap = true;
+                } else {
+                    wall = true;
+                }
+            }
+            assert!(cap && wall);
+        }
+        let mut lod = Lod::new(source, context);
         let key = TileKey {
             x: -1,
             z: -1,
@@ -8194,7 +8150,10 @@ mod tests {
         };
         let expected = (key.size() * key.size() - 16 * 16) as f32;
         assert_eq!(top_area(&mesh.solid, 70.0), expected);
-        assert_eq!(top_area(&mesh.translucent, 80.0 - 1.0 / 9.0), expected);
+        assert_eq!(
+            top_area(&mesh.translucent, 79.0 + 8.0 / 9.0 - 0.001),
+            expected
+        );
         assert!(mesh.translucent.iter().all(|v| v.light == 240));
         let side = |axis: usize, plane: f32, low: f32, high: f32| {
             let other = if axis == 0 { 2 } else { 0 };
@@ -9624,6 +9583,112 @@ mod tests {
     }
 
     #[test]
+    fn seam_keeps_drawn_children_until_the_unsampled_parent_is_meshed() {
+        let mut lod = Lod::scheduler_for_test();
+        lod.set_reduced_detail(true);
+        let parent = TileKey {
+            x: 0,
+            z: 9,
+            level: 1,
+        };
+        let children = parent.children();
+        let step = |lod: &mut Lod, z| {
+            lod.update([16., 100., z], 16, 64, None, None);
+        };
+        let sample = || vec![Column::default(); CELLS * CELLS];
+        let accept = |lod: &mut Lod, key| {
+            let mut meshes = Vec::new();
+            lod.accept_mesh(
+                key,
+                lod.mesh_version[&key],
+                SectionMesh::default(),
+                false,
+                &mut meshes,
+            );
+            assert_eq!(meshes.len(), 1);
+        };
+
+        // The parent is 271 blocks away, inside the fine ring. It has
+        // never been sampled as a backdrop because it is at the seam.
+        step(&mut lod, 17.);
+        assert!(lod.plan.split.contains(&parent));
+        assert!(!lod.plan.stands_in(parent));
+        for child in children {
+            lod.finish_sample(child, sample());
+        }
+        for child in children {
+            accept(&mut lod, child);
+        }
+
+        // At 288 blocks the fine ring lets go. Reverse direction before
+        // the new leaf arrives, then cross the boundary once more.
+        step(&mut lod, 0.);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent));
+        assert!(!lod.ready.contains_key(&parent));
+        assert!(lod.removed().is_empty(), "released before sampling");
+        step(&mut lod, -256.);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent.parent()));
+        assert!(!lod.plan.nodes.contains(&parent));
+        assert!(
+            lod.removed().is_empty(),
+            "released after a second coarsening"
+        );
+        step(&mut lod, 17.);
+        assert!(lod.removed().is_empty(), "released during reversal");
+        step(&mut lod, 0.);
+        assert!(lod.removed().is_empty());
+        lod.finish_sample(parent, sample());
+        lod.release_removed();
+        assert!(lod.removed().is_empty(), "released before meshing");
+        accept(&mut lod, parent);
+        lod.release_removed();
+        let removed: FxHashSet<_> = lod.removed().into_iter().collect();
+        assert_eq!(removed, children.into_iter().collect::<FxHashSet<_>>());
+        assert!(!lod.has_pending_removals());
+    }
+
+    #[test]
+    fn unsampled_parent_does_not_pin_failed_remote_or_out_of_range_tiles() {
+        struct Remote;
+        impl LodSource for Remote {
+            fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+                unreachable!("scheduler test runs without workers")
+            }
+            fn waiting_samplers(&self) -> Option<usize> {
+                Some(1)
+            }
+        }
+        let mut lod = Lod::scheduler_for_test();
+        lod.set_reduced_detail(true);
+        let parent = TileKey {
+            x: 0,
+            z: 9,
+            level: 1,
+        };
+        let child = parent.children()[2];
+        let release = |lod: &mut Lod| {
+            lod.removed_pending.insert(child);
+            lod.release_removed();
+            assert_eq!(lod.removed(), [child]);
+        };
+        lod.update([16., 100., 0.], 16, 64, None, None);
+        assert_eq!(lod.plan.planned_leaf((0, 19)), Some(parent));
+        lod.finish_sample(parent, Vec::new());
+        release(&mut lod);
+        lod.retry.clear();
+        lod.keeps_observed = true;
+        release(&mut lod);
+        lod.keeps_observed = false;
+        lod.source = Some(Arc::new(Remote));
+        release(&mut lod);
+        lod.source = None;
+        // Only the near half of the parent is still inside 18 chunks.
+        lod.update([16., 100., 0.], 16, 18, None, None);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent));
+        release(&mut lod);
+    }
+
+    #[test]
     fn removals_wait_for_every_overlapping_replacement_mesh() {
         let mut lod = Lod::scheduler_for_test();
         let parent = TileKey {
@@ -9739,13 +9804,10 @@ mod tests {
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
         );
         let assets = Arc::new(Assets::load(&root)?);
-        let render = Arc::new(assets.reload(
-            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        )?);
+        let resource_root = crate::resource_source::ResourceRoot::directory(root.clone());
+        let render = Arc::new(assets.reload(&resource_root)?);
         let facts = BlockFacts::load(&root, assets.registry)?;
-        let biomes = Arc::new(Biomes::load(
-            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
-        )?);
+        let biomes = Arc::new(Biomes::load(&resource_root)?);
         let tables = Arc::new(MeshTables::new(
             &assets,
             &render,

@@ -6320,7 +6320,9 @@ impl Hub {
         // client tick, so insta-mined drops fell further and further behind (#28642).
         // Only one START a turn, and no ABORT or STOP after it: the game breaks a one-hit
         // block in the player tick, from its one dig slot, so a second START or a stale
-        // ABORT handled before then would take the break away.
+        // ABORT handled before then would take the break away. And the other uses of a click
+        // (Minecraft.startUseItem tries one hand, then the other), unless a START comes before
+        // them: they need the block gone (#29184).
         loop {
             // What came with the player from another game is done first (`Guest::unhandled`): what is read
             // meanwhile would pile up behind it with its credit given back.
@@ -6349,7 +6351,10 @@ impl Hub {
                     && matches!(
                         self.guests[i].inbox.front(),
                         Some(InboxItem::Packet(
-                            S::PlayerAction(play::PlayerAction { action: 0, .. }),
+                            S::PlayerAction(play::PlayerAction { action: 0, .. })
+                                | S::UseItemOn(_)
+                                | S::UseItem(_)
+                                | S::Interact(_),
                             _
                         ))
                     ))
@@ -6875,7 +6880,7 @@ impl Hub {
                             record.used(sequence);
                         }
                     });
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // handleSetCarriedItem is the game's. For the prediction's record: a main-hand use
                 // stops on the client where the new slot holds another item, in the tick being
@@ -6914,13 +6919,13 @@ impl Hub {
                         }
                     });
                     events.push(HostEvent::Packet(conn, Box::new(S::UseItemOn(p))));
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // handleInteract is the game's too, like handleAttack above: a move queued
                 // behind it waits for the next tick.
                 S::Interact(p) => {
                     events.push(HostEvent::Packet(conn, Box::new(S::Interact(p))));
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // ContainerInput's codec (ByIdMap, OutOfBoundsStrategy.ZERO) reads an
                 // unknown click type as PICKUP.
@@ -9431,6 +9436,40 @@ mod guest_lookup_and_tab_list_tests {
                 horizon_world::native_load_context::LoopSide::Server,
             ),
         )
+    }
+
+    #[test]
+    fn dropped_stack_follows_component_edits_and_replacement_in_the_same_slot() {
+        use crate::lan::entity::States;
+        use horizon_protocol::entity_data::{Value, serializer};
+        use horizon_protocol::item::{Component, component};
+
+        let mut hub = test_hub();
+        let mut states = States::default();
+        let mut check = |source: &ItemStack, count, map| {
+            states.reuse_drop_stacks(1);
+            states.clear();
+            let (e, stack) = states.add_drop(5, 7, Some(source), &mut hub);
+            let stack = stack.unwrap();
+            assert_eq!(stack.count, count);
+            assert_eq!(
+                stack.component(component::MAP_ID),
+                Some(&Component::Int(map))
+            );
+            e.meta
+                .push((8, serializer::ITEM_STACK, Value::Item(Some(stack))));
+        };
+        let mut first = ItemStack::new("minecraft:filled_map", 2);
+        first.data_mut().map_id = Some(42);
+        check(&first, 2, 42);
+        check(&first, 2, 42);
+        first.data_mut().map_id = Some(43);
+        check(&first, 2, 43);
+        first.count = 1;
+        check(&first, 1, 43);
+        let mut replacement = ItemStack::new("minecraft:filled_map", 1);
+        replacement.data_mut().map_id = Some(44);
+        check(&replacement, 1, 44);
     }
 
     fn hub_with_named_clocks(names: &[&str]) -> Hub {
