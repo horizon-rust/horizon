@@ -1,5 +1,6 @@
 //! A mod folder as `horizon-stage uses` scans it: its Rust sources and what its manifest names.
 use mod_surface::scan::{Token, tokens};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The largest Rust source file read, in bytes; a larger one is refused, never truncated.
@@ -355,13 +356,275 @@ pub fn read_sources(dir: &Path) -> Result<Vec<(String, String)>, ReadError> {
     Ok(sources)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    Production,
+    Test,
+}
+
+impl Reach {
+    fn is_production(self) -> bool {
+        matches!(self, Self::Production)
+    }
+}
+
+fn module_base(path: &str) -> String {
+    let path = Path::new(path);
+    let parent = path.parent().and_then(Path::to_str).unwrap_or("");
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    if matches!(stem, "lib" | "main" | "mod") {
+        parent.to_owned()
+    } else {
+        format!("{parent}/{stem}")
+            .trim_start_matches('/')
+            .to_owned()
+    }
+}
+
+/// Finds a conventional external module file. Ambiguous or missing modules are retained as an
+/// uncertainty by the caller.
+fn external_module_path(
+    files: &BTreeMap<String, String>,
+    base: &str,
+    name: &str,
+) -> Option<String> {
+    let base = if base.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{base}/{name}")
+    };
+    let file = format!("{base}.rs");
+    let directory = format!("{base}/mod.rs");
+    match (files.contains_key(&file), files.contains_key(&directory)) {
+        (true, false) => Some(file),
+        (false, true) => Some(directory),
+        _ => None,
+    }
+}
+
+fn path_attribute(attrs: &[syn::Attribute]) -> Result<Option<String>, ()> {
+    let mut path = None;
+    for attr in attrs {
+        if !attr.path().is_ident("path") {
+            continue;
+        }
+        let syn::Meta::NameValue(value) = &attr.meta else {
+            return Err(());
+        };
+        let syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(value),
+            ..
+        }) = &value.value
+        else {
+            return Err(());
+        };
+        if path.replace(value.value()).is_some() {
+            return Err(());
+        }
+    }
+    Ok(path)
+}
+
+fn is_cfg_test(attr: &syn::Attribute) -> bool {
+    attr.path().is_ident("cfg")
+        && matches!(&attr.meta, syn::Meta::List(list) if list.tokens.to_string() == "test")
+}
+
+fn cfg_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(is_cfg_test)
+}
+
+/// A macro collector that keeps the source file's module context while finding `include!` calls.
+struct Includes {
+    paths: Vec<String>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for Includes {
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "include")
+            && let Ok(path) = syn::parse2::<syn::LitStr>(mac.tokens.clone())
+        {
+            self.paths.push(path.value());
+        }
+        syn::visit::visit_macro(self, mac);
+    }
+}
+
+fn include_paths(items: &[syn::Item], folder: &[String]) -> Result<Vec<String>, ()> {
+    let mut includes = Includes { paths: Vec::new() };
+    for item in items {
+        if !matches!(item, syn::Item::Mod(_)) {
+            syn::visit::Visit::visit_item(&mut includes, item);
+        }
+    }
+    includes
+        .paths
+        .into_iter()
+        .map(|path| inside(folder, &path).ok_or(()))
+        .collect()
+}
+
+fn path_folder(path: &str) -> Vec<String> {
+    path.rsplit_once('/').map_or_else(Vec::new, |(folder, _)| {
+        folder.split('/').map(str::to_owned).collect()
+    })
+}
+
+fn walk_items(
+    files: &BTreeMap<String, String>,
+    items: &[syn::Item],
+    base: &str,
+    folder: &[String],
+    reach: Reach,
+    seen: &mut BTreeSet<(String, Reach)>,
+    production: &mut BTreeSet<String>,
+    test: &mut BTreeSet<String>,
+) -> Result<(), ()> {
+    for target in include_paths(items, folder)? {
+        if !files.contains_key(&target) {
+            return Err(());
+        }
+        walk_file(files, target, base, folder, reach, seen, production, test)?;
+    }
+    for item in items {
+        let syn::Item::Mod(module) = item else {
+            continue;
+        };
+        // A different cfg may remove a module in the player build. Keep all sources when its
+        // effect cannot be established from the syntax we understand.
+        if module.attrs.iter().any(|attr| {
+            (attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr")) && !is_cfg_test(attr)
+        }) {
+            return Err(());
+        }
+        let child_reach = cfg_test(&module.attrs)
+            .then_some(Reach::Test)
+            .unwrap_or(reach);
+        let name = module.ident.to_string();
+        if let Some((_, nested)) = &module.content {
+            let child_base = if base.is_empty() {
+                name.clone()
+            } else {
+                format!("{base}/{name}")
+            };
+            walk_items(
+                files,
+                nested,
+                &child_base,
+                &child_base.split('/').map(str::to_owned).collect::<Vec<_>>(),
+                child_reach,
+                seen,
+                production,
+                test,
+            )?;
+            continue;
+        }
+        let target = if let Some(path) = path_attribute(&module.attrs)? {
+            inside(folder, &path).ok_or(())?
+        } else {
+            external_module_path(files, base, &name).ok_or(())?
+        };
+        if !files.contains_key(&target) {
+            return Err(());
+        }
+        walk_file(
+            files,
+            target.clone(),
+            &module_base(&target),
+            &path_folder(&target),
+            child_reach,
+            seen,
+            production,
+            test,
+        )?;
+    }
+    Ok(())
+}
+
+fn walk_file(
+    files: &BTreeMap<String, String>,
+    path: String,
+    base: &str,
+    folder: &[String],
+    reach: Reach,
+    seen: &mut BTreeSet<(String, Reach)>,
+    production: &mut BTreeSet<String>,
+    test: &mut BTreeSet<String>,
+) -> Result<(), ()> {
+    if !seen.insert((path.clone(), reach)) {
+        return Ok(());
+    }
+    if reach.is_production() {
+        production.insert(path.clone());
+    } else {
+        test.insert(path.clone());
+    }
+    let text = files.get(&path).ok_or(())?;
+    let file = syn::parse_file(text).map_err(|_| ())?;
+    walk_items(
+        files,
+        &file.items,
+        base,
+        folder,
+        reach,
+        seen,
+        production,
+        test,
+    )
+}
+
+/// Removes source files reachable only through a cfg(test) module. Cargo does not compile those
+/// modules in a player build, so their API uses must not make a published mod look incompatible.
+/// If the module graph cannot be followed with certainty, every source is retained.
+fn without_cfg_test_modules(sources: Vec<(String, String)>) -> Vec<(String, String)> {
+    let files: BTreeMap<_, _> = sources.iter().cloned().collect();
+    let roots: Vec<_> = ["src/lib.rs", "src/main.rs"]
+        .into_iter()
+        .filter(|root| files.contains_key(*root))
+        .map(str::to_owned)
+        .collect();
+    if roots.is_empty() {
+        return sources;
+    }
+    let mut seen = BTreeSet::new();
+    let mut production = BTreeSet::new();
+    let mut test = BTreeSet::new();
+    for root in roots {
+        if walk_file(
+            &files,
+            root.clone(),
+            &module_base(&root),
+            &path_folder(&root),
+            Reach::Production,
+            &mut seen,
+            &mut production,
+            &mut test,
+        )
+        .is_err()
+        {
+            return sources;
+        }
+    }
+    sources
+        .into_iter()
+        .filter(|(path, _)| !test.contains(path) || production.contains(path))
+        .collect()
+}
+
 /// Reads `dir`: every `.rs` file outside the mod's `target/` and hidden folders, and
 /// `horizon-mod.toml` when there is one via `read_manifest`.
 pub fn read_with_manifest(
     dir: &Path,
     read_manifest: impl FnOnce(&Path) -> Result<ManifestUses, ReadError>,
 ) -> Result<ModInput, ReadError> {
-    let sources = read_sources(dir)?;
+    let sources = without_cfg_test_modules(read_sources(dir)?);
     let mut input = ModInput {
         sources,
         ..ModInput::default()
@@ -387,6 +650,114 @@ mod tests {
 
     fn read(dir: &Path) -> Result<ModInput, ReadError> {
         read_with_manifest(dir, |_| Ok(ManifestUses::default()))
+    }
+
+    fn source_paths(input: &ModInput) -> Vec<&str> {
+        input
+            .sources
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn omits_a_module_reachable_only_from_cfg_test() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "src/lib.rs", "#[cfg(test)] mod tests;\n");
+        write(
+            dir.path(),
+            "src/tests.rs",
+            "fn test_only(value: mod_api::ScreenSlot) {}\n",
+        );
+        assert_eq!(source_paths(&read(dir.path()).unwrap()), ["src/lib.rs"]);
+    }
+
+    #[test]
+    fn keeps_a_cfg_test_target_reached_by_a_normal_module() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/lib.rs",
+            "#[cfg(test)] mod shared;\nmod main;\n",
+        );
+        write(dir.path(), "src/main.rs", "mod shared;\n");
+        write(
+            dir.path(),
+            "src/shared.rs",
+            "fn shared(value: mod_api::ScreenSlot) {}\n",
+        );
+        assert_eq!(
+            source_paths(&read(dir.path()).unwrap()),
+            ["src/lib.rs", "src/main.rs", "src/shared.rs"]
+        );
+    }
+
+    #[test]
+    fn keeps_a_cfg_test_target_reached_by_path_attribute() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/lib.rs",
+            "#[cfg(test)] mod shared;\nmod main;\n",
+        );
+        write(
+            dir.path(),
+            "src/main.rs",
+            "#[path = \"shared.rs\"] mod renamed;\n",
+        );
+        write(
+            dir.path(),
+            "src/shared.rs",
+            "fn shared(value: mod_api::ScreenSlot) {}\n",
+        );
+        assert_eq!(
+            source_paths(&read(dir.path()).unwrap()),
+            ["src/lib.rs", "src/main.rs", "src/shared.rs"]
+        );
+    }
+
+    #[test]
+    fn keeps_a_cfg_test_target_reached_by_include() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/lib.rs",
+            "#[cfg(test)] mod shared;\nmod main;\n",
+        );
+        write(dir.path(), "src/main.rs", "include!(\"shared.rs\");\n");
+        write(
+            dir.path(),
+            "src/shared.rs",
+            "fn shared(value: mod_api::ScreenSlot) {}\n",
+        );
+        assert_eq!(
+            source_paths(&read(dir.path()).unwrap()),
+            ["src/lib.rs", "src/main.rs", "src/shared.rs"]
+        );
+    }
+
+    #[test]
+    fn keeps_a_cfg_test_target_reached_inside_an_inline_module() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/lib.rs",
+            "#[cfg(test)] mod shared;\nmod main;\n",
+        );
+        write(
+            dir.path(),
+            "src/main.rs",
+            "mod outer { include!(\"shared.rs\"); }\n",
+        );
+        write(
+            dir.path(),
+            "src/shared.rs",
+            "fn shared(value: mod_api::ScreenSlot) {}\n",
+        );
+        assert_eq!(
+            source_paths(&read(dir.path()).unwrap()),
+            ["src/lib.rs", "src/main.rs", "src/shared.rs"]
+        );
     }
 
     #[test]
