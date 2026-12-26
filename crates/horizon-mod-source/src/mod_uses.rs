@@ -567,6 +567,9 @@ fn walk_file(
         test.insert(path.clone());
     }
     let text = files.get(&path).ok_or(())?;
+    if !text.contains("mod") && !text.contains("include") {
+        return Ok(());
+    }
     let file = syn::parse_file(text).map_err(|_| ())?;
     walk_items(
         files,
