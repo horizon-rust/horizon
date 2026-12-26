@@ -346,3 +346,17 @@ fn set_up_with_resources_in(
     let _ = fs::remove_dir_all(&old);
     Ok(())
 }
+
+#[test]
+fn setup_offers_prepare_only_for_missing_game_files() {
+    let versions = tempfile::tempdir().unwrap();
+    let tag = "v0.3.3-prepared";
+    let version = versions.path().join(tag);
+    fs::create_dir(&version).unwrap();
+    let problem = || validate_host_source(versions.path(), tag).unwrap_err();
+
+    // The tag in the missing-program message must not trigger the Prepare action.
+    assert_eq!(problem().fix, None);
+    fs::write(version.join(PROGRAM), "server").unwrap();
+    assert_eq!(problem().fix, Some(super::Fix::Prepare));
+}
