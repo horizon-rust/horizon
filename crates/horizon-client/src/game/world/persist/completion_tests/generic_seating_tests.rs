@@ -123,11 +123,29 @@ fn a_saved_cart_rider_uses_the_minecart_seat_height() {
         };
         assert_eq!(pos[1], Tag::Double(300.0_f64.to_bits()));
 
-        // A retained or freshly loaded tree does not get a seat update before
-        // the vehicle's tick. This is the save/load control for
-        // `Entity.saveWithoutId` and `EntityType.loadEntityRecursive`.
+        let (wrapper, _, attach) = g.parent_vehicle_tag(Some(cart), &[]).unwrap();
+        g.remove_vehicle_tree(cart);
+        let restored = match g.restore_saved_vehicle(
+            attach,
+            Some(&Tag::compound([("RootVehicle", wrapper)])),
+        ) {
+            crate::game::persist::SavedVehicle::Restored(id) => id,
+            other => panic!("cart tree restores: {other:?}"),
+        };
+        let restored_cart = id(g, 1200).expect("reloaded cart");
+        assert_eq!(restored, restored_cart);
+        // The reload boundary clears the vehicle's current-tick marker. The
+        // retained passenger must keep its saved position until the cart's
+        // first tick, matching passenger_tree seed 19.
+        g.carts
+            .iter_mut()
+            .find(|cart| cart.id == restored_cart)
+            .expect("reloaded cart object")
+            .last_tick = None;
         g.position_saved_passengers();
-        let before_tick = g.vehicle_tree_nbt(cart).expect("cart tree saves before tick");
+        let before_tick = g
+            .vehicle_tree_nbt(restored_cart)
+            .expect("cart tree saves before tick");
         let Tag::List(passengers) = before_tick.get("Passengers").unwrap() else {
             panic!("the rider is saved under the cart before tick");
         };
@@ -138,8 +156,11 @@ fn a_saved_cart_rider_uses_the_minecart_seat_height() {
 
         // `tickPassenger` -> `rideTick` -> `positionRider` seats the rider
         // before a subsequent save.
-        g.sync_riders();
-        let saved_after_tick = g.vehicle_tree_nbt(cart).expect("cart tree saves after tick");
+        g.tick_carts();
+        g.position_saved_passengers();
+        let saved_after_tick = g
+            .vehicle_tree_nbt(restored_cart)
+            .expect("cart tree saves after tick");
         let Tag::List(passengers) = saved_after_tick.get("Passengers").unwrap() else {
             panic!("the rider is saved under the cart after tick");
         };

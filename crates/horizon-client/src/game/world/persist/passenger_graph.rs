@@ -467,16 +467,11 @@ impl Game<'_> {
         if self.mob_object(id).is_some() {
             return self.creatures.ticked.contains(&id);
         }
-        if self
-            .boats
-            .iter()
-            .any(|boat| boat.id == id && boat.last_tick == Some(self.ticks))
-            || self
-                .carts
-                .iter()
-                .any(|cart| cart.id == id && cart.last_tick == Some(self.ticks))
-        {
-            return true;
+        if let Some(boat) = self.boat_object(id) {
+            return boat.last_tick == Some(self.ticks);
+        }
+        if let Some(cart) = self.cart_object(id) {
+            return cart.last_tick == Some(self.ticks);
         }
         // General entities and the local player have their own tick paths.
         // Their existing seating path remains authoritative.
