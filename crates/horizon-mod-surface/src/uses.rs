@@ -1639,7 +1639,6 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
         let file = &self.files[index];
         self.variant_files[index]
             && self.own_enum_variants.get(&(owner, variant)) == Some(&1)
-            && !file.odd_uses.contains(owner)
             && !file.syntax.bound.contains(&owner)
             && !file.macro_types.contains(owner)
             && !file

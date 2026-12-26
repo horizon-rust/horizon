@@ -1294,7 +1294,7 @@ fn an_imported_variant_of_another_source_file_is_not_an_api_literal() {
         [
             (
                 "src/laser.rs",
-                "use crate::runtime::RelayKind;\nfn f() { let _ = RelayKind::Item { advanced: true }; }",
+                "use crate::runtime::{RelayKind};\nfn f() { let _ = RelayKind::Item { advanced: true }; }",
             ),
             ("src/runtime.rs", "enum RelayKind { Item { advanced: bool } }"),
         ],
