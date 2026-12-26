@@ -220,7 +220,7 @@ use {
 
 /// A frame's finished meshes up to this many upload at once, unqueued.
 const AUTO_UPLOADS_AT_ONCE: usize = 8;
-/// Automatic uploads keep one frame from receiving an unusually dense burst of mesh data.
+/// Limit automatic replacements of already drawn terrain, never a section’s first mesh.
 /// A section larger than this still uploads by itself so the queue always makes progress.
 const AUTO_UPLOAD_BYTES: u64 = 4 << 20;
 #[cfg(test)]
