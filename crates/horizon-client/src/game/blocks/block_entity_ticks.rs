@@ -898,7 +898,7 @@ impl Game<'_> {
                 .flatten();
             // The tick takes one off a positive `lit_remaining`; only consuming fuel
             // sets it higher (a lava bucket leaves a bucket of the same count).
-            let fueled = f.lit_remaining > (before.4 - 1).max(0);
+            let fueled = f.lit_remaining > before.4.saturating_sub(1).max(0);
             (lit, burning, smelted, smelting, fueled)
         };
         // `AbstractFurnaceBlockEntity.serverTick`: `burn` and consuming fuel
