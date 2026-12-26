@@ -60,6 +60,32 @@ class RustTests(unittest.TestCase):
         self.assertFalse(found["helper"].is_test)
         self.assertIn("f();", found["helper"].body)
 
+    def test_a_fn_token_tree_inside_an_attribute_is_not_a_function(self):
+        # `#[some_macro(...)]` takes a token tree; the `fn generated` in it is not an item and must not
+        # inherit the `#[test]` of an earlier item and be reported as a test that boots the game.
+        source = textwrap.dedent("""\
+            #[test]
+            #[some_macro(fn generated() { with_game(); })]
+            fn real() {}
+            """)
+        found = {function.name: function for function in rust_tests.functions(source)}
+        self.assertEqual(set(found), {"real"})
+        self.assertTrue(found["real"].is_test)
+        self.assertEqual([(function.name, chain) for function, chain in check.offenders(source, ["with_game"])], [])
+        spaced = source.replace("#[some_macro(", "# [some_macro(")
+        self.assertEqual({f.name for f in rust_tests.functions(spaced)}, {"real"})
+
+    def test_a_function_with_angle_operators_in_its_signature_is_found(self):
+        # `<` and `<<` in a const expression are operators, not generic delimiters: they must not hide
+        # the function (and its body) from the guards that read it.
+        for signature in ("fn f<T: Foo<{ N < M }>>() { body(); }",
+                          "fn f<const N: usize = { 1 << 2 }>() { body(); }",
+                          "fn f(x: [u8; 1 << 2]) { body(); }"):
+            with self.subTest(signature=signature):
+                found = {function.name: function for function in rust_tests.functions(signature)}
+                self.assertEqual(set(found), {"f"})
+                self.assertIn("body();", found["f"].body)
+
 
 class GameBootCheck(unittest.TestCase):
     NAMES = ["Game::new", "with_game"]

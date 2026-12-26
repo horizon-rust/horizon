@@ -16,6 +16,7 @@ COMMENT_EDGE = re.compile(r"/\*|\*/")
 STRING_END = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*', re.S)
 NOT_NEWLINE = re.compile(r"[^\n]+")
 BRACES = re.compile(r"[{}]")
+GROUP_END = {"(": ")", "<": ">", "[": "]", "{": "}"}
 FN = re.compile(r"\bfn\s+(?:r#)?([A-Za-z_]\w*)")
 ATTRIBUTE = re.compile(r"#\s*\[\s*((?:\w+\s*::\s*)*\w+)")
 # The attributes that make a function a test: `#[test]`, and the `#[tokio::test]`-style ones of async runtimes.
@@ -151,19 +152,24 @@ def functions(source, keep=frozenset()):
     found = []
     for match in FN.finditer(text):
         # The body starts at the first `{` after the signature; a `;` first means a declaration without one.
-        depth = 0
+        # Delimiters are matched as a stack: a `<`, `>` or `]` that has no opener is an operator in a const
+        # expression (`[u8; 1 << 2]`, `Foo<{ N < M }>`), not a delimiter, so it must not leave the stack stuck.
+        stack = []
         for brace in range(match.end(), len(text)):
             ch = text[brace]
             if ch == ">" and text[brace - 1] == "-":
                 continue  # `->`, not a closing angle bracket
-            if ch in "(<[":
-                depth += 1
-            elif ch in ")>]" and depth:
-                depth -= 1
-            elif ch == ";" and not depth:
-                brace = -1
+            if ch == "{" and not stack:
                 break
-            elif ch == "{" and not depth:
+            if ch in "(<[{":
+                stack.append(GROUP_END[ch])
+            elif ch in ")>]}":
+                while stack and stack[-1] != ch:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+            elif ch == ";" and not stack:
+                brace = -1
                 break
         else:
             brace = -1
@@ -175,15 +181,24 @@ def functions(source, keep=frozenset()):
         start = match.start()
         k = start - 1
         bracket = 0
+        in_attribute = False
         while k >= 0:
             ch = text[k]
             if ch == "]":
                 bracket += 1
             elif ch == "[":
                 bracket -= 1
+                if bracket < 0:
+                    # Past the opening `[` of an attribute: this `fn` is a token tree inside it
+                    # (`#[some_macro(fn generated() { ... })]`), not an item, so the scan must not
+                    # run on into an earlier item and lend it that item's attributes.
+                    in_attribute = text[:k].rstrip().endswith("#")
+                    break
             elif ch in "{};" and not bracket:
                 break
             k -= 1
+        if in_attribute:
+            continue
         prefix = text[k + 1:start]
         attributes = tuple(re.sub(r"\s+", "", path) for path in ATTRIBUTE.findall(prefix))
         found.append(Function(match[1], text.count("\n", 0, match.start()) + 1, attributes, prefix,
