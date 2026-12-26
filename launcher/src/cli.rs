@@ -1273,13 +1273,24 @@ pub fn run() -> Option<i32> {
         horizon_launcher::launcher_log::start();
         horizon_launcher::launcher_log::info(step);
     }
-    // The one-time native-consent migration, before any command can install or build a
-    // native mod: mods turned on now are grandfathered, later arrivals are not.
-    // Best effort here: a build or a pack install runs the migration again and refuses to
-    // proceed when its save fails, so nothing builds on an unpersisted migration.
-    let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
+    // Displaying or editing preferences must let the command handle settings read errors.
+    // Selecting a version still needs the instance migration, like other instance commands.
+    let settings_only = match &command {
+        Cmd::Settings { key, .. } => key.as_deref() != Some("selected-version"),
+        Cmd::GameArgs { .. } => true,
+        _ => false,
+    };
+    if !settings_only {
+        // A build or a pack install retries this migration and requires its save to succeed.
+        let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
+    }
     held_update::finish_started();
-    let result = instances::absorb_held_selection().and_then(|()| match command {
+    let migration = if settings_only {
+        Ok(())
+    } else {
+        instances::absorb_held_selection()
+    };
+    let result = migration.and_then(|()| match command {
         Cmd::Mcp | Cmd::AgentConfig { .. } if no_ai => Err(horizon_platform::no_ai::REFUSAL.into()),
         Cmd::Mcp => crate::mcp::serve().map(|()| 0),
         command => {
@@ -1876,20 +1887,26 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             println!("Then ask your agent to say hello: it can call the links tool, or play.");
         }
         Cmd::Settings { key, value } => {
-            let mut settings = backend::Settings::load();
-            if let Some(key) = key {
+            let settings = if let Some(key) = key {
                 let value = value.ok_or("settings KEY VALUE: the value is missing")?;
                 if key == "selected-version" {
+                    let settings = backend::Settings::load();
                     instances::use_version(&value)?;
+                    settings
                 } else {
-                    set_setting(&mut settings, &key, &value)?;
-                    settings.save()?;
+                    let settings = backend::Settings::edit(|settings| {
+                        set_setting(settings, &key, &value)?;
+                        Ok(true)
+                    })?;
                     horizon_launcher::proxy::announce(
                         settings.proxy.clone(),
                         settings.custom_cert_path.clone(),
                     );
+                    settings
                 }
-            }
+            } else {
+                backend::Settings::load()
+            };
             let all = settings_json(&settings);
             if as_json {
                 json(all);
@@ -1900,11 +1917,14 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             }
         }
         Cmd::GameArgs { args } => {
-            let mut settings = backend::Settings::load();
-            if let Some(line) = args {
-                settings.game_args = line;
-                settings.save()?;
-            }
+            let settings = if let Some(line) = args {
+                backend::Settings::edit(|settings| {
+                    settings.game_args = line;
+                    Ok(true)
+                })?
+            } else {
+                backend::Settings::load()
+            };
             let line = settings.game_args;
             if as_json {
                 json(serde_json::json!({
@@ -2210,15 +2230,20 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     };
     match action {
         AccountCmd::List => {
+            let uuids: Vec<String> = accounts.accounts.iter().map(|a| a.uuid.clone()).collect();
+            let store = (!uuids.is_empty()).then(account::store);
+            let statuses = store
+                .map(|store| account::session::statuses(store, &uuids))
+                .unwrap_or_default();
             if as_json {
                 json(serde_json::json!({
-                    "accounts": accounts.accounts.iter().map(|a| serde_json::json!({
+                    "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| serde_json::json!({
                         "name": a.name, "uuid": a.uuid,
                         "selected": accounts.selected.as_ref() == Some(&a.uuid),
-                        "authentication": account::session::status(account::store(), &a.uuid),
+                        "authentication": status,
                     })).collect::<Vec<_>>(),
                     "sign_in_configured": account::client_id().is_some(),
-                    "owner": accounts.has_owner(account::store()),
+                    "owner": store.is_some_and(|store| accounts.has_owner(store)),
                 }));
             } else if accounts.accounts.is_empty() {
                 println!(
@@ -2226,13 +2251,12 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                      Edition: horizon-launcher account sign-in"
                 );
             } else {
-                for a in &accounts.accounts {
+                for (a, status) in accounts.accounts.iter().zip(statuses) {
                     let mark = if accounts.selected.as_ref() == Some(&a.uuid) {
                         "*"
                     } else {
                         " "
                     };
-                    let status = account::session::status(account::store(), &a.uuid);
                     // Why it couldn't be checked (a keyring that didn't answer, #12179).
                     let why = match status.state {
                         account::session::State::Retry => format!(": {}", status.message),
@@ -2240,7 +2264,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                     };
                     println!("{mark} {}  {}  {}{why}", a.name, a.uuid, status.label());
                 }
-                if !accounts.has_owner(account::store()) {
+                if !accounts.has_owner(store.expect("accounts were listed")) {
                     println!(
                         "{} {}",
                         account::NoOwner::default(),

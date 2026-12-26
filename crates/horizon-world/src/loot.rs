@@ -2665,9 +2665,9 @@ pub fn block_predicate_matches(
         .is_some_and(|p| !p.is_empty())
 }
 
-impl<R: RandomSource> Context<'_, '_, R> {
+impl<'a, R: RandomSource> Context<'a, '_, R> {
     /// A `LootContext.EntityTarget` parameter.
-    fn target(&self, name: &str) -> Option<&LootEntity> {
+    fn target(&self, name: &str) -> Option<&'a LootEntity> {
         let p = self.entity?;
         match name {
             "this" => Some(&p.this),
@@ -2956,12 +2956,12 @@ impl<R: RandomSource> Context<'_, '_, R> {
                 // bound this engine cannot read.
                 "minecraft:entity_scores" => {
                     let target = self.target(c["entity"].as_str().unwrap_or(""));
-                    let Some(scores) = target.map(|entity| entity.scores.clone()) else {
+                    let Some(entity) = target else {
                         return false;
                     };
                     let mut wanted = c["scores"].as_object().into_iter().flatten();
                     wanted.all(|(objective, range)| {
-                        scores.get(objective).is_some_and(|&score| {
+                        entity.scores.get(objective).is_some_and(|&score| {
                             number_math::readable_range(range)
                                 && value_in_range(range, &score.into(), |v| self.int(v))
                         })

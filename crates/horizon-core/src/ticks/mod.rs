@@ -1545,9 +1545,7 @@ mod tests {
         index.put(2, 200);
         index.put(3, 150);
         index.remove(1);
-        let mut scans = 0usize;
         if index.has_due(50) {
-            scans += 1;
             let mut visited = 0usize;
             index.visit(|_, deadline| {
                 visited += 1;
@@ -1555,7 +1553,6 @@ mod tests {
             });
             assert_eq!(visited, 2);
         }
-        assert!(scans <= 1);
         assert!(!index.has_due(149));
         assert!(index.has_due(150));
     }

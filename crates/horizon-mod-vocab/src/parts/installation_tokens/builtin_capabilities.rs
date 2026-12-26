@@ -18,10 +18,12 @@ pub fn builtin_block_capability_proxyable(name: &str) -> Option<bool> {
         .then_some(true)
 }
 
-/// Type-only item default coverage from the same owners used by `ITEM_FLUIDS` and `ITEM_ITEMS`.
+/// Type-only item default coverage from the same owners used by `ITEM_FLUIDS`, `ITEM_ITEMS`
+/// and `ITEM_STORAGE`.
 pub fn builtin_item_capability_registered(name: &str, item: &str) -> bool {
     (name == crate::ITEM_FLUIDS.name && crate::block::fluid_capability::builtin_item_fluid(item))
-        || (name == crate::ITEM_ITEMS.name && crate::block::item_place::builtin_item_items(item))
+        || ((name == crate::ITEM_ITEMS.name || name == crate::ITEM_STORAGE.name)
+            && crate::block::item_place::builtin_item_items(item))
 }
 
 /// The engine's immutable type-only default-provider coverage, without a world lookup.
@@ -32,6 +34,11 @@ pub fn game_capability_registered(by: crate::ProvidedBy, name: &str, id: &str) -
 /// The capability another built-in default adapts, if any.
 pub fn block_capability_dependency(name: &str) -> Option<&'static str> {
     crate::item::storage::default_source(name)
+}
+
+/// The item capability another built-in item default adapts, if any.
+pub fn item_capability_dependency(name: &str) -> Option<&'static str> {
+    crate::item::storage::item_default_source(name)
 }
 
 /// An energy capability's 32-bit or 64-bit twin, which its lookup falls back to.
