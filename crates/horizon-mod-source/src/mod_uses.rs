@@ -504,9 +504,11 @@ fn walk_items(
         }) {
             return Err(());
         }
-        let child_reach = cfg_test(&module.attrs)
-            .then_some(Reach::Test)
-            .unwrap_or(reach);
+        let child_reach = if cfg_test(&module.attrs) {
+            Reach::Test
+        } else {
+            reach
+        };
         let name = module.ident.to_string();
         if let Some((_, nested)) = &module.content {
             let child_base = if base.is_empty() {
