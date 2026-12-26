@@ -773,6 +773,7 @@ impl Hub {
         &mut self,
         i: usize,
         target: i32,
+        ctx: &TickCtx,
         events: &mut Vec<HostEvent>,
     ) -> bool {
         let Some(ac) = self.anticheat.as_deref() else {
@@ -869,30 +870,24 @@ impl Hub {
         };
         if runs_criticals {
             let g = &self.guests[i];
-            let min_fall = ac.config.criticals.min_fall_distance;
-            // Only flag impossible ground+fall state (spoofed critical packets), never normal rising attacks.
-            let suspect_crit = g.on_ground
-                && !g.creative()
-                && !g.spectator()
-                && !g.fall_flying
-                && g.vehicle.is_none()
-                && g.motion
-                    .as_ref()
-                    .is_some_and(|m| m.fall_distance > min_fall);
-            if suspect_crit {
-                let fall = g.motion.as_ref().map_or(0.0, |m| m.fall_distance);
+            let max_hop = ac.config.criticals.max_hop;
+            let hop = (!g.on_ground && g.vehicle.is_none() && !g.fall_flying)
+                .then(|| g.anticheat.hop.faked(max_hop))
+                .flatten()
+                .filter(|_| !self.hop_has_a_reason(g, ctx));
+            if let Some(rise) = hop {
                 self.flag_with_evidence(
                     i,
                     Check::Criticals,
                     1.0,
-                    "attacked claiming on-ground with active fall distance",
-                    fall,
-                    min_fall,
+                    &format!("hit claimed in the air after a hop of {rise:.4} blocks"),
+                    rise,
+                    max_hop,
                     Some(horizon_anticheat::SignalKind::FakeCritical),
                     Some(CheckEvidence::Combat {
                         detail_code: 1,
-                        observed: fall,
-                        expected: min_fall,
+                        observed: rise,
+                        expected: max_hop,
                     }),
                     events,
                     Setback::Allow(None),
@@ -922,6 +917,27 @@ impl Hub {
                 .guests
                 .get(i)
                 .is_some_and(|g| g.anticheat.is_restricted(&ac.config, Check::Combat, now_ms))
+    }
+
+    /// Whether what is around `g` can make a real hop as low as a faked one: a block or fluid it is
+    /// in or that is close over its head, a piston, or an entity that carries it.
+    fn hop_has_a_reason(&self, g: &Guest, ctx: &TickCtx) -> bool {
+        let [x, y, z] = g.position;
+        let dims = g.dimensions();
+        let half = f64::from(dims.width) / 2.0;
+        // The rise a jump's first tick has with nothing over the head.
+        let top = y + f64::from(dims.height) + 0.42;
+        let lo = [x - half, y, z - half].map(|v| v.floor() as i32);
+        let hi = [x + half, top, z + half].map(|v| v.floor() as i32);
+        let blocked = (lo[0]..=hi[0]).any(|x| {
+            (lo[2]..=hi[2]).any(|z| {
+                !ctx.world.loaded(x, z)
+                    || (lo[1]..=hi[1]).any(|y| !self.encoder.is_air(ctx.world.block(x, y, z).0))
+            })
+        });
+        blocked
+            || near_moving_piston(&ctx.world.moving_pistons, g.position)
+            || (ctx.entities.iter()).any(|e| carries_player(&e.kind, e.position, g.position))
     }
 
     /// Records `(yaw, pitch)` rotation deltas for `rotation` when in combat.
@@ -1062,17 +1078,17 @@ impl Hub {
         let ticks = self.ticks;
         let _ = self.update_guest(conn, |g| {
             g.anticheat.world_tracker.on_dig_start(ticks, pos);
+            g.anticheat.world_tracker.started = g.anticheat.action_tick(ticks);
         });
     }
 
-    /// Judges a survival STOP on the block its START named for `world_interaction`: `fast_break`
-    /// whatever the server makes of the STOP, `nuker` when it `broke` the block.
+    /// Judges a survival STOP on the block its START named for `world_interaction`: `fast_break`,
+    /// whatever the server makes of the STOP.
     pub fn anticheat_dig_stop(
         &mut self,
         conn: u32,
         pos: [i32; 3],
         per_tick_progress: f32,
-        broke: bool,
     ) -> Vec<HostEvent> {
         let mut events = Vec::new();
         let Some(ac) = self.anticheat.as_deref() else {
@@ -1096,62 +1112,77 @@ impl Hub {
         let foul = self.guests.update(i, |g| {
             let client_ticks = g.anticheat.digs.take_stop(pos);
             let tracker = &mut g.anticheat.world_tracker;
-            let early =
-                tracker.on_dig_stop(ticks, pos, per_tick_progress, client_ticks, ping_ms, &cfg);
-            let nuker = broke
-                .then(|| tracker.on_block_broken(ticks, &cfg))
-                .flatten();
-            nuker.or(early)
+            tracker.on_dig_stop(ticks, pos, per_tick_progress, client_ticks, ping_ms, &cfg)
         });
-        if let Some(foul) = foul {
-            use horizon_anticheat::world::WorldFoul;
-            match foul {
-                WorldFoul::FastBreak {
+        if let Some(horizon_anticheat::world::WorldFoul::FastBreak {
+            observed_ticks,
+            expected_ticks,
+        }) = foul
+        {
+            let detail = format!(
+                "fast-break at {pos:?}: {observed_ticks:.0} ticks (min expected {expected_ticks:.0})"
+            );
+            self.flag_with_evidence(
+                i,
+                Check::WorldInteraction,
+                2.0,
+                &detail,
+                observed_ticks,
+                expected_ticks,
+                Some(horizon_anticheat::SignalKind::WorldBreak),
+                Some(CheckEvidence::WorldInteraction {
                     observed_ticks,
                     expected_ticks,
-                } => {
-                    let detail = format!(
-                        "fast-break at {:?}: {observed_ticks:.0} ticks (min expected {expected_ticks:.0})",
-                        pos
-                    );
-                    self.flag_with_evidence(
-                        i,
-                        Check::WorldInteraction,
-                        2.0,
-                        &detail,
-                        observed_ticks,
-                        expected_ticks,
-                        Some(horizon_anticheat::SignalKind::WorldBreak),
-                        Some(CheckEvidence::WorldInteraction {
-                            observed_ticks,
-                            expected_ticks,
-                            same_tick_actions: 1,
-                        }),
-                        &mut events,
-                        Setback::Allow(None),
-                    );
-                }
-                WorldFoul::Nuker { same_tick_breaks } => {
-                    let detail = format!("broke {same_tick_breaks} blocks in a single tick");
-                    self.flag_with_evidence(
-                        i,
-                        Check::WorldInteraction,
-                        3.0,
-                        &detail,
-                        f64::from(same_tick_breaks),
-                        f64::from(cfg.max_breaks_per_tick),
-                        Some(horizon_anticheat::SignalKind::WorldBreak),
-                        Some(CheckEvidence::WorldInteraction {
-                            observed_ticks: 0.0,
-                            expected_ticks: 0.0,
-                            same_tick_actions: same_tick_breaks,
-                        }),
-                        &mut events,
-                        Setback::Allow(None),
-                    );
-                }
-                WorldFoul::Scaffold { .. } => {}
-            }
+                    same_tick_actions: 1,
+                }),
+                &mut events,
+                Setback::Allow(None),
+            );
+        }
+        events
+    }
+
+    /// Counts a survival block the digging of `conn` removed, for `world_interaction` (`nuker`).
+    /// `at_once`: its START broke it, which the server does after the packets of its tick.
+    pub fn anticheat_block_broken(&mut self, conn: u32, at_once: bool) -> Vec<HostEvent> {
+        let mut events = Vec::new();
+        let Some(ac) = self.anticheat.as_deref() else {
+            return events;
+        };
+        if !ac.config.runs(Check::WorldInteraction) {
+            return events;
+        }
+        let Some(i) = self.guests.connection_index(conn) else {
+            return events;
+        };
+        if self.guests[i].creative() || self.guests[i].spectator() {
+            return events;
+        }
+        let ticks = self.ticks;
+        let cfg = ac.config.world_interaction.clone();
+        let foul = self.guests.update(i, |g| {
+            let tick = g.anticheat.action_tick(ticks);
+            let tracker = &mut g.anticheat.world_tracker;
+            let tick = if at_once { tracker.started } else { tick };
+            tracker.on_block_broken(tick, &cfg)
+        });
+        if let Some(horizon_anticheat::world::WorldFoul::Nuker { same_tick_breaks }) = foul {
+            self.flag_with_evidence(
+                i,
+                Check::WorldInteraction,
+                3.0,
+                &format!("broke {same_tick_breaks} blocks in a single tick"),
+                f64::from(same_tick_breaks),
+                f64::from(cfg.max_breaks_per_tick),
+                Some(horizon_anticheat::SignalKind::WorldBreak),
+                Some(CheckEvidence::WorldInteraction {
+                    observed_ticks: 0.0,
+                    expected_ticks: 0.0,
+                    same_tick_actions: same_tick_breaks,
+                }),
+                &mut events,
+                Setback::Allow(None),
+            );
         }
         events
     }
@@ -1175,7 +1206,10 @@ impl Hub {
         let cfg = ac.config.world_interaction.clone();
         if let Some(horizon_anticheat::world::WorldFoul::Scaffold { places_in_window }) = self
             .guests
-            .update(i, |g| g.anticheat.world_tracker.on_block_place(ticks, &cfg))
+            .update(i, |g| {
+                let tick = g.anticheat.action_tick(ticks);
+                g.anticheat.world_tracker.on_block_place(tick, &cfg)
+            })
         {
             let detail = format!(
                 "placed {places_in_window} blocks within 1s (max {})",
@@ -1221,9 +1255,8 @@ impl Hub {
         if self.guests[i].creative() || self.guests[i].spectator() {
             return events;
         }
-        let now_ms = ac.now_ms(self.ticks);
+        let ticks = self.ticks;
         let cfg = ac.config.inventory.clone();
-        let sprinting_moving = self.guests[i].client_sprinting && self.guests[i].movement_this_tick;
         if let Some(foul) = self.guests.update(i, |g| {
             let item = usize::try_from(p.slot).ok().and_then(|slot| {
                 // The slot as the player saw it: one of the open menu's, else of the inventory's.
@@ -1239,12 +1272,11 @@ impl Hub {
                 input: p.input,
                 item: item.as_deref(),
             };
-            g.anticheat
-                .inventory_tracker
-                .on_packet(now_ms, sprinting_moving, click, &cfg)
+            let tick = g.anticheat.action_tick(ticks);
+            g.anticheat.inventory_tracker.on_packet(tick, click, &cfg)
         }) {
             let detail = if foul.moving_while_open {
-                "clicked container while actively sprinting".to_owned()
+                "sprinted on between two container clicks".to_owned()
             } else {
                 format!(
                     "{} container clicks within 1s (max {})",

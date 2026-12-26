@@ -6631,7 +6631,7 @@ impl Hub {
                 // hit) before the game checks their reach and state.
                 S::Attack(p) => {
                     self.guests.update(i, |g| g.anticheat.digs.released());
-                    if !self.anticheat_attack(i, p.id, events) {
+                    if !self.anticheat_attack(i, p.id, ctx, events) {
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
                     } else {
@@ -6654,6 +6654,8 @@ impl Hub {
                     // A player's own moves were made in this drain already: what this tick
                     // ended with goes along, before a later client tick's move changes it.
                     let known = self.guests.update(i, |g| {
+                        let sprinting = g.client_sprinting && g.position_this_tick;
+                        g.anticheat.inventory_tracker.tick_end(sprinting);
                         g.position_this_tick = false;
                         g.anticheat.digs.tick_end();
                         g.vehicle.is_none().then(|| g.end_movement_tick())
@@ -6913,6 +6915,8 @@ impl Hub {
                     if !(0..=6).contains(&p.input) {
                         p.input = 0;
                     }
+                    self.guests
+                        .update(i, |g| g.anticheat.inventory_tracker.arrived());
                     events.push(HostEvent::Packet(conn, Box::new(S::ContainerClick(p))));
                 }
                 // ServerboundSelectBundleItemPacket's constructor: no index below -1.
@@ -6943,6 +6947,7 @@ impl Hub {
             let end = known.filter(|_| g.vehicle.is_none() || !g.movement_this_tick);
             let end = end.unwrap_or_else(|| g.end_movement_tick());
             g.leave_movement_tick(end);
+            g.anticheat.handled_ticks += 1;
         });
     }
 

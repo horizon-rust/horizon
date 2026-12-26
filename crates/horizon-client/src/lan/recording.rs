@@ -47,6 +47,13 @@ impl Hub {
                 dt_ms: 50,
             };
             g.anticheat.history.push(sample);
+            let carried = g.vehicle.is_some() || g.fall_flying || g.creative() || g.spectator();
+            if carried || g.awaiting_teleport.is_some() {
+                g.anticheat.hop.forget();
+            } else {
+                let tick = g.anticheat.digs.client_ticks();
+                (g.anticheat.hop).moved(pos.map(|p| p[1]), flags & 1 != 0, tick);
+            }
             if g.awaiting_teleport.is_none() {
                 let dims = g.dimensions();
                 g.anticheat
