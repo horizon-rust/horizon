@@ -2549,7 +2549,7 @@ impl Game<'_> {
         }
     }
 
-    /// The chunks of the Overworld joins' 7x7 areas (`spawn_area_missing`) that `shared`'s regions own.
+    /// The chunks of the Overworld joins' 7x7 areas (`spawn_area_to_load`) that `shared`'s regions own.
     fn join_area_in_regions(&self, shared: &SetShared) -> FxHashSet<(i32, i32)> {
         if self.dim != super::Dim::Overworld {
             return FxHashSet::default();
