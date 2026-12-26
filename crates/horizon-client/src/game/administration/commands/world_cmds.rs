@@ -554,6 +554,11 @@ impl Game<'_> {
                 // `DamageSource.getDirectEntity`: the command's `by` entity, which the
                 // damage type cannot name (`/damage ... trident by @s` has a player direct).
                 let direct_type = self.command_direct_type(by);
+                // Capture before as_guest changes who occupies the local player slot.
+                let direct_holder = by.and_then(|t| {
+                    self.holder_name(t)
+                        .map(|name| Box::new((name, cause.is_none_or(|c| c == t))))
+                });
                 // Keep the source in scope across the replaceable mob damage call.
                 let previous_bullet_damage =
                     std::mem::replace(&mut self.command_damage_by_shulker_bullet, bullet);
@@ -570,6 +575,7 @@ impl Game<'_> {
                                 && let Some(m) = g.mobs.iter_mut().find(|m| m.id == id)
                             {
                                 m.last_direct = Some(direct.clone());
+                                m.last_direct_holder = direct_holder;
                             }
                             hurt
                         })
@@ -585,6 +591,7 @@ impl Game<'_> {
                         && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
                     {
                         m.last_direct = Some(direct.clone());
+                        m.last_direct_holder = direct_holder;
                     }
                     hurt
                 };

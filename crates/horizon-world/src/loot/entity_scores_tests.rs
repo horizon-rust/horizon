@@ -64,6 +64,33 @@ fn a_drop_can_ask_for_an_entitys_scores() {
             json!({"wave": {"min": {"type": "minecraft:add", "inputs": [1, {"type": "minecraft:score"}]}}}),
             false,
         ),
+        // A missing false/default branch reads as zero. An unreadable provider
+        // inside a condition must not silently select a matching bound.
+        (
+            "this",
+            json!({"wave":{"min":{"type":"minecraft:conditional",
+            "condition":{"type":"minecraft:any_of","terms":[]},"on_true":9}}}),
+            true,
+        ),
+        (
+            "this",
+            json!({"wave":{"min":{"type":"minecraft:number_dispatcher","cases":[]}}}),
+            true,
+        ),
+        (
+            "this",
+            json!({"wave":{"type":"minecraft:conditional","on_true":3,"on_false":3,
+            "condition":{"type":"minecraft:inverted","term":{"type":"minecraft:int_value_check",
+                "value":{"type":"minecraft:score"},"test":0}}}}),
+            false,
+        ),
+        (
+            "this",
+            json!({"wave":{"type":"minecraft:number_dispatcher","default":3,"cases":[{
+            "value":3,"condition":{"type":"minecraft:all_of","terms":[{"type":"minecraft:float_value_check",
+                "value":1,"test":{"max":{"type":"minecraft:storage"}}}]}}]}}),
+            false,
+        ),
         // Nothing dealt the damage.
         ("attacker", json!({}), false),
     ] {

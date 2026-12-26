@@ -104,6 +104,50 @@ pub(super) enum PassengerSlot {
     Saved(Tag),
 }
 
+/// Keep the first vehicle in slot iteration order for each live rider. A tick
+/// can ask once per moving boat or cart. Any write (including a hook or a
+/// region transfer) invalidates the index before handing out the mutable map.
+#[derive(Default)]
+pub(super) struct PassengerSlots {
+    slots: HashMap<u32, Vec<PassengerSlot>>,
+    vehicles: std::sync::OnceLock<HashMap<u32, u32>>,
+}
+
+impl PassengerSlots {
+    fn vehicle(&self, rider: u32) -> Option<u32> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let vehicles = self.vehicles.get_or_init(|| {
+            let mut vehicles = HashMap::new();
+            for (&vehicle, seats) in &self.slots {
+                for seat in seats {
+                    if let PassengerSlot::Live(id) = seat {
+                        vehicles.entry(*id).or_insert(vehicle);
+                    }
+                }
+            }
+            vehicles
+        });
+        vehicles.get(&rider).copied()
+    }
+}
+
+impl std::ops::Deref for PassengerSlots {
+    type Target = HashMap<u32, Vec<PassengerSlot>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.slots
+    }
+}
+
+impl std::ops::DerefMut for PassengerSlots {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.vehicles.take();
+        &mut self.slots
+    }
+}
+
 /// An entity object retained by passenger links but refused level residency.
 /// Queries and tracking never visit this store; internal topology and saving do.
 /// Boats and minecarts can also be retained as refused transferred riders.
@@ -240,7 +284,7 @@ pub struct EntityMemory {
     /// Passengers that ride a vehicle, in load order: live entity IDs or unspawned tags.
     /// (`passenger_graph.rs`; mob riders also keep `extra.mount`, which stays authoritative
     /// for the mob objects above.)
-    pub(super) passenger_slots: HashMap<u32, Vec<PassengerSlot>>,
+    pub(super) passenger_slots: PassengerSlots,
     /// The level's entities indexed for the save that runs now (`save_index.rs`).
     pub(super) save_index: Option<Box<save_index::SaveIndex>>,
     /// Removed boat/cart objects are never part of level residency.

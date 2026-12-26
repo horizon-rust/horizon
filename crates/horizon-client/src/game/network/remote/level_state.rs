@@ -312,6 +312,7 @@ impl Game<'_> {
             self.clear_client_particles();
             if let Some(r) = self.remote.as_mut() {
                 r.entities.clear();
+                r.entity_uuids.clear();
                 r.glowing.clear();
                 r.general_entities.clear();
                 r.entity_mirror.clear();
