@@ -245,7 +245,7 @@ fn the_flag_that_trips_the_breaker_does_not_kick() {
         config.circuit_breaker.enabled = breaker;
         config.circuit_breaker.max_distinct_players = 1;
         hub.set_anticheat(config);
-        hub.anticheat_tick(20.0);
+        hub.anticheat.as_mut().unwrap().set_test_clock_ms(1_000.0);
         let mut events = Vec::new();
         for _ in 0..3 {
             hub.flag(0, Check::Combat, 5.0, "test", &mut events);
