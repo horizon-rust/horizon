@@ -36,6 +36,10 @@ pub struct ManifestUses {
     pub manifest_names: Vec<String>,
     /// Declared mixins, loops and internals from `horizon-mod.toml`.
     pub game_code: DeclaredGameCode,
+    /// Rust files named by the manifest or Cargo as code roots built in production.
+    pub production_roots: Vec<String>,
+    /// Whether the package metadata did not yield a complete set of production roots.
+    pub production_roots_unclear: bool,
 }
 
 /// What [`read_with_manifest`] found in a mod folder.
@@ -47,6 +51,8 @@ pub struct ModInput {
     pub manifest_names: Vec<String>,
     /// Declared mixins, loops and internals from `horizon-mod.toml`.
     pub game_code: DeclaredGameCode,
+    /// Rust files named by the manifest or Cargo as code roots built in production.
+    pub production_roots: Vec<String>,
 }
 
 /// Why a mod folder cannot be judged.
@@ -651,13 +657,28 @@ impl<'a> Walker<'a> {
 /// Removes source files reachable only through a cfg(test) module. Cargo does not compile those
 /// modules in a player build, so their API uses must not make a published mod look incompatible.
 /// If the module graph cannot be followed with certainty, every source is retained.
-fn without_cfg_test_modules(sources: Vec<(String, String)>) -> Vec<(String, String)> {
+fn without_cfg_test_modules(
+    sources: Vec<(String, String)>,
+    production_roots: &[String],
+    production_roots_unclear: bool,
+) -> Vec<(String, String)> {
+    if production_roots_unclear {
+        return sources;
+    }
     let files: BTreeMap<_, _> = sources.iter().cloned().collect();
-    let roots: Vec<_> = ["src/lib.rs", "src/main.rs"]
+    let mut roots: Vec<_> = ["src/lib.rs", "src/main.rs"]
         .into_iter()
         .filter(|root| files.contains_key(*root))
         .map(str::to_owned)
         .collect();
+    for root in production_roots {
+        if !files.contains_key(root) {
+            return sources;
+        }
+        if !roots.contains(root) {
+            roots.push(root.clone());
+        }
+    }
     if roots.is_empty() {
         return sources;
     }
@@ -692,16 +713,24 @@ pub fn read_with_manifest(
     dir: &Path,
     read_manifest: impl FnOnce(&Path) -> Result<ManifestUses, ReadError>,
 ) -> Result<ModInput, ReadError> {
-    let sources = without_cfg_test_modules(read_sources(dir)?);
+    let all_sources = read_sources(dir)?;
     let mut input = ModInput {
-        sources,
+        sources: all_sources,
         ..ModInput::default()
     };
     let manifest = dir.join("horizon-mod.toml");
     if manifest.is_file() {
         let parsed = read_manifest(&manifest)?;
+        input.sources = without_cfg_test_modules(
+            input.sources,
+            &parsed.production_roots,
+            parsed.production_roots_unclear,
+        );
         input.manifest_names = parsed.manifest_names;
         input.game_code = parsed.game_code;
+        input.production_roots = parsed.production_roots;
+    } else {
+        input.sources = without_cfg_test_modules(input.sources, &[], false);
     }
     Ok(input)
 }
@@ -859,7 +888,10 @@ mod tests {
                 "fn shared(value: mod_api::ScreenSlot) {}\n".into(),
             ),
         ];
-        assert_eq!(without_cfg_test_modules(sources.clone()), sources);
+        assert_eq!(
+            without_cfg_test_modules(sources.clone(), &[], false),
+            sources
+        );
     }
 
     #[test]
@@ -875,7 +907,10 @@ mod tests {
                 "fn shared(value: mod_api::ScreenSlot) {}\n".into(),
             ),
         ];
-        assert_eq!(without_cfg_test_modules(sources.clone()), sources);
+        assert_eq!(
+            without_cfg_test_modules(sources.clone(), &[], false),
+            sources
+        );
     }
 
     #[test]
@@ -953,6 +988,7 @@ mod tests {
             Ok(ManifestUses {
                 manifest_names: vec!["registries".into()],
                 game_code: DeclaredGameCode::default(),
+                ..ManifestUses::default()
             })
         })
         .unwrap();
