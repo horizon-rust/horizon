@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from tests.symlinks import symlink_or_skip
 from tools.server_bench import drain, engine_memory, parse_args, spread, spread_points, worker_utilization
 from tools.server_bench import (DONE, PERF, PUMPKIN_READY, RUN_RECORD, TICK_AVERAGE, TICK_PERCENTILES, finish_profile,
-                                pumpkin_config, report_line, start_profile, stopped_lines, work)
+                                pumpkin_config, report_line, start_profile, stopped_lines, tick_report, work)
 
 
 def run(server, bots, sent, new, waited=0.0, behaviour="mixed"):
@@ -72,6 +72,22 @@ class ServerBenchLogTests(unittest.TestCase):
     def test_pumpkin_is_up_once_it_listens(self):
         line = "16:39:19  INFO Server is now running. Connect using port: Java Edition: 127.0.0.1:39811"
         self.assertTrue(re.search(PUMPKIN_READY, line))
+
+
+class ServerBenchTickReportTests(unittest.TestCase):
+    def test_fast_global_ticks_do_not_supply_region_tps(self):
+        ticks = [{'average': 0.4, 'p50': 0.3, 'p95': 0.8, 'p99': 1.0}]
+        report = tick_report(ticks, regions_on=True)
+        self.assertNotIn('tps', report)
+        self.assertIn('global server thread', report['tps_unavailable_reason'])
+        self.assertEqual(report['mspt_scope'], 'global_server_thread')
+        self.assertEqual(report['mspt']['average'], 0.4)
+
+    def test_single_threaded_report_still_estimates_tps(self):
+        ticks = [{'average': 100.0, 'p50': 90.0, 'p95': 150.0, 'p99': 200.0}]
+        report = tick_report(ticks, regions_on=False)
+        self.assertEqual(report['tps'], 10.0)
+        self.assertNotIn('tps_unavailable_reason', report)
 
 
 # A configuration in the shape Pumpkin writes (made up here: the keys this tool sets).

@@ -256,6 +256,9 @@ Pairs with errors, incomplete populations, missing CPU or chunk samples, no meas
 unequal work under the benchmark's chunk rule carry an exclusion reason. Equal chunk rates alone do not
 guarantee equal simulation work. Check tick counts, deadlines and world load before interpreting CPU savings.
 
+- Runs with regions enabled omit `tps` and explain why in `tps_unavailable_reason`. The `mspt` and
+  `mspt_worst_p99` fields use `/tick query`, which measures the global server thread. The run marks
+  that scope as `mspt_scope: global_server_thread`. Use `region_windows` for region tick timings.
 - `cpu_ms_per_player_second` covers the whole server process tree per connected player per real second.
   `worker_cpu_ms_per_player_server_tick` covers only measured region workers, divided by the server ticks
   in those windows and the player count. It requires CPU samples for every reported region tick.
