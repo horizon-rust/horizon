@@ -35,12 +35,14 @@ try:
     from . import command_exec_corpus as corpus_module
     from .command_exec_groups import template_sources
     from . import seed_agent
+    from .command_exec_groups import equipment_drop_attacker
 except ImportError:
     import fast_bins
     import lab
     import seed_agent
     from integration_env import run_game
     import test_rust_parity as base
+    from command_exec_groups import equipment_drop_attacker
     import command_exec_corpus as corpus_module
     from command_exec_groups import template_sources
 
@@ -581,6 +583,9 @@ def main():
     def install_world_fixtures(world, saved_folder):
         if any(name == template_sources.GROUP for name, _ in groups):
             template_sources.install(world, jars['server'], saved_folder)
+        if any(name == equipment_drop_attacker.GROUP for name, _ in groups):
+            functions['equipment_drops:ready'] = 'return 1\n'
+            equipment_drop_attacker.install(world)
         if any(name == GROUP for name, _ in groups):
             functions['crossbow_test:ready'] = 'return 1\n'
             path = world / 'datapacks/command-selector-fixture/data/crossbow_test/enchantment/volley.json'
