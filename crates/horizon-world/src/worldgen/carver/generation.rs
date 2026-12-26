@@ -1,5 +1,8 @@
 //! Biome-selected neighboring carvers and their per-entry legacy seeds.
-use super::{CanyonCarver, CarverError, CaveCarver};
+use super::{
+    CanyonCarver, CarverError, CaveCarver,
+    path::{CarverPath, Recorder},
+};
 use crate::worldgen::{
     DecodeError, Object, anchor::WorldGenerationContext, density::identifier, required,
 };
@@ -144,73 +147,96 @@ impl<E: std::fmt::Display> std::fmt::Display for MaskGenerationError<E> {
 }
 impl<E: std::error::Error + 'static> std::error::Error for MaskGenerationError<E> {}
 
-/// Build the union mask from a 17×17 origin neighborhood, X then Z. The provider
-/// selects each origin's ordered biome carvers using its uncached biome resolver
-/// at the origin's minimum quart X/Z and quart Y=0. Repeated entries keep their
-/// individual ordinal seeds. The caller applies a successfully returned mask.
+/// The walks of the carvers that start in one chunk. They don't depend on the chunk they carve,
+/// so the up to 289 chunks around the origin can share them.
+#[derive(Default)]
+pub struct CarverPaths(Box<[CarverPath]>);
+impl CarverPaths {
+    /// The walks from `origin`, its biome's ordered `carvers` seeded by the chunk `seeded`
+    /// (`CoordinateMap::seed_chunk`). None when no carver starts there.
+    pub fn from_origin<E>(
+        world_seed: i64,
+        context: WorldGenerationContext,
+        origin: ChunkPos,
+        seeded: ChunkPos,
+        carvers: &[Arc<WorldCarver>],
+    ) -> Result<Option<Self>, MaskGenerationError<E>> {
+        if carvers.len() > 1024 {
+            return Err(MaskGenerationError::TooManyCarvers);
+        }
+        let mut paths = Vec::new();
+        for (index, carver) in carvers.iter().enumerate() {
+            let mut random = large_feature_random(world_seed.wrapping_add(index as i64), seeded);
+            if !carver.is_start_chunk(&mut random) {
+                continue;
+            }
+            let mut path = Recorder::default();
+            match &**carver {
+                WorldCarver::Cave(cave) => cave.walk(context, &mut random, origin, &mut path),
+                WorldCarver::Canyon(canyon) => canyon.walk(
+                    context,
+                    &mut random,
+                    origin,
+                    carved_y(context, false),
+                    &mut path,
+                ),
+            }
+            .map_err(|error| MaskGenerationError::Carver(error.widen()))?;
+            paths.extend(path.finish());
+        }
+        Ok((!paths.is_empty()).then(|| Self(paths.into())))
+    }
+}
+/// The lowest and highest Y carvers take.
+fn carved_y(context: WorldGenerationContext, upgrading: bool) -> [i32; 2] {
+    [
+        context.min_y.wrapping_add(1),
+        context
+            .min_y
+            .wrapping_add(context.height)
+            .wrapping_sub(1)
+            .wrapping_sub(if upgrading { 0 } else { 7 }),
+    ]
+}
+
+/// Build the union mask from a 17×17 origin neighborhood, X then Z. `paths` answers each
+/// origin's [`CarverPaths`]. The caller applies a successfully returned mask.
+pub fn carving_mask<E>(
+    target: ChunkPos,
+    context: WorldGenerationContext,
+    upgrading: bool,
+    mut paths: impl FnMut(ChunkPos) -> Result<Option<Arc<CarverPaths>>, MaskGenerationError<E>>,
+) -> Result<CarvingMask, MaskGenerationError<E>> {
+    let [min, max] = carved_y(context, upgrading);
+    let mut mask = CarvingMask::new(min, max).map_err(MaskGenerationError::Mask)?;
+    for dx in -8..=8 {
+        for dz in -8..=8 {
+            let origin = ChunkPos::new(target.x.wrapping_add(dx), target.z.wrapping_add(dz));
+            let Some(paths) = paths(origin)? else {
+                continue;
+            };
+            for path in &paths.0 {
+                path.carve(target, &mut mask)
+                    .map_err(MaskGenerationError::Carver)?;
+            }
+        }
+    }
+    Ok(mask)
+}
+/// [`carving_mask`] with every walk made anew. The provider selects each origin's ordered biome
+/// carvers using its uncached biome resolver at the origin's minimum quart X/Z and quart Y=0.
+/// Repeated entries keep their individual ordinal seeds.
 pub fn generate_carving_mask<'a, E>(
     world_seed: i64,
     target: ChunkPos,
     context: WorldGenerationContext,
     upgrading: bool,
-    carvers: impl FnMut(ChunkPos) -> Result<&'a [Arc<WorldCarver>], E>,
-) -> Result<CarvingMask, MaskGenerationError<E>> {
-    generate_carving_mask_seeded(world_seed, target, context, upgrading, carvers, &|origin| {
-        origin
-    })
-}
-/// [`generate_carving_mask`], each origin's carvers seeded by `seed_chunk(origin)`'s chunk
-/// (`CoordinateMap::seed_chunk`) while they carve from the origin itself.
-pub fn generate_carving_mask_seeded<'a, E>(
-    world_seed: i64,
-    target: ChunkPos,
-    context: WorldGenerationContext,
-    upgrading: bool,
     mut carvers: impl FnMut(ChunkPos) -> Result<&'a [Arc<WorldCarver>], E>,
-    seed_chunk: &dyn Fn(ChunkPos) -> ChunkPos,
 ) -> Result<CarvingMask, MaskGenerationError<E>> {
-    let min = context.min_y.wrapping_add(1);
-    let max = context
-        .min_y
-        .wrapping_add(context.height)
-        .wrapping_sub(1)
-        .wrapping_sub(if upgrading { 0 } else { 7 });
-    let mut mask = CarvingMask::new(min, max).map_err(MaskGenerationError::Mask)?;
-    // Each carver index `0..8` uses the same `(x_mul, z_mul, seed)` across all
-    // 289 origin chunks in the 17x17 neighborhood.
-    let mut cached_seeds: [Option<(i64, i64, i64)>; 8] = [None; 8];
-    for dx in -8..=8 {
-        for dz in -8..=8 {
-            let origin = ChunkPos::new(target.x.wrapping_add(dx), target.z.wrapping_add(dz));
-            let selected = carvers(origin).map_err(MaskGenerationError::Source)?;
-            if selected.len() > 1024 {
-                return Err(MaskGenerationError::TooManyCarvers);
-            }
-            let seeded = seed_chunk(origin);
-            for (index, carver) in selected.iter().enumerate() {
-                let mut random = if let Some(slot) = cached_seeds.get_mut(index) {
-                    let (mx, mz, seed) = *slot.get_or_insert_with(|| {
-                        let seed = world_seed.wrapping_add(index as i64);
-                        let mut rng = LegacyRandom::new(seed);
-                        (rng.next_long(), rng.next_long(), seed)
-                    });
-                    LegacyRandom::new(
-                        i64::from(seeded.x).wrapping_mul(mx)
-                            ^ i64::from(seeded.z).wrapping_mul(mz)
-                            ^ seed,
-                    )
-                } else {
-                    large_feature_random(world_seed.wrapping_add(index as i64), seeded)
-                };
-                if carver.is_start_chunk(&mut random) {
-                    carver
-                        .carve(context, &mut random, target, origin, &mut mask)
-                        .map_err(MaskGenerationError::Carver)?;
-                }
-            }
-        }
-    }
-    Ok(mask)
+    carving_mask(target, context, upgrading, |origin| {
+        let carvers = carvers(origin).map_err(MaskGenerationError::Source)?;
+        Ok(CarverPaths::from_origin(world_seed, context, origin, origin, carvers)?.map(Arc::new))
+    })
 }
 /// The legacy `WorldgenRandom.setLargeFeatureSeed` stream used by carving.
 pub fn large_feature_random(seed: i64, origin: ChunkPos) -> LegacyRandom {
@@ -262,11 +288,12 @@ mod tests {
             let west = ChunkPos::new(4, z);
             let carvers = |_| Ok::<_, ()>(caves.as_slice());
             let plain_east = generate_carving_mask(7, east, context, false, carvers).unwrap();
-            let seeded_west =
-                generate_carving_mask_seeded(7, west, context, false, carvers, &|o| {
-                    ChunkPos::new(o.x + 256, o.z)
-                })
-                .unwrap();
+            let seeded_west = carving_mask::<()>(west, context, false, |o| {
+                let seeded = ChunkPos::new(o.x + 256, o.z);
+                CarverPaths::from_origin(7, context, o, seeded, &caves)
+                    .map(|paths| paths.map(Arc::new))
+            })
+            .unwrap();
             let plain_west = generate_carving_mask(7, west, context, false, carvers).unwrap();
             assert_eq!(columns(&seeded_west), columns(&plain_east), "row {z}");
             if !plain_east.is_empty() {
@@ -329,7 +356,7 @@ mod tests {
             }
         }
 
-        // Exercise both the cached 0..8 path and the >= 8 fallback path in generate_carving_mask.
+        // The mask from kept walks is the one each carver carves by itself.
         let carver = Arc::new(WorldCarver::from_json(CAVE).unwrap());
         let list: Vec<_> = (0..10).map(|_| Arc::clone(&carver)).collect();
         let generation = WorldGenerationContext::new(0, 64, 32);
