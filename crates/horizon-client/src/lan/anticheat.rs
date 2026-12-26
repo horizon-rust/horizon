@@ -190,7 +190,8 @@ impl Anticheat {
             Box::new(recorder)
         });
         let exporter = Exporter::new(config.export.clone());
-        let cases = CaseStore::numbered_by_time(horizon_anticheat::unix_ms, exporter.last_case_id());
+        let cases =
+            CaseStore::numbered_by_time(horizon_anticheat::unix_ms, exporter.last_case_id());
         let anticheat = Self {
             recorder,
             config,
