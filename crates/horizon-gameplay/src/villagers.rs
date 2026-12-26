@@ -388,11 +388,7 @@ pub fn villager_pickups<L: VillagerLevel + ?Sized>(l: &mut L) {
     for i in 0..l.mobs().len() {
         let p = l.parts();
         let m = &p.mobs[i];
-        if m.species() != Species::Villager
-            || !m.alive()
-            || !m.can_pick_up_loot()
-            || !p.ticked.contains(&m.id)
-        {
+        if !villager_pickup_allowed(m, p.ticked.contains(&m.id)) {
             continue;
         }
         // `Mob.aiStep`: the item's box against the villager's grown by
@@ -457,6 +453,10 @@ pub fn villager_pickups<L: VillagerLevel + ?Sized>(l: &mut L) {
             }
         }
     }
+}
+
+fn villager_pickup_allowed(m: &Mob, ticked: bool) -> bool {
+    m.species() == Species::Villager && m.alive() && m.can_pick_up_loot() && ticked
 }
 
 fn apply_hurt_gossip(villager_mob: &mut Mob, hits: &[(Who, [i32; 4])]) -> usize {
@@ -814,5 +814,18 @@ mod tests {
         let second = std::mem::take(&mut villager::ext_mut(&mut villager_mob).pending_hurt_by);
         assert!(second.is_empty());
         assert_eq!(apply_hurt_gossip(&mut villager_mob, &[]), 0);
+    }
+
+    #[test]
+    fn villager_pickup_requires_can_pick_up_loot() {
+        let mut villager = Mob::new(
+            1,
+            test_mob_type("minecraft:villager", Species::Villager),
+            Vec3::ZERO,
+            0.0,
+        );
+        assert!(villager_pickup_allowed(&villager, true));
+        villager.extra.pick_up_loot = false;
+        assert!(!villager_pickup_allowed(&villager, true));
     }
 }
