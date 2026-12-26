@@ -80,7 +80,8 @@ class RustTests(unittest.TestCase):
         # the function (and its body) from the guards that read it.
         for signature in ("fn f<T: Foo<{ N < M }>>() { body(); }",
                           "fn f<const N: usize = { 1 << 2 }>() { body(); }",
-                          "fn f(x: [u8; 1 << 2]) { body(); }"):
+                          "fn f(x: [u8; 1 << 2]) { body(); }",
+                          "fn f(_: [u8; { let b = 2 > 1; b as usize }]) { body(); }"):
             with self.subTest(signature=signature):
                 found = {function.name: function for function in rust_tests.functions(signature)}
                 self.assertEqual(set(found), {"f"})

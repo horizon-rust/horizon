@@ -152,8 +152,9 @@ def functions(source, keep=frozenset()):
     found = []
     for match in FN.finditer(text):
         # The body starts at the first `{` after the signature; a `;` first means a declaration without one.
-        # Delimiters are matched as a stack: a `<`, `>` or `]` that has no opener is an operator in a const
-        # expression (`[u8; 1 << 2]`, `Foo<{ N < M }>`), not a delimiter, so it must not leave the stack stuck.
+        # Delimiters are matched as a stack: angle `<` and `>` close each other only when adjacent on
+        # the stack, so `<`, `<<` and `>` operators in const expressions (`1 << 2`, `2 > 1`) never hide
+        # the body or pop surrounding `(`, `[` or `{` groups.
         stack = []
         for brace in range(match.end(), len(text)):
             ch = text[brace]
@@ -163,10 +164,15 @@ def functions(source, keep=frozenset()):
                 break
             if ch in "(<[{":
                 stack.append(GROUP_END[ch])
-            elif ch in ")>]}":
-                while stack and stack[-1] != ch:
+            elif ch == ">":
+                # `>` is an operator unless an unclosed `<` is on top: never pop `(`/`[`/`{` frames.
+                if stack and stack[-1] == ">":
                     stack.pop()
-                if stack:
+            elif ch in ")]}":
+                # `)`, `]` or `}` closes its own group; any `<` inside that group was an operator.
+                while stack and stack[-1] == ">":
+                    stack.pop()
+                if stack and stack[-1] == ch:
                     stack.pop()
             elif ch == ";" and not stack:
                 brace = -1
