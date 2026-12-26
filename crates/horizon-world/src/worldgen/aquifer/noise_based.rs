@@ -141,6 +141,26 @@ struct FluidBand {
     grid: [i32; 3],
     uniform: Option<FluidStatus>,
     highest: i32,
+    /// Every block of the band from here up that isn't rock is air.
+    air_from: i32,
+}
+
+/// The band a block is in, by its lowest candidate cell's grid position.
+fn band_grid([x, y, z]: [i32; 3]) -> [i32; 3] {
+    [
+        x.wrapping_sub(5) >> 4,
+        y.wrapping_add(1).div_euclid(12),
+        z.wrapping_sub(5) >> 4,
+    ]
+}
+/// The lowest and highest block of a band.
+fn band_rows(grid: [i32; 3]) -> [i32; 2] {
+    let low = grid[1].wrapping_mul(12).wrapping_sub(1);
+    [low, low.wrapping_add(11)]
+}
+/// Where `fluid_bands` keeps a band.
+fn band_slot(grid: [i32; 3]) -> usize {
+    ((grid[1] as usize & 31) << 2) | ((grid[0] as usize & 1) << 1) | (grid[2] as usize & 1)
 }
 
 pub struct NoiseBasedAquifer<P, F, B> {
@@ -319,6 +339,15 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
     /// fluid update, so the caller reproduces that side effect.
     pub fn note_skipped(&mut self) {
         self.schedule = false;
+    }
+    /// The rows around `position` in its column where every non-positive density
+    /// is air, when it is air there for sure: found with the band the last
+    /// [`Self::compute_substance`] asked. Only for a picker whose fluid depends
+    /// on y alone ([`Self::air_above_y`]).
+    pub fn air_rows(&self, [x, y, z]: [i32; 3]) -> Option<[i32; 2]> {
+        let grid = band_grid([x, y, z]);
+        let band = (*self.fluid_bands.get(band_slot(grid))?)?;
+        (band.grid == grid && y >= band.air_from).then(|| [band.air_from, band_rows(grid)[1]])
     }
     /// The y above which a non-positive density is the global fluid's air. The
     /// vanilla fluid rules depend only on y; a picker that varies with x/z keeps
@@ -726,17 +755,11 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             self.schedule = false;
             return Ok(Some(self.blocks.lava()));
         }
-        let grid = [
-            x.wrapping_sub(5) >> 4,
-            y.wrapping_add(1).div_euclid(12),
-            z.wrapping_sub(5) >> 4,
-        ];
+        let grid = band_grid([x, y, z]);
         if !self.fluid_bands.is_empty() {
             // A chunk spans two anchors on each horizontal axis. Check the
             // full key as tall chunks can revisit a slot at a different Y.
-            let slot = ((grid[1] as usize & 31) << 2)
-                | ((grid[0] as usize & 1) << 1)
-                | (grid[2] as usize & 1);
+            let slot = band_slot(grid);
             let band = match self.fluid_bands[slot] {
                 Some(band) if band.grid == grid => band,
                 _ => {
@@ -795,6 +818,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
                     grid,
                     uniform: None,
                     highest: i32::MAX,
+                    air_from: i32::MAX,
                 };
             };
             if !(i32::MIN / 2..=i32::MAX / 2).contains(&status.level) {
@@ -802,6 +826,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
                     grid,
                     uniform: None,
                     highest: i32::MAX,
+                    air_from: i32::MAX,
                 };
             }
             highest = highest.max(status.level);
@@ -811,10 +836,26 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
                 uniform = None;
             }
         }
+        let [low, high] = band_rows(grid);
+        let air = |y: i32| {
+            // The global fluid, as `compute_substance` asks it before the band.
+            let global = (self.picker)
+                .compute([grid[0].wrapping_shl(4), y, grid[2].wrapping_shl(4)])
+                .at(y, self.blocks.air());
+            if y > self.skip_above_y {
+                return self.blocks.is_air(global);
+            }
+            !self.blocks.is_lava(global)
+                && (y.saturating_sub(5) >= highest
+                    || uniform
+                        .is_some_and(|fluid| fluid.at(y, self.blocks.air()) == self.blocks.air()))
+        };
+        let air_from = (low..=high).rev().take_while(|&y| air(y)).last();
         FluidBand {
             grid,
             uniform,
             highest,
+            air_from: air_from.unwrap_or(i32::MAX),
         }
     }
 
