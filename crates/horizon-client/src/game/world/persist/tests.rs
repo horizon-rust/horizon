@@ -646,6 +646,41 @@ fn only_mobs_and_boats_keep_a_leash_tag() {
 fn entity(kind: &str) -> Tag {
     Tag::compound([("id", Tag::String(kind.into()))])
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_saved_cured_villager_restores_pickup_ability() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        let saved = |uuid: [i32; 4], cured: bool| {
+            let gossips = if cured {
+                Tag::List(vec![Tag::compound([
+                    ("Type", Tag::String("major_positive".into())),
+                    ("Value", Tag::Int(20)),
+                    ("Target", Tag::IntArray(vec![1, 2, 3, 4])),
+                ])])
+            } else {
+                Tag::List(Vec::new())
+            };
+            Tag::compound([
+                ("id", Tag::String("minecraft:villager".into())),
+                ("UUID", Tag::IntArray(uuid.to_vec())),
+                ("CanPickUpLoot", Tag::Byte(0)),
+                ("Gossips", gossips),
+            ])
+        };
+        let cured = game.load_mob(saved([1, 2, 3, 4], true), None).unwrap();
+        let ordinary = game.load_mob(saved([1, 2, 3, 5], false), None).unwrap();
+        assert!(game.mobs.iter().find(|m| m.id == cured).unwrap().extra.pick_up_loot);
+        assert!(!game
+            .mobs
+            .iter()
+            .find(|m| m.id == ordinary)
+            .unwrap()
+            .extra
+            .pick_up_loot);
+    });
+}
+
 fn passengers(tag: &Tag) -> Vec<String> {
     match tag.get("Passengers") {
         Some(Tag::List(l)) => l.iter().filter_map(entity_nbt::kind).collect(),
