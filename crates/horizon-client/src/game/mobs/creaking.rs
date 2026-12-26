@@ -206,8 +206,9 @@ impl Game<'_> {
                     duration,
                 } => {
                     let options = ParticleOptions::trail(target, color, duration);
-                    self.particles.add(&options, at, [0.0; 3]);
-                    // `emitParticles` sends each with `overrideLimiter`: 512 blocks.
+                    // `emitParticles` sends each with `overrideLimiter` (512 blocks)
+                    // and `alwaysShow`, so this window's camera does not limit it.
+                    self.particles.add_with(&options, at, [0.0; 3], true, true);
                     self.lan_send_particles(QueuedParticle {
                         dimension: self.dim.id(),
                         options: options.into(),
