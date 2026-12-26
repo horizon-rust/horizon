@@ -298,6 +298,7 @@ fn a_sign_lets_its_editor_go_when_they_walk_away_or_leave() {
 /// With a chunk alias the sign is stored once, and its editor stands at any alias of the place:
 /// they keep the sign there, and lose it past the same distance.
 #[test]
+#[ignore = "daily"]
 fn a_sign_keeps_its_editor_at_another_alias() {
     let mut resources = None;
     let mut w = Edits::new(&[oak_sign()], &mut resources);
@@ -410,6 +411,25 @@ fn a_placed_sign_with_a_translated_line_opens_no_editor() {
         "the plain sign"
     );
     assert!(w.opened(A), "a plain placed sign opened no editor");
+}
+
+/// With a chunk alias the editor's screen stays open for a player at another alias of the sign,
+/// and closes past the same distance.
+#[test]
+#[ignore = "daily"]
+fn the_sign_editor_stays_open_at_another_alias() {
+    let mut resources = None;
+    let mut w = Edits::new(&[oak_sign()], &mut resources);
+    crate::game::block_entity_anims::repeat_every_4_chunks(&mut w.game.world);
+    let at = |x: f64| horizon_core::geometry::Vec3::new(x, 100.0, 4.5);
+    let player = horizon_client::motion::PlayerMotion::new(w.game.motion, at(64.0 + 6.5));
+    w.game.player = Some(player.unwrap());
+    w.game.open_sign_editor((SIGN[0], SIGN[1], SIGN[2]), true);
+    w.game.tick_sign_editor();
+    assert!(w.game.sign_edit.is_some(), "the editor closed at once");
+    w.game.player.as_mut().unwrap().position = at(64.0 + 16.5);
+    w.game.tick_sign_editor();
+    assert!(w.game.sign_edit.is_none(), "the editor stayed open");
 }
 
 /// The control tool's `close` on the sign editor closes the editor, which keeps the typed line,

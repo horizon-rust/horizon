@@ -2125,6 +2125,13 @@ impl Game<'_> {
                     let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32;
                     let time = self.world.game_time;
                     let source_uuid = self.vibration_uuid(who);
+                    // Kept in the sensor's stored frame, as `sculk_listen` keeps what it hears.
+                    let stored = self.world.block_entities.stored(key);
+                    let pos = [
+                        at[0] + f64::from(stored.0 - key.0),
+                        at[1],
+                        at[2] + f64::from(stored.2 - key.2),
+                    ];
                     if let Some(e) = self.sculk_entity(key) {
                         // forceScheduleVibration: no isValidVibration, so a
                         // wool item or a dampening entity is heard too.
@@ -2132,7 +2139,7 @@ impl Game<'_> {
                             Info {
                                 event: "minecraft:step",
                                 distance,
-                                pos: at,
+                                pos,
                                 source: Some(source),
                                 owner: None,
                                 source_uuid,
@@ -3903,6 +3910,67 @@ mod tests {
         })
         .unwrap();
         assert_eq!(heard(&mut game), Some("minecraft:step"));
+    }
+
+    /// The X of each particle packet the first of these guests was sent.
+    fn particles_from(
+        received: &[(u32, std::sync::mpsc::Receiver<horizon_client::lan::Out>)],
+    ) -> Vec<f64> {
+        use horizon_client::lan::Out;
+        use horizon_protocol::{buf::Reader, packets::play::Clientbound};
+        std::iter::from_fn(|| received[0].1.try_recv().ok())
+            .flat_map(|out| match out {
+                Out::Packet(body) => vec![body],
+                Out::Packets(bodies) => bodies,
+                _ => Vec::new(),
+            })
+            .filter_map(|body| {
+                let mut reader = Reader::new(&body);
+                let id = reader.varint().ok()?;
+                match Clientbound::decode(id, reader.rest()).ok()? {
+                    Clientbound::LevelParticles(p) => Some(p.pos[0]),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// With a chunk alias a sensor is stored once. Stood on at another alias it hears the step from
+    /// there: at full strength, and the particle starts at the feet of who stands on it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_sensor_stood_on_at_another_alias_hears_the_step_where_it_is() {
+        use horizon_core::geometry::Vec3;
+
+        for x in [64.0 + 3.5, -64.0 + 3.5] {
+            let mut resources = None;
+            let (mut game, received) =
+                crate::game::lan_mobs::view_tests::game_of(&mut resources, &[(2, "Guest", x)]);
+            crate::game::block_entity_anims::repeat_every_4_chunks(&mut game.world);
+            let at = Vec3::new(x, 99.5, 8.5);
+            game.player.as_mut().unwrap().position = at;
+            game.sculk_prepare();
+            let sensor = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:sculk_sensor")
+                .unwrap();
+            game.world.set(3, 99, 8, sensor).unwrap();
+            game.sculk_sync_index();
+            for (_, packets) in &received {
+                while packets.try_recv().is_ok() {}
+            }
+            game.sculk_stand_on(&[Standing::of(EventSource::Player, at)]);
+            for _ in 0..4 {
+                game.world.game_time += 1;
+                game.tick_sculk_block((3, 99, 8), true).unwrap();
+            }
+            let state = game.world.block(3, 99, 8);
+            assert_eq!(game.state_property(state, "power"), Some("15"));
+            game.lan_broadcast_effects();
+            assert_eq!(particles_from(&received), [x]);
+        }
     }
 
     #[test]

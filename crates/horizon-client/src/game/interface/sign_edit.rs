@@ -603,7 +603,11 @@ impl Game<'_> {
         let Some(edit) = &self.sign_edit else {
             return;
         };
-        let (x, y, z) = edit.pos;
+        // `edit.pos` is a stored position: measured at its alias nearest the player.
+        let (x, y, z) = match &self.player {
+            Some(p) => self.in_view(&[[p.position.x, p.position.z]], edit.pos),
+            None => edit.pos,
+        };
         // The integrated world player gets the `block_interaction_range`
         // hook's decision here. A remote client keeps the attribute reach
         // plus four: the hook is server-side (its loop context and mods are

@@ -793,6 +793,7 @@ fn a_piston_reports_the_states_it_affects() {
 /// A block event is queued at its stored position and runs at the alias nearest the players, where
 /// its sound and its packet are for them: a note block stored at x 3 plays at x 67.
 #[test]
+#[ignore = "daily"]
 fn a_block_event_runs_at_the_alias_nearest_the_players() {
     let mut w = world!();
     w.ticks

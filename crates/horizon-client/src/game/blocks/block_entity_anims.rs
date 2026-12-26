@@ -1389,13 +1389,14 @@ mod conduit_target_tests {
     }
 
     /// With a chunk alias the conduit is stored once, and its power reaches a player in the water
-    /// at any alias of the place.
+    /// at any alias of the place (128 blocks on: past the 96 the power reaches from the stored one).
     #[test]
+    #[ignore = "daily"]
     fn a_conduit_reaches_a_player_at_another_alias() {
         let mut resources = None;
         let mut game = game(&mut resources);
         repeat_every_4_chunks(&mut game.world);
-        let at = Vec3::new(64.0 + 4.5, 100.0, 8.5);
+        let at = Vec3::new(128.0 + 4.5, 100.0, 8.5);
         let mut player = horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap();
         player.fluids.was_touching_water = true;
         game.player = Some(player);
