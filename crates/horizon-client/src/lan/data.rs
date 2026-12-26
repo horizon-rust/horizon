@@ -984,7 +984,7 @@ impl SyncData {
         let builtin = with_custom_stats(
             Builtin::find(resources)
                 .and_then(|p| Builtin::load(&p).ok())
-                .ok_or("registries.json not found next to the resources")?,
+                .ok_or("registries.json is missing from prepared resources, run horizon-prepare --prepare")?,
         );
         let root: PathBuf = resources.join("data/minecraft");
         let mut registries = Vec::new();

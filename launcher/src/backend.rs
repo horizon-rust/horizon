@@ -1624,11 +1624,9 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     if read_json(&resources.join(RESOURCES_MANIFEST)).is_none() {
         return false;
     }
-    // Left by a damaged report, until a copy or a preparation puts a whole one there.
-    if resources.join(REPORT_DAMAGED).exists()
-        && !RUNTIME_REPORTS
-            .iter()
-            .all(|name| readable(&resources.join(name)))
+    if !RUNTIME_REPORTS
+        .iter()
+        .all(|name| readable(&resources.join(name)))
     {
         return false;
     }
@@ -8807,6 +8805,9 @@ pub fn {f}("
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(RESOURCES_MANIFEST), "{}").unwrap();
+        for name in RUNTIME_REPORTS {
+            fs::write(dir.join(name), "{}").unwrap();
+        }
         fs::write(dir.join("items.json"), "{}").unwrap();
         let version = dir.join("version-folder");
         let cache = Mutex::new(PreparedCache::default());
@@ -8878,6 +8879,9 @@ pub fn {f}("
         assert!(!prepared_at(&dir), "no manifest is not prepared");
 
         fs::write(dir.join(RESOURCES_MANIFEST), "{}").unwrap();
+        for name in RUNTIME_REPORTS {
+            fs::write(dir.join(name), "{}").unwrap();
+        }
         assert!(prepared_at(&dir));
 
         // A killed export left the biggest table empty: Play must prepare
@@ -8891,6 +8895,44 @@ pub fn {f}("
         fs::write(dir.join(RESOURCES_MANIFEST), "").unwrap();
         assert!(!prepared_at(&dir), "an empty manifest is not prepared");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ready_rejects_a_version_without_runtime_reports() {
+        const ROOT: &str = "READY_MISSING_RUNTIME_REPORTS_ROOT";
+        if std::env::var_os(ROOT).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            assert!(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--include-ignored",
+                        "--exact",
+                        "backend::tests::ready_rejects_a_version_without_runtime_reports",
+                    ])
+                    .env(ROOT, root.path())
+                    .env("HORIZON_LAUNCHER_HOME", root.path())
+                    .env("HORIZON_HOME", root.path().join("home"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        let tag = "nightly-missing-runtime-reports";
+        let version = version_dir(tag);
+        fs::create_dir_all(version.join(".local/horizon-client/26.4")).unwrap();
+        fs::write(version.join(COMPLETE), "").unwrap();
+        fs::write(
+            version.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4","server_sha1":"server"}}"#,
+        )
+        .unwrap();
+        fs::write(resources(tag).join(RESOURCES_MANIFEST), "{}").unwrap();
+        assert_eq!(
+            ready(tag),
+            Err(NotReady::Unprepared(tag.to_owned())),
+            "a manifest without registries.json or commands.json must be prepared again"
+        );
     }
 
     #[test]
@@ -8908,6 +8950,9 @@ pub fn {f}("
         assert!(!resources.join(FILE_NAME).exists());
 
         fs::write(resources.join(RESOURCES_MANIFEST), "{}").unwrap();
+        for name in RUNTIME_REPORTS {
+            fs::write(resources.join(name), "{}").unwrap();
+        }
         write_data_file(&resources).unwrap();
         let written = fs::read(resources.join(FILE_NAME)).unwrap();
         let held = b"{\"stick\":1}";
@@ -8951,6 +8996,9 @@ pub fn {f}("
                 &format!(".local/horizon-client/{minecraft}/{RESOURCES_MANIFEST}"),
                 &manifest.to_string(),
             );
+            for name in RUNTIME_REPORTS {
+                write(tag, &format!(".local/horizon-client/{minecraft}/{name}"), "{}");
+            }
             write(
                 tag,
                 &format!(".local/horizon-client/{minecraft}/worldgen/biomes.json"),
@@ -9075,6 +9123,9 @@ pub fn {f}("
                 &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
                 r#"{"schema": 7}"#,
             );
+            for name in RUNTIME_REPORTS {
+                write(tag, &format!(".local/horizon-client/26.3/{name}"), "{}");
+            }
             write(tag, ".local/horizon-client/26.3/facts.json", tag);
         };
         let facts = |tag: &str| {
@@ -9163,6 +9214,9 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
+        for name in RUNTIME_REPORTS {
+            write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
+        }
         write(
             "v1",
             ".local/horizon-client/26.3/worldgen/biomes.json",
@@ -9234,6 +9288,9 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
+        for name in RUNTIME_REPORTS {
+            write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
+        }
         write(
             "v1",
             ".local/horizon-client/26.3/worldgen/biomes.json",
@@ -9341,6 +9398,9 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
+        for name in RUNTIME_REPORTS {
+            write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
+        }
         write(
             "v1",
             ".local/horizon-client/26.3/worldgen/biomes.json",
@@ -9410,6 +9470,9 @@ pub fn {f}("
             &format!("{root}/{RESOURCES_MANIFEST}"),
             b"{\"schema\": 7}",
         );
+        for name in RUNTIME_REPORTS {
+            write("v1", &format!("{root}/{name}"), b"{}");
+        }
         write("v1", &format!("{root}/worldgen/biomes.json"), b"{}");
         write("v1", &format!("{root}/{sound}"), &texture);
         write("v1", &format!("{root}/{tag_file}"), b"[1]");

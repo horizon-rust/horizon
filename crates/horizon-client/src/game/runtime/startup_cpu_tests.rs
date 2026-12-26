@@ -25,7 +25,15 @@ fn a_folder_without_prepared_files_is_named_before_loading() {
     );
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("horizon-resources.json"), "{}").unwrap();
+    std::fs::write(root.join("registries.json"), "{}").unwrap();
+    std::fs::write(root.join("commands.json"), "{}").unwrap();
     assert_eq!(missing_resources(&root, None), None);
+
+    std::fs::remove_file(root.join("registries.json")).unwrap();
+    let missing_report = missing_resources(&root, None).expect("a missing report is reported");
+    assert!(missing_report.contains("registries.json is missing"), "{missing_report}");
+    assert!(missing_report.contains("horizon-prepare --prepare"), "{missing_report}");
+    std::fs::write(root.join("registries.json"), "{}").unwrap();
 
     // A killed export leaves an empty file behind; the error names it
     // instead of serde's "expected value at line 1 column 1".

@@ -8,6 +8,12 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+fn write_runtime_reports(resources: &Path) {
+    for name in ["registries.json", "commands.json"] {
+        fs::write(resources.join(name), "{}").unwrap();
+    }
+}
+
 /// A world the game has open is not read while it writes it, and the copy
 /// leaves the lock file out.
 #[test]
@@ -366,6 +372,7 @@ fn the_engine_finds_every_unit_it_leases_registered() {
     fs::write(version.join(crate::backend::CLIENT), "game").unwrap();
     fs::write(version.join(".installed"), "").unwrap();
     fs::write(prepared.join("horizon-resources.json"), "{}").unwrap();
+    write_runtime_reports(&prepared);
     let rt = runtime_root();
     set_up_in(&rt, &version, "v1", crate::browser::GAME).unwrap();
     let server = data.join("servers/survival");
@@ -463,6 +470,7 @@ fn a_server_whose_listing_fails_leaves_no_folder_behind() {
     fs::write(version.join(crate::backend::CLIENT), "game").unwrap();
     fs::write(version.join(".installed"), "").unwrap();
     fs::write(prepared.join("horizon-resources.json"), "{}").unwrap();
+    write_runtime_reports(&prepared);
     set_up_in(
         &runtime_root(),
         &version,
@@ -784,6 +792,7 @@ fn older_managed_runtime_is_ready_and_can_describe_its_start_command() {
             r#"{"fixture":"older"}"#,
         )
         .unwrap();
+        write_runtime_reports(folder);
     }
     write_research_lock(&release, game_version);
 
@@ -817,6 +826,7 @@ fn managed_preflight_refuses_a_runtime_switch_instead_of_wrong_version_prepare()
         fs::write(release.join(PROGRAM), "supervisor").unwrap();
         fs::write(release.join("horizon-engine"), "engine").unwrap();
         fs::write(files.join("horizon-resources.json"), version).unwrap();
+        write_runtime_reports(&files);
         write_research_lock(release, version);
     }
     let current = rt.join("current");
@@ -873,6 +883,7 @@ fn native_build_hosting_copies_base_resources_and_stays_ready_after_base_removal
         r#"{"from":"base"}"#,
     )
     .unwrap();
+    write_runtime_reports(&base.join(".local/horizon-client/26.3-pre-1"));
 
     fs::create_dir_all(&native).unwrap();
     fs::write(native.join(PROGRAM), "native-server").unwrap();
@@ -979,6 +990,7 @@ fn hosting_rejects_invalid_research_lock_version() {
         "{}",
     )
     .unwrap();
+    write_runtime_reports(&version.join(".local/horizon-client/26.3"));
 
     // Traversal version in research-lock.json
     write_research_lock(&version, "../escape");
@@ -1018,6 +1030,7 @@ fn hosting_refuses_to_refresh_a_runtime_set_up_for_another_minecraft_version() {
         "{}",
     )
     .unwrap();
+    write_runtime_reports(&current.join(".local/horizon-client/26.3"));
     write_research_lock(&current, "26.3");
     set_up_from_versions(&rt, &versions, "v0.3.3").unwrap();
     assert!(game_files_ready_in(&rt));
@@ -1030,6 +1043,7 @@ fn hosting_refuses_to_refresh_a_runtime_set_up_for_another_minecraft_version() {
         "{}",
     )
     .unwrap();
+    write_runtime_reports(&other.join(".local/horizon-client/26.3-pre-1"));
     write_research_lock(&other, "26.3-pre-1");
 
     let err = set_up_from_versions(&rt, &versions, "v0.4.0").unwrap_err();
