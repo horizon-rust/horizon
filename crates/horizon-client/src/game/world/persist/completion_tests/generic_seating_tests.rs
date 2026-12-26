@@ -104,3 +104,22 @@ fn generic_root_moves_specialized_vehicle_before_its_mob() {
         }
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_saved_cart_rider_uses_the_minecart_seat_height() {
+    with_game(|g| {
+        assert!(g.run_command(
+            r#"summon minecraft:minecart 4.5 300 4.5 {UUID:[I;161,26,3,1200],NoGravity:1b,Passengers:[{id:"minecraft:pig",UUID:[I;161,26,3,1201],NoAI:1b,NoGravity:1b}]}"#
+        ));
+        let cart = id(g, 1200).unwrap();
+        let saved = g.vehicle_tree_nbt(cart).expect("cart tree saves");
+        let Some(Tag::List(passengers)) = saved.get("Passengers") else {
+            panic!("the rider is saved under the cart");
+        };
+        let Some(Tag::List(pos)) = passengers[0].get("Pos") else {
+            panic!("the rider has a saved position");
+        };
+        assert_eq!(pos[1], Tag::Double(300.1875_f64.to_bits()));
+    });
+}
