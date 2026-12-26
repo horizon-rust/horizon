@@ -6880,7 +6880,7 @@ impl Hub {
                             record.used(sequence);
                         }
                     });
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // handleSetCarriedItem is the game's. For the prediction's record: a main-hand use
                 // stops on the client where the new slot holds another item, in the tick being
@@ -6919,13 +6919,13 @@ impl Hub {
                         }
                     });
                     events.push(HostEvent::Packet(conn, Box::new(S::UseItemOn(p))));
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // handleInteract is the game's too, like handleAttack above: a move queued
                 // behind it waits for the next tick.
                 S::Interact(p) => {
                     events.push(HostEvent::Packet(conn, Box::new(S::Interact(p))));
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // ContainerInput's codec (ByIdMap, OutOfBoundsStrategy.ZERO) reads an
                 // unknown click type as PICKUP.
