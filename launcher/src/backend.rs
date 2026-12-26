@@ -4329,7 +4329,8 @@ impl Logged {
                         }
                     }
                     Msg::Exit(_, result) => {
-                        *e.lock().unwrap_or_else(|e| e.into_inner()) = Some(result)
+                        *e.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(result.map_err(String::from))
                     }
                     _ => {}
                 }
@@ -5558,8 +5559,6 @@ pub enum Job {
 pub struct Running {
     pub child: Arc<Mutex<Child>>,
     pub stdin: Option<ChildStdin>,
-    /// Set before `Msg::Exit` when the game refused its folder leases (exit 78).
-    pub leases_refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub use crate::run_leases::control::startup_cleanup;
@@ -10440,7 +10439,6 @@ pub fn {f}("
             running: Running {
                 child: Arc::new(Mutex::new(child)),
                 stdin: None,
-                leases_refused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
             log: Arc::new(Mutex::new(std::collections::VecDeque::from([
                 "one".to_owned()
