@@ -390,6 +390,35 @@ fn check_restart(name: &'static str) {
 }
 
 #[test]
+fn final_drain_includes_a_producer_admitted_before_disarm() {
+    const NAME: &str = "t-late-publish";
+    on_registered_thread(NAME, || {
+        let session = start_session(HZ_1K, NAME);
+        let state = Arc::clone(&session.threads[0]);
+        let producer = state.producer().unwrap();
+        let stop = thread::spawn(move || {
+            let mut ticks = Vec::new();
+            session.stop(|_, record| {
+                if record.kind == Kind::Tick {
+                    ticks.push(record.value);
+                }
+            });
+            ticks
+        });
+        while state.producers.load(Acquire) & 1 != 0 {
+            thread::yield_now();
+        }
+        let ring = state.ring().unwrap();
+        let slot = ring.reserve(0).unwrap();
+        slot.write(TAG_TICK, 0, 17, Regs::default());
+        ring.publish(&slot);
+        drop(producer);
+        assert_eq!(stop.join().unwrap(), [17]);
+        check_restart(NAME);
+    });
+}
+
+#[test]
 fn final_drain_excludes_restart_until_return_or_unwind() {
     const NAME: &str = "t-final-drain";
     on_registered_thread(NAME, || {

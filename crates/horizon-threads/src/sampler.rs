@@ -295,7 +295,8 @@ struct ThreadState {
     exited: AtomicBool,
     /// Exclusive ring consumer, including setup and the final drain after disarming.
     claimed: AtomicBool,
-    armed: AtomicBool,
+    /// Low bit admits producers; each in-flight sample or tick holds two units.
+    producers: AtomicUsize,
     /// Bytes of stack each sample copies; 0 means the handler walks frame pointers instead.
     copy_bytes: AtomicUsize,
     busy: AtomicBool,
@@ -310,6 +311,14 @@ struct ThreadState {
     wall_timer: Mutex<Option<os::Timer>>,
     wall_period_ns: AtomicU64,
     wall_cpu_ns: AtomicU64,
+}
+
+struct Producer<'a>(&'a AtomicUsize);
+
+impl Drop for Producer<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(2, Release);
+    }
 }
 
 impl ThreadState {
@@ -330,12 +339,24 @@ impl ThreadState {
         Ok(self.ring().unwrap())
     }
 
+    fn producer(&self) -> Option<Producer<'_>> {
+        self.producers
+            .try_update(Acquire, Relaxed, |v| (v & 1 != 0).then_some(v + 2))
+            .ok()
+            .map(|_| Producer(&self.producers))
+    }
+
     fn disarm(&self) {
-        self.armed.store(false, Release);
+        // Closing admission and counting producers share one modification order.
+        // A handler that entered before disarm must publish before the final drain.
+        self.producers.fetch_and(!1, Acquire);
         for slot in [&self.timer, &self.wall_timer] {
             if let Some(timer) = slot.lock().unwrap().take() {
                 os::disarm(timer);
             }
+        }
+        while self.producers.load(Acquire) != 0 {
+            std::thread::yield_now();
         }
     }
 }
@@ -383,10 +404,10 @@ fn on_sample(regs: Regs, wall: bool) {
     let Some(state) = (unsafe { LOCAL.with(Cell::get).as_ref() }) else {
         return;
     };
-    let Some(ring) = state.ring() else { return };
-    if !state.armed.load(Acquire) {
+    let Some(_producer) = state.producer() else {
         return;
-    }
+    };
+    let Some(ring) = state.ring() else { return };
     let timed = state.seen.fetch_add(1, Relaxed) % TIME_EVERY == 0;
     let started = if timed || !wall {
         os::thread_cpu_ns()
@@ -455,9 +476,10 @@ pub fn tick_end(duration_ns: u64) {
     let Some(state) = (unsafe { LOCAL.with(Cell::get).as_ref() }) else {
         return;
     };
-    let Some(ring) = state.ring().filter(|_| state.armed.load(Acquire)) else {
+    let Some(_producer) = state.producer() else {
         return;
     };
+    let Some(ring) = state.ring() else { return };
     // The handler drops its sample, rather than interleave with ours, while busy is set.
     state.busy.store(true, Relaxed);
     compiler_fence(SeqCst);
@@ -580,7 +602,7 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
             counter.store(0, Relaxed);
         }
         state.copy_bytes.store(copy, Relaxed);
-        state.armed.store(true, Release);
+        state.producers.store(1, Release);
         *state.timer.lock().unwrap() = Some(os::arm(&state.target, config.hz)?);
         if config.wall {
             let period = 1_000_000_000 / u64::from(config.hz.max(1));
