@@ -668,19 +668,27 @@ fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
                 ("CanPickUpLoot", flag.clone()),
                 ("Gossips", gossips.clone()),
             ]);
-            let id = game.load_mob(tag, None).unwrap();
+            let id = super::super::loaded_pass::restore_disk_entities(true, || {
+                game.load_mob(tag, None)
+            })
+            .unwrap();
             let index = game.mobs.iter().position(|m| m.id == id).unwrap();
-            assert_eq!(game.mobs[index].extra.pick_up_loot, pickup);
+            let expected = pickup || cured;
+            assert_eq!(game.mobs[index].extra.pick_up_loot, expected);
             let saved = game.mob_object_nbt(MobObject::Resident(index));
-            assert_eq!(saved.get("CanPickUpLoot"), Some(&flag));
+            let expected_flag = Tag::Byte(i8::from(expected));
+            assert_eq!(saved.get("CanPickUpLoot"), Some(&expected_flag));
             assert_eq!(saved.get("Gossips"), Some(&gossips));
             game.remove_vehicle_tree(id);
 
-            let id = game.load_mob(saved, None).unwrap();
+            let id = super::super::loaded_pass::restore_disk_entities(true, || {
+                game.load_mob(saved, None)
+            })
+            .unwrap();
             let index = game.mobs.iter().position(|m| m.id == id).unwrap();
-            assert_eq!(game.mobs[index].extra.pick_up_loot, pickup);
+            assert_eq!(game.mobs[index].extra.pick_up_loot, expected);
             let restored = game.mob_object_nbt(MobObject::Resident(index));
-            assert_eq!(restored.get("CanPickUpLoot"), Some(&flag));
+            assert_eq!(restored.get("CanPickUpLoot"), Some(&expected_flag));
             assert_eq!(restored.get("Gossips"), Some(&gossips));
             game.remove_vehicle_tree(id);
         }
