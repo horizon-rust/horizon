@@ -1553,14 +1553,24 @@ impl Game<'_> {
         // touches the stand every tick, and a resting stand whose network
         // state was already sent would be marked dirty again and again.
         let mut effect_sync_id: Option<u32> = None;
-        let mut freezing_tick = false;
+        let freezing_tick = {
+            let a = &self.armor_stands[i];
+            let frozen = self
+                .persist
+                .raw
+                .get(&a.id)
+                .map_or(0, crate::game::boats::saved_ticks_frozen);
+            a.has_effect("minecraft:freezing")
+                && frozen < horizon_client::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE
+                && self.stand_can_freeze(a)
+        };
         {
             let a = &self.armor_stands[i];
             if (a.health > 0.0 && a.air_supply < 300)
                 || a.hurt_time > 0
                 || a.health <= 0.0
                 || a.effects_will_tick()
-                || a.has_effect("minecraft:freezing")
+                || freezing_tick
             {
                 // The max health a healing effect clamps to this tick:
                 // `LivingEntity.getMaxHealth()` off the stand's live map
@@ -1619,11 +1629,6 @@ impl Game<'_> {
                 };
                 // FreezingMobEffect applies before the duration counts down, even on
                 // its last tick. Remember that increment for the block walk below.
-                let a = &self.armor_stands[i];
-                freezing_tick =
-                    a.effects.iter().any(|e| {
-                        e.id == "minecraft:freezing" && (e.duration == -1 || e.duration > 0)
-                    }) && self.stand_can_freeze(a);
                 let a = &mut self.armor_stands[i];
                 // Air below the max refills by 4 a tick (`increaseAirSupply`), in
                 // water too: a stand is in `#can_breathe_under_water`, so it never
@@ -2075,7 +2080,7 @@ impl Game<'_> {
         }
         let a = &self.armor_stands[i];
         let id = a.id;
-        let frozen = self
+        let saved_frozen = self
             .persist
             .raw
             .get(&id)
@@ -2105,6 +2110,9 @@ impl Game<'_> {
         } else {
             frozen.wrapping_sub(2).max(0)
         };
+        if next == saved_frozen {
+            return false;
+        }
         let horizon_core::nbt::Tag::Compound(map) = self
             .persist
             .raw

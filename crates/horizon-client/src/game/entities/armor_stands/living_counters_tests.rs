@@ -229,6 +229,30 @@ fn a_stand_freezes_before_the_effect_expires_then_thaws() {
 
 #[test]
 #[ignore = "daily"]
+fn a_capped_stand_resting_with_endless_freezing_wakes_when_cleared() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    assert!(game.run_command(
+        r#"summon armor_stand 8.5 200 8.5 {NoGravity:1b,TicksFrozen:140,active_effects:[{id:"minecraft:freezing",duration:-1}]}"#
+    ));
+    let initial = saved_tag(&game, 0);
+    for _ in 0..100 {
+        game.tick_armor_stands().unwrap();
+    }
+    assert_eq!(saved_tag(&game, 0), initial);
+    assert!(game.armor_stands[0].rest.is_some());
+    assert!(
+        game.run_command("effect clear @e[type=minecraft:armor_stand,limit=1] minecraft:freezing")
+    );
+    game.tick_armor_stands().unwrap();
+    assert_eq!(
+        crate::game::boats::saved_ticks_frozen(&saved_tag(&game, 0)),
+        138
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn a_stand_thaws_when_its_type_becomes_immune_to_freezing() {
     let mut resources = None;
     let mut game = game(&mut resources);
