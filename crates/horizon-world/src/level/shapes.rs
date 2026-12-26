@@ -52,6 +52,27 @@ impl Behaviours {
             |class: &Class| matches!(class, Class::Block | Class::Air | Class::RotatedPillar);
         data.chain.iter().all(plain) && !data.declared_waterlogged
     }
+    /// Whether a shape update of the dry leaves `state` next to `neighbour` schedules their tick,
+    /// all it does outside a mod's hooks. None for another block, or leaves with water.
+    pub fn leaves_ask_tick(&self, state: BlockStateId, neighbour: BlockStateId) -> Option<bool> {
+        let data = self.data(state);
+        let leaves = data.chain.first() == Some(&Class::Leaves)
+            && !data.declared_waterlogged
+            && !self.is_waterlogged(state);
+        leaves.then(|| {
+            self.table.int(state, self.props.distance) != self.leaf_distance_at(neighbour) + 1
+        })
+    }
+    /// `LeavesBlock.getDistanceAt`.
+    fn leaf_distance_at(&self, state: BlockStateId) -> i32 {
+        if self.in_set(state, &self.tags.prevents_nearby_leaf_decay) {
+            0
+        } else if self.table.has(state, self.props.distance) {
+            self.table.int(state, self.props.distance)
+        } else {
+            7
+        }
+    }
 }
 
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {
@@ -1227,14 +1248,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     /// `LeavesBlock.getDistanceAt`.
     pub(crate) fn leaf_distance_at(&self, state: BlockStateId) -> i32 {
-        let b = self.b;
-        if b.in_set(state, &b.tags.prevents_nearby_leaf_decay) {
-            0
-        } else if b.table.has(state, b.props.distance) {
-            b.table.int(state, b.props.distance)
-        } else {
-            7
-        }
+        self.b.leaf_distance_at(state)
     }
     /// `ConcretePowderBlock.touchesLiquid`.
     pub(crate) fn concrete_touches_liquid(&self, pos: BlockPos) -> bool {

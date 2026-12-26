@@ -643,6 +643,7 @@ impl SurfaceVariants {
         &self.fills[index]
     }
     /// The inclusive y bounds of `band`.
+    #[inline]
     pub fn band_bounds(&self, band: usize) -> [i32; 2] {
         let low = if band == 0 {
             i32::MIN

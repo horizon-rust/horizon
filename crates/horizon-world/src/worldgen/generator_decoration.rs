@@ -904,6 +904,29 @@ impl World<'_> {
         );
         (updated, ticks.capture.take().unwrap_or_default())
     }
+    /// `state` at `pos` after a shape update against `neighbor`, with the ticks it asked for
+    /// scheduled. Most blocks around a tree are ones that keep their shape, or its leaves.
+    fn updated_shape(
+        &mut self,
+        behaviours: &crate::level::Behaviours,
+        (state, pos): (BlockStateId, [i32; 3]),
+        direction: Direction,
+        (neighbor, neighbor_pos): (BlockStateId, [i32; 3]),
+    ) -> Result<BlockStateId, PlacementQueryError> {
+        if behaviours.keeps_shape(state) {
+            return Ok(state);
+        }
+        if let Some(ticks) = behaviours.leaves_ask_tick(state, neighbor) {
+            if ticks {
+                self.schedule_block_tick(pos, state, 1)?;
+            }
+            return Ok(state);
+        }
+        let (updated, ticks) =
+            self.shape_update(behaviours, state, pos, direction, neighbor_pos, neighbor);
+        self.schedule_captured(behaviours, ticks)?;
+        Ok(updated)
+    }
     /// Schedule ticks a shape update requested in the region's proto chunks.
     fn schedule_captured(
         &mut self,
@@ -1460,35 +1483,22 @@ impl PlacementContext for World<'_> {
         let neighbor_pos = [position[0] + n[0], position[1] + n[1], position[2] + n[2]];
         let state = self.region.block(position).map_err(query)?;
         let neighbor = self.region.block(neighbor_pos).map_err(query)?;
-        let mut new_state = state;
-        if !behaviours.keeps_shape(state) {
-            let ticks;
-            (new_state, ticks) = self.shape_update(
-                behaviours,
-                state,
-                position,
-                direction,
-                neighbor_pos,
-                neighbor,
-            );
-            self.schedule_captured(behaviours, ticks)?;
-        }
+        let new_state = self.updated_shape(
+            behaviours,
+            (state, position),
+            direction,
+            (neighbor, neighbor_pos),
+        )?;
         if new_state != state {
             self.set_block(position, new_state, flags & !1)
                 .map_err(query)?;
         }
-        if behaviours.keeps_shape(neighbor) {
-            return Ok(());
-        }
-        let (new_neighbor, ticks) = self.shape_update(
+        let new_neighbor = self.updated_shape(
             behaviours,
-            neighbor,
-            neighbor_pos,
+            (neighbor, neighbor_pos),
             direction.opposite(),
-            position,
-            new_state,
-        );
-        self.schedule_captured(behaviours, ticks)?;
+            (new_state, position),
+        )?;
         if new_neighbor != neighbor {
             self.set_block(neighbor_pos, new_neighbor, flags & !1)
                 .map_err(query)?;

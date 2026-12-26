@@ -15,7 +15,7 @@ use super::{
         NoiseBasedAquifer, RegistryAquiferBlockStates,
     },
     biome::BiomeId,
-    biome_chunk::{BiomeChunk, BiomeRegionError, BlockBiomeChunk, bake_block_biomes},
+    biome_chunk::{BiomeChunk, BiomeRegionError, BlockBiomeChunk, bake_biome_columns},
     biome_chunks::BiomeChunks,
     biome_source::{BiomeSourceCatalog, ResolvedBiomeSource, regions::RegionLayout},
     biome_temperature::{BiomeTemperature, BiomeTemperatureSettings, Precipitation},
@@ -1395,26 +1395,22 @@ where
                 Some(chunk) => chunk,
                 None => self.biome_chunk(worker, around(i as i32))?,
             };
-            let mut section = 0;
             let mut last = None;
-            while let Some(biomes) = chunk.section(section) {
-                for &id in biomes {
-                    if last == Some(id) {
-                        continue;
-                    }
-                    last = Some(id);
-                    let word = id.0 as usize / 64;
-                    if let Some(bits) = seen.get_mut(word) {
-                        *bits |= 1 << (id.0 % 64);
-                    } else {
-                        let spill_word = word - seen.len();
-                        if seen_spill.len() <= spill_word {
-                            seen_spill.resize(spill_word + 1, 0);
-                        }
-                        seen_spill[spill_word] |= 1 << (id.0 % 64);
-                    }
+            for &id in chunk.distinct_sections().iter().flatten() {
+                if last == Some(id) {
+                    continue;
                 }
-                section += 1;
+                last = Some(id);
+                let word = id.0 as usize / 64;
+                if let Some(bits) = seen.get_mut(word) {
+                    *bits |= 1 << (id.0 % 64);
+                } else {
+                    let spill_word = word - seen.len();
+                    if seen_spill.len() <= spill_word {
+                        seen_spill.resize(spill_word + 1, 0);
+                    }
+                    seen_spill[spill_word] |= 1 << (id.0 % 64);
+                }
             }
             neighbors_opt[i] = Some(chunk);
         }
@@ -1428,12 +1424,15 @@ where
         let neighbors = neighbors_opt.map(Option::unwrap);
         let center = Arc::clone(&neighbors[4]);
         let biomes = SurfaceBiomeRegion::new(pos, neighbors, self.zoom).map_err(stage("biomes"))?;
-        let baked_biomes = bake_block_biomes(
+        let baked_biomes = bake_biome_columns(
             pos,
             self.settings.level_min_y,
             self.settings.level_height,
             obfuscate_seed(self.seed),
-            |quart| biomes.noise_biome(quart).unwrap_or(BiomeId(0)),
+            |[x, z], bottom, count, out| match biomes.chunk(ChunkPos::new(x >> 2, z >> 2)) {
+                Some(chunk) => chunk.extend_column([x, z], bottom, count, out),
+                None => out.extend((0..count).map(|_| BiomeId(0))),
+            },
         )
         .map_err(stage("biomes"))?;
         let baked_biomes = Arc::new(baked_biomes);
@@ -1583,7 +1582,7 @@ where
         worker.timings.noise += lap(&mut clock);
         let mut aquifer: Box<dyn TerrainAquifer> = match &self.aquifer {
             Some(samplers) => Box::new(
-                NoiseBasedAquifer::new(
+                NoiseBasedAquifer::sharing(
                     AquiferSamplers::new(samplers.clone()),
                     self.picker,
                     self.root
@@ -1592,10 +1591,10 @@ where
                     RegistryAquiferBlockStates::new(data.registry).map_err(stage("aquifer"))?,
                     volume,
                     context,
+                    shares_surfaces.then(|| self.surface_levels.clone()),
                 )
                 .map_err(stage("aquifer"))?
-                .for_terrain()
-                .share_surfaces(shares_surfaces.then(|| self.surface_levels.clone())),
+                .for_terrain(),
             ),
             None => Box::new(DisabledAquifer::new(
                 self.picker,
