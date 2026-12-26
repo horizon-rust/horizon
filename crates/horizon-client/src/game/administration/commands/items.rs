@@ -597,7 +597,10 @@ impl Game<'_> {
             Slot::Dragon(id, i) => self.dragon.get(*id)?.equipment.get(*i).cloned(),
             Slot::Frame(id) => self.item_frames.iter().find(|f| f.id == *id)?.item.clone(),
             Slot::Display(id) => {
-                horizon_client::save::item_from_nbt(self.persist.raw.get(id)?.get("item")?)
+                let item = self.persist.raw.get(id)?.get("item")?;
+                horizon_client::lan::provenance::maybe_disk_codec(self.provenance_on(), || {
+                    horizon_client::save::item_from_nbt(item)
+                })
             }
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| slots.get(*i).cloned().flatten())
@@ -1176,7 +1179,12 @@ impl Game<'_> {
                 };
                 match stack {
                     Some(stack) => {
-                        saved.insert("item".into(), horizon_client::save::item_to_nbt(&stack));
+                        // The stack keeps its id here; `write_display_nbt` leaves it out of `/data get`.
+                        let item = horizon_client::lan::provenance::maybe_disk_codec(
+                            stack.stack_id.is_tracked(),
+                            || horizon_client::save::item_to_nbt(&stack),
+                        );
+                        saved.insert("item".into(), item);
                     }
                     None => {
                         saved.remove(&"item".into());
