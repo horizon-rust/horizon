@@ -157,6 +157,15 @@ impl Builtin {
         ];
         candidates.into_iter().find(|p| p.is_file())
     }
+
+    /// Find the built-in registry report or explain how to repair the prepared resources.
+    pub fn require(resources: &Path) -> Result<std::path::PathBuf> {
+        Self::find(resources).ok_or_else(|| {
+            Error::new(
+                "registries.json is missing from prepared resources. Prepare again in the launcher, then try again.",
+            )
+        })
+    }
 }
 
 /// Registries synchronized during configuration, in arrival order.

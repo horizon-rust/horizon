@@ -847,14 +847,15 @@ pub(super) fn damaged_prepared(root: &std::path::Path) -> Option<String> {
     if serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
         return Some("horizon-resources.json is not valid JSON".into());
     }
-    for name in ["registries.json", "commands.json"] {
-        if !root.join(name).is_file() {
-            return Some(format!("{name} is missing"));
-        }
+    if !root.join("registries.json").is_file() {
+        return Some("registries.json is missing".into());
     }
     for entry in std::fs::read_dir(root).ok()?.flatten() {
         let path = entry.path();
         if path.extension() != Some(std::ffi::OsStr::new("json")) {
+            continue;
+        }
+        if path.file_name() == Some(std::ffi::OsStr::new("commands.json")) {
             continue;
         }
         if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == 0) {

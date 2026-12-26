@@ -1624,7 +1624,7 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     if read_json(&resources.join(RESOURCES_MANIFEST)).is_none() {
         return false;
     }
-    if !RUNTIME_REPORTS
+    if !REQUIRED_RUNTIME_REPORTS
         .iter()
         .all(|name| readable(&resources.join(name)))
     {
@@ -1636,6 +1636,7 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     entries.flatten().all(|entry| {
         let path = entry.path();
         path.extension() != Some(std::ffi::OsStr::new("json"))
+            || path.file_name() == Some(std::ffi::OsStr::new("commands.json"))
             || fs::metadata(&path).is_ok_and(|meta| meta.len() > 0)
     })
 }
@@ -2211,6 +2212,9 @@ fn reuse_prepared_in(versions: &Path) -> Vec<(String, String)> {
 /// The data generator reports the game reads at run time: the built-in registries' network ids
 /// (without them no server can be joined or hosted) and the command tree.
 const RUNTIME_REPORTS: [&str; 2] = ["registries.json", "commands.json"];
+/// Only the registry report is required for game startup. The command report is optional and is
+/// repaired when a matching source is available.
+const REQUIRED_RUNTIME_REPORTS: [&str; 1] = ["registries.json"];
 
 /// Left in resources a damaged report was removed from (`prepared_at`).
 const REPORT_DAMAGED: &str = "horizon-report-damaged";
@@ -8805,7 +8809,7 @@ pub fn {f}("
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(RESOURCES_MANIFEST), "{}").unwrap();
-        for name in RUNTIME_REPORTS {
+        for name in REQUIRED_RUNTIME_REPORTS {
             fs::write(dir.join(name), "{}").unwrap();
         }
         fs::write(dir.join("items.json"), "{}").unwrap();
@@ -8879,7 +8883,7 @@ pub fn {f}("
         assert!(!prepared_at(&dir), "no manifest is not prepared");
 
         fs::write(dir.join(RESOURCES_MANIFEST), "{}").unwrap();
-        for name in RUNTIME_REPORTS {
+        for name in REQUIRED_RUNTIME_REPORTS {
             fs::write(dir.join(name), "{}").unwrap();
         }
         assert!(prepared_at(&dir));
@@ -8931,7 +8935,7 @@ pub fn {f}("
         assert_eq!(
             ready(tag),
             Err(NotReady::Unprepared(tag.to_owned())),
-            "a manifest without registries.json or commands.json must be prepared again"
+            "a manifest without registries.json must be prepared again"
         );
     }
 
@@ -8950,7 +8954,7 @@ pub fn {f}("
         assert!(!resources.join(FILE_NAME).exists());
 
         fs::write(resources.join(RESOURCES_MANIFEST), "{}").unwrap();
-        for name in RUNTIME_REPORTS {
+        for name in REQUIRED_RUNTIME_REPORTS {
             fs::write(resources.join(name), "{}").unwrap();
         }
         write_data_file(&resources).unwrap();
@@ -8996,7 +9000,7 @@ pub fn {f}("
                 &format!(".local/horizon-client/{minecraft}/{RESOURCES_MANIFEST}"),
                 &manifest.to_string(),
             );
-            for name in RUNTIME_REPORTS {
+            for name in REQUIRED_RUNTIME_REPORTS {
                 write(tag, &format!(".local/horizon-client/{minecraft}/{name}"), "{}");
             }
             write(
@@ -9123,7 +9127,7 @@ pub fn {f}("
                 &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
                 r#"{"schema": 7}"#,
             );
-            for name in RUNTIME_REPORTS {
+            for name in REQUIRED_RUNTIME_REPORTS {
                 write(tag, &format!(".local/horizon-client/26.3/{name}"), "{}");
             }
             write(tag, ".local/horizon-client/26.3/facts.json", tag);
@@ -9214,7 +9218,7 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
-        for name in RUNTIME_REPORTS {
+        for name in REQUIRED_RUNTIME_REPORTS {
             write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
         }
         write(
@@ -9288,7 +9292,7 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
-        for name in RUNTIME_REPORTS {
+        for name in REQUIRED_RUNTIME_REPORTS {
             write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
         }
         write(
@@ -9398,7 +9402,7 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
-        for name in RUNTIME_REPORTS {
+        for name in REQUIRED_RUNTIME_REPORTS {
             write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
         }
         write(
@@ -9470,7 +9474,7 @@ pub fn {f}("
             &format!("{root}/{RESOURCES_MANIFEST}"),
             b"{\"schema\": 7}",
         );
-        for name in RUNTIME_REPORTS {
+        for name in REQUIRED_RUNTIME_REPORTS {
             write("v1", &format!("{root}/{name}"), b"{}");
         }
         write("v1", &format!("{root}/worldgen/biomes.json"), b"{}");
