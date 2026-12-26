@@ -645,12 +645,20 @@ impl Game<'_> {
             Target::Mob(id) => {
                 horizon_client::mobs::riders::link(&mut self.mobs, id, vehicle_id);
                 self.seat_mob(id);
-                // Keep the command's forced mount order with object-backed riders.
-                self.persist
-                    .passenger_slots
-                    .entry(vehicle_id)
-                    .or_default()
-                    .push(crate::game::persist::PassengerSlot::Live(id));
+                // Keep automatic and command mounts in their boarding order. The
+                // live links contain riders that have no saved slot yet.
+                let live = self.ordered_live_passengers(vehicle_id);
+                let slots = self.persist.passenger_slots.entry(vehicle_id).or_default();
+                let mut seen = std::collections::HashSet::new();
+                for rider in live {
+                    if seen.insert(rider)
+                        && !slots.iter().any(
+                            |slot| matches!(slot, crate::game::persist::PassengerSlot::Live(id) if *id == rider),
+                        )
+                    {
+                        slots.push(crate::game::persist::PassengerSlot::Live(rider));
+                    }
+                }
                 // `Mob.startRiding`: `dropLeash()`, before the rider is seated.
                 self.break_leash(id, true, false);
             }

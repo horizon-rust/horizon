@@ -420,6 +420,7 @@ impl Game<'_> {
             true
         });
         riders.sort_by_key(|id| depths[id]);
+        let mut moved = std::collections::HashSet::new();
         let index: std::collections::HashMap<u32, usize> = self
             .mobs
             .iter()
@@ -432,9 +433,12 @@ impl Game<'_> {
                 continue;
             };
             if let Some(&i) = index.get(&id) {
-                // Parents have already moved, including non-mob vehicles of
-                // mobs. Reuse the real mob attachment and specialized seats.
-                self.position_saved_mob_rider(i, &index);
+                // Parents that this pass moved need the specialized seat update. A rider
+                // mounted during the live pass is already seated, so repeating it would
+                // apply boat rotation twice.
+                let parent_moved = moved.contains(&parent);
+                self.position_saved_mob_rider(i, &index, parent_moved);
+                moved.insert(id);
                 continue;
             }
             let Some(target) = self.level_entity(id as i32) else {
@@ -450,6 +454,7 @@ impl Game<'_> {
                     target,
                     horizon_core::geometry::Vec3::new(at.x, at.y, at.z),
                 );
+                moved.insert(id);
             }
         }
     }
