@@ -99,6 +99,22 @@ fn translucent_layer(m: &Mob, layer: &Layer) -> bool {
         || layer.texture.starts_with("entity/horse/horse_markings")
 }
 
+/// The transform an `EquipmentLayerRenderer` layer draws under: `RenderTypes.armorCutoutNoCull`
+/// and `armorTrim` are `LayeringTransform.VIEW_OFFSET_Z_LAYERING`, which in the world
+/// (`ProjectionType.PERSPECTIVE`) scales by 4095/4096 about the camera, `base`'s origin. The
+/// horse armour's body is no larger than the horse's own (both inflated 0.05), so without it
+/// the markings, drawn after every opaque layer with improved transparency on, tie with the
+/// armour and cover it. A screen's preview keeps its transform: its origin is the mob's feet,
+/// and its quads are drawn in layer order.
+fn layer_base(layer: &Layer, base: glam::Mat4) -> glam::Mat4 {
+    let equipment = layer.worn.is_some() || layer.texture.starts_with("entity/equipment/");
+    if equipment && !super::cem_anim::drawing_in_gui() {
+        glam::Mat4::from_scale(glam::Vec3::splat(1.0 - 1.0 / 4096.0)) * base
+    } else {
+        base
+    }
+}
+
 /// Whether a layer is the eyes render type's (`RenderTypes.eyes`: full bright, no
 /// normal, at `EYES_TIER`) on a mob whose other draws are plain: spiders',
 /// endermen's, phantoms', the creaking's and the copper golem's. The GPU path
@@ -3732,6 +3748,7 @@ fn render_visible_with_packs(
             only_painted_by(part, &layer_painters, None, active_poses, sp);
             &*sp
         };
+        let base = layer_base(layer, base);
         let start = out.len();
         let first_job = skin.as_deref().map(|skin| skin.frame.jobs.len());
         put(
@@ -7241,6 +7258,81 @@ mod texture_table_tests {
             [("nautilus_armor#main", "entity/equipment/nautilus_body/gold")]
         );
         assert!(super::layers(&nautilus, 0.0, &super::WornArmor::default()).is_empty());
+    }
+
+    /// horizon-rust/horizon#29147: the horse armour's body is the horse's own box, so it has to
+    /// draw nearer to the camera than the markings (`VIEW_OFFSET_Z_LAYERING`), which blend in
+    /// after it with improved transparency on. A screen's preview draws in layer order and has
+    /// no camera to move toward.
+    #[test]
+    fn horse_armour_draws_in_front_of_the_markings() {
+        let face = serde_json::json!({"children": {"body": {"polygons": [
+            [[-5.0, 3.0, -17.0, 0.0, 0.0], [5.0, 3.0, -17.0, 1.0, 0.0],
+             [5.0, 13.0, -17.0, 1.0, 1.0], [-5.0, 13.0, -17.0, 0.0, 1.0]]]}}});
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.id = "minecraft:horse".into();
+        kind.species = Species::Horse;
+        kind.model = Arc::new(Part::parse("root", &face));
+        for layer in ["horse#main", "horse#saddle", "horse_armor#main"] {
+            kind.layers.insert(layer.into(), kind.model.clone());
+        }
+        let mut horse = Mob::new(
+            1,
+            Arc::new(kind),
+            horizon_core::geometry::Vec3::new(3.0, 64.0, -5.0),
+            30.0,
+        );
+        // White dots, a saddle and leather armour: a dyed base and its overlay.
+        horse.extra.variant2 = 3;
+        horse.extra.set_saddled(true);
+        let leather = [
+            (
+                "entity/equipment/horse_body/leather".to_owned(),
+                Some(0x00FF_FFFF),
+            ),
+            (
+                "entity/equipment/horse_body/leather_overlay".to_owned(),
+                None,
+            ),
+        ];
+        let worn = super::WornArmor {
+            body: Some(&leather[..]),
+            ..Default::default()
+        };
+        let data = super::empty_mob_data();
+        let draw = || {
+            let mut out = Vec::new();
+            super::render_with(
+                &horse,
+                1.0,
+                glam::DVec3::new(0.0, 65.6, 0.0),
+                &|_| Some([0.0, 0.0, 1.0, 1.0]),
+                0xF0_00F0,
+                &data,
+                &worn,
+                &[],
+                &mut out,
+            );
+            // The body, the markings, the saddle and the armour's two layers.
+            assert_eq!(out.len(), 5 * 4);
+            out.chunks(4)
+                .map(|quad| std::array::from_fn::<_, 4, _>(|i| glam::Vec3::from_array(quad[i].pos)))
+                .collect::<Vec<_>>()
+        };
+        let world = draw();
+        assert_eq!(world[0], world[1], "the markings lie on the body");
+        for layer in &world[2..] {
+            for (equipment, marking) in layer.iter().zip(&world[1]) {
+                let expected = *marking * (4095.0 / 4096.0);
+                assert!(
+                    equipment.abs_diff_eq(expected, 2e-6),
+                    "{equipment} is not {marking} moved toward the camera"
+                );
+                assert!(equipment.length() < marking.length());
+            }
+        }
+        let preview = crate::mobs::cem_anim::in_gui(draw);
+        assert!(preview.iter().all(|layer| *layer == world[0]));
     }
 
     #[test]
