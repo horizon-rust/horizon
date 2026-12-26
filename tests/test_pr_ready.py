@@ -491,6 +491,7 @@ class PrReadyTests(unittest.TestCase):
                                  ("detail", {"steps": {"clippy": {**clippy, "detail": 1}}}),
                                  ("status", {"steps": {"clippy": {**clippy, "status": "skip"}}}),
                                  ("timings", {"steps": {"clippy": {**clippy, "timings": 1}}}),
+                                 ("timing lines", {"steps": {"clippy": {**clippy, "timings": [1]}}}),
                                  ("datafix", {"steps": {"clippy": {**clippy, "datafix": "false"}}})):
                 (folder / f"broken-{name}.json").write_text(json.dumps({**saved, **broken}), encoding="utf-8")
             _, steps = self.merged(folder, changed)

@@ -852,6 +852,8 @@ def merge_results(directory, base, revision, steps):
             machine = {name: typed(found["machine"][name], (bool,)) for name in ("gpu_tests_skipped", "prepared_data")}
             part_results = {name: {"machine": machine, **{key: typed(result[key], kind) for key, kind in RESULT_FIELDS.items()}}
                             for name, result in found["steps"].items()}
+            for line in (line for result in part_results.values() for line in result["timings"]):
+                typed(line, (str,))
             slowest = max(slowest, found["seconds"])
             results.update(part_results)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
