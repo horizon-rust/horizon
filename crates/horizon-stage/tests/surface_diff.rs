@@ -408,7 +408,7 @@ fn published_sdk_breaks_are_caught_for_actuallyadditions_transitions() {
         dir.path(),
         "changes",
         "actuallyadditions.toml",
-        "ids = [\"method:ItemPart::use_animation\", \"type:ModContainer\", \"type:ModEnergyBuffer\", \"type:Screen\", \"type:Screen.slots\", \"type:ScreenSlot\"]\nwhy = \"The compatibility transition restores the older source forms.\"\nmigrate = \"Use the restored source forms or the new compatibility names.\"\n",
+        "ids = [\"method:ItemPart::use_animation\", \"type:ModContainer.facing\", \"type:ModEnergyBuffer.facing\", \"type:Screen.slots\", \"type:ScreenSlot\"]\nwhy = \"The compatibility transition restores the older source forms.\"\nmigrate = \"Use the restored source forms or the new compatibility names.\"\n",
     );
     let without_published = ["--gate", "--notes", "changes", "--base-notes", "base"];
     let (code, out, err) = run(dir.path(), &without_published);
@@ -424,9 +424,9 @@ fn published_sdk_breaks_are_caught_for_actuallyadditions_transitions() {
     assert!(err.contains("Published mods use the items above"), "{err}");
     for id in [
         "method:ItemPart::use_animation",
-        "type:ModContainer",
-        "type:ModEnergyBuffer",
-        "type:Screen",
+        "type:ModContainer.facing",
+        "type:ModEnergyBuffer.facing",
+        "type:Screen.slots",
         "type:ScreenSlot",
     ] {
         assert!(err.contains(id), "{id} missing from {err}");
