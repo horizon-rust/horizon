@@ -1428,8 +1428,8 @@ impl Game<'_> {
             ..Default::default()
         }
     }
-    /// `Entity.get`: the mob's live custom-name component and type variants,
-    /// alongside the other state the entity predicate asks for.
+    /// `Entity.get`: the mob's live custom-name component, type variants, colours
+    /// and sound variant, alongside the other state the entity predicate asks for.
     pub(super) fn mob_entity(&self, m: &horizon_client::mobs::Mob) -> EntityView {
         // mainhand, offhand, head, chest, legs, feet. Built from the stored stacks, not
         // bare ids, so a removed or patched-over component on the held stack reads as
@@ -1591,9 +1591,9 @@ impl Game<'_> {
                     table[m.extra.variant as usize % table.len()]
                 )
             }),
-            components: horizon_client::mobs::finalize::variant_component(m)
-                .map(|(id, value)| (id.to_owned(), value))
+            components: horizon_client::mobs::entity_components::reported(m)
                 .into_iter()
+                .map(|(id, value)| (id.to_owned(), value))
                 .collect(),
             entity_tags: Some(
                 self.tags_of(super::commands::Target::Mob(m.id))
@@ -4082,6 +4082,47 @@ mod tests {
         game.mobs[0].custom_name_text = None;
         for key in ["components", "minecraft:components"] {
             assert!(!matches(&game, key, serde_json::json!("Bob")));
+        }
+    }
+
+    /// `Sheep.get`, `Wolf.get`, `Villager.get`: `components` reads a mob's colour, sound variant
+    /// and villager type.
+    #[test]
+    #[ignore = "daily"]
+    fn mob_components_read_colours_sounds_and_types() {
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        game.build_registries();
+        game.set_allow_commands(true);
+        for (kind, data, id, value, other) in [
+            ("sheep", "Color:14b", "sheep/color", "red", "white"),
+            ("wolf", "CollarColor:11b", "wolf/collar", "blue", "red"),
+            (
+                "pig",
+                r#"sound_variant:"minecraft:big""#,
+                "pig/sound_variant",
+                "minecraft:big",
+                "minecraft:mini",
+            ),
+            (
+                "villager",
+                r#"VillagerData:{type:"minecraft:desert",profession:"minecraft:farmer",level:2}"#,
+                "villager/variant",
+                "desert",
+                "snow",
+            ),
+        ] {
+            let summon = format!("summon {kind} 4.5 200 4.5 {{NoAI:1b,NoGravity:1b,{data}}}");
+            assert!(game.run_command(&summon), "{summon}");
+            let mob = game.mobs.last().unwrap().id;
+            let view = game.entity_view_of(crate::game::commands::Target::Mob(mob));
+            for (value, holds) in [(value, true), (other, false)] {
+                let mut wanted = serde_json::Map::new();
+                wanted.insert(format!("minecraft:{id}"), value.into());
+                let predicate = serde_json::json!({"components": wanted});
+                let found = adv::entity(&predicate, &view, &View(&game), view.position);
+                assert_eq!(found, holds, "{predicate}");
+            }
         }
     }
 

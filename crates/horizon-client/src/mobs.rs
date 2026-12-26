@@ -37,6 +37,7 @@ pub mod dolphin;
 pub mod doors;
 pub mod drops;
 pub mod enderman;
+pub mod entity_components;
 pub mod entity_sounds;
 pub mod equine;
 pub mod equip;
