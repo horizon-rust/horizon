@@ -792,13 +792,17 @@ pub(super) fn mob_meta_sync(
             defaults.push((18, serializer::INT, Value::Int(0)));
         }
         // AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION (16: with the dimension it
-        // makes it shake) and Piglin.DATA_IS_DANCING (after the baby flag and
-        // the crossbow charge).
+        // makes it shake), then after the baby flag Piglin's
+        // DATA_IS_CHARGING_CROSSBOW (18: the charge pose) and DATA_IS_DANCING.
         "minecraft:piglin" => {
             if e.flag2 {
                 meta.push((16, serializer::BOOLEAN, Value::Bool(true)));
             }
             defaults.push((16, serializer::BOOLEAN, Value::Bool(false)));
+            if e.flag {
+                meta.push((18, serializer::BOOLEAN, Value::Bool(true)));
+            }
+            defaults.push((18, serializer::BOOLEAN, Value::Bool(false)));
             if e.scratch[0] > 0 {
                 meta.push((19, serializer::BOOLEAN, Value::Bool(true)));
             }

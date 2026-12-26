@@ -213,7 +213,7 @@ impl Poses {
         poses
     }
     #[cfg(test)]
-    fn from_entries<'a>(entries: impl IntoIterator<Item = (&'a str, [f32; 9])>) -> Self {
+    pub(super) fn from_entries<'a>(entries: impl IntoIterator<Item = (&'a str, [f32; 9])>) -> Self {
         let mut poses = Self::default();
         for (name, pose) in entries {
             let k = key(name);

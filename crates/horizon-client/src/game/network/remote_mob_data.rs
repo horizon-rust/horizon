@@ -174,6 +174,8 @@ pub(super) fn apply(
                 m.extra.counter = 0;
                 m.extra.counter2 = *total;
             }
+            // Piglin.DATA_IS_CHARGING_CROSSBOW: the charge pose.
+            (Species::Piglin, 18, Value::Bool(charging)) => m.extra.flag = *charging,
             // Piglin.DATA_IS_DANCING: the dance pose.
             (Species::Piglin, 19, Value::Bool(dancing)) => m.extra.scratch[0] = i32::from(*dancing),
             // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
@@ -596,6 +598,7 @@ mod tests {
             "minecraft:dolphin" => Species::Dolphin,
             "minecraft:cod" => Species::Cod,
             "minecraft:pillager" => Species::Pillager,
+            "minecraft:piglin" => Species::Piglin,
             "minecraft:vindicator" => Species::Vindicator,
             "minecraft:evoker" => Species::Evoker,
             "minecraft:illusioner" => Species::Illusioner,
@@ -1242,6 +1245,50 @@ mod tests {
                 "joining mid-celebration: {kind}"
             );
         }
+    }
+
+    /// `Piglin.DATA_IS_CHARGING_CROSSBOW` (18) reaches the client, which
+    /// poses the piglin by it, and leaves it again when the charge ends.
+    #[test]
+    fn a_piglin_loading_its_crossbow_is_posed_by_its_client() {
+        use horizon_client::lan::data::SyncData;
+        use horizon_client::mobs::piglin::{PiglinPose, piglin_arm_pose};
+        let sync = SyncData::empty();
+        let mut server = fixture_mob("minecraft:piglin");
+        let mut client = fixture_mob("minecraft:piglin");
+        let mut sent = |charging: bool| {
+            server.extra.flag = charging;
+            let (mut meta, mut defaults) = (Vec::new(), Vec::new());
+            super::super::lan::mob_meta_sync(
+                &server,
+                &sync,
+                Vec::new(),
+                None,
+                0,
+                &mut meta,
+                &mut defaults,
+            );
+            (meta, defaults)
+        };
+
+        let (meta, _) = sent(true);
+        assert!(
+            meta.contains(&(18, s::BOOLEAN, Value::Bool(true))),
+            "{meta:?}"
+        );
+        let _ = super::apply(&mut client, &meta, &Builtin::default(), 99);
+        assert_eq!(piglin_arm_pose(&client), PiglinPose::CrossbowCharge);
+
+        // Tracking sends the listed default when the entry reverts.
+        let (meta, defaults) = sent(false);
+        assert!(meta.iter().all(|(index, _, _)| *index != 18), "{meta:?}");
+        let clear: Vec<_> = defaults
+            .into_iter()
+            .filter(|(index, _, _)| *index == 18)
+            .collect();
+        assert_eq!(clear, vec![(18, s::BOOLEAN, Value::Bool(false))]);
+        let _ = super::apply(&mut client, &clear, &Builtin::default(), 99);
+        assert_eq!(piglin_arm_pose(&client), PiglinPose::Default);
     }
 
     /// `Witch.DATA_USING_ITEM` (17, after `Raider.IS_CELEBRATING` at 16):

@@ -3565,7 +3565,12 @@ pub fn piglin_anim(m: &Mob, s: &State, p: &mut Poses) {
         p,
         s,
         pose,
-        (25.0, m.extra.using_item as f32),
+        // PiglinRenderState.maxCrossbowChageDuration and
+        // LivingEntity.getTicksUsingItem(partialTicks).
+        (
+            m.extra.ints[5].max(1) as f32,
+            m.extra.using_item as f32 + s.partial,
+        ),
         (m.main_arm_left(), m.extra.passenger),
         spear,
         Some(m),
@@ -5499,6 +5504,50 @@ mod crossbow_tests {
         k.id = "minecraft:piglin".into();
         k.species = Species::Piglin;
         Mob::new(1, kind, Vec3::ZERO, 0.0)
+    }
+
+    /// `AnimationUtils.animateCrossbowCharge`: the pulling arm turns from 0.4
+    /// to 0.85 over the crossbow's own charge duration, a partial tick at a
+    /// time.
+    #[test]
+    fn a_loading_piglin_pulls_smoothly_over_its_crossbows_charge_time() {
+        use crate::mobs::anim::state;
+        let pull = |duration: i32, used: i32, partial: f32| {
+            let mut m = piglin();
+            m.extra.set_main_hand(Some("minecraft:crossbow".into()));
+            m.extra.flag = true;
+            m.extra.ints[5] = duration;
+            m.extra.using_item = used;
+            let mut p = Poses::from_entries(
+                [
+                    "head",
+                    "body",
+                    "right_arm",
+                    "left_arm",
+                    "right_leg",
+                    "left_leg",
+                    "right_ear",
+                    "left_ear",
+                ]
+                .map(|part| (part, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0])),
+            );
+            piglin_anim(&m, &state(&m, partial), &mut p);
+            p.get("left_arm")[4]
+        };
+        let turned = |alpha: f32| 0.4 + alpha * (0.85 - 0.4);
+        for (duration, used, partial, alpha) in [
+            (25, 5, 0.0, 5.0 / 25.0),
+            (25, 5, 0.5, 5.5 / 25.0),
+            // Quick Charge III: 10 ticks.
+            (10, 5, 0.0, 5.0 / 10.0),
+            (10, 12, 0.5, 1.0),
+        ] {
+            let got = pull(duration, used, partial);
+            assert!(
+                (got - turned(alpha)).abs() < 1.0e-5,
+                "{used}+{partial} of {duration} ticks: {got}"
+            );
+        }
     }
 
     #[test]
