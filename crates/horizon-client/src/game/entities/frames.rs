@@ -1463,7 +1463,16 @@ impl Game<'_> {
         let Some(sight) = self.entity_sight(camera, (lo + hi) / 2.0, range, lo, hi) else {
             return super::entity_culling::EntityCullDecision::Hidden;
         };
-        self.sighted_decision(sight, || self.entity_cull_decision(f, 1.0))
+        // Occlusion culling holds only for what draws where it hangs: a pack's `core/text`
+        // draws maps, and may move them anywhere (servers' menus fill the screen with them).
+        let moved = map && self.gui.atlas.text_shaders.has_normal();
+        self.sighted_decision(sight, || {
+            if moved {
+                super::entity_culling::EntityCullDecision::Bypass
+            } else {
+                self.entity_cull_decision(f, 1.0)
+            }
+        })
     }
 
     /// Atlas admission needs mutable access before the joined pass borrows the
