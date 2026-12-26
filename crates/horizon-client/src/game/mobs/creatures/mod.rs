@@ -1808,16 +1808,19 @@ impl Game<'_> {
         // A set, as for the bindings above: a scan of every mob for each dead
         // one is quadratic on mass death. `mob_died` can add or remove mobs,
         // so rebuild when its callback changes the list.
-        let mut live: horizon_client::fast_hash::FxHashSet<u32> =
-            self.mobs.iter().map(|m| m.id).collect();
-        for m in dead {
-            let before = self.mobs.len();
-            self.mob_died(&m);
-            if self.mobs.len() != before {
-                live = self.mobs.iter().map(|m| m.id).collect();
-            }
-            if !live.contains(&m.id) {
-                self.last_hurt_by_player.remove(&m.id);
+        // No death means no callback or membership lookup needs the live set.
+        if !dead.is_empty() {
+            let mut live: horizon_client::fast_hash::FxHashSet<u32> =
+                self.mobs.iter().map(|m| m.id).collect();
+            for m in dead {
+                let before = self.mobs.len();
+                self.mob_died(&m);
+                if self.mobs.len() != before {
+                    live = self.mobs.iter().map(|m| m.id).collect();
+                }
+                if !live.contains(&m.id) {
+                    self.last_hurt_by_player.remove(&m.id);
+                }
             }
         }
         let mut fuse_corpses = Vec::new();
@@ -8769,6 +8772,9 @@ impl Game<'_> {
             {
                 m.extra.color = collar_dye_color.expect("the guard checked");
                 consume = true;
+                // Level.playSound(player, this, DYE_USE, PLAYERS): the player's
+                // own client plays it (`remote_mob_answers`).
+                self.play_mob_bound_sound(index, "minecraft:item.dye.use", 7, 1.0, 1.0, true);
             }
             // Wolf.mobInteract: Animal.mobInteract first breeds an adult or
             // grows a baby with the food; only when it did not does the owner
@@ -8834,6 +8840,8 @@ impl Game<'_> {
                 m.extra.color = collar_dye_color.expect("the guard checked");
                 m.persistent = true;
                 consume = true;
+                // Level.playSound(null, this, DYE_USE, PLAYERS), on the server only.
+                self.play_mob_bound_sound(index, "minecraft:item.dye.use", 7, 1.0, 1.0, false);
             }
             Species::Cat
                 if m.extra.tame

@@ -1853,14 +1853,23 @@ fn files_under(dir: &Path, relative: &Path) -> Vec<PathBuf> {
 }
 
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    copy_dir_except(from, to, None)
+}
+
+/// Copy a tree, optionally leaving one preparation-only subtree in the installed version.
+pub(crate) fn copy_dir_except(from: &Path, to: &Path, skip: Option<&Path>) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        let path = entry.path();
+        if Some(path.as_path()) == skip {
+            continue;
+        }
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
+            copy_dir_except(&path, &target, skip)?;
         } else {
-            prepare::clone_or_copy(&entry.path(), &target)?;
+            prepare::clone_or_copy(&path, &target)?;
         }
     }
     Ok(())

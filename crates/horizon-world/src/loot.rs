@@ -537,6 +537,32 @@ impl LootEntity {
             ..Self::default()
         }
     }
+    /// The components `Entity.get` answers, as far as the capture holds them:
+    /// what `copy_components` can take from the entity. An entity always has
+    /// custom data, empty by default (`CustomData.EMPTY`), and a drop gets even that.
+    pub fn components(&self) -> Vec<(String, Tag)> {
+        let text = |value: Option<&String>| value.map(|v| Tag::String(v.as_str().into()));
+        [
+            ("custom_name", self.custom_name.clone()),
+            ("profile", self.profile.clone()),
+            (
+                "custom_data",
+                self.custom_data
+                    .clone()
+                    .or_else(|| Some(Tag::Compound(Default::default()))),
+            ),
+            (
+                "sheep/color",
+                text(self.sheep.as_ref().map(|(color, _)| color)),
+            ),
+            ("frog/variant", text(self.frog_variant.as_ref())),
+            ("chicken/variant", text(self.chicken_variant.as_ref())),
+            ("villager/variant", text(self.villager_variant.as_ref())),
+        ]
+        .into_iter()
+        .filter_map(|(id, tag)| Some((format!("minecraft:{id}"), tag?)))
+        .collect()
+    }
     pub fn item(&self, slot: &str) -> Option<&LootStack> {
         self.equipment
             .iter()
@@ -707,6 +733,47 @@ pub fn level_value(v: &Value, level: i32) -> f32 {
             _ => 0.,
         },
         _ => 0.,
+    }
+}
+/// `EnchantmentValueEffect.process`.
+pub fn apply_value_effect(
+    effect: &Value,
+    level: i32,
+    random: &mut impl RandomSource,
+    value: f32,
+) -> f32 {
+    use horizon_core::jmath;
+    let read = |field: &str| level_value(&effect[field], level);
+    match effect["type"].as_str().unwrap_or("") {
+        "minecraft:add" => value + read("value"),
+        "minecraft:multiply" => value * read("factor"),
+        "minecraft:set" => read("value"),
+        "minecraft:exponential" => {
+            let factor = jmath::pow(read("base").into(), read("exponent").into());
+            (f64::from(value) * factor) as f32
+        }
+        "minecraft:remove_binomial" => {
+            let p = read("chance");
+            // Normal approximation for large counts (written as vanilla's negated tests).
+            let large = value > 128.0 && value * p >= 20.0 && value * (1.0 - p) >= 20.0;
+            let removed = if large {
+                let miu = f64::from(value * p).floor();
+                let sigma = f64::from(value * p * (1.0 - p)).sqrt();
+                (jmath::round(miu + random.next_gaussian() * sigma) as i32).clamp(0, value as i32)
+            } else {
+                // One draw for each `i < value`: a fraction counts as a whole one.
+                (0..value.ceil() as i32)
+                    .filter(|_| random.next_float() < p)
+                    .count() as i32
+            };
+            value - removed as f32
+        }
+        "minecraft:all_of" => effect["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .fold(value, |v, e| apply_value_effect(e, level, random, v)),
+        _ => value,
     }
 }
 /// `MinMaxBounds.Ints.matches` (a number or `{min, max}`).
@@ -1972,7 +2039,14 @@ impl LootData {
     }
     /// `EnchantmentHelper.processEquipmentDropChance`: the victim's and the
     /// attacker's `equipment_drops` effects (Looting) applied to `chance`.
-    pub fn equipment_drop_chance(&self, params: &EntityLootParams, chance: f32) -> f32 {
+    /// `random` is the victim's; vanilla rolls the effects with it and their requirements
+    /// with the level's, which no caller has at hand here.
+    pub fn equipment_drop_chance(
+        &self,
+        params: &EntityLootParams,
+        chance: f32,
+        random: &mut impl RandomSource,
+    ) -> f32 {
         // Enchantment.damageContext: the victim's position as ORIGIN, no
         // luck and no killing player. Each effect's own level is carried
         // as ENCHANTMENT_LEVEL while its requirements are evaluated (in
@@ -1988,7 +2062,7 @@ impl LootData {
         let mut c = Context {
             query: query::current_query(),
             data: self,
-            random: &mut LegacyRandom::new(0),
+            random,
             biome: None,
             visited: Vec::new(),
             luck: 0.0,
@@ -2729,13 +2803,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
                     {
                         continue;
                     }
-                    let value = level_value(&effect["effect"]["value"], *level);
-                    *chance = match effect["effect"]["type"].as_str().unwrap_or("") {
-                        "minecraft:add" => *chance + value,
-                        "minecraft:multiply" => *chance * value,
-                        "minecraft:set" => value,
-                        _ => *chance,
-                    };
+                    *chance = apply_value_effect(&effect["effect"], *level, self.random, *chance);
                 }
             }
         }
@@ -2990,6 +3058,17 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
                     level_checks::evaluate_level_check(c, place.as_deref(), &mut |v| {
                         Some(self.int(v))
                     })
+                }
+                // BonusLevelTableCondition: `chances[min(level, len - 1)]`, at level 0
+                // when the roll has no tool.
+                "minecraft:table_bonus" => {
+                    let enchantment = loot_id(c["enchantment"].as_str().unwrap_or(""));
+                    let tool = self.query.tool.as_ref();
+                    let level = tool.map_or(0, |tool| item_level(tool, &enchantment));
+                    let chances = c["chances"].as_array().map_or(&[][..], Vec::as_slice);
+                    let at = (level.max(0) as usize).min(chances.len().saturating_sub(1));
+                    let chance = chances.get(at).and_then(Value::as_f64).unwrap_or(0.) as f32;
+                    self.random.next_float() < chance
                 }
                 // `EnchantmentActiveCheck.test`: the ENCHANTMENT_ACTIVE
                 // parameter, absent from every loot context vanilla builds
@@ -3743,7 +3822,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
             // CopyComponentsFunction: the source getter's components,
             // filtered by `include`/`exclude`, applied over the stack's
             // own. The block entity's collected components are carried;
-            // an entity contributes its custom name and player profile.
+            // an entity contributes the ones `LootEntity::components` names.
             "minecraft:copy_components" => {
                 let source = f["source"].as_str().unwrap_or("");
                 let map: Vec<(String, Tag)> = if source == "block_entity" {
@@ -3758,19 +3837,9 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
                         })
                         .unwrap_or_default()
                 } else {
-                    match self.target(source) {
-                        Some(e) => {
-                            let mut v = Vec::new();
-                            if let Some(name) = &e.custom_name {
-                                v.push(("minecraft:custom_name".to_owned(), name.clone()));
-                            }
-                            if let Some(profile) = &e.profile {
-                                v.push(("minecraft:profile".to_owned(), profile.clone()));
-                            }
-                            v
-                        }
-                        None => Vec::new(),
-                    }
+                    self.target(source)
+                        .map(LootEntity::components)
+                        .unwrap_or_default()
                 };
                 let listed = |key: &str| -> Option<Vec<String>> {
                     f[key]
@@ -6441,6 +6510,50 @@ mod native_kinds_tests {
         assert!(parts.twinkle);
     }
 
+    /// `CopyComponentsFunction` from an entity: a mob's variant and custom data go onto
+    /// the drop, as far as `include` lets them.
+    #[test]
+    fn copy_components_takes_a_mobs_variant_and_custom_data() {
+        let data = table(
+            "copy_entity_components",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:egg","modifier":{"type":"minecraft:copy_components","source":"this","include":["minecraft:chicken/variant","minecraft:custom_data"]}}]}]}"#,
+        );
+        let mut chicken = LootEntity::new("minecraft:chicken");
+        chicken.chicken_variant = Some("minecraft:cold".into());
+        chicken.custom_name = Some(Tag::String("Bob".into()));
+        chicken.custom_data = Some(Tag::compound([("boss", Tag::Int(1))]));
+        let held = |this: LootEntity| {
+            let params = EntityLootParams {
+                this,
+                ..Default::default()
+            };
+            let drops = data.roll_entity("minecraft:test", &mut LegacyRandom::new(1), &params);
+            let mut held = drops[0].components.clone();
+            held.sort_by(|a, b| a.0.cmp(&b.0));
+            held
+        };
+        assert_eq!(
+            held(chicken),
+            [
+                (
+                    "minecraft:chicken/variant".to_owned(),
+                    Some(Tag::String("minecraft:cold".into()))
+                ),
+                (
+                    "minecraft:custom_data".to_owned(),
+                    Some(Tag::compound([("boss", Tag::Int(1))]))
+                ),
+            ]
+        );
+        assert_eq!(
+            held(LootEntity::new("minecraft:cow")),
+            [(
+                "minecraft:custom_data".to_owned(),
+                Some(Tag::Compound(Default::default()))
+            )]
+        );
+    }
+
     /// `CopyComponentsFunction` applies the source's filtered components.
     #[test]
     fn copy_components_filters_include_and_exclude() {
@@ -6741,6 +6854,33 @@ mod native_kinds_tests {
             origin: Some([x, 64.0, 0.5]),
             ..LootPlace::default()
         }
+    }
+
+    /// `BonusLevelTableCondition`: the tool's level picks the chance, its last entry for
+    /// a higher level and its first without a tool.
+    #[test]
+    fn table_bonus_picks_its_chance_by_the_tools_level() {
+        let condition = |chances: &str| {
+            format!(
+                r#"{{"pools":[{{"rolls":1,"condition":{{"type":"minecraft:table_bonus","enchantment":"minecraft:fortune","chances":{chances}}},"entries":[{{"type":"minecraft:item","name":"minecraft:stick"}}]}}]}}"#
+            )
+        };
+        let drops = |chances: &str, level: Option<i32>| {
+            let tool = level.map(|level| {
+                let mut tool = LootStack::new("minecraft:shears");
+                tool.enchantments = vec![("minecraft:fortune".to_owned(), level)];
+                tool
+            });
+            let query = std::rc::Rc::new(query::LootQuery::new(None, tool));
+            let data = table("table_bonus", &condition(chances));
+            query::with_query(query, || {
+                data.roll("minecraft:test", &mut LegacyRandom::new(1), 0.0, None, None)
+                    .len()
+            })
+        };
+        assert_eq!(drops("[1.0, 0.0]", None), 1);
+        assert_eq!(drops("[1.0, 0.0]", Some(1)), 0);
+        assert_eq!(drops("[0.0, 0.0, 1.0]", Some(5)), 1);
     }
 
     /// A roll sees the innermost place set around it; the outer one is back
@@ -7714,6 +7854,21 @@ mod damage_context_tests {
                            "amount":{"type":"minecraft:linear","base":0.0,"per_level_above_first":0.5}}}}
                     ]}}"#,
             ),
+            (
+                "data/minecraft/enchantment/test_scale.json",
+                r#"{"supported_items":"minecraft:diamond_sword","max_level":3,
+                    "slots":["mainhand"],
+                    "effects":{"minecraft:equipment_drops":[
+                      {"effect":{"type":"minecraft:all_of","effects":[
+                         {"type":"minecraft:multiply","factor":0.5},
+                         {"type":"minecraft:exponential","base":0.5,
+                          "exponent":{"type":"minecraft:linear","base":1.0,"per_level_above_first":1.0}}]},
+                       "enchanted":"victim"},
+                      {"effect":{"type":"minecraft:remove_binomial",
+                         "chance":{"type":"minecraft:lookup","values":[0.0,0.0],"fallback":1.0}},
+                       "enchanted":"victim"}
+                    ]}}"#,
+            ),
         ];
         for (name, text) in files {
             let path = root.join(name);
@@ -7751,7 +7906,7 @@ mod damage_context_tests {
             origin,
             ..Default::default()
         };
-        data.equipment_drop_chance(&params, 0.0)
+        data.equipment_drop_chance(&params, 0.0, &mut LegacyRandom::new(0))
     }
 
     /// At a high origin the location-gated add lands and the
@@ -7763,6 +7918,21 @@ mod damage_context_tests {
         assert_eq!(chance(&data, Some([0.5, 64.0, 0.5])), 0.75);
         assert_eq!(chance(&data, Some([0.5, 0.0, 0.5])), 0.25);
         assert_eq!(chance(&data, None), 0.25);
+        // Halved by `multiply`, then times 0.5 to the power of the level. At level 3 the
+        // binomial removes a whole one for the fraction that is left.
+        let scaled = |level| {
+            let mut sword = LootStack::new("minecraft:diamond_sword");
+            sword.enchantments = vec![("minecraft:test_scale".to_owned(), level)];
+            let mut zombie = LootEntity::new("minecraft:zombie");
+            zombie.equipment = vec![("mainhand".to_owned(), sword)];
+            let params = EntityLootParams {
+                this: zombie,
+                ..Default::default()
+            };
+            data.equipment_drop_chance(&params, 1.0, &mut LegacyRandom::new(0))
+        };
+        assert_eq!(scaled(2), 0.125);
+        assert_eq!(scaled(3), 0.0625 - 1.0);
     }
 
     /// `Identifier.parse` reads an id without a namespace as Minecraft's, in the effects that

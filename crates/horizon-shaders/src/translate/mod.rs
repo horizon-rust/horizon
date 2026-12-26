@@ -3450,6 +3450,105 @@ in VertexData {{ {member} }} vIn;
     }
 
     #[test]
+    fn varyings_past_the_limit_pack_into_vec4s() {
+        // A composite like ChocLite's: 16 vec3s, two vec2s and 7 floats (59 components) in 25
+        // varyings; the weakest GPUs take 15 locations, which hold 60 components as vec4s.
+        let mut decls = String::new();
+        let mut writes = String::new();
+        let mut sum = String::from("vec3(0.0)");
+        for k in 0..16 {
+            decls.push_str(&format!("varying vec3 v{k};\n"));
+            writes.push_str(&format!("    v{k} = vec3({k}.0, {k}.5, -{k}.0);\n"));
+            sum.push_str(&format!(" + v{k}"));
+        }
+        for k in 0..7 {
+            decls.push_str(&format!("varying float f{k};\n"));
+            writes.push_str(&format!("    f{k} = {k}.25;\n"));
+            sum.push_str(&format!(" + vec3(f{k})"));
+        }
+        decls.push_str("varying vec2 uv;\nvarying vec2 lp;\n");
+        writes.push_str("    uv = vec2(1.0);\n    lp = vec2(2.0);\n");
+        sum.push_str(" + vec3(uv, lp.x)");
+        let vsh = format!(
+            "#version 120\n{decls}void main() {{\n    gl_Position = ftransform();\n{writes}}}\n"
+        );
+        let fsh =
+            format!("#version 120\n{decls}void main() {{ gl_FragColor = vec4({sum}, 1.0); }}\n");
+        let p = program(
+            &[
+                ("composite.vsh", vsh.as_str()),
+                ("composite.fsh", fsh.as_str()),
+            ],
+            Target::Buffers,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let inputs: Vec<u32> = (p.fragment.entry_points[0].function.arguments.iter())
+            .filter_map(|a| match a.binding {
+                Some(naga::Binding::Location { location, .. }) => Some(location),
+                _ => None,
+            })
+            .collect();
+        assert!(inputs.len() <= 15, "{} fragment inputs", inputs.len());
+        assert!(!inputs.is_empty());
+        // Both stages still validate and write as the same interface.
+        for m in [&p.vertex, &p.fragment] {
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(m)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        }
+    }
+
+    #[test]
+    fn a_fragment_constant_named_as_a_varying_is_not_packed() {
+        // ChocLite's composite: the vertex stage passes `moonlight`, the fragment stage has its
+        // own `const vec3 moonlight`; packing it made the fragment stage assign to the constant.
+        let mut decls = String::new();
+        let mut writes = String::new();
+        let mut sum = String::from("vec3(0.0)");
+        for k in 0..16 {
+            decls.push_str(&format!("varying vec3 v{k};\n"));
+            writes.push_str(&format!("    v{k} = vec3({k}.0);\n"));
+            sum.push_str(&format!(" + v{k}"));
+        }
+        let vsh = format!(
+            "#version 120\n{decls}varying vec3 moonlight;\nvoid main() {{\n    \
+             gl_Position = ftransform();\n{writes}    moonlight = vec3(1.0);\n}}\n"
+        );
+        let fsh = format!(
+            "#version 120\n{decls}const vec3 moonlight = vec3(0.5);\n\
+             void main() {{ gl_FragColor = vec4({sum} + moonlight, 1.0); }}\n"
+        );
+        program(
+            &[
+                ("composite.vsh", vsh.as_str()),
+                ("composite.fsh", fsh.as_str()),
+            ],
+            Target::Buffers,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    }
+
+    #[test]
+    fn varyings_within_the_limit_are_not_packed() {
+        let vsh = "#version 120\nvarying vec3 a;\nvarying float b;\nvoid main() {\n    \
+                   gl_Position = ftransform();\n    a = vec3(1.0);\n    b = 2.0;\n}\n";
+        let fsh = "#version 120\nvarying vec3 a;\nvarying float b;\n\
+                   void main() { gl_FragColor = vec4(a, b); }\n";
+        let p = program(
+            &[("composite.vsh", vsh), ("composite.fsh", fsh)],
+            Target::Buffers,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let inputs = (p.fragment.entry_points[0].function.arguments.iter())
+            .filter(|a| matches!(a.binding, Some(naga::Binding::Location { .. })))
+            .count();
+        assert_eq!(inputs, 2);
+    }
+
+    #[test]
     fn matrix_and_array_varyings_travel_in_parts() {
         let vsh = "#version 120\nvarying mat3 tbn;\nflat varying ivec2 ids[2];\nvarying mat2x3 m[2];\n\
                    void main() {\n    gl_Position = ftransform();\n    tbn = mat3(2.0);\n    \
