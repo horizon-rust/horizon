@@ -3676,7 +3676,9 @@ impl Renderer {
         // The shared atlas is laid out for this device's texture limit from
         // now on, noted before the adapter wait below wakes a load beside
         // this renderer, so that load reads it.
-        crate::hud::note_atlas_limit(device.limits().max_texture_dimension_2d);
+        let limits = device.limits();
+        let max_side = limits.max_texture_dimension_2d;
+        crate::hud::note_atlas_limit(max_side);
         // The next resource load plans its block textures for this adapter's arrays.
         note_adapter_sprite_arrays(&adapter.limits());
         // Computed once: the sprite arrays, the shaders' constants and the
@@ -3688,7 +3690,6 @@ impl Renderer {
         let info = adapter.get_info();
         surface_setup::log_sprite_split(&info, split, layers);
         let size = window.inner_size();
-        let max_side = device.limits().max_texture_dimension_2d;
         let configured = match (&surface, configured) {
             (Some(_), Some(configured)) => Some(configured),
             (Some(surface), None) => Some(set_up_surface(
@@ -3704,6 +3705,7 @@ impl Renderer {
             )?),
             (None, _) => None,
         };
+        let downlevel = adapter.get_downlevel_capabilities().flags;
         let (config, present_modes, hdr_output) = if let Some((config, caps)) = configured {
             let hdr_output = hdr::output(&caps);
             if previous.is_none() {
@@ -3723,11 +3725,7 @@ impl Renderer {
             } else {
                 wgpu::TextureFormat::Rgba8Unorm
             };
-            let view_formats = if adapter
-                .get_downlevel_capabilities()
-                .flags
-                .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
-            {
+            let view_formats = if downlevel.contains(wgpu::DownlevelFlags::VIEW_FORMATS) {
                 vec![format]
             } else {
                 Vec::new()
@@ -3771,8 +3769,8 @@ impl Renderer {
         }
         let frame_gen_supported = frame_gen::FrameGen::supported(&adapter, &device);
         let coverage_ok = hud_coverage::supported(
-            device.limits().max_color_attachments,
-            adapter.get_downlevel_capabilities().flags,
+            limits.max_color_attachments,
+            downlevel,
             adapter.get_texture_format_features(hud_coverage::FORMAT),
         );
         let hdr_driver = surface.is_some().then(|| output::window_driver(&info));
@@ -4410,7 +4408,7 @@ impl Renderer {
                 split,
             ),
         };
-        let gl = adapter.get_info().backend == wgpu::Backend::Gl;
+        let gl = info.backend == wgpu::Backend::Gl;
         let SpriteTextures {
             sprites: sprite_textures,
             levels: mip_levels,
@@ -4576,10 +4574,9 @@ impl Renderer {
         let outline = vertex_buffer("Outline", 32 * 2 * MAX_OUTLINE_EDGES);
         let debug_line_buffer = vertex_buffer("Debug lines", 32 * 4096);
         let (atlas_pixels, atlas_width, atlas_height) = hud_atlas;
-        let limit = device.limits().max_texture_dimension_2d;
-        if atlas_width.max(atlas_height) > limit {
+        if atlas_width.max(atlas_height) > max_side {
             return Err(format!(
-                "the shared atlas is {atlas_width}x{atlas_height}; this GPU allows {limit}x{limit}"
+                "the shared atlas is {atlas_width}x{atlas_height}; this GPU allows {max_side}x{max_side}"
             )
             .into());
         }
@@ -4618,7 +4615,7 @@ impl Renderer {
         // repeated per pixel (`clamp: false`), linear without mipmaps
         // (`blur: true`).
         let (glint_pixels, glint_width, glint_height) =
-            if texture_within_limit("Enchanted glint", glint.1, glint.2, limit) {
+            if texture_within_limit("Enchanted glint", glint.1, glint.2, max_side) {
                 glint
             } else {
                 (FALLBACK_TEXEL, 1, 1)
@@ -4654,12 +4651,16 @@ impl Renderer {
         });
         // ARMOR_ENTITY_GLINT_TEXTURING's sampler is vanilla's GlintSampler: the
         // same repeat and linear filtering as the item glint.
-        let (glint_armor_pixels, glint_armor_width, glint_armor_height) =
-            if texture_within_limit("Enchanted armor glint", glint_armor.1, glint_armor.2, limit) {
-                glint_armor
-            } else {
-                (FALLBACK_TEXEL, 1, 1)
-            };
+        let (glint_armor_pixels, glint_armor_width, glint_armor_height) = if texture_within_limit(
+            "Enchanted armor glint",
+            glint_armor.1,
+            glint_armor.2,
+            max_side,
+        ) {
+            glint_armor
+        } else {
+            (FALLBACK_TEXEL, 1, 1)
+        };
         let glint_armor_texture = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -5297,7 +5298,7 @@ impl Renderer {
         // (repeat, linear minification with mipmaps, nearest magnification).
         let (forcefield_mips, forcefield_levels) = prepared.forcefield;
         let (forcefield_size, forcefield_levels, forcefield_data): (u32, u32, &[u8]) =
-            if texture_within_limit("Forcefield", forcefield.1, forcefield.1, limit) {
+            if texture_within_limit("Forcefield", forcefield.1, forcefield.1, max_side) {
                 (forcefield.1, forcefield_levels, &forcefield_mips)
             } else {
                 (1, 1, FALLBACK_TEXEL)
@@ -5447,14 +5448,11 @@ impl Renderer {
         let static_entity_index_quads = 1 << 14;
         let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads)
             .ok_or("the graphics device did not take the block entities' index buffer")?;
-        let indirect_execution = adapter
-            .get_downlevel_capabilities()
-            .flags
-            .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+        let indirect_execution = downlevel.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
         // Apple's tiled GPUs draw solid terrain in two passes (`split_solid`):
         // meshes put all their opaque quads first, so each pass draws its part
         // in a run or two. Other Metal devices (Intel, AMD) draw one pass.
-        crate::mesher::group_parts(tiled_solid_gpu(&adapter.get_info()));
+        crate::mesher::group_parts(tiled_solid_gpu(&info));
         // Section draws can read the same page even without flat-list compute support.
         let mut arena = arena::Arena::new(
             &device,
@@ -5462,14 +5460,11 @@ impl Renderer {
             1 << 20,
             flat_wanted || TerrainInput::can_pull(&adapter, &device),
         );
+        if info.device_type == wgpu::DeviceType::IntegratedGpu
+            || info.device_type == wgpu::DeviceType::Cpu
+            || info.backend == wgpu::Backend::Gl
         {
-            let info = adapter.get_info();
-            if info.device_type == wgpu::DeviceType::IntegratedGpu
-                || info.device_type == wgpu::DeviceType::Cpu
-                || info.backend == wgpu::Backend::Gl
-            {
-                arena.set_compact_min_free(arena::COMPACT_MIN_FREE_LOW_VRAM);
-            }
+            arena.set_compact_min_free(arena::COMPACT_MIN_FREE_LOW_VRAM);
         }
         // Sections as one index list per frame where multi-draw is emulated.
         // HORIZON_GPU_CULL=0 turns occlusion culling off, `all` culls every
@@ -5478,7 +5473,6 @@ impl Renderer {
         // rasterization (`Early`), `compute` forces Hi-Z compute (`Compute`).
         let cull_env = std::env::var("HORIZON_GPU_CULL");
         let cull_non_hiz_override = matches!(cull_env.as_deref(), Ok("shader" | "early"));
-        let adapter_info = adapter.get_info();
         let page_vertices = arena.page_vertices();
         together! { parallel;
         // RenderPipelines.WORLD_BORDER: BlendFunction.OVERLAY, no culling,
@@ -5591,7 +5585,6 @@ impl Renderer {
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &TERRAIN_ATTRIBUTES,
             })];
-            let info = adapter.get_info();
             // Metal's per-section path drops cutout leaves (the canopy above trunks vanishes),
             // and cave culling can drop the listed count below MIN_SECTIONS on a normal view:
             // so Metal draws vanilla terrain flat at any count.
@@ -5632,7 +5625,7 @@ impl Renderer {
             None
         };
         let cull = cull::Cull::supported(&adapter, &device)
-            .filter(|_| occlusion_culling_requested(&adapter_info, cull_env.as_deref().ok()))
+            .filter(|_| occlusion_culling_requested(&info, cull_env.as_deref().ok()))
             .map(|depth_test| match cull_env.as_deref() {
                 Ok("shader") => cull::DepthTest::InShader,
                 Ok("compute") if cull::compute_hiz_supported(&adapter, &device) => {
@@ -5650,7 +5643,7 @@ impl Renderer {
             .and_then(|depth_test| {
                 let mut cull = cull::Cull::pick(&adapter, &device, frame_format, depth_test)?;
                 cull.always = cull_env.as_deref() == Ok("all");
-                if !cull.always && tiled_solid_gpu(&adapter_info) {
+                if !cull.always && tiled_solid_gpu(&info) {
                     cull.min_sections = cull::TILED_MIN_SECTIONS;
                 }
                 Some(cull)
@@ -5663,7 +5656,7 @@ impl Renderer {
         // Quad culling's passes are made with the renderer, not by the first frame that culls:
         // compiling them then would be a hitch.
         let quad_hiz = cull.as_ref().and_then(cull::Cull::hiz_read_layout).zip(
-            quad_cull::wanted(&adapter.get_info(), &device)
+            quad_cull::wanted(&info, &device)
                 // Measured needs the GPU's times; without them nothing changes.
                 .filter(|&mode| mode == quad_cull::Mode::Always || gpu_timer.is_some()),
         );
@@ -5736,7 +5729,7 @@ impl Renderer {
         // The solid quads in the compact layout where every pass reads it; the first world
         // frames settle it for the picked pack (`follow_packed_layout`).
         let packed_on = packed_wanted(
-            adapter_info.backend,
+            info.backend,
             cfg!(windows),
             std::env::var("HORIZON_PACKED_QUADS").ok().as_deref(),
         );
@@ -5798,7 +5791,7 @@ impl Renderer {
             }
             None => (translucent, translucent_flipped),
         };
-        let batchable = translucent_batchable(&adapter.get_info(), multi_draw);
+        let batchable = translucent_batchable(&info, multi_draw);
         crate::graphics::offer_translucent_batching(batchable);
         crate::graphics::offer_flat_pipeline(flat.is_some());
         let translucent_batching = batchable && translucent_batching;
@@ -5838,7 +5831,7 @@ impl Renderer {
             Some(f) => surface_setup::mesh_shader::MeshTerrain::new_autotuned(
                 &device,
                 &queue,
-                &adapter_info,
+                &info,
                 &bindings,
                 &f.draw_layout,
                 Some(solid_opaque.get(false)),
@@ -5875,12 +5868,12 @@ impl Renderer {
         // Compute GPU Culling offer after Flat threshold selection so Flat
         // does not publish GPU Culling as available and conflict with flat_frame.
         let gpu_culling_offer = gpu_culling::offer(
-            &adapter_info,
+            &info,
             gpu_culling::supported(
-                &adapter_info,
+                &info,
                 device.features(),
-                adapter.get_downlevel_capabilities().flags,
-                &device.limits(),
+                downlevel,
+                &limits,
                 multi_draw,
                 flat.as_ref().map(|f| f.min_sections),
             ),
@@ -5906,7 +5899,7 @@ impl Renderer {
             );
         }
         if previous.is_none() {
-            if cfg!(windows) && adapter_info.backend == wgpu::Backend::Vulkan && !packed_on {
+            if cfg!(windows) && info.backend == wgpu::Backend::Vulkan && !packed_on {
                 startup_step(format_args!(
                     "using wide terrain vertices on Windows Vulkan (#28198, HORIZON_PACKED_QUADS=1 to opt in to compact quads)"
                 ));
@@ -5932,7 +5925,7 @@ impl Renderer {
         );
         let views = world_views::Kept::new(flipped, translucent_flipped, entity_pipeline_with);
         bound.kept = true;
-        let submit_thread = submit::wanted_for(adapter.get_info().backend);
+        let submit_thread = submit::wanted_for(info.backend);
         on_error.0 = None;
         Ok(Self {
             world_warp: None,
