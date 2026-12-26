@@ -372,3 +372,22 @@ fn the_english_source_catalog_covers_every_string_the_code_asks_for() {
         have.difference(&want).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn trf_fills_each_hole_once() {
+    assert_eq!(
+        fill_holes(
+            "{title} wasn't updated: {error}",
+            &[("title", "Pack {error}"), ("error", "disk full")]
+        ),
+        "Pack {error} wasn't updated: disk full"
+    );
+    assert_eq!(
+        fill_holes("{a} and {b}", &[("a", "{b}"), ("b", "two")]),
+        fill_holes("{a} and {b}", &[("b", "two"), ("a", "{b}")])
+    );
+    assert_eq!(
+        fill_holes("hi {name}, {other} and {unclosed", &[("name", "Alex")]),
+        "hi Alex, {other} and {unclosed"
+    );
+}

@@ -811,10 +811,27 @@ pub fn tr(en: &str) -> &str {
 
 /// `en` in the launcher's language with its `{name}` holes filled.
 pub fn trf(en: &str, args: &[(&str, &str)]) -> String {
-    let mut out = tr(en).to_string();
-    for (name, value) in args {
-        out = out.replace(&format!("{{{name}}}"), value);
+    fill_holes(tr(en), args)
+}
+
+/// Fill `{name}` holes in one pass: a value containing `{other}` is data and stays as given,
+/// not template text for a later hole to fill.
+fn fill_holes(template: &str, args: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('}') else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        match args.iter().find(|(key, _)| *key == &after_open[..close]) {
+            Some((_, value)) => out.push_str(value),
+            None => out.push_str(&rest[open..open + close + 2]),
+        }
+        rest = &after_open[close + 1..];
     }
+    out.push_str(rest);
     out
 }
 
