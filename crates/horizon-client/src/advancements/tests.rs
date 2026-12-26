@@ -3452,3 +3452,32 @@ fn an_endless_predicate_chain_is_refused() {
     assert!(holds("minecraft:99900"));
     assert!(!holds("minecraft:0"));
 }
+
+/// `ItemPredicate.test` passes `ItemStack.EMPTY` for a count of 0: a `tick` criterion that asks for
+/// it is not skipped while the slot is empty.
+#[test]
+fn a_tick_filter_keeps_criteria_that_ask_for_an_empty_slot() {
+    let mask = |item: &Value| {
+        let mut filter = TickFilter::default();
+        collect_tick_player_filter(&json!({"equipment": {"mainhand": item}}), &mut filter);
+        filter.requires_equipment_mask
+    };
+    for item in [
+        json!({}),
+        json!({"count": 0}),
+        json!({"count": {"max": 0}}),
+        json!({"items": "air"}),
+        json!({"items": ["minecraft:stick", "minecraft:air"]}),
+        json!({"items": "#probe:any"}),
+    ] {
+        assert_eq!(mask(&item), 0, "{item}");
+    }
+    for item in [
+        json!({"count": {"min": 1}}),
+        json!({"items": "minecraft:stick"}),
+        json!({"items": ["minecraft:stick", "minecraft:stone"]}),
+        json!({"items": "minecraft:air", "count": 1}),
+    ] {
+        assert_eq!(mask(&item), 1, "{item}");
+    }
+}

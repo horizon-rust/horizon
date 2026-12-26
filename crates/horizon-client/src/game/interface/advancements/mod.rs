@@ -690,6 +690,8 @@ pub(super) fn slot_item_view(
 pub(super) fn empty_item_view() -> ItemView {
     ItemView {
         id: "minecraft:air".into(),
+        // No custom data, as a known fact: `custom_data` predicates test it.
+        custom_data: Some(horizon_core::nbt::Tag::Compound(Default::default())),
         ..Default::default()
     }
 }
@@ -734,7 +736,8 @@ pub(super) fn player_slot_map(
     slots
 }
 /// What a player holds and wears, in the order `EntityView::equipment` keeps:
-/// the hands, then head to feet.
+/// the hands, then head to feet. An empty slot holds `ItemStack.EMPTY`
+/// (`LivingEntity.getItemBySlot`), which a predicate can ask for.
 fn worn_views(
     held: Option<&ItemStack>,
     offhand: Option<&ItemStack>,
@@ -744,9 +747,19 @@ fn worn_views(
     let mut views: [Option<ItemView>; 7] = Default::default();
     let worn = armor.iter().map(Option::as_ref);
     for (view, stack) in views.iter_mut().zip([held, offhand].into_iter().chain(worn)) {
-        *view = stack.map(|s| item_view(s, defaults));
+        let stack = stack.map_or_else(empty_item_view, |s| item_view(s, defaults));
+        *view = Some(stack);
     }
     views
+}
+/// A player's body slot, `EntityView::equipment`'s last, as [`worn_views`] shows the others.
+fn body_view(
+    equipment: &horizon_items::equipment::Equipment,
+    defaults: &std::collections::HashMap<String, horizon_core::nbt::Compound>,
+) -> ItemView {
+    equipment
+        .get(horizon_items::equipment::BODY)
+        .map_or_else(empty_item_view, |s| item_view(s, defaults))
 }
 /// A player's active effects as `EntityPredicate` sees them.
 fn effect_views(effects: &horizon_client::effects::PlayerEffects) -> Vec<adv::EffectView> {
@@ -931,13 +944,15 @@ impl Game<'_> {
                 let own = !self.lan_guest_swaps.contains(&conn)
                     && !self.lan_interrupted_turns.contains(&conn);
                 let (equipment, effects, slots) = if own {
+                    let mut equipment = worn_views(
+                        g.inventory.get(g.selected).and_then(Option::as_ref),
+                        g.offhand.as_ref(),
+                        &g.armor,
+                        defaults,
+                    );
+                    equipment[6] = Some(body_view(&g.equipment, defaults));
                     (
-                        worn_views(
-                            g.inventory.get(g.selected).and_then(Option::as_ref),
-                            g.offhand.as_ref(),
-                            &g.armor,
-                            defaults,
-                        ),
+                        equipment,
                         effect_views(&g.effects),
                         player_slot_map(
                             &g.inventory,
@@ -1185,12 +1200,9 @@ impl Game<'_> {
         let Some(p) = self.player.as_ref() else {
             return EntityView::default();
         };
-        let eq = worn_views(
-            self.held(),
-            self.offhand.as_ref(),
-            &self.armor,
-            &self.items().component_defaults,
-        );
+        let defaults = &self.items().component_defaults;
+        let mut eq = worn_views(self.held(), self.offhand.as_ref(), &self.armor, defaults);
+        eq[6] = Some(body_view(&self.equipment, defaults));
         let vehicle = self.riding.and_then(|id| {
             self.mobs
                 .iter()
@@ -1477,6 +1489,10 @@ impl Game<'_> {
                     .unwrap_or_default();
                 view.custom_data = Some(horizon_core::nbt::Tag::Compound(data));
             }
+        }
+        // `LivingEntity.getItemBySlot`: an empty slot holds `ItemStack.EMPTY`.
+        for view in &mut equipment {
+            view.get_or_insert_with(empty_item_view);
         }
         // `LivingEntity.getSlot`: the hands, armour, body and saddle. The
         // view has all of them, so an empty one still counts as a real slot.
