@@ -1,6 +1,7 @@
 //! Replacing blocks of a section where a mask says so, a row of sixteen at a time.
 use super::{BlockSection, id_in, invalid};
-use crate::registry::BlockStateId;
+use crate::registry::{BlockRegistry, BlockStateId};
+use horizon_core::storage::PackedStorage;
 use std::io;
 
 /// One bit per block of a section: `rows[y][z]`, bit `x`.
@@ -26,7 +27,61 @@ fn spread(row: u16) -> u64 {
     (bits | bits << 3) & EACH
 }
 
-impl BlockSection<'_> {
+impl<'r> BlockSection<'r> {
+    /// A section of `rest` but for the blocks each of `rows` marks, none of them twice.
+    pub(crate) fn from_rows(
+        rest: BlockStateId,
+        rows: &[(BlockStateId, SectionRows)],
+        registry: &'r BlockRegistry,
+    ) -> io::Result<Self> {
+        let count = |rows: &SectionRows| {
+            let ones = rows.as_flattened().iter().map(|row| row.count_ones());
+            ones.sum::<u32>() as u16
+        };
+        let counts = rows.iter().map(|(_, rows)| count(rows));
+        let held = || {
+            let pairs = counts.clone().zip(rows);
+            pairs.filter(|&(count, (state, _))| count != 0 && *state != rest)
+        };
+        let left = 4096 - held().map(|(count, _)| count).sum::<u16>();
+        // Without a block of its own left, the first state is what the others are written over.
+        let first = held().next().filter(|_| left == 0);
+        let base = first.map_or(rest, |(_, (state, _))| *state);
+        let mut section = Self::uniform(base, registry)?;
+        let mut others = held().skip(usize::from(first.is_some())).peekable();
+        if others.peek().is_none() {
+            return Ok(section);
+        }
+        section.counts[0] = first.map_or(left, |(count, _)| count);
+        let mut words = vec![0u64; 256];
+        for (count, (state, rows)) in others.by_ref().take(15) {
+            if registry.state(*state).is_none() {
+                return Err(invalid("state ID outside registry"));
+            }
+            let id = section.palette.len() as u64;
+            section.palette.push(*state);
+            section.counts.push(count);
+            for (word, &row) in words.iter_mut().zip(rows.as_flattened()) {
+                *word |= spread(row) * id;
+            }
+        }
+        // More states than 4 bits can tell apart: the blocks of the last ones are `base` so far.
+        let more: Vec<_> = others.map(|(_, marked)| marked).collect();
+        let missing: u16 = more.iter().map(|(_, rows)| count(rows)).sum();
+        section.counts[0] += missing;
+        let storage = PackedStorage::from_words(4, 4096, words);
+        section.storage = Some(Box::new(
+            storage.map_err(|error| invalid(error.to_string()))?,
+        ));
+        for (state, rows) in more {
+            for (index, &row) in rows.as_flattened().iter().enumerate() {
+                for x in (0..16).filter(|x| row >> x & 1 != 0) {
+                    section.set(index << 4 | x, *state)?;
+                }
+            }
+        }
+        Ok(section)
+    }
     /// Gives each block `rows` marks the block `choose` answers for it, as `set` would one by
     /// one. Returns whether `choose` answered for any. Every block is asked for by the state it
     /// held before the call.
@@ -182,14 +237,9 @@ fn each_slot(slots: u32) -> impl Iterator<Item = u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::BlockRegistry;
     use horizon_core::nbt::Tag;
 
-    /// Marked rows end as the blocks written one by one do, from a uniform section, through a
-    /// palette that outgrows four bits, with chained replacements and with the last block of a
-    /// state gone.
-    #[test]
-    fn replaced_rows_hold_what_single_writes_hold() {
+    fn registry() -> BlockRegistry {
         let names: Vec<_> = (0..40).map(|i| format!("minecraft:block_{i}")).collect();
         let states = (names.iter())
             .map(|name| Tag::compound([("id", Tag::String(name.as_str().into()))]))
@@ -197,12 +247,19 @@ mod tests {
         let defaults = (names.iter().enumerate())
             .map(|(id, name)| (name.as_str().into(), Tag::Int(id as i32)))
             .collect();
-        let registry = BlockRegistry::from_nbt(&Tag::compound([
+        BlockRegistry::from_nbt(&Tag::compound([
             ("DataVersion", Tag::Int(crate::DATA_VERSION)),
             ("states", Tag::List(states)),
             ("defaults", Tag::Compound(defaults)),
         ]))
-        .unwrap();
+        .unwrap()
+    }
+    /// Marked rows end as the blocks written one by one do, from a uniform section, through a
+    /// palette that outgrows four bits, with chained replacements and with the last block of a
+    /// state gone.
+    #[test]
+    fn replaced_rows_hold_what_single_writes_hold() {
+        let registry = registry();
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut draw = move |bound: u64| {
             seed ^= seed << 13;
@@ -254,5 +311,41 @@ mod tests {
             }
         }
         assert!(replaced > 100_000, "only {replaced}");
+    }
+    /// A section made from rows is the one its blocks make written one by one, with up to more
+    /// states than four bits tell apart, with and without a block left over, and with one state.
+    #[test]
+    fn a_section_of_rows_holds_what_single_writes_hold() {
+        let registry = registry();
+        for (states, step) in [
+            (1, 1),
+            (1, 3),
+            (5, 1),
+            (5, 2),
+            (15, 1),
+            (16, 3),
+            (17, 1),
+            (30, 5),
+        ] {
+            let rest = BlockStateId(3);
+            let mut single = BlockSection::uniform(rest, &registry).unwrap();
+            let mut rows = vec![[[0u16; 16]; 16]; states];
+            for index in (0..4096usize).step_by(step) {
+                let state = (index * 7 + index / 50) % states;
+                rows[state][index >> 8][index >> 4 & 15] |= 1 << (index & 15);
+                single.set(index, BlockStateId(state as u32)).unwrap();
+            }
+            let rows: Vec<_> = (0..).map(BlockStateId).zip(rows).collect();
+            let made = BlockSection::from_rows(rest, &rows, &registry).unwrap();
+            for index in 0..4096 {
+                assert_eq!(made.state(index), single.state(index), "{states} {index}");
+            }
+            let sorted = |section: &BlockSection| {
+                let mut counts: Vec<_> = section.state_counts().map(|(s, n)| (s.0, n)).collect();
+                counts.sort_unstable();
+                counts
+            };
+            assert_eq!(sorted(&made), sorted(&single), "{states}");
+        }
     }
 }

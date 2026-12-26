@@ -3,7 +3,7 @@ use super::{
     CachedNoise, Compiled, Context, DepthRange, Facts, Kind, MaterialCondition, MaterialConditions,
     MaterialSurfaceQueries, PossibleBiomes, density::MaterialDensitySources, gradient,
 };
-use crate::{registry::BlockStateId, worldgen::DecodeError};
+use crate::{chunk::replace::SectionRows, registry::BlockStateId, worldgen::DecodeError};
 use horizon_core::{
     density::{DensitySampler, SamplerContext},
     noise::Noise,
@@ -559,6 +559,8 @@ pub struct SurfaceVariants {
     base: usize,
     /// The first y of each band after the first, ascending.
     starts: Box<[i32]>,
+    /// The band of each y from the first of `starts` up to the last, when those are close.
+    near: Box<[u8]>,
     /// Per band (two per band, below then above the surface, when
     /// `surface`): the variant once made, `Some(None)` when it gives no block.
     /// With `floors`, one more per band follows, below all of them.
@@ -582,7 +584,7 @@ pub enum BandRule {
     /// gives one block wherever none of its ore veins places one may be
     /// written at once (`MaterialConditions::veins_miss`).
     Fill(usize, usize),
-    /// As `Fill`, but the block of each position is `MaterialConditions::edge_blocks`'.
+    /// As `Fill`, but some positions then get the block `MaterialConditions::edge_rows` gives.
     Edge(usize, usize),
 }
 impl BandRule {
@@ -631,6 +633,13 @@ impl SurfaceVariants {
         });
         floors.dedup();
         let starts = starts.into_boxed_slice();
+        let near = match (starts.first(), starts.last()) {
+            (Some(&first), Some(&last)) if starts.len() < 256 && last.abs_diff(first) < 1024 => {
+                let band = |y| starts.partition_point(|&start| start <= y) as u8;
+                (first..=last).map(band).collect()
+            }
+            _ => Box::default(),
+        };
         let sides = if surface { 2 } else { 1 } + usize::from(!floors.is_empty());
         Self {
             base,
@@ -638,6 +647,7 @@ impl SurfaceVariants {
             floors: floors.into_boxed_slice(),
             fills: Vec::new(),
             starts,
+            near,
             retained_units: rule.retained_cost(),
             surface,
         }
@@ -648,6 +658,7 @@ impl SurfaceVariants {
     fn retained_cost(&self, key_words: usize) -> usize {
         self.retained_units
             .saturating_add(self.starts.len())
+            .saturating_add(self.near.len() / 8)
             .saturating_add(self.rules.len())
             .saturating_add(self.floors.len())
             .saturating_add(self.fills.len())
@@ -656,7 +667,13 @@ impl SurfaceVariants {
     /// The band holding `y`.
     #[inline]
     pub fn band(&self, y: i32) -> usize {
-        self.starts.partition_point(|&start| start <= y)
+        match self.starts.first() {
+            Some(&first) if y >= first && !self.near.is_empty() => {
+                let near = self.near.get(y.abs_diff(first) as usize);
+                near.map_or(self.starts.len(), |&band| usize::from(band))
+            }
+            _ => self.starts.partition_point(|&start| start <= y),
+        }
     }
     /// The run fill `BandRule::Fill` index refers to.
     pub fn fill(&self, index: usize) -> &SurfaceFill {
@@ -793,22 +810,48 @@ where
         };
         (low, rule)
     }
-    /// The blocks a `BandRule::Edge` gives from `top` down where its veins all miss. A gradient
-    /// draws from a random of its own at each position, so a whole run is worked out at once.
-    pub(crate) fn edge_blocks(&self, rule: usize, top: BlockPos, blocks: &mut [BlockStateId]) {
+    /// The blocks a `BandRule::Edge` gives instead of its fill's.
+    pub(crate) fn edge_states(&self, rule: usize) -> impl Iterator<Item = BlockStateId> + '_ {
+        let children = match &self.rules[rule] {
+            CompiledRule::Sequence(children) => children.as_slice(),
+            _ => &[],
+        };
+        children.iter().filter_map(|child| Some(child.edge()?.3))
+    }
+    /// Takes from `rows`, positions of the section whose first block is `minimum`, those that get
+    /// another block than its fill's from a `BandRule::Edge` where its veins all miss, and calls
+    /// `place` with them.
+    pub(crate) fn edge_rows(
+        &self,
+        rule: usize,
+        minimum: BlockPos,
+        rows: &mut SectionRows,
+        mut place: impl FnMut(&SectionRows, BlockStateId),
+    ) {
         let CompiledRule::Sequence(children) = &self.rules[rule] else {
             return;
         };
-        for (block, y) in blocks.iter_mut().zip((i32::MIN..=top.y).rev()) {
-            let position = BlockPos::new(top.x, y, top.z);
-            *block = (children.iter())
-                .find_map(|child| match child {
-                    CompiledRule::Block(block) => Some(*block),
-                    _ => (child.edge())
-                        .filter(|&(low, high, random, _)| gradient([low, high], random, position))
-                        .map(|(.., block)| block),
-                })
-                .unwrap_or(*block);
+        for child in children {
+            if matches!(child, CompiledRule::Block(_)) {
+                break;
+            }
+            let Some((low, high, random, block)) = child.edge() else {
+                continue;
+            };
+            let mut hits: SectionRows = [[0; 16]; 16];
+            for (y, (rows, hits)) in (minimum.y..).zip(rows.iter_mut().zip(&mut hits)) {
+                for (z, (row, hits)) in (minimum.z..).zip(rows.iter_mut().zip(hits)) {
+                    let mut left = *row;
+                    while left != 0 {
+                        let x = left.trailing_zeros();
+                        left &= left - 1;
+                        let position = BlockPos::new(minimum.x + x as i32, y, z);
+                        *hits |= u16::from(gradient([low, high], random, position)) << x;
+                    }
+                    *row &= !*hits;
+                }
+            }
+            place(&hits, block);
         }
     }
     /// Whether every ore vein of `fill` places nothing at `position`: each
@@ -863,6 +906,8 @@ fn trim_words(words: &[u64]) -> &[u64] {
 /// bound, and the densities (ore veins) it binds to each chunk's volume, in
 /// the order it bound them.
 pub struct CompiledSurfaceRule<R: RandomSource> {
+    /// `MaterialRule::ore_vein_top`.
+    pub(crate) ore_vein_top: i32,
     generation: super::WorldGenerationContext,
     rule: CompiledRule<R>,
     noises: Vec<((Arc<str>, bool), Arc<dyn Noise>)>,
@@ -942,6 +987,7 @@ where
         let mut densities = Vec::new();
         density_bindings(rule, &mut densities);
         Ok(CompiledSurfaceRule {
+            ore_vein_top: rule.ore_vein_top(),
             generation: self.context.generation,
             rule: compiled,
             noises,

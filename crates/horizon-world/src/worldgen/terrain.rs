@@ -943,51 +943,31 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         }
         Ok((old, state_props))
     }
-    /// Fills the section at `y`, which holds blocks in the column (`x`, `z`) alone, with the
-    /// block most of that column is, so that the other columns only write what differs. None,
-    /// and nothing changed, when no block but air fills three quarters of it.
-    pub(crate) fn base_section(
+    /// Gives the blocks each of `rows` marks in the section holding `y` its state. No block is
+    /// marked twice. The caller owns the heightmaps.
+    pub(crate) fn write_rows(
         &mut self,
-        x: i32,
         y: i32,
-        z: i32,
-    ) -> Result<Option<BlockStateId>, TerrainError> {
-        let section = (self.blocks.section_index(y)).ok_or(TerrainError::OutsideBuildHeight)?;
-        let column: [BlockStateId; 16] =
-            std::array::from_fn(|i| self.blocks.block(x, y + i as i32, z));
-        let same = |state| column.iter().filter(|&&other| other == state).count();
-        let base = column[4];
-        let base = if same(base) >= 12 { base } else { column[11] };
-        if same(base) < 12 || self.blocks.properties.heightmap_state(base).is_air() {
-            return Ok(None);
-        }
-        self.blocks.sections[section] = BlockSection::uniform(base, self.blocks.registry)?;
-        self.blocks.non_air[section] = 4096;
-        for (state, y) in column.into_iter().zip(y..) {
-            if state != base {
-                self.set_block_raw(x, y, z, state)?;
-            }
-        }
-        Ok(Some(base))
-    }
-    /// [`Self::fill_solid_run`], leaving out the sections that were filled with `state` before
-    /// and hold it here still: `based` has each section's block, from the one at `min_y` up.
-    pub(crate) fn fill_run_over(
-        &mut self,
-        [x, y_top, z]: [i32; 3],
-        len: i32,
-        state: BlockStateId,
-        min_y: i32,
-        based: &[Option<BlockStateId>],
+        rows: &[(BlockStateId, SectionRows)],
     ) -> Result<(), TerrainError> {
-        let (mut top, mut left) = (y_top, len);
-        while left > 0 {
-            let take = (((top - min_y) & 15) + 1).min(left);
-            if based[((top - min_y) >> 4) as usize] != Some(state) {
-                self.fill_solid_run(x, top, z, take, state)?;
+        let blocks = &mut self.blocks;
+        let index = (blocks.section_index(y)).ok_or(TerrainError::OutsideBuildHeight)?;
+        if blocks.sections[index].uniform_state() == Some(blocks.air) {
+            let section = BlockSection::from_rows(blocks.air, rows, blocks.registry)?;
+            let is_air = |state| blocks.properties.heightmap_state(state).is_air();
+            let solid = section.state_counts().filter(|&(state, _)| !is_air(state));
+            blocks.non_air[index] = solid.map(|(_, count)| count).sum();
+            blocks.sections[index] = section;
+            return Ok(());
+        }
+        for (state, rows) in rows {
+            for (y, layer) in (y & !15..).zip(rows) {
+                for (z, &row) in (0..).zip(layer) {
+                    for x in (0..16).filter(|x| row >> x & 1 != 0) {
+                        self.set_block_raw(x, y, z, *state)?;
+                    }
+                }
             }
-            top -= take;
-            left -= take;
         }
         Ok(())
     }
