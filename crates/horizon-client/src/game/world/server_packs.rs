@@ -557,6 +557,13 @@ impl Game<'_> {
             if !tick.download.is_empty() {
                 self.start_pack_downloads(tick.download);
             }
+            if let Some(loaded) = tick.keep {
+                let packs = loaded.iter();
+                self.server_packs.active = packs
+                    .filter_map(|(id, path)| packs::server_pack(*id, path))
+                    .collect();
+                self.give_up_pack_reload();
+            }
             if let Some(load) = tick.reload {
                 self.start_pack_reload(&load);
             }

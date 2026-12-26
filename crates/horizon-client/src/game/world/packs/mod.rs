@@ -491,6 +491,13 @@ impl Game<'_> {
             self.pack_reload = Some(applied);
         }
     }
+    /// The reload in progress is no longer wanted: its worker ends unheard, the overlay fades.
+    pub(super) fn give_up_pack_reload(&mut self) {
+        if let Some(reload) = &mut self.pack_reload {
+            reload.handle = None;
+            reload.overlay.finish(Instant::now());
+        }
+    }
     /// A pack reload still up, for a test: its worker is done at once and
     /// nothing applies it, so the `LoadingOverlay` simply stays up.
     #[cfg(test)]
