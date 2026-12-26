@@ -81,7 +81,7 @@ use {
     horizon_world::{
         level::InteractionResult,
         registry::BlockStateId,
-        stepped_interpolation::{Path, PosRot, Start, SteppedInterpolation},
+        stepped_interpolation::{Pace, Path, PosRot, Start, SteppedInterpolation},
     },
 };
 
@@ -439,6 +439,17 @@ impl CartLerp {
         c.yaw = yaw;
         c.pitch = pitch;
         true
+    }
+}
+
+fn interpolation_pace(version: horizon_protocol::adapter::ServerVersion) -> Pace {
+    use horizon_protocol::adapter::ServerVersion;
+    if version.is_pinned_layout() {
+        Pace::Weighted
+    } else if version == ServerVersion::V26_3 {
+        Pace::Eased
+    } else {
+        Pace::Linear
     }
 }
 
@@ -2929,6 +2940,8 @@ mod level_sound_tests;
 mod attachment_query_tests;
 #[cfg(test)]
 mod border_use_tests;
+#[cfg(test)]
+mod cooldown_use_tests;
 #[cfg(test)]
 mod item_menu_screen_tests;
 #[cfg(test)]

@@ -4351,7 +4351,13 @@ impl Game<'_> {
     /// `MsgCommand.sendMessage` from a source that is no player (the console, a command block): the
     /// source is told the outgoing line of each target, and each player of the server gets the incoming
     /// one. The count of targets is the command's result.
-    fn whisper_from_source(&mut self, targets: &[Target], name: &Text, message: &Text) -> i32 {
+    fn whisper_from_source(
+        &mut self,
+        targets: &[Target],
+        name: &Text,
+        message: &Text,
+        hidden: &[u128],
+    ) -> i32 {
         for &t in targets {
             let outgoing = Text::translate(
                 "commands.message.display.outgoing",
@@ -4361,9 +4367,19 @@ impl Game<'_> {
             .italic();
             self.feedback_unbroadcast(outgoing);
         }
+        // `hidden` is who `whisper_recipient` kept a forwarded player
+        // whisper from; the outgoing lines above are told either way.
         let guests: Vec<usize> = targets
             .iter()
             .filter_map(|&t| self.target_guest(t))
+            .filter(|&index| {
+                hidden.is_empty()
+                    || self
+                        .lan
+                        .as_ref()
+                        .and_then(|host| host.hub.guests.get(index))
+                        .is_none_or(|guest| !hidden.contains(&guest.uuid))
+            })
             .collect();
         if let Some(host) = &self.lan {
             host.hub.whisper_from_source(

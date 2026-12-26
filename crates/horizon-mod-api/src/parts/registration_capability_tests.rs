@@ -2,8 +2,8 @@
 #[cfg(test)]
 mod tests {
     use crate::{
-        ENERGY, FLUIDS, Hooks, Host, ITEM_FLUIDS, ITEM_ITEMS, ITEMS, ModEntry, Registrar,
-        RegistrationContext, STORAGE,
+        ENERGY, FLUIDS, Hooks, Host, ITEM_FLUIDS, ITEM_ITEMS, ITEM_STORAGE, ITEMS, ModEntry,
+        Registrar, RegistrationContext, STORAGE,
     };
     use std::sync::{
         Arc,
@@ -28,6 +28,7 @@ mod tests {
             assert!(!r.is_block_capability_registered(&FLUIDS, &machine));
             assert!(!r.is_block_capability_registered(&ENERGY, &machine));
             assert!(!r.is_item_capability_registered(&ITEM_ITEMS, &backpack));
+            assert!(!r.is_item_capability_registered(&ITEM_STORAGE, &backpack));
             assert!(r.is_item_capability_registered(&ITEM_FLUIDS, &bucket));
             // A registered provider can currently answer no slots/tanks/energy. Its type
             // domain is still registered, so a fallback must not replace it.
@@ -46,7 +47,14 @@ mod tests {
                 (current > 0).then_some(current)
             });
             assert!(r.is_item_capability_registered(&ITEM_ITEMS, &backpack));
+            assert!(r.is_item_capability_registered(&ITEM_STORAGE, &backpack));
             assert_eq!(self.calls.load(Ordering::SeqCst), 0);
+            // A slot-only provider answers ITEM_STORAGE through its default too.
+            let slot_only = r.item_key("defaults:slot_only");
+            assert!(!r.is_item_capability_registered(&ITEM_STORAGE, &slot_only));
+            r.item_capability(&ITEM_ITEMS, "defaults:slot_only", |_, _| None);
+            assert!(r.is_item_capability_registered(&ITEM_ITEMS, &slot_only));
+            assert!(r.is_item_capability_registered(&ITEM_STORAGE, &slot_only));
         }
     }
 

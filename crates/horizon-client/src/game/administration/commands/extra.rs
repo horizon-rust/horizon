@@ -585,10 +585,11 @@ impl Game<'_> {
             // icon when saving the guest, not into whichever compound is here now.
             if let Some(host) = self.lan.as_mut() {
                 host.hub.update_guest(conn, |g| g.waypoint_icon = icon);
-                if let Some(g) = host.hub.guest(conn)
-                    && let Some(manager) = host.waypoints.get_mut(&*g.dimension)
-                {
-                    manager.retrack(g.uuid);
+                if let Some(g) = host.hub.guest(conn) {
+                    host.waypoints
+                        .entry(g.dimension.to_string())
+                        .or_default()
+                        .retrack(g.uuid);
                 }
             }
             return;

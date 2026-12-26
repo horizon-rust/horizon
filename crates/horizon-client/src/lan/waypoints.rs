@@ -358,6 +358,8 @@ type View = Option<([i32; 2], i32)>;
 pub struct Waypoints {
     /// The transmitters, in the order they were tracked.
     waypoints: Vec<u128>,
+    /// Guests modified before their first tick have no connection slot yet.
+    pending_icons: Vec<u128>,
     /// The receivers, in the order they joined.
     players: Vec<u128>,
     /// Connections by receiver, then source.
@@ -885,13 +887,17 @@ impl Waypoints {
     }
     /// Whether `transmitters()` holds `source`.
     pub fn tracks(&self, source: u128) -> bool {
-        self.waypoints.contains(&source)
+        self.waypoints.contains(&source) || self.pending_icons.contains(&source)
     }
     /// `WaypointCommand.mutateIcon` tracks the waypoint at once, whatever its range; the next
     /// tick tells the receivers of the new icon.
     pub fn retrack(&mut self, source: u128) {
-        // One the manager has not met yet joins with its icon.
-        if self.memo.contains_key(&source) && !self.tracks(source) {
+        if self.tracks(source) {
+            return;
+        }
+        if !self.memo.contains_key(&source) {
+            self.pending_icons.push(source);
+        } else {
             self.epoch += 1;
             self.waypoints.push(source);
         }
@@ -1071,6 +1077,12 @@ impl Waypoints {
                 self.track(&mut t, p.uuid);
             }
         }
+        // A modified guest may have joined hidden or left before admission.
+        for uuid in std::mem::take(&mut self.pending_icons) {
+            if self.memo.contains_key(&uuid) {
+                self.retrack(uuid);
+            }
+        }
         if was == Some(false) && locator_bar {
             for player in self.players.clone() {
                 self.update_player(&mut t, player);
@@ -1152,12 +1164,14 @@ impl Waypoints {
                     self.create_connection(&mut t, receiver, p.uuid);
                 }
             }
-            // `WaypointCommand.mutateIcon`: a changed icon is untracked, then
-            // tracked again, whatever the transmit range.
+            // mutateIcon already registered the source during the command. A later
+            // range update to zero in this tick takes precedence over that registration.
             if p.icon != self.memo[&p.uuid].icon {
                 self.memo.get_mut(&p.uuid).unwrap().icon = p.icon.clone();
-                self.untrack(&mut t, p.uuid);
-                self.track(&mut t, p.uuid);
+                if transmitting || !changed {
+                    self.untrack(&mut t, p.uuid);
+                    self.track(&mut t, p.uuid);
+                }
             }
         }
         t.out
