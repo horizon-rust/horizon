@@ -4765,6 +4765,9 @@ def marker_data_mutation():
     ops += setup('/kill @e[type=minecraft:pig]')
     ops += [cmd('/summon pig 10.5 200 10.5 {UUID:[I;0,0,0,2],NoAI:1b,NoGravity:1b}', expect_result=1)]
     ops += names(pig)
+    # An empty final selector changes nothing. The same selector as a parent is a path error.
+    ops += [cmd(f'/data modify entity {pig} fz.a[0] prepend value [I;1,2]'),
+            cmd(f'/data modify entity {pig} fz.a[0].b prepend value [I;1,2]')]
     ops += stored(f'data modify entity {pig} Pos set value [10.25d,201d,11.75d]', 1)
     ops += stored(f'data get entity {pig} Pos', 3)
     ops += [cmd('/execute if entity @e[type=pig]', expect_result=1),

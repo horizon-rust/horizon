@@ -1008,17 +1008,6 @@ mod tests {
     }
 
     #[test]
-    fn insert_distinguishes_an_empty_destination_from_a_missing_parent() {
-        let mut root = tag("{}");
-        let value = [tag("[I;1,2]")];
-        assert_eq!(path("fz.a[0]").insert(0, &mut root, &value).unwrap(), 0);
-        assert!(matches!(
-            path("fz.a[0].b").insert(0, &mut root, &value),
-            Err(CollectionError::Path(e)) if e.args == ["fz.a[0]"]
-        ));
-    }
-
-    #[test]
     fn insert_positions() {
         let mut root = tag("{l:[1,2]}");
         assert_eq!(path("l").insert(0, &mut root, &[tag("0")]).unwrap(), 1);
