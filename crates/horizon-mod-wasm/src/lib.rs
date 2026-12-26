@@ -788,6 +788,40 @@ pub struct Loaded {
     refused_content: Vec<String>,
 }
 
+// Isolated dispatch has no published snapshot to borrow static IDs from. Retain
+// each distinct ID once, without charging the bounded Wire decoder string table.
+fn isolated_dispatch_id(mut id: String) -> &'static str {
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::LazyLock;
+
+    struct Id {
+        value: String,
+        next: OnceLock<Box<Id>>,
+    }
+    static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    static IDS: [OnceLock<Box<Id>>; 256] = [const { OnceLock::new() }; 256];
+
+    let mut slot = &IDS[HASH.hash_one(&id) as usize % IDS.len()];
+    loop {
+        if let Some(known) = slot.get() {
+            if known.value == id {
+                return &known.value;
+            }
+            slot = &known.next;
+        } else {
+            // Another load may have filled the slot between the read and set.
+            let entry = Box::new(Id {
+                value: id,
+                next: OnceLock::new(),
+            });
+            match slot.set(entry) {
+                Ok(()) => return &slot.get().unwrap().value,
+                Err(entry) => id = entry.value,
+            }
+        }
+    }
+}
+
 impl Loaded {
     /// Surviving packages in the same order as their dispatch entries.
     pub fn manifests(&self) -> impl ExactSizeIterator<Item = &Manifest> {
@@ -796,12 +830,10 @@ impl Loaded {
 
     /// Take the dispatch entries for an isolated load without publishing process status.
     pub fn into_mods(self) -> Vec<mod_api::ModEntry> {
-        // Isolated dispatch has no process snapshot to borrow its static ids from.
-        mod_api::__private::initialize().expect("platform initialization before dispatch");
         self.members
             .into_iter()
             .map(|member| {
-                let id = mod_api::wire::intern(&member.manifest.id).expect("isolated mod id");
+                let id = isolated_dispatch_id(member.manifest.id);
                 mod_api::ModEntry::wasm(id, Box::new(member.module))
             })
             .collect()
