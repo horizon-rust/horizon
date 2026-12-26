@@ -845,7 +845,6 @@ impl Launcher {
                         log(format!("Copying the game files prepared for Horizon {tag}"));
                         servers::set_up(&tag)
                             .map(|_| "The game files are ready. Press Start again.".to_string())
-                            .map_err(Problem::plain)
                     });
                 }
                 _ => {
@@ -1521,7 +1520,7 @@ impl Launcher {
                 if servers::program().is_none() {
                     let tag =
                         tag.ok_or_else(|| Problem::plain("Install a Horizon version first."))?;
-                    servers::set_up(&tag).map_err(Problem::plain)?;
+                    servers::set_up(&tag)?;
                 }
                 if !dir.join("server.toml").is_file() {
                     servers::run(&dir, &["init", "--yes"])?;
