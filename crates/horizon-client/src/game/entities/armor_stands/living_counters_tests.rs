@@ -226,3 +226,24 @@ fn a_stand_freezes_before_the_effect_expires_then_thaws() {
         assert_eq!(crate::game::boats::saved_ticks_frozen(&saved), expected);
     }
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_stand_thaws_when_its_type_becomes_immune_to_freezing() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    assert!(game.run_command(
+        r#"summon armor_stand 8.5 200 8.5 {TicksFrozen:4,active_effects:[{id:"minecraft:freezing",duration:2}]}"#
+    ));
+    let mut items = game.items().clone();
+    std::sync::Arc::make_mut(&mut items.entity_type_tags).insert(
+        "minecraft:immune_to_freezing".into(),
+        ["minecraft:armor_stand".to_owned()].into(),
+    );
+    game.server_items = Some(std::sync::Arc::new(items));
+    game.tick_armor_stands().unwrap();
+    assert_eq!(
+        crate::game::boats::saved_ticks_frozen(&saved_tag(&game, 0)),
+        2
+    );
+}

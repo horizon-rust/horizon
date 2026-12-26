@@ -2001,15 +2001,15 @@ impl Game<'_> {
         }
     }
     fn stand_can_freeze(&self, a: &ArmorStand) -> bool {
-        // ArmorStand inherits LivingEntity.canFreeze: not a spectator, not a
-        // `#immune_to_freezing` type (armor_stand is not), and no
-        // `#freeze_immune_wearables` piece in an armor slot (the body's too).
+        // LivingEntity.canFreeze checks both the type's current data pack
+        // tags and freeze-immune wearables in any armor slot, including body.
         let immune = self
             .res
             .items()
             .item_tags
             .get("minecraft:freeze_immune_wearables");
         a.fire_ticks <= 0
+            && !self.entity_type_is("minecraft:immune_to_freezing", "minecraft:armor_stand")
             && ![
                 horizon_items::equipment::HEAD,
                 horizon_items::equipment::CHEST,
