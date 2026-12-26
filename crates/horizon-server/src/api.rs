@@ -894,15 +894,23 @@ pub fn start(shared: Arc<Shared>) -> Result<Endpoint, String> {
         }
         route(&shared, request)
     };
-    let served = match tls {
+    publish(path, endpoint, move || match tls {
         Some(tls) => http::serve_tls(listener, tls.config, handle),
         None => http::serve(listener, handle),
-    };
-    publish(served.map_err(|e| e.to_string())?, path, endpoint)
+    })
 }
 
-fn publish(listener: http::Listener, path: PathBuf, endpoint: Value) -> Result<Endpoint, String> {
+fn publish(
+    path: PathBuf,
+    endpoint: Value,
+    serve: impl FnOnce() -> std::io::Result<http::Listener>,
+) -> Result<Endpoint, String> {
+    // A client with a fixed token and port must not dispatch before discovery succeeds.
     write_private(&path, endpoint.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    let listener = serve().map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        e.to_string()
+    })?;
     Ok(Endpoint {
         path,
         _listener: listener,
@@ -2693,8 +2701,11 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let served = http::serve(listener, |_| Response::error(401, "unauthorized")).unwrap();
-        assert!(publish(served, path, json!({"address": address})).is_err());
+        let result = publish(path, json!({"address": address}), move || {
+            drop(listener);
+            panic!("must not serve before publication succeeds")
+        });
+        assert!(result.is_err());
         let _rebound = TcpListener::bind(address).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
