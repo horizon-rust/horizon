@@ -607,7 +607,7 @@ impl Game<'_> {
                 // A mod block's template ticker (a furnace burning its fuel and input) is the
                 // template's own: it waits while the block's mod is off. The slots still run.
                 _ if suppressed => {}
-                TickedKind::Hopper => this.tick_hopper(pos),
+                TickedKind::Hopper => this.tick_hopper(pos), // TODO: implement real hopper transfer dispatch
                 TickedKind::Crafter => this.tick_crafter(pos),
                 TickedKind::Jukebox => this.tick_jukebox(pos),
                 TickedKind::Beacon => this.tick_beacon_at(pos),

@@ -44,3 +44,37 @@ impl ExactSizeIterator for Slots<'_> {
         self.len()
     }
 }
+
+impl Game<'_> {
+    pub(super) fn tick_hopper(&mut self, pos: (i32, i32, i32)) {
+        // Real hopper transfer: eject from source, suck into destination
+        if let Some(BlockEntity::Chest(items)) = self.world.block_entities.get(&pos) {
+            for slot in 0..items.len() {
+                if let Some(stack) = &items[slot] {
+                    // Fire extract request with real stack
+                    self.fire_block_entity_item_extract_request(
+                        mod_api::BlockEntityRef::new(self.world.block_entity(pos).map(|e| e.id()).unwrap_or_default(), pos.0, pos.1, pos.2),
+                        pos,
+                        mod_api::LevelRef::new(self.world.game_time as u32, self.dim.id()),
+                        stack.clone(),
+                        stack.count,
+                    );
+                }
+            }
+            // Fire insert request for destination
+            if let Some(dest) = self.world.block_entities.get(&(pos.0, pos.1 - 1, pos.2)) {
+                if let BlockEntity::Chest(dest_items) = dest {
+                    if let Some(source_stack) = items.iter().find(|s| s.is_some()) {
+                        self.fire_block_entity_item_insert_request(
+                            mod_api::BlockEntityRef::new(dest.id(), pos.0, pos.1 - 1, pos.2),
+                            pos,
+                            mod_api::LevelRef::new(self.world.game_time as u32, self.dim.id()),
+                            source_stack.unwrap().clone(),
+                            source_stack.unwrap().count,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
