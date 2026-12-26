@@ -634,11 +634,15 @@ fn johnny_target_goal_respects_illager_allies_and_teams() {
         m.extra.johnny = true;
         m
     }
-    let picks = |species: Species, own: Option<&str>, target: Option<&str>| {
+    let picks = |species: Species,
+                 type_id: &str,
+                 own: Option<&str>,
+                 target: Option<&str>,
+                 friends: &[&str]| {
         let mut target_mob = Mob::new(2, kind(), Vec3::new(2.5, 64.0, 0.5), 0.0);
         let target_kind = Arc::make_mut(&mut target_mob.kind);
         target_kind.species = species;
-        target_kind.id = format!("minecraft:{species:?}").to_lowercase().into();
+        target_kind.id = type_id.into();
         let seen = [target_mob.seen(None, &crate::items::Items::empty())];
         let mut found = None;
         let mut board = crate::scoreboard::Scoreboard::default();
@@ -646,8 +650,16 @@ fn johnny_target_goal_respects_illager_allies_and_teams() {
         board.add_team("target");
         board.add_team("same");
         board.add_team("other");
+        let entity_tags = std::collections::HashMap::from([(
+            "minecraft:illager_friends".to_owned(),
+            friends
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect::<std::collections::HashSet<_>>(),
+        )]);
         assert!(crate::mobs::world::with_test_world(&seen, |world, _| {
             let mut w = world.clone();
+            w.entity_tags = Some(&entity_tags);
             let team = |name: Option<&str>| {
                 name.and_then(|name| board.teams.iter().find(|team| team.name == name))
             };
@@ -675,35 +687,63 @@ fn johnny_target_goal_respects_illager_allies_and_teams() {
         found
     };
 
-    for species in [
-        Species::Evoker,
-        Species::Illusioner,
-        Species::Pillager,
-        Species::Vindicator,
+    for (species, type_id) in [
+        (Species::Evoker, "minecraft:evoker"),
+        (Species::Illusioner, "minecraft:illusioner"),
+        (Species::Pillager, "minecraft:pillager"),
+        (Species::Vindicator, "minecraft:vindicator"),
     ] {
-        assert_eq!(picks(species, None, None), None, "untagged {species:?}");
         assert_eq!(
-            picks(species, Some("own"), None),
+            picks(species, type_id, None, None, &[type_id]),
+            None,
+            "tagged {species:?}"
+        );
+        assert_eq!(
+            picks(species, type_id, None, None, &[]),
+            Some(Who::Mob(2)),
+            "an empty tag permits {species:?}"
+        );
+        assert_eq!(
+            picks(species, type_id, Some("own"), None, &[type_id]),
             Some(Who::Mob(2)),
             "an attacker team permits {species:?}"
         );
         assert_eq!(
-            picks(species, None, Some("target")),
+            picks(species, type_id, None, Some("target"), &[type_id]),
             Some(Who::Mob(2)),
             "a target team permits {species:?}"
         );
         assert_eq!(
-            picks(species, Some("same"), Some("same")),
+            picks(species, type_id, Some("same"), Some("same"), &[type_id]),
             None,
             "the same team refuses {species:?}"
         );
         assert_eq!(
-            picks(species, Some("own"), Some("target")),
+            picks(species, type_id, Some("own"), Some("target"), &[type_id]),
             Some(Who::Mob(2)),
             "different teams permit {species:?}"
         );
     }
-    assert_eq!(picks(Species::Zombie, None, None), Some(Who::Mob(2)));
+    assert_eq!(
+        picks(
+            Species::Pillager,
+            "example:custom_illager",
+            None,
+            None,
+            &["example:custom_illager"]
+        ),
+        None,
+        "a data-pack illager in the tag is spared"
+    );
+    assert_eq!(
+        picks(Species::Pillager, "minecraft:pillager", None, None, &[]),
+        Some(Who::Mob(2)),
+        "a pillager outside the tag is attacked"
+    );
+    assert_eq!(
+        picks(Species::Zombie, "minecraft:zombie", None, None, &[]),
+        Some(Who::Mob(2))
+    );
 }
 /// `EvokerWololoSpellGoal` finds blue sheep with
 /// `TargetingConditions.forNonCombat().range(16)`: an invisible sheep at

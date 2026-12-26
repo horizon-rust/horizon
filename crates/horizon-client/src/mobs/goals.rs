@@ -2019,16 +2019,6 @@ impl Goal for NearestTarget {
                         && !illager_spares(attacker, s)
                         && !refuses_attack_type(attacker, s.species)
                         && area.is_none_or(|a| s.bounds.intersects(a))
-                        && !(spare_illager_allies
-                            && own.is_none()
-                            && teams.of(Who::Mob(s.id)).is_none()
-                            && matches!(
-                                s.species,
-                                Species::Evoker
-                                    | Species::Illusioner
-                                    | Species::Pillager
-                                    | Species::Vindicator
-                            ))
                         && (own.is_none()
                             || !crate::scoreboard::teams_allied(own, teams.of(Who::Mob(s.id))))
                         && match prey {
@@ -2039,6 +2029,10 @@ impl Goal for NearestTarget {
                             Prey::InLevel(f) => f(s, w),
                             Prey::Player => false,
                         }
+                        && !(spare_illager_allies
+                            && own.is_none()
+                            && teams.of(Who::Mob(s.id)).is_none()
+                            && w.entity_type_is("minecraft:illager_friends", &s.kind.id))
                 };
                 let found = match prey {
                     Prey::Species(list) | Prey::PlayerOrSpecies(list) => {
