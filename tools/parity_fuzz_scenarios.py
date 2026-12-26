@@ -459,6 +459,7 @@ def block_chain(rng, seed):
         {'k': 'read_near', 'type': 'item', 'at': hopper, 'path': 'Item', 'subject': 'broken hopper drops'},
         {'k': 'cmd', 'cmd': '/kill @e[type=item]', 'at': [], 'record': False},
         {'k': 'break', 'at': chest},
+        {'k': 'read_near', 'type': 'item', 'at': chest, 'path': 'Item', 'subject': 'broken chest drops'},
         {'k': 'cmd', 'cmd': '/kill @e[type=item]', 'at': [], 'record': False},
         parity_fuzz_player.give('weapon.mainhand', 'wheat_seeds', 8),
         {'k': 'use', 'at': [10, 0, 7], 'face': 1, 'cursor': [0.5, 1.0, 0.5]},
