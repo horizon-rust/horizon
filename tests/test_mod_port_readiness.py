@@ -270,8 +270,9 @@ class Check(unittest.TestCase):
         hi, hi2 = self._indexes()
         for symbol in ("PlayerEvent.Clone", "RenderGuiLayerEvent.Pre", "LivingEvent.LivingJumpEvent"):
             self.assertEqual(check(symbol, hi, hi2, auto=True).status, "gap", symbol)
-        # Members of an event, and the loader's annotation, are no hook need.
-        for symbol in ("PlayerEvent.BUS", "PlayerEvent.create", "SubscribeEvent.Bus"):
+        # Members of an event, its enums, and the loader's annotation are no hook need.
+        for symbol in ("PlayerEvent.BUS", "PlayerEvent.create", "SubscribeEvent.Bus",
+                       "EntityDamageEvent.DamageCause", "PlayerInteractEvent.Result", "TickEvent.Phase"):
             self.assertEqual(check(symbol, hi, hi2, auto=True).status, "n/a", symbol)
 
     def test_explicit_symbols_keep_the_strict_gap(self):

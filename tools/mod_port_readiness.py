@@ -614,6 +614,11 @@ def _scan_jar(source, label: str, depth: int, symbols: set[str], skipped: list[s
 
 # A type's name: upper case first, and not a constant (`EMPTY`).
 _TYPE_RE = re.compile(r"[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*")
+# The last word of a type an event only carries, mostly enums (`EntityDamageEvent.DamageCause`,
+# `PlayerInteractEvent.Result`, `TickEvent.Phase`): using one needs no hook of its own.
+_EVENT_DATA_RE = re.compile(
+    r"(?:.*[a-z0-9])?(?:Action|Builder|Cause|Context|Flag|Kind|Mode|Modifier|Operation|Phase|Reason"
+    r"|Result|Side|Stage|State|Status|Type)")
 
 
 @dataclass
@@ -628,11 +633,14 @@ class Verdict:
 def _is_event(symbol: str) -> bool:
     """Whether a name is an event class: `*Event`, or a type nested in one (`PlayerEvent.Clone`).
 
-    A member of an event (`PlayerEvent.BUS`, `PlayerEvent.create`) is not a type.
+    A member of an event (`PlayerEvent.BUS`, `PlayerEvent.create`) is not a type, and a type that
+    is the event's data (`EntityDamageEvent.DamageCause`) is no event.
     """
     if symbol.endswith("Event"):
         return symbol not in _LOADER_EVENT_NOISE
     segments = symbol.split(".")
+    if _EVENT_DATA_RE.fullmatch(segments[-1]):
+        return False
     for i in range(len(segments) - 1, 0, -1):
         if not _TYPE_RE.fullmatch(segments[i]):
             return False
