@@ -17,15 +17,15 @@ fn sheets(count: u32) -> Vec<PackedImage> {
 #[test]
 fn a_32768_device_lays_out_a_pack_past_the_16384_clamp_up_to_one_gib() {
     // A device reporting 32768 is no longer clamped to 16384: 21 sheets take seven
-    // rows of a 32768x8192 atlas, exactly 1 GiB.
+    // rows of a 32768x7936 atlas, just under 1 GiB.
     note_atlas_limit(32768);
     assert_eq!(atlas_limit(), 32768);
     let (width, _, glyph_region) =
         HudAtlas::layout(&sheets(21), &HashSet::new(), atlas_limit()).unwrap();
     assert_eq!(width, 32768);
-    assert!((glyph_region + GLYPH_ROWS).next_multiple_of(1024) == 8192);
+    assert!((glyph_region + GLYPH_ROWS).next_multiple_of(ROW_STEP) == 7 * 1024 + 512 + 256);
 
-    // One sheet more needs an eighth row, so 9216 rows: within the device's side but
+    // One sheet more needs an eighth row, so 8960 rows: within the device's side but
     // past 1 GiB, so it takes the reducing fallbacks.
     assert!(HudAtlas::layout(&sheets(22), &HashSet::new(), atlas_limit()).is_err());
 
