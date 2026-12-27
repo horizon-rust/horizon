@@ -27,26 +27,41 @@ MAX_BYTES = 64 << 20
 def changes(base, head):
     """The parts of a uses entry checked by horizon-stage fits that the PR could invalidate."""
     result = {}
+    def add(key, reason):
+        previous = result.get(key)
+        if previous is None:
+            result[key] = reason
+        elif reason not in previous.split("; "):
+            result[key] = f"{previous}; {reason}"
+
     for key, old in base.items():
         new = head.get(key)
         if new is None:
-            result[key] = "removed"
+            add(key, "removed")
+            continue
+        if (old.get("version") is not None or new.get("version") is not None) \
+                and old.get("version") != new.get("version"):
+            add(key, "changed")
         elif old.get("hash") != new.get("hash"):
-            result[key] = "changed"
+            add(key, "changed")
         elif old.get("constructible") and not new.get("constructible"):
-            result[key] = "no longer constructible"
+            add(key, "no longer constructible")
         elif old.get("fields_hash") != new.get("fields_hash"):
-            result[key] = "fields changed"
+            add(key, "fields changed")
+        if key.startswith("trait:") and old.get("role") == "call" \
+                and set(old.get("bounds", [])) - set(new.get("bounds", [])):
+            add(key, "supertrait changed")
         for field in ("paths", "impls"):
             if new and set(old.get(field, [])) - set(new.get(field, [])):
-                result[key] = "lost path or implementation"
+                add(key, "lost path or implementation")
     return result
 
 
 def relevant(entry, reason):
-    if reason == "fields changed":
+    reasons = set(reason.split("; "))
+    if "fields changed" in reasons:
         return entry.get("built") == "full"
-    if reason == "no longer constructible":
+    if "no longer constructible" in reasons:
         return entry.get("built") in ("full", "base")
     return True
 
@@ -77,9 +92,16 @@ def source_matches(source, changed):
         leaf = re.split(r"[:.]", key)[-1]
         if leaf not in names:
             continue
-        if reason in ("fields changed", "no longer constructible"):
+        reasons = set(reason.split("; "))
+        if "fields changed" in reasons or "no longer constructible" in reasons:
             literals = re.finditer(r"\b" + re.escape(leaf) + r"\s*\{", text)
-            if not any(reason == "no longer constructible" or full_literal(text, m.end() - 1) for m in literals):
+            tuple_constructor = re.search(r"\b" + re.escape(leaf) + r"\s*\(", text)
+            constructor_value = re.search(r"(?:\(|,)\s*" + re.escape(leaf) + r"\s*(?=[,)])", text)
+            constructible = any("no longer constructible" in reasons or full_literal(text, m.end() - 1)
+                                for m in literals)
+            if "no longer constructible" in reasons:
+                constructible |= bool(tuple_constructor or constructor_value)
+            if not constructible:
                 continue
         yield key
 
@@ -95,7 +117,11 @@ def matches(path, changed):
                 raise ValueError("oversized uses table")
             table = json.loads(archive.read("uses.json"))
             if table["schema"] == 1:
-                return {e["id"] for e in table["entries"] if e["id"] in changed and relevant(e, changed[e["id"]])}
+                found = set()
+                for entry in table["entries"]:
+                    ids = {entry["id"], *entry.get("reached_from", [])}
+                    found.update(key for key in ids if key in changed and relevant(entry, changed[key]))
+                return found
         if sum(entry.file_size for entry in sources) > MAX_BYTES:
             raise ValueError("oversized source")
         return {key for entry in sources for key in source_matches(archive.read(entry).decode(), changed)}
@@ -103,20 +129,40 @@ def matches(path, changed):
 
 def packages(registry):
     """Prefer the latest publication day, preserving file order on ties as the registry does."""
-    revoked = tomllib.loads((registry / "revoked.toml").read_text()).get("revoked", [])
+    try:
+        revoked = tomllib.loads((registry / "revoked.toml").read_text()).get("revoked", [])
+    except (OSError, tomllib.TOMLDecodeError):
+        revoked = []
     for path in sorted((registry / "mods").glob("*.toml")):
-        mod = tomllib.loads(path.read_text())
-        name = mod["id"]
+        name = path.stem
+        try:
+            mod = tomllib.loads(path.read_text())
+            name = mod["id"]
+            versions = list(mod.get("versions", []))
+            if mod.get("repo"):
+                cache = json.loads((registry / "versions" / f"{name}.json").read_text())
+                versions.extend(cache["versions"])
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError, tomllib.TOMLDecodeError):
+            yield {"id": name, "url": "", "sha256": ""}
+            continue
         if mod.get("kind") not in ("native-mod", "mod"):
             continue
-        for version in sorted(mod["versions"], key=lambda v: v["published"], reverse=True):
-            digest = version["sha256"]
+        for version in sorted(versions, key=lambda v: v["published"], reverse=True):
+            file = version.get("file", {}) if isinstance(version.get("file", {}), dict) else {}
+            digest = file.get("sha256", version.get("sha256"))
             if version.get("yanked") or any(r["id"] == name and r.get("sha256", digest) == digest for r in revoked):
                 continue
-            if not re.fullmatch("[a-zA-Z0-9_.-]+", name) or not re.fullmatch("[a-f0-9]{64}", digest):
-                raise ValueError("invalid registry id or digest")
-            tag = quote(f"{name}-{version['version']}", safe="")
-            url = f"{REGISTRY}/releases/download/{tag}/{quote(version['file'], safe='')}"
+            if not re.fullmatch("[a-zA-Z0-9_.-]+", name) or not isinstance(digest, str) \
+                    or not re.fullmatch("[a-f0-9]{64}", digest):
+                yield {"id": name, "url": "", "sha256": ""}
+                break
+            url = file.get("url")
+            if not url:
+                tag = quote(f"{name}-{version['version']}", safe="")
+                url = f"{REGISTRY}/releases/download/{tag}/{quote(version['file'], safe='')}"
+            if not isinstance(url, str) or not url.startswith("https://"):
+                yield {"id": name, "url": "", "sha256": ""}
+                break
             yield {"id": name, "url": url, "sha256": digest}
             break
 
@@ -124,6 +170,8 @@ def packages(registry):
 def scan(mods, cache, changed):
     def check(mod):
         try:
+            if not mod["url"].startswith("https://") or not re.fullmatch("[a-f0-9]{64}", mod["sha256"]):
+                return False
             path = published_mods.download(mod, cache, limit=MAX_BYTES)
             return matches(path, changed) if path else False
         except (SystemExit, Exception):
@@ -168,7 +216,7 @@ def report(work, surfaces):
     registry = work / "registry"
     subprocess.run(["git", "clone", "--quiet", "--depth=1", "--filter=blob:none", "--sparse", REGISTRY, registry],
                    check=True)
-    subprocess.run(["git", "-C", registry, "sparse-checkout", "set", "mods"], check=True)
+    subprocess.run(["git", "-C", registry, "sparse-checkout", "set", "mods", "versions"], check=True)
     mods = list(packages(registry))
     if not mods:
         raise ValueError("no published packages in registry")
