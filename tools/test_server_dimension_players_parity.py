@@ -69,6 +69,7 @@ def run_side(label, server_command, client_command, build, world):
     server = Server(server_command, directory, label)
     try:
         server.wait_for(r'Done \(')
+        server.console('tick rate 80')
         with (build / f'{label}-client.log').open('w') as log:
             client = Client(client_command, port, out, log)
             try:

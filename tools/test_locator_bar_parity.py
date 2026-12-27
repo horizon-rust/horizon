@@ -335,6 +335,7 @@ def run_side(label, server_command, client_command, build, world):
     server = Server(server_command, directory, label)
     try:
         server.wait_for(r'Done \(')
+        server.console('tick rate 80')
         with (build / f'{label}-client.log').open('w') as log:
             client = Client(client_command, port, out, log)
             joined = []
@@ -395,9 +396,11 @@ def sides(name, binary=None):
 VANILLA_ATTEMPTS = 5
 
 
-def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None):
+def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, *, tick_rate=20):
     """A harness of one player, Alice: on each server she joins, then runs `script`, a list of (step, client
-    actions) that each last `step_seconds` of the server's time (20 ticks a second). The lines `shown(transcript)` keeps must match vanilla's exactly, and
+    actions) that each last `step_seconds` at the default 20 ticks a second. A higher
+    tick_rate runs those same ticks faster for scripts independent of wall time.
+    The lines `shown(transcript)` keeps must match vanilla's exactly, and
     `check(vanilla's shown lines, vanilla's transcript)` returns why vanilla's run is no proof (the script did
     not run), or None. `facts(server)`, if given, gathers diagnostics from the console while Alice is still there,
     only for the run that matters: vanilla's run `check` accepts, and Horizon's when its lines differ from vanilla's.
@@ -423,6 +426,8 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None):
         server = Server(server_command, directory, label)
         try:
             server.wait_for(r'Done \(')
+            if tick_rate != 20:
+                server.console(f'tick rate {tick_rate}')
             with (build / f'{label}-client.log').open('w') as log:
                 session = Client(client, port, out, log)
                 try:
