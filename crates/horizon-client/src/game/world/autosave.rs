@@ -616,7 +616,7 @@ mod tests {
                 assert!(game.pending_save.is_some() && Instant::now() < deadline);
             }
             assert!(game.pending_save.is_some());
-            std::fs::remove_dir(blocker).unwrap();
+            std::fs::remove_dir(&blocker).unwrap();
             while game.pending_save.is_some() {
                 assert!(Instant::now() < deadline);
                 game.poll_closing_save().unwrap_or_else(|error| {
