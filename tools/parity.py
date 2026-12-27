@@ -192,30 +192,37 @@ def checkpoint_record(record, previous):
 def save_state(state, encoded=None):
     """Replace the entire checkpoint after each result. Keep encoded records only during a batch."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = STATE.with_suffix(".tmp")
-    with temporary.open("wb") as stream:
-        # Stream one object at a time instead of making another full copy of the state.
-        def write_object(mapping, write_value):
-            stream.write(b"{")
-            for index, key in enumerate(sorted(mapping)):
-                if index:
-                    stream.write(b",")
-                stream.write(checkpoint_json(key) + b":")
-                write_value(key, mapping[key])
-            stream.write(b"}")
+    # A simultaneous --list or --status can also save. Give each writer a private file
+    # so another writer cannot publish it while we are still streaming records.
+    stream = tempfile.NamedTemporaryFile(dir=STATE_DIR, prefix="state-", suffix=".tmp", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            write_checkpoint(stream, state, encoded)
+        temporary.replace(STATE)
+    finally:
+        temporary.unlink(missing_ok=True)
 
-        def write_record(name, record):
-            encoded[name] = checkpoint_record(record, encoded.get(name))
-            stream.write(encoded[name][2])
 
-        def write_field(key, value):
-            if key == "harnesses" and encoded is not None:
-                write_object(value, write_record)
-            else:
-                stream.write(checkpoint_json(value))
-
-        write_object(state, write_field)
-    temporary.replace(STATE)
+def write_checkpoint(stream, state, encoded):
+    # Stream one object at a time instead of making another full copy of the state.
+    def write_object(mapping, write_value):
+        stream.write(b"{")
+        for index, key in enumerate(sorted(mapping)):
+            if index:
+                stream.write(b",")
+            stream.write(checkpoint_json(key) + b":")
+            write_value(key, mapping[key])
+        stream.write(b"}")
+    def write_record(name, record):
+        encoded[name] = checkpoint_record(record, encoded.get(name))
+        stream.write(encoded[name][2])
+    def write_field(key, value):
+        if key == "harnesses" and encoded is not None:
+            write_object(value, write_record)
+        else:
+            stream.write(checkpoint_json(value))
+    write_object(state, write_field)
 
 
 class Hasher:
