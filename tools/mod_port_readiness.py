@@ -55,6 +55,7 @@ jar scan.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import sys
@@ -537,14 +538,33 @@ def _strip_prose(text: str, suffix: str = "") -> str:
     return stripped
 
 
-def scan_jar(path: Path) -> set[str]:
+# How deep jars inside jars are read (`META-INF/jars`, `META-INF/jarjar`).
+_JAR_DEPTH = 4
+
+
+def _jar_class(name: str) -> str:
+    """A constant pool class name as the catalog spells it: `Outer$Inner` is `Outer.Inner`.
+
+    Compiler-made parts (`Outer$1`, `Outer$$Lambda`, `Outer$inlined`) end the name.
+    """
+    parts = []
+    for part in name.split("$"):
+        if not part[:1].isupper():
+            break
+        parts.append(part)
+    return ".".join(parts)
+
+
+def scan_jar(path: Path, skipped: list[str] | None = None) -> set[str]:
     """Collect distinct class/event references from a mod `.jar`.
 
     A jar is a zip of `.class` files. Java stores every class and method a
     class references as strings in its constant pool, so scanning the bytes of
     each `.class` for printable runs recovers the fully-qualified names the mod
     reaches. Each is reduced to its short class name (the last `/`-separated
-    segment), which is what the hook catalog matches on.
+    segment), which is what the hook catalog matches on, with inner classes
+    written as in source (`Outer.Inner`). Jars inside the jar are read too; one
+    that can't be, or that is nested too deep, is added to `skipped`.
 
     This captures class and event references (the hook counterparts a Java mod
     listens to). A `Class.method` extension hook is not recovered here: the
@@ -552,25 +572,42 @@ def scan_jar(path: Path) -> set[str]:
     those precisely with `--symbols`.
     """
     symbols: set[str] = set()
-    with zipfile.ZipFile(path) as jar:
+    _scan_jar(path, str(path), 0, symbols, skipped if skipped is not None else [])
+    return symbols
+
+
+def _scan_jar(source, label: str, depth: int, symbols: set[str], skipped: list[str]) -> None:
+    with zipfile.ZipFile(source) as jar:
         for name in jar.namelist():
+            if name.endswith(".jar"):
+                inner = f"{label}!/{name}"
+                if depth >= _JAR_DEPTH:
+                    skipped.append(inner)
+                    continue
+                try:
+                    _scan_jar(io.BytesIO(jar.read(name)), inner, depth + 1, symbols, skipped)
+                except zipfile.BadZipFile:
+                    skipped.append(inner)
+                continue
             if not name.endswith(".class"):
                 continue
             data = jar.read(name)
             for raw in _JAR_SYMBOL_RE.findall(data):
                 text = raw.decode("ascii", "ignore")
-                short = text.rsplit("/", 1)[-1]
-                if len(short) < 3 or short in _SKIP:
-                    continue
                 # Keep only class and event references: a Java class name
                 # always starts uppercase, so this excludes ordinary method
                 # names that merely end in `Event` (e.g. `handleEvent`).
-                if short[0].isupper():
-                    symbols.add(short)
-    return symbols
+                short = _jar_class(text.rsplit("/", 1)[-1])
+                if len(short) < 3 or short in _SKIP:
+                    continue
+                symbols.add(short)
 
 
 # --- matching ----------------------------------------------------------------
+
+
+# A type's name: upper case first, and not a constant (`EMPTY`).
+_TYPE_RE = re.compile(r"[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*")
 
 
 @dataclass
@@ -580,6 +617,22 @@ class Verdict:
     hooks: list[Hook] = field(default_factory=list)
     methods: list[HostMethod] = field(default_factory=list)
     surface: str = "hook"  # "hook" or "host"
+
+
+def _is_event(symbol: str) -> bool:
+    """Whether a name is an event class: `*Event`, or a type nested in one (`PlayerEvent.Clone`).
+
+    A member of an event (`PlayerEvent.BUS`, `PlayerEvent.create`) is not a type.
+    """
+    if symbol.endswith("Event"):
+        return symbol not in _LOADER_EVENT_NOISE
+    segments = symbol.split(".")
+    for i in range(len(segments) - 1, 0, -1):
+        if not _TYPE_RE.fullmatch(segments[i]):
+            return False
+        if segments[i - 1].endswith("Event"):
+            return segments[i - 1] not in _LOADER_EVENT_NOISE
+    return False
 
 
 def check(symbol: str, hook_index: dict[str, list[Hook]],
@@ -599,7 +652,8 @@ def check(symbol: str, hook_index: dict[str, list[Hook]],
       the catalog, or a loader annotation: a vanilla/loader type, not a hook.
 
     `auto=True` is used for discovered symbols (scanned sources or jars). There
-    only an event class (`*Event`) is an unambiguous hook need: a dotted
+    only an event class (`*Event`, or a type nested in one such as
+    `PlayerEvent.Clone`) is an unambiguous hook need: any other dotted
     reference is an ordinary member use (a vanilla field, factory call or method
     call, e.g. `ItemStack.EMPTY` or `Component.literal`) and is reported `n/a`
     rather than as a gap. Extension-hook `Class.method` needs are deliberate and
@@ -610,7 +664,7 @@ def check(symbol: str, hook_index: dict[str, list[Hook]],
         return Verdict(symbol, "available", hooks=hook_index[symbol], surface="hook")
 
     has_method = "." in symbol
-    is_event = symbol.endswith("Event") and symbol not in _LOADER_EVENT_NOISE
+    is_event = _is_event(symbol)
     if not has_method and not is_event:
         # Not a hook need. Try as a host method name before giving up.
         if symbol in host_index:
@@ -867,7 +921,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: --jar is not a file: {args.jar}",
                   file=sys.stderr)
             return 2
-        symbols = scan_jar(jar_path)
+        skipped = []
+        symbols = scan_jar(jar_path, skipped)
 
     # --mod and --jar discover symbols heuristically, so only recognized
     # event/hook APIs count as hook needs; --symbols is an explicit list.

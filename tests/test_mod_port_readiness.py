@@ -265,6 +265,14 @@ class Check(unittest.TestCase):
         hi, hi2 = self._indexes()
         self.assertEqual(check("SomeUnknownEvent", hi, hi2, auto=True).status, "gap")
 
+    def test_a_type_nested_in_an_event_is_an_event(self):
+        hi, hi2 = self._indexes()
+        for symbol in ("PlayerEvent.Clone", "RenderGuiLayerEvent.Pre", "LivingEvent.LivingJumpEvent"):
+            self.assertEqual(check(symbol, hi, hi2, auto=True).status, "gap", symbol)
+        # Members of an event, and the loader's annotation, are no hook need.
+        for symbol in ("PlayerEvent.BUS", "PlayerEvent.create", "SubscribeEvent.Bus"):
+            self.assertEqual(check(symbol, hi, hi2, auto=True).status, "n/a", symbol)
+
     def test_explicit_symbols_keep_the_strict_gap(self):
         hi, hi2 = self._indexes()
         # Explicit --symbols deliberately checks an unknown dotted name.
@@ -392,10 +400,34 @@ class ScanJar(unittest.TestCase):
                 ],
             })
             symbols = scan_jar(jar)
-        self.assertIn("Foo$Bar", symbols)
+        self.assertIn("Foo.Bar", symbols)
         self.assertIn("OuterClass", symbols)
         # The inner class is not split into a spurious `Bar`.
         self.assertNotIn("Bar", symbols)
+
+    def test_jar_spells_nested_events_as_the_catalog(self):
+        with TemporaryDirectory() as tmp:
+            jar = Path(tmp) / "mod.jar"
+            self._jar(jar, {"com/example/Mod.class": [
+                "net/neoforged/neoforge/event/entity/living/LivingEvent$LivingJumpEvent",
+                "com/example/Mod$1", "com/example/Thing$$Lambda",
+            ]})
+            symbols = scan_jar(jar)
+        self.assertEqual(symbols, {"LivingEvent.LivingJumpEvent", "Mod", "Thing"})
+        hooks = index_hooks(catalog_hooks())
+        self.assertEqual(check("LivingEvent.LivingJumpEvent", hooks, {}, auto=True).status, "available")
+
+    def test_jar_reads_the_jars_inside_it(self):
+        with TemporaryDirectory() as tmp:
+            inner, outer = Path(tmp) / "inner.jar", Path(tmp) / "mod.jar"
+            self._jar(inner, {"a/B.class": ["net/neoforged/neoforge/event/AnimalTameEvent"]})
+            with zipfile.ZipFile(outer, "w") as jar:
+                jar.write(inner, "META-INF/jarjar/inner.jar")
+                jar.writestr("META-INF/jars/broken.jar", b"not a zip")
+            skipped = []
+            symbols = scan_jar(outer, skipped)
+        self.assertEqual(symbols, {"AnimalTameEvent"})
+        self.assertEqual([path.rsplit("!/", 1)[1] for path in skipped], ["META-INF/jars/broken.jar"])
 
     def test_jar_ignores_method_names_ending_in_event(self):
         with TemporaryDirectory() as tmp:
