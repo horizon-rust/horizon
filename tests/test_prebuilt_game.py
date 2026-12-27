@@ -594,6 +594,19 @@ class AllocatorSelectionTests(unittest.TestCase):
         self.assertEqual(prebuilt_game.cargo_features(False, "linux"), [])
         self.assertEqual(prebuilt_game.cargo_features(True, "linux"), ["--no-default-features"])
 
+    def test_the_sdk_builds_split_crates_as_one_unit(self):
+        manifest = """
+            [profile.release]
+            codegen-units = 1
+            [profile.release.package.big-game]
+            codegen-units = 16
+            [profile.release.package.tool]
+            opt-level = 3
+            [profile.fast.package.other]
+            codegen-units = 16
+        """
+        self.assertEqual(prebuilt_game.one_unit(manifest), ["--config", "profile.release.package.big-game.codegen-units=1"])
+
     def test_build_uses_explicit_host_target_and_target_dynamic_flags(self):
         class Captured(Exception):
             pass
