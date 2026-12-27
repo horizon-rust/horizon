@@ -267,7 +267,10 @@ def main():
     # Consistent lock order for overlapping manual runs. The six shards are disjoint.
     with ExitStack() as stack:
         worlds = {name: stack.enter_context(datafix_worlds.source(name)) for name in sorted(set(versions))}
-        upgrade(p, args, versions, worlds)
+        total, count = upgrade(p, args, versions, worlds)
+    if not args.vanilla_only:
+        print('datafix parity', 'FAILED' if total else 'ok', f'({total} differences over {count} worlds)')
+        sys.exit(1 if total else 0)
 
 
 def upgrade(p, args, versions, worlds):
@@ -303,12 +306,10 @@ def upgrade(p, args, versions, worlds):
         failures = summarize(compare(RUN / f'{tag}-vanilla', RUN / f'{tag}-horizon'))
         print(f'  {version}: {"ok" if not failures else f"{failures} differences"}')
         total += failures
-    if binary is not None:
-        print('datafix parity', 'FAILED' if total else 'ok', f'({total} differences over {len(versions)} worlds)')
-        if not total and not args.keep:
-            for version in versions:  # vanilla outputs stay, for reuse
-                shutil.rmtree(RUN / f'{version}-band{band}-horizon' if band else RUN / f'{version}-horizon', ignore_errors=True)
-        sys.exit(1 if total else 0)
+    if binary is not None and not total and not args.keep:
+        for version in versions:  # vanilla outputs stay, for reuse
+            shutil.rmtree(RUN / f'{version}-band{band}-horizon' if band else RUN / f'{version}-horizon', ignore_errors=True)
+    return total, len(versions)
 
 
 if __name__ == '__main__':

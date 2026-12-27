@@ -106,6 +106,25 @@ class DatafixSourceCoverage(unittest.TestCase):
               self.assertRaisesRegex(ValueError, 'damaged datafix source')):
             self.harness.main()
 
+    def test_equal_upgrade_outputs_cannot_hide_a_write_to_the_original(self):
+        self.source(chunks=[(5136, dict.fromkeys(MAPS, [1]))])
+
+        def write_result(out):
+            out.mkdir()
+            (out / 'result.json').write_text('{"same":true}')
+
+        def probe(_, world, out, band):
+            write_result(out)
+            (world / 'level.dat_old').write_bytes(b'changed')
+
+        with (mock.patch.object(sys, 'argv', ['datafix', '26.4', '--binary', 'unused']),
+              mock.patch.object(self.harness, 'java_classpath', return_value=''),
+              mock.patch.object(self.harness, 'run_vanilla', lambda _, pairs: write_result(pairs[0][1])),
+              mock.patch.object(self.harness, 'run_horizon', probe),
+              contextlib.redirect_stdout(io.StringIO()) as log, self.assertRaisesRegex(ValueError, 'source changed')):
+            self.harness.main()
+        self.assertNotIn('datafix parity ok', log.getvalue())
+
     def test_empty_explicit_shard_is_not_success(self):
         with patched_environment(PARITY_SHARD='2/6'), mock.patch.object(sys, 'argv', ['datafix', '26.4']), \
                 mock.patch.object(self.generator, 'build', side_effect=AssertionError('unexpected generation')), \

@@ -516,8 +516,8 @@ def source_digest(world):
         dirs.sort()
         for name in [*dirs, *sorted(files)]:
             path = Path(root) / name
-            if path.is_symlink():
-                raise ValueError(f'{path}: link in datafix source')
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise ValueError(f'{path}: link or special file in datafix source')
             digest.update(os.fsencode(path.relative_to(world)) + b'\0')
             digest.update(b'D' if path.is_dir() else b'F' + bytes.fromhex(lab.digest(path, 'sha256')))
     return digest.hexdigest()
@@ -532,8 +532,10 @@ def prepared_source(name, stamp, force):
         if saved.startswith(prefix):
             return world, saved[len(prefix):].decode('ascii')
         # An old recipe, an unstamped save or a stop between rename and stamp.
-        # Preserve the old directory outside both discovery directories.
-        backup = Path(tempfile.mkdtemp(prefix='unverified-', dir=LOCAL)) / name
+        # Keep it outside discovery and the hosted oracle archive (gen is disposable there).
+        scratch = LOCAL / 'gen'
+        scratch.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(prefix='unverified-', dir=scratch)) / name
         world.rename(backup)
         print(f'{name}: kept unverified source at {backup}')
     stamp.unlink(missing_ok=True)
@@ -553,7 +555,7 @@ def source(name, force=False, generate=False):
         if generate or name in WORLDS or stamp.exists():
             world, before = prepared_source(name, stamp, force)
             if source_digest(world) != before:
-                raise ValueError(f'{world}: damaged datafix source, regenerate with --force')
+                raise ValueError(f'{world}: damaged datafix source, run tools/datafix_worlds.py --force {name}')
         else:
             # Additional worlds supplied by hand have no generator.
             legacy = LOCAL / 'worlds-pre-1.17' / name
