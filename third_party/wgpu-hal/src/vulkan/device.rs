@@ -2879,13 +2879,16 @@ impl crate::Device for super::Device {
             .unwrap_or(Duration::MAX)
             .as_nanos()
             .min(u64::MAX as _) as u64;
-        let result = self.shared.wait_for_fence(fence, wait_value, timeout_ns);
+        let result = lost_wait_result(self.shared.wait_for_fence(fence, wait_value, timeout_ns), timeout);
         if let Ok(true) = result {
+            // Keep wgpu-core's fence value consistent with an unbounded lost-device wait.
+            // Otherwise Device::maintain sees the old value and turns the successful wait
+            // back into a timeout.
             self.shared
                 .reached
                 .fetch_max(wait_value, core::sync::atomic::Ordering::Relaxed);
         }
-        lost_wait_result(result, timeout)
+        result
     }
 
     unsafe fn start_graphics_debugger_capture(&self) -> bool {
