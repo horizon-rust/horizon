@@ -287,6 +287,12 @@ class Client:
         wait_ticks(server, ticks)
         self.sync(names)
 
+    def wait_join(self, server, name):
+        # The join log precedes the first player tick. A teleport in that tick
+        # can skip the initial waypoint, even if we wait after the teleport.
+        server.wait_for(rf'{name} joined the game', timeout=120)
+        self.wait(server, [name], 2)
+
     def dump(self, timeout):
         """Has the client write its transcript so far, within `timeout` s."""
         if self.output is None:
@@ -379,8 +385,7 @@ def run_side(label, server_command, client_command, build, world):
                         client.tell(action)
                         verb, *rest = action.split()
                         if verb == 'join':
-                            # Joining takes the world's first chunks: wait for the server to place the player.
-                            server.wait_for(rf'{rest[0]} joined the game', timeout=120)
+                            client.wait_join(server, rest[0])
                             joined.append(rest[0])
                         elif verb == 'quit':
                             joined.remove(rest[0])

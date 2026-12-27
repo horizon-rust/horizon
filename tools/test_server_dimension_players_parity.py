@@ -77,7 +77,7 @@ def run_side(label, server_command, client_command, build, world):
                 client.tell('step joins')
                 for name, x in zip(PLAYERS, (0.5, 2.5)):
                     client.tell(f'join {name}')
-                    server.wait_for(rf'{name} joined the game', timeout=120)
+                    client.wait_join(server, name)
                     client.tell(f'fly {name} on')
                     client.tell(f'cmd {name} tp @s {x} 100 0.5')
                 client.wait(server, PLAYERS, STEP_TICKS)
