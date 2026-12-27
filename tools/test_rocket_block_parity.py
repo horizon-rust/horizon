@@ -150,7 +150,8 @@ block('sensor-carpet', 'white_carpet',
       [is_block('sculk_sensor[sculk_sensor_phase=inactive]', '1 -58 4')],
       'setblock 0 -59 4 minecraft:stone', 'setblock 0 -58 4 minecraft:white_carpet', SENSOR)
 
-# Read at tick 12, even if the client stalls. A pulse has ended but a sensor
+# Keep 12 ticks from setup to action and 12 more to read, even if the client
+# stalls before an empty action. A pulse has ended but a sensor
 # that heard a landing must still fail the inactive check. A tilted leaf can
 # reset and an explosion can kill the shooter before a late control read.
 TIMED_READS = {
@@ -220,7 +221,7 @@ def check(vanilla, _):
         if name in names:
             replies = [line for line in vanilla if line.startswith(f'{name} ')]
             if replies != [f'{name} {result}' for result in expected]:
-                return f'{name} at tick 12: expected {expected}, got {replies}'
+                return f'{name} 12 ticks after action: expected {expected}, got {replies}'
     # Every case answers with a read or a sound, so two silent games don't count as the same.
     wanted = [w for w in wanted if w.split(' ')[0] in names] + [f'{name} ' for name in names]
     missing = [w for w in wanted if not any(l.startswith(w) for l in vanilla)]
@@ -243,7 +244,7 @@ def main():
             return lock, build, vanilla, vanilla, client
         locator.sides = twice
     lines = locator.one_player(NAME, script(), shown, check, __doc__.splitlines()[0], step_seconds=0.6, fast=True,
-                               exact_steps={f'{name}:{phase}' for name in TIMED_READS for phase in ('act', 'read')})
+                               exact_steps={f'{name}:{phase}' for name in TIMED_READS for phase in ('setup', 'act', 'read')})
     print(f'rocket hits: {len(lines)} lines identical', *lines, sep='\n')
 
 
