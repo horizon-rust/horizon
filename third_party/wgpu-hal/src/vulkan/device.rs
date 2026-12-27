@@ -1077,6 +1077,13 @@ fn lost_wait_result(
     }
 }
 
+fn max_reached_fence_value(
+    latest: crate::FenceValue,
+    reached: crate::FenceValue,
+) -> crate::FenceValue {
+    latest.max(reached)
+}
+
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod lost_poll_tests {
@@ -1092,6 +1099,12 @@ mod lost_poll_tests {
             super::lost_wait_result(Err(OutOfMemory), None),
             Err(OutOfMemory)
         );
+    }
+
+    #[test]
+    fn a_stale_fence_query_cannot_move_backwards() {
+        assert_eq!(super::max_reached_fence_value(3, 5), 5);
+        assert_eq!(super::max_reached_fence_value(7, 5), 7);
     }
 
     #[test]
@@ -2868,6 +2881,14 @@ impl crate::Device for super::Device {
                 .reached
                 .load(core::sync::atomic::Ordering::Relaxed),
         )
+        .map(|latest| {
+            max_reached_fence_value(
+                latest,
+                self.shared
+                    .reached
+                    .load(core::sync::atomic::Ordering::Relaxed),
+            )
+        })
     }
     unsafe fn wait(
         &self,
