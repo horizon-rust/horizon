@@ -1065,8 +1065,35 @@ fn lost_as_unfinished<T>(
     }
 }
 
+/// A lost device cannot finish pending work. An unbounded wait therefore completes so wgpu-core
+/// can tear down the old presentation, while a bounded wait still reports unfinished work.
+fn lost_wait_result(
+    result: Result<bool, crate::DeviceError>,
+    timeout: Option<Duration>,
+) -> Result<bool, crate::DeviceError> {
+    match result {
+        Err(crate::DeviceError::Lost) => Ok(timeout.is_none()),
+        other => other,
+    }
+}
+
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod lost_poll_tests {
+    #[test]
+    fn a_lost_unbounded_wait_reports_finished() {
+        use crate::DeviceError::{Lost, OutOfMemory};
+        assert_eq!(super::lost_wait_result(Err(Lost), None), Ok(true));
+        assert_eq!(
+            super::lost_wait_result(Err(Lost), Some(core::time::Duration::from_secs(1))),
+            Ok(false)
+        );
+        assert_eq!(
+            super::lost_wait_result(Err(OutOfMemory), None),
+            Err(OutOfMemory)
+        );
+    }
+
     #[test]
     fn a_lost_device_reads_as_unfinished_work_and_other_errors_stay() {
         use crate::DeviceError::{Lost, OutOfMemory};
@@ -2858,7 +2885,7 @@ impl crate::Device for super::Device {
                 .reached
                 .fetch_max(wait_value, core::sync::atomic::Ordering::Relaxed);
         }
-        lost_as_unfinished(result, false)
+        lost_wait_result(result, timeout)
     }
 
     unsafe fn start_graphics_debugger_capture(&self) -> bool {
