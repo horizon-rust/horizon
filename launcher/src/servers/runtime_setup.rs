@@ -171,7 +171,7 @@ fn validate_host_source(versions: &Path, tag: &str) -> Result<(PathBuf, String),
         })?;
     backend::complete_reports_in(versions, source_tag);
     if !backend::prepared_at(&source.join(".local/horizon-client").join(&game_version)) {
-        return Err(Problem::prepare(trf(
+        return Err(Problem::prepare(tag, trf(
             "Horizon {tag} isn't prepared yet: press Prepare on the Play page (it uses your own Minecraft {version})",
             &[("tag", tag), ("version", &game_version)],
         )));
@@ -208,7 +208,7 @@ pub fn set_up(tag: &str) -> Result<(), Problem> {
     let (source, game_version) = validate_host_source(&versions, tag)?;
     // The data generator's reports the game reads at run time, as Play checks them.
     backend::ready(tag).map_err(|error| match error {
-        backend::NotReady::Unprepared(_) => Problem::prepare(error.into()),
+        backend::NotReady::Unprepared(_) => Problem::prepare(tag, error.into()),
         backend::NotReady::Reinstall(message) => Problem::plain(message),
     })?;
     set_up_with_resources_in(
@@ -368,5 +368,8 @@ fn setup_offers_prepare_only_for_missing_game_files() {
     // The tag in the missing-program message must not trigger the Prepare action.
     assert_eq!(problem().fix, None);
     fs::write(version.join(PROGRAM), "server").unwrap();
-    assert_eq!(problem().fix, Some(super::Fix::Prepare));
+    assert_eq!(
+        problem().fix,
+        Some(super::Fix::Prepare(Some(tag.to_string())))
+    );
 }
