@@ -38,7 +38,7 @@ engine conversions for final commit. Untouched listeners neither clone another c
 revalidate unchanged stacks. Keep this policy in the generator when adding mixed-output hooks;
 the general generated hook notes describe the author-visible rule once.
 
-The `wasm-mods` job also builds `crates/horizon-mod-wasm/tests/mixed-output-fixture` and runs
+To check mixed outputs, build `crates/horizon-mod-wasm/tests/mixed-output-fixture` and run
 `horizon-mod-wasm`'s `listener_outputs` target with `mixed-output-fixture` enabled.
 This opt-in catalog contract is absent from normal API/wire generation: the existing
 cancellable drop hooks carry `ItemDrop`, not a direct `Vec<ItemStack>`. The test runs

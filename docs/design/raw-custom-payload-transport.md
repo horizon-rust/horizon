@@ -142,7 +142,7 @@ exercise the real transport. Measure allocations for a 1 MiB wasm transfer; do n
 claim zero-copy across Wire. The author supplies prepared-data self-check evidence;
 review is static. The lane lead separately orders independent network test commands.
 
-The `wasm-mods` fixture job runs
+With the compiled wasm fixture, run
 `game::payload_transport::wasm_config_tests::compiled_guest_runs_on_configuration_connection_thread`
 by exact name and requires one passing test. It loads this run's compiled fixture,
 negotiates payloads over TCP with the actual LAN connection, and holds known packs
