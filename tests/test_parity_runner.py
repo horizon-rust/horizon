@@ -27,6 +27,31 @@ def untimed(line):
 
 
 class ParityRunnerTests(unittest.TestCase):
+    def test_checkpoints_include_edited_dependencies_and_diagnostic_retries(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+                parity, STATE_DIR=Path(tmp), STATE=Path(tmp, "state.json")):
+            record = {"status": "pass", "dependencies": ["a.rs", "b.rs"], "tests": [["--lib"]]}
+            state = {"harnesses": {"alias": {}, "é": record}, "hashes": {}}
+            encoded = {}
+
+            def checkpoint():
+                parity.save_state(state, encoded)
+                self.assertEqual(parity.load_state(), state)
+
+            checkpoint()
+            record["dependencies"][0] = 'new "path".rs'
+            checkpoint()
+            record["tests"][0].append("--locked")
+            checkpoint()
+            record.update(status="fail", retry_status="pass", oracle_reuse=False)
+            state["hashes"]["b.rs"] = [[1, 2], "digest"]
+            del state["harnesses"]["alias"]
+            checkpoint()
+            del record["dependencies"]
+            checkpoint()
+            record["dependencies"] = []
+            checkpoint()
+
     def test_dep_info_keeps_escaped_spaces(self):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp) / "probe"
