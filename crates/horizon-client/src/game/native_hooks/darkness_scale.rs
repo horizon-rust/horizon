@@ -32,7 +32,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn darkness_scale_reaches_the_lightmap_only() {
+    fn darkness_scale_reaches_the_lighting_not_the_fog() {
         let answer = Arc::new(Mutex::new(None));
         let asked = Arc::new(Mutex::new(Vec::new()));
         let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
@@ -45,7 +45,7 @@ mod tests {
                 game.settings
                     .file
                     .set("darknessEffectScale", V::Double(0.5));
-                // Without the effect nothing is asked.
+                // With no darkness drawn nothing is asked.
                 assert_eq!(game.darkness_lighting(0.0), (0.0, 0.0));
                 assert!(asked.lock().unwrap().is_empty());
 
@@ -70,6 +70,11 @@ mod tests {
                     near(lit(game), expected);
                     assert_eq!(game.darkness_fog(), fog, "the fog does not ask");
                 }
+
+                // A removed effect whose blend has not ticked away is still asked about.
+                game.potions.effects.clear();
+                *answer.lock().unwrap() = Some(0.0);
+                near(lit(game), (0.0, 0.0));
 
                 for bad in [f32::NAN, f32::INFINITY, -0.1, 1.5] {
                     *answer.lock().unwrap() = Some(bad);

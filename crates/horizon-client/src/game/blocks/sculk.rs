@@ -2496,12 +2496,12 @@ impl Game<'_> {
         (modifier, pulse.max(0.0) * scale)
     }
 
-    /// The Darkness Pulsing option, then `darkness_scale` listeners' answer while the player
-    /// has darkness.
+    /// The Darkness Pulsing option, then `darkness_scale` listeners' answer while darkness is
+    /// drawn. The blend outlives a removed effect by up to a tick, and is still asked about.
     fn darkness_scale(&self, partial: f32) -> f32 {
         let option = self.settings.file.double("darknessEffectScale") as f32;
         if !mod_api::__private::listened(mod_api::HookId::DarknessScale)
-            || self.potions.effects.get("darkness").is_none()
+            || self.darkness_blend(partial) <= 0.0
         {
             return option;
         }
