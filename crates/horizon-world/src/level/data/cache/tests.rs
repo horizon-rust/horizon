@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::atomic::AtomicU32;
+use std::{cell::Cell, sync::atomic::AtomicU32, time::Duration};
 
 static NEXT_FIXTURE: AtomicU32 = AtomicU32::new(0);
 
@@ -140,7 +140,7 @@ fn resolved_hot_tag_predicates_match_named_queries_on_fresh_and_cached_loads() {
 
         assert!(load_from(&dir, &registry, &root.0).is_none());
         let fresh = super::super::load_uncached(&registry, &root.0).unwrap();
-        write(&dir, &registry, &root.0, &fresh).unwrap();
+        write(&dir, &registry, &root.0, &fresh, &all_stamps(&root.0)).unwrap();
         let cached = load_from(&dir, &registry, &root.0).expect("cache hit");
 
         for b in [&fresh, &cached] {
@@ -198,79 +198,98 @@ fn sources_are_hashed_once_until_a_file_changes() {
     assert_eq!(entries(), 2);
 }
 
-/// A later start (one that has nothing in [`SOURCES`]) takes the digest an
-/// earlier one kept without reading the files, and hashes them again once one
-/// has another modification time.
+thread_local! {
+    /// How far ahead of the real time this test's [`now`] is.
+    static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+/// The time a digest's files are told settled by: ahead for a test that
+/// doesn't wait until its own files are.
+pub(super) fn now() -> SystemTime {
+    SystemTime::now() + AHEAD.get()
+}
+
+fn all_stamps(root: &Path) -> SourceStamps {
+    path_stamps(&source_paths(root).unwrap()).unwrap()
+}
+fn facts_stamps(root: &Path) -> SourceStamps {
+    path_stamps(&[root.join("facts.json")]).unwrap()
+}
+
+/// Forget what this process knows of the files under `root`, as a new one.
+fn forget(root: &Path) {
+    let mut known = SOURCES.lock().unwrap();
+    known.retain(|(stamps, ..)| !stamps[0].0.starts_with(root));
+}
+
+/// Put `text` in `path` under the modification time `at`, later than the file
+/// system's time step after what was there.
+fn put_back(path: &Path, text: &str, at: SystemTime) {
+    std::thread::sleep(Duration::from_millis(50));
+    fs::write(path, text).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(at).unwrap();
+}
+
+/// A later start takes the digest an earlier one kept without reading the
+/// files, and hashes them again once one changed, by its times or not.
 #[test]
 fn a_later_start_reads_the_sources_only_once_they_change() {
     let root = synthetic_fixture("horizon-kept-digest-test");
     let cache = root.0.join("game/.horizon-cache");
+    let kept_file = cache.join(kept_digests::FILE_NAME);
     let tags = root.0.join("block-tags.json");
     let paths = [tags.clone()];
-    let written = |bytes: &[u8], at: SystemTime| {
-        fs::write(&tags, bytes).unwrap();
-        let file = fs::File::options().write(true).open(&tags).unwrap();
-        file.set_modified(at).unwrap();
-    };
-    // Nothing in `SOURCES`, as in a new process.
-    let forget = || {
-        let mut known = SOURCES.lock().unwrap();
-        known.retain(|(stamps, ..)| !stamps[0].0.starts_with(&root.0));
-    };
+    let old = SystemTime::now() - Duration::from_secs(86_400);
+    let digest = |key_use| paths_digest_in(Some(&cache), &root.0, &paths, key_use).unwrap();
     let start = || {
-        forget();
-        paths_digest_in(Some(&cache), &root.0, &paths, KeyUse::Find).unwrap()
+        forget(&root.0);
+        digest(KeyUse::Find)
     };
-    let hashed = || {
-        forget();
-        paths_digest_in(None, &root.0, &paths, KeyUse::Find).unwrap()
-    };
-    let day = std::time::Duration::from_secs(86_400);
-    let (old, older) = (SystemTime::now() - day, SystemTime::now() - 2 * day);
-    written(b"[1]", old);
+    put_back(&tags, "[1]", old);
+    if file_change(&tags).is_none() {
+        // Nothing to tell a change by: every start hashes.
+        AHEAD.set(Duration::from_secs(60));
+        start();
+        assert!(!kept_file.exists());
+        return;
+    }
+    // Changed only just now, whatever its modification time says.
     let first = start();
-    // Other contents under the same stamp show that the file is not read.
-    written(b"[2]", old);
+    assert!(!kept_file.exists());
+    AHEAD.set(Duration::from_secs(60));
     assert_eq!(start(), first);
-    written(b"[2]", older);
+    assert!(kept_file.exists());
+
+    // Another digest kept for the same file shows that it is not read, and
+    // that a snapshot is stored under the digest of its contents all the same.
+    let sources = kept_digests::sources(&root.0, &path_stamps(&paths).unwrap()).unwrap();
+    kept_digests::put(&cache, sources, [7; 32]).unwrap();
+    assert_eq!(start(), [7; 32]);
+    assert_eq!(digest(KeyUse::Store), first);
+    assert_eq!(digest(KeyUse::Find), first);
+
+    // The same length and modification time over other contents.
+    put_back(&tags, "[2]", old);
     let second = start();
     assert_ne!(second, first);
-    assert_eq!(second, hashed());
+    put_back(&tags, "[1]", old);
+    assert_eq!(start(), first);
 
     // A broken file of kept digests is as good as none.
-    fs::write(cache.join(kept_digests::FILE_NAME), b"broken").unwrap();
-    assert_eq!(start(), second);
-    // One hashed before its time stamp is well past could change under it.
-    let ahead = SystemTime::now() + day;
-    written(b"[3]", ahead);
-    let third = start();
-    written(b"[4]", ahead);
-    assert_ne!(start(), third);
-
-    // The key a snapshot is stored under is of the file as it is, though this
-    // process has already looked for one with the kept digest.
-    written(b"[5]", old);
-    let fifth = start();
-    written(b"[6]", old);
-    assert_eq!(start(), fifth);
-    let stored = paths_digest_in(Some(&cache), &root.0, &paths, KeyUse::Store).unwrap();
-    assert_ne!(stored, fifth);
-    assert_eq!(stored, hashed());
-    // With the first file back, nothing stored for the other one fits it.
-    written(b"[5]", old);
-    fs::remove_file(cache.join(kept_digests::FILE_NAME)).unwrap();
-    assert_eq!(start(), fifth);
+    fs::write(&kept_file, b"broken").unwrap();
+    assert_eq!(start(), first);
 }
 
-/// `facts.json` replaced by one of the same length and time, its registry
-/// stored, and the first file put back: the first file's registry is not
-/// taken from the other one's snapshot.
+/// `facts.json` replaced by one of the same length and modification time and
+/// put back, over starts that keep both the digests and the registry's
+/// snapshot, and once more while a start reads it.
 #[test]
-fn a_registry_rebuilt_from_a_swapped_file_never_serves_the_first_one() {
+fn a_swapped_facts_file_never_serves_the_other_ones_registry() {
     let root = synthetic_fixture("horizon-swapped-facts-test");
     let cache = root.0.join("game/.horizon-cache");
     let facts = root.0.join("facts.json");
-    let old = SystemTime::now() - std::time::Duration::from_secs(86_400);
+    AHEAD.set(Duration::from_secs(60));
+    let old = SystemTime::now() - Duration::from_secs(86_400);
     let install = |block: &str| {
         let row = |id: &str, air: bool| format!(r#"["{id}",{air},false,"","{id}"]"#);
         let json = format!(
@@ -278,22 +297,21 @@ fn a_registry_rebuilt_from_a_swapped_file_never_serves_the_first_one() {
             row("minecraft:air", true),
             row(block, false),
         );
-        fs::write(&facts, json).unwrap();
-        let file = fs::File::options().write(true).open(&facts).unwrap();
-        file.set_modified(old).unwrap();
+        put_back(&facts, &json, old);
     };
-    // `load_registry_with_flags` as a new process runs it: the second block's
-    // name, and whether it came from a snapshot.
-    let start = || {
-        let mut known = SOURCES.lock().unwrap();
-        known.retain(|(stamps, ..)| !stamps[0].0.starts_with(&root.0));
-        drop(known);
+    // `load_registry_with_flags` as a new process runs it, `then` between its
+    // read and its store: the second block's name, and whether it came from a
+    // snapshot.
+    let start = |then: &dyn Fn()| {
+        forget(&root.0);
         let (loaded, kept) = match load_registry_from(&cache, &root.0) {
             Some(loaded) => (loaded, true),
             None => {
+                let before = facts_stamps(&root.0);
                 let loaded =
                     BlockRegistry::from_facts_json_bytes(&fs::read(&facts).unwrap()).unwrap();
-                write_registry(&cache, &root.0, &loaded.0, &loaded.1).unwrap();
+                then();
+                let _ = write_registry(&cache, &root.0, &loaded.0, &loaded.1, &before);
                 (loaded, false)
             }
         };
@@ -301,14 +319,20 @@ fn a_registry_rebuilt_from_a_swapped_file_never_serves_the_first_one() {
     };
     let of = |name: &str, kept: bool| (name.to_owned(), kept);
     install("test:one");
-    assert_eq!(start(), of("test:one", false));
-    assert_eq!(start(), of("test:one", true));
-    fs::remove_file(cache.join(REGISTRY_FILE_NAME)).unwrap();
+    if file_change(&facts).is_none() {
+        return;
+    }
+    assert_eq!(start(&|| {}), of("test:one", false));
+    assert_eq!(start(&|| {}), of("test:one", true));
     install("test:two");
-    assert_eq!(start(), of("test:two", false));
+    assert_eq!(start(&|| {}), of("test:two", false));
     install("test:one");
-    fs::remove_file(cache.join(kept_digests::FILE_NAME)).unwrap();
-    assert_eq!(start(), of("test:one", false));
+    assert_eq!(start(&|| {}), of("test:one", false));
+
+    install("test:two");
+    assert_eq!(start(&|| install("test:six")), of("test:two", false));
+    assert_eq!(start(&|| {}), of("test:six", false));
+    assert_eq!(start(&|| {}), of("test:six", true));
 }
 
 /// An item tag file is a resolved source: changing one (here at the same
@@ -344,7 +368,7 @@ fn cache_invalidates_sources_and_recovers_from_corruption() {
     let load_or_build = || {
         load_from(&dir, &registry, &root.0).unwrap_or_else(|| {
             let built = super::super::load_uncached(&registry, &root.0).unwrap();
-            write(&dir, &registry, &root.0, &built).unwrap();
+            write(&dir, &registry, &root.0, &built, &all_stamps(&root.0)).unwrap();
             built
         })
     };
@@ -487,7 +511,7 @@ fn registry_snapshot_roundtrips_and_recovers_from_corruption() {
     // The game's cache folder, apart from the resources.
     let dir = root.0.join("game/.horizon-cache");
     assert!(load_registry_from(&dir, &root.0).is_none());
-    write_registry(&dir, &root.0, &registry, &flags).unwrap();
+    write_registry(&dir, &root.0, &registry, &flags, &facts_stamps(&root.0)).unwrap();
     assert!(
         !root.0.join(REGISTRY_FILE_NAME).exists(),
         "the resource folder stays untouched"
@@ -516,7 +540,7 @@ fn registry_snapshot_roundtrips_and_recovers_from_corruption() {
         load_registry_from(&dir, &root.0).is_none(),
         "changed resource must invalidate"
     );
-    write_registry(&dir, &root.0, &registry, &flags).unwrap();
+    write_registry(&dir, &root.0, &registry, &flags, &facts_stamps(&root.0)).unwrap();
     assert!(load_registry_from(&dir, &root.0).is_some());
     let cache_file = dir.join(REGISTRY_FILE_NAME);
     let mut bytes = fs::read(&cache_file).unwrap();
@@ -527,7 +551,7 @@ fn registry_snapshot_roundtrips_and_recovers_from_corruption() {
         "checksum failure must invalidate"
     );
     // A snapshot written under another key is never trusted.
-    write_registry(&dir, &root.0, &registry, &flags).unwrap();
+    write_registry(&dir, &root.0, &registry, &flags, &facts_stamps(&root.0)).unwrap();
     let mut other = fs::read(&cache_file).unwrap();
     other[12] ^= 1;
     fs::write(&cache_file, other).unwrap();

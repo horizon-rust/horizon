@@ -14,10 +14,11 @@
 //! them any more, and a forgotten bump would silently reuse a stale snapshot.
 use super::*;
 use crate::registry::snapshot as registry_snapshot;
+use horizon_threads::file_change::{FileChange, file_change};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::PathBuf,
     sync::{
         Mutex, OnceLock,
@@ -157,12 +158,10 @@ struct Item {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum KeyUse {
     /// To find a snapshot: the sources' digests may come from an earlier start
-    /// ([`kept_digests`]), told by the files' lengths and modification times.
+    /// ([`kept_digests`]).
     Find,
-    /// To write one: this process must have hashed the sources itself. With a
-    /// kept digest, a file replaced under the same length and time would have
-    /// its tables stored under the key of the file it replaced, and be served
-    /// for that one once it is back.
+    /// To write one: this process must have hashed the sources itself, as a
+    /// wrong key would outlive the kept digests.
     Store,
 }
 
@@ -216,18 +215,19 @@ fn keyed_fingerprint(
     Ok(hasher.finalize().into())
 }
 
-/// The source files a snapshot is resolved from, as their paths, lengths and
-/// modification times: cheap to take (metadata only, no hashing), so a caller
+/// The source files a snapshot is resolved from, as their paths, lengths,
+/// modification times and, where the file system keeps them, their change
+/// times and numbers ([`file_change`]): cheap to take (metadata only, no hashing), so a caller
 /// that loads its tables from those sources can stamp them first and a
 /// background store can skip its write if they changed while it loaded.
-pub type SourceStamps = Vec<(PathBuf, u64, Option<SystemTime>)>;
+pub type SourceStamps = Vec<(PathBuf, u64, Option<SystemTime>, Option<FileChange>)>;
 /// Source stamps, the hash of their contents, and whether this process computed
 /// it (an earlier one did otherwise: [`kept_digests`]).
 type Sources = (SourceStamps, [u8; 32], bool);
 /// Source hashes this process already knows: the client's tables and
 /// the world generator's are loaded from the same folder, and hashing its
 /// 70 MB again took a third of a second on a 4-thread laptop. A file whose
-/// length or modification time changed is read again.
+/// stamp changed is read again.
 static SOURCES: Mutex<Vec<Sources>> = Mutex::new(Vec::new());
 
 fn sources_digest(root: &Path, key_use: KeyUse) -> io::Result<[u8; 32]> {
@@ -271,20 +271,25 @@ pub(super) fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-/// `paths` as their lengths and modification times.
+/// `paths` as [`SourceStamps`].
 fn path_stamps(paths: &[PathBuf]) -> io::Result<SourceStamps> {
     paths
         .iter()
         .map(|path| {
             let meta = fs::metadata(path)?;
-            Ok((path.clone(), meta.len(), meta.modified().ok()))
+            Ok((
+                path.clone(),
+                meta.len(),
+                meta.modified().ok(),
+                file_change(path),
+            ))
         })
         .collect()
 }
 
 /// `paths` as the hash of their names (relative to `root`), lengths and
-/// contents. Digests already computed are kept by the files' lengths and
-/// modification times, by this process in [`SOURCES`] and by earlier ones in
+/// contents. Digests already computed are kept by the files'
+/// [`SourceStamps`], by this process in [`SOURCES`] and by earlier ones in
 /// the cache folder ([`kept_digests`], only for [`KeyUse::Find`]): a file that
 /// changed is read again.
 fn paths_digest(root: &Path, paths: &[PathBuf], key_use: KeyUse) -> io::Result<[u8; 32]> {
@@ -297,7 +302,7 @@ fn paths_digest_in(
     paths: &[PathBuf],
     key_use: KeyUse,
 ) -> io::Result<[u8; 32]> {
-    let started = SystemTime::now();
+    let started = now();
     let stamps = path_stamps(paths)?;
     let known = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, digest, _)) = known
@@ -339,9 +344,20 @@ fn paths_digest_in(
     Ok(digest)
 }
 
+#[cfg(not(test))]
+fn now() -> SystemTime {
+    SystemTime::now()
+}
+#[cfg(test)]
+use tests::now;
+
 /// [`paths_digest`]'s answers from earlier starts, in the cache folder. Every
 /// start used to read and hash the 85 MB of block sources again only to learn
-/// that its snapshots still fit them. A missing, corrupt or unwritable file
+/// that its snapshots still fit them.
+///
+/// Files are told apart by their change times: a file replaced by one of the
+/// same length with the same modification time, as a restored copy is, has
+/// another. Where the file system keeps none, nothing is kept. A missing, corrupt or unwritable file
 /// only means hashing.
 mod kept_digests {
     use super::*;
@@ -352,47 +368,59 @@ mod kept_digests {
     pub(super) const FILE_NAME: &str = "source-digests-v1.bin";
     /// The newest answers kept: a resource root has three.
     const KEPT: usize = 12;
-    /// How long before it was hashed a file must have been written last. One
-    /// written again within its time stamp's step (2 s on FAT) would keep the
-    /// stamp it was hashed under.
+    /// How long before it was hashed a file must have been changed last. One
+    /// written again within its times' step would keep the stamp it was hashed
+    /// under.
     const SETTLED: Duration = Duration::from_secs(4);
     static FILE: Mutex<()> = Mutex::new(());
 
     /// Files as they are looked up in a later process: the root their names
-    /// are hashed relative to, then each path, length and modification time
-    /// since 1970, all paths absolute.
+    /// are hashed relative to, then each path, length, modification time since
+    /// 1970, file number and change time, all paths absolute.
     #[derive(PartialEq, Serialize, Deserialize)]
     pub(super) struct Sources {
         root: String,
-        files: Vec<(String, u64, Duration)>,
+        files: Vec<(String, u64, Duration, u64, i64)>,
     }
 
-    /// `None` when a path is not Unicode or a file has no usable time.
+    /// `None` when a path is not Unicode or a file has no usable times.
     pub(super) fn sources(root: &Path, stamps: &SourceStamps) -> Option<Sources> {
         let absolute = |path: &Path| std::path::absolute(path).ok()?.to_str().map(str::to_owned);
         Some(Sources {
             root: absolute(root)?,
             files: stamps
                 .iter()
-                .map(|(path, len, modified)| {
+                .map(|(path, len, modified, change)| {
                     let modified = (*modified)?.duration_since(UNIX_EPOCH).ok()?;
-                    Some((absolute(path)?, *len, modified))
+                    let change = (*change)?;
+                    Some((absolute(path)?, *len, modified, change.id, change.time))
                 })
                 .collect::<Option<_>>()?,
         })
     }
 
-    /// Whether every file was last written well before `hashed`.
+    /// Whether every file was last changed well before `hashed`.
     pub(super) fn settled(stamps: &SourceStamps, hashed: SystemTime) -> bool {
-        stamps.iter().all(|(_, _, modified)| {
-            modified
-                .and_then(|at| hashed.duration_since(at).ok())
-                .is_some_and(|age| age >= SETTLED)
+        let past = |at: SystemTime| hashed.duration_since(at).is_ok_and(|age| age >= SETTLED);
+        stamps.iter().all(|(_, _, modified, change)| {
+            let changed = change
+                .and_then(|change| u64::try_from(change.time).ok())
+                .map(|time| UNIX_EPOCH + Duration::from_nanos(time));
+            modified.is_some_and(past) && changed.is_some_and(past)
         })
     }
 
     fn read(dir: &Path) -> Vec<(Sources, [u8; 32])> {
-        fs::read(dir.join(FILE_NAME))
+        // One byte more than `decode_snapshot` takes: a longer file is refused
+        // without reading the rest of it.
+        let read = |file: fs::File| {
+            let mut bytes = Vec::new();
+            file.take(MAX_FILE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        fs::File::open(dir.join(FILE_NAME))
+            .and_then(read)
             .ok()
             .and_then(|bytes| decode_snapshot(&bytes, MAGIC, VERSION, &[0; 32]))
             .and_then(|body| postcard::from_bytes(&body).ok())
@@ -1067,7 +1095,7 @@ fn write_snapshot(
 /// Every miss or error is `None` or a skipped write.
 pub(crate) mod keyed {
     use super::*;
-    pub(crate) use super::{KeyUse, Shape, shape_from_wire, shape_wire};
+    pub(crate) use super::{KeyUse, Shape, SourceStamps, shape_from_wire, shape_wire};
 
     /// What tells two shapes' grids apart (coordinates, cells, bounds), not
     /// their identity.
@@ -1119,6 +1147,14 @@ pub(crate) mod keyed {
         decode_snapshot(&bytes, magic, version, &key().ok()?)
     }
 
+    /// The stamps of what [`key`] hashes, for a check that tables read between
+    /// two of them are the ones the key describes.
+    pub(crate) fn stamps(root: &Path, files: &[PathBuf]) -> io::Result<SourceStamps> {
+        let mut paths = source_paths(root)?;
+        paths.extend_from_slice(files);
+        path_stamps(&paths)
+    }
+
     /// Replace `dir/file_name`, atomically, with a snapshot of `serialized`.
     pub(crate) fn write(
         dir: &Path,
@@ -1144,10 +1180,33 @@ fn load_from(dir: &Path, registry: &BlockRegistry, root: &Path) -> Option<Behavi
     snapshot.restore(registry).ok()
 }
 
-pub(super) fn store(registry: &BlockRegistry, root: &Path, behaviours: &Behaviours) {
+/// The stamps of the sources of a load about to start, for [`store`]. `None`
+/// without a cache folder, where nothing is stored.
+pub(super) fn stamps_before_load(root: &Path) -> Option<SourceStamps> {
+    DIR.get()?;
+    path_stamps(&source_paths(root).ok()?).ok()
+}
+
+/// Keep `behaviours`, unless a source changed since `before`, taken before
+/// they were loaded.
+pub(super) fn store(
+    registry: &BlockRegistry,
+    root: &Path,
+    behaviours: &Behaviours,
+    before: &SourceStamps,
+) {
     if let Some(dir) = DIR.get() {
-        let _ = write(dir, registry, root, behaviours);
+        let _ = write(dir, registry, root, behaviours, before);
     }
+}
+
+/// Refuses a write whose key, already computed, may be of other sources than
+/// the tables, which were read after `before` was taken.
+fn unchanged_since(before: &SourceStamps, paths: &[PathBuf]) -> io::Result<()> {
+    if path_stamps(paths)? != *before {
+        return Err(invalid("sources changed during load"));
+    }
+    Ok(())
 }
 
 fn write(
@@ -1155,8 +1214,10 @@ fn write(
     registry: &BlockRegistry,
     root: &Path,
     behaviours: &Behaviours,
+    before: &SourceStamps,
 ) -> io::Result<()> {
     let fingerprint = fingerprint(registry, root, KeyUse::Store)?;
+    unchanged_since(before, &source_paths(root)?)?;
     let snapshot = Snapshot::capture(behaviours);
     let serialized = postcard::to_allocvec(&snapshot).map_err(|e| invalid(e.to_string()))?;
     write_snapshot(dir, FILE_NAME, MAGIC, VERSION, &fingerprint, &serialized)
@@ -1192,9 +1253,23 @@ fn load_registry_from(dir: &Path, root: &Path) -> Option<RegistryLoad> {
     registry_snapshot::restore(snapshot).ok()
 }
 
-pub(super) fn store_registry(root: &Path, registry: &BlockRegistry, flags: &[(bool, bool)]) {
+/// The stamp of a `facts.json` about to be read, for [`store_registry`].
+/// `None` without a cache folder, where nothing is stored.
+pub(super) fn registry_stamps_before_load(root: &Path) -> Option<SourceStamps> {
+    DIR.get()?;
+    path_stamps(&[root.join("facts.json")]).ok()
+}
+
+/// Keep `registry`, unless `facts.json` changed since `before`, taken before
+/// it was read.
+pub(super) fn store_registry(
+    root: &Path,
+    registry: &BlockRegistry,
+    flags: &[(bool, bool)],
+    before: &SourceStamps,
+) {
     if let Some(dir) = DIR.get() {
-        let _ = write_registry(dir, root, registry, flags);
+        let _ = write_registry(dir, root, registry, flags, before);
     }
 }
 
@@ -1203,11 +1278,13 @@ fn write_registry(
     root: &Path,
     registry: &BlockRegistry,
     flags: &[(bool, bool)],
+    before: &SourceStamps,
 ) -> io::Result<()> {
     if flags.len() != registry.len() {
         return Err(invalid("registry flags do not match its states"));
     }
     let fingerprint = registry_fingerprint(dir, root, KeyUse::Store)?;
+    unchanged_since(before, &[root.join("facts.json")])?;
     let snapshot = registry_snapshot::capture(registry, flags);
     let serialized = postcard::to_allocvec(&snapshot).map_err(|e| invalid(e.to_string()))?;
     write_snapshot(
@@ -1249,8 +1326,7 @@ pub mod shared {
         keyed_fingerprint(label.as_bytes(), version, registry, root, key_use)
     }
 
-    /// The block sources under `root` as their paths, lengths and
-    /// modification times ([`SourceStamps`]): the same files
+    /// The block sources under `root` as their [`SourceStamps`]: the same files
     /// [`fingerprint`] hashes, without hashing them. Take them before
     /// loading tables from `root`; a store that recomputes them (cheaply,
     /// on its own thread) and finds them changed must not write, or its
