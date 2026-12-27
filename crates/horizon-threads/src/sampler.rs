@@ -22,7 +22,10 @@ pub mod test_support;
 #[cfg(windows)]
 mod windows;
 
-pub(crate) use eh::{Loaded, StackUnwinder, loaded_modules};
+/// The copy-unwinder the sampled thread's drain uses; Windows reads stacks with its own unwind tables instead.
+#[cfg(not(windows))]
+pub(crate) use eh::StackUnwinder;
+pub(crate) use eh::{Loaded, loaded_modules};
 #[cfg(target_os = "linux")]
 use linux as os;
 #[cfg(windows)]
@@ -313,6 +316,10 @@ struct ThreadState {
         reason = "`ring` points at a Ring, which must not move"
     )]
     rings: Mutex<Vec<Box<Ring>>>,
+    /// Whether a session owns this thread: set by `start` and cleared only after that session's final drain, so a
+    /// successor cannot clear the ring or replace the timers while the owner still reads them.
+    claimed: AtomicBool,
+    /// Whether samples may be written now: set with the timers and cleared before they are disarmed.
     armed: AtomicBool,
     /// Bytes of stack each sample copies; 0 means the handler walks frame pointers instead.
     copy_bytes: AtomicUsize,
@@ -358,13 +365,19 @@ impl ThreadState {
         Ok(self.ring().unwrap())
     }
 
-    fn disarm(&self) {
+    /// Stops this thread's timers. The thread stays claimed, so a session that still drains it keeps successors out.
+    fn disarm_timers(&self) {
         self.armed.store(false, Release);
         for slot in [&self.timer, &self.wall_timer] {
             if let Some(timer) = slot.lock().unwrap().take() {
                 os::disarm(timer);
             }
         }
+    }
+
+    /// Lets another session claim this thread: only after the owner has drained it.
+    fn release(&self) {
+        self.claimed.store(false, Release);
     }
 }
 
@@ -376,7 +389,7 @@ impl Drop for Registered {
     fn drop(&mut self) {
         let mut registry = REGISTRY.lock().unwrap();
         registry.retain(|s| !Arc::ptr_eq(s, &self.0));
-        self.0.disarm();
+        self.0.disarm_timers();
         LOCAL.with(|l| l.set(std::ptr::null()));
     }
 }
@@ -608,7 +621,7 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
     };
     for state in registry
         .iter()
-        .filter(|s| select(s.name) && !s.armed.load(Acquire))
+        .filter(|s| select(s.name) && !s.claimed.load(Acquire))
     {
         state.ring_of(ring_bytes)?.clear();
         state.seen.store(0, Relaxed);
@@ -624,13 +637,14 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
         }
         state.copy_bytes.store(copy, Relaxed);
         state.armed.store(true, Release);
+        state.claimed.store(true, Release);
         session.threads.push(state.clone());
-        *state.timer.lock().unwrap() = Some(os::arm(&state.target, config.hz)?);
+        *state.timer.lock().unwrap() = Some(os::arm(state, config.hz)?);
         if config.wall {
             let period = 1_000_000_000 / u64::from(config.hz.max(1));
             state.wall_period_ns.store(period, Relaxed);
             state.wall_cpu_ns.store(0, Relaxed);
-            *state.wall_timer.lock().unwrap() = Some(os::arm_wall(&state.target, config.hz)?);
+            *state.wall_timer.lock().unwrap() = Some(os::arm_wall(state, config.hz)?);
         }
     }
     if session.threads.is_empty() {
@@ -718,20 +732,23 @@ impl Session {
         }
     }
 
-    /// Cancels the timers, then drains what is left.
+    /// Cancels the timers, drains what is left, then releases the threads to another session.
     pub fn stop(mut self, f: impl FnMut(&str, &Record)) -> Stats {
-        self.threads.iter().for_each(|s| s.disarm());
+        self.threads.iter().for_each(|s| s.disarm_timers());
         self.drain(f);
-        self.stats()
+        let stats = self.stats();
+        self.threads.iter().for_each(|s| s.release());
+        stats
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.threads.iter().for_each(|s| s.disarm());
+        self.threads.iter().for_each(|s| s.disarm_timers());
         if self.counted {
             SESSIONS.fetch_sub(1, Relaxed);
         }
+        self.threads.iter().for_each(|s| s.release());
     }
 }
 

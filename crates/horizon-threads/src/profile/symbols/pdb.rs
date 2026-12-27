@@ -10,22 +10,34 @@ use pdb_addr2line::{Context, ContextPdbData, TypeFormatterFlags};
 use super::{Sym, SymbolQuality, Symbols, base_name, demangled};
 use crate::sampler::Loaded;
 
-/// The PDB the linker wrote for the module at `path`: at the path its CodeView record names, else beside the module.
-/// None when there is none whose GUID matches the module's (a stale PDB from another build). With it, the module's
-/// functions from `.pdata` as (start, end) RVAs, sorted by start: every x64 function that calls or saves a register
-/// has one, a leaf function doesn't.
-fn pdb_for(path: &str) -> Option<(PDB<'static, File>, Vec<(u32, u32)>)> {
+/// The PDB the linker wrote for the module at `path`: beside the module, then at the path its CodeView record names
+/// when `follow_recorded` allows it. None when there is none that is the module's build (a stale PDB from another
+/// one). With it, the module's functions from `.pdata` as (start, end) RVAs, sorted by start: every x64 function
+/// that calls or saves a register has one, a leaf function doesn't.
+fn pdb_for(path: &str, follow_recorded: bool) -> Option<(PDB<'static, File>, Vec<(u32, u32)>)> {
     let file = File::open(path).ok()?;
     // SAFETY: the mapping is read-only and dropped before this returns; a file truncated meanwhile could fault, which a profiler tolerates.
     let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
     let object = object::File::parse(&*map).ok()?;
     let codeview = object.pdb_info().ok()??;
     let guid = codeview.guid();
+    let age = codeview.age();
     let recorded = PathBuf::from(String::from_utf8_lossy(codeview.path()).into_owned());
-    let beside = Path::new(path).with_file_name(recorded.file_name()?);
-    let pdb = [recorded, beside].into_iter().find_map(|p| {
+    // Beside the module first: that copy is the one a local build leaves there, while the recorded path is whatever
+    // machine linked the binary, which may be gone, slow or a network share. A capture's startup probe passes false
+    // and reads only the local copy, so opening it can never follow a build machine's path on the caller's thread.
+    let mut candidates: Vec<PathBuf> = recorded
+        .file_name()
+        .map(|name| vec![Path::new(path).with_file_name(name)])
+        .unwrap_or_default();
+    if follow_recorded {
+        candidates.push(recorded);
+    }
+    let pdb = candidates.into_iter().find_map(|p| {
         let mut pdb = PDB::open(File::open(p).ok()?).ok()?;
-        (pdb.pdb_information().ok()?.guid.to_bytes_le() == guid).then_some(pdb)
+        let info = pdb.pdb_information().ok()?;
+        let dbi_age = pdb.debug_information().ok().and_then(|dbi| dbi.age());
+        same_build(guid, age, info.guid.to_bytes_le(), info.age, dbi_age).then_some(pdb)
     })?;
     let pdata = object
         .section_by_name(".pdata")
@@ -46,6 +58,20 @@ fn pdb_for(path: &str) -> Option<(PDB<'static, File>, Vec<(u32, u32)>)> {
     Some((pdb, functions))
 }
 
+/// Whether a PDB's metadata identifies the image's build: the same GUID, an info-stream age no older than the
+/// image's, and, when the PDB's DBI header records one, an age equal to it. The linker writes that DBI age as the
+/// image's and later tools bump only the info stream's age, so the DBI age is the exact link check; without one (old
+/// PDBs) the info age is. Either way an older PDB with a matching GUID is another build.
+fn same_build(
+    guid: [u8; 16],
+    age: u32,
+    pdb_guid: [u8; 16],
+    info_age: u32,
+    dbi_age: Option<u32>,
+) -> bool {
+    pdb_guid == guid && info_age >= age && dbi_age.is_none_or(|dbi| dbi == age)
+}
+
 /// Whether any module in the PDB has line records. A build without debug info has none, nor procedure records: its
 /// PDB names functions only through public symbols, and only those linked across codegen units.
 fn has_lines(pdb: &mut PDB<'static, File>) -> bool {
@@ -55,11 +81,21 @@ fn has_lines(pdb: &mut PDB<'static, File>) -> bool {
     let Ok(mut modules) = dbi.modules() else {
         return false;
     };
-    let mut any = false;
     while let Ok(Some(module)) = modules.next() {
-        any |= module.info().c13_lines_size > 0;
+        // `pdb` keeps a module's line-record size private, so read the records themselves: the first module that
+        // has one answers.
+        let Ok(Some(info)) = pdb.module_info(&module) else {
+            continue;
+        };
+        let Ok(program) = info.line_program() else {
+            continue;
+        };
+        let mut lines = program.lines();
+        if matches!(lines.next(), Ok(Some(_))) {
+            return true;
+        }
     }
-    any
+    false
 }
 
 /// The PDB's function public symbols by address. They carry the full path, which a line-tables-only build's procedure
@@ -119,7 +155,9 @@ struct Names {
 /// matching PDB, or in one without line records: there pdb-addr2line would end each public symbol at the next one, and
 /// so name a local function after its neighbour.
 fn with_pdb<R>(path: &str, f: impl FnOnce(Option<&Context>, &Names) -> R) -> R {
-    let mut found = pdb_for(path);
+    // Runs on the draining thread (or `symbol_quality`'s caller), never while a thread is suspended, so a slow file
+    // here costs the capture its symbols, not a tick.
+    let mut found = pdb_for(path, true);
     let names = found
         .as_mut()
         .map_or_else(Names::default, |(pdb, functions)| Names {
@@ -144,7 +182,17 @@ fn frames_at(context: Option<&Context>, names: &Names, rva: u64) -> Vec<Sym> {
         return Vec::new();
     };
     let found = context.and_then(|c| c.find_frames(rva).ok().flatten());
-    let start = found.as_ref().map(|f| f.start_rva);
+    // The `.pdata` function containing `rva`, whose start its public symbol is named at. In a PDB where the module
+    // has no procedure records, pdb-addr2line falls back to the preceding public symbol within the section
+    // contribution, and that start can belong to another function: `.pdata` has this one's.
+    let containing = names
+        .functions
+        .partition_point(|f| f.0 <= rva)
+        .checked_sub(1)
+        .map(|at| names.functions[at])
+        .filter(|&(_, end)| rva < end)
+        .map(|(start, _)| start);
+    let start = containing.or_else(|| found.as_ref().map(|f| f.start_rva));
     let mut frames: Vec<Sym> = found.map_or_else(Vec::new, |f| {
         f.frames
             .into_iter()
@@ -155,16 +203,8 @@ fn frames_at(context: Option<&Context>, names: &Names, rva: u64) -> Vec<Sym> {
             })
             .collect()
     });
-    // The public symbol at the function's start. With no procedure there, the function is the `.pdata` one around
-    // `rva`: a public symbol has no size, so the nearest one below may belong to another function.
-    let start = start.or_else(|| {
-        let at = names
-            .functions
-            .partition_point(|f| f.0 <= rva)
-            .checked_sub(1)?;
-        let (start, end) = names.functions[at];
-        (rva < end).then_some(start)
-    });
+    // The public symbol at the function's start. Without a `.pdata` entry (a leaf function can lack one) the start
+    // pdb-addr2line reported is all there is.
     let public = start.and_then(|start| names.publics.name(start));
     if let Some(name) = public {
         match frames.last_mut() {
@@ -179,12 +219,12 @@ fn frames_at(context: Option<&Context>, names: &Names, rva: u64) -> Vec<Sym> {
     frames
 }
 
-/// How well [`super::symbolize`] can name the functions of the running executable. Reads only the PDB's module list,
-/// not its symbols: a capture asks at its start.
+/// How well [`super::symbolize`] can name the functions of the running executable. Reads only the local PDB's modules
+/// and their line records, none of its symbols and no build machine's recorded path: a capture asks at its start.
 pub fn symbol_quality() -> SymbolQuality {
     let Some((mut pdb, _)) = std::env::current_exe()
         .ok()
-        .and_then(|exe| pdb_for(exe.to_str()?))
+        .and_then(|exe| pdb_for(exe.to_str()?, false))
     else {
         return SymbolQuality::None;
     };
@@ -215,4 +255,27 @@ pub(super) fn resolve_module(module: &Loaded, addrs: &[u64], out: &mut Symbols) 
             out.offsets.insert(addr, rva);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_build;
+
+    /// The metadata check that selects a module's PDB.
+    #[test]
+    fn a_pdb_is_the_images_build_only_with_its_guid_and_age() {
+        let guid = [7; 16];
+        assert!(same_build(guid, 9, guid, 9, Some(9)));
+        // Postprocessing bumps the info stream's age, not the DBI header's; an old PDB may have no DBI age.
+        assert!(same_build(guid, 9, guid, 10, Some(9)));
+        assert!(same_build(guid, 9, guid, 10, None));
+        // An older PDB with the same GUID is another build.
+        assert!(!same_build(guid, 9, guid, 8, Some(8)));
+        assert!(!same_build(guid, 9, guid, 8, None));
+        // So is one whose DBI age is not the image's, whatever its info age says.
+        assert!(!same_build(guid, 9, guid, 9, Some(8)));
+        assert!(!same_build(guid, 9, guid, 10, Some(8)));
+        // A different GUID never matches.
+        assert!(!same_build(guid, 9, [8; 16], 9, Some(9)));
+    }
 }

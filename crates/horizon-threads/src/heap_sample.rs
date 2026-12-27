@@ -19,6 +19,10 @@ use crate::unwind::{self, StackBounds};
 
 /// Bytes between samples on average when `HORIZON_HEAP_SAMPLE_KIB` is unset.
 pub const DEFAULT_INTERVAL: usize = 512 * 1024;
+/// Whether this build's global allocator is [`SamplingAllocator`]. False with the `system-allocator` feature, whose
+/// archives bind every library to std's own allocator: no allocation passes through here, so a session would record
+/// nothing while a capture still advertised `alloc` and `live` sample kinds.
+pub const SAMPLING: bool = !cfg!(feature = "system-allocator");
 const BUCKET_BITS: u32 = 20;
 const SATURATED: u8 = u8::MAX;
 const TIME_EVERY: u64 = 16;
@@ -480,9 +484,10 @@ pub struct Session {
     stopped: bool,
 }
 
-/// Starts sampling every thread's allocations; None when the interval is 0 or a session already runs.
+/// Starts sampling every thread's allocations; None when the interval is 0, this build's allocator is not the
+/// sampling one, or a session already runs.
 pub fn start(config: Config) -> Option<Session> {
-    if config.interval == 0 || OWNED.swap(true, AcqRel) {
+    if !SAMPLING || config.interval == 0 || OWNED.swap(true, AcqRel) {
         return None;
     }
     let was = BUSY.replace(true);
