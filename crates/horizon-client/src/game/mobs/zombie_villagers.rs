@@ -680,7 +680,6 @@ mod tests {
         villager.no_ai = true;
         villager.no_gravity = true;
         villager.invulnerable_flag = true;
-        villager.extra.pick_up_loot = false;
         villager.extra.left_handed = true;
         villager.extra.mount = Some(99);
         villager.extra.passenger = true;
@@ -688,12 +687,16 @@ mod tests {
         assert!(!zombie.silent && !zombie.no_ai && !zombie.extra.left_handed);
         assert_eq!(zombie.extra.mount, None);
         assert!(!zombie.extra.passenger);
-        convert_to_zombie_villager(&villager, &mut zombie);
+        for pickup in [true, false] {
+            villager.extra.pick_up_loot = pickup;
+            zombie.extra.pick_up_loot = !pickup;
+            convert_to_zombie_villager(&villager, &mut zombie);
+            assert_eq!(zombie.extra.pick_up_loot, pickup);
+        }
         assert!(zombie.silent);
         assert!(zombie.no_ai);
         assert!(zombie.no_gravity);
         assert!(zombie.invulnerable_flag);
-        assert!(!zombie.extra.pick_up_loot);
         assert!(zombie.extra.left_handed);
         assert_eq!(zombie.extra.mount, Some(99));
         assert!(zombie.extra.passenger);
