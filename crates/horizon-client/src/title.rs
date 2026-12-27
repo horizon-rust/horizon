@@ -577,7 +577,7 @@ pub struct Title {
     pub skip_multiplayer_warning: bool,
     /// The saved servers' latest pings, from the title screen or the last server list.
     /// None until either has asked.
-    known_pings: Option<crate::multiplayer::Pings>,
+    pub(crate) known_pings: Option<crate::multiplayer::Pings>,
     pub saves: PathBuf,
     /// The prepared resource root: the flat preset list and block registry.
     resources: PathBuf,

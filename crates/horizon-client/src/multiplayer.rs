@@ -3120,7 +3120,15 @@ mod tests {
         for _ in 0..2 {
             accepted.recv_timeout(Duration::from_secs(10)).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(500));
+        let known = title.known_pings.clone().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while matches!(known.lock().unwrap()[&address], Ping::Pinging) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the ping never settled"
+            );
+            std::thread::yield_now();
+        }
 
         title.open_server_list();
         let crate::title::Mode::Multiplayer(Screen::List { pings, .. }) = &title.mode else {
