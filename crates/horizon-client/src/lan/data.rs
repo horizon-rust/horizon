@@ -1263,14 +1263,6 @@ impl SyncData {
                 pack_refusals.join("\n")
             ));
         }
-        let commands = startup::time("sync.commands", || {
-            super::commands::CommandTree::load(resources)
-        });
-        if commands.is_none() {
-            log::warn!(
-                "Horizon: prepared resources have no command tree (commands.json is missing or invalid); vanilla command suggestions are unavailable"
-            );
-        }
         let mut sync = Self {
             effect_particle_ids: Default::default(),
             content_identity,
@@ -1280,7 +1272,9 @@ impl SyncData {
             tags,
             bound_tags,
             features: vec!["minecraft:vanilla".to_owned()],
-            commands,
+            commands: startup::time("sync.commands", || {
+                super::commands::CommandTree::load(resources)
+            }),
             recipes: Vec::new(),
             stonecutting: Default::default(),
             advancements: match recipes {

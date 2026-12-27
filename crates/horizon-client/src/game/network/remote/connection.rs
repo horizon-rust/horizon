@@ -186,7 +186,7 @@ impl Game<'_> {
         let item_data = Arc::clone(&self.res.core.item_data);
         let builtin = builtin_registries(&root).ok_or_else(|| {
             format!(
-                "Resources are incomplete: registries.json is missing or invalid. Prepare again in the launcher, then run {}.",
+                "Resources are incomplete: registries.json is missing or invalid. Prepare again in the launcher, or run: {}",
                 horizon_protocol::registry::PREPARE_COMMAND
             )
         })?;

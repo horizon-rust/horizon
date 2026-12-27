@@ -830,7 +830,7 @@ pub(super) fn missing_resources(
     damaged_prepared(root).map(|problem| {
         format!(
             "Horizon's prepared game files are damaged: {problem} in {}\n\
-             Prepare them again with the launcher, or: {}",
+             Prepare them again with the launcher, or run: {}",
             shown.display(),
             horizon_protocol::registry::PREPARE_COMMAND,
         )

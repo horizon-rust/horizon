@@ -49,7 +49,7 @@ pub mod protocol {
     /// places a play packet names, for a mod's `connection::ClientboundRewriter`.
     pub use horizon_protocol::{
         Error, PROTOCOL_VERSION, adapter, buf, connection, crypto, ids, login_client, login_server,
-        packets, places, registry, rsa,
+        packets, places, rsa,
     };
     pub use horizon_protocol::{resolve_server_addresses, server_redirect, server_status};
 }

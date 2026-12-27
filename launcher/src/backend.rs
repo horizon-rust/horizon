@@ -1625,7 +1625,7 @@ pub fn unprepare(tag: &str) -> Result<(), String> {
 /// prepared resources are missing, damaged or from another version: every such refusal of the
 /// game names the preparer, which the launcher runs itself.
 pub fn crash_needs_prepare(summary: &str) -> bool {
-    summary.contains(horizon_platform::protocol::PREPARE_COMMAND)
+    summary.contains("horizon-prepare")
 }
 
 /// Drops what [`is_prepared`] remembers: a preparation, install or removal changed the disk.
@@ -1645,6 +1645,10 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
         .iter()
         .all(|name| readable(&resources.join(name)))
     {
+        return false;
+    }
+    // A missing command report is optional unless we removed a damaged report.
+    if resources.join(REPORT_DAMAGED).exists() && !readable(&resources.join("commands.json")) {
         return false;
     }
     let Ok(entries) = fs::read_dir(resources) else {
@@ -2344,7 +2348,7 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
     for name in wanting() {
         let Some(from) = sources.iter().map(|s| s.join(name)).find(|p| parses(p)) else {
             complete = false;
-            if damaged(&to.join(name)) && name != "commands.json" {
+            if damaged(&to.join(name)) {
                 remove_damaged_report(&to, &reports(&target), name);
             }
             continue;
@@ -2360,7 +2364,7 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
         });
         if copied.is_err() {
             let _ = fs::remove_file(&partial);
-            if damaged(&to.join(name)) && name != "commands.json" {
+            if damaged(&to.join(name)) {
                 let _ = fs::write(to.join(REPORT_DAMAGED), "");
             }
             complete = false;
@@ -9741,6 +9745,19 @@ pub fn {f}("
 
         // The first donor in line is cut off: the next one serves, and it repairs the first.
         prepared("v1", "{\"good\": {}}\n");
+        // Older preparers skip damaged files that are still present.
+        let commands = resources("v1").join("commands.json");
+        fs::write(&commands, zeros).unwrap();
+        write("v1", ".local/datagen/out/reports/commands.json", zeros);
+        assert!(!complete_reports(&versions, "v1"));
+        assert!(!commands.exists());
+        assert!(!versions
+            .join("v1/.local/datagen/out/reports/commands.json")
+            .exists());
+        assert!(!prepared_at(&resources("v1")));
+        fs::write(&commands, "{}").unwrap();
+        assert!(prepared_at(&resources("v1")));
+
         // Cut off where its ends still look whole.
         prepared("v2", "{\"cut\": {}");
         release("v3");
@@ -10493,6 +10510,7 @@ pub fn {f}("
         assert_eq!(crash_summary("no report"), None);
         let stale = "Description: Horizon crashed\n\nresources do not match Horizon's pinned data version\nPrepare resources with the launcher, or: horizon-prepare --prepare\n\n\tat main\n";
         assert!(crash_needs_prepare(&crash_summary(stale).unwrap()));
+        assert!(crash_needs_prepare("Run horizon-prepare again"));
         assert!(!crash_needs_prepare("panicked at src/game.rs:10:5: boom"));
         let log = dir.join("latest.log");
         fs::write(&log, "a\nb\nc\n").unwrap();

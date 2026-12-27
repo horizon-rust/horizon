@@ -166,7 +166,7 @@ impl Builtin {
         Self::find(resources).ok_or_else(|| {
             Error::new(
                 format!(
-                    "registries.json is missing from prepared resources. Prepare again in the launcher, then run {PREPARE_COMMAND}."
+                    "registries.json is missing from prepared resources. Prepare again in the launcher, or run: {PREPARE_COMMAND}"
                 ),
             )
         })
