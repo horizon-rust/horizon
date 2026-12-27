@@ -428,6 +428,12 @@ impl Game<'_> {
     /// spear's 4.5 blocks), with the item the keys select (attribute
     /// swapping a spear's reach onto a mace).
     pub(super) fn pick_tick_targets(&mut self) {
+        self.tick_selected = self.selected;
+        self.cache_tick_targets();
+        self.select_queued_hotbar();
+    }
+    /// The block and mob the tick's clicks act on, with the selected item.
+    pub(in crate::game) fn cache_tick_targets(&mut self) {
         let hit = self.pick();
         self.tick_hit.set(Some(hit));
         self.tick_mob = None;
@@ -450,7 +456,6 @@ impl Game<'_> {
             }
         }
         self.tick_mob = Some(self.tick_mob_pick());
-        self.select_queued_hotbar();
     }
     /// The mob the tick's clicks act on: within the held item's `attack_range`, else the
     /// entity reach. Read while no tick's mob is cached.

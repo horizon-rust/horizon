@@ -43,8 +43,13 @@ impl Game<'_> {
             })
     }
 
-    /// Whether the ray passes through a cell with a ghost marked for targeting.
+    /// Whether the ray passes through a cell with a ghost marked for targeting, or under one: a
+    /// fluid's height reads the block above it.
     fn ray_meets_targeted_ghost(&self, origin: [f64; 3], dir: [f64; 3], reach: f64) -> bool {
+        // A walk that can never pass `reach` would not end.
+        if !reach.is_finite() || !dir.iter().all(|v| v.is_finite()) {
+            return false;
+        }
         let mut pos = origin.map(|v| v.floor() as i32);
         let mut next: [f64; 3] = std::array::from_fn(|i| {
             if dir[i] == 0.0 {
@@ -54,7 +59,11 @@ impl Game<'_> {
             }
         });
         loop {
-            if self.world.targeted_ghost_at(pos).is_some() {
+            let above = [pos[0], pos[1] + 1, pos[2]];
+            if [pos, above]
+                .iter()
+                .any(|&cell| self.world.targeted_ghost_at(cell).is_some())
+            {
                 return true;
             }
             let axis = (0..3).fold(0, |a, b| if next[b] < next[a] { b } else { a });

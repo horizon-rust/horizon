@@ -197,6 +197,12 @@ fn an_entity_behind_a_marked_air_ghost_is_picked() {
         hide(game);
         assert!(game.mob_hit().is_some(), "the spear's range");
         game.release_tick_targets();
+        assert!(game.client_reset_block(COVER));
+        game.pick_tick_targets();
+        game.selected = (game.selected + 1) % 9; // The number keys' item.
+        hide(game);
+        assert!(game.mob_hit().is_some(), "still the tick's spear");
+        game.release_tick_targets();
     });
 }
 
@@ -344,5 +350,51 @@ fn a_marked_shulker_ghost_is_picked_at_rest() {
         };
         assert!(game.client_set_block_targeting(NEAR, true));
         assert_eq!(top(game), Some(66.0));
+    });
+}
+
+/// An entity past its own reach, in front of a block in reach, hides the block from a click, also
+/// when a mod's change makes the tick pick again.
+#[test]
+#[ignore = "daily"]
+fn a_pick_made_again_keeps_a_far_entity_in_the_way() {
+    with_lever(|game, _| {
+        server_sends(game, LEVER, state(game, "minecraft:air"));
+        let zombie = game
+            .res
+            .mob_types()
+            .get("minecraft:zombie")
+            .unwrap()
+            .clone();
+        let past_reach = Vec3::new(11.9, 64.0, 8.5);
+        game.mobs
+            .push(horizon_client::mobs::Mob::new(44, zombie, past_reach, 0.0));
+        game.pick_tick_targets();
+        assert_eq!(picked(game), Some(COVER));
+        hide(game);
+        assert_eq!(picked(game), None, "the zombie is in the way");
+        game.release_tick_targets();
+        assert_eq!(picked(game), Some([12, 65, 8]));
+    });
+}
+
+/// An item's own ray reads a fluid's height from the server's block above, not a marked ghost.
+#[test]
+#[ignore = "daily"]
+fn an_items_ray_reads_a_fluid_under_a_marked_ghost() {
+    with_lever(|game, _| {
+        let (air, water) = (state(game, "minecraft:air"), state(game, "minecraft:water"));
+        let above = [NEAR[0], NEAR[1] + 1, NEAR[2]];
+        server_sends(game, NEAR, water);
+        server_sends(game, above, water);
+        // Eyes at 65.95: over water lower than its cell, under water that fills it.
+        game.player.as_mut().unwrap().position.y = 64.33;
+        let mut liquids = game.targeting();
+        liquids.pick_liquids = true;
+        assert!(game.set_targeting(liquids));
+        draw_marked(game, above, air);
+        assert_eq!(picked(game), Some(COVER), "the water above is hidden");
+        let own = game.pick_without_ghosts().map(|hit| hit.pos);
+        assert_eq!(own, Some(NEAR));
     });
 }

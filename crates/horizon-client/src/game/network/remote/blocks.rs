@@ -202,9 +202,13 @@ impl Game<'_> {
     /// view too, which a block may hide.
     fn pick_again(&mut self) {
         self.tick_hit.set(None);
-        if self.tick_mob.take().is_some() {
-            self.tick_mob = Some(self.tick_mob_pick());
+        if self.tick_mob.take().is_none() {
+            return;
         }
+        // As the tick picked: with the item held before its number keys.
+        let selected = std::mem::replace(&mut self.selected, self.tick_selected);
+        self.cache_tick_targets();
+        self.selected = selected;
     }
 
     /// `ClientHost::client_set_block_targeting`: has the local player's crosshair read the
