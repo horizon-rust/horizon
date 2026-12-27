@@ -1090,6 +1090,7 @@ impl RegionFile {
         if !region.header_staged {
             (region, synced) = sync_data(region);
             synced?;
+            region.sectors_written = false;
             region.sync_folder()?;
             return region.remove_unused_externals();
         }
