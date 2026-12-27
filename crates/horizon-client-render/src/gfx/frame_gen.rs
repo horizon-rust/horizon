@@ -231,7 +231,7 @@ impl FrameGen {
     /// Ends frame generation's frames and present thread: before the surface is
     /// reconfigured or the renderer acquires from it itself.
     pub fn stop(&mut self) {
-        self.stop_presenter(PRESENT_TIMEOUT);
+        self.stop_presenter();
         self.made_share = None;
         (self.real, self.made) = (0, 0);
         self.by_mod = 0;
@@ -257,30 +257,31 @@ impl FrameGen {
             .is_some_and(|worker| !worker.is_finished())
     }
 
-    fn stop_presenter(&mut self, timeout: Duration) {
-        let Some(mut presenter) = self.presenter.take() else {
+    fn stop_presenter(&mut self) {
+        let Some(presenter) = &mut self.presenter else {
             return;
         };
         presenter.send = None;
         // The worker is the sole sender. Drain the returned sets until it releases
         // the surface and disconnects. Never join a thread stuck in the driver.
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + PRESENT_TIMEOUT;
         loop {
-            match presenter
-                .free
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match presenter.free.recv_timeout(left) {
                 Ok(_) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    presenter.failed.store(true, Ordering::Relaxed);
-                    self.stalled = presenter.thread.take();
-                    log::warn!(
-                        "Horizon renderer: frame generation presenter stopped responding; disabling frame generation for this session"
-                    );
-                    return;
-                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => self.presenter = None,
+                Err(mpsc::RecvTimeoutError::Timeout) => self.presenter_timed_out(),
             }
+            break;
+        }
+    }
+
+    fn presenter_timed_out(&mut self) {
+        if let Some(mut presenter) = self.presenter.take() {
+            self.stalled = presenter.thread.take();
+            log::warn!(
+                "Horizon renderer: frame generation presenter stopped responding, disabling frame generation for this session"
+            );
         }
     }
 
@@ -405,7 +406,7 @@ impl FrameGen {
         let frames = if let Some(surface) = surface {
             let same = |p: &Presenter| p.config == *config && p.by_mod == by_mod;
             if !self.presenter.as_ref().is_some_and(same) {
-                self.stop_presenter(PRESENT_TIMEOUT);
+                self.stop_presenter();
                 if self.stalled() {
                     self.stop();
                     return None;
@@ -428,7 +429,7 @@ impl FrameGen {
                     Ok(frames) => Some(frames),
                     Err(mpsc::RecvTimeoutError::Disconnected) => None,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        self.stop_presenter(Duration::ZERO);
+                        self.presenter_timed_out();
                         None
                     }
                 }
@@ -649,8 +650,10 @@ impl FrameGen {
         if let Some(send) = &presenter.send {
             // Wait for the one queue slot here, just as a capacity-one send
             // would. With three sets this can block before the free list does.
-            if presenter.slot.recv_timeout(PRESENT_TIMEOUT).is_err() {
-                self.stop_presenter(Duration::ZERO);
+            if let Err(error) = presenter.slot.recv_timeout(PRESENT_TIMEOUT) {
+                if error == mpsc::RecvTimeoutError::Timeout {
+                    self.presenter_timed_out();
+                }
                 self.stop();
                 self.paused = true;
                 return;
@@ -1241,8 +1244,6 @@ mod tests {
         }
     }
 
-    /// A mod whose frames had no room leaves Horizon's own free to be made, and the other way
-    /// round; both may try again once the surface is configured.
     #[test]
     fn stopping_a_stuck_presenter_returns_to_the_window_loop() {
         // Model a present that needs the window thread to process a message.
@@ -1283,8 +1284,11 @@ mod tests {
         );
         fg.stop_to_configure();
         assert!(fg.stalled());
+        fg.stalled.take().unwrap().join().unwrap();
     }
 
+    /// A mod whose frames had no room leaves Horizon's own free to be made, and the other way
+    /// round; both may try again once the surface is configured.
     #[test]
     fn no_room_stops_only_who_was_making_frames() {
         for by_mod in [2, 0] {

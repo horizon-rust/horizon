@@ -6782,6 +6782,11 @@ impl Renderer {
         if self.offscreen.is_some() {
             return Ok(());
         }
+        self.frame_gen.stop_to_configure();
+        if self.frame_gen.surface_busy() {
+            self.surface_unconfigured = true;
+            return Ok(());
+        }
         // The surface set aside for a replacement that failed, else a new one
         // (Wayland allows only one tearing-control object per window surface,
         // so the old one goes first).
@@ -6790,11 +6795,6 @@ impl Renderer {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        self.frame_gen.stop_to_configure();
-        if self.frame_gen.surface_busy() {
-            self.surface_unconfigured = true;
-            return Ok(());
-        }
         self.stop_display_reader();
         gpu_wait::before_surface_change(&self.device);
         self.surface = None;
