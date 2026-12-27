@@ -57,7 +57,7 @@ pub(super) fn build_renderer(
     } else {
         atlas.pixels()
     };
-    let make = || -> Result<Renderer> {
+    let make = || -> Result<_> {
         let mut renderer = pollster::block_on(Renderer::new(
             window,
             offscreen,
@@ -116,32 +116,32 @@ pub(super) fn build_renderer(
         renderer
             .hud
             .set_cit_glints(&renderer.device, &renderer.queue, cit_glints);
-        Ok(renderer)
+        // Textured pipelines' sprites are looked up in the atlas the renderer was built with.
+        let pipelines = renderer.build_mod_pipelines(&pack.render.mod_pipelines, &|name| {
+            let r = atlas.sprites.get(name)?;
+            Some([r.u0, r.v0, r.u1, r.v1])
+        })?;
+        let model_lights = horizon_client::item_render::gui::items_flat_lights();
+        let block_lights = horizon_client::item_render::gui::items_3d_lights();
+        let sprites = pack.item_renderer.prepare_core_gui(|sheet| {
+            renderer.set_core_model_shaders(
+                atlas,
+                sheet,
+                [
+                    [model_lights.0, model_lights.1],
+                    [block_lights.0, block_lights.1],
+                ],
+            )
+        });
+        Ok((renderer, pipelines, sprites))
     };
-    let mut renderer = match previous {
+    let (renderer, pipelines, sprites) = match previous {
         Some(drawing) => drawing.replacement(make)?,
         None => make()?,
     };
-    // Last, so a renderer that fails before this marks none of the pack's pipelines invalid.
-    // Textured pipelines' sprites are looked up in the atlas the renderer was built with.
-    renderer.build_mod_pipelines(&pack.render.mod_pipelines, &|name| {
-        let r = atlas.sprites.get(name)?;
-        Some([r.u0, r.v0, r.u1, r.v1])
-    })?;
-    // After the last fallible step: the item renderer is shared with the renderer this one
-    // replaces, so a failed build must leave its GUI item state alone.
-    let model_lights = horizon_client::item_render::gui::items_flat_lights();
-    let block_lights = horizon_client::item_render::gui::items_3d_lights();
-    pack.item_renderer.install_core_gui(|sheet| {
-        renderer.set_core_model_shaders(
-            atlas,
-            sheet,
-            [
-                [model_lights.0, model_lights.1],
-                [block_lights.0, block_lights.1],
-            ],
-        )
-    });
+    // The old renderer shares both with us and keeps drawing if the device refused any upload.
+    pipelines.publish();
+    pack.item_renderer.install_core_gui(sprites);
     Ok(renderer)
 }
 

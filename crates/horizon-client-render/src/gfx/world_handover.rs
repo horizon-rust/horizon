@@ -10,7 +10,7 @@ impl Renderer {
     /// memory has no room for it, or it fails otherwise, this one draws on: shaders and meshes
     /// are made for it again. Parts of `make` run on threads of their own, which this thread's
     /// error scopes don't reach, so the device's handler keeps their errors meanwhile.
-    pub fn replacement(&self, make: impl FnOnce() -> Result<Self>) -> Result<Self> {
+    pub fn replacement<T>(&self, make: impl FnOnce() -> Result<T>) -> Result<T> {
         let mut arrays = BoundArrays::set(&BOUND_SPRITE_ARRAYS, bound_sprite_arrays());
         let generation = self.reuse.current();
         // Errors are kept until `make` is done. A later one ends the game, as wgpu's own handler

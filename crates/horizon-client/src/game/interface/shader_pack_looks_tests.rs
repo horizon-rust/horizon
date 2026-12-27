@@ -303,7 +303,7 @@ fn a_renderer_without_room_leaves_the_one_that_draws() {
             std::thread::scope(|scope| {
                 scope.spawn(|| device.create_texture(&largest));
             });
-            Err("not made".into())
+            Ok(())
         });
         let refused = refused.err().unwrap().to_string();
         assert_eq!(refused, "video memory is full");
@@ -320,7 +320,7 @@ fn a_renderer_without_room_leaves_the_one_that_draws() {
         let broken = contain(|| {
             let _ = drawing.replacement(|| {
                 invalid();
-                Err("not made".into())
+                Ok(())
             });
         });
         for ended in [broken, contain(invalid)] {
