@@ -6,7 +6,7 @@ use crate::{
     registry::BlockStateId,
     worldgen::{
         material_condition::MaterialSurfaceQueries,
-        terrain::{TerrainBlockStates, TerrainChunk},
+        terrain::{TerrainBlockStates, TerrainChunk, TerrainError},
     },
 };
 use horizon_core::{position::BlockPos, random::RandomSource};
@@ -79,6 +79,26 @@ impl Marks {
             mark.columns[column(x, z)] &= !(1 << (y & 15));
         }
         self.run([x, y, z], 1, Marked::Block(state));
+    }
+    /// Whether `chunk` takes every marked block, so that `write` doesn't stop halfway.
+    pub(super) fn check<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
+        &self,
+        worker: &MaterialConditions<R, S>,
+        chunk: &TerrainChunk<'_, B>,
+    ) -> Result<(), SurfaceError>
+    where
+        R::Positional: Clone,
+    {
+        let known = |block| match block {
+            Marked::Block(state) => chunk.knows(state),
+            Marked::Edge(rule, fill) => {
+                chunk.knows(fill) && worker.edge_states(rule).all(|state| chunk.knows(state))
+            }
+        };
+        if self.sections.iter().flatten().all(|mark| known(mark.block)) {
+            return Ok(());
+        }
+        Err(TerrainError::InvalidState.into())
     }
     /// Writes every mark into `chunk`.
     pub(super) fn write<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(

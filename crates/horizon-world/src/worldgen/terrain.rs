@@ -1108,6 +1108,10 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
     pub fn clear_postprocessing(&mut self) {
         self.postprocessing.iter_mut().for_each(Vec::clear);
     }
+    /// Whether the chunk's registry has `state`, which every write asks for.
+    pub(super) fn knows(&self, state: BlockStateId) -> bool {
+        self.blocks.registry.state(state).is_some()
+    }
     /// How many entries each section has, for [`Self::truncate_postprocessing`].
     pub(super) fn postprocessing_lens(&self) -> Vec<usize> {
         self.postprocessing.iter().map(Vec::len).collect()

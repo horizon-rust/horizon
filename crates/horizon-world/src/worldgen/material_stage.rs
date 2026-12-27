@@ -1393,7 +1393,8 @@ where
             }
             Ok(())
         })();
-        let result = match walked {
+        let result = walked.and_then(|()| marks.check(&worker, chunk));
+        let result = match result {
             Ok(()) => marks.write(&worker, chunk),
             Err(error) => {
                 // No block is written, so no fluid needs an update.
@@ -1870,8 +1871,15 @@ mod tests {
                 Ok((self.0)(p[1]))
             }
         }
-        /// Fails at the last column's pocket when told to.
-        struct Pockets(bool);
+        #[derive(Clone, Copy, PartialEq)]
+        enum Fault {
+            None,
+            /// An error at the last column's pocket.
+            Error,
+            /// A block the registry doesn't have, where a carver was.
+            Unknown,
+        }
+        struct Pockets(Fault);
         impl TerrainAquifer for Pockets {
             fn air_above_y(&self) -> Option<i32> {
                 Some(0)
@@ -1882,8 +1890,11 @@ mod tests {
                 p: [i32; 3],
                 _: f64,
             ) -> Result<Option<BlockStateId>, AquiferError> {
-                if self.0 && p == [15, -42, 15] {
+                if self.0 == Fault::Error && p == [15, -42, 15] {
                     return Err(SampleError::ZeroGradientPeriod.into());
+                }
+                if self.0 == Fault::Unknown && p == [2, -26, 3] {
+                    return Ok(Some(BlockStateId(9999)));
                 }
                 Ok(Some(if p[1] < -35 { WATER } else { AIR }))
             }
@@ -1926,7 +1937,12 @@ mod tests {
             MaterialRule::Block(STONE),
         ]);
         let mut shared = None;
-        for (level, fails) in [(0, false), (4, false), (4, true)] {
+        for (level, fault) in [
+            (0, Fault::None),
+            (4, Fault::None),
+            (4, Fault::Error),
+            (4, Fault::Unknown),
+        ] {
             let mut actual = chunk(&registry, -65);
             let mut expected = chunk(&registry, -65);
             let result = build_terrain_fused::<LegacyRandom, _, _>(
@@ -1955,13 +1971,13 @@ mod tests {
                         1.
                     }
                 }),
-                &mut Pockets(fails),
+                &mut Pockets(fault),
                 &mask,
                 &blocks,
                 |p| p[1] != -25,
             );
-            assert_eq!(result.is_err(), fails);
-            if fails {
+            assert_eq!(result.is_err(), fault != Fault::None);
+            if result.is_err() {
                 // Neither blocks nor the updates of blocks that were never written.
                 assert_same(&actual, &expected);
                 continue;
