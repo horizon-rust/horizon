@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from tools.test_secure_chat_parity import capture_client, play_pair, status
+from tools.test_secure_chat_parity import Server, capture_client, play_pair, status, stop_server
 
 
 class SecureChatPair(unittest.TestCase):
@@ -22,13 +22,13 @@ class SecureChatPair(unittest.TestCase):
             if label == 'horizon':
                 self.assertTrue(started.wait(10))
 
-                def client(port, scenario, out, pair):
+                def client(port, scenario, out, pair, server):
                     subprocess.run([sys.executable, '-c',
                                     'import pathlib, sys; pathlib.Path(sys.argv[1]).write_text("error login failed")',
                                     out], check=True)
 
                 with tempfile.TemporaryDirectory() as tmp:
-                    return capture_client(label, scenario, Path(tmp) / 'server', 12345, client, pair)
+                    return capture_client(label, scenario, Path(tmp) / 'server', 12345, client, pair, None)
             with subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE) as client:
                 try:
                     pair.track(client)
@@ -58,6 +58,14 @@ class SecureChatPair(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, 'original failure'):
             play_pair(play, [('vanilla', 'offline'), ('horizon', 'online')])
+
+    def test_failed_server_shutdown_is_a_capture_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'server'
+            directory.mkdir()
+            server = Server([sys.executable, '-c', 'input(); raise SystemExit(23)'], directory, 'chat')
+            with self.assertRaisesRegex(AssertionError, r'chat.log: server shutdown failed .*23'):
+                stop_server(server)
 
     def test_status_rejects_truncated_packet(self):
         for partial in (b'\x80', b'\x05\x00'):

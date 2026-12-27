@@ -37,6 +37,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -267,7 +268,11 @@ def play_pair(play, sides):
     pair = CapturePair()
     # On Windows free_port cannot hold a claim between picking the port and binding it.
     if os.name == 'nt':
-        return {key: play(*key, pair) for key in sides}
+        try:
+            return {key: play(*key, pair) for key in sides}
+        except BaseException as error:
+            pair.cancel(error)
+            raise pair.failure from None
     with ThreadPoolExecutor(max_workers=2) as pool:
         try:
             tasks = {pool.submit(play, *key, pair): key for key in sides}
@@ -277,10 +282,23 @@ def play_pair(play, sides):
             raise pair.failure from None
 
 
-def capture_client(label, scenario, directory, port, client, pair):
+def require_running(server):
+    code = server.process.poll()
+    if code is not None:
+        raise AssertionError(f'{server.log_path}: server exited before shutdown ({code})')
+
+
+def stop_server(server):
+    # Server.stop also returns after killing a server whose graceful stop timed out.
+    server.stop()
+    if server.process.returncode:
+        raise AssertionError(f'{server.log_path}: server shutdown failed ({server.process.returncode})')
+
+
+def capture_client(label, scenario, directory, port, client, pair, server):
     out = directory.parent / f'{label}-{scenario}.txt'
     out.unlink(missing_ok=True)
-    client(port, scenario, out, pair)
+    client(port, scenario, out, pair, server)
     # SecureChatClient exits successfully even when a scenario threw before Carol joined.
     lines = out.read_text(encoding='utf-8').splitlines()
     errors = [line for line in lines if line.startswith('error')]
@@ -324,15 +342,17 @@ def run_side(label, scenario, command, directory, client, pair):
             except (OSError, IndexError):
                 if attempt == 4 or pair.stopped.wait(2):
                     raise
-        lines = capture_client(label, scenario, directory, port, client, pair)
+        lines = capture_client(label, scenario, directory, port, client, pair, server)
         # Carol leaves last: stopping before the server saw her go would log another reason.
         server.wait_for(r'Carol lost connection', timeout=30)
         transcript = [f'status enforcesSecureChat {enforces}'] + lines
+        require_running(server)
     except BaseException as error:
         pair.cancel(error)
-        raise
-    finally:
         server.stop()
+        raise
+    else:
+        stop_server(server)
     # A player the server disconnects (the transcript has the reason it sent, compared there) is logged as
     # "lost connection: <that reason>", or as "Disconnected" when vanilla's network thread closed the connection
     # before its disconnect(reason) ran: a race in vanilla, so the log's reason is left out for them.
@@ -376,7 +396,7 @@ def main():
         'horizon': [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui'],
     }
 
-    def client(port, scenario, out, pair):
+    def client(port, scenario, out, pair, server):
         command = list(map(str, [*java, '127.0.0.1', port, build / 'services-private.der', out, scenario, services.url]))
         # A live client must run directly. Killing a recording shim would orphan its JVM.
         env = dict(os.environ, PARITY_JAVA_CACHE='0')
@@ -384,7 +404,17 @@ def main():
                 command, cwd=lab.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT) as process:
             pair.track(process)
             try:
-                code = process.wait(timeout=300)
+                deadline = time.monotonic() + 300
+                while True:
+                    require_running(server)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, 300)
+                    try:
+                        code = process.wait(timeout=min(1, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
             except BaseException as error:
                 pair.cancel(error)
                 raise
