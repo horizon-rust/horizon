@@ -543,22 +543,28 @@ pub trait FluidHeightWorld {
 }
 /// The fluid of every block state.
 #[derive(Debug)]
-pub struct FluidStateTable(Arc<[FluidState]>);
+pub struct FluidStateTable(Arc<Box<[FluidState]>>);
+/// The last table made. The states are in a box of their own, so that they are freed with the last
+/// table: the weak pointer keeps the `Arc`'s allocation.
+type SharedFluidStates = Mutex<Weak<Box<[FluidState]>>>;
 impl FluidStateTable {
     /// Equal tables are one allocation: motion, block placement and each part of world generation
     /// that reads fluids makes one, and each copy holds about 370 KiB.
     pub fn new(registry: &BlockRegistry) -> io::Result<Self> {
-        static SHARED: Mutex<Weak<[FluidState]>> = Mutex::new(Weak::<[FluidState; 0]>::new());
+        static SHARED: SharedFluidStates = Mutex::new(Weak::new());
+        Self::new_in(registry, &SHARED)
+    }
+    fn new_in(registry: &BlockRegistry, shared: &SharedFluidStates) -> io::Result<Self> {
         let built = (0..registry.len())
             .map(|i| FluidState::from_block(registry.state(BlockStateId(i as u32)).unwrap()))
-            .collect::<io::Result<Vec<_>>>()?;
-        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            .collect::<io::Result<Box<[_]>>>()?;
+        let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(kept) = shared.upgrade()
-            && *kept == *built
+            && *kept == built
         {
             return Ok(Self(kept));
         }
-        let built: Arc<[FluidState]> = built.into();
+        let built = Arc::new(built);
         *shared = Arc::downgrade(&built);
         Ok(Self(built))
     }
@@ -715,12 +721,12 @@ mod mod_fluid_tests {
             });
             BlockRegistry::from_facts_json(json.to_string().as_bytes()).unwrap()
         };
-        let source = FluidStateTable::new(&registry("0")).unwrap();
-        assert!(Arc::ptr_eq(
-            &source.0,
-            &FluidStateTable::new(&registry("0")).unwrap().0
-        ));
-        let flowing = FluidStateTable::new(&registry("3")).unwrap();
+        // Its own, not the one other tests' tables go to meanwhile.
+        let shared = SharedFluidStates::default();
+        let table = |level| FluidStateTable::new_in(&registry(level), &shared).unwrap();
+        let source = table("0");
+        assert!(Arc::ptr_eq(&source.0, &table("0").0));
+        let flowing = table("3");
         assert_eq!(flowing.get(BlockStateId(0)).unwrap().amount, 5);
         assert_eq!(source.get(BlockStateId(0)).unwrap().amount, 8);
     }
