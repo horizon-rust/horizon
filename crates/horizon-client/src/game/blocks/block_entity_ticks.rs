@@ -433,9 +433,11 @@ impl Game<'_> {
         // Items spawned in the entity pass, after the pickup's wake scan (a laid egg).
         this.wake_hoppers_near_items();
         let mut vehicles = (this.carts.stamp(), this.boats.stamp());
+        let mut dropped = this.dropped.stamp();
         let hopper_hooked = [
             mod_api::HookId::InventoryMoveItem,
             mod_api::HookId::HopperInventorySearch,
+            mod_api::HookId::PrepareHopperTransfer,
         ]
         .into_iter()
         .any(mod_api::__private::listened);
@@ -468,11 +470,11 @@ impl Game<'_> {
         let mut last_chunk_ticking = false;
         let mut idx = 0usize;
         let mut last_order: Option<u64> = None;
-        // What ran in the visit before: nothing that can move a vehicle (`None`), a hopper alone,
-        // which writes only the items of the one it is at (`Some(true)`), or more.
+        // What ran in the visit before: nothing that can move a vehicle or a dropped item (`None`),
+        // a hopper alone, which moves neither and only takes from them (`Some(true)`), or more.
         let mut visited: Option<bool> = None;
         loop {
-            // A vehicle a spawner or a mod just put or moved over a sleeping hopper later in the
+            // A vehicle or an item a spawner or a mod just put or moved over a hopper later in the
             // list is seen this tick, also when a slot then skipped the block entity it was
             // asked about.
             if let Some(hopper_alone) = visited.take() {
@@ -481,6 +483,15 @@ impl Game<'_> {
                     vehicles = written;
                     if !hopper_alone {
                         this.wake_hoppers_near_vehicles();
+                    }
+                }
+                let written = this.dropped.stamp();
+                if dropped != written {
+                    dropped = written;
+                    if !hopper_alone {
+                        // The columns hold only while no item moves.
+                        this.item_columns = Some(Default::default());
+                        this.wake_hoppers_near_items();
                     }
                 }
             }

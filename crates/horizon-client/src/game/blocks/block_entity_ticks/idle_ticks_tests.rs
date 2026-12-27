@@ -6,27 +6,35 @@ use crate::game::game_tests::tests::server_game;
 use crate::game::minecarts::{CartKind, Minecart};
 use horizon_client::block_entities::Pos;
 use horizon_client::containers::BlockEntity;
+use horizon_client::entities::ItemEntity;
 use horizon_client::items::ItemStack;
 use horizon_core::geometry::Vec3;
 
-/// Ticks before the hoppers in the list.
+/// A hopper that never sleeps, first in the list: it looks for items before any moves.
+const AWAKE: Pos = (9, 64, 1);
+/// Ticks before the other hoppers in the list.
 const FIRST: Pos = (1, 64, 1);
 const HOPPER: Pos = (5, 64, 5);
 const LOCKED: Pos = (11, 64, 5);
 
-/// Moves the chest minecart over `HOPPER` at `at` of `FIRST`'s calls: right after it ticked, or
+/// Where nothing reaches the minecart or the item, and where `HOPPER` does.
+const AWAY: Vec3 = Vec3::new(13.5, 70.0, 13.5);
+const OVER: Vec3 = Vec3::new(5.5, 65.1, 5.5);
+
+/// Moves the chest minecart, or with `item` the dropped item, over `HOPPER` at `at` of `FIRST`'s calls: right after it ticked, or
 /// with `skip` before, leaving its tick out.
 struct Arrive {
     at: usize,
     calls: usize,
     skip: bool,
+    item: bool,
 }
 impl BlockEntityTickSlot for Arrive {
     fn before(&mut self, tick: &mut BlockEntityTick<'_, '_>) -> LoopFlow {
         if self.skip && tick.pos == FIRST {
             self.calls += 1;
             if self.calls == self.at {
-                put_cart(tick.game, Vec3::new(5.5, 65.1, 5.5));
+                put(tick.game, self.item, OVER);
                 return LoopFlow::Skip;
             }
         }
@@ -36,13 +44,17 @@ impl BlockEntityTickSlot for Arrive {
         if !self.skip && tick.pos == FIRST {
             self.calls += 1;
             if self.calls == self.at {
-                put_cart(tick.game, Vec3::new(5.5, 65.1, 5.5));
+                put(tick.game, self.item, OVER);
             }
         }
     }
 }
 
-fn put_cart(game: &mut Game<'_>, to: Vec3) {
+fn put(game: &mut Game<'_>, item: bool, to: Vec3) {
+    if item {
+        game.dropped.for_each_mut(|item| item.position = to);
+        return;
+    }
     game.carts.for_each_mut(|cart| {
         cart.position = to;
         cart.previous = to;
@@ -56,9 +68,9 @@ fn items(game: &Game<'_>, pos: Pos) -> u32 {
     }
 }
 
-/// What the hoppers hold after each of 40 passes, with the cart arriving in the middle of one and
-/// leaving later. `full`: every hopper is woken before each pass, as when none ever slept.
-fn passes(full: bool, skip: bool, slept: &mut bool) -> Vec<(u32, u32)> {
+/// What the hoppers hold after each of 40 passes, with the cart, or the
+/// item, arriving in the middle of one and leaving later. `full`: every hopper is woken before each pass, as when none ever slept.
+fn passes(full: bool, skip: bool, item: bool, slept: &mut bool) -> Vec<(u32, u32)> {
     let mut resources = None;
     let mut game = server_game(&mut resources);
     let game = &mut game;
@@ -67,6 +79,7 @@ fn passes(full: bool, skip: bool, slept: &mut bool) -> Vec<(u32, u32)> {
     );
     game.update_chunk_tickets();
     for (pos, block) in [
+        (AWAKE, "minecraft:hopper"),
         (FIRST, "minecraft:vault"),
         (HOPPER, "minecraft:hopper"),
         (LOCKED, "minecraft:hopper"),
@@ -78,28 +91,34 @@ fn passes(full: bool, skip: bool, slept: &mut bool) -> Vec<(u32, u32)> {
             .insert(pos, BlockEntity::for_block(block).unwrap());
     }
     game.next_entity += 1;
-    let mut cart = Minecart::new(
-        game.next_entity,
-        CartKind::Chest,
-        Vec3::new(13.5, 70.0, 13.5),
-    );
+    let mut cart = Minecart::new(game.next_entity, CartKind::Chest, AWAY);
     cart.items = vec![Some(ItemStack::new("minecraft:stone", 64)); 27];
     game.carts.push(cart);
+    game.next_entity += 1;
+    game.dropped.push(ItemEntity::new(
+        game.next_entity,
+        ItemStack::new("minecraft:stone", 5),
+        AWAY,
+        Vec3::ZERO,
+        0.0,
+    ));
     let mut slot = Arrive {
         at: 10,
         calls: 0,
         skip,
+        item,
     };
     let mut held = Vec::new();
     for tick in 0..40 {
         game.world.game_time += 1;
+        let _ = game.world.block_entities.get_mut(&AWAKE);
         if full {
             for pos in [HOPPER, LOCKED] {
                 let _ = game.world.block_entities.get_mut(&pos);
             }
         }
         if tick == 30 {
-            put_cart(game, Vec3::new(13.5, 70.0, 13.5));
+            put(game, item, AWAY);
         }
         game.tick_block_entities_with(&mut slot).unwrap();
         *slept |= tick < 9 && game.world.block_entities.is_asleep(&HOPPER);
@@ -108,24 +127,23 @@ fn passes(full: bool, skip: bool, slept: &mut bool) -> Vec<(u32, u32)> {
     held
 }
 
-/// A minecart elsewhere in the level leaves an idle hopper asleep, and one with items that comes
-/// over it in the middle of a pass is taken from in that pass, as by a hopper that never slept.
+/// A minecart and an item elsewhere in the level leave an idle hopper asleep, and either of them
+/// coming over it in the middle of a pass is taken from in that pass, as by a hopper that never
+/// slept.
 #[test]
 #[ignore = "daily"]
 fn a_sleeping_hopper_takes_from_a_minecart_when_one_that_never_slept_does() {
-    for skip in [false, true] {
+    for (skip, item) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut slept, mut never) = (false, false);
-        let sleeping = passes(false, skip, &mut slept);
-        let full = passes(true, skip, &mut never);
-        assert!(
-            slept,
-            "an idle hopper sleeps while the minecart is elsewhere"
-        );
-        assert_eq!(sleeping, full, "skip: {skip}");
+        let sleeping = passes(false, skip, item, &mut slept);
+        let full = passes(true, skip, item, &mut never);
+        assert!(slept, "an idle hopper sleeps while both are elsewhere");
+        assert_eq!(sleeping, full, "skip: {skip}, item: {item}");
         assert_eq!(sleeping[8], (0, 0));
         assert_eq!(
-            sleeping[9].0, 1,
-            "taken in the pass the minecart arrived in, skip: {skip}"
+            sleeping[9].0,
+            if item { 5 } else { 1 },
+            "taken in the pass it arrived in, skip: {skip}, item: {item}"
         );
         assert!(sleeping[39].0 > 1);
     }

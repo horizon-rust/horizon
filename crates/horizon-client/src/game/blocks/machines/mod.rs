@@ -731,9 +731,10 @@ fn room(limit: u32, current: Option<&ItemStack>, stack: &ItemStack) -> u32 {
 
 /// The block columns any item entity's box reaches, so that a hopper with
 /// no item over it skips the scan of every item. Kept for one block-entity
-/// pass, in which items do not move: removing one leaves a superset, still
-/// right, and adding one (always pushed at the end, under a new id) or
-/// removing the last rebuilds the columns.
+/// pass, and dropped in it when something other than a hopper wrote the items
+/// (`tick_block_entities_with`), so none has moved: removing one leaves a
+/// superset, still right, and adding one (always pushed at the end, under a
+/// new id) or removing the last rebuilds the columns.
 #[derive(Default)]
 pub(super) struct ItemColumns {
     /// The item count and last item id when last asked, if built.
@@ -1415,7 +1416,8 @@ impl Game<'_> {
         self.world.block_entities.sleep(pos);
     }
     /// Wakes the sleeping hoppers whose suck area (`Hopper.SUCK_AABB`) a dropped
-    /// item's box reaches, before the pickups and again before the hoppers tick.
+    /// item's box reaches, before the pickups, again before the hoppers tick, and
+    /// after a block entity's tick that added or moved an item.
     pub(super) fn wake_hoppers_near_items(&mut self) {
         let entities = &mut self.world.block_entities;
         if entities.any_asleep() {
