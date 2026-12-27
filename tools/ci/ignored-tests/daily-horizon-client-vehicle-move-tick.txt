@@ -1,0 +1,2 @@
+horizon-client game::lan_vehicles::controller_tests::a_boats_speed_limit_is_measured_from_the_start_of_the_tick lib daily resources
+horizon-client game::lan_vehicles::controller_tests::a_move_before_the_first_tick_in_a_boat_is_ignored lib daily resources
