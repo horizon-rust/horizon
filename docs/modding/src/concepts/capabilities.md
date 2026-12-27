@@ -36,8 +36,8 @@ Lookup uses this order:
 
 1. Providers registered with `_before_game`.
 2. The game's provider: for `ITEMS`, container slots exposed by side using the rules hoppers follow,
-   including slots declared with `r.block_container(&block, container)` (`ModContainer`)
-   and a composter's state-backed ports.
+   including slots declared with `r.block_container(&block, container)` (`ModContainer`),
+   a decorated pot's saved one-slot stack, and a composter's state-backed ports.
 3. Other registered providers.
 4. For an energy key only, its 32-bit or 64-bit twin's providers and game provider, adapted
    ([64-bit energy](capabilities/block-energy.md#64-bit-energy)).
@@ -92,11 +92,23 @@ provider through `owner()`.
 
 ## Proxy metadata
 
-Block capabilities are non-proxyable by default. The defining mod can call
-`r.set_capability_proxyable(&KEY, true)` to declare that requests can safely be forwarded to other
-blocks, or explicitly mark `false` when forwarding is unsafe. Repeating the same explicit value,
-including from another mod, is allowed; an opposite explicit value refuses registration rather than
-letting the last writer win. Merely reading the default `false` does not explicitly mark it.
+Block capabilities are non-proxyable by default, except the game's built-in transfer
+capabilities. `horizon:items`, `horizon:fluids`, `horizon:energy`, `horizon:energy_long` and
+`horizon:storage` arrive marked proxyable, matching NeoForge's default for its standard transfer
+capabilities. The game's default `horizon:storage` handler is the by-kind adapter over
+`horizon:items`, and `horizon:energy_long` adapts `horizon:energy` as a fallback when its own
+providers do not answer, so both pairs are marked together. A mod can still provide `horizon:storage`
+directly, including where no `horizon:items` provider exists, and each energy key can answer through
+its own provider, so neither pair is guaranteed to reach the same access. `horizon:kinetic` stays unmarked: forwarding a kinetic query joins a
+rotation network whose speed, stress and direction belong to the component the query lands on, so
+that mark is left to the mod that defines the network. The defining mod of any other capability
+can call `r.set_capability_proxyable(&KEY, true)` to declare that requests can safely be forwarded
+to other blocks, or explicitly mark `false` when forwarding is unsafe. Repeating the same explicit
+value, including from another mod, is allowed; an opposite explicit value refuses registration
+rather than letting the last writer win. That includes a mod marking a built-in transfer
+capability `false` after the game has seeded `true`: a mod that loaded before the seeding with a
+single `set_capability_proxyable(&ITEMS, false)` now fails registration, and removing that explicit
+`false` mark is the migration. Merely reading the default `false` does not explicitly mark it.
 
 During registration, `r.block_capability_names()` and `r.block_capability_proxyable(name)` expose
 the capabilities discovered so far. After publication, use `block_capability_names(host)`,
@@ -179,6 +191,14 @@ loads the repository's compiled `wasm-fixture` package and matching shared stand
 (`HORIZON_WASM_FIXTURE`, `HORIZON_WASM_STD`). Its pull and push cases invoke real guest storage,
 reenter that same active guest through `contents_changed`, and retain the callback observations
 across actual Game transaction aborts.
+
+Decorated pots need no block entity in generic discovery. Their `ITEMS` handler is one slot on
+every side, including top and bottom, matching hopper insertion. A pot with pending loot
+answers nothing until that loot is unpacked, the same gate hoppers and comparators use.
+Inserts fill an empty pot up to one stack, merge matching items, and refuse a full or
+mismatched pot with the remainder returned. Writes journal the saved stack, so an aborted
+transaction restores the pot exactly. A pot replaced through `LevelRef::set_block` stays replaced
+after an abort, and its old stack does not return. Pots refuse `set_max_stack_size`.
 
 Composters need no block entity. Their top and unsided `ITEMS` ports each expose one empty input
 slot: below level seven, each insertion consumes **one** compostable item, even when offered a

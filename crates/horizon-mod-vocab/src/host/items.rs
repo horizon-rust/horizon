@@ -1,5 +1,4 @@
 //! Host method declarations; access defaults and game forwarders are generated.
-#![allow(unused_variables)]
 pub use crate::StorageSlot;
 use crate::*;
 /// The host's methods both sides share of the `items` area, implemented by the game and reached through [`Host`].
@@ -65,6 +64,15 @@ pub trait ItemsHost {
         stack: &ItemStack,
         slot: EquipmentSlot,
     ) -> Option<Vec<ItemAttributeModifier>>;
+    /// Side: both.
+    /// `damage` after `stack`'s enchantments, for a melee blow at no particular target
+    /// (`EnchantmentHelper.modifyDamage`): the `minecraft:damage` effects run over it in order.
+    /// An effect that asks for a victim, an attacker or a damage source does not apply, so
+    /// Sharpness counts and Smite, Bane of Arthropods, Impaling and Power do not. The mace's
+    /// smash bonus is not included. The level random does not advance. None for an item the
+    /// registry does not hold.
+    #[access(WorldOnly)]
+    fn item_modify_damage(&self, stack: &ItemStack, damage: f32) -> Option<f32>;
     /// Side: both.
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
     /// component, the data pack's context int provider resolved), None where it is no fuel. API

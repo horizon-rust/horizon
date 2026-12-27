@@ -23,6 +23,7 @@ use std::{
 mod buffet;
 mod confirm_experiments;
 mod create_world;
+mod datapack_failure;
 mod draw;
 mod edit_world;
 mod experiments;
@@ -420,6 +421,11 @@ pub enum Mode {
         world: WorldEntry,
         missing: Vec<(String, String)>,
     },
+    /// `DatapackLoadFailureScreen`, or (`safe_failed`) the alert after its safe mode failed.
+    DatapackFailure {
+        folder: String,
+        safe_failed: bool,
+    },
     /// Saved mods not loaded now, whose blocks opening the world removes, or loaded at other
     /// versions (`missing_mods`).
     MissingMods {
@@ -632,6 +638,8 @@ pub struct Title {
     erase_check: Cell<[f32; 4]>,
     /// The folder to open next, once that backup has finished.
     open_request: Option<String>,
+    /// The world the datapack failure screen's Safe Mode is opening.
+    safe_mode_world: Option<String>,
     /// The save a native mod's request is taking through Play's checks (Yes was answered): the alerts and the
     /// backup questions of that open return to the main page, not to the world list.
     request_folder: Option<String>,
@@ -982,6 +990,7 @@ impl Mode {
             Self::WorldRequest { .. } => "world_request",
             Self::MissingBiomeRegions { .. } => "missing_biome_regions",
             Self::MissingMods { .. } => "missing_mods",
+            Self::DatapackFailure { .. } => "datapack_load_failure",
             Self::AdoptBiomeRegions { .. } => "adopt_biome_regions",
             Self::Delete { .. } => "world_delete",
             Self::Recover { .. } => "world_recover",
@@ -1140,6 +1149,9 @@ impl Title {
         self.requested = None;
         self.pending_realms_create = None;
         if mode.id() != self.mode.id() {
+            if matches!(self.mode, Mode::DatapackFailure { .. }) {
+                self.safe_mode_world = None;
+            }
             if let Mode::Optimize { world } = &self.mode {
                 // OptimizeWorldScreen.removed: dropping the upgrader joins its workers
                 // before the session lock is released. A veto never reaches this point.
@@ -1335,6 +1347,7 @@ impl Title {
             optimize: None,
             erase_check: Cell::new([0.0; 4]),
             open_request: None,
+            safe_mode_world: None,
             request_folder: None,
             connect_request: None,
             toast: None,
@@ -2069,6 +2082,16 @@ impl Title {
         self.scroll.set(scroll);
         false
     }
+    /// A world that began to open and could not: the reason on the error screen, whose button
+    /// leads to the title.
+    pub fn world_failed_to_open(&mut self, reason: String) {
+        self.set_mode(Mode::Error {
+            message: reason,
+            return_to: Box::new(Mode::Main),
+            alert: None,
+        });
+    }
+
     pub fn failed(&mut self, error: impl std::fmt::Display) {
         let return_to = Box::new(self.mode.clone());
         self.set_mode(Mode::Error {
@@ -2907,6 +2930,9 @@ Running out of disk space while in game can lead to your world being damaged.",
                 missing_biome_regions::screen_info(missing)
             }
             Mode::MissingMods { missing, .. } => missing_mods::screen_info(missing),
+            Mode::DatapackFailure { safe_failed, .. } => {
+                datapack_failure::screen_info(*safe_failed)
+            }
             Mode::AdoptBiomeRegions { .. } => edit_world::adopt_screen_info(),
             Mode::GraphicsApi(prompt) => graphics_api::screen_info(prompt),
             // AccessibilityOnboardingScreen narrates its title.
@@ -3466,6 +3492,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             | (Mode::MissingBiomeRegions { .. }, Some(97)) => {
                 self.escape();
                 Action::None
+            }
+            (Mode::DatapackFailure { folder, .. }, Some(id @ (106 | 107))) => {
+                let folder = folder.clone();
+                self.answer_datapack_failure(folder, id == 106)
             }
             (Mode::MissingBiomeRegions { world, .. }, Some(96)) => {
                 let world = world.clone();
@@ -4867,6 +4897,14 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             // OptimizeWorldScreen: `shouldCloseOnEsc` is false; the Backup wait takes no input.
             Mode::Backup { .. } | Mode::Optimize { .. } => {}
             Mode::MissingMods { .. } => self.leave_closed_for_missing_mods(),
+            // DatapackLoadFailureScreen: `shouldCloseOnEsc` is false; its alert's is true.
+            Mode::DatapackFailure {
+                safe_failed: false, ..
+            } => {}
+            Mode::DatapackFailure { folder, .. } => {
+                let folder = folder.clone();
+                self.back_from_world(&folder);
+            }
             // BackupConfirmScreen.keyPressed: Escape runs `onCancel`, the Edit World screen again.
             Mode::OptimizeConfirm { world, name, .. } | Mode::AdoptBiomeRegions { world, name } => {
                 self.edit_world(name.clone(), world.clone())
@@ -5040,16 +5078,32 @@ fn caret_field<'a>(
 mod classic_tests {
     use super::*;
 
+    fn empty_title() -> Title {
+        Title::new(
+            PathBuf::new(),
+            Path::new("/nonexistent/horizon-test-resources"),
+            "",
+        )
+    }
+
+    fn empty_realms() -> crate::realms::Screen {
+        let mut screen = crate::realms::Screen::with_saves(None);
+        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        screen
+    }
+
+    fn add_realm_screen() -> crate::realms::Screen {
+        let mut screen = empty_realms();
+        screen.click(Some(13), 0.0, 0.0, (854.0, 480.0));
+        screen
+    }
+
     /// Tab is how a keyboard player reaches the world list: from the search
     /// box it hands focus to the list (where the arrow keys pick a row and
     /// Enter joins it), and from the list it moves on to the buttons.
     #[test]
     fn tab_walks_from_the_search_box_to_the_world_list() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         title.mode = Mode::Select {
             worlds: Vec::new(),
             selected: None,
@@ -5073,13 +5127,8 @@ mod classic_tests {
     /// `focused_button` every other screen uses.
     #[test]
     fn tab_reaches_the_realms_screens_buttons() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        let mut title = empty_title();
+        let screen = empty_realms();
         title.mode = Mode::Realms(screen);
         title.focused_button = None;
         title.tab_dir(false, (854.0, 480.0));
@@ -5098,13 +5147,8 @@ mod classic_tests {
     /// its own list rather than `Title::buttons`.
     #[test]
     fn tab_skips_removed_realms_buttons() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        let mut title = empty_title();
+        let screen = empty_realms();
         let removed_id = screen
             .buttons(854.0, 480.0)
             .into_iter()
@@ -5152,20 +5196,12 @@ mod classic_tests {
             _ => unreachable!(),
         };
         // Positive control: present, the wheel cycles it.
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         create(&mut title);
         assert!(title.scroll_worlds(1.0, cursor, size));
         assert!(creative(&title), "the wheel cycled the game mode");
         // Removed: the same wheel stroke does nothing.
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         create(&mut title);
         title.set_removed_children(["game-mode".to_owned()].into_iter().collect());
         assert!(!title.scroll_worlds(1.0, cursor, size));
@@ -5176,13 +5212,8 @@ mod classic_tests {
     /// does on every other screen.
     #[test]
     fn enter_presses_the_focused_realms_button() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        let mut title = empty_title();
+        let screen = empty_realms();
         title.mode = Mode::Realms(screen);
         title.focused_button = Some(13);
         title.confirm_key_size((854.0, 480.0));
@@ -5200,14 +5231,8 @@ mod classic_tests {
     #[test]
     fn the_pdp_rows_take_the_arrow_keys() {
         use winit::keyboard::KeyCode;
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
-        screen.click(Some(13), 0.0, 0.0, (854.0, 480.0));
+        let mut title = empty_title();
+        let screen = add_realm_screen();
         title.mode = Mode::Realms(screen);
         title.focused_button = None;
         title.arrow_key(KeyCode::ArrowDown, (854.0, 480.0), false);
@@ -5226,14 +5251,8 @@ mod classic_tests {
     /// and Tab from the list goes on to the first button.
     #[test]
     fn tab_reaches_the_pdp_list_and_back() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
-        screen.click(Some(13), 0.0, 0.0, (854.0, 480.0));
+        let mut title = empty_title();
+        let screen = add_realm_screen();
         title.mode = Mode::Realms(screen);
         title.focused_button = None;
         for _ in 0..8 {
@@ -5257,14 +5276,8 @@ mod classic_tests {
     /// takes the keyboard focus from the buttons.
     #[test]
     fn clicking_a_pdp_row_takes_the_keyboard_focus() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
-        screen.click(Some(13), 0.0, 0.0, (854.0, 480.0));
+        let mut title = empty_title();
+        let screen = add_realm_screen();
         if let crate::realms::SubScreen::AddRealm { rows, .. } = &screen.subscreen {
             // The draw fills these in; one row of the PDP's width at the list's top.
             rows.borrow_mut().push([282.0, 44.0, 290.0, 61.0]);
@@ -5284,11 +5297,7 @@ mod classic_tests {
     /// reacting to Space (which the box types).
     #[test]
     fn clicking_a_text_field_drops_the_focused_button() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         title.mode = Mode::Create {
             name: String::new(),
             seed: String::new(),
@@ -5313,11 +5322,7 @@ mod classic_tests {
     #[test]
     fn ban_notices_chain_into_the_title_and_gate_multiplayer() {
         use crate::ban_notice::{BanDetails, Notice};
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         let multiplayer = |title: &Title| {
             title
                 .buttons(427.0, 240.0)
@@ -5359,11 +5364,7 @@ mod classic_tests {
     #[test]
     fn the_bottom_text_button_opens_the_credits() {
         // TitleScreen.init's PlainTextButton: a press inside its drawn rect.
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         title.credits_button.set([300.0, 230.0, 120.0, 10.0]);
         assert_eq!(
             title.click(310.0, 235.0, (427.0, 240.0)),
@@ -5378,11 +5379,7 @@ mod classic_tests {
     #[test]
     fn classic_main_menu_icons_route_friends_language_and_accessibility() {
         crate::net::JOINS_FRIENDS_IN_TEST.set(true);
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         for (w, h) in [(960.0, 523.0), (480.0, 320.0), (427.0, 240.0)] {
             let buttons = title.buttons(w, h);
             let cx = (w / 2.0).floor();
@@ -5445,11 +5442,7 @@ mod classic_tests {
         static BUTTON: WhenMods = WhenMods;
         static REGISTERED: [&dyn horizon_hooks::title::Button; 1] = [&BUTTON];
 
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         title.added_buttons_override = Some(&REGISTERED);
 
         // With 0 mods, the button is hidden and vanilla's exact layout is preserved.

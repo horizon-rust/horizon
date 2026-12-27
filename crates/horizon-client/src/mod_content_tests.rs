@@ -1,4 +1,6 @@
 use super::*;
+use horizon_core::nbt::Tag;
+use horizon_mod_package::content::Item;
 #[path = "mod_content_item_metadata_tests.rs"]
 mod item_metadata_tests;
 use crate::{assets::Assets, blocks::BlockFacts, crafting::CraftingRemainder, items::Items};
@@ -280,10 +282,7 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
         chunk::Chunk,
         light::{self, LightChanges, LightTables},
     };
-    use horizon_world::{
-        level::GameplayStateSource,
-        registry::{BlockRegistry, BlockStateId},
-    };
+    use horizon_world::{level::GameplayStateSource, registry::BlockRegistry};
     use std::collections::HashMap;
     let declaration = r#"{"template":"minecraft:test","item":false,"properties":{"light":3},
       "state_properties":{"mode":{"type":"enum","values":["off","dim","bright"]}},
@@ -490,14 +489,10 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
         position::BlockPos,
         random::LegacyRandom,
     };
-    use horizon_mod_package::content::{Block, Item};
-    use horizon_world::{
-        level::{
-            Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
-            PlacementSource, Ticks,
-        },
-        loot::PackOverlay,
-        registry::BlockStateId,
+    use horizon_mod_package::content::Block;
+    use horizon_world::level::{
+        Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
+        PlacementSource, Ticks,
     };
     use std::{cell::RefCell, collections::HashMap};
     let Some(base) = std::env::var_os("HORIZON_TEST_RESOURCES")
@@ -617,7 +612,6 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
 
 #[test]
 fn block_compiles_ordinary_bindings_without_changing_components() {
-    use horizon_mod_package::content::Item;
     let (base, mut mods) = block_base(
         "place-block-bindings",
         &[r#"{"template":"minecraft:test","item":false}"#],
@@ -1131,6 +1125,77 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
             "{count:1,id:\"minecraft:knowledge_book\"}",
         ])
     );
+    // Permissions gate the operator tab, not these stacks in an ordinary category.
+    let creative = crate::creative::Creative::from_json(&doc).unwrap();
+    assert_eq!(&creative.search_items()[1..], creative.tabs[1].items);
+}
+
+#[test]
+fn creative_search_lists_tab_variants_once_then_unlisted_items() {
+    let scratch = std::env::temp_dir().join(format!("horizon-search-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(
+        scratch.join("facts.json"),
+        r#"{"states":[["minecraft:stone"]],"defaults":{"minecraft:stone":0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        scratch.join("gameplay-facts.json"),
+        r#"{"states":[{"item":"minecraft:stone"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        scratch.join("items.json"),
+        r#"{"minecraft:stone":{},"minecraft:stick":{}}"#,
+    )
+    .unwrap();
+    let first = r#"{"title":"Gems","icon":"gems:ruby","items":[
+        {"id":"gems:ruby","components":{"minecraft:custom_name":{"text":"Polished"}}},
+        "gems:opal","minecraft:stone","gems:missing"]}"#;
+    let second = r#"{"title":"More","icon":"gems:opal","items":["gems:opal",
+        {"id":"gems:ruby","components":{"minecraft:custom_name":{"text":"Raw"}}}]}"#;
+    let item = r#"{"template":"minecraft:stick"}"#;
+    let mods = [folder_mod(
+        &scratch.join("gems"),
+        &[
+            ("horizon-mod.toml", &manifest("gems", "")),
+            ("data/gems/horizon/item/amber.json", item),
+            ("data/gems/horizon/item/opal.json", item),
+            ("data/gems/horizon/item/ruby.json", item),
+            ("data/gems/horizon/creative_tab/a.json", first),
+            ("data/gems/horizon/creative_tab/b.json", second),
+        ],
+    )];
+    let plan = Plan::new(&scratch, &mods).unwrap();
+    let mut doc: J = serde_json::from_str(
+        r#"{"tabs":[{
+        "type":"SEARCH","items":["{count:1,id:\"minecraft:stone\"}"],"lines":[["Stone"]],"tags":[[]]
+    }]}"#,
+    )
+    .unwrap();
+    plan.creative_tabs(&mut doc).unwrap();
+    let creative =
+        crate::creative::Creative::from_json(&serde_json::to_value(doc).unwrap()).unwrap();
+    let names = crate::creative::Names::default();
+    assert_eq!(creative.search_results("Polished", &names), [1]);
+    assert_eq!(creative.search_results("Raw", &names), [3]);
+    assert_eq!(creative.search_results("amber", &names), [4]);
+    assert_eq!(
+        creative
+            .search_items()
+            .iter()
+            .map(|s| &*s.item)
+            .collect::<Vec<_>>(),
+        [
+            "minecraft:stone",
+            "gems:ruby",
+            "gems:opal",
+            "gems:ruby",
+            "gems:amber"
+        ]
+    );
+    fs::remove_dir_all(scratch).unwrap();
 }
 
 #[test]
@@ -2654,7 +2719,7 @@ fn independent_reloads_read_changed_behaviour_json_and_report_invalid_files() {
     let (facts, paired_world) = BlockFacts::load_pair(&scratch, registry).unwrap();
     assert_eq!(facts.states.len(), registry.len());
     for state in [0, 1, registry.len() - 1] {
-        let state = horizon_world::registry::BlockStateId(state as u32);
+        let state = BlockStateId(state as u32);
         assert_eq!(
             facts.get(state).classes,
             independent_first.get(state).classes
@@ -2682,7 +2747,7 @@ fn independent_reloads_read_changed_behaviour_json_and_report_invalid_files() {
     let changed_pair = BlockFacts::load_pair(&scratch, registry).unwrap();
     let changed_independent = BlockFacts::load(&scratch, registry).unwrap();
     let base_facts = BlockFacts::load(&base, registry).unwrap();
-    let state = horizon_world::registry::BlockStateId(0);
+    let state = BlockStateId(0);
     assert_ne!(
         changed_pair.0.get(state).legacy_solid,
         base_facts.get(state).legacy_solid
@@ -2958,7 +3023,7 @@ fn a_vanilla_client_joins_only_worlds_whose_mods_register_nothing() {
         }
         let sync = crate::lan::data::SyncData::load(
             &root,
-            &horizon_world::loot::PackOverlay::NONE,
+            &PackOverlay::NONE,
             &horizon_world::item_defaults::read(&root).unwrap(),
             &crate::crafting::ResolvedSources::default(),
         )
@@ -3225,7 +3290,6 @@ fn a_content_mod_adding_only_a_variant_records_its_registry_namespace() {
     let namespaces = crate::save::level_mods::registry_entry_namespaces(resources.data_changes());
     assert_eq!(namespaces, ["variant_mod"]);
     // A world saved with that mod and record counts the gone mod as registered content.
-    use horizon_core::nbt::Tag;
     let saved = Tag::compound([(
         "horizon",
         Tag::compound([
@@ -3288,7 +3352,6 @@ fn content_mod_trims_keep_their_wire_ids_and_resolve_both_draw_paths() {
     use crate::trims::{TrimRegistry, TrimTexture};
     use horizon_assets::item_model::{DisplayContext, NoEnv};
     use horizon_assets::resource_source::{Resource, ResourceSource};
-    use horizon_core::nbt::Tag;
     use horizon_protocol::{
         buf::{Codec, Reader, Writer},
         item::Slot,
@@ -3403,7 +3466,7 @@ fn content_mod_trims_keep_their_wire_ids_and_resolve_both_draw_paths() {
     assert_eq!(files["trim_material/trim_assets:gems/ruby"].len(), 2);
     assert!(files.contains_key("loot_table/trim_assets:not_a_trim"));
     let files: Vec<_> = files.into_iter().collect();
-    let overlay = horizon_world::loot::PackOverlay::new(&files);
+    let overlay = PackOverlay::new(&files);
     let item_data =
         crate::test_resources::item_data(root.prepared(), DataLoadOrigin::ClientPreload).unwrap();
     let sync = crate::lan::data::SyncData::load(
@@ -3489,7 +3552,7 @@ fn content_mod_trims_keep_their_wire_ids_and_resolve_both_draw_paths() {
         let file = crate::atlas_sources::texture_resource(texture, dir);
         crate::hud::decode_bytes(&source.read(&file).ok()?)
             .ok()
-            .map(std::sync::Arc::new)
+            .map(Arc::new)
     });
     assert_eq!(pixels, Some((1, 1, ruby_color.to_vec())));
 }
@@ -3803,6 +3866,67 @@ fn a_replacing_mod_tag_reaches_the_root() {
     let _ = fs::remove_dir_all(&scratch);
 }
 
+/// A mod's block tag may name a shared `c:` tag the game has built in, as its item tags do: both
+/// block tag bundles hold it, with what the mods add, and every tag resolves.
+#[test]
+#[ignore = "daily"]
+fn a_mod_block_tag_naming_a_shared_tag_resolves_in_both_bundles() {
+    let Some(base) = prepared() else {
+        return;
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let bricks = folder_mod(
+        &scratch.path().join("bricks"),
+        &[
+            ("horizon-mod.toml", &manifest("bricks", "")),
+            (
+                "data/bricks/tags/block/materials.json",
+                r##"{"values": ["#c:cobblestones"]}"##,
+            ),
+            (
+                "data/bricks/tags/block/only_named.json",
+                r##"{"values": ["#c:stones"]}"##,
+            ),
+            (
+                "data/c/tags/block/cobblestones.json",
+                r#"{"values": ["minecraft:bricks"]}"#,
+            ),
+        ],
+    );
+    let root = resource_root_fixture(
+        &base,
+        Path::new(""),
+        &[bricks],
+        &scratch.path().join("cache"),
+    )
+    .unwrap();
+    let registry = horizon_world::level::data::load_registry(&root).unwrap();
+    for bundle in TAG_BUNDLES {
+        let tags: BTreeMap<String, String> =
+            serde_json::from_slice(&fs::read(root.join(bundle)).unwrap()).unwrap();
+        let mut definitions = horizon_world::worldgen::tags::TagDefinitions::default();
+        for (name, text) in &tags {
+            definitions.apply_json(name, "test", text).unwrap();
+        }
+        let built = definitions
+            .build(|name, _| registry.default_state(name).map(|_| name.to_owned()))
+            .unwrap();
+        assert!(built.missing.is_empty(), "{bundle}: {:?}", built.missing);
+        for block in ["cobblestone", "mossy_cobblestone", "bricks"] {
+            let block = format!("minecraft:{block}");
+            assert!(
+                built.tags["bricks:materials"].contains(&block),
+                "{bundle}: {block}"
+            );
+        }
+        // No mod has a file for this one.
+        assert!(
+            built.tags["bricks:only_named"].contains(&"minecraft:stone".to_owned()),
+            "{bundle}"
+        );
+    }
+}
+
 /// An old chunk's saved jigsaw start comes back with its pieces (`StructureStart.loadStaticStart`):
 /// a village this seed makes, saved as an older version would have, is loaded from its `Children`
 /// and has the same pieces, boxes and positions, so the neighbours can place what crosses into
@@ -3812,10 +3936,7 @@ fn a_replacing_mod_tag_reaches_the_root() {
 #[ignore = "daily"]
 fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
     use horizon_core::position::ChunkPos;
-    use {
-        horizon_core::nbt::Tag,
-        horizon_world::worldgen::blending::{OldWorld, SavedStart},
-    };
+    use horizon_world::worldgen::blending::{OldWorld, SavedStart};
     let Some(base) = prepared() else {
         return;
     };
@@ -3887,7 +4008,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
             &self,
             _: i32,
             _: i32,
-        ) -> Option<std::sync::Arc<horizon_world::worldgen::blending::BlendingData>> {
+        ) -> Option<Arc<horizon_world::worldgen::blending::BlendingData>> {
             None
         }
         fn old_biomes(
@@ -3895,7 +4016,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
             _: i32,
             _: i32,
         ) -> Option<
-            std::sync::Arc<
+            Arc<
                 horizon_world::worldgen::biome_chunk::BiomeChunk<
                     horizon_world::worldgen::biome::BiomeId,
                 >,
@@ -3912,7 +4033,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
         }
     }
     let loaded = open();
-    loaded.set_old_world(std::sync::Arc::new(Saved {
+    loaded.set_old_world(Arc::new(Saved {
         chunk: (cx, cz),
         // No box to compare: the pieces can only come from the Children.
         start: SavedStart {
@@ -3939,7 +4060,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
     assert_eq!(back.bounding_box, original.bounding_box);
     // No pieces to load and a box no generated start has: the name and the box only.
     let odd = open();
-    odd.set_old_world(std::sync::Arc::new(Saved {
+    odd.set_old_world(Arc::new(Saved {
         chunk: (cx, cz),
         start: SavedStart {
             name: name.clone(),
@@ -3956,7 +4077,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
     assert_eq!(stub.bounding_box.min, [0, 0, 0]);
     // The box of the start this generator makes there: it is that start.
     let same = open();
-    same.set_old_world(std::sync::Arc::new(Saved {
+    same.set_old_world(Arc::new(Saved {
         chunk: (cx, cz),
         start: SavedStart {
             name: name.clone(),
@@ -4381,7 +4502,7 @@ fn biome_features(root: &Path) -> BTreeMap<String, serde_json::Value> {
 #[test]
 #[ignore = "daily"]
 fn blocks_and_items_declared_in_code_get_ids() {
-    use horizon_mod_package::content::{Block, Item};
+    use horizon_mod_package::content::Block;
     let Some(base) = prepared() else {
         return;
     };
@@ -4501,7 +4622,6 @@ fn blocks_and_items_declared_in_code_get_ids() {
 
 #[test]
 fn a_file_item_whose_remainder_was_refused_takes_only_its_mod_out() {
-    use horizon_mod_package::content::Item;
     let item = |id: &str, remainder: Option<&str>| Item {
         id: id.into(),
         template: "minecraft:diamond".into(),
@@ -4677,13 +4797,9 @@ fn content_wall_pairs_place_each_forms_own_state() {
         position::BlockPos,
         random::LegacyRandom,
     };
-    use horizon_world::{
-        level::{
-            Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
-            PlacementSource, Ticks,
-        },
-        loot::PackOverlay,
-        registry::BlockStateId,
+    use horizon_world::level::{
+        Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
+        PlacementSource, Ticks,
     };
     use std::cell::RefCell;
 
@@ -6020,6 +6136,303 @@ fn suspicious_stew_effects_refuses_unknown_mob_effect() {
         "expected block and effect in error, got: {err}"
     );
     fs::remove_dir_all(scratch).unwrap();
+}
+
+/// Every generated table with distinct bytes that a parse/re-serialize would
+/// change; the NBT files are not even valid NBT, so a build that leaves them
+/// linked proves it never read them.
+#[test]
+fn an_item_only_mod_copying_a_block_item_keeps_nonempty_behaviour_states() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    table_mask_base(&base);
+    fs::write(
+        base.join("items.json"),
+        "{\n  \"minecraft:stone\": {\"minecraft:item_name\": {\"translate\": \"block.minecraft.stone\"}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("registries.json"),
+        "{\n  \"minecraft:item\": {\"entries\": {\"minecraft:stone\": {\"protocol_id\": 0}}},\n  \"minecraft:block\": {\"entries\": {\"minecraft:stone\": {\"protocol_id\": 0}}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("creative-inventory.json"),
+        "{\n  \"tabs\": []\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("command-registries.json"),
+        "{\n  \"blocks\": [],\n  \"items\": [],\n  \"by_registry\": {\"minecraft:item\": {\"ids\": []}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("block-behaviours.json"),
+        r#"{
+  "blocks": [],
+  "states": [[["stone"], 0], [["stone"], 0]],
+  "items": {"minecraft:stone": {"class": ["BlockItem", "Item"], "fields": {"block": "minecraft:stone"}}}
+}
+"#,
+    )
+    .unwrap();
+    let m = folder_mod(
+        &scratch.path().join("gems"),
+        &[
+            ("horizon-mod.toml", &manifest("gems", "")),
+            (
+                "data/gems/horizon/item/stone_copy.json",
+                r#"{"template": "minecraft:stone"}"#,
+            ),
+        ],
+    );
+    let root = scratch.path().join("root");
+    build_fixture(&base, Path::new(""), std::slice::from_ref(&m), &root).unwrap();
+    let generated: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    assert!(generated.contains("block-behaviours.json"));
+    let behaviours: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("block-behaviours.json")).unwrap()).unwrap();
+    assert_eq!(
+        behaviours["states"],
+        serde_json::json!([[["stone"], 0], [["stone"], 0]])
+    );
+    assert_eq!(
+        behaviours["items"]["gems:stone_copy"]["class"],
+        serde_json::json!(["BlockItem", "Item"])
+    );
+    let items: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("items.json")).unwrap()).unwrap();
+    assert_eq!(
+        items["gems:stone_copy"]["minecraft:item_name"]["translate"],
+        "block.gems.stone_copy"
+    );
+}
+
+fn table_mask_base(base: &Path) {
+    fs::create_dir_all(base.join("worldgen/blocks")).unwrap();
+    for name in JSON_TABLES {
+        fs::write(base.join(name), format!("{{ \"table\": \"{name}\" }}\n")).unwrap();
+    }
+    for name in NBT_TABLES {
+        fs::write(base.join(name), format!("untouched {name}")).unwrap();
+    }
+    fs::write(base.join("horizon-resources.json"), "{}").unwrap();
+}
+
+#[test]
+fn a_file_only_mod_leaves_every_table_linked_to_the_base() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    table_mask_base(&base);
+    let m = folder_mod(
+        &scratch.path().join("files"),
+        &[
+            ("horizon-mod.toml", &manifest("files", "")),
+            (
+                "data/files/recipe/sticks.json",
+                r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:stick"}}"#,
+            ),
+            ("data/files/function/hello.mcfunction", "say hello\n"),
+            ("assets/files/lang/en_us.json", r#"{"item.files.x": "X"}"#),
+        ],
+    );
+    let cache = scratch.path().join("cache");
+    let root =
+        resource_root_fixture(&base, Path::new(""), std::slice::from_ref(&m), &cache).unwrap();
+    let generated: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    for name in JSON_TABLES.iter().chain(&NBT_TABLES) {
+        assert!(
+            !generated.contains(*name),
+            "{name} was generated for a file-only mod"
+        );
+        assert_eq!(
+            fs::read(root.join(name)).unwrap(),
+            fs::read(base.join(name)).unwrap(),
+            "{name} was rewritten"
+        );
+    }
+    let stamp_text = fs::read_to_string(root.join(STAMP)).unwrap();
+    let stamp_value = stamp_text.lines().next().unwrap();
+    assert_eq!(super::root_check::check(&root, stamp_value), Ok(true));
+    let files: Vec<&str> = stamp_text
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.starts_with("end "))
+        .filter_map(|line| line.split_once(' ').map(|(_, name)| name))
+        .collect();
+    assert!(files.iter().all(|name| !JSON_TABLES.contains(name)));
+    assert!(files.iter().all(|name| !NBT_TABLES.contains(name)));
+}
+
+#[test]
+fn an_item_only_mod_rewrites_only_the_item_tables() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    table_mask_base(&base);
+    fs::write(
+        base.join("items.json"),
+        "{\n  \"minecraft:diamond\": {\"minecraft:item_name\": {\"translate\": \"item.minecraft.diamond\"}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("registries.json"),
+        "{\n  \"minecraft:item\": {\"entries\": {\"minecraft:diamond\": {\"protocol_id\": 0}}},\n  \"minecraft:block\": {\"entries\": {\"minecraft:stone\": {\"protocol_id\": 0}}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("creative-inventory.json"),
+        "{\n  \"tabs\": []\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("command-registries.json"),
+        "{\n  \"blocks\": [],\n  \"items\": [],\n  \"by_registry\": {\"minecraft:item\": {\"ids\": []}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("block-behaviours.json"),
+        "{\n  \"blocks\": [],\n  \"states\": [],\n  \"items\": {}\n}\n",
+    )
+    .unwrap();
+    let m = folder_mod(
+        &scratch.path().join("gems"),
+        &[
+            ("horizon-mod.toml", &manifest("gems", "")),
+            (
+                "data/gems/horizon/item/opal.json",
+                r#"{"template": "minecraft:diamond"}"#,
+            ),
+        ],
+    );
+    let root = scratch.path().join("root");
+    build_fixture(&base, Path::new(""), std::slice::from_ref(&m), &root).unwrap();
+    let generated: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    let affected = |name: &str| {
+        matches!(
+            name,
+            "items.json"
+                | "registries.json"
+                | "creative-inventory.json"
+                | "command-registries.json"
+        )
+    };
+    for name in JSON_TABLES.iter().chain(&NBT_TABLES) {
+        assert_eq!(generated.contains(*name), affected(name), "{name}");
+        if !affected(name) {
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                fs::read(base.join(name)).unwrap(),
+                "{name} was rewritten"
+            );
+        }
+    }
+    let items: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("items.json")).unwrap()).unwrap();
+    assert_eq!(
+        items["gems:opal"]["minecraft:item_name"]["translate"],
+        "item.gems.opal"
+    );
+    let registries: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("registries.json")).unwrap()).unwrap();
+    assert_eq!(
+        registries["minecraft:item"]["entries"]["gems:opal"]["protocol_id"],
+        1
+    );
+    let creative: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("creative-inventory.json")).unwrap()).unwrap();
+    assert_eq!(
+        creative["mod_items"],
+        serde_json::json!([["gems:opal", "opal"]])
+    );
+    let commands: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("command-registries.json")).unwrap()).unwrap();
+    assert!(
+        commands["items"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("gems:opal"))
+    );
+    let templates: BTreeMap<String, String> = serde_json::from_slice(
+        &fs::read(root.join(horizon_items::items::MOD_ITEM_TEMPLATES)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(templates["gems:opal"], "minecraft:diamond");
+}
+
+#[test]
+fn a_block_mod_rewrites_block_tables_and_leaves_the_others() {
+    let (base, mods) = block_base("dirty-tables-block", &[r#"{"template":"minecraft:test"}"#]);
+    fs::write(
+        base.join("block-behaviours.json"),
+        "{\n  \"states\": [{}, {}],\n  \"blocks\": [{\"name\": \"minecraft:test\", \"class\": [\"Block\"], \"fields\": {}}],\n  \"items\": {\"minecraft:test\": {\"class\": [\"BlockItem\", \"Item\"], \"fields\": {\"block\": \"minecraft:test\"}}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("creative-inventory.json"),
+        "{\n  \"tabs\": []\n}\n",
+    )
+    .unwrap();
+    fs::write(base.join("entity-types.json"), "{ \"untouched\": true }\n").unwrap();
+    fs::create_dir_all(base.join("assets/minecraft/blockstates")).unwrap();
+    fs::write(base.join("assets/minecraft/blockstates/test.json"), "{}").unwrap();
+    let root = base.parent().unwrap().join("root");
+    build_fixture(&base, Path::new(""), &mods, &root).unwrap();
+    let generated: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    assert!(!generated.contains("entity-types.json"));
+    assert_eq!(
+        fs::read(root.join("entity-types.json")).unwrap(),
+        fs::read(base.join("entity-types.json")).unwrap()
+    );
+    for name in [
+        "facts.json",
+        "gameplay-facts.json",
+        "items.json",
+        "registries.json",
+        "block-behaviours.json",
+        "creative-inventory.json",
+    ] {
+        assert!(generated.contains(name), "{name} was not generated");
+    }
+    let facts: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("facts.json")).unwrap()).unwrap();
+    assert!(
+        facts["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row.get(0).and_then(serde_json::Value::as_str) == Some("testmod:test") })
+    );
+    let gameplay: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("gameplay-facts.json")).unwrap()).unwrap();
+    assert!(gameplay["states"].as_array().unwrap().iter().any(|row| {
+        row.get("item").and_then(serde_json::Value::as_str) == Some("testmod:test")
+    }));
+    let items: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("items.json")).unwrap()).unwrap();
+    assert!(items.get("testmod:test").is_some());
+    let registries: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("registries.json")).unwrap()).unwrap();
+    assert_eq!(
+        registries["minecraft:block"]["entries"]["testmod:test"]["protocol_id"],
+        1
+    );
+    let behaviours: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("block-behaviours.json")).unwrap()).unwrap();
+    assert_eq!(
+        behaviours["items"]["testmod:test"]["fields"]["block"],
+        "testmod:test"
+    );
+    let creative: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("creative-inventory.json")).unwrap()).unwrap();
+    assert_eq!(
+        creative["mod_items"],
+        serde_json::json!([["testmod:test", "test"]])
+    );
+    fs::remove_dir_all(base.parent().unwrap()).unwrap();
 }
 
 // These fixtures accept every listed content package on both sides. Production

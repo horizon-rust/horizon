@@ -162,19 +162,43 @@ impl Loading {
             || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
     }
     /// `start_game` joins the world resources before the mods hear `client_setup`, and that join
-    /// blocks the event loop. The game takes over only once their worker is done, so the title
-    /// keeps answering meanwhile (#21696). A failed worker is done as well: the join reports it.
+    /// blocks the event loop, as does the one of the textures' upload. The game takes over only
+    /// once both workers are done, so the title keeps answering meanwhile (#21696). A failed
+    /// worker is done as well: the join reports it.
     fn world_resources_done(&self) -> bool {
         match &self.loaded {
-            Some(Ok(loaded)) => loaded
-                .rest_loader
-                .as_ref()
-                .is_none_or(|loader| loader.handle.is_finished()),
+            Some(Ok(loaded)) => {
+                (loaded.rest_loader.as_ref()).is_none_or(|loader| loader.handle.is_finished())
+                    && (loaded.renderer_upload.as_ref()).is_none_or(|upload| upload.is_finished())
+            }
             _ => true,
+        }
+    }
+    /// The boot sound's volume. The sound is a Horizon extra; a fork without them boots silent.
+    pub(super) fn boot_volume(&self) -> f32 {
+        if cfg!(feature = "horizon-extras") {
+            self.settings.master_volume
+        } else {
+            0.0
         }
     }
     pub(super) fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if let Some(renderer) = &mut self.renderer {
+            match renderer.resume_android_surface() {
+                Ok(window) => {
+                    window.request_redraw();
+                    self.window = Some(window);
+                    self.apply_menu_settings();
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    event_loop.exit();
+                }
+            }
             return;
         }
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
@@ -200,8 +224,8 @@ impl Loading {
         };
         drop(window_step);
         // The renderer takes seconds to build and winit's window sits white
-        // until the first frame presents, so keep the window pure black until
-        // the wgpu frames start the boot animation. GDI is unsafe:
+        // until the first frame presents, so a thread draws the boot animation
+        // on the CPU until the wgpu frames carry it on. GDI is unsafe:
         // horizon-threads holds it (this crate forbids unsafe code).
         #[cfg(windows)]
         let paint_target =
@@ -218,18 +242,33 @@ impl Loading {
         #[cfg(windows)]
         let window = {
             let repaint = paint.clone();
-            std::thread::spawn(move || {
+            let volume = self.boot_volume();
+            let root = self.vanilla_root.clone();
+            let device = self.settings.sound_device.clone();
+            // An `--offscreen` window is hidden: nothing to paint, and no boot sound from here.
+            let painting = move || {
+                let mut painter = horizon_client::ui_theme::BootPainter::default();
                 loop {
                     {
                         let target = repaint.lock().unwrap();
-                        let Some((hwnd, _window)) = target.as_ref() else {
+                        let Some((hwnd, window)) = target.as_ref() else {
                             break;
                         };
-                        horizon_threads::boot_paint::paint(*hwnd);
+                        let [w, h]: [u32; 2] = window.inner_size().into();
+                        let logs = if cfg!(feature = "horizon-extras") {
+                            horizon_client::logging::recent_lines()
+                        } else {
+                            Vec::new()
+                        };
+                        let frame = painter.frame_with_logs([w, h], volume, &root, &device, &logs);
+                        horizon_threads::boot_paint::paint(*hwnd, frame, w, h);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::thread::sleep(std::time::Duration::from_millis(16));
                 }
-            });
+            };
+            if !offscreen {
+                std::thread::spawn(painting);
+            }
             horizon_client::gfx::RendererWindow::startup(window, &mut recreate)
         };
         #[cfg(not(windows))]
@@ -261,6 +300,17 @@ impl Loading {
         }
         drop(boot_step);
     }
+
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.take().is_some()
+            && let Some(renderer) = &mut self.renderer
+        {
+            renderer.suspend_android_surface();
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+
     pub(super) fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -286,7 +336,11 @@ impl Loading {
             .window
             .clone()
             .ok_or("no window for graphics recovery")?;
-        // Drop the old surface and device before opening another on this window.
+        // Drop the old surface and device before opening another on this window, and the textures
+        // that went there: the handoff makes them again.
+        if let Some(Ok(loaded)) = &mut self.loaded {
+            loaded.renderer_upload = None;
+        }
         let lost = self.renderer.take().and_then(|old| old.graphics_api());
         let picked = self.settings.horizon.effective_api().with_env();
         let (preferred, fallback) = recovery_apis(self.device_recoveries, lost, picked)?;
@@ -365,7 +419,10 @@ impl Loading {
             .options
             .as_ref()
             .map_or_else(Vec::new, |options| pack_finders::data_packs(&options.mods));
-        super::startup_menu::list_menu_mods(&mut self.settings.mods);
+        if let Some(options) = &self.options {
+            let (dir, native) = (Game::game_dir(), &options.mods.native);
+            super::startup_menu::list_menu_mods(&mut self.settings.mods, &dir, native);
+        }
         self.menu.set_root(
             root,
             source,
@@ -398,8 +455,8 @@ impl Loading {
         ) {
             Ok(r) => {
                 self.renderer = Some(r);
-                // The GPU holds the atlas now: keep its copy compressed until the world
-                // renderer reads it at the handoff, as the game does after its first frame.
+                // The GPU holds the atlas now, and the world renderer takes it from there: keep
+                // this copy compressed, as the game does after its first frame.
                 if let Some(gui) = &mut self.gui {
                     gui.atlas.pack_pixels();
                 }
@@ -423,6 +480,11 @@ impl Loading {
         if horizon_threads::stop_requests() > 0 {
             // No world is open yet: nothing to save.
             event_loop.exit();
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if self.window.is_none() {
+            event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
         if let Err(error) = self
@@ -505,15 +567,22 @@ impl Loading {
         let gui = self.gui.take().ok_or("missing menu bundle")?;
         let window = self.window.clone().ok_or("window closed")?;
         // Keep the loader's device and swap in the real textures in one step. The loading
-        // screen draws no frame after this: its atlas texture is freed before the world
-        // renderer uploads its own, so a phone never holds both (#15608).
+        // screen draws no frame after this, so the world renderer takes its atlas texture: a
+        // phone never holds two (#15608), and the menu doesn't wait for another one (#27765).
         let mut previous = self.renderer.take();
-        if let Some(renderer) = &mut previous {
+        let atlas = previous.as_mut().and_then(|renderer| {
             renderer.release_surface();
-            if let Some(atlas) = &renderer.hud.atlas_texture {
-                atlas.destroy();
-            }
-        }
+            renderer.hud.atlas_texture.take()
+        });
+        let atlas = atlas
+            .filter(|atlas| (atlas.width(), atlas.height()) == (gui.atlas.width, gui.atlas.height));
+        let textures = match loaded.renderer_upload.take() {
+            Some(upload) => upload.join(),
+            None => loaded.renderer_cpu.take(),
+        };
+        let prepared = textures
+            .unwrap_or_else(|| prepare_renderer_textures(&loaded.pack))
+            .with_atlas(atlas);
         let renderer_at = Instant::now();
         let api = self.settings.horizon.effective_api();
         let display = previous
@@ -541,7 +610,7 @@ impl Loading {
             )
         };
         let renderer = startup::time("renderer.world", || -> Result<Renderer> {
-            match build(previous.as_ref(), loaded.renderer_cpu.take(), api) {
+            match build(previous.as_ref(), Some(prepared), api) {
                 // The loading screen's device was lost under it: start over on a new one.
                 Err(e) if previous.as_ref().is_some_and(Renderer::device_lost) => {
                     log::warn!("Horizon: rebuilding the world renderer: {e}");
@@ -570,8 +639,13 @@ impl Loading {
         let audio = if !options.execution_role.is_client() {
             Audio::silent(&loaded.pack.source)
         } else {
-            Audio::with_device(
-                &loaded.pack.source,
+            let source = &loaded.pack.source;
+            Audio::with_registry(
+                source,
+                loaded
+                    .sounds
+                    .take()
+                    .unwrap_or_else(|| horizon_client::sound_events::SoundRegistry::load(source)),
                 &self.settings.sound_device,
                 self.settings.directional_audio(),
             )
@@ -653,6 +727,14 @@ impl ApplicationHandler for App {
             App::Ready(game) => game.resumed(event_loop),
         }
     }
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        match self {
+            App::Loading(loading) => loading.suspended(event_loop),
+            App::Ready(game) => game.suspended(event_loop),
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match self {
             App::Loading(loading) => loading.window_event(event_loop, id, event),
@@ -680,6 +762,10 @@ impl ApplicationHandler for App {
                 loading.about_to_wait(event_loop);
                 if loading.error.is_some() {
                     event_loop.exit();
+                    return;
+                }
+                #[cfg(target_os = "android")]
+                if loading.window.is_none() {
                     return;
                 }
                 match if loading.menu.reload_packs
@@ -739,15 +825,17 @@ pub(super) fn missing_resources(
         });
         return Some(format!(
             "Horizon's prepared game files are missing: no horizon-resources.json in {}\n\
-             {launcher}horizon-prepare --prepare, or pass --resources <folder>",
+             {launcher}{}, or pass --resources <folder>",
             shown.display(),
+            horizon_protocol::registry::PREPARE_COMMAND,
         ));
     }
     damaged_prepared(root).map(|problem| {
         format!(
             "Horizon's prepared game files are damaged: {problem} in {}\n\
-             Prepare them again with the launcher, or: horizon-prepare --prepare",
-            shown.display()
+             Prepare them again with the launcher, or run: {}",
+            shown.display(),
+            horizon_protocol::registry::PREPARE_COMMAND,
         )
     })
 }
@@ -763,6 +851,9 @@ pub(super) fn damaged_prepared(root: &std::path::Path) -> Option<String> {
     }
     if serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
         return Some("horizon-resources.json is not valid JSON".into());
+    }
+    if horizon_protocol::registry::Builtin::find(root).is_none() {
+        return Some("registries.json is missing".into());
     }
     for entry in std::fs::read_dir(root).ok()?.flatten() {
         let path = entry.path();

@@ -1,5 +1,6 @@
 use super::*;
 use crate::lan::{Joined, PlayerSender};
+use crate::save::read_dat;
 use horizon_protocol::packets::configuration::ClientInformation;
 use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -108,10 +109,7 @@ fn a_failed_player_write_stays_unsaved_until_one_of_theirs_lands() {
     );
 }
 
-/// #9965: the owner's warden warning level and cooldown reach the file on
-/// a save, instead of the ones the file was loaded with.
-#[test]
-fn a_stored_warden_tracker_replaces_the_loaded_one() {
+fn guest_with_old_tracker() -> (Guest, crate::sculk::WardenSpawnTracker) {
     let mut g = guest();
     g.saved = Some(Tag::compound(vec![
         (
@@ -129,13 +127,16 @@ fn a_stored_warden_tracker_replaces_the_loaded_one() {
         warning_level: 3,
         cooldown_ticks: 200,
     };
+    (g, tracker)
+}
+
+/// #9965: the owner's warden warning level and cooldown reach the file on
+/// a save, instead of the ones the file was loaded with.
+#[test]
+fn a_stored_warden_tracker_replaces_the_loaded_one() {
+    let (mut g, tracker) = guest_with_old_tracker();
     with_warden(&mut g, Some(tracker.to_nbt()));
-    let (tag, _) = round_trip(&g);
-    let mut back = guest();
-    let mut level = Level::default();
-    level.read_player(&tag);
-    level.player_extra = Some(tag);
-    apply(&mut back, &level, &Default::default());
+    let (_, back) = round_trip(&g);
     let saved = back.saved.as_ref().unwrap();
     let read =
         crate::sculk::WardenSpawnTracker::from_nbt(saved.get("warden_spawn_tracker").unwrap());
@@ -148,30 +149,9 @@ fn a_stored_warden_tracker_replaces_the_loaded_one() {
 /// one and `apply` reads it back as theirs, instead of the file's older one.
 #[test]
 fn a_guests_own_warden_tracker_round_trips() {
-    let mut g = guest();
-    g.saved = Some(Tag::compound(vec![
-        (
-            "warden_spawn_tracker",
-            Tag::compound(vec![
-                ("warning_level", Tag::Int(2)),
-                ("cooldown_ticks", Tag::Int(77)),
-                ("ticks_since_last_warning", Tag::Int(5)),
-            ]),
-        ),
-        ("unrelated_key", Tag::Int(9)),
-    ]));
-    let tracker = crate::sculk::WardenSpawnTracker {
-        ticks_since_last_warning: 0,
-        warning_level: 3,
-        cooldown_ticks: 200,
-    };
+    let (mut g, tracker) = guest_with_old_tracker();
     g.warden = tracker;
-    let (tag, _) = round_trip(&g);
-    let mut back = guest();
-    let mut level = Level::default();
-    level.read_player(&tag);
-    level.player_extra = Some(tag);
-    apply(&mut back, &level, &Default::default());
+    let (_, back) = round_trip(&g);
     assert_eq!(back.warden, tracker);
     let saved = back.saved.as_ref().unwrap();
     let read =
@@ -243,6 +223,37 @@ fn body_and_saddle_survive_a_save_in_vanillas_equipment_compound() {
         Some("minecraft:saddle")
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn login_replaces_the_whole_stack_in_a_repeated_player_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut player = guest();
+    let tag = horizon_core::nbt::parse_snbt(
+        r#"{DataVersion:5141,Inventory:[
+            {Slot:0b,id:"minecraft:stick",components:{"minecraft:custom_name":"First"}},
+            {Slot:0b,id:"minecraft:stone",count:2},
+            {Slot:-106b,id:"minecraft:stick",components:{"minecraft:custom_name":"Old offhand"}},
+            {Slot:1b,id:"minecraft:stick",components:{"minecraft:custom_name":"Kept"}}
+        ],equipment:{offhand:{id:"minecraft:torch",count:3}}}"#,
+    )
+    .unwrap()
+    .0;
+    write_dat(&path(dir.path(), player.uuid), tag).unwrap();
+    assert!(load(&mut player, dir.path(), &Default::default()));
+    assert_eq!(
+        player.inventory[0],
+        Some(ItemStack::new("minecraft:stone", 2))
+    );
+    assert_eq!(player.offhand, Some(ItemStack::new("minecraft:torch", 3)));
+    assert_eq!(
+        player.inventory[1]
+            .as_ref()
+            .unwrap()
+            .custom_name()
+            .as_deref(),
+        Some("Kept")
+    );
 }
 
 fn holding(uuid: u128, item: &str, count: u32) -> Guest {
@@ -838,6 +849,56 @@ fn write_player_copies_aside_a_destination_no_load_backed_up() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn an_io_error_refuses_login_before_fallback_and_allows_a_later_join() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let mut level = Level {
+        player_uuid: Some(uuid_ints(45)),
+        ..Level::default()
+    };
+    level.write(world).unwrap();
+    assert!(save(&holding(45, "minecraft:diamond", 5), world));
+    let file = path(world, 45);
+    let held = file.with_extension("held");
+    std::fs::rename(&file, &held).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let fallback = file.with_extension("dat_old");
+    let before = std::fs::read(&fallback).unwrap();
+    let mut g = guest();
+    g.uuid = 45;
+    let error = try_load_disk(&mut g, world, &Default::default(), false).unwrap_err();
+    assert!(error.to_string().contains(&file.display().to_string()));
+    assert!(Level::try_read_with_registry(world, Default::default(), true).is_err());
+    assert!(
+        Level::try_read_with_registry(world, Default::default(), false)
+            .unwrap()
+            .is_some()
+    );
+    assert!(backups(world, 45).is_empty());
+    assert_eq!(std::fs::read(&fallback).unwrap(), before);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&held, &file).unwrap();
+    assert!(try_load_disk(&mut g, world, &Default::default(), false).unwrap());
+    assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
+}
+
+#[test]
+fn non_compound_player_data_is_preserved_before_loading_the_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path(), 45);
+    assert!(save(&holding(45, "minecraft:diamond", 5), dir.path()));
+    write_dat(&file, Tag::Int(17)).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let mut g = guest();
+    g.uuid = 45;
+    assert!(load(&mut g, dir.path(), &Default::default()));
+    assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
+    let copies = backups(dir.path(), 45);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(std::fs::read(&copies[0]).unwrap(), before);
+}
+
 /// `PlayerDataStorage.backup` copies without `REPLACE_EXISTING`: a file
 /// already standing at the `_corrupted_<time>` destination (the stamp has
 /// one-second resolution) is left alone, not truncated by the backup.
@@ -846,26 +907,25 @@ fn a_planted_corrupted_backup_destination_is_not_clobbered() {
     let dir = world("corrupted-guest-planted");
     save(&holding(44, "minecraft:diamond", 5), &dir);
     let file = path(&dir, 44);
+    let fallback = file.with_extension("dat_old");
+    std::fs::copy(&file, &fallback).unwrap();
+    let before = std::fs::read(&fallback).unwrap();
     std::fs::write(&file, b"cut short").unwrap();
     let players = file.parent().unwrap();
-    let base = chrono::Local::now();
-    let mut planted = Vec::new();
-    for ahead in 0..=5 {
-        let stamp = (base + chrono::Duration::seconds(ahead)).format("%Y-%m-%d_%H-%M-%S");
-        let destination = players.join(format!("{}_corrupted_{stamp}.dat", uuid_string(44)));
-        std::fs::write(&destination, b"planted").unwrap();
-        planted.push(destination);
-    }
+    let destination = players.join(format!(
+        "{}_corrupted_2026-01-01_00-00-00.dat",
+        uuid_string(44)
+    ));
+    std::fs::write(&destination, b"planted").unwrap();
     let mut g = guest();
     g.uuid = 44;
-    assert!(!load(&mut g, &dir, &Default::default()));
-    for destination in &planted {
-        assert_eq!(
-            std::fs::read(destination).unwrap(),
-            b"planted",
-            "{destination:?}"
-        );
-    }
+    let error = try_load_disk(&mut g, &dir, &Default::default(), false).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(first_item(&g), None, "the fallback must not be applied");
+    assert!(!g.placed);
+    assert_eq!(std::fs::read(&file).unwrap(), b"cut short");
+    assert_eq!(std::fs::read(&fallback).unwrap(), before);
+    assert_eq!(std::fs::read(destination).unwrap(), b"planted");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -999,6 +1059,39 @@ fn opening_under_the_account_moves_an_offline_owners_files() {
 }
 
 #[test]
+fn migration_compares_the_recovered_inventory_timestamp() {
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (old, new) = (48, 49);
+    let mut level = Level {
+        player_uuid: Some(uuid_ints(old)),
+        ..Level::default()
+    };
+    store(&holding(old, "minecraft:diamond", 5), &mut level, None);
+    level.write(world).unwrap();
+    let offline = path(world, old);
+    let fallback = offline.with_extension("dat_old");
+    std::fs::rename(&offline, &fallback).unwrap();
+    std::fs::write(&offline, b"cut short").unwrap();
+    assert!(save(&holding(new, "minecraft:emerald", 9), world));
+    for (file, seconds) in [(fallback, 100), (path(world, new), 200), (offline, 300)] {
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let mut read = Level::read_with_registry(world, Default::default()).unwrap();
+    assert!(try_migrate_owner(world, &mut read, old, new).unwrap());
+    let mut g = guest();
+    g.uuid = new;
+    assert!(load_owner(&mut g, world, Some(&read), &Default::default()));
+    assert_eq!(first_item(&g), Some(("minecraft:emerald", 9)));
+}
+
+#[test]
 fn a_migration_keeps_the_newer_of_the_two_player_files() {
     // The account already played this world (its own file is newer than the
     // offline one level.dat still names): the newer file is the player's data.
@@ -1077,15 +1170,11 @@ fn a_migration_leaves_another_accounts_world_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_saved_burn_and_fall_come_back() {
-    // A player saved burning in mid-fall (#1323, #1327): Entity.saveWithoutId's
-    // Fire, Air and fall_distance, read back for the next body.
-    let mut g = guest();
-    g.loaded_body = Some(SavedBody {
-        fire_ticks: 96,
-        air: 250,
-        fall_distance: 9.5,
+fn saved_body() -> SavedBody {
+    SavedBody {
+        fire_ticks: -20,
+        air: 300,
+        fall_distance: 0.0,
         velocity: [0.0; 3],
         food_exhaustion: 0.0,
         food_tick_timer: 0,
@@ -1096,15 +1185,21 @@ fn a_saved_burn_and_fall_come_back() {
         no_gravity: false,
         impulse: Default::default(),
         spawn_extra_particles_on_fall: false,
+    }
+}
+
+#[test]
+fn a_saved_burn_and_fall_come_back() {
+    // A player saved burning in mid-fall (#1323, #1327): Entity.saveWithoutId's
+    // Fire, Air and fall_distance, read back for the next body.
+    let mut g = guest();
+    g.loaded_body = Some(SavedBody {
+        fire_ticks: 96,
+        air: 250,
+        fall_distance: 9.5,
+        ..saved_body()
     });
-    let mut level = Level::default();
-    store(&g, &mut level, None);
-    let tag = level.player_tag();
-    let mut read = Level::default();
-    read.read_player(&tag);
-    read.player_extra = Some(tag);
-    let mut back = guest();
-    apply(&mut back, &read, &Default::default());
+    let (_, back) = round_trip(&g);
     assert_eq!(back.loaded_body, g.loaded_body);
 }
 
@@ -1115,19 +1210,9 @@ fn a_saved_burn_and_fall_come_back() {
 fn a_saved_flag_and_window_come_back() {
     let mut g = guest();
     g.loaded_body = Some(SavedBody {
-        fire_ticks: -20,
-        air: 300,
-        fall_distance: 0.0,
-        velocity: [0.0; 3],
-        food_exhaustion: 0.0,
-        food_tick_timer: 0,
-        ticks_frozen: 0,
-        tick_count: 0,
         invulnerable: true,
         invulnerable_time: 41,
-        no_gravity: false,
-        impulse: Default::default(),
-        spawn_extra_particles_on_fall: false,
+        ..saved_body()
     });
     let (tag, back) = round_trip(&g);
     assert_eq!(tag.get("Invulnerable"), Some(&Tag::Byte(1)));
@@ -1149,19 +1234,9 @@ fn a_saved_flag_and_window_come_back() {
 fn a_saved_fall_particles_flag_comes_back_for_the_next_body() {
     let mut g = guest();
     g.loaded_body = Some(SavedBody {
-        fire_ticks: -20,
-        air: 300,
         fall_distance: 4.0,
-        velocity: [0.0; 3],
-        food_exhaustion: 0.0,
-        food_tick_timer: 0,
-        ticks_frozen: 0,
-        tick_count: 0,
-        no_gravity: false,
-        invulnerable: false,
-        invulnerable_time: 0,
-        impulse: Default::default(),
         spawn_extra_particles_on_fall: true,
+        ..saved_body()
     });
     let (tag, back) = round_trip(&g);
     assert_eq!(
@@ -1274,19 +1349,8 @@ fn a_saved_motion_comes_back() {
     // Entity.load reads each component back, as 0 when it is over 10.
     let mut g = guest();
     g.loaded_body = Some(SavedBody {
-        fire_ticks: -20,
-        air: 300,
-        fall_distance: 0.0,
         velocity: [0.25, -0.0784, 12.5],
-        food_exhaustion: 0.0,
-        food_tick_timer: 0,
-        ticks_frozen: 0,
-        tick_count: 0,
-        invulnerable: false,
-        invulnerable_time: 0,
-        no_gravity: false,
-        impulse: Default::default(),
-        spawn_extra_particles_on_fall: false,
+        ..saved_body()
     });
     let (tag, back) = round_trip(&g);
     let mut read = Level::default();
@@ -1319,19 +1383,9 @@ fn a_saved_exhaustion_and_food_timer_come_back() {
     // and foodTickTimer (an int) with the food level and saturation.
     let mut g = guest();
     g.loaded_body = Some(SavedBody {
-        fire_ticks: -20,
-        air: 300,
-        fall_distance: 0.0,
-        velocity: [0.0; 3],
         food_exhaustion: 2.75,
         food_tick_timer: 37,
-        ticks_frozen: 0,
-        tick_count: 0,
-        invulnerable: false,
-        invulnerable_time: 0,
-        no_gravity: false,
-        impulse: Default::default(),
-        spawn_extra_particles_on_fall: false,
+        ..saved_body()
     });
     let (tag, back) = round_trip(&g);
     assert_eq!(
@@ -1369,19 +1423,8 @@ fn a_saved_freeze_comes_back_and_a_thaw_clears_it() {
     // Entity.saveWithoutId writes TicksFrozen (an int) only when it is
     // above 0; Entity.load reads it with 0 for a missing key.
     let frozen = |ticks| SavedBody {
-        fire_ticks: -20,
-        air: 300,
-        fall_distance: 0.0,
-        velocity: [0.0; 3],
-        food_exhaustion: 0.0,
-        food_tick_timer: 0,
         ticks_frozen: ticks,
-        tick_count: 0,
-        invulnerable: false,
-        invulnerable_time: 0,
-        no_gravity: false,
-        impulse: Default::default(),
-        spawn_extra_particles_on_fall: false,
+        ..saved_body()
     };
     let mut g = guest();
     g.loaded_body = Some(frozen(120));
@@ -1402,19 +1445,8 @@ fn a_saved_no_gravity_comes_back_and_a_thaw_clears_it() {
     // Entity.saveWithoutId writes NoGravity only while it is set; the
     // key goes once it clears, as Entity.load reads it back.
     let flying = |no_gravity| SavedBody {
-        fire_ticks: -20,
-        air: 300,
-        fall_distance: 0.0,
-        velocity: [0.0; 3],
-        food_exhaustion: 0.0,
-        food_tick_timer: 0,
-        ticks_frozen: 0,
         no_gravity,
-        tick_count: 0,
-        invulnerable: false,
-        invulnerable_time: 0,
-        impulse: Default::default(),
-        spawn_extra_particles_on_fall: false,
+        ..saved_body()
     };
     let mut g = guest();
     g.loaded_body = Some(flying(true));
@@ -1569,14 +1601,7 @@ fn a_saved_air_comes_back() {
             .expect("a body");
     motion.air = 99;
     g.motion = Some(Box::new(motion));
-    let mut level = Level::default();
-    store(&g, &mut level, None);
-    let tag = level.player_tag();
-    let mut read = Level::default();
-    read.read_player(&tag);
-    read.player_extra = Some(tag);
-    let mut back = guest();
-    apply(&mut back, &read, &Default::default());
+    let (_, back) = round_trip(&g);
     assert_eq!(back.loaded_body.expect("a body").air, 99);
 }
 
@@ -1801,16 +1826,40 @@ fn an_older_player_file_is_upgraded_as_it_loads() {
     )
     .unwrap()
     .0;
-    write_dat(&path(&dir, 9), old).unwrap();
-    let mut g = guest();
-    g.uuid = 9;
-    assert!(load(&mut g, &dir, &Default::default()));
-    let slot = |i: usize| {
-        let s = g.inventory[i].as_ref().expect("a stack");
-        (s.item.to_string(), s.count, s.damage)
+    let file = path(&dir, 9);
+    write_dat(&file, old).unwrap();
+    let check_inventory = || {
+        let mut g = guest();
+        g.uuid = 9;
+        assert!(load(&mut g, &dir, &Default::default()));
+        let slot = |i: usize| {
+            let s = g.inventory[i].as_ref().expect("a stack");
+            (s.item.to_string(), s.count, s.damage)
+        };
+        assert_eq!(slot(0), ("minecraft:diamond".to_owned(), 5, 0));
+        assert_eq!(slot(1), ("minecraft:diamond_sword".to_owned(), 1, 5));
     };
-    assert_eq!(slot(0), ("minecraft:diamond".to_owned(), 5, 0));
-    assert_eq!(slot(1), ("minecraft:diamond_sword".to_owned(), 1, 5));
+    check_inventory();
+
+    // A real upgrade skips the broken primary and leaves the older fallback
+    // for the same read-time item conversion on the next join.
+    let fallback = file.with_extension("dat_old");
+    std::fs::rename(&file, &fallback).unwrap();
+    let before = std::fs::read(&fallback).unwrap();
+    let broken = &before[..before.len() / 2];
+    std::fs::write(&file, broken).unwrap();
+    write_dat(
+        &dir.join("level.dat"),
+        Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(5136))]))]),
+    )
+    .unwrap();
+    crate::save::upgrade_older_world(&dir).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), broken);
+    assert_eq!(std::fs::read(&fallback).unwrap(), before);
+    check_inventory();
+    let kept = backups(&dir, 9);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), broken);
 }
 
 /// #20903: migrating an offline owner's older player file upgrades it as it

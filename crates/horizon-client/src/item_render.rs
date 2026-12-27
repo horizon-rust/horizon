@@ -707,7 +707,7 @@ fn submit_quads(
                         let name = sprite_name(&q.material.sprite);
                         let rect = match (&core_atlas, &atlas) {
                             (Some(core_atlas), _) => core_atlas.get(name).copied(),
-                            (None, Some(atlas)) => atlas.get(name).copied(),
+                            (None, Some(atlas)) => atlas.sprites.get(name).copied(),
                             (None, None) => None,
                         };
                         last_glint = Some((&q.material.sprite, rect));
@@ -942,9 +942,16 @@ pub struct ItemRenderer {
     /// The enabled packs' OptiFine CIT rules and their swapped bakes; `None`
     /// without rules.
     pub cit: Option<cit::CitModels>,
-    glint_atlas: Mutex<HashMap<String, Rect>>,
+    glint_atlas: Mutex<GlintAtlas>,
     core_gui_atlas: Mutex<HashMap<String, Rect>>,
     core_gui: std::sync::atomic::AtomicBool,
+}
+
+/// Where a GUI glint finds an item's sprite, and the texture limit and padding that was laid out for.
+#[derive(Default)]
+struct GlintAtlas {
+    laid_out: Option<(u32, u32)>,
+    sprites: HashMap<String, Rect>,
 }
 
 /// Every `items/**/*.json` client item definition, by identifier. Through
@@ -985,14 +992,19 @@ fn glint_padding(filtering: i32, bit: i32) -> usize {
 }
 
 impl ItemRenderer {
-    /// Prepare GUI glint after the device exists; propagate packing failures to pack rollback.
+    /// Lay out the GUI glint for a device's texture limit and the filtering options; propagate
+    /// packing failures to pack rollback. A layout made for the same is kept: the loader makes it
+    /// off the main thread, before the renderer asks for it.
     pub fn prepare_glint_atlas(&self, maximum: u32, filtering: (i32, i32)) -> crate::Result<()> {
-        let padding = glint_padding(filtering.0, filtering.1);
-        let sprites = glint_atlas::load(&self.sprites.root, 1 << padding, maximum)?;
-        *self
+        let wanted = (maximum, 1 << glint_padding(filtering.0, filtering.1));
+        let mut atlas = self
             .glint_atlas
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = sprites;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if atlas.laid_out != Some(wanted) {
+            atlas.sprites = glint_atlas::load(&self.sprites.root, wanted.1, maximum)?;
+            atlas.laid_out = Some(wanted);
+        }
         Ok(())
     }
 
@@ -1005,7 +1017,7 @@ impl ItemRenderer {
             .glint_atlas
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let installed = install(&atlas);
+        let installed = install(&atlas.sprites);
         let enabled = !installed.is_empty();
         *self
             .core_gui_atlas
@@ -2156,6 +2168,7 @@ pub fn cluster_poses_stack(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_assets::item_model::NoEnv;
     use horizon_world::native_load_context::DataLoadOrigin;
     use std::fs;
 
@@ -2437,8 +2450,7 @@ mod tests {
                         "on_true": {"type": "minecraft:model", "model": "horizon:item/yes"},
                         "on_false": {"type": "minecraft:model", "model": "horizon:item/no"}}
                 })).unwrap());
-                let resolved =
-                    models.resolve(&view, &GUI_CONTEXT, &horizon_assets::item_model::NoEnv);
+                let resolved = models.resolve(&view, &GUI_CONTEXT, &NoEnv);
                 assert_eq!(resolved.layers.len(), 1);
                 actual.push(
                     resolved.layers[0].content
@@ -2534,11 +2546,7 @@ mod tests {
                 .insert(id.into(), serde_json::json!({"minecraft:item_model": id}));
         }
         let resolve = |stack: &crate::items::ItemStack| {
-            let resolved = models.resolve(
-                &stack_view(stack),
-                &GUI_CONTEXT,
-                &horizon_assets::item_model::NoEnv,
-            );
+            let resolved = models.resolve(&stack_view(stack), &GUI_CONTEXT, &NoEnv);
             let LayerContent::Model { model } = &resolved.layers[0].content else {
                 panic!("expected model");
             };
@@ -2828,7 +2836,6 @@ mod tests {
     }
     #[test]
     fn stack_glint_override_reaches_the_resolved_item_layers() {
-        use horizon_assets::item_model::NoEnv;
         let mut models = ItemModels::default();
         models.definitions.insert(
             "horizon:fixture".into(),
@@ -2956,7 +2963,6 @@ mod tests {
     fn items_posed_on_the_gpu_draw_what_the_cpu_draws() {
         use crate::gfx::entity_skin::{SkinFrame, expand};
         use crate::mobs::skin::{Skin, SkinModels};
-        use horizon_assets::item_model::{NoEnv, StackView};
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -3328,7 +3334,6 @@ mod tests {
 
     #[test]
     fn static_cache_matches_uncached_resolve_and_bypasses_dynamic_items() {
-        use horizon_assets::item_model::NoEnv;
         let dir = tempfile::tempdir().unwrap();
         let r = build_static_cache_pack(dir.path(), "test:item/a", false, false);
         drop(dir);
@@ -3429,7 +3434,6 @@ mod tests {
     }
     #[test]
     fn static_cache_invalidates_on_resource_pack_reload_and_cit() {
-        use horizon_assets::item_model::NoEnv;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
 
@@ -3476,7 +3480,6 @@ mod tests {
 
     #[test]
     fn static_cache_concurrent_cold_and_warm_reads_are_consistent() {
-        use horizon_assets::item_model::NoEnv;
         let dir = tempfile::tempdir().unwrap();
         let renderer = Arc::new(build_static_cache_pack(
             dir.path(),
@@ -3520,7 +3523,6 @@ mod tests {
 
     #[test]
     fn static_cache_cold_lookup_while_batch_guard_live_falls_back_without_deadlock() {
-        use horizon_assets::item_model::NoEnv;
         let dir = tempfile::tempdir().unwrap();
         let r = build_static_cache_pack(dir.path(), "test:item/a", false, false);
 

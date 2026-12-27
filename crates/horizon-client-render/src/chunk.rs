@@ -4,6 +4,7 @@
 use horizon_client_core::block_entity_nbt::WAITING_LOOT;
 use horizon_core::nbt::{Compound, Tag};
 use horizon_core::paletted::{Kind, PalettedContainer, Strategy};
+use horizon_simd::prefetch::prefetch_read;
 use horizon_world::registry::BlockStateId;
 use std::sync::atomic::{AtomicI16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -642,6 +643,48 @@ impl Light {
             Self::Full(full) => NibbleRows::copy_both_runs(&full.sky, &full.block, at, out),
         }
     }
+    /// [`Self::copy_run`] of `W` blocks at the start of `rows` rows of 16 (16 at most): the run
+    /// at `at + 16 * k` goes to `out[stride * k..][..W]`. What the light is kept as is matched
+    /// once for all of them.
+    #[inline]
+    pub(crate) fn copy_rows<const W: usize>(
+        &self,
+        at: usize,
+        rows: usize,
+        out: &mut [u8],
+        stride: usize,
+    ) {
+        let start = at >> 4;
+        let every = |v: u8| [u64::from(v & 15) * 0x1111_1111_1111_1111; 16];
+        let (sky, block) = match self {
+            Self::Uniform(v) => {
+                for row in out.chunks_mut(stride).take(rows) {
+                    row[..W].fill(*v);
+                }
+                return;
+            }
+            Self::Sky(sky, block) => (sky.sixteen_rows(start, rows), every(*block)),
+            Self::Block(block, sky) => (every(*sky), block.sixteen_rows(start, rows)),
+            Self::Full(full) => (
+                full.sky.sixteen_rows(start, rows),
+                full.block.sixteen_rows(start, rows),
+            ),
+        };
+        let shift = (at & 15) * 4;
+        let rows = out.chunks_mut(stride).take(rows);
+        for (row, (sky, block)) in rows.zip(sky.into_iter().zip(block)) {
+            let row = &mut row[..W];
+            if let Ok(row) = <&mut [u8; 16]>::try_from(&mut *row) {
+                use horizon_simd::swar::Swar4x16;
+                Swar4x16::merge_into_16(Swar4x16::from_raw(sky), Swar4x16::from_raw(block), row);
+            } else {
+                let (sky, block) = (sky >> shift, block >> shift);
+                for (k, cell) in row.iter_mut().enumerate() {
+                    *cell = ((sky >> (4 * k)) as u8 & 15) << 4 | (block >> (4 * k)) as u8 & 15;
+                }
+            }
+        }
+    }
     /// The packed light of every block, in index order.
     pub fn to_array(&self) -> Box<[u8; 4096]> {
         match self {
@@ -1029,6 +1072,26 @@ impl ColumnCensus {
             + self.column_bytes
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EntityRead {
+    Ready,
+    Unreadable,
+    Damaged,
+}
+
+/// The steps of [`Chunk::prefetch_blocks`], in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockPrefetch {
+    /// The chunk's own fields.
+    Record,
+    /// The section list and the surface heights.
+    Lists,
+    /// The block storage of the sections up to the surface.
+    Sections,
+    /// Those sections' palettes.
+    Palettes,
+}
+
 #[derive(Clone)]
 pub struct Chunk {
     pub x: i32,
@@ -1069,6 +1132,9 @@ pub struct Chunk {
     pub saved: Option<Arc<ChunkExtras>>,
     /// Validated container limits, rebuilt on chunk admission and extras writes.
     pub container_stack_limits: std::collections::HashMap<(i32, i32, i32), u32>,
+    /// The entity record read with this column. A speculative read belongs
+    /// only to its result until the streamer accepts it.
+    pub entity_read: EntityRead,
     /// Entities read from a save (vanilla entity NBT), spawned on arrival.
     pub entities: Vec<horizon_core::nbt::Tag>,
     /// Structure starts reaching into this chunk (`structures.References`):
@@ -1199,6 +1265,7 @@ impl Chunk {
             fresh: false,
             generated: false,
             generated_entities: 0,
+            entity_read: EntityRead::Ready,
             block_entities: Vec::new(),
             block_entity_revisions: Vec::new(),
             block_names: Vec::new(),
@@ -1256,6 +1323,50 @@ impl Chunk {
             Some(section) => section.get(index(x, y, z)),
             None => 0,
         }
+    }
+    /// Starts loading what a block read at a random height below the surface goes through. Each
+    /// stage reads what the one before it loads, so call them in order, some work apart.
+    #[inline]
+    pub fn prefetch_blocks(&self, stage: BlockPrefetch) {
+        match stage {
+            BlockPrefetch::Record => {
+                prefetch_read(&self.min_y);
+                prefetch_read(&self.sections);
+                prefetch_read(&self.surface);
+            }
+            BlockPrefetch::Lists => {
+                prefetch_read(self.sections.as_slice());
+                if self.surface.uniform.load(Ordering::Relaxed) == 0
+                    && let Some(heights) = self.surface.heights.get()
+                {
+                    prefetch_read(&**heights);
+                }
+            }
+            BlockPrefetch::Sections => {
+                for section in self.sections_below_surface() {
+                    prefetch_read(&section.blocks);
+                }
+            }
+            BlockPrefetch::Palettes => {
+                for section in self.sections_below_surface() {
+                    section.blocks.prefetch_palette();
+                }
+            }
+        }
+    }
+    /// The sections up to about the surface: one column's height stands for the chunk's, and
+    /// a map not built yet for none. Only a guess at what to prefetch.
+    fn sections_below_surface(&self) -> &[Arc<Section>] {
+        let uniform = self.surface.uniform.load(Ordering::Relaxed);
+        let top = if uniform != 0 {
+            i32::from(uniform as u16 as i16)
+        } else if let Some(heights) = self.surface.heights.get() {
+            i32::from(heights[0].load(Ordering::Relaxed))
+        } else {
+            return &[];
+        };
+        let count = (top.saturating_sub(self.min_y).max(0) >> 4) as usize + 1;
+        &self.sections[..count.min(self.sections.len())]
     }
     /// The block storage of the section holding `y`, with its section number.
     #[inline]
@@ -1592,11 +1703,7 @@ impl Chunk {
     /// Adds this column's heap bytes to `census` by what holds them. A
     /// section shared with another column (`share_uniform`, or a copy not yet
     /// written to) counts once: `seen` holds the sections counted so far.
-    pub fn census(
-        &self,
-        census: &mut ColumnCensus,
-        seen: &mut crate::fast_hash::FxHashSet<*const Section>,
-    ) {
+    pub fn census(&self, census: &mut ColumnCensus, seen: &mut crate::fast_hash::FxHashSet<usize>) {
         census.columns += 1;
         census.sections += self.sections.len();
         census.column_bytes += std::mem::size_of::<Self>()
@@ -1607,7 +1714,7 @@ impl Chunk {
             .count()
             * std::mem::size_of::<[i16; 256]>();
         for section in &self.sections {
-            if !seen.insert(Arc::as_ptr(section)) {
+            if !seen.insert(Arc::as_ptr(section) as usize) {
                 continue;
             }
             census.unique_sections += 1;
@@ -2011,6 +2118,29 @@ mod tests {
                 let expected: Vec<u8> = (at..at + 18).map(value).collect();
                 assert_eq!(run.as_slice(), expected, "{name} at {at}");
                 assert_eq!(light.get(at + 5), value(at + 5), "{name}");
+            }
+            // Runs at the start of rows, the cells between them left alone.
+            for (at, rows) in [
+                (0, 16),
+                (256, 16),
+                (3840, 16),
+                (14, 16),
+                (4078, 1),
+                (3102, 2),
+            ] {
+                let mut wide = [0xEE; 16 * 20];
+                let mut narrow = wide;
+                light.copy_rows::<16>(at & !15, rows, &mut wide, 20);
+                light.copy_rows::<2>(at, rows, &mut narrow, 20);
+                for (i, (&wide, &narrow)) in wide.iter().zip(&narrow).enumerate() {
+                    let (row, x) = (i / 20, i % 20);
+                    let expected = |start: usize, width: usize| match row < rows && x < width {
+                        true => value(start + row * 16 + x),
+                        false => 0xEE,
+                    };
+                    assert_eq!(wide, expected(at & !15, 16), "{name} row {row} of {at}");
+                    assert_eq!(narrow, expected(at, 2), "{name} row {row} of {at}");
+                }
             }
         }
     }

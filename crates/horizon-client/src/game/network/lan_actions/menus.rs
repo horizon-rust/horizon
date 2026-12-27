@@ -64,6 +64,9 @@ impl Game<'_> {
         pos: (i32, i32, i32),
         spectator: bool,
     ) -> MenuOpen {
+        // A mod container nothing was put in yet keeps no slots: they are grown to its menu's,
+        // as for the host's own open, or the menu would show the player's inventory in them.
+        self.open_mod_menu(pos);
         let generation = self.world.block_entities.generation(&pos);
         let name = &self
             .res
@@ -143,6 +146,10 @@ impl Game<'_> {
         // The block entity's createMenu: a shulker box opens a ShulkerBoxMenu
         // (not a 9x3 ChestMenu), whose slots refuse shulker boxes.
         let menu = match slots {
+            // `ChestBlockEntity.createMenu`: over a jukebox, the jukebox's own (`JukeboxMenu`).
+            Slots::Block(_) if self.chest_on_jukebox(pos) => {
+                horizon_client::containers::JUKEBOX_MENU
+            }
             Slots::Block(_) => horizon_client::containers::block_menu_type(name).unwrap_or(menu),
             _ => menu,
         };
@@ -150,7 +157,13 @@ impl Game<'_> {
         // provider, which asks both halves) refuses a locked container with
         // `sendChestLockedNotifications`: the action bar names it and everyone
         // near hears the locked chest; no menu opens.
-        let hand = guest.inventory.get(guest.selected).cloned().flatten();
+        // In the guest's own turn (a mod opening the menu from their click) what they hold is
+        // in the game's fields, not in their record.
+        let hand = if self.lan_acting == Some(conn) {
+            self.stack_in(self.selected).cloned()
+        } else {
+            guest.inventory.get(guest.selected).cloned().flatten()
+        };
         let (uuid, name) = (guest.uuid, guest.name.clone());
         let halves = match &slots {
             Slots::Double(first, second) => [Some(*first), Some(*second)],
@@ -322,16 +335,18 @@ impl Game<'_> {
             }
             _ => None,
         };
+        let stale = self.world.block_entities.generation(&pos) != generation;
+        let opened = !stale
+            && self
+                .open_with_own_items(conn, |host| {
+                    host.hub
+                        .open_container(conn, menu, mod_type, title, pos, slots, items, extra)
+                })
+                .is_some();
         let Some(host) = self.lan.as_mut() else {
             return MenuOpen::Refused;
         };
-        let stale = self.world.block_entities.generation(&pos) != generation;
-        if stale
-            || host
-                .hub
-                .open_container(conn, menu, mod_type, title, pos, slots, items, extra)
-                .is_none()
-        {
+        if !opened {
             if let Some(container) = previous_window
                 && super::super::native_menus::open_menu_of(host, conn).is_none()
             {

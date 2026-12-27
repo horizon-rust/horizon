@@ -1040,7 +1040,6 @@ impl Game<'_> {
         // a mod that cancels one keeps its fire out too.
         self.native_joins_flush(false, 0);
         self.tick_crystals();
-        self.count_down_crystal_portal_cooldowns();
         self.tick_eyes();
         self.tick_pending_gateways()?;
         if self.dimension_type().has_ender_dragon_fight {
@@ -2086,16 +2085,11 @@ impl Game<'_> {
         }
         let ticking = self.entity_ticking_area();
         let ticks = |at: Vec3| ticking(at.x.floor() as i32, at.z.floor() as i32);
-        let items: Vec<(u32, Vec3, f32, f32)> = self
-            .dropped
-            .iter()
-            .filter(|e| ticks(e.position))
-            .map(|e| {
-                let [width, height, _] = e.dims();
-                (e.id, e.position, width, height)
-            })
-            .collect();
-        let mobs: Vec<(u32, Vec3, f32, f32)> = self
+        let items = self.dropped.iter().filter(|e| ticks(e.position)).map(|e| {
+            let [width, height, _] = e.dims();
+            (e.id, e.position, width, height)
+        });
+        let mobs = self
             .mobs
             .iter()
             .filter(|m| ticks(m.position) && self.mob_portal_eligible(m))
@@ -2117,10 +2111,10 @@ impl Game<'_> {
                         let [width, height, _] = c.dims();
                         (c.id, c.position, width, height)
                     }),
-            )
-            .collect();
+            );
+        let candidates: Vec<_> = items.chain(mobs).collect();
         let mut inside: Vec<(u32, BlockPos)> = Vec::new();
-        for (id, to, width, height) in items.into_iter().chain(mobs) {
+        for (id, to, width, height) in candidates {
             let from = self.portals.before.get(&id).copied().unwrap_or(to);
             if !self.gateway_may_hold(from, to, width, height) {
                 continue;
@@ -2238,10 +2232,13 @@ impl Game<'_> {
         self.as_guest(conn, |g| g.trigger_enter_block(state));
     }
 
-    /// `Entity.getPortalCooldown` of an ender pearl: only an End gateway gives
-    /// it one (zero when it has none).
+    /// `Entity.getPortalCooldown` of an ender pearl: an End gateway keeps its
+    /// own count, the other portals the level's portal state (zero when it has none).
     pub(super) fn pearl_portal_cooldown(&self, id: u32) -> i32 {
-        self.end.gateways.get(&id).map_or(0, |t| t.cooldown())
+        self.end.gateways.get(&id).map_or_else(
+            || horizon_client::nether_portal::portal_cooldown(&self.portals.entities, id),
+            |t| t.cooldown(),
+        )
     }
 
     /// `Entity.handlePortal` for the entities in an End gateway: they go

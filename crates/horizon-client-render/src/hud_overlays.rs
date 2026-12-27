@@ -755,23 +755,30 @@ fn sidebar_entries<'a>(
     entries
 }
 
-/// `Hud.displayScoreboardSidebar` for `objective`; `background` and
-/// `header` are `Options.getBackgroundColor(0.3F)` and `(0.4F)`.
-pub fn sidebar(
-    w: i32,
-    h: i32,
+/// One row of the scoreboard sidebar as `Hud.displayScoreboardSidebar` draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarLine {
+    /// The score's display name, else the holder's name, with its team's prefix, suffix and colour.
+    pub name: Text,
+    /// The value after the score's or the objective's number format; empty for a blank one.
+    pub score: Text,
+    /// The score's value.
+    pub value: i32,
+}
+
+/// What `Hud.displayScoreboardSidebar` draws for `objective`: its title and its rows top to
+/// bottom (hidden `#` holders left out, at most 15), with legacy `§` codes resolved as the font
+/// draws them.
+pub fn sidebar_contents(
     board: &crate::scoreboard::Scoreboard,
     objective: &crate::scoreboard::Objective,
-    font: &Font,
-    background: u32,
-    header: u32,
-) -> Vec<GuiDraw> {
+) -> (Text, Vec<SidebarLine>) {
     use crate::scoreboard::NumberFormat;
     let format = objective.format_or_default(NumberFormat::sidebar_default());
     let entries = sidebar_entries(board, &objective.name);
     // Font draws each literal through StringDecomposer.iterateFormatted:
     // legacy `§` codes style what follows and are not drawn.
-    let rows: Vec<(Text, Text, i32)> = entries
+    let lines = entries
         .into_iter()
         .map(|(owner, score)| {
             let owner_name = match &score.display {
@@ -789,11 +796,47 @@ pub fn sidebar(
                 .unwrap_or(&format)
                 .format(score.value)
                 .resolve_legacy();
-            let score_width = width(font, &value);
-            (name, value, score_width)
+            SidebarLine {
+                name,
+                score: value,
+                value: score.value,
+            }
         })
         .collect();
-    let title = objective.display_text().resolve_legacy();
+    (objective.display_text().resolve_legacy(), lines)
+}
+
+/// `Hud.displayScoreboardSidebar` for `objective`; `background` and
+/// `header` are `Options.getBackgroundColor(0.3F)` and `(0.4F)`.
+pub fn sidebar(
+    w: i32,
+    h: i32,
+    board: &crate::scoreboard::Scoreboard,
+    objective: &crate::scoreboard::Objective,
+    font: &Font,
+    background: u32,
+    header: u32,
+) -> Vec<GuiDraw> {
+    let contents = sidebar_contents(board, objective);
+    sidebar_draws(w, h, contents, font, background, header)
+}
+
+/// [`sidebar`] with the title and lines already taken from [`sidebar_contents`].
+pub fn sidebar_draws(
+    w: i32,
+    h: i32,
+    (title, lines): (Text, Vec<SidebarLine>),
+    font: &Font,
+    background: u32,
+    header: u32,
+) -> Vec<GuiDraw> {
+    let rows: Vec<(Text, Text, i32)> = lines
+        .into_iter()
+        .map(|line| {
+            let score_width = width(font, &line.score);
+            (line.name, line.score, score_width)
+        })
+        .collect();
     let title_width = width(font, &title);
     let spacer = font.width(": ") as i32;
     let mut biggest = title_width;
@@ -840,6 +883,9 @@ pub struct ItemDecorations {
     pub count_text: Option<String>,
     /// The count's ARGB colour, if not vanilla's white.
     pub count_color: Option<u32>,
+    /// Draw a count of three digits and more smaller, to fit the slot: for a Horizon server's menu icons
+    /// ([`item_decorations`]).
+    pub shrink_wide_count: bool,
     /// `isBarVisible`: `getBarWidth` and `getBarColor` (RGB).
     pub bar: Option<(i32, u32)>,
     /// `ItemCooldowns.getCooldownPercent` of the stack.
@@ -868,14 +914,23 @@ pub fn item_decorations(x: i32, y: i32, d: &ItemDecorations, font: &Font) -> Vec
     if d.count != 1 || d.count_text.is_some() {
         let amount = d.count_text.clone().unwrap_or_else(|| d.count.to_string());
         let w = font.width(&amount) as i32;
-        text(
-            &mut out,
-            Text::literal(amount),
-            x + 19 - 2 - w,
-            y + 6 + 3,
-            d.count_color.unwrap_or(crate::hud_layout::WHITE),
-            true,
-        );
+        let color = d.count_color.unwrap_or(crate::hud_layout::WHITE);
+        // Three digits and more (a Horizon mod menu's shown count) shrink into the slot, towards its
+        // corner. Vanilla draws such a count full size, so other servers' counts stay that way.
+        let shrink = d.shrink_wide_count && d.count_text.is_none() && d.count >= 100 && w > 16;
+        let (mut left, mut top) = (x + 19 - 2 - w, y + 6 + 3);
+        if shrink {
+            let scale = 16.0 / w as f32;
+            out.push(GuiDraw::Push(vec![
+                PoseOp::Translate((x + 17) as f32, (y + 17) as f32),
+                PoseOp::Scale(scale, scale),
+            ]));
+            (left, top) = (-w, -8);
+        }
+        text(&mut out, Text::literal(amount), left, top, color, true);
+        if shrink {
+            out.push(GuiDraw::Pop);
+        }
     }
     out.push(GuiDraw::Pop);
     out
@@ -1091,7 +1146,7 @@ pub fn camera_overlays(w: i32, h: i32, i: &CameraOverlays, scope_scale: &mut f32
 }
 
 /// [`camera_overlays`], asking `ask` about each overlay. The spyglass is left to whoever draws
-/// it on the HUD, and the nausea swirl is not asked about.
+/// it on the HUD, and the nausea swirl is not one `ask` hears of (`nausea_distortion_pre` is its).
 pub fn camera_overlays_asked(
     w: i32,
     h: i32,
@@ -1158,14 +1213,18 @@ pub fn camera_overlays_asked(
         ) {
             out.push(portal_blit(w, h, alpha, &i.portal_sprite));
         }
-    } else if i.nausea > 0.0 && i.screen_effect_scale < 1.0 {
-        out.extend(confusion_overlay(
-            w,
-            h,
-            i.nausea * (1.0 - i.screen_effect_scale),
-        ));
+    } else if let Some(strength) = confusion_strength(i) {
+        out.extend(confusion_overlay(w, h, strength));
     }
     out
+}
+
+/// The strength of the Nausea swirl [`camera_overlays`] draws: `None` when it draws none, a
+/// portal's overlay showing or Distortion Effects at 100% included.
+pub fn confusion_strength(i: &CameraOverlays) -> Option<f32> {
+    let portal = i.portal[0] + i.partial * (i.portal[1] - i.portal[0]);
+    (portal <= 0.0 && i.nausea > 0.0 && i.screen_effect_scale < 1.0)
+        .then_some(i.nausea * (1.0 - i.screen_effect_scale))
 }
 
 /// `Hud.extractSleepOverlay`.
@@ -1474,7 +1533,7 @@ mod subtitle_tests;
 #[cfg(test)]
 mod text_position_tests {
     use super::*;
-    use crate::{font::Font, hud::Rect};
+    use crate::hud::Rect;
     use std::collections::HashMap;
 
     /// The missing-glyph metrics let these tests run without game assets.
@@ -1585,11 +1644,7 @@ mod text_position_tests {
         });
         assert_eq!(translate, Some((240 - 68) as f32));
         // The text is drawn four pixels below that origin, as vanilla's is.
-        let relative = draws.iter().find_map(|d| match d {
-            GuiDraw::Text { y, .. } => Some(*y),
-            _ => None,
-        });
-        assert_eq!(relative, Some(-4));
+        assert_eq!(text_top(&draws), Some(-4));
     }
 
     /// Vanilla's title times are Java `int`s, so a sum past `i32::MAX`

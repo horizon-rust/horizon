@@ -90,7 +90,7 @@ pub fn client_biomes(
             // Both sides through the NBT form: it turns 0.8 into the float it is sent as.
             let same = known
                 .builtin_file(name)
-                .is_some_and(|own| crate::scoreboard::tag_to_json(&json_to_nbt(own)) == json);
+                .is_some_and(|own| crate::scoreboard::tag_to_json(&json_to_nbt(&own)) == json);
             (!same).then_some((name.as_str(), json))
         })
         .collect();
@@ -982,9 +982,8 @@ impl SyncData {
         use crate::spans::startup;
         let registries_step = startup::step("sync.registries");
         let builtin = with_custom_stats(
-            Builtin::find(resources)
-                .and_then(|p| Builtin::load(&p).ok())
-                .ok_or("registries.json not found next to the resources")?,
+            Builtin::load(&Builtin::require(resources).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?,
         );
         let root: PathBuf = resources.join("data/minecraft");
         let mut registries = Vec::new();
@@ -1067,12 +1066,11 @@ impl SyncData {
                 // without the gameplay-only exported damage catalog.
                 let mut files = horizon_world::damage_source::resource_files(resources, path)
                     .map_err(|e| e.to_string())?;
-                let packed: HashSet<_> = overlay.kind(path).map(|(id, _)| id).collect();
+                let mut packed = HashSet::new();
                 for (id, versions) in overlay.kind(path) {
-                    files.insert(
-                        id.into(),
-                        horizon_world::loot::PackOverlay::top(versions).to_vec(),
-                    );
+                    packed.insert(id);
+                    let top = horizon_world::loot::PackOverlay::top(versions);
+                    files.insert(id.into(), top.to_vec());
                 }
                 let mut decoded = Vec::new();
                 for (id, bytes) in files {
@@ -1087,25 +1085,21 @@ impl SyncData {
                                 continue;
                             }
                         };
-                    let conditions = match top
-                        .get("neoforge:conditions")
-                        .map(|raw| serde_json::from_str::<Value>(raw.get()))
-                        .transpose()
-                    {
-                        Ok(conditions) => conditions,
+                    // Those the file has: `null` for a missing key would refuse the file.
+                    let conditions: serde_json::Result<serde_json::Map<String, Value>> =
+                        ["neoforge:conditions", "fabric:load_conditions"]
+                            .into_iter()
+                            .filter_map(|key| Some((key, top.get(key)?)))
+                            .map(|(key, raw)| Ok((key.into(), serde_json::from_str(raw.get())?)))
+                            .collect();
+                    let conditions = match conditions {
+                        Ok(conditions) => Value::Object(conditions),
                         Err(e) => {
                             pack_refusals.push(format!("damage type {id}: {e}"));
                             continue;
                         }
                     };
-                    // A file without conditions always loads; `null` in their place would refuse it.
-                    if let Some(conditions) = conditions
-                        && !overlay.conditions.allows_id(
-                            &serde_json::json!({ "neoforge:conditions": conditions }),
-                            path,
-                            &id,
-                        )
-                    {
+                    if !overlay.conditions.allows_id(&conditions, path, &id) {
                         continue;
                     }
                     let definition =
@@ -1694,6 +1688,7 @@ fn changed_dimension_type(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_world::loot::PackOverlay;
 
     #[test]
     fn unreadable_tag_directory_does_not_hide_world_pack_tags() {
@@ -1716,7 +1711,7 @@ mod tests {
             root.path(),
             &Builtin::default(),
             &dynamic,
-            &horizon_world::loot::PackOverlay::new(&files),
+            &PackOverlay::new(&files),
         );
         let menus = &sent.registries[0].tags[0];
         assert_eq!(menus.name, "test:menus");
@@ -1749,7 +1744,7 @@ mod tests {
                 horizon_protocol::registry::Ids::from_names(names.map(str::to_owned).to_vec()),
             )]),
         };
-        let sent_names = |overlay: &horizon_world::loot::PackOverlay| {
+        let sent_names = |overlay: &PackOverlay| {
             let sent = SyncData::load_tags(root.path(), &builtin, &Dynamic::default(), overlay);
             sent.registries[0]
                 .tags
@@ -1758,7 +1753,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let none = horizon_world::loot::PackOverlay::NONE;
+        let none = PackOverlay::NONE;
         assert_eq!(sent_names(&none), ["minecraft:sticks"]);
         // The server's own queries still bind the layer.
         let local = crate::items::load_tags(root.path(), "item", &none).unwrap();
@@ -1805,7 +1800,7 @@ mod tests {
             ),
         ] {
             let files = [(key.to_owned(), vec![json.as_bytes().to_vec()])];
-            let sent = sent_names(&horizon_world::loot::PackOverlay::new(&files));
+            let sent = sent_names(&PackOverlay::new(&files));
             assert!(
                 sent.contains(&"c:ingots/gold".to_owned()),
                 "{key}: {sent:?}"
@@ -1855,7 +1850,7 @@ mod tests {
                     .into_bytes(),
                 ],
             )];
-            let overlay = horizon_world::loot::PackOverlay::new(&files);
+            let overlay = PackOverlay::new(&files);
             let local = crate::items::load_tags(root.path(), kind, &overlay).unwrap();
             let sent = SyncData::load_tags(root.path(), &builtin, &Dynamic::default(), &overlay);
             let child = format!("c:{tag}");
@@ -1899,14 +1894,14 @@ mod tests {
             root.path(),
             &Builtin::default(),
             &dynamic,
-            &horizon_world::loot::PackOverlay::NONE,
+            &PackOverlay::NONE,
         );
         assert_eq!(tags.registries[0].tags[0].ids, [0]);
         let tags = SyncData::load_tags(
             root.path(),
             &Builtin::default(),
             &dynamic,
-            &horizon_world::loot::PackOverlay::new(&files),
+            &PackOverlay::new(&files),
         );
         assert_eq!(tags.registries[0].tags[0].ids, [1]);
     }
@@ -1948,7 +1943,7 @@ mod tests {
             root.path(),
             &builtin,
             &Dynamic::default(),
-            &horizon_world::loot::PackOverlay::new(&files),
+            &PackOverlay::new(&files),
         );
         let sent = |tag: &str| {
             tags.registries[0]
@@ -1984,7 +1979,7 @@ mod tests {
             root.path(),
             &builtin,
             &Dynamic::default(),
-            &horizon_world::loot::PackOverlay::NONE,
+            &PackOverlay::NONE,
         );
         let sent: Vec<&str> = tags
             .registries
@@ -2020,7 +2015,7 @@ mod tests {
             root.path(),
             &Builtin::default(),
             &dynamic,
-            &horizon_world::loot::PackOverlay::new(&files),
+            &PackOverlay::new(&files),
         );
         let sent = |tag: &str| {
             tags.registries[0]
@@ -2074,7 +2069,7 @@ mod tests {
             root.path(),
             &builtin,
             &Dynamic::default(),
-            &horizon_world::loot::PackOverlay::default(),
+            &PackOverlay::default(),
         );
         let signs = loaded
             .registries
@@ -2090,7 +2085,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn datapack_damage_registry_reload_keeps_wire_ids_and_reloads_tags_before_future_join() {
-        use horizon_world::loot::PackOverlay;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -2205,7 +2199,6 @@ mod tests {
     /// which no client knows; a world's pack still replaces one.
     #[test]
     fn mod_and_pack_enchantments_join_the_synchronized_registry() {
-        use horizon_world::loot::PackOverlay;
         let root = std::env::temp_dir().join(format!(
             "horizon-lan-mod-enchantments-{}-{}",
             std::process::id(),
@@ -2299,7 +2292,6 @@ mod tests {
 
     #[test]
     fn world_packs_supply_dialog_entries_and_tags() {
-        use horizon_world::loot::PackOverlay;
         let vanilla = |p: &str| {
             (
                 ("minecraft".to_owned(), p.to_owned()),
@@ -2417,12 +2409,7 @@ mod tests {
             r#"{"values":["minecraft:stick"]}"#,
         )
         .unwrap();
-        let initial = SyncData::load_tags(
-            &root,
-            &builtin,
-            &dynamic,
-            &horizon_world::loot::PackOverlay::NONE,
-        );
+        let initial = SyncData::load_tags(&root, &builtin, &dynamic, &PackOverlay::NONE);
         let files = vec![
             (
                 "tags/minecraft:block/climbable".to_owned(),
@@ -2440,7 +2427,7 @@ mod tests {
                 ],
             ),
         ];
-        let overlay = horizon_world::loot::PackOverlay::new(&files);
+        let overlay = PackOverlay::new(&files);
         let tags = SyncData::load_tags(&root, &builtin, &dynamic, &overlay);
         let _ = std::fs::remove_dir_all(&root);
         let sent = |registry: &str, tag: &str| -> Vec<i32> {
@@ -2510,7 +2497,6 @@ mod tests {
     /// wolf variant with its data, so a client draws the mobs that spawn with it.
     #[test]
     fn a_world_packs_wolf_variant_is_synchronized_with_its_data() {
-        use horizon_world::loot::PackOverlay;
         let root = std::env::temp_dir().join(format!("horizon-pack-wolf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/minecraft/wolf_variant")).unwrap();
@@ -2550,7 +2536,6 @@ mod tests {
 
     #[test]
     fn a_world_packs_enchantment_is_synchronized_and_kept_on_a_stack() {
-        use horizon_world::loot::PackOverlay;
         let root = std::env::temp_dir().join(format!("horizon-pack-ench-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/minecraft/enchantment")).unwrap();
@@ -2645,7 +2630,7 @@ mod tests {
 
     #[test]
     fn a_mods_dimension_type_is_the_overworlds_under_the_packs() {
-        use horizon_world::{loot::PackOverlay, worldgen::overrides::ModDimension};
+        use horizon_world::worldgen::overrides::ModDimension;
         let overworld = serde_json::json!({
             "min_y":-64,"height":384,"ambient_light":0.0,
             "attributes":{"minecraft:visual/sky_color":"#78a7ff","minecraft:gameplay/fast_lava":false}
@@ -2788,7 +2773,6 @@ mod tests {
 
     #[test]
     fn world_packs_sync_painting_variant_instrument_and_banner_pattern() {
-        use horizon_world::loot::PackOverlay;
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("registries.json"), "{}").unwrap();
         std::fs::write(root.path().join("items.json"), "{}").unwrap();
@@ -2874,7 +2858,6 @@ mod tests {
         use crate::datapack::{DataPack, DataStore};
         use crate::resource_source::ResourceSource;
         use horizon_protocol::packets::play::ChatTypeHolder;
-        use horizon_world::loot::PackOverlay;
 
         let root = tempfile::tempdir().unwrap();
         let pack = tempfile::tempdir().unwrap();
@@ -2954,7 +2937,6 @@ mod tests {
 
     #[test]
     fn damage_types_are_sent_unless_their_load_conditions_refuse_them() {
-        use horizon_world::loot::PackOverlay;
         let root = tempfile::tempdir().unwrap();
         for (path, text) in [
             ("registries.json", "{}"),
@@ -2969,15 +2951,24 @@ mod tests {
             std::fs::write(file, text).unwrap();
         }
         std::fs::create_dir_all(root.path().join("data/minecraft/recipe")).unwrap();
-        let conditional = |name: &str, condition: &str| {
-            let file = format!(
-                r#"{{"message_id":"m","scaling":"never","exhaustion":0,"neoforge:conditions":[{{"type":"{condition}"}}]}}"#
-            );
+        let conditional = |name: &str, conditions: &str| {
+            let file =
+                format!(r#"{{"message_id":"m","scaling":"never","exhaustion":0,{conditions}}}"#);
             (format!("damage_type/test:{name}"), vec![file.into_bytes()])
         };
         let files = [
-            conditional("allowed", "neoforge:true"),
-            conditional("refused", "neoforge:false"),
+            conditional(
+                "allowed",
+                r#""neoforge:conditions":[{"type":"neoforge:true"}]"#,
+            ),
+            conditional(
+                "refused",
+                r#""neoforge:conditions":[{"type":"neoforge:false"}]"#,
+            ),
+            conditional(
+                "refused_by_fabric",
+                r#""fabric:load_conditions":[{"condition":"fabric:all_mods_loaded","values":["absent"]}]"#,
+            ),
         ];
         let sync = SyncData::load(
             root.path(),
@@ -2986,14 +2977,18 @@ mod tests {
             &crate::crafting::ResolvedSources::default(),
         )
         .unwrap();
-        let sent = ["minecraft:plain", "test:allowed", "test:refused"]
-            .map(|name| sync.id("minecraft:damage_type", name).is_some());
-        assert_eq!(sent, [true, true, false]);
+        let sent = [
+            "minecraft:plain",
+            "test:allowed",
+            "test:refused",
+            "test:refused_by_fabric",
+        ]
+        .map(|name| sync.id("minecraft:damage_type", name).is_some());
+        assert_eq!(sent, [true, true, false, false]);
     }
 
     #[test]
     fn broken_pack_registry_files_return_grouped_refusals() {
-        use horizon_world::loot::PackOverlay;
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("registries.json"), "{}").unwrap();
         std::fs::write(root.path().join("items.json"), "{}").unwrap();
@@ -3197,7 +3192,6 @@ mod tests {
 
     #[test]
     fn condition_disabled_pack_override_removes_lower_entry_without_refusal() {
-        use horizon_world::loot::PackOverlay;
         // A broken definition whose load conditions disable it: no refusal,
         // and the root entry it overrides does not resurface.
         let mut entries = vec![(

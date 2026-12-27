@@ -155,7 +155,7 @@ impl Tracker {
     }
 }
 fn block_of(p: Vec3) -> [i32; 3] {
-    [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32]
+    super::brain::block_of(p)
 }
 /// `WalkTarget`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -398,7 +398,7 @@ impl Brain {
             activity: Act::Idle,
             default_activity: Act::Idle,
             last_schedule_update: -9999,
-            list: Vec::new(),
+            list: packages(baby, shuffle_seed, farmer),
             shuffle_seed,
             baby,
             bed_cache: Vec::new(),
@@ -407,7 +407,6 @@ impl Brain {
             golem_detected_at: None,
             panic_next_check: i64::MIN,
         };
-        b.list = packages(baby, shuffle_seed, farmer);
         // The parts' behaviors join before the sort, so each lands after
         // vanilla's of its priority and activity (arismoko/horizon#824). Nothing joins a
         // type no part attached to, and nothing is asked or built then.
@@ -615,7 +614,7 @@ fn refresh(m: &mut Mob, list: &mut [Entry], current: usize, cx: &mut Bx) {
 /// Mirrors the remembered positions onto the mob (saved, seen by others),
 /// and the sleep and golem memories onto `villager::Ext`.
 fn sync(m: &mut Mob, now: i64) {
-    let (job, home, meeting, slept, golem, potential_present) = {
+    let (job, home, meeting, slept, golem, potential) = {
         let b = brain_mut(m);
         (
             b.mem.job_site.value(),
@@ -626,13 +625,15 @@ fn sync(m: &mut Mob, now: i64) {
                 .golem_detected_recently
                 .get()
                 .map(|_| now + b.mem.golem_detected_recently.ttl + 1),
-            b.mem.potential_job_site.present(),
+            b.mem.potential_job_site.value(),
         )
     };
     m.extra.home = job;
     m.extra.bed = home;
     m.extra.meeting = meeting;
     let e = super::villager::ext_mut(m);
+    e.released_pois
+        .retain(|p| [job, home, meeting, potential].contains(&Some(*p)));
     e.last_slept = slept;
     e.golem_until = golem.unwrap_or(0);
     // A memory cleared or expired this tick leaves no dimension behind for
@@ -647,7 +648,7 @@ fn sync(m: &mut Mob, now: i64) {
     if meeting.is_none() {
         e.memory_dimensions[2] = None;
     }
-    if !potential_present {
+    if potential.is_none() {
         e.memory_dimensions[3] = None;
     }
 }
@@ -927,9 +928,34 @@ use horizon_world::poi::{PoiIdentity as Poi, PoiType};
 #[path = "villager_jobs.rs"]
 mod profession_jobs;
 
-pub(super) use profession_jobs::poi_of_state;
+pub use profession_jobs::poi_of_state;
 use profession_jobs::*;
 pub use profession_jobs::{apply_yield_job_site, poi_at};
+
+/// A remembered position and an occupied POI are distinct. Removing a
+/// record frees its tickets without erasing any villager's brain memories.
+pub fn ticket_current(m: &Mob, pos: [i32; 3]) -> bool {
+    super::villager::ext(m).is_none_or(|e| !e.released_pois.contains(&pos))
+}
+
+pub fn release_removed_pois(m: &mut Mob, removed: &std::collections::HashSet<[i32; 3]>) {
+    if m.species() != Species::Villager {
+        return;
+    }
+    for p in [
+        m.extra.home,
+        m.extra.bed,
+        m.extra.meeting,
+        potential_job_site(m),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if removed.contains(&p) && ticket_current(m, p) {
+            super::villager::ext_mut(m).released_pois.push(p);
+        }
+    }
+}
 
 /// Tickets taken on a POI: by this villager's memories and by others'
 /// (the map from [`others_tickets`], or empty when the others were counted
@@ -943,7 +969,7 @@ fn tickets(m: &Mob, others: &crate::fast_hash::FxHashMap<[i32; 3], usize>, p: [i
             &mm.home,
             &mm.meeting_point,
         ] {
-            if s.get() == Some(&p) {
+            if s.get() == Some(&p) && ticket_current(m, p) {
                 n += 1;
             }
         }
@@ -1000,7 +1026,9 @@ pub fn taken_poi_tickets(mobs: &[Mob]) -> std::collections::HashMap<[i32; 3], i3
         .into_iter()
         .flatten()
         {
-            *taken.entry(p).or_insert(0) += 1;
+            if ticket_current(m, p) {
+                *taken.entry(p).or_insert(0) += 1;
+            }
         }
     }
     taken
@@ -1169,7 +1197,7 @@ pub(super) fn closer_to_center(p: [i32; 3], at: Vec3, d: f64) -> bool {
     c.distance_squared(at) < d * d
 }
 fn manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
-    (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
+    super::brain::manhattan(a, b)
 }
 /// The village sections: sections holding a taken village POI.
 pub(super) fn village_sections(m: &Mob, w: &MobWorld) -> super::village_index::Villages {
@@ -2121,6 +2149,9 @@ impl B {
                             PoiFilter::Meeting => mm.meeting_point.set(target),
                             PoiFilter::Held => unreachable!(),
                         }
+                        super::villager::ext_mut(m)
+                            .released_pois
+                            .retain(|p| *p != target);
                         super::villager::clear_memory_dimension(m, key);
                         if *event {
                             happy_particles(m, cx);
@@ -3393,19 +3424,10 @@ fn crossed_period(t: i64, delta: i64, period: i64) -> bool {
     t.div_euclid(period) != t.saturating_sub(delta).div_euclid(period)
 }
 fn manhattan_sq(a: [i32; 3], b: [i32; 3]) -> i64 {
-    let d = [
-        i64::from(a[0] - b[0]),
-        i64::from(a[1] - b[1]),
-        i64::from(a[2] - b[2]),
-    ];
-    d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    super::brain::dist_sqr(a, b)
 }
 fn same_path(a: Option<&Path>, b: Option<&Path>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => a.nodes == b.nodes && a.target == b.target,
-        _ => false,
-    }
+    super::brain::same_path(a, b)
 }
 /// `Swim`: deeper than the jump threshold, or in lava.
 fn swim_condition(m: &Mob) -> bool {
@@ -3919,9 +3941,7 @@ fn interact_with_doors(m: &mut Mob, cx: &mut Bx, from: PathNode, to: PathNode) {
 /// Whether the block at `p` is a door mobs open (`MOB_INTERACTABLE_DOORS`), and
 /// then whether it is open.
 fn door_open(w: &MobWorld, p: [i32; 3]) -> Option<bool> {
-    let name = w.block_name(p[0], p[1], p[2]);
-    (name.ends_with("_door") && w.has_tag("minecraft:mob_interactable_doors", name))
-        .then(|| w.prop(p[0], p[1], p[2], "open") == Some("true"))
+    super::brain::door_open(w, p)
 }
 fn remember_door(m: &mut Mob, p: [i32; 3]) {
     let doors = &mut mem(m).doors_to_close;
@@ -4536,23 +4556,16 @@ pub fn entry_keys(m: &Mob) -> Option<Vec<(i32, Act, bool)>> {
 // ---- The probe's view ---------------------------------------------------
 
 fn who(w: Who) -> String {
-    match w {
-        Who::Player => "player".into(),
-        Who::Mob(id) => format!("e{id}"),
-    }
+    super::brain::who(w)
 }
 fn pos(p: [i32; 3]) -> String {
-    format!("{},{},{}", p[0], p[1], p[2])
+    super::brain::pos(p)
 }
 fn tracker(t: Tracker) -> String {
     match t {
         Tracker::Entity(e, _) => who(e),
         Tracker::Block(p) => pos(p),
-        Tracker::Point(v) => pos([
-            v[0].floor() as i32,
-            v[1].floor() as i32,
-            v[2].floor() as i32,
-        ]),
+        Tracker::Point(v) => pos(v.map(|c| c.floor() as i32)),
     }
 }
 /// The active activities and the memories with values, as the oracle
@@ -4720,7 +4733,9 @@ mod wanted_item_target_tests {
 }
 /// What other villagers see of this one's brain.
 pub fn potential_job_site(m: &Mob) -> Option<[i32; 3]> {
-    mem_ref(m).and_then(|mm| mm.potential_job_site.value())
+    mem_ref(m)
+        .or_else(|| super::villager::ext(m)?.saved_memories.as_deref())
+        .and_then(|mm| mm.potential_job_site.value())
 }
 /// Whether the villager holds `POTENTIAL_JOB_SITE` in its live or saved brain memories.
 pub(super) fn has_potential_job_site(m: &Mob) -> bool {

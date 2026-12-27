@@ -10,7 +10,8 @@ use crate::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
         HdrMode, HdrSetup as Setup, LOD_DISK_CACHE_STEPS, LeafCullingMode, Overlay, Pacing,
         ParallelTickMode, ParticleCullingMode, PresentMode, Preset, RayTracingMode,
-        SIMPLE_DISTANT_STEPS, TerrainPipelineMode, Upscaling, lod_disk_cache_label,
+        SIMPLE_DECORATION_STEPS, SIMPLE_DISTANT_MOBS_STEPS, SIMPLE_DISTANT_STEPS,
+        TerrainPipelineMode, Upscaling, lod_disk_cache_label,
     },
     graphics_style::Cost,
     lang,
@@ -137,6 +138,8 @@ pub enum H {
     AnimatedTextures,
     DitherCutoutMips,
     SimpleDistantChunks,
+    SimpleDistantDecorations,
+    SimpleDistantMobs,
     PresentMode,
     Pacing,
     Workers,
@@ -533,7 +536,17 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::SimpleDistantChunks,
                             Medium,
-                            "Farther chunks lose small plants and see-through leaves.",
+                            "Farther chunks lose small plants, see-through leaves and soft lighting.",
+                        ),
+                        h(
+                            H::SimpleDistantDecorations,
+                            Medium,
+                            "Far signs lose text, frames and armor stands items (not maps), banners freeze.",
+                        ),
+                        h(
+                            H::SimpleDistantMobs,
+                            Medium,
+                            "Far mobs animate less. Far mobs and players show no armor or held items.",
                         ),
                         e(crate::extras::Item::LodZoomDetail, Low),
                         h(
@@ -987,6 +1000,18 @@ impl H {
                 let i = steps.take_while(|&&d| d < g.simple_distant_chunks).count();
                 Some(i as f32 / (SIMPLE_DISTANT_STEPS.len() - 1) as f32)
             }
+            H::SimpleDistantDecorations => {
+                let steps = SIMPLE_DECORATION_STEPS.iter();
+                let i = steps
+                    .take_while(|&&d| d < g.simple_distant_decorations)
+                    .count();
+                Some(i as f32 / (SIMPLE_DECORATION_STEPS.len() - 1) as f32)
+            }
+            H::SimpleDistantMobs => {
+                let steps = SIMPLE_DISTANT_MOBS_STEPS.iter();
+                let i = steps.take_while(|&&d| d < g.simple_distant_mobs).count();
+                Some(i as f32 / (SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as f32)
+            }
             H::LodDistance => {
                 let i = LOD_STEPS
                     .iter()
@@ -1017,6 +1042,8 @@ impl H {
             H::EntityCullingPrecheck => Some(32),
             H::UploadBudget => Some((UPLOAD_STEPS.len() - 1) as u32),
             H::SimpleDistantChunks => Some((SIMPLE_DISTANT_STEPS.len() - 1) as u32),
+            H::SimpleDistantDecorations => Some((SIMPLE_DECORATION_STEPS.len() - 1) as u32),
+            H::SimpleDistantMobs => Some((SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as u32),
             H::Workers => Some(max_workers()),
             H::ResolutionScale => Some(30),
             H::TargetFps => Some(42),
@@ -1109,6 +1136,14 @@ impl H {
             H::SimpleDistantChunks => match g.simple_distant_chunks {
                 0 => labelled("Simple Distant Chunks", "Off"),
                 n => labelled("Simple Distant Chunks", lang::tr("%s chunks", &[&n])),
+            },
+            H::SimpleDistantDecorations => match g.simple_distant_decorations {
+                0 => labelled("Simple Distant Decorations", "Off"),
+                n => labelled("Simple Distant Decorations", lang::tr("%s blocks", &[&n])),
+            },
+            H::SimpleDistantMobs => match g.simple_distant_mobs {
+                0 => labelled("Simple Distant Mobs", "Off"),
+                n => labelled("Simple Distant Mobs", lang::tr("%s blocks", &[&n])),
             },
             H::PresentMode => labelled("Present Mode", g.present_mode.label()),
             H::Pacing => labelled(
@@ -1214,6 +1249,14 @@ impl H {
             H::SimpleDistantChunks => {
                 let i = (v * (SIMPLE_DISTANT_STEPS.len() - 1) as f32).round() as usize;
                 g.simple_distant_chunks = SIMPLE_DISTANT_STEPS[i]
+            }
+            H::SimpleDistantDecorations => {
+                let i = (v * (SIMPLE_DECORATION_STEPS.len() - 1) as f32).round() as usize;
+                g.simple_distant_decorations = SIMPLE_DECORATION_STEPS[i]
+            }
+            H::SimpleDistantMobs => {
+                let i = (v * (SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as f32).round() as usize;
+                g.simple_distant_mobs = SIMPLE_DISTANT_MOBS_STEPS[i]
             }
             H::LodDistance => {
                 g.lod_distance = LOD_STEPS[(v * (LOD_STEPS.len() - 1) as f32).round() as usize]
@@ -1393,8 +1436,7 @@ fn set_hdr(g: &mut crate::graphics::Graphics, hdr: HdrMode) {
 
 fn set_graphics_api(s: &mut Settings, api: GraphicsApi) {
     s.horizon.api = api;
-    s.horizon.watchdog_api = None;
-    s.horizon.watchdog_driver = None;
+    s.horizon.clear_api_holds();
     s.file.set_name(
         "preferredGraphicsBackend",
         match api {
@@ -1434,6 +1476,8 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "animatedTextures" => H::AnimatedTextures,
         "ditherCutoutMips" => H::DitherCutoutMips,
         "simpleDistantChunks" => H::SimpleDistantChunks,
+        "simpleDistantDecorations" => H::SimpleDistantDecorations,
+        "simpleDistantMobs" => H::SimpleDistantMobs,
         "presentMode" => H::PresentMode,
         "framePacing" => H::Pacing,
         "workers" => H::Workers,
@@ -1762,6 +1806,7 @@ impl Item {
                         | H::ScreenshotQuality
                         | H::Pacing
                         | H::PresentMode
+                        | H::SimpleDistantChunks
                         | H::Workers
                         | H::ParallelTick
                         | H::FrameGeneration
@@ -1771,6 +1816,8 @@ impl Item {
                         | H::GraphicsApi
                         | H::TerrainPipeline
                         | H::TranslucentBatching
+                        | H::SimpleDistantDecorations
+                        | H::SimpleDistantMobs
                 )
                 | Item::Vanilla(
                     Opt::GuiScale
@@ -1835,7 +1882,13 @@ fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
     let default = (blocked.is_none() && item.has_default())
         .then(|| DEFAULTS.with(|d| self::value(item, d, out).1));
     let about = lang::get(setting.text);
-    let chosen = if item == Item::Vanilla(Opt::RenderDistance) && s.render_distance > 48 {
+    let chosen = if item == Item::Horizon(H::GraphicsApi)
+        && s.horizon.api == GraphicsApi::Auto
+        && (!s.horizon.lost_drivers.is_empty() || s.horizon.watchdog_api.is_some())
+        && let Some(api) = out.api
+    {
+        lang::tr("horizon.graphics.crash_switch", &[&api.label()])
+    } else if item == Item::Vanilla(Opt::RenderDistance) && s.render_distance > 48 {
         lang::tr(MESH_MEMORY, &[&estimated_mesh_memory_gb(s.render_distance)])
     } else {
         lang::get(description(item, s, out, setting.text))
@@ -2457,10 +2510,7 @@ mod tests {
 
     #[test]
     fn a_press_on_a_preset_a_gui_scale_or_a_window_picks_it() {
-        let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
-            "/nonexistent/horizon-test-assets".into(),
-        ))
-        .unwrap();
+        let atlas = crate::hud::test_atlas();
         let mut s = Settings::default();
         let mut ui = ui();
         let mut batch = HudBatch::scratch([2560, 960]);
@@ -2629,6 +2679,30 @@ mod tests {
         assert!(s.extras.fullbright);
         s.fullbright_held = false;
         assert!(listed(&s, fullbright));
+    }
+
+    #[test]
+    fn auto_explains_the_active_backend_after_a_graphics_crash_until_reselected() {
+        let mut s = Settings::default();
+        s.horizon.lost_drivers.push("Dx12 gpu".into());
+        let output = EffectiveOutput {
+            api: Some(GraphicsApi::OpenGl),
+            ..NONE
+        };
+        let setting = rows()
+            .into_iter()
+            .flat_map(|(_, groups)| groups)
+            .flat_map(|(_, rows)| rows)
+            .find(|r| r.item == Item::Horizon(H::GraphicsApi))
+            .unwrap();
+        lang::scoped(lang::Language::load(&[], "en_us"), || {
+            assert_eq!(
+                super::row(setting, &s, &output).chosen.as_deref(),
+                Some("Horizon switched to OpenGL after graphics crashes.")
+            );
+            set_graphics_api(&mut s, GraphicsApi::Auto);
+            assert!(super::row(setting, &s, &output).chosen.is_none());
+        });
     }
 
     /// The strip says what a row does, what its chosen value does where that differs, and why a
@@ -3678,6 +3752,8 @@ mod tests {
         // Changing a presetless setting keeps the preset; a preset-controlled one marks Custom.
         set_key(&mut s, "shadowCache", "false").unwrap();
         assert!(!s.horizon.shadow_cache);
+        set_key(&mut s, "simpleDistantDecorations", "16").unwrap();
+        assert_eq!(s.horizon.simple_distant_decorations, 16);
         assert_eq!(s.horizon.preset, Preset::Performance);
         set_key(&mut s, "fog", "false").unwrap();
         assert!(!s.horizon.fog);
@@ -3701,10 +3777,12 @@ mod tests {
         assert!(s.horizon.hdr_failed_start.is_none());
         assert!(s.horizon.safe_start.is_none());
 
+        s.horizon.lost_drivers.push("driver".into());
         s.horizon.watchdog_api = Some(GraphicsApi::OpenGl);
         s.horizon.watchdog_driver = Some("driver".into());
         set_key(&mut s, "graphicsApi", "vulkan").unwrap();
         assert_eq!(s.horizon.api, GraphicsApi::Vulkan);
+        assert!(s.horizon.lost_drivers.is_empty());
         assert!(s.horizon.watchdog_api.is_none());
         assert!(s.horizon.watchdog_driver.is_none());
         assert_eq!(s.file.name("preferredGraphicsBackend"), "vulkan");
@@ -3729,7 +3807,6 @@ mod tests {
 
     #[test]
     fn render_distance_warns_about_mesh_memory_past_48_chunks() {
-        use crate::hud::{HudAtlas, HudBatch};
         let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
             "/nonexistent".into(),
         ))

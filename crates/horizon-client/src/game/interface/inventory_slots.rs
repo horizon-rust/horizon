@@ -178,6 +178,10 @@ impl Game<'_> {
             count: stack.count,
             count_text,
             count_color,
+            shrink_wide_count: self
+                .remote
+                .as_ref()
+                .is_none_or(|r| horizon_client::net::horizon_server_brand(&r.brand)),
             bar,
             cooldown: self.cooldowns.percent(&cooldown, partial),
         };
@@ -476,7 +480,7 @@ impl Game<'_> {
             // The whole id: the advancements' `recipe_crafted` criteria name
             // `minecraft:x`, and the crafting copy names the recipe bare.
             let recipe = horizon_client::crafting::qualified(recipe);
-            self.trigger_recipe_crafted(&recipe, ingredients);
+            self.trigger_recipe_crafted("minecraft:recipe_crafted", &recipe, ingredients);
         }
         let recipes: Vec<String> = crafts
             .iter()
@@ -761,8 +765,12 @@ impl Game<'_> {
         };
         let browser_tip = self.draw_mod_browser(batch);
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
-        if let Some(lines) = book_tip {
-            self.draw_tooltip_lines(batch, &lines, cursor.0, cursor.1);
+        match book_tip {
+            Some((lines, Some(stack))) if !lines.is_empty() => {
+                self.draw_item_tooltip(batch, &stack, lines, cursor, true);
+            }
+            Some((lines, _)) => self.draw_tooltip_lines(batch, &lines, cursor.0, cursor.1),
+            None => {}
         }
         self.draw_carried(batch);
         self.draw_slot_tooltip(batch);

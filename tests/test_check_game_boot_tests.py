@@ -1,7 +1,9 @@
 """tools/ci/check_game_boot_tests.py: an unignored test may not boot the game (tools/ci/rust_tests.py reads the source)."""
 import contextlib
 import io
+import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -58,6 +60,47 @@ class RustTests(unittest.TestCase):
         self.assertFalse(found["helper"].is_test)
         self.assertIn("f();", found["helper"].body)
 
+    def test_a_fn_token_tree_inside_an_attribute_is_not_a_function(self):
+        # `#[some_macro(...)]` takes a token tree; the `fn generated` in it is not an item and must not
+        # inherit the `#[test]` of an earlier item and be reported as a test that boots the game.
+        source = textwrap.dedent("""\
+            #[test]
+            #[some_macro(fn generated() { with_game(); })]
+            fn real() {}
+            """)
+        found = {function.name: function for function in rust_tests.functions(source)}
+        self.assertEqual(set(found), {"real"})
+        self.assertTrue(found["real"].is_test)
+        self.assertEqual([(function.name, chain) for function, chain in check.offenders(source, ["with_game"])], [])
+        spaced = source.replace("#[some_macro(", "# [some_macro(")
+        self.assertEqual({f.name for f in rust_tests.functions(spaced)}, {"real"})
+
+    def test_a_fn_token_tree_is_excluded_in_every_attribute_form(self):
+        # Attributes are matched as whole token trees, so a `fn` inside one is skipped however the tree
+        # is written: with `;`/`{}` before the opener, a nested `[`, an inner attribute, or a nested
+        # attribute that must not be lent to the `fn` inside it.
+        for source in ("#[m(struct S; fn g() {})] fn real() {}",
+                       "#[m({} fn g() {})] fn real() {}",
+                       "#[m([fn g() {}])] fn real() {}",
+                       "#![m(fn g() {})] fn real() {}",
+                       "#[m([#[test] fn g() {}])] fn real() {}"):
+            with self.subTest(source=source):
+                found = {function.name: function for function in rust_tests.functions(source)}
+                self.assertEqual(set(found), {"real"})
+                self.assertFalse(found["real"].is_test)
+
+    def test_a_function_with_angle_operators_in_its_signature_is_found(self):
+        # `<` and `<<` in a const expression are operators, not generic delimiters: they must not hide
+        # the function (and its body) from the guards that read it.
+        for signature in ("fn f<T: Foo<{ N < M }>>() { body(); }",
+                          "fn f<const N: usize = { 1 << 2 }>() { body(); }",
+                          "fn f(x: [u8; 1 << 2]) { body(); }",
+                          "fn f(_: [u8; { let b = 2 > 1; b as usize }]) { body(); }"):
+            with self.subTest(signature=signature):
+                found = {function.name: function for function in rust_tests.functions(signature)}
+                self.assertEqual(set(found), {"f"})
+                self.assertIn("body();", found["f"].body)
+
 
 class GameBootCheck(unittest.TestCase):
     NAMES = ["Game::new", "with_game"]
@@ -98,6 +141,84 @@ class GameBootCheck(unittest.TestCase):
             fn moved() { Game::<'a, T>::new(1); }
             """), [("boots", "Game::new")])
 
+    def test_import_aliases_reach_fixtures_directly_and_through_helpers(self):
+        self.assertEqual(self.offenders("""\
+            use crate::fixtures::{other, with_game as with_base_game};
+            use crate::fixtures::Game as LoadedGame;
+            // use crate::fixtures::with_game as commented;
+            const MENTION: &str = "use crate::fixtures::with_game as quoted;";
+            fn helper() { with_base_game(|game| {}); }
+            #[test]
+            fn direct() { with_base_game(|game| {}); }
+            #[test]
+            fn via_helper() { helper(); }
+            #[test]
+            fn via_type() { LoadedGame::<T>::new(1); }
+            #[test]
+            #[ignore = "daily"]
+            fn moved() { with_base_game(|game| {}); }
+            #[test]
+            fn unit() { commented(); quoted(); }
+            """), [
+                ("direct", "with_base_game -> with_game"),
+                ("via_helper", "helper -> with_base_game -> with_game"),
+                ("via_type", "LoadedGame::new -> Game::new"),
+            ])
+
+    def test_comments_within_an_import_do_not_hide_the_alias(self):
+        self.assertEqual(self.offenders("""\
+            use crate::fixtures::with_game /* original fixture */ as /* local name */ with_base_game;
+            #[test]
+            fn boots() { with_base_game(|game| {}); }
+            """), [("boots", "with_base_game -> with_game")])
+
+    def test_unicode_aliases_are_reported_under_a_non_utf8_locale(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.rs"
+            path.write_text(textwrap.dedent("""\
+                use crate::fixtures::{with_game as \u6771\u4eac, with_game as \u2118};
+                #[test]
+                fn unicode() { \u6771\u4eac(|game| {}); }
+                #[test]
+                fn unicode_symbol() { \u2118(|game| {}); }
+                """), encoding="utf-8")
+            env = {**os.environ, "PYTHONIOENCODING": "ascii"}
+            result = subprocess.run([sys.executable, "-X", "utf8=0", check.__file__, str(path)],
+                                    env=env, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        output = result.stdout.decode("utf-8")
+        self.assertIn("test `unicode` boots the game (\u6771\u4eac -> with_game)", output)
+        self.assertIn("test `unicode_symbol` boots the game (\u2118 -> with_game)", output)
+
+    def test_raw_aliases_match_both_spellings_for_functions_and_types(self):
+        self.assertEqual(self.offenders("""\
+            use crate::fixtures::{r#with_game as r#boot, r#Game as r#LoadedGame};
+            #[test]
+            fn plain_function() { boot(|game| {}); }
+            #[test]
+            fn raw_function() { r#boot(|game| {}); }
+            #[test]
+            fn plain_type() { LoadedGame::new(1); }
+            #[test]
+            fn raw_type() { r#LoadedGame::r#new(1); }
+            """), [
+                ("plain_function", "boot -> with_game"),
+                ("raw_function", "boot -> with_game"),
+                ("plain_type", "LoadedGame::new -> Game::new"),
+                ("raw_type", "LoadedGame::new -> Game::new"),
+            ])
+
+    def test_alias_chains_stop_when_an_alias_from_another_scope_repeats_a_name(self):
+        self.assertEqual(self.offenders("""\
+            use crate::fixtures::with_game as first;
+            use self::first as second;
+            mod other { use super::second as first; }
+            #[test]
+            fn direct() { first(|game| {}); }
+            #[test]
+            fn chained() { second(|game| {}); }
+            """), [("direct", "first -> with_game"), ("chained", "second -> first -> with_game")])
+
     def test_a_file_without_a_fixture_call_is_not_read_further(self):
         with patch.object(check.rust_tests, "functions") as functions:
             self.assertEqual(check.offenders("#[test]\nfn plain() { Game::default(); }\n", self.NAMES), [])
@@ -126,7 +247,10 @@ class GameBootCheck(unittest.TestCase):
             (root / "b.rs").write_text("#[test]\nfn fine() {}\n")
             launcher = root / "launcher/src"
             launcher.mkdir(parents=True)
-            (launcher / "sdk.rs").write_text("#[test]\nfn mocked_sdk() { with_game(|g| {}); }\n")
+            (launcher / "sdk.rs").write_text(
+                "use crate::sdk::{with_game as with_mock, Game as MockGame};\n"
+                "#[test]\nfn mocked_sdk() { with_game(|g| {}); with_mock(|g| {}); MockGame::new(); }\n"
+            )
             (launcher / "integration.rs").write_text("#[test]\nfn loads_client() { with_game_at(|g| {}); }\n")
             with patch.object(check, "ROOT", root), \
                     patch.object(check, "fixtures", return_value=[*self.NAMES, "with_game_at"]), \

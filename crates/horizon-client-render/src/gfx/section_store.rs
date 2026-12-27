@@ -751,6 +751,60 @@ impl Renderer {
             .flat_map(camera_section_blocks)
     }
 
+    /// [`Self::block_entities_for_gpu_cache`] with the still heads sorted out: `still` takes
+    /// each section's block entities and gives back those left to draw one by one. `hidden`
+    /// says whether the terrain hides the heads of the section with that lowest block.
+    pub fn block_entities_around_still_skulls(
+        &self,
+        fade_seconds: f32,
+        camera: DVec3,
+        frustum: Option<JoinedFrusta>,
+        marks: &Arc<[u8]>,
+        live: impl Fn([i32; 3], u32) -> bool,
+        hidden: impl Fn([i32; 3]) -> bool,
+        still: impl for<'b> FnOnce(Vec<SkullCandidates<'b>>) -> (Vec<Rest<'b>>, StillSkullFrame),
+    ) -> (
+        Vec<BlockEntityBlock>,
+        Vec<BlockEntityBlock>,
+        StillSkullFrame,
+    ) {
+        let min_y = self.layout.min_y();
+        let sections: Vec<_> = self
+            .block_entity_sections(fade_seconds, camera, frustum, Some(marks), true)
+            .filter(|(blocks, ..)| !blocks.is_empty())
+            .collect();
+        let candidates = sections
+            .iter()
+            .map(|&(blocks, _, visibility)| {
+                let [x, y, z] = blocks[0].0;
+                let section = [x >> 4, (y - min_y) >> 4, z >> 4];
+                let corner = [section[0] * 16, min_y + section[1] * 16, section[2] * 16];
+                SkullCandidates {
+                    section,
+                    blocks,
+                    revision: self
+                        .block_entity_section_revision(section)
+                        .unwrap_or_default(),
+                    in_view: !matches!(visibility, SectionVisibility::CacheOnly) && !hidden(corner),
+                }
+            })
+            .collect();
+        let (rest, frame) = still(candidates);
+        let (visible, cached) = collect_block_entities(
+            rest.iter()
+                .zip(&sections)
+                .map(|(rest, &(_, nearby, visibility))| (&**rest, nearby, visibility)),
+            camera,
+            frustum.as_ref(),
+            marks,
+            live,
+        );
+        (
+            visible.into_iter().copied().collect(),
+            cached.into_iter().copied().collect(),
+            frame,
+        )
+    }
     /// The GPU cache warms nearby sections even behind the camera. Long-range
     /// renderers can draw beyond that radius without warming their sections.
     pub fn block_entities_for_gpu_cache<'a>(
@@ -960,13 +1014,14 @@ impl Renderer {
         // and a fresh mesh, whose vertex, cell and mask room starts empty.
         self.cloud_mesh = Default::default();
         self.cloud_rebuild.release();
-        let cloud_usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-        let cloud_size = 4 * std::mem::size_of::<Vertex>() as u64;
-        if let Some(buffer) =
-            frame_targets::buffer(&self.device, "Cloud vertices", cloud_size, cloud_usage)
-        {
-            self.cloud_buffer = buffer;
-            self.cloud_capacity = 4;
+        self.cloud_vertices = None;
+        if let Some(buffer) = frame_targets::buffer(
+            &self.device,
+            "Cloud quads",
+            4,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        ) {
+            self.cloud_instances = buffer;
         }
         // The Hi-Z pyramid and the depth it bound are the window's: the next world's
         // first `bind_depth` makes them again. The test and phase 2 buffers the world
@@ -1156,7 +1211,10 @@ impl Renderer {
             return;
         }
         let pack = self.pack_post.as_ref().and_then(|p| p.1.as_ref()).is_some();
-        if packed::set_greedy_decodable(!pack) && crate::mesher::greedy_meshing() {
+        // The ray scene stores a quad's corners with UVs in 16 bits: no repeats.
+        if packed::set_greedy_decodable(!pack && self.ray_scene.is_none())
+            && crate::mesher::merges_faces()
+        {
             self.sections_dropped = true;
             self.clear_sections(self.layout);
         }

@@ -194,6 +194,9 @@ pub enum BlockReaction {
     Light(BlockStateId),
     /// The same for a candle, which asks no `Projectile.mayInteract`.
     LightCandle(BlockStateId),
+    /// `runBefore(EXTINGUISH)` of the powder snow or cauldron that puts the projectile out:
+    /// the snow melts, the cauldron loses a level.
+    PutOut,
 }
 /// `onProjectileHit` of the blocks a burning projectile lights, before `Projectile.mayInteract`.
 pub fn burning_reaction(registry: &BlockRegistry, state: BlockStateId) -> Option<BlockReaction> {
@@ -503,6 +506,9 @@ pub struct ArrowScene<'a, 'r> {
     /// The world border's [minX, minZ, maxX, maxZ], which stops the arrow's
     /// ray (`clipIncludingBorder`); None: no border.
     pub border: Option<[f64; 4]>,
+    /// Whether an arrow that moved here from the given place leaves the level
+    /// through a portal on its way; None: the level has none.
+    pub portals: Option<&'a dyn Fn(&Projectile, Vec3) -> bool>,
 }
 /// `EntityReference.getEntity` for an owner the arrow only knows by UUID.
 pub trait OwnerLookup {
@@ -899,6 +905,7 @@ fn tick_with(
         client,
         owner_who,
         owner_boxes,
+        left_level: false,
     }
     .tick(targets, impact);
     p.stuck = st.in_ground;
@@ -956,6 +963,7 @@ pub fn finish_entity_hit(p: &mut Projectile, scene: &ArrowScene, outcome: Entity
         client: false,
         owner_who: &[],
         owner_boxes: &[],
+        left_level: false,
     };
     match outcome {
         EntityHit::Hurt | EntityHit::Refused if trident => ticker.trident_bounce(),
@@ -991,6 +999,8 @@ struct Ticker<'p, 's, 'a, 'r> {
     /// and its boxes swept for `checkLeftOwner`.
     owner_who: &'s [Who],
     owner_boxes: &'s [Aabb],
+    /// It went through a portal this tick: the rest of its tick is the other level's.
+    left_level: bool,
 }
 impl Ticker<'_, '_, '_, '_> {
     fn position(&self) -> Vec3 {
@@ -1072,6 +1082,9 @@ impl Ticker<'_, '_, '_, '_> {
                     color,
                 });
                 self.st.pickup_item = crate::items::ItemStack::new("minecraft:arrow", 1);
+                if let ProjectileKind::Arrow { effect, .. } = &mut self.p.kind {
+                    *effect = None;
+                }
             }
             return Hit::None;
         }
@@ -1126,7 +1139,7 @@ impl Ticker<'_, '_, '_, '_> {
         );
         if physics && impact {
             hit = self.step_move_and_hit(original, end, targets, impact);
-            if matches!(hit, Hit::Entity { .. }) {
+            if self.left_level || matches!(hit, Hit::Entity { .. }) {
                 return hit;
             }
         } else {
@@ -1266,6 +1279,12 @@ impl Ticker<'_, '_, '_, '_> {
         let next = best.map_or(end, |b| b.1);
         self.p.position = next;
         self.apply_effects_from_blocks(from, next);
+        // The portal it met comes before what it hit, and before this tick's drag and gravity.
+        self.left_level =
+            !self.st.removed && scene.portals.is_some_and(|leaves| leaves(self.p, from));
+        if self.left_level {
+            return Hit::None;
+        }
         if let Some((who, at, _)) = best {
             // A canceled impact ends the search, the arrow where it would have hit.
             if !impact {
@@ -1274,7 +1293,7 @@ impl Ticker<'_, '_, '_, '_> {
             // AbstractArrow.onHitEntity: past pierce level + 1 entities the
             // arrow is discarded before it hurts the next one.
             if (self.st.pierce as i8) > 0 {
-                self.st.pierced_and_killed.get_or_insert_with(Vec::new);
+                self.st.pierced_and_killed.get_or_insert_default();
                 if self.st.pierced.len() > usize::from(self.st.pierce) {
                     self.st.removed = true;
                     return Hit::None;
@@ -1484,7 +1503,7 @@ impl Ticker<'_, '_, '_, '_> {
     fn block_reaction(&self, state: BlockStateId) -> Option<BlockReaction> {
         burning_reaction(self.scene.registry, state).filter(|reaction| match reaction {
             BlockReaction::PrimeTnt => self.may_interact() && self.scene.tnt_explodes,
-            BlockReaction::Light(_) => self.may_interact(),
+            BlockReaction::Light(_) | BlockReaction::PutOut => self.may_interact(),
             BlockReaction::LightCandle(_) => true,
         })
     }
@@ -1498,7 +1517,7 @@ impl Ticker<'_, '_, '_, '_> {
             return;
         }
         let scene = self.scene;
-        let (fire_ticks, extinguished, visited_fluids) = scene.apply_block_effects(
+        let (fire_ticks, extinguished, visited_fluids, put_out_by) = scene.apply_block_effects(
             from,
             to,
             self.st.fall_distance,
@@ -1515,6 +1534,18 @@ impl Ticker<'_, '_, '_, '_> {
             },
         );
         self.st.fire_ticks = fire_ticks;
+        // `mayInteract` runs mods' griefing hooks: asked only with a block to report.
+        if !self.client && !put_out_by.is_empty() && self.may_interact() {
+            for pos in put_out_by {
+                self.st.events.push(ArrowEvent::Block {
+                    pos,
+                    reaction: BlockReaction::PutOut,
+                    owner: self.p.owner,
+                    guest: self.p.guest,
+                    owner_uuid: self.p.owner_uuid,
+                });
+            }
+        }
         // `Entity.applyEffectsFromBlocks`' fall part (26.4): the swept
         // fluids are visited, the movement's dy is added to `fallDistance`
         // when downward, scaled by the fluids multiplier, and
@@ -1624,9 +1655,10 @@ impl ArrowScene<'_, '_> {
     /// `Entity.applyEffectsFromBlocks` for arrows and player-thrown tridents.
     /// The caller handles `isAffectedByBlocks`, initial water/rain clearing and
     /// `baseTick`. `visit` preserves arrow contact hooks and bubble pushes.
-    /// Returns the fire timer, whether to play the extinguishing sound, and
-    /// the fluids collided with during the sweep (`visitedFluidDuringMovement`,
-    /// for the caller's fall-distance update).
+    /// Returns the fire timer, whether to play the extinguishing sound, the
+    /// fluids collided with during the sweep (`visitedFluidDuringMovement`,
+    /// for the caller's fall-distance update), and the powder snow and
+    /// cauldrons that put it out.
     pub fn apply_block_effects(
         &self,
         from: Vec3,
@@ -1634,10 +1666,11 @@ impl ArrowScene<'_, '_> {
         fall_distance: f64,
         mut fire_ticks: i32,
         mut visit: impl FnMut(BlockStateId, BlockPos, bool),
-    ) -> (i32, bool, Vec<FluidKind>) {
+    ) -> (i32, bool, Vec<FluidKind>, Vec<BlockPos>) {
         let previous_fire = fire_ticks;
         let mut visited = HashSet::new();
         let mut visited_fluids = Vec::new();
+        let mut put_out_by = Vec::new();
         let mut effects = Collector::default();
         let used = self.check_inside_blocks(
             from,
@@ -1661,7 +1694,7 @@ impl ArrowScene<'_, '_> {
                 &mut visit,
             );
         }
-        for effect in effects.finish() {
+        for (effect, before) in effects.finish() {
             match effect {
                 Effect::ClearFreeze => {}
                 Effect::FireIgnite => {
@@ -1674,7 +1707,12 @@ impl ArrowScene<'_, '_> {
                     }
                 }
                 Effect::LavaIgnite => fire_ticks = fire_ticks.max(300),
-                Effect::Extinguish => fire_ticks = fire_ticks.min(0),
+                Effect::Extinguish => {
+                    if fire_ticks > 0 {
+                        put_out_by.extend(before);
+                    }
+                    fire_ticks = fire_ticks.min(0);
+                }
             }
         }
         if self.in_rain(to) {
@@ -1686,7 +1724,7 @@ impl ArrowScene<'_, '_> {
             // -getFireImmuneTicks(): zero for AbstractArrow.
             fire_ticks = 0;
         }
-        (fire_ticks, extinguished, visited_fluids)
+        (fire_ticks, extinguished, visited_fluids, put_out_by)
     }
     /// `Entity.checkInsideBlocks(from, to, ...)`: returns the iterations used.
     fn check_inside_blocks(
@@ -1759,6 +1797,17 @@ impl ArrowScene<'_, '_> {
                 effects.apply(Effect::ClearFreeze);
                 effects.apply(Effect::FireIgnite);
             }
+            if inside_block
+                && matches!(
+                    name,
+                    "minecraft:powder_snow"
+                        | "minecraft:water_cauldron"
+                        | "minecraft:powder_snow_cauldron"
+                )
+            {
+                effects.before_extinguish.push(p);
+                effects.apply(Effect::Extinguish);
+            }
             if inside_fluid {
                 visited_fluids.push(fluid.kind());
                 effects.advance(step);
@@ -1829,13 +1878,16 @@ const EFFECT_ORDER: [Effect; 4] = [
 struct Collector {
     last_step: i32,
     step: [bool; 4],
-    effects: Vec<Effect>,
+    /// The step's `runBefore(EXTINGUISH)` blocks.
+    before_extinguish: Vec<BlockPos>,
+    effects: Vec<(Effect, Vec<BlockPos>)>,
 }
 impl Default for Collector {
     fn default() -> Self {
         Self {
             last_step: -1,
             step: [false; 4],
+            before_extinguish: Vec::new(),
             effects: Vec::new(),
         }
     }
@@ -1853,11 +1905,15 @@ impl Collector {
     fn flush(&mut self) {
         for effect in EFFECT_ORDER {
             if std::mem::take(&mut self.step[effect as usize]) {
-                self.effects.push(effect);
+                let before = match effect {
+                    Effect::Extinguish => std::mem::take(&mut self.before_extinguish),
+                    _ => Vec::new(),
+                };
+                self.effects.push((effect, before));
             }
         }
     }
-    fn finish(mut self) -> Vec<Effect> {
+    fn finish(mut self) -> Vec<(Effect, Vec<BlockPos>)> {
         self.flush();
         self.effects
     }

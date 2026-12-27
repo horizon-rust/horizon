@@ -248,7 +248,7 @@ fn a_server_camera_takes_carts_falling_blocks_paintings_and_crystals() {
     cart.previous_yaw = 90.0;
     cart.pitch = -10.0;
     cart.previous_pitch = -5.0;
-    let falling = crate::game::FallingBlock {
+    let falling = Box::new(crate::game::FallingBlock {
         size_answer: None,
         attachment_lifetime: Default::default(),
         rotation: [30.0, -20.0],
@@ -270,7 +270,7 @@ fn a_server_camera_takes_carts_falling_blocks_paintings_and_crystals() {
         touched_water: false,
         damage: horizon_client::falling_block::Damage::default(),
         saved: None,
-    };
+    });
     let painting = Painting {
         size_answer: None,
         attachment_lifetime: Default::default(),
@@ -492,6 +492,13 @@ fn a_sleeping_mob_holds_the_camera_asleep() {
     assert_eq!(
         view.living.expect("a player is living").sleeping,
         Some(Some(90.0))
+    );
+    // A sleeping position with no bed at it: asleep, with no bed to turn to.
+    player.extra.ints[1] = horizon_client::mobs::villager::bed_facing_code(None);
+    let view = mob_camera_entity(&player);
+    assert_eq!(
+        view.living.expect("a player is living").sleeping,
+        Some(None)
     );
 
     let mut fox = mob(Species::Fox, "minecraft:fox");

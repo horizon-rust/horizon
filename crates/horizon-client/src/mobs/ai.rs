@@ -495,6 +495,9 @@ pub struct Ai {
     pub last_hurt_by_time: i32,
     /// The bare UUID of an unresolved `lastHurtByMob` (see `hurt_by`).
     pub last_hurt_by_ref: Option<[i32; 4]>,
+    /// Who a `last_hurt_by` of `Who::Player` is. Not `last_hurt_by_player_ref`,
+    /// the kill credit: a pet's hit or a save can name another player there.
+    pub last_hurt_by_uuid: Option<[i32; 4]>,
     /// `LivingEntity.lastHurtByPlayerMemoryTime`: ticks left during which
     /// kills count as player kills.
     pub last_hurt_by_player: i32,
@@ -1433,6 +1436,7 @@ fn ai_and_finish_tick(
                 // A fall's hurt (checkFallDamage) teleports at once.
                 hurt_teleports(m, w, events);
             }
+            super::equine::drop_ridden_input(m);
             m.apply_effects_from_blocks(w, events);
         } else if m.behaviour.navigation_ticks && m.alive() && !m.ai.ai_paused {
             no_ai_navigation_step(m, w, level, events);
@@ -1701,6 +1705,10 @@ pub(crate) fn effects_from_blocks(
     level: &mut DamageLevel<'_>,
     events: &mut Vec<MobEvent>,
 ) {
+    // Entity.isAffectedByBlocks: a mob with noPhysics (a mod's setter) takes none.
+    if m.no_physics {
+        return;
+    }
     // Entity.applyEffectsFromBlocks fixes the tick's movements before stepOn:
     // a hurt below that teleports an enderman or a shulker leaves the scan on
     // the path it had. A stepOn teleport (snapTo) has rewritten the mob's
@@ -1729,6 +1737,13 @@ pub(crate) fn effects_from_blocks(
             // Enderman.hurtServer finishes before stepOn returns; the scan
             // below still uses the movements captured before that hurt.
             hurt_teleports(m, w, events);
+        }
+        // SlimeBlock.stepOn: a slow walk on slime drags the horizontal speed.
+        if name == "minecraft:slime_block"
+            && let Some(scale) = crate::entities::slime_step_on_scale(m.velocity.y)
+        {
+            m.velocity.x *= scale;
+            m.velocity.z *= scale;
         }
         // BrittleIceBlock.shouldEntityIncreaseCracking for a mob: not one of
         // the tagged kinds, and only with mob griefing.
@@ -1813,6 +1828,7 @@ pub(crate) fn effects_from_blocks(
         w,
         level,
         events: &mut *events,
+        put_out_at: None,
     };
     let lo = start_box.min_position();
     let hi = start_box.max_position();
@@ -1874,6 +1890,7 @@ pub(crate) fn effects_from_blocks(
         w,
         level,
         events,
+        ..
     } = inside;
     // `applyAndClear` for the part's queued writes, in the collector's order,
     // in this mob's tick, until it dies.
@@ -1986,15 +2003,10 @@ fn apply_entity_write(
                 && m.species() != Species::Wither
                 && m.can_be_affected(id)
             {
-                m.extra.effects.push(crate::mobs::StoredEffect {
-                    id,
-                    duration,
-                    amplifier: i32::from(amplifier),
-                    registry_index: mod_api::__private::effect_index(effect),
-                    show_icon: true,
-                    pass_slot: None,
-                });
-                m.bump_effects_revision();
+                let mut incoming =
+                    crate::effects::EffectInstance::new(id, duration, i32::from(amplifier));
+                incoming.registry_index = mod_api::__private::effect_index(effect);
+                m.add_effect_instance(id, incoming);
             }
         }
     }
@@ -2009,6 +2021,19 @@ struct MobInside<'a, 'w, 'l> {
     w: &'a MobWorld<'w>,
     level: &'a mut DamageLevel<'l>,
     events: &'a mut Vec<MobEvent>,
+    /// The step whose blocks put the fire out.
+    put_out_at: Option<i32>,
+}
+
+impl MobInside<'_, '_, '_> {
+    /// EXTINGUISH in `step`. True when the mob burned as the step began: every block of
+    /// that step has its `runBefore(EXTINGUISH)` before the fire goes out.
+    fn put_out(&mut self, step: i32) -> bool {
+        let burning = self.m.is_on_fire() || self.put_out_at == Some(step);
+        self.put_out_at = burning.then_some(step);
+        self.m.extinguish_fire();
+        burning
+    }
 }
 
 impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
@@ -2052,7 +2077,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         &mut self,
         at: horizon_core::position::BlockPos,
         state: horizon_world::registry::BlockStateId,
-        _step: i32,
+        step: i32,
         precise: bool,
         effects: &mut mod_api::InsideEffects,
     ) -> std::result::Result<(), ()> {
@@ -2099,7 +2124,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         // EXTINGUISH puts it out.
         if name == "minecraft:powder_snow" {
             self.m.in_powder_snow = true;
-            if self.m.is_on_fire() && self.w.can_grief(self.m.id) {
+            if self.put_out(step) && self.w.can_grief(self.m.id) {
                 self.events.push(MobEvent::BreakBlock {
                     pos: p,
                     drop: false,
@@ -2107,7 +2132,6 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                     breaker: None,
                 });
             }
-            self.m.extinguish_fire();
         }
         match name {
             "minecraft:cactus" => {
@@ -2146,9 +2170,12 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                 }
             }
             // LayeredCauldronBlock.entityInside: EXTINGUISH, in this step's
-            // order against the lava cauldron's ignite above.
+            // order against the lava cauldron's ignite above. A burning mob lowers
+            // the level whatever mob_griefing says (`Entity.mayInteract`).
             "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => {
-                self.m.extinguish_fire();
+                if self.put_out(step) {
+                    self.events.push(MobEvent::LowerCauldron { pos: p });
+                }
             }
             // WebBlock.entityInside -> makeStuckInBlock, which a
             // spider ignores for cobwebs and a wither always.
@@ -2447,7 +2474,10 @@ fn decide_mob_air(m: &mut Mob, w: &MobWorld) -> Option<MobAirDecision> {
     let water_breathing =
         m.has_effect("minecraft:water_breathing") || m.has_effect("minecraft:conduit_power");
     let nautilus = m.has_effect("minecraft:breath_of_the_nautilus");
-    let drowns = submerged && !can_breathe_under_water(m, w) && !water_breathing && !nautilus;
+    let drowns = submerged
+        && !can_breathe_under_water(m, w.entity_type_tags())
+        && !water_breathing
+        && !nautilus;
     let held = submerged && nautilus && !water_breathing;
     let max = m.max_air_supply();
     // `decreaseAirSupply` runs, and draws, only while the mob drowns.
@@ -2569,8 +2599,11 @@ pub fn type_breathes_under_water(
 /// `LivingEntity.canBreatheUnderwater`: the world's `can_breathe_under_water` tag
 /// ([`type_breathes_under_water`]), and the two overrides — a baby happy ghast and a
 /// sulfur cube with a block in its body breathe under water too.
-pub fn can_breathe_under_water(m: &Mob, w: &MobWorld) -> bool {
-    type_breathes_under_water(&m.kind, w.entity_type_tags())
+pub fn can_breathe_under_water(
+    m: &Mob,
+    tags: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+) -> bool {
+    type_breathes_under_water(&m.kind, tags)
         || m.species() == Species::HappyGhast && m.is_baby()
         || m.species() == Species::SulfurCube && crate::mobs::sulfur_cube::has_body(m)
 }
@@ -2747,8 +2780,7 @@ fn finish_base_tick(
     // LivingEntity.baseTick runs tickEffects after the timers count down.
     // Enderman.hurtServer can teleport even when LivingEntity rejects the
     // damage. Settle each attempt before the next effect uses its position or RNG.
-    let mods = w.mod_effects.map(|mods| (mods, Some(w)));
-    tick_effects(m, w.loop_context, level, mods, |m| {
+    tick_effects_in_world(m, w.loop_context, level, w.mod_effects, Some(w), |m| {
         hurt_teleports(m, w, events);
     });
     // Entity.applyEffectsFromBlocks runs in LivingEntity.aiStep, after
@@ -2807,11 +2839,7 @@ fn freeze_tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &
     }
     let can_freeze = can_freeze(m, w);
     let cap = crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE;
-    // FreezingMobEffect.applyEffectTick: `freezeForTicks(1)` on every tick
-    // the effect has left, then PowderSnowBlock.entityInside's own tick.
-    if freezing && can_freeze {
-        m.ticks_frozen = (m.ticks_frozen + 1).min(cap);
-    }
+    // PowderSnowBlock.entityInside adds its own tick after the effects pass.
     if in_snow && can_freeze {
         m.ticks_frozen = (m.ticks_frozen + 1).min(cap);
     } else if !can_freeze || (!in_snow && !freezing) {
@@ -3164,6 +3192,7 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
         f64::from(m.ai.yya),
         f64::from(m.ai.zza),
     );
+    let ridden = m.alive() && !paused && super::equine::controlled(m);
     update_fall_flying(m, w, events);
     reset_effect_fall_distance(m);
     if super::equine::moved_by_client(m) {
@@ -3175,6 +3204,9 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
         m.travel(w, level, input, events);
         // A fall's hurt (checkFallDamage) teleports at once.
         hurt_teleports(m, w, events);
+    }
+    if ridden {
+        super::equine::drop_ridden_input(m);
     }
     // LivingEntity.aiStep: applyEffectsFromBlocks and freezing follow travel,
     // before pushEntities (cramming) and the water hurt.
@@ -4753,13 +4785,25 @@ pub(crate) fn flower_contact_effects(m: &mut Mob, w: &MobWorld) {
     );
 }
 
-/// `LivingEntity.tickEffects`: tick active effects in place, including the
-/// consequences of each effect's hurt before starting the next effect.
+#[cfg(test)]
 pub(crate) fn tick_effects(
     m: &mut Mob,
     context: &LoopContext,
     level: &mut DamageLevel<'_>,
-    mods: Option<(&dyn super::ModEffectTicks, Option<&MobWorld<'_>>)>,
+    mods: Option<&dyn super::ModEffectTicks>,
+    after_hurt: impl FnMut(&mut Mob),
+) {
+    tick_effects_in_world(m, context, level, mods, None, after_hurt);
+}
+
+/// `LivingEntity.tickEffects`: tick active effects in place, including the
+/// consequences of each effect's hurt before starting the next effect.
+fn tick_effects_in_world(
+    m: &mut Mob,
+    context: &LoopContext,
+    level: &mut DamageLevel<'_>,
+    mods: Option<&dyn super::ModEffectTicks>,
+    world: Option<&MobWorld<'_>>,
     mut after_hurt: impl FnMut(&mut Mob),
 ) {
     // LivingEntity.tickEffects ticks each active effect with the mob's list
@@ -4808,6 +4852,16 @@ pub(crate) fn tick_effects(
         // A refused mod effect is left at 0 ticks for the retain below.
         let mut expired = false;
         match effect {
+            // FreezingMobEffect.applyEffectTick runs even on the last tick.
+            // LivingEntity.aiStep can then thaw the mob if the effect expired.
+            "minecraft:freezing"
+                if (infinite || count > 0) && world.is_some_and(|w| can_freeze(m, w)) =>
+            {
+                m.ticks_frozen = m
+                    .ticks_frozen
+                    .wrapping_add(1)
+                    .min(crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE);
+            }
             // PoisonMobEffect.applyEffectTick: hurts any mob above 1 HP. Only
             // `canBeAffected` (asked by addEffect) keeps poison off an undead
             // mob; one loaded with it from its saved data is hurt (#20836).
@@ -4850,7 +4904,7 @@ pub(crate) fn tick_effects(
                 if !infinite && m.extra.effects[pos].duration <= 0 {
                     continue;
                 }
-                if let Some((mods, world)) = mods
+                if let Some(mods) = mods
                     && let Some(index) = m.extra.effects[pos].registry_index
                 {
                     m.mod_effect_ticks = m.mod_effect_ticks.wrapping_add(1);
@@ -4882,30 +4936,28 @@ pub(crate) fn tick_effects(
                 && m.extra.effects[pos].duration == 0
                 && let Some(chain) = m.extra.effect_chains.iter().position(|e| e.id == effect)
             {
-                let mut hidden = m.extra.effect_chains.remove(chain);
+                let hidden = m.extra.effect_chains.remove(chain);
                 if effect == "minecraft:absorption" {
                     m.absorption = m.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
                 }
                 m.extra.effects[pos] = super::StoredEffect::from_instance(effect, &hidden);
                 m.extra.effects[pos].pass_slot = Some(slot);
                 m.bump_effects_revision();
+                // onEffectUpdated: the promoted effect's own modifiers.
+                super::finalize::add_effect_modifiers(m, effect, hidden.amplifier);
                 if !structural_edit {
                     revision = m.effects_revision;
                 }
                 if effect == "minecraft:health_boost" {
                     super::finalize::health_boost_changed(m);
                 }
-                m.extra.ambient_effects.retain(|e| *e != effect);
-                if hidden.ambient {
-                    m.extra.ambient_effects.push(effect);
-                }
-                m.extra.hidden_effects.retain(|e| *e != effect);
-                if !hidden.visible {
-                    m.extra.hidden_effects.push(effect);
-                }
-                if let Some(next) = hidden.hidden.take() {
-                    m.extra.effect_chains.push(*next);
-                }
+                super::store_effect_details(
+                    effect,
+                    hidden,
+                    &mut m.extra.ambient_effects,
+                    &mut m.extra.hidden_effects,
+                    &mut m.extra.effect_chains,
+                );
                 m.effects_dirty = true;
             }
             // LivingEntity.tickEffects refreshes a surviving effect every 600 ticks.
@@ -4928,7 +4980,7 @@ pub(crate) fn tick_effects(
         }
         // `MobEffectEvent.Expired`: canceling the expiry keeps the effect.
         let mut cancel = false;
-        if let Some((mods, _)) = mods
+        if let Some(mods) = mods
             && let Some(index) = e.registry_index
         {
             mods.effect_expired(mob_id, index, e.amplifier, &mut cancel);
@@ -5191,9 +5243,19 @@ mod despawn_tests {
 }
 
 #[cfg(test)]
+fn test_mob_types() -> Option<crate::mobs::MobTypes> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/horizon-client")
+        .join(horizon_core::VANILLA_VERSION);
+    if !root.join("entity-types.json").exists() {
+        return None;
+    }
+    Some(crate::mobs::MobTypes::load(&root).unwrap())
+}
+
+#[cfg(test)]
 mod frog_tests {
     use super::*;
-    use crate::mobs::MobTypes;
     use crate::mobs::control::MoveKind;
     use std::sync::Arc;
 
@@ -5204,13 +5266,9 @@ mod frog_tests {
     /// teleporting and the flying of #2213.
     #[test]
     fn a_frog_walks_at_the_vanilla_speed() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:frog").unwrap().clone());
         assert_eq!(kind.speed, 1.0, "the frog's movement speed attribute");
         let mut m = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
@@ -5238,13 +5296,9 @@ mod poison_effect_tests {
     fn poison_effect_damages_living_mobs_but_not_undead() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
 
         // Pig is not undead: should take damage from poison.
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
@@ -5319,13 +5373,9 @@ mod poison_effect_tests {
     /// shield, and a weaker one still tops it up to its own level (#11386).
     #[test]
     fn absorption_refills_on_every_accepted_add() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:cow").unwrap().clone());
         let mut cow = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         cow.add_effect("absorption", 600, 0);
@@ -5345,13 +5395,9 @@ mod poison_effect_tests {
     /// `<<` does (#11386).
     #[test]
     fn instant_effects_shift_like_java_on_mobs() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:iron_golem").unwrap().clone());
         let mut golem = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         golem.attrs.max_health = 100.0;
@@ -5374,13 +5420,9 @@ mod poison_effect_tests {
     fn mob_effects_heal_harm_resist_absorb_and_slow_the_fall() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let make = |name: &str| {
             let kind = Arc::new(data.types.get(name).unwrap().clone());
             let mut m = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
@@ -5452,13 +5494,9 @@ mod poison_effect_tests {
     fn invisibility_flag_updates_only_when_effects_change() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.add_effect("invisibility", 4, 0);
@@ -5510,13 +5548,9 @@ mod poison_effect_tests {
     fn effect_refresh_every_600_ticks_resets_manual_visibility() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.add_effect("speed", 602, 0);
@@ -5550,13 +5584,9 @@ mod poison_effect_tests {
     fn effect_ticks_find_the_other_effects() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind.clone(), Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.health = 20.0;
@@ -5608,13 +5638,9 @@ mod poison_effect_tests {
     /// down to -1, the value that means infinite.
     #[test]
     fn a_zero_duration_effect_is_dropped_not_made_infinite() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.health = 20.0;
@@ -5640,13 +5666,9 @@ mod poison_effect_tests {
     fn a_totem_fired_by_effect_damage_keeps_its_effects() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.extra
@@ -5685,13 +5707,9 @@ mod poison_effect_tests {
     fn the_wither_effect_hurts_with_wither() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.extra
@@ -6680,6 +6698,48 @@ mod ridden_tests {
         assert_eq!(held.yaw, 90.0, "tickRidden still turns it");
     }
 
+    /// #29170: a mount keeps none of its rider's input. A horse left while its rider pressed
+    /// sideways only coasts to a stop; it went on strafing with nobody on it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mount_left_while_strafing_only_coasts() {
+        for no_ai in [false, true] {
+            with_test_world(&[], |w, types| {
+                let kind = std::sync::Arc::new(types.types["minecraft:horse"].clone());
+                let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+                m.set_saddle(Some(crate::items::ItemStack::new("minecraft:saddle", 1)));
+                m.persistent = true;
+                m.no_ai = no_ai;
+                m.rider = Some(super::super::equine::Rider {
+                    strafe: 1.0,
+                    ..Default::default()
+                });
+                let (mut test_level, mut events) = (crate::health::TestLevel::new(0), Vec::new());
+                let level = &mut test_level.level();
+                for _ in 0..5 {
+                    tick(&mut m, w, level, &mut events);
+                }
+                let mut speed = m.velocity.x;
+                assert!(speed > 0.0, "the rider strafes it: {:?}", m.velocity);
+                m.rider = None;
+                for _ in 0..10 {
+                    tick(&mut m, w, level, &mut events);
+                    if no_ai {
+                        assert_eq!(m.ai.xxa, 0.0);
+                        continue;
+                    }
+                    // The air's drag alone, 0.91 a tick.
+                    assert!(
+                        m.velocity.x <= speed * 0.92,
+                        "{} after {speed}",
+                        m.velocity.x
+                    );
+                    speed = m.velocity.x;
+                }
+            });
+        }
+    }
+
     /// NoAI skips `serverAiStep`, but a saddled mount its rider controls
     /// still takes the ridden step and travels under its rider.
     #[test]
@@ -7022,7 +7082,6 @@ mod turtle_ambient_tests {
 #[cfg(test)]
 mod feed_tests {
     use super::*;
-    use crate::mobs::MobTypes;
     use std::sync::Arc;
 
     /// `Animal.mobInteract` (#2780): food grows a tamed baby cat or wolf
@@ -7031,13 +7090,9 @@ mod feed_tests {
     /// or an age-locked baby, leaves the food to the sit toggle.
     #[test]
     fn food_grows_a_tamed_baby_cat_or_wolf() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let mut level = crate::health::TestLevel::new(0);
         for id in ["minecraft:wolf", "minecraft:cat"] {
             let kind = Arc::new(data.types.get(id).unwrap().clone());
@@ -7142,13 +7197,9 @@ mod feed_tests {
     /// neither eaten nor turned into love mode.
     #[test]
     fn a_turtle_carrying_an_egg_refuses_its_food() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let mut level = crate::health::TestLevel::new(0);
         let kind = Arc::new(data.types.get("minecraft:turtle").unwrap().clone());
         let mut m = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
@@ -7907,6 +7958,51 @@ mod burn_and_rose_tests {
             },
         );
         assert!(ran, "vanilla data is missing");
+    }
+
+    /// `LayeredCauldronBlock.entityInside`: a burning mob takes one level out of the cauldron
+    /// that puts it out, without `mob_griefing` too (`Entity.mayInteract`). Every powder snow
+    /// block it touches in one step melts (`StepBasedCollector`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_burning_zombie_lowers_a_cauldron_and_melts_all_the_snow_it_touches() {
+        for (block, griefing, x) in [
+            ("minecraft:water_cauldron", false, 0.5),
+            ("minecraft:powder_snow", true, 1.0),
+        ] {
+            let build =
+                move |world: &mut crate::world::World,
+                      registry: &horizon_world::registry::BlockRegistry| {
+                    build_with(block)(world, registry);
+                    let state = registry.default_state(block).unwrap();
+                    world.set(1, 64, 0, state).unwrap();
+                };
+            let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+                let mut w = w.clone();
+                w.mob_griefing = griefing;
+                let mut m = zombie(types);
+                m.position.x = x;
+                m.previous = m.position;
+                m.ignite_for_ticks(100);
+                let (mut lr, mut events) = (crate::health::TestLevel::new(7), Vec::new());
+                effects_from_blocks(&mut m, &w, &mut lr.level(), &mut events);
+                effects_from_blocks(&mut m, &w, &mut lr.level(), &mut events);
+                let changed: Vec<_> = (events.iter())
+                    .filter_map(|e| match e {
+                        MobEvent::LowerCauldron { pos } => Some(("lower", *pos)),
+                        MobEvent::BreakBlock { pos, .. } => Some(("melt", *pos)),
+                        _ => None,
+                    })
+                    .collect();
+                if griefing {
+                    assert_eq!(changed, [("melt", [0, 64, 0]), ("melt", [1, 64, 0])]);
+                } else {
+                    assert_eq!(changed, [("lower", [0, 64, 0])]);
+                }
+                assert_eq!(m.fire_ticks, 0);
+            });
+            assert!(ran, "vanilla data is missing");
+        }
     }
 
     /// `WitherRoseBlock.entityInside` tests the world difficulty and
@@ -9648,25 +9744,25 @@ mod freeze_tests {
                 }
                 // FreezingMobEffect: out of powder snow it adds one frozen tick
                 // a tick, holds the thaw, and a fully frozen hit is 1.5.
-                let pig = |effect: bool| {
+                let pig = |duration: i32| {
                     let kind = Arc::new(types.types["minecraft:pig"].clone());
                     let mut m = Mob::new(1, kind, Vec3::new(10.5, 64.0, 10.5), 0.0);
                     m.ticks_frozen = 139;
-                    if effect {
-                        m.add_effect("minecraft:freezing", 100, 0);
+                    if duration > 0 {
+                        m.add_effect("minecraft:freezing", duration, 0);
                     }
                     m.age = 40;
                     let start = m.health;
-                    freeze_tick(
-                        &mut m,
-                        w,
-                        &mut crate::health::TestLevel::new(0).level(),
-                        &mut Vec::new(),
-                    );
+                    let mut level = crate::health::TestLevel::new(0);
+                    let mut events = Vec::new();
+                    base_tick(&mut m, w, &mut level.level(), &mut events);
+                    freeze_tick(&mut m, w, &mut level.level(), &mut events);
                     (m.ticks_frozen, start - m.health)
                 };
-                assert_eq!(pig(false), (137, 0.0));
-                assert_eq!(pig(true), (140, 1.5));
+                assert_eq!(pig(0), (137, 0.0));
+                assert_eq!(pig(100), (140, 1.5));
+                // The last tick takes 139 to 140, then the pig thaws by two.
+                assert_eq!(pig(1), (138, 0.0));
                 // SulfurCube.canFreeze: a cube carrying a block in its body does
                 // not freeze; without one it freezes and takes the 1.
                 assert_eq!(
@@ -9883,7 +9979,7 @@ mod hidden_speed_causal_tests {
                 &mut m,
                 crate::test_resources::server_loop_context(),
                 &mut crate::health::TestLevel::new(0).level(),
-                Some((&cancel, None)),
+                Some(&cancel),
                 |_| {},
             );
             assert_eq!(cancel.0.get(), 1);
@@ -10039,6 +10135,10 @@ mod trader_llama_no_ai_tests {
 mod hurt_teleport_contact_tests;
 
 #[cfg(test)]
+#[path = "slime_step_tests.rs"]
+mod slime_step_tests;
+
+#[cfg(test)]
 #[path = "contact_scan_tests.rs"]
 mod contact_scan_tests;
 
@@ -10083,7 +10183,6 @@ mod hidden_absorption_promotion_tests {
 mod baby_speed_tests {
     use super::*;
     use crate::mobs::{finalize, sensor_scan_tests::kind};
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     fn baby(species: Species, id: &str) -> Mob {
@@ -10124,7 +10223,6 @@ mod baby_speed_tests {
 #[cfg(test)]
 mod walk_target_tests {
     use super::*;
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// `PathfinderMob.getWalkTargetValue` and its overrides, at three positions

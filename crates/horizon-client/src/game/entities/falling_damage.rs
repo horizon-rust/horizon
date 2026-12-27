@@ -323,7 +323,7 @@ impl Game<'_> {
 
     /// `FallingBlockEntity.tick`: finish a landing, including the placed block
     /// entity and the carried `TileEntityData` applied through loadWithComponents.
-    pub(super) fn finish_falling_block(&mut self, block: FallingBlock, pos: [i32; 3]) {
+    pub(super) fn finish_falling_block(&mut self, block: Box<FallingBlock>, pos: [i32; 3]) {
         // Fallable.onBrokenAfterFall: the anvil's level event, or a speleothem's
         // `getStalactiteLandingSound` (AnvilBlock and SpeleothemBlock send none
         // from a silent entity). Each is its class, not its name.
@@ -398,9 +398,19 @@ impl Game<'_> {
             // LevelChunk.setBlockState creates the new block entity even when
             // the falling entity has no supplied data.
             let key = (pos[0], pos[1], pos[2]);
+            // `new_block_entity_for_state` builds a level view first; most falling blocks
+            // have no block entity to make in one.
             if !self.world.block_entities.stateful_entity(state.0)
-                && let Some(entity) = self.new_block_entity_for_state(state)
+                && let Some(mut entity) = self.new_block_entity(&name)
             {
+                entity.apply_state_mode(
+                    self.pack
+                        .assets
+                        .registry
+                        .state(state)
+                        .and_then(|s| s.properties.get("mode"))
+                        .map(String::as_str),
+                );
                 self.world.block_entities.insert(key, entity);
             }
             if let Some(entity) = self.world.block_entities.get(&key) {
@@ -591,7 +601,7 @@ mod tests {
                 game.world.set(0, 60, 0, stone).unwrap();
                 game.world.set(0, 61, 0, air).unwrap();
                 game.level_events.clear();
-                game.finish_falling_block(f, [0, 61, 0]);
+                game.finish_falling_block(Box::new(f), [0, 61, 0]);
                 game.level_events
                     .iter()
                     .filter_map(|e| match e {
@@ -639,7 +649,7 @@ mod tests {
             game.world.set(0, 61, 0, water).unwrap();
             game.world.set(0, 62, 0, water).unwrap();
             let at = Vec3::new(0.5, 70.0, 0.5);
-            game.falling.push(FallingBlock {
+            game.falling.push(Box::new(FallingBlock {
                 on_ground: false,
                 support: Default::default(),
                 attachment_lifetime: Default::default(),
@@ -661,7 +671,7 @@ mod tests {
                 damage: Default::default(),
                 saved: None,
                 size_answer: None,
-            });
+            }));
             let mut ticks = 0;
             while !game.falling.is_empty() {
                 assert!(ticks < 200, "the powder never landed");
@@ -711,7 +721,7 @@ mod tests {
                 // Three blocks a tick down: from 64 it ends the tick at
                 // 60.96, past the pool's top block.
                 let at = Vec3::new(0.5, 64.0, 0.5);
-                game.falling.push(FallingBlock {
+                game.falling.push(Box::new(FallingBlock {
                     on_ground: false,
                     support: Default::default(),
                     attachment_lifetime: Default::default(),
@@ -733,7 +743,7 @@ mod tests {
                     damage: Default::default(),
                     saved: None,
                     size_answer: None,
-                });
+                }));
                 game.tick_one_falling(0, &[]).unwrap();
                 assert!(
                     game.falling.is_empty(),

@@ -11,7 +11,7 @@ use horizon_core::{
 };
 use {
     super::{
-        LevelAccess, Sim,
+        Behaviours, LevelAccess, Sim,
         classes::Class,
         query::{axis_of, clockwise, counter_clockwise, is_horizontal},
         states::BlockId,
@@ -24,6 +24,56 @@ use {
 const GEYSER_ERUPTION_START: &str = "minecraft:block.potent_sulfur.geyser_eruption";
 /// `SoundEvents.GEYSER_CONTINUOUS_START`.
 const GEYSER_CONTINUOUS_START: &str = "minecraft:block.potent_sulfur.geyser_continuous_eruption";
+
+impl Behaviours {
+    /// `JukeboxBlockEntity.isInPlaylistMode`: the block above is a
+    /// `JUKEBOX_CONTAINERS` tag member holding a container block entity,
+    /// except a chest that is one half of a double chest.
+    pub fn jukebox_is_in_playlist_mode<L: LevelAccess + ?Sized>(
+        &self,
+        level: &L,
+        pos: BlockPos,
+    ) -> bool {
+        let above_pos = above(pos);
+        let above_state = level.block_state(above_pos);
+        self.in_set(above_state, &self.tags.jukebox_containers)
+            && level.block_entity_is_container(above_pos)
+            && !(self.instance_of(above_state, Class::Chest)
+                && self.table.text(above_state, self.props.kind) != "single")
+    }
+}
+
+impl Behaviours {
+    /// Whether a shape update answers this state and does nothing else, outside a mod's hooks:
+    /// air, stone and logs have no `updateShape` of their own. False says nothing.
+    pub fn keeps_shape(&self, state: BlockStateId) -> bool {
+        let data = self.data(state);
+        let plain =
+            |class: &Class| matches!(class, Class::Block | Class::Air | Class::RotatedPillar);
+        data.chain.iter().all(plain) && !data.declared_waterlogged
+    }
+    /// Whether a shape update of the dry leaves `state` next to `neighbour` schedules their tick,
+    /// all it does outside a mod's hooks. None for another block, or leaves with water.
+    pub fn leaves_ask_tick(&self, state: BlockStateId, neighbour: BlockStateId) -> Option<bool> {
+        let data = self.data(state);
+        let leaves = data.chain.first() == Some(&Class::Leaves)
+            && !data.declared_waterlogged
+            && !self.is_waterlogged(state);
+        leaves.then(|| {
+            self.table.int(state, self.props.distance) != self.leaf_distance_at(neighbour) + 1
+        })
+    }
+    /// `LeavesBlock.getDistanceAt`.
+    fn leaf_distance_at(&self, state: BlockStateId) -> i32 {
+        if self.in_set(state, &self.tags.prevents_nearby_leaf_decay) {
+            0
+        } else if self.table.has(state, self.props.distance) {
+            self.table.int(state, self.props.distance)
+        } else {
+            7
+        }
+    }
+}
 
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// `BlockState.updateShape(level, ticks, pos, direction, neighbourPos, neighbourState, random)`.
@@ -628,7 +678,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             Class::Jukebox => table.set_bool(
                 state,
                 p.playlist_mode,
-                self.jukebox_is_in_playlist_mode(pos),
+                b.jukebox_is_in_playlist_mode(&*self.level, pos),
             ),
             Class::Ladder => {
                 if dir.opposite() == b.facing(state) && !self.can_survive(state, pos) {
@@ -935,19 +985,6 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         self.sound(pos, &sound.into(), 1.0, 1.0);
         self.game_event_state(pos, "minecraft:block_activate", state);
     }
-
-    /// `JukeboxBlockEntity.isInPlaylistMode`: the block above is a
-    /// `JUKEBOX_CONTAINERS` tag member holding a container block entity,
-    /// except a chest that is one half of a double chest.
-    pub(crate) fn jukebox_is_in_playlist_mode(&self, pos: BlockPos) -> bool {
-        let b = self.b;
-        let above_pos = above(pos);
-        let above_state = self.above_state(pos);
-        b.in_set(above_state, &b.tags.jukebox_containers)
-            && self.level.block_entity_is_container(above_pos)
-            && !(b.instance_of(above_state, Class::Chest)
-                && b.table.text(above_state, b.props.kind) != "single")
-    }
     fn bed_neighbour_direction(&self, state: BlockStateId) -> Direction {
         let facing = self.b.facing(state);
         if self.b.table.text(state, self.b.props.part) == "foot" {
@@ -1211,14 +1248,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     /// `LeavesBlock.getDistanceAt`.
     pub(crate) fn leaf_distance_at(&self, state: BlockStateId) -> i32 {
-        let b = self.b;
-        if b.in_set(state, &b.tags.prevents_nearby_leaf_decay) {
-            0
-        } else if b.table.has(state, b.props.distance) {
-            b.table.int(state, b.props.distance)
-        } else {
-            7
-        }
+        self.b.leaf_distance_at(state)
     }
     /// `ConcretePowderBlock.touchesLiquid`.
     pub(crate) fn concrete_touches_liquid(&self, pos: BlockPos) -> bool {

@@ -42,7 +42,7 @@ mod backup_recovery;
 pub(in crate::game) mod ban_screen;
 mod biome_regions;
 mod missing_mods;
-mod safe_mode;
+pub(in crate::game) mod safe_mode;
 pub(crate) use missing_mods::is_missing_mods_refusal;
 pub(super) mod events;
 mod management;
@@ -449,7 +449,7 @@ impl ForceUpgrade {
 fn force_upgrade_existing_world(
     world_dir: &Path,
     upgrade: ForceUpgrade,
-    _lock: horizon_client::save::SessionLock,
+    _lock: &horizon_client::save::SessionLock,
 ) -> Result<()> {
     // A native world is refused before anything reads or writes it further: its
     // `level.dat` is a guard, not level data to upgrade. The caller holds the
@@ -749,6 +749,15 @@ fn load_chat_filter() -> Option<Box<dyn horizon_server_files::chat_guard::ChatGu
         log(level, line);
     }
     loaded.guard
+}
+
+fn take_dedicated_worker_limit() -> Option<horizon_threads::server_core::WorkerQuota> {
+    let quota = horizon_threads::server_core::take_worker_quota()?;
+    log::info!(
+        "Horizon: dedicated region workers are constrained to CPUs {:?}",
+        quota.cpus()
+    );
+    Some(quota)
 }
 
 /// `server.toml`'s `[antidupe]`: none without the file or with anti-dupe off. Enabled but unable to
@@ -2397,6 +2406,23 @@ fn give_back_due(empty_since: Option<Instant>, given_back: usize, now: Instant) 
     })
 }
 
+/// Whether a pass of [`GIVE_BACK_AFTER`] is due at `now`. While the server is `busy` (a player on,
+/// or a `/pregen` task, paused or not, whose chunks still ask for the structure starts the last
+/// pass drops) none is, and the wait starts over.
+fn empty_pass_due(
+    empty_since: &mut Option<Instant>,
+    given_back: &mut usize,
+    busy: bool,
+    now: Instant,
+) -> bool {
+    if busy {
+        *empty_since = None;
+        *given_back = 0;
+        return false;
+    }
+    give_back_due(Some(*empty_since.get_or_insert(now)), *given_back, now)
+}
+
 /// `MinecraftServer.tickServer`'s pause-when-empty count. `pause_after` is its
 /// `pauseWhenEmptySeconds() * 20`; while that is above 0, a tick with no player and no
 /// `/tick sprint` running (`ServerTickRateManager.isSprinting`) adds one to `empty_ticks`, and any
@@ -2508,13 +2534,13 @@ impl Game<'_> {
         if !self.is_dedicated_server() {
             return;
         }
-        let conns = match self.lan.as_ref() {
-            Some(host) => host.hub.debug_subscriber_conns(
+        let targets = match self.lan.as_ref() {
+            Some(host) => host.hub.debug_subscriber_targets(
                 horizon_protocol::packets::play::debug_subscription::DEDICATED_SERVER_TICK_TIME,
             ),
             None => Vec::new(),
         };
-        if conns.is_empty() {
+        if targets.is_empty() {
             // Logging is disabled, but vanilla still advances the full-tick
             // clock (`logFullTickTime`'s `lastTickNanos`), so the next
             // subscribed sample does not span the whole unsubscribed gap.
@@ -2531,10 +2557,9 @@ impl Game<'_> {
                 kind: horizon_protocol::packets::play::remote_debug_sample_type::TICK_TIME,
             },
         );
-        if let Some(host) = self.lan.as_ref() {
-            for conn in conns {
-                host.hub.send_to(conn, &packet);
-            }
+        let body = packet.encode();
+        for (_, sender) in targets {
+            sender.send(body.clone());
         }
     }
 
@@ -2544,6 +2569,11 @@ impl Game<'_> {
         // Multiple hosted servers would otherwise all select the same core.
         let _core = horizon_threads::server_core::dedicated_enabled()
             .then(super::integrated::take_server_core)
+            .flatten();
+        // Under a Linux CPU quota with a wide affinity mask, keep region workers within the
+        // process's available parallelism (distinct allowed cores before SMT siblings).
+        let _worker_quota = horizon_threads::server_core::dedicated_worker_limit_enabled()
+            .then(take_dedicated_worker_limit)
             .flatten();
         use horizon_client::spans::startup;
         startup::time("server.wait_rest", || self.join_world_rest())?;
@@ -2571,13 +2601,10 @@ impl Game<'_> {
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
         let level_data_step = startup::step("server.level_data");
         // Main.main's `validateAndCreateAccess`, before anything reads or writes the world: a
-        // world holding a symbolic link is refused, so no write goes through one.
+        // world holding a symbolic link is refused, so no write goes through one, and so is a
+        // world another server has open.
         horizon_client::title::world_management::validate_world_folder(&world_dir)?;
-        let upgrade = force_upgrade
-            .map(|upgrade| {
-                horizon_client::save::SessionLock::acquire(&world_dir).map(|lock| (upgrade, lock))
-            })
-            .transpose()?;
+        let lock = horizon_client::save::SessionLock::acquire(&world_dir)?;
         // A native world has no `level.dat_old` recovery to run: its guard and
         // stores are validated read-only first, and only a genuinely new world
         // gets fresh generator settings written. A new world's pack selection
@@ -2610,8 +2637,8 @@ impl Game<'_> {
         };
         let initial_packs = captured_packs.into_inner();
         drop(level_data_step);
-        if let Some((upgrade, lock)) = upgrade.filter(|_| !new_world) {
-            force_upgrade_existing_world(&world_dir, upgrade, lock)?;
+        if let Some(upgrade) = force_upgrade.filter(|_| !new_world) {
+            force_upgrade_existing_world(&world_dir, upgrade, &lock)?;
         }
         // Main.main: the warning, then the safe selection the world loads with (`safe_mode`).
         let safe_mode = safe_mode
@@ -2737,6 +2764,10 @@ impl Game<'_> {
         lists.enforce_whitelist = props.enforce_whitelist;
         lists.op_level = props.op_permission_level;
         lists.player_idle_timeout = props.player_idle_timeout;
+        self.regions.global.idle_minutes.store(
+            props.player_idle_timeout,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let lists = Arc::new(Mutex::new(lists));
         self.server_lists = Some(lists.clone());
         // Load `[entities]` before mod startup hooks and level opens so mods reading or
@@ -2751,7 +2782,7 @@ impl Game<'_> {
         // The mods' common and server configs, read before the server starts.
         self.native_configs_server_start(&world_dir, true);
         if !new_world {
-            biome_regions::choose(&world_dir)?;
+            biome_regions::choose(&world_dir, &lock)?;
         }
         // Read before the levels are made: each one's block ticks take it (`Levels::new_ticks`).
         self.levels
@@ -2802,7 +2833,10 @@ impl Game<'_> {
             Arc::new(crate::game::api_values::game_rule_registry()),
         )?
         .with_feature_seed_salt(feature_seed_salt)
-        .with_structure_seed_salt(structure_seed_salt);
+        .with_structure_seed_salt(structure_seed_salt)
+        // Keep the original guard until safe mode has saved or rolled back, even
+        // if preparation drops the request or the prepared world on error.
+        .with_session_lock(lock.clone());
         request.initial_packs = initial_packs;
         drop(before_world_step);
         let prepared = self.prepare_world_and_rules(request)?;
@@ -2824,6 +2858,7 @@ impl Game<'_> {
         if let Some(safe_mode) = safe_mode {
             safe_mode.keep(self);
         }
+        drop(lock);
         // Two mods take over one vanilla root and no `command-override` line picks one.
         let conflicts = self.native_commands.conflicts();
         if !conflicts.is_empty() {
@@ -3370,12 +3405,7 @@ impl Game<'_> {
             {
                 host.hub.send_low_disk_space_warning();
             }
-            // `PlayerList.tick` reads `MinecraftServer.playerIdleTimeout`
-            // every tick, so `/setidletimeout` changes it while the server runs.
-            let idle_timeout = state.lists.lock().unwrap().player_idle_timeout;
-            if idle_timeout > 0 {
-                self.kick_idle(idle_timeout);
-            }
+            self.kick_idle_players();
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
             let took = tick_start.elapsed();
             self.clock.record(took);
@@ -3511,20 +3541,15 @@ impl Game<'_> {
     /// server sits near what it took at the start rather than at its busiest.
     /// The last pass also drops the structure starts the generators keep: nobody is near them,
     /// and the starts of every chunk players had visited since the start stayed otherwise.
-    /// While players are on, the threads give back what their heaps hold free every
-    /// [`RELEASE_WHILE_BUSY`].
+    /// While players are on or a `/pregen` task is left, the threads give back what their heaps
+    /// hold free every [`RELEASE_WHILE_BUSY`].
     fn give_memory_back_when_empty(&self, state: &mut ServerState, players: usize, now: Instant) {
-        if players > 0 {
-            state.empty_since = None;
-            state.given_back = 0;
-            if now.duration_since(state.released_at) >= RELEASE_WHILE_BUSY {
+        let busy = players > 0 || self.pregen_level().is_some();
+        if !empty_pass_due(&mut state.empty_since, &mut state.given_back, busy, now) {
+            if busy && now.duration_since(state.released_at) >= RELEASE_WHILE_BUSY {
                 state.released_at = now;
                 horizon_threads::release_everywhere();
             }
-            return;
-        }
-        let since = *state.empty_since.get_or_insert(now);
-        if !give_back_due(Some(since), state.given_back, now) {
             return;
         }
         state.given_back += 1;
@@ -3633,6 +3658,17 @@ impl Game<'_> {
             .into_iter()
             .map(|(uuid, _)| uuid)
             .collect()
+    }
+
+    /// The players this game holds, idle longer than the timeout, are kicked: at the end of each tick of the
+    /// server's own game and of every region. `PlayerList.tick` reads `MinecraftServer.playerIdleTimeout` every
+    /// tick, so `/setidletimeout` changes it while the server runs.
+    pub(in crate::game) fn kick_idle_players(&mut self) {
+        // Every region asks every tick: no lock for it.
+        let minutes = (self.regions.global.idle_minutes).load(std::sync::atomic::Ordering::Relaxed);
+        if minutes > 0 {
+            self.kick_idle(minutes);
+        }
     }
 
     /// ServerGamePacketListenerImpl.tick: players idle longer than the
@@ -4205,6 +4241,10 @@ impl Game<'_> {
     /// `DedicatedServer.setPlayerIdleTimeout`: update the live idle sweep and persist its minutes.
     pub(super) fn set_player_idle_timeout(&mut self, lists: &Arc<Mutex<Lists>>, minutes: i32) {
         lists.lock().unwrap().player_idle_timeout = minutes;
+        self.regions
+            .global
+            .idle_minutes
+            .store(minutes, std::sync::atomic::Ordering::Relaxed);
         self.store_property("player-idle-timeout", minutes.to_string());
     }
 
@@ -4665,6 +4705,12 @@ fn preferred_address(
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        BanEntry, BanList, Lists, NameAndId, chat_filter_warning, removed_moderation_warning,
+    };
+    use horizon_server_files::duration::now_millis;
+    use std::time::{Duration, Instant};
+
     /// A cache-miss legacy owner name on an offline-mode dedicated server:
     /// vanilla's `lookupGameProfile` asks the profile service in both modes,
     /// and only a name nobody answers for takes the offline player of the
@@ -4854,7 +4900,6 @@ mod tests {
     /// or without `[chat_filter]`; once it is, nothing is said.
     #[test]
     fn a_server_without_chat_guard_is_told_at_each_start() {
-        use super::chat_filter_warning;
         let none = |_: &str| false;
         for toml in ["", "[chat_filter]\nenabled = true\n"] {
             let warning = chat_filter_warning(toml, none).expect("warned");
@@ -4869,7 +4914,6 @@ mod tests {
     /// false`, and the warning says so.
     #[test]
     fn a_server_that_turned_the_filter_off_is_not_told() {
-        use super::chat_filter_warning;
         let none = |_: &str| false;
         assert_eq!(
             chat_filter_warning("[chat_filter]\nenabled = false\n", none),
@@ -4894,7 +4938,7 @@ mod tests {
     /// package list when it is switched off or did not start, and that leaves the warning.
     #[test]
     fn a_chat_guard_that_did_not_start_still_warns() {
-        use super::{chat_filter_warning, running};
+        use super::running;
         use mod_api::{Flow, Hooks, ServerChatEvent, ServerHost};
         struct Guard;
         #[mod_api::__subscriptions]
@@ -5016,7 +5060,6 @@ mod tests {
     fn an_emergency_save_waits_for_the_run_and_gives_up_at_the_timeout() {
         use super::{EmergencyStop, Finished};
         use std::sync::atomic::Ordering;
-        use std::time::{Duration, Instant};
 
         // A run that saves when it is asked to: the guard marks it finished as
         // the server's teardown does on its way out.
@@ -5347,7 +5390,6 @@ mod tests {
     /// unlisted; a plain unlisted player is still both refused and kickable.
     #[test]
     fn a_bypass_player_is_not_kicked_as_unlisted() {
-        use super::{Lists, NameAndId};
         let dir = std::env::temp_dir().join(format!("horizon-kick-bypass-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let lists = Lists {
@@ -5502,7 +5544,6 @@ mod tests {
     /// then no more until someone has been on again (the loop then starts from None).
     #[test]
     fn an_empty_server_gives_memory_back_twice() {
-        use std::time::{Duration, Instant};
         let left = Instant::now();
         let at = |s: u64| left + Duration::from_secs(s);
         let due = |given_back, s| super::give_back_due(Some(left), given_back, at(s));
@@ -5512,6 +5553,29 @@ mod tests {
         assert!(due(1, 30));
         assert!(!due(2, 3600));
         assert!(!super::give_back_due(None, 0, at(3600)));
+    }
+
+    /// A `/pregen` task on an empty server: no pass runs under it, however long it takes, and both
+    /// run once it is over.
+    #[test]
+    fn a_pregeneration_puts_off_giving_memory_back() {
+        let start = Instant::now();
+        let (mut since, mut given_back) = (None, 0);
+        let mut due = |busy, s| {
+            let now = start + Duration::from_secs(s);
+            let due = super::empty_pass_due(&mut since, &mut given_back, busy, now);
+            given_back += usize::from(due);
+            due
+        };
+        assert!(!due(false, 0));
+        assert!(due(false, 5));
+        for s in 6..600 {
+            assert!(!due(true, s), "second {s}");
+        }
+        assert!(!due(false, 600));
+        assert!(due(false, 605));
+        assert!(due(false, 630));
+        assert!(!due(false, 4000));
     }
 
     /// A `panic!("literal")` carries a `&str`, a formatted one a `String`; anything else is
@@ -5630,7 +5694,6 @@ mod tests {
     /// reason stays, and the console hears "Nothing changed"), whatever reason they give.
     #[test]
     fn the_console_does_not_ban_again_who_is_banned_already() {
-        use super::{BanList, Lists, NameAndId};
         let dir = std::env::temp_dir().join(format!("horizon-console-ban-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut lists = Lists {
@@ -5670,7 +5733,6 @@ mod tests {
     /// unmuted, and a file with no active mute left needs nothing.
     #[test]
     fn old_mutes_are_reported_while_the_file_holds_active_ones_whatever_is_installed() {
-        use super::{BanList, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-mutes-left-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5711,7 +5773,6 @@ mod tests {
     /// means there are no old mutes.
     #[test]
     fn an_old_mutes_file_that_cant_be_read_is_reported() {
-        use super::{BanList, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-mutes-unread-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         // A folder where the file should be: reading it fails, and not with `NotFound`.
@@ -5727,7 +5788,6 @@ mod tests {
 
     #[test]
     fn old_mutes_and_temporary_bans_are_reported_until_punishments_is_installed() {
-        use super::{BanEntry, BanList, NameAndId, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-moved-bans-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5781,7 +5841,6 @@ mod tests {
     /// an installed mod may be the old `/tempban`'s all the same.
     #[test]
     fn every_running_temporary_ban_is_told_whatever_its_source_names() {
-        use super::{BanEntry, BanList, NameAndId, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-any-source-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5814,8 +5873,6 @@ mod tests {
     /// doesn't.
     #[test]
     fn a_legacy_temporary_ban_holds_after_a_restart_and_then_ends() {
-        use super::{BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         use horizon_server_files::user_lists::format_date;
         let dir =
             std::env::temp_dir().join(format!("horizon-legacy-tempban-{}", std::process::id()));
@@ -5875,8 +5932,6 @@ mod tests {
     /// once it has ended, or after `/pardon`, they come in.
     #[test]
     fn a_temporarily_banned_player_is_refused_with_the_end_until_it_has_passed() {
-        use super::{BanEntry, BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         let dir = std::env::temp_dir().join(format!("horizon-can-login-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut lists = Lists {
@@ -5958,8 +6013,6 @@ mod tests {
     /// ban for good in another.
     #[test]
     fn an_ended_spelling_of_an_address_still_refuses_its_login() {
-        use super::{BanEntry, BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         for (ended, forever) in [
             ("::ffff:203.0.113.7", "203.0.113.7"),
             ("0:0:0:0:0:0:0:1", "::1"),
@@ -6241,7 +6294,7 @@ mod force_upgrade_tests {
 
         let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
         let lock = horizon_client::save::SessionLock::acquire(&dir).unwrap();
-        let lines = capture_log(|| force_upgrade_existing_world(&dir, upgrade, lock).unwrap());
+        let lines = capture_log(|| force_upgrade_existing_world(&dir, upgrade, &lock).unwrap());
 
         let saved = RegionFile::open(&file)
             .unwrap()
@@ -6274,7 +6327,7 @@ mod force_upgrade_tests {
             .unwrap();
         let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
         let lock = horizon_client::save::SessionLock::acquire(&dir).unwrap();
-        let error = force_upgrade_existing_world(&dir, upgrade, lock)
+        let error = force_upgrade_existing_world(&dir, upgrade, &lock)
             .expect_err("native world should refuse --forceUpgrade");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(

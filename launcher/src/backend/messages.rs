@@ -38,10 +38,8 @@ pub enum Msg {
     Playing(Option<u64>),
     OfficialPlayers(Option<u64>),
     Storage(Result<Box<crate::storage::Report>, String>),
-    Releases(Result<Vec<Release>, String>),
-    /// The release list as GitHub (or its mirror) answered it just now, never a kept copy: a
-    /// failed Stable download may be offered again.
-    ReleasesFromNetwork(Vec<Release>),
+    /// Stable failure generation at request time, and the resulting list.
+    Releases(u64, Result<ReleaseCatalog, String>),
     /// Home's Stable update moved on to this build, `nightly` having moved on since the offer.
     StableRetry(Release),
     Links(Links),
@@ -51,14 +49,14 @@ pub enum Msg {
     Removed(String, Result<(), String>),
     /// `prune_old_versions` ended; these versions were deleted.
     Pruned(Vec<String>),
-    /// What each installed version takes on disk (`disk_use`).
-    DiskUse(Vec<(String, u64)>),
+    /// What each installed version takes on disk, and all of them together (`disk_use`).
+    DiskUse(Vec<(String, u64)>, u64),
     Line(Job, String),
-    Exit(Job, Result<(), String>),
+    Exit(Job, Result<(), crate::refusals::ExitError>),
     /// Boxed: two releases, the largest message by far.
     Updates(Result<Box<Updates>, String>),
     LauncherProgress(f32),
-    LauncherUpdated(Result<Option<Staged>, String>),
+    LauncherUpdated(Result<Option<PendingUpdate>, String>),
     /// The restarted launcher could not start, and why.
     LauncherRestartFailed(String),
     /// `reuse_prepared_everywhere` prepared these versions.
@@ -70,9 +68,16 @@ pub enum Msg {
     Owner(bool),
     /// Credential-free result from a background account operation.
     AccountStatus(String, u64, crate::account::session::Status),
+    /// Like [`Msg::AccountStatus`], and the job saved a changed profile name or skin to
+    /// accounts.json, or an explicit Refresh asked to reconcile it, so the window reloads its
+    /// account list and profile heads.
+    AccountRefreshed(String, u64, crate::account::session::Status),
     AccountProgress(String, u64, crate::account::session::Phase),
     AccountHead(String, Option<String>, Option<Vec<[u8; 4]>>, bool),
     AccountRemoved(String, u64, Result<bool, String>),
+    /// The storage action's notice and a fresh status for the same sign-in.
+    #[cfg(target_os = "linux")]
+    AccountStorage(String, u64, String, crate::account::session::Status),
     JarConsent {
         jars: Vec<horizon_platform::mod_package::manifest::JarRef>,
         reply: std::sync::mpsc::Sender<bool>,

@@ -44,6 +44,7 @@ use horizon_core::nbt::Tag;
 use horizon_core::position::BlockPos;
 use horizon_core::{
     geometry::{Aabb, Vec3, trig},
+    jmath,
     random::{LegacyRandom, RandomSource},
 };
 use horizon_protocol::entity_data::Value;
@@ -266,9 +267,7 @@ fn respawn_crystals_to_nbt(list: &[RespawnCrystal]) -> Vec<(&'static str, Tag)> 
     let blocks: Vec<i32> = list
         .iter()
         .filter_map(|r| match r {
-            RespawnCrystal::At(p) => {
-                Some([p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32])
-            }
+            RespawnCrystal::At(p) => Some(p.components().map(jmath::floor_i32)),
             RespawnCrystal::Uuid(_) => None,
         })
         .flatten()
@@ -649,9 +648,14 @@ impl FightPlayer {
 }
 /// `LivingEntity.getVisibilityPercent(level, dragon)`: 0.8 while sneaking
 /// (`isDiscrete`), and 0.7 times the armour cover (at least 0.1) while
-/// invisible, before `Game::dragon_visibility`'s hook and clamp. No worn mob
-/// head lowers it for the dragon.
-fn visibility_percent(sneaking: bool, invisible: bool, armor_cover: f32) -> f64 {
+/// invisible, times the `mob_visibility` of what the player wears, before
+/// `Game::dragon_visibility`'s hook and clamp.
+fn visibility_percent(
+    sneaking: bool,
+    invisible: bool,
+    armor_cover: f32,
+    worn: &horizon_client::mobs::visibility::Worn,
+) -> f64 {
     let mut visibility = 1.0;
     if sneaking {
         visibility *= 0.8;
@@ -659,7 +663,7 @@ fn visibility_percent(sneaking: bool, invisible: bool, armor_cover: f32) -> f64 
     if invisible {
         visibility *= 0.7 * f64::from(armor_cover.max(0.1));
     }
-    visibility
+    visibility * horizon_client::mobs::visibility::worn_visibility(worn, "minecraft:ender_dragon")
 }
 /// The share of a player's armour slots filled (`getArmorCoverPercentage`).
 fn armor_cover<T>(armor: &[Option<T>; 4]) -> f32 {
@@ -1764,6 +1768,13 @@ impl Game<'_> {
                         self.keys.held(horizon_client::actions::Action::Sneak),
                         self.potions.effects.get("invisibility").is_some(),
                         armor_cover(&self.armor),
+                        &horizon_client::mobs::visibility::player_worn(
+                            self.items(),
+                            self.inventory.get(self.selected).and_then(Option::as_ref),
+                            self.offhand.as_ref(),
+                            &self.armor,
+                            &self.equipment,
+                        ),
                     ),
                 ),
             });
@@ -1789,6 +1800,13 @@ impl Game<'_> {
                             g.sneaking,
                             g.effects.get("invisibility").is_some(),
                             armor_cover(&g.armor),
+                            &horizon_client::mobs::visibility::player_worn(
+                                self.items(),
+                                g.inventory.get(g.selected).and_then(Option::as_ref),
+                                g.offhand.as_ref(),
+                                &g.armor,
+                                &g.equipment,
+                            ),
                         ),
                     ),
                 });
@@ -1958,12 +1976,14 @@ impl Game<'_> {
             .count() as i32;
     }
     /// `EndCrystal.tick` in every dimension: the time (the spin and bob),
-    /// and fire at its block where there is a dragon fight (the End).
+    /// the portal it stands in, and fire at its block where there is a dragon
+    /// fight (the End).
     pub(super) fn tick_crystals(&mut self) {
         let fire = (self.dimension_type().has_ender_dragon_fight)
             .then(|| self.pack.assets.registry.default_state("minecraft:fire"))
             .flatten();
         let ticking = self.entity_ticking_area();
+        let mut leaving = Vec::new();
         for i in 0..self.crystals.len() {
             // The spin and bob are the client's `time`: `ClientLevel.tickEntities`
             // ticks every crystal in a chunk it has loaded.
@@ -1974,14 +1994,19 @@ impl Game<'_> {
                 continue;
             }
             self.crystal_block_effects(i);
+            let entry = self.crystal_portal(i);
+            leaving.extend(entry.map(|entry| (self.crystals[i].id, entry)));
             let p = self.crystals[i].position;
-            let b = [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
+            let b = p.components().map(jmath::floor_i32);
             if let Some(fire) = fire
                 && self.res.facts().is_air(self.world.block(b[0], b[1], b[2]))
                 && self.world.loaded(b[0], b[2])
             {
                 let _ = self.level_set(b, fire);
             }
+        }
+        for (id, entry) in leaving {
+            self.send_through_portal(id, entry);
         }
     }
     /// `EndCrystal.hurtServer`: remove it, blast only for non-explosion damage,
@@ -1992,12 +2017,8 @@ impl Game<'_> {
         }
         let c = self.crystals.remove(index);
         if self.lan.as_ref().is_some_and(|h| h.hub.recorder_active()) {
-            let cpos = [c.position.x, c.position.y, c.position.z];
-            let focus = [
-                cpos[0].floor() as i32,
-                cpos[1].floor() as i32,
-                cpos[2].floor() as i32,
-            ];
+            let cpos = c.position.components();
+            let focus = cpos.map(jmath::floor_i32);
             let actor_conn = match by {
                 Some(FightWho::Guest(conn)) => Some(conn),
                 _ => None,
@@ -2873,7 +2894,7 @@ impl Game<'_> {
         } else {
             0
         };
-        let p = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
+        let p = [x, y, z].map(jmath::floor_i32);
         let mut best = (10_000.0f32, 0);
         for (i, n) in nodes.iter().enumerate().skip(start) {
             let d = ((n[0] - p[0]).pow(2) + (n[1] - p[1]).pow(2) + (n[2] - p[2]).pow(2)) as f32;
@@ -3816,9 +3837,9 @@ impl Game<'_> {
         if let Some(g) = self.fight.gateways.pop() {
             let a = 2.0 * (-std::f64::consts::PI + std::f64::consts::PI / 20.0 * f64::from(g));
             let pos = [
-                (96.0 * a.cos()).floor() as i32,
+                (96.0 * jmath::cos(a)).floor() as i32,
                 75,
-                (96.0 * a.sin()).floor() as i32,
+                (96.0 * jmath::sin(a)).floor() as i32,
             ];
             self.level_event_at(3000, pos, 0);
             let _ = self.place_gateway_at(pos);
@@ -3920,7 +3941,7 @@ impl Game<'_> {
         let id = self.take_entity_id();
         // `next` is the projectile box's bottom (its position), already the
         // hit location vanilla uses; the old -0.5 was for a box-center position.
-        let feet = [next.x, next.y, next.z];
+        let feet = next.components();
         let at = fireball_cloud_origin(feet, &snap_targets);
         self.breath_clouds.push(Breath {
             attachment_lifetime: Default::default(),
@@ -3935,15 +3956,7 @@ impl Game<'_> {
             victims: Vec::new(),
             potion: None,
         });
-        self.level_event_at(
-            2006,
-            [
-                next.x.floor() as i32,
-                next.y.floor() as i32,
-                next.z.floor() as i32,
-            ],
-            1,
-        );
+        self.level_event_at(2006, feet.map(jmath::floor_i32), 1);
     }
     /// The dragon's breath clouds (`AreaEffectCloud` with instant damage at
     /// a quarter duration scale): shrinking, puffing particles, harming players and mobs.
@@ -4151,11 +4164,15 @@ impl Game<'_> {
             let blocking = self.player_blocking(origin, "minecraft:mob_attack", false);
             let attack = self.current_attack();
             let causing = self.dragon.as_ref().map_or(0, |d| d.id as i32);
+            let events_before = self.player.as_ref().map_or(0, |p| p.events.len());
             if let Some(id) = self.health_resources.damage.id("minecraft:mob_attack")
                 && let Ok(outcome) = self
                     .hurt_player_equipment(id, 5.0, blocking, false, causing, false, &attack, None)
             {
-                self.combat.forget_noted(outcome.canceled);
+                let recorded = self.player.as_ref().is_some_and(|p| {
+                    super::combat::hit_recorded(p.events.get(events_before..), Some(id))
+                });
+                self.combat.finish_hit("minecraft:mob_attack", recorded);
                 self.after_block(
                     outcome,
                     (self.dragon.as_ref().map(|d| d.id), false),
@@ -4567,11 +4584,8 @@ impl Game<'_> {
             zz -= yrr.cos() * xr.cos() * 10.0;
             xx -= yrr.sin() * xr.cos() * 10.0;
         }
-        let l = self.world.light(
-            d.position.x.floor() as i32,
-            d.position.y.floor() as i32,
-            d.position.z.floor() as i32,
-        );
+        let [x, y, z] = d.position.components().map(jmath::floor_i32);
+        let l = self.world.light(x, y, z);
         let light = (u32::from(l >> 4) * 16) | ((u32::from(l & 15) * 16) << 8);
         let death = if d.death_time > 0 {
             d.death_time as f32 + a
@@ -4979,7 +4993,7 @@ impl Game<'_> {
             .map(|d| self.lan_dragon_state(d))
     }
     fn lan_dragon_state(&self, d: &Dragon) -> horizon_client::lan::entity::EntityState {
-        use horizon_protocol::entity_data::{Value, serializer};
+        use horizon_protocol::entity_data::serializer;
         let meta = d.lan_meta(self.entity_silent(d.id));
         horizon_client::lan::entity::EntityState {
             id: d.id as i32,
@@ -5119,7 +5133,7 @@ impl Game<'_> {
             rotation: [0.0, 0.0],
         });
         if self.lan.as_ref().is_some_and(|h| h.hub.recorder_active()) {
-            let cpos = [at.x, at.y, at.z];
+            let cpos = at.components();
             let placer_conn = self.lan_acting;
             let (host_uuid, host_entity) = self.recorded_host();
             if let Some(host) = self.lan.as_mut() {

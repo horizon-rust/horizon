@@ -74,6 +74,8 @@ pub(super) struct InstanceDialog {
 #[derive(Default)]
 pub(super) struct Instances {
     pub(super) list: Vec<Instance>,
+    /// How long they were all played together, with the removed ones.
+    pub(super) total_played: std::time::Duration,
     /// The default instance's name while it is removed: the new-instance dialog offers it back.
     pub(super) removed: Option<String>,
     pub(super) dialog: Option<InstanceDialog>,
@@ -107,6 +109,7 @@ impl Instances {
 impl Launcher {
     pub(super) fn reload_instances(&mut self) {
         self.instances.list = instances::list();
+        self.instances.total_played = instances::total_played();
         self.instances.removed = instances::removed_default();
         // A picture may have come or gone with the change.
         self.instances
@@ -1018,6 +1021,10 @@ impl Launcher {
                 ),
             )
             .children(self.delete_button(&instance, cx));
+        #[cfg(target_os = "linux")]
+        let actions = div()
+            .child(actions)
+            .child(self.steam_shortcuts(&instance, cx));
         Some(index_row(
             n,
             tr("Instance"),

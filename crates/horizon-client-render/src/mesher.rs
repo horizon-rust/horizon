@@ -67,6 +67,18 @@ pub fn greedy_meshing() -> bool {
     GREEDY_MESHING.load(Ordering::Relaxed)
 }
 
+static DISTANT_MERGING: AtomicBool = AtomicBool::new(false);
+
+/// Whether Simple Distant Chunks is on, whose sections merge their faces.
+pub fn set_distant_merging(on: bool) {
+    DISTANT_MERGING.store(on, Ordering::Relaxed);
+}
+
+/// Whether some sections' faces are merged where the renderer can read that.
+pub(crate) fn merges_faces() -> bool {
+    greedy_meshing() || DISTANT_MERGING.load(Ordering::Relaxed)
+}
+
 /// `Vertex::normal` of a baked-colour quad of an `entitySolid` model: the render type culls
 /// back faces, which the entity pipelines here do not, so `entity.wgsl` discards them.
 pub const CULL_BACK: [i8; 4] = [0, 0, 0, 1];
@@ -643,6 +655,9 @@ pub struct SectionMesh {
     /// Per-quad `[size_u, size_w]` dimensions for greedy-merged solid quads; empty when no
     /// quads were merged.
     pub(crate) solid_greedy: Vec<[u8; 2]>,
+    /// Merge this mesh's faces in `sort_solid` without the Greedy Meshing option: a distant
+    /// section of Simple Distant Chunks.
+    pub(crate) merge: bool,
     /// VisGraph: bit `a * 6 + b` is set when faces `a` and `b` (Direction
     /// order) are connected through non-opaque blocks.
     pub visibility: u64,
@@ -683,6 +698,7 @@ impl Default for SectionMesh {
             translucent_packed: Vec::new(),
             solid_tints: Vec::new(),
             solid_greedy: Vec::new(),
+            merge: false,
             visibility: ALL_VISIBLE,
             block_entities: Vec::new(),
             lights: Vec::new(),
@@ -731,6 +747,7 @@ impl SectionMesh {
         self.translucent_packed.clear();
         self.solid_tints.clear();
         self.solid_greedy.clear();
+        self.merge = false;
         self.block_entities.clear();
         self.lights.clear();
         self.sprite_layers.clear();
@@ -761,7 +778,7 @@ impl SectionMesh {
     /// Then lays them out compactly (`packed`) while the renderer reads that.
     pub fn sort_solid(&mut self) {
         self.solid_greedy.clear();
-        if greedy_meshing() && packed::packing() && packed::greedy_decodable() {
+        if (self.merge || greedy_meshing()) && packed::packing() && packed::greedy_decodable() {
             self.greedy_merge_solid();
         }
         let quads = self.solid.len() / 4;
@@ -2421,48 +2438,84 @@ impl Padded {
     fn fill(&mut self, region: &[[Option<&Chunk>; 3]; 3], sy: i32, own: &mut [u32; 4096]) {
         self.blocks.resize(P * P * P, 0);
         self.light.resize(P * P * P, 0);
-        let (blocks, light) = (&mut self.blocks, &mut self.light);
         let base_y = region[1][1].map_or(MIN_Y, Chunk::min_y) + sy * 16;
-        // The section itself is unpacked in one pass and copied row by row;
-        // the border cells of the neighbouring sections are read in runs, from
-        // sections found once per layer.
         let center = region[1][1];
         if let Some(c) = center {
             c.sections[sy as usize].unpack(own);
         } else {
             own.fill(0);
         }
-        for y in -B..16 + B {
-            let wy = base_y + y;
-            // Where each chunk column's cells of this layer come from, found once.
-            let sources: [[Source; 3]; 3] = std::array::from_fn(|rz| {
-                std::array::from_fn(|rx| match region[rz][rx] {
-                    None => Source::Missing,
-                    Some(c) => match c.section_at(wy) {
-                        Ok(section) => Source::Section(section),
-                        Err(light) => Source::Outside(light),
-                    },
-                })
-            });
-            for z in -B..16 + B {
-                let row = pi(-B, y, z);
-                let rz = ((z + 16) >> 4) as usize;
-                let (west, rest) = blocks[row..row + P].split_at_mut(B as usize);
-                let (middle, east) = rest.split_at_mut(16);
-                let (west_light, rest) = light[row..row + P].split_at_mut(B as usize);
-                let (middle_light, east_light) = rest.split_at_mut(16);
-                let own_row = (rz == 1 && (0..16).contains(&y))
-                    .then(|| &own[(y << 8 | z << 4) as usize..][..16]);
-                let at = |x: i32| crate::chunk::index(x, wy, z);
-                let [w, m, e] = &sources[rz];
-                let edge = (center, wy, z);
-                fill_run(west, west_light, w, None, at(-B), -B, edge);
-                fill_run(middle, middle_light, m, own_row, at(0), 0, edge);
-                fill_run(east, east_light, e, None, at(16), 16, edge);
+        // The section's cells, then the border's, one neighbouring section at a time: each is
+        // found once, and its rows are read together.
+        for ys in SPANS {
+            let wy = base_y + ys.0;
+            for (rz, zs) in SPANS.into_iter().enumerate() {
+                for (rx, (x0, width)) in SPANS.into_iter().enumerate() {
+                    let source = match region[rz][rx] {
+                        None => Source::Missing,
+                        Some(c) => match c.section_at(wy) {
+                            Ok(section) => Source::Section(section),
+                            Err(light) => Source::Outside(light),
+                        },
+                    };
+                    let own = (rx == 1 && rz == 1 && ys.0 == 0).then_some(&*own);
+                    if width == 16 {
+                        self.fill_box::<16>(&source, own, x0, ys, zs, (center, base_y));
+                    } else {
+                        self.fill_box::<{ B as usize }>(&source, own, x0, ys, zs, (center, base_y));
+                    }
+                }
             }
         }
     }
+    /// Fills the cells `x0..x0 + W` of the rows `ys` by `zs` (each a start and a length), which
+    /// all lie in one section, from `source`. `own` is the centre section, already unpacked.
+    fn fill_box<const W: usize>(
+        &mut self,
+        source: &Source,
+        own: Option<&[u32; 4096]>,
+        x0: i32,
+        ys: (i32, usize),
+        (z0, rows): (i32, usize),
+        (center, base_y): (Option<&Chunk>, i32),
+    ) {
+        for y in ys.0..ys.0 + ys.1 as i32 {
+            let wy = base_y + y;
+            let row = pi(x0, y, z0);
+            let blocks = &mut self.blocks[row..][..(rows - 1) * P + W];
+            let light = &mut self.light[row..][..(rows - 1) * P + W];
+            let at = crate::chunk::index(x0, wy, z0);
+            let Source::Section(section) = source else {
+                let runs = blocks.chunks_mut(P).zip(light.chunks_mut(P));
+                for (z, (blocks, light)) in (z0..).zip(runs) {
+                    let edge = (center, wy, z);
+                    fill_run(
+                        &mut blocks[..W],
+                        &mut light[..W],
+                        source,
+                        None,
+                        at,
+                        x0,
+                        edge,
+                    );
+                }
+                continue;
+            };
+            match own {
+                Some(own) => {
+                    let own = own[at..][..256].as_chunks::<16>().0;
+                    for (row, own) in blocks.chunks_mut(P).zip(own) {
+                        row[..W].copy_from_slice(&own[..W]);
+                    }
+                }
+                None => section.blocks.get_rows::<W>(at, rows, blocks, P),
+            }
+            section.light.copy_rows::<W>(at, rows, light, P);
+        }
+    }
 }
+/// The padded coordinates along one axis by the section they lie in: start and length.
+const SPANS: [(i32, usize); 3] = [(-B, B as usize), (0, 16), (16, B as usize)];
 /// Where the cells of one chunk column at one height come from (`Padded::fill`).
 enum Source<'a> {
     /// A neighbour not loaded.
@@ -2561,6 +2614,9 @@ pub struct MeshScratch {
     pub(crate) better_grass_mode: horizon_optifine::better_grass::Mode,
     /// Leave out small plants, for a distant section.
     pub drop_small_plants: bool,
+    /// Give every block its state's same model, for a distant section: randomly turned
+    /// textures would keep its faces from merging.
+    pub one_variant: bool,
     /// Without cutout leaves, keep the faces toward leaves outside the section: the
     /// neighbour there may draw cutout ones.
     pub seal_leaf_borders: bool,
@@ -2882,9 +2938,10 @@ struct Tints<'a> {
     biomes: &'a Biomes,
     model_data: &'a ModelData,
     zoom: BiomeZoom,
-    /// The columns hold a biome per block (a 26.4 server's, zoomed by it): 26.4's
-    /// `ClientLevel.calculateBlockTint` reads those as they are, and `zoom` goes unused.
+    /// All loaded sections in the blend neighbourhood store a biome per block.
     blocks: bool,
+    /// The neighbourhood contains both per-block and quart palettes.
+    mixed: bool,
     radius: i32,
     plains: u16,
     /// Chunk x, chunk z and the section's lowest block y.
@@ -2907,6 +2964,33 @@ struct Tints<'a> {
     /// Each colormap's own colour by block, before the blend averages them.
     cells: crate::fast_hash::FxHashMap<(u16, [i32; 3]), Option<u32>>,
 }
+
+/// A blend square can reach columns with different section palettes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BiomeSampling {
+    Quart,
+    Block,
+    Mixed,
+}
+impl BiomeSampling {
+    fn for_section(region: &[[Option<&Chunk>; 3]; 3], y: i32) -> Self {
+        let mut block = false;
+        let mut quart = false;
+        for column in region.iter().flatten().flatten() {
+            if column.block_biomes_at_y(y) {
+                block = true;
+            } else {
+                quart = true;
+            }
+        }
+        match (block, quart) {
+            (true, true) => Self::Mixed,
+            (true, false) => Self::Block,
+            (false, _) => Self::Quart,
+        }
+    }
+}
+
 impl<'a> Tints<'a> {
     fn new(
         region: &'a [[Option<&'a Chunk>; 3]; 3],
@@ -2916,12 +3000,14 @@ impl<'a> Tints<'a> {
         origin: [i32; 3],
         model_data: &'a ModelData,
     ) -> Self {
+        let sampling = BiomeSampling::for_section(region, origin[2]);
         Self {
             region,
             biomes,
             model_data,
             zoom,
-            blocks: region[1][1].is_some_and(Chunk::block_biomes),
+            blocks: sampling == BiomeSampling::Block,
+            mixed: sampling == BiomeSampling::Mixed,
             radius: radius.clamp(0, 7),
             plains: biomes.id("minecraft:plains"),
             origin,
@@ -2957,12 +3043,14 @@ impl<'a> Tints<'a> {
         if !cells.is_empty() {
             cells.clear();
         }
+        let sampling = BiomeSampling::for_section(region, origin[2]);
         Self {
             region,
             biomes,
             model_data,
             zoom,
-            blocks: region[1][1].is_some_and(Chunk::block_biomes),
+            blocks: sampling == BiomeSampling::Block,
+            mixed: sampling == BiomeSampling::Mixed,
             radius: radius.clamp(0, 7),
             plains: biomes.id("minecraft:plains"),
             origin,
@@ -2975,6 +3063,15 @@ impl<'a> Tints<'a> {
             water_colormap: None,
             sampled,
             cells,
+        }
+    }
+    fn sampling(&self) -> BiomeSampling {
+        if self.mixed {
+            BiomeSampling::Mixed
+        } else if self.blocks {
+            BiomeSampling::Block
+        } else {
+            BiomeSampling::Quart
         }
     }
     /// Moves this [`Tints`]'s heap buffers back into `scratch` for the next section.
@@ -3042,7 +3139,7 @@ impl<'a> Tints<'a> {
             Some(biome) => biome,
             None => Self::biome_id(
                 &self.zoom,
-                self.blocks,
+                self.sampling(),
                 self.region,
                 self.plains,
                 self.origin,
@@ -3072,7 +3169,7 @@ impl<'a> Tints<'a> {
     fn biome(&self, x: i32, y: i32, z: i32) -> &'a str {
         let id = Self::biome_id(
             &self.zoom,
-            self.blocks,
+            self.sampling(),
             self.region,
             self.plains,
             self.origin,
@@ -3085,32 +3182,43 @@ impl<'a> Tints<'a> {
     /// while it holds a layer.
     fn biome_id(
         zoom: &BiomeZoom,
-        blocks: bool,
+        sampling: BiomeSampling,
         region: &[[Option<&Chunk>; 3]; 3],
         plains: u16,
         [cx, cz, base_y]: [i32; 3],
         [x, y, z]: [i32; 3],
     ) -> u16 {
         let block = [cx * 16 + x, base_y + y, cz * 16 + z];
-        if blocks {
-            return Self::block_biome(region, plains, [cx, cz], block);
+        if let Some(biome) = Self::block_biome(sampling, region, plains, [cx, cz], block) {
+            return biome;
         }
         let q = zoom.quart_at_block(BlockPos::new(block[0], block[1], block[2]));
         Self::quart_biome(region, plains, [cx, cz], q)
     }
-    /// The biome of block `b` in the loaded columns around chunk `(cx, cz)` that hold one per
-    /// block, plains where there is none.
+    /// The biome of block `b` when the sampled section stores one per block.
+    /// Legacy sections use the quart lookup instead.
     fn block_biome(
+        sampling: BiomeSampling,
         region: &[[Option<&Chunk>; 3]; 3],
         plains: u16,
         [cx, cz]: [i32; 2],
         b: [i32; 3],
-    ) -> u16 {
+    ) -> Option<u16> {
+        if sampling == BiomeSampling::Quart {
+            return None;
+        }
         let (rx, rz) = ((b[0] >> 4) - cx + 1, (b[2] >> 4) - cz + 1);
-        if (0..3).contains(&rx) && (0..3).contains(&rz) {
-            region[rz as usize][rx as usize].map_or(plains, |c| c.biome(b[0], b[1], b[2]))
-        } else {
-            plains
+        let column = region
+            .get(rz as usize)
+            .and_then(|row| row.get(rx as usize))
+            .copied()
+            .flatten();
+        match column {
+            Some(c) if sampling == BiomeSampling::Block || c.block_biomes_at_y(b[1]) => {
+                Some(c.biome(b[0], b[1], b[2]))
+            }
+            _ if sampling == BiomeSampling::Block => Some(plains),
+            _ => None,
         }
     }
     /// The biome of quart cell `q` in the loaded chunks around chunk `(cx, cz)`, plains where
@@ -3137,6 +3245,10 @@ impl<'a> Tints<'a> {
     fn uniform_biome(&mut self) -> Option<u16> {
         if let Some(uniform) = self.uniform {
             return uniform;
+        }
+        if self.mixed {
+            self.uniform = Some(None);
+            return None;
         }
         if self.blocks {
             // Every column's section at this height holding one biome, the same (a missing
@@ -3198,6 +3310,7 @@ impl<'a> Tints<'a> {
                 Resolver::Water => return info.water & 0xFF_FFFF,
             }
         }
+        let sampling = self.sampling();
         let r = self.radius;
         let dim = (16 + 2 * r) as usize;
         let yi = y as usize;
@@ -3261,9 +3374,16 @@ impl<'a> Tints<'a> {
                     if cells[cell] == UNSET {
                         let wx = bx + rx as i32 - r;
                         let mut biome = layer.zoomed[cell];
-                        if biome == NO_BIOME && self.blocks {
-                            biome =
-                                Self::block_biome(self.region, self.plains, [cx, cz], [wx, by, wz]);
+                        if biome == NO_BIOME
+                            && let Some(id) = Self::block_biome(
+                                sampling,
+                                self.region,
+                                self.plains,
+                                [cx, cz],
+                                [wx, by, wz],
+                            )
+                        {
+                            biome = id;
                             layer.zoomed[cell] = biome;
                         }
                         if biome == NO_BIOME {
@@ -3353,8 +3473,16 @@ impl<'a> Tints<'a> {
                 }
                 let wx = bx + x + dx;
                 let mut biome = layer.zoomed[cell];
-                if biome == NO_BIOME && self.blocks {
-                    biome = Self::block_biome(self.region, self.plains, [cx, cz], [wx, by, wz]);
+                if biome == NO_BIOME
+                    && let Some(id) = Self::block_biome(
+                        sampling,
+                        self.region,
+                        self.plains,
+                        [cx, cz],
+                        [wx, by, wz],
+                    )
+                {
+                    biome = id;
                     layer.zoomed[cell] = biome;
                 }
                 if biome == NO_BIOME {
@@ -3588,6 +3716,7 @@ impl Mesher<'_> {
         let leaf = &scratch.leaf;
         let (drop_small_plants, seal_leaf_borders) =
             (scratch.drop_small_plants, scratch.seal_leaf_borders);
+        let one_variant = scratch.one_variant;
         let has_special = section.blocks.is_global()
             || section
                 .blocks
@@ -3715,7 +3844,15 @@ impl Mesher<'_> {
                     }
                     let world = BlockPos::new(center.x * 16 + x, base_y + y, center.z * 16 + z);
                     if catalog
-                        .model_slots_at_small(BlockStateId(id), world, &mut model_slots)
+                        .model_slots_at_small(
+                            BlockStateId(id),
+                            if one_variant {
+                                BlockPos::new(0, 0, 0)
+                            } else {
+                                world
+                            },
+                            &mut model_slots,
+                        )
                         .is_err()
                     {
                         continue;
@@ -3994,17 +4131,16 @@ impl Mesher<'_> {
             None => ao,
         };
         let shade_face = q.shade_direction_override.unwrap_or(q.facing);
-        let directional = if !q.shade {
-            1.0
-        } else if self.shader_pack_lighting {
-            lighting::pack_flat(self.nether_shading)
-        } else {
-            lighting::cardinal(self.nether_shading, shade_face)
-        };
+        let shade = lighting::Shade::of(
+            self.nether_shading,
+            shade_face,
+            q.shade,
+            self.shader_pack_lighting,
+        );
         let shape = &face.shape;
         // Grey level per vertex before tinting, vanilla light coords, and ambient occlusion factor.
         let (gray, coords, ao_factor) = if ao {
-            let (brightness, coords) = if self.tables.ao_info.len() == self.tables.info.len() {
+            let lit = if self.tables.ao_info.len() == self.tables.info.len() {
                 lighting::ambient_occlusion(
                     pad,
                     &self.tables.ao_info,
@@ -4013,6 +4149,7 @@ impl Mesher<'_> {
                     shape,
                     q.facing,
                     state.full,
+                    shade,
                 )
             } else {
                 lighting::ambient_occlusion_full(
@@ -4022,20 +4159,21 @@ impl Mesher<'_> {
                     pos,
                     shape,
                     q.facing,
+                    shade,
                 )
             };
             let gray = if self.separate_ao {
-                [lighting::gray(directional); 4]
+                [shade.gray; 4]
             } else {
-                brightness.map(|b| lighting::scale(lighting::gray(b), directional))
+                lit.gray
             };
-            (gray, coords, brightness)
+            (gray, lit.coords, lit.brightness)
         } else {
             let coords = match q.cull {
                 Some(d) => lighting::coords(pad, state, lighting::step(pos, d)),
                 None => lighting::flat_shaped(pad, state, pos, q.facing, shape),
             };
-            ([lighting::gray(directional); 4], [coords; 4], [1.0f32; 4])
+            ([shade.gray; 4], [coords; 4], [1.0f32; 4])
         };
         let tint_index = better_grass.map_or(q.tint_index, |side| side.tint);
         let tint = if tint_index < 0 {
@@ -4066,7 +4204,7 @@ impl Mesher<'_> {
         let look = match self.looks {
             true => QuadLook::new(
                 tint.unwrap_or(packed::WHITE),
-                directional,
+                shade.by,
                 q.facing as u32,
                 ao_factor,
             ),
@@ -4164,20 +4302,18 @@ impl Mesher<'_> {
         let light: [u16; 4] =
             std::array::from_fn(|i| pack_coords(lighting::with_min(coords[i], q.light)));
         let colors = |tint: Option<u32>| -> [u32; 4] {
+            // White leaves a grey level as it is (`g * 255 / 255`).
+            let tint = tint.unwrap_or(packed::WHITE);
             std::array::from_fn(|i| {
-                let g = gray[i] as u32;
-                let rgb = match tint {
-                    Some(t) => [16, 8, 0].map(|shift| g * (t >> shift & 255) / 255),
-                    None => [g; 3],
-                };
+                let color = lighting::tinted(gray[i] as u32, tint);
                 if self.separate_ao {
                     let ao_byte =
                         u32::from(crate::fast_round::round_f32_to_u8(ao_factor[i] * 255.0));
-                    ao_byte << 24 | (pack_rgb(rgb) & 0x00FF_FFFF)
+                    ao_byte << 24 | (color & 0x00FF_FFFF)
                 } else if self.shader_pack {
-                    for_shaders_format(emitting(pack_rgb(rgb), tier), None)
+                    for_shaders_format(emitting(color, tier), None)
                 } else {
-                    giving_off(emitting(pack_rgb(rgb), tier), state.emission)
+                    giving_off(emitting(color, tier), state.emission)
                 }
             })
         };
@@ -4493,7 +4629,7 @@ pub(crate) fn cardinal_shade(nether: bool, face: ModelDirection) -> f32 {
 }
 /// Snapshot of the 3x3 chunk neighbourhood used by a worker job.
 pub type Region = [[Option<Arc<Chunk>>; 3]; 3];
-pub fn borrow(region: &Region) -> [[Option<&Chunk>; 3]; 3] {
+pub fn borrow<const N: usize>(region: &[[Option<Arc<Chunk>>; N]; N]) -> [[Option<&Chunk>; N]; N] {
     std::array::from_fn(|z| std::array::from_fn(|x| region[z][x].as_deref()))
 }
 #[cfg(test)]

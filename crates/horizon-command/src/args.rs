@@ -415,6 +415,13 @@ impl Coordinates {
             Coordinates::Local(_) | Coordinates::LocalXZ(_) => rot,
         }
     }
+    /// `Coordinates.isYRelative`, `isXRelative` of a RotationArgument: (yaw, pitch).
+    pub fn relative_rotation(&self) -> [bool; 2] {
+        match self {
+            Coordinates::World(c) => [c[0].relative, c[1].relative],
+            Coordinates::Local(_) | Coordinates::LocalXZ(_) => [true; 2],
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sort {
@@ -1993,7 +2000,7 @@ impl ArgType {
                 let mut axes = String::new();
                 while reader.can_read() && reader.peek() != ' ' {
                     let c = reader.read();
-                    if !matches!(c, 'x' | 'y' | 'z') || axes.contains(c) {
+                    if !matches!(c, 'x'..='z') || axes.contains(c) {
                         return Err(CommandError::tr_at(
                             "arguments.swizzle.invalid",
                             &[],

@@ -407,6 +407,9 @@ pub struct Projectile {
     /// discards a bullet for any damage, the on-fire tick included): the caller
     /// plays its hurt sound and particles. Reset at every tick's start.
     fire_destroyed: bool,
+    /// What put the fire out this tick: the extinguish sound's pitch and the
+    /// powder snow and cauldrons that did it, for the caller to act on.
+    put_out: (Option<f32>, Vec<BlockPos>),
     /// The destroying hurt was lava's (`Entity.lavaHurt` after `LAVA_IGNITE`),
     /// so the caller also plays its generic burn sound. Reset with
     /// [`Self::fire_destroyed`]'s tick.
@@ -602,6 +605,16 @@ pub trait ProjectileWorld {
     /// or powder snow's speed multiplier, None for any other block.
     fn stuck_speed(&self, _p: [i32; 3]) -> Option<Vec3> {
         None
+    }
+    /// [`put_out_by`](crate::block_contact::put_out_by) in this world.
+    fn put_out_by(
+        &self,
+        _from: Vec3,
+        _to: Vec3,
+        _bounds: Aabb,
+        _fall_distance: f64,
+    ) -> Vec<BlockPos> {
+        Vec::new()
     }
     /// The block at `p` is a honey block (`HoneyBlock.entityInside`).
     fn honey(&self, _p: [i32; 3]) -> bool {
@@ -938,6 +951,7 @@ impl Projectile {
             can_break: None,
             shoot_event: None,
             fire_destroyed: false,
+            put_out: (None, Vec::new()),
             lava_destroyed: false,
             bonus: Default::default(),
             acceleration,
@@ -1129,15 +1143,8 @@ impl Projectile {
     /// `ShulkerBullet` run the base tick first instead ([`Self::fire_base_tick`]),
     /// and llama spit never applies block effects. The two item fireballs then
     /// renew their own flame in `AbstractHurtingProjectile.tick`.
-    fn fire_tick(&mut self, w: &impl ProjectileWorld, client_side: bool) {
-        if !((self.is_thrown() && self.kind != ProjectileKind::LlamaSpit)
-            || self.kind == ProjectileKind::ExperienceBottle
-            || self.is_fireball()
-            || matches!(
-                self.kind,
-                ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge
-            ))
-        {
+    fn fire_tick(&mut self, w: &impl ProjectileWorld, from: Vec3, client_side: bool) {
+        if !(self.is_throwable_projectile() || self.is_hurting_projectile()) {
             return;
         }
         let previous_fire_ticks = self.fire_ticks;
@@ -1158,8 +1165,20 @@ impl Projectile {
             // only marks them hurt, a hurting projectile's refuses it outright).
             self.ignite_for_ticks(300);
         }
-        if w.in_water(self.bounds()) {
+        // `isOnFire`, false for a skull.
+        let can_burn = !client_side && !matches!(self.kind, ProjectileKind::WitherSkull { .. });
+        let was_burning = can_burn && previous_fire_ticks > 0;
+        if can_burn && self.fire_ticks > 0 {
+            let fall = (self.block_contact_fall_distances).map_or(self.fall_distance, |f| f.before);
+            self.put_out.1 = w.put_out_by(from, self.position, self.bounds(), fall);
+        }
+        if !self.put_out.1.is_empty() || w.in_water(self.bounds()) {
             self.clear_fire();
+        }
+        if was_burning && self.fire_ticks <= 0 {
+            // Entity.playEntityOnFireExtinguishedSound.
+            let random = self.entity_random();
+            self.put_out.0 = Some(1.6 + (random.next_float() - random.next_float()) * 0.4);
         }
         let sync_fire = !client_side;
         let burning =
@@ -1257,6 +1276,11 @@ impl Projectile {
     pub fn take_fire_destroyed(&mut self) -> bool {
         std::mem::take(&mut self.fire_destroyed)
     }
+    /// Drain what put the fire out this tick: the extinguish sound's pitch, and the powder
+    /// snow and cauldrons that did it.
+    pub fn take_put_out(&mut self) -> (Option<f32>, Vec<BlockPos>) {
+        std::mem::take(&mut self.put_out)
+    }
     /// Drain whether this tick's destroying hurt was lava's: the caller then
     /// also plays `Entity.lavaHurt`'s generic burn sound.
     pub fn take_lava_destroyed(&mut self) -> bool {
@@ -1300,7 +1324,7 @@ impl Projectile {
         }
     }
     /// `Arrow.ID_EFFECT_COLOR` (`updateColor`): `PotionContents.getColor` of
-    /// the contents the arrow carries, from its pickup item, or the effect a
+    /// the contents the arrow carries, from its pickup item, else the effect a
     /// stray, bogged or parched adds; -1 while they are
     /// `PotionContents.EMPTY` (a colour and a custom effect alone make them
     /// nonempty, with no potion id at all).
@@ -1311,17 +1335,15 @@ impl Projectile {
         if self.is_spectral_arrow() {
             return -1;
         }
-        let color = match (effect, &self.arrow) {
-            // One added effect is one custom effect: its own colour, opaque.
-            (Some((id, _)), _) => crate::brewing::effect(id).map(|e| e.shown_color() | 0xFF00_0000),
-            // `PotionContents.getColor` already carries the alpha a
-            // `custom_color` was given, as vanilla syncs it. Any arrow item's
-            // contents count, as `updateColor` reads the pickup stack.
-            (None, Some(a)) => (!crate::brewing::contents_empty(&a.pickup_item))
-                .then(|| crate::brewing::contents_color(&a.pickup_item)),
-            _ => None,
-        };
-        color.map_or(-1, |color| color as i32)
+        // `PotionContents.getColor` already carries the alpha a
+        // `custom_color` was given, as vanilla syncs it. Any arrow item's
+        // contents count, as `updateColor` reads the pickup stack.
+        let contents = self.arrow.as_ref().and_then(|a| a.potion_color());
+        // One added effect is one custom effect: its own colour, opaque.
+        let added = || crate::brewing::effect(effect.as_ref()?.0);
+        contents
+            .or_else(|| added().map(|e| e.shown_color() | 0xFF00_0000))
+            .map_or(-1, |color| color as i32)
     }
     pub fn is_fireball(&self) -> bool {
         matches!(
@@ -1558,10 +1580,7 @@ impl Projectile {
     /// constructor calls it on the ammo stack; the throwable and fireball
     /// constructors do not, so only arrow-family spawns call this.
     pub fn apply_can_break_from_stack(&mut self, stack: &crate::items::ItemStack) {
-        self.can_break = stack
-            .data()
-            .and_then(|d| d.other("minecraft:can_break"))
-            .and_then(can_break_predicate);
+        self.can_break = can_break_from_stack(stack);
     }
     /// `ThrowableItemProjectile.setItem`: one of the stack, which the save
     /// writes back as `Item`.
@@ -1584,6 +1603,44 @@ impl Projectile {
         };
         stack.count = 1;
         self.item = Some(stack);
+    }
+    /// The item of the projectile's one slot: `AbstractArrow.getSlot(0)`, the stack picking it up
+    /// gives, and `Fireball.getSlot(0)`, the item it is drawn as. None for the other projectiles,
+    /// which have no slot.
+    pub fn slot_item(&self) -> Option<&crate::items::ItemStack> {
+        if self.kind.is_item_fireball() {
+            return self.item.as_ref();
+        }
+        self.arrow.as_deref().map(|a| &a.pickup_item)
+    }
+    /// Sets [`Self::slot_item`]; false when it has no slot. `Fireball.setItem`, and
+    /// `AbstractArrow.setPickupItemStack`: an empty stack puts the entity type's own item back
+    /// (`getDefaultPickupItem`), and the arrow keeps its type, whatever it holds. `effect` is the
+    /// tipped arrow's lasting effect from its item.
+    pub fn set_slot_item(
+        &mut self,
+        stack: Option<crate::items::ItemStack>,
+        effect: impl FnOnce(&crate::items::ItemStack) -> Option<(&'static str, i32)>,
+    ) -> bool {
+        if self.slot_item().is_none() {
+            return false;
+        }
+        if self.kind.is_item_fireball() {
+            self.set_item(
+                stack.unwrap_or_else(|| crate::items::ItemStack::new("minecraft:air", 0)),
+            );
+            return true;
+        }
+        let spectral = self.is_spectral_arrow();
+        let stack = stack.unwrap_or_else(|| crate::items::ItemStack::new(self.entity_type(), 1));
+        if let ProjectileKind::Arrow { effect: held, .. } = &mut self.kind {
+            *held = effect(&stack);
+        }
+        if let Some(a) = self.arrow.as_mut() {
+            a.spectral = spectral;
+            a.pickup_item = stack;
+        }
+        true
     }
     /// The angles along the motion as `Projectile.shoot` sets them:
     /// `(float)(Mth.atan2(..) * Mth.RAD_TO_DEG)`, the table `Mth.atan2` and the
@@ -1629,7 +1686,7 @@ impl Projectile {
     }
     /// `AbstractHurtingProjectile`: fireballs, wither skulls, dragon fireballs
     /// and wind charges ease towards their motion with `rotateTowardsMovement`.
-    fn turns_like_hurting_projectile(&self) -> bool {
+    fn is_hurting_projectile(&self) -> bool {
         self.is_fireball()
             || matches!(
                 self.kind,
@@ -1978,17 +2035,8 @@ impl Projectile {
     /// Arrows push themselves (`arrows::tick`); llama spit applies none.
     pub fn applies_block_effects(&self) -> bool {
         self.is_throwable_projectile()
-            || matches!(
-                self.kind,
-                ProjectileKind::SmallFireball
-                    | ProjectileKind::LargeFireball { .. }
-                    // DragonFireball keeps AbstractHurtingProjectile.tick.
-                    | ProjectileKind::DragonFireball
-                    | ProjectileKind::WitherSkull { .. }
-                    | ProjectileKind::WindCharge
-                    | ProjectileKind::BreezeWindCharge
-                    | ProjectileKind::ShulkerBullet { .. }
-            )
+            || self.is_hurting_projectile()
+            || matches!(self.kind, ProjectileKind::ShulkerBullet { .. })
     }
     /// A `ThrowableProjectile`: the thrown kinds but llama spit, a plain
     /// `Projectile` with its own tick.
@@ -2125,6 +2173,7 @@ impl Projectile {
         client_side: bool,
     ) -> (bool, Hit) {
         self.fire_destroyed = false;
+        self.put_out = Default::default();
         self.lava_destroyed = false;
         self.block_contact_fall_distances = None;
         // LlamaSpit and ShulkerBullet call Projectile.tick before moving;
@@ -2177,7 +2226,7 @@ impl Projectile {
                 result = (false, Hit::None);
             }
         } else if !base_first {
-            self.fire_tick(w, client_side);
+            self.fire_tick(w, from, client_side);
         }
         // LlamaSpit applies no block effects: its base tick already ran.
         self.stuck_tick(w, from);
@@ -2415,7 +2464,7 @@ impl Projectile {
         // (`rotateTowardsMovement(0.2F)`) before it handles a hit, so a hit
         // that leaves it alive (a breeze's deflection, a dragon fireball's own
         // dragon) still has the turn.
-        if impact && self.turns_like_hurting_projectile() && (best.is_some() || block.is_some()) {
+        if impact && self.is_hurting_projectile() && (best.is_some() || block.is_some()) {
             self.rotate_towards_movement(0.2);
         }
         // DragonFireball.onHit does nothing for its own owner (`ownedBy`): the
@@ -2490,7 +2539,7 @@ impl Projectile {
         self.position = to;
         // `AbstractHurtingProjectile.tick` (fireballs and wind charges) eases towards the motion
         // (`ProjectileUtil.rotateTowardsMovement`); the thrown kinds turned in `tick` above.
-        if self.turns_like_hurting_projectile() {
+        if self.is_hurting_projectile() {
             self.rotate_towards_movement(0.2);
         } else if !self.turns_with_update_rotation() {
             self.update_rotation();
@@ -4260,7 +4309,7 @@ mod trail_tests {
 #[cfg(test)]
 mod deflect_tests {
     use super::*;
-    use horizon_core::random::{LegacyRandom, RandomSource};
+    use horizon_core::random::LegacyRandom;
 
     struct Empty(Vec<(Who, Aabb)>);
     impl ProjectileWorld for Empty {
@@ -4383,6 +4432,7 @@ mod pearl_owner_tests {
 #[cfg(test)]
 mod render_light_tests {
     use super::*;
+    use crate::items::ItemStack;
 
     fn shot(kind: ProjectileKind) -> Projectile {
         Projectile::new(kind, Vec3::new(0.5, 64.0, 0.5), None)
@@ -4485,7 +4535,6 @@ mod render_light_tests {
     /// `CHICKEN_VARIANT` component (egg temperate, blue cold, brown warm).
     #[test]
     fn thrown_egg_carries_its_chickens_variant() {
-        use crate::items::ItemStack;
         let variant = |item: &str| {
             let mut egg = Projectile::new(ProjectileKind::Egg, Vec3::ZERO, None);
             egg.set_thrown_stack(&ItemStack::new(item, 1));
@@ -4503,7 +4552,6 @@ mod render_light_tests {
     /// was thrown (one of it), not their kind's plain item.
     #[test]
     fn thrown_snowball_and_egg_keep_the_stack_they_were_thrown_as() {
-        use crate::items::ItemStack;
         let thrown = |kind: ProjectileKind, item: &str| {
             let mut p = Projectile::new(kind, Vec3::ZERO, None);
             p.set_thrown_stack(&ItemStack::new(item, 16));
@@ -4535,7 +4583,6 @@ mod render_light_tests {
     /// kind's sprite.
     #[test]
     fn a_thrown_pearl_draws_and_syncs_the_stack_it_carries() {
-        use crate::items::ItemStack;
         let plain = Projectile::new(ProjectileKind::EnderPearl, Vec3::ZERO, None);
         assert_eq!(plain.drawn_item(), None);
         assert_eq!(plain.item_sprite(), Some("item/ender_pearl"));
@@ -4560,7 +4607,6 @@ mod render_light_tests {
     /// thrown type fly as their kind's item until they carry another.
     #[test]
     fn a_thrown_bottle_and_mod_type_draw_the_stack_they_carry() {
-        use crate::items::ItemStack;
         static BOLT: ThrownType = ThrownType {
             id: "ruby:bolt",
             item: "ruby:gem",

@@ -214,6 +214,7 @@ impl Game<'_> {
         if greedy_meshing != prev_greedy {
             horizon_client_render::mesher::set_greedy_meshing(greedy_meshing);
         }
+        horizon_client_render::mesher::set_distant_merging(self.streaming.distant_detail.from > 0);
         if reload {
             self.all_sections_changed();
         }
@@ -360,9 +361,9 @@ impl Game<'_> {
         }
     }
 
-    /// `adopt_renderer`; with `world_kept`, a renderer that took the old one's sections and far
-    /// tiles (`Renderer::take_world`): they and the meshes on their way stay.
-    fn adopt(&mut self, mut renderer: Renderer, world_kept: bool) {
+    /// Bind a replacement renderer to the current world. A renderer that
+    /// took the old one's sections already has the right column layout.
+    pub(super) fn install_renderer(&mut self, mut renderer: Renderer, world_kept: bool) {
         if !world_kept {
             // A new renderer starts with the vanilla column.
             renderer.clear_sections(self.world.layout());
@@ -372,6 +373,12 @@ impl Game<'_> {
         self.dynamic_textures
             .set_max_side(renderer.max_texture_side());
         self.renderer = Some(renderer);
+    }
+
+    /// `adopt_renderer`; with `world_kept`, a renderer that took the old one's sections and far
+    /// tiles (`Renderer::take_world`): they and the meshes on their way stay.
+    fn adopt(&mut self, renderer: Renderer, world_kept: bool) {
+        self.install_renderer(renderer, world_kept);
         self.forget_atlas_slots();
         if !world_kept {
             self.clear_lod();

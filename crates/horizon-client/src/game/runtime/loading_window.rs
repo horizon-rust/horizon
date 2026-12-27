@@ -51,8 +51,12 @@ pub(super) fn build_renderer(
     // over to the game.
     atlas.font.reset_cache();
     // Made here when the worker did not: the renderer's own fallback has no LabPBR maps.
-    let prepared = Some(prepared.unwrap_or_else(|| prepare_renderer_textures(pack)));
-    let atlas_pixels = atlas.pixels();
+    let prepared = prepared.unwrap_or_else(|| prepare_renderer_textures(pack));
+    let atlas_pixels = if prepared.has_atlas() {
+        std::borrow::Cow::Borrowed(&[][..])
+    } else {
+        atlas.pixels()
+    };
     let mut renderer = pollster::block_on(Renderer::new(
         window,
         offscreen,
@@ -71,7 +75,7 @@ pub(super) fn build_renderer(
         ),
         (&pack.forcefield.2, pack.forcefield.0),
         gui.panorama.clone(),
-        prepared,
+        Some(prepared),
         previous,
         api,
         translucent_batching,
@@ -251,6 +255,7 @@ pub(super) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
         static_block_entities: &[],
         visible_static_block_entity_sections: &[],
         static_block_entity_stats: Default::default(),
+        still_skulls: None,
         entity_motion: &[],
         entity_motion_posed: &[],
         entity_spans: &[],

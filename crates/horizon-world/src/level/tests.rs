@@ -4,6 +4,8 @@
 use super::*;
 use crate::chunk::BlockState;
 use horizon_core::random::RandomSource;
+use horizon_core::ticks::TickPriority;
+use std::cell::RefCell;
 use std::{
     collections::{HashMap, HashSet},
     sync::OnceLock,
@@ -61,6 +63,8 @@ pub(crate) struct TestLevel {
     /// What `adjust_should_redstone_wire_connect_to` answers at a position: whether
     /// redstone wire connects there.
     pub wire_connect: HashMap<BlockPos, bool>,
+    /// A mod's `IsSignalSource` listener: the answer for each state it is asked about.
+    pub signal_source: Option<Box<dyn Fn(BlockStateId) -> bool>>,
     /// What `adjust_connects_to` answers for a kind of connection and a
     /// neighbour state: whether the fence, wall or bars connect toward it.
     pub connect: HashMap<(ConnectionKind, BlockStateId), bool>,
@@ -135,6 +139,7 @@ impl TestLevel {
             analog: HashMap::new(),
             analog_states: HashSet::new(),
             wire_connect: HashMap::new(),
+            signal_source: None,
             connect: HashMap::new(),
             cake_answer: None,
             cake_asks: Default::default(),
@@ -245,6 +250,14 @@ impl LevelAccess for TestLevel {
     ) -> bool {
         self.weak_power_directions.borrow_mut().push(direction);
         self.weak_power.get(&pos).copied().unwrap_or(vanilla)
+    }
+    fn has_signal_source_hook(&self) -> bool {
+        self.signal_source.is_some()
+    }
+    fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
+        self.signal_source
+            .as_ref()
+            .map_or(vanilla, |listener| listener(state))
     }
     fn has_redstone_wire_connection_hook(&self) -> bool {
         !self.wire_connect.is_empty()
@@ -569,10 +582,30 @@ macro_rules! world {
         World::new(f)
     }};
 }
+// Only for adapters that leave the basic block, time and random operations unchanged.
+macro_rules! forward_level_access {
+    () => {
+        fn block_state(&self, pos: BlockPos) -> BlockStateId {
+            self.inner.block_state(pos)
+        }
+        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
+            self.inner.set_raw(pos, state)
+        }
+        fn is_loaded(&self, pos: BlockPos) -> bool {
+            self.inner.is_loaded(pos)
+        }
+        fn random(&mut self) -> &mut LegacyRandom {
+            self.inner.random()
+        }
+        fn game_time(&self) -> i64 {
+            self.inner.game_time()
+        }
+    };
+}
+
 #[test]
 #[ignore = "daily"]
 fn block_observation_follows_successful_commits_only() {
-    use std::cell::RefCell;
     #[derive(Debug, PartialEq)]
     enum Observation {
         Block(BlockPos, BlockStateId, BlockStateId),
@@ -676,28 +709,13 @@ fn max_local_raw_brightness_is_full_outside_the_gate() {
 #[test]
 #[ignore = "daily"]
 fn neighbor_observation_follows_dispatch_order() {
-    use std::cell::RefCell;
     struct Observer {
         inner: TestLevel,
         seen: RefCell<Vec<(BlockPos, BlockStateId, BlockId, bool)>>,
     }
     impl crate::level::BlockEntityNeighbors for Observer {}
     impl LevelAccess for Observer {
-        fn block_state(&self, pos: BlockPos) -> BlockStateId {
-            self.inner.block_state(pos)
-        }
-        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
-            self.inner.set_raw(pos, state)
-        }
-        fn is_loaded(&self, pos: BlockPos) -> bool {
-            self.inner.is_loaded(pos)
-        }
-        fn random(&mut self) -> &mut LegacyRandom {
-            self.inner.random()
-        }
-        fn game_time(&self) -> i64 {
-            self.inner.game_time()
-        }
+        forward_level_access!();
         fn observe_neighbor_changed(
             &mut self,
             _: &mut Ticks,
@@ -750,21 +768,7 @@ struct Asker {
 }
 impl crate::level::BlockEntityNeighbors for Asker {}
 impl LevelAccess for Asker {
-    fn block_state(&self, pos: BlockPos) -> BlockStateId {
-        self.inner.block_state(pos)
-    }
-    fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
-        self.inner.set_raw(pos, state)
-    }
-    fn is_loaded(&self, pos: BlockPos) -> bool {
-        self.inner.is_loaded(pos)
-    }
-    fn random(&mut self) -> &mut LegacyRandom {
-        self.inner.random()
-    }
-    fn game_time(&self) -> i64 {
-        self.inner.game_time()
-    }
+    forward_level_access!();
     fn observe_neighbor_changed(
         &mut self,
         _: &mut Ticks,
@@ -871,21 +875,7 @@ fn block_update_notifications_follow_client_and_invisible_flags() {
     }
     impl crate::level::BlockEntityNeighbors for Level {}
     impl LevelAccess for Level {
-        fn block_state(&self, pos: BlockPos) -> BlockStateId {
-            self.inner.block_state(pos)
-        }
-        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
-            self.inner.set_raw(pos, state)
-        }
-        fn is_loaded(&self, pos: BlockPos) -> bool {
-            self.inner.is_loaded(pos)
-        }
-        fn random(&mut self) -> &mut LegacyRandom {
-            self.inner.random()
-        }
-        fn game_time(&self) -> i64 {
-            self.inner.game_time()
-        }
+        forward_level_access!();
         fn is_client_side(&self) -> bool {
             self.client
         }
@@ -1144,8 +1134,6 @@ fn random_tick_hook_can_change_the_block_and_skip_its_own_tick() {
 #[test]
 #[ignore = "daily"]
 fn tick_block_hook_can_change_the_block_and_skip_its_own_tick() {
-    use horizon_core::ticks::TickPriority;
-
     struct Ticked {
         inner: TestLevel,
         b: &'static Behaviours,
@@ -1317,7 +1305,6 @@ fn fences_connect_and_disconnect() {
 #[test]
 #[ignore = "daily"]
 fn a_barrel_recounts_its_openers_on_its_scheduled_tick() {
-    use horizon_core::ticks::TickPriority;
     let mut w = world!();
     let barrel = w.id("barrel", &[("facing", "north"), ("open", "true")]);
     let pos = BlockPos::new(0, 1, 0);
@@ -2481,9 +2468,12 @@ fn game_event_sources(w: &World) -> Vec<(&'static str, BlockPos, bool)> {
 #[test]
 #[ignore = "daily"]
 fn neighbour_updates_post_game_events_without_a_source() {
-    // #20789: `LeverBlock.pull` posts `gameEvent(player, BLOCK_ACTIVATE)`, but the note
-    // block its wire powers plays `playNote(null, …)` from `NoteBlock.neighborChanged`, and
-    // a torch that loses its support goes through `Level.destroyBlock(pos, true, null)`.
+    // #20789: the note block its wire powers plays `playNote(null, …)` from
+    // `NoteBlock.neighborChanged`, a torch that loses its support goes through
+    // `Level.destroyBlock(pos, true, null)`, and the clicked lever itself calls
+    // `pull(state, level, pos, null)` (`LeverBlock.useWithoutItem` and
+    // `onExplosionHit`, read from the 26.3 and 26.4.1 jars' bytecode), so the
+    // player is null in all of their game events.
     let mut w = world!();
     w.floor(0, 8, "stone");
     let note = BlockPos::new(3, 1, 0);
@@ -2527,8 +2517,8 @@ fn neighbour_updates_post_game_events_without_a_source() {
     );
     let events = game_event_sources(&w);
     assert!(
-        events.contains(&("minecraft:block_activate", lever, false)),
-        "the lever's own event names the player: {events:?}"
+        events.contains(&("minecraft:block_activate", lever, true)),
+        "the lever's own event has no source: {events:?}"
     );
     assert!(
         events.contains(&("minecraft:note_block_play", note, true)),
@@ -2732,28 +2722,13 @@ fn a_client_wire_keeps_the_servers_power_when_a_neighbour_changes() {
 #[test]
 #[ignore = "daily"]
 fn a_client_wire_removed_leaves_its_neighbours_alone() {
-    use std::cell::RefCell;
     struct Heard {
         inner: TestLevel,
         seen: RefCell<Vec<BlockPos>>,
     }
     impl crate::level::BlockEntityNeighbors for Heard {}
     impl LevelAccess for Heard {
-        fn block_state(&self, pos: BlockPos) -> BlockStateId {
-            self.inner.block_state(pos)
-        }
-        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
-            self.inner.set_raw(pos, state)
-        }
-        fn is_loaded(&self, pos: BlockPos) -> bool {
-            self.inner.is_loaded(pos)
-        }
-        fn random(&mut self) -> &mut LegacyRandom {
-            self.inner.random()
-        }
-        fn game_time(&self) -> i64 {
-            self.inner.game_time()
-        }
+        forward_level_access!();
         fn is_client_side(&self) -> bool {
             self.inner.client_side
         }
@@ -4251,6 +4226,7 @@ fn jukebox_update_shape_syncs_playlist_mode() {
         above,
         w.id("chest", &[("facing", "north"), ("type", "single")]),
     );
+    w.level.containers.insert(above);
     f.behaviours
         .handle_neighbor_changed(&mut w.level, &mut w.ticks, pos, air_block);
     assert_eq!(w.get(pos), playing, "container above: playlist stays on");
@@ -5033,9 +5009,6 @@ fn flowers_and_saplings_can_be_placed_in_flower_pots() {
 #[test]
 #[ignore = "daily"]
 fn update_shape_hook_can_answer_for_the_block() {
-    use horizon_core::ticks::TickPriority;
-    use std::cell::RefCell;
-
     struct Shaper {
         inner: TestLevel,
         b: &'static Behaviours,
@@ -5048,21 +5021,7 @@ fn update_shape_hook_can_answer_for_the_block() {
     }
     impl crate::level::BlockEntityNeighbors for Shaper {}
     impl LevelAccess for Shaper {
-        fn block_state(&self, pos: BlockPos) -> BlockStateId {
-            self.inner.block_state(pos)
-        }
-        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
-            self.inner.set_raw(pos, state)
-        }
-        fn is_loaded(&self, pos: BlockPos) -> bool {
-            self.inner.is_loaded(pos)
-        }
-        fn random(&mut self) -> &mut LegacyRandom {
-            self.inner.random()
-        }
-        fn game_time(&self) -> i64 {
-            self.inner.game_time()
-        }
+        forward_level_access!();
         fn emit(&mut self, event: LevelEvent) {
             self.inner.emit(event);
         }
@@ -5185,7 +5144,6 @@ fn update_shape_hook_can_answer_for_the_block() {
 fn the_level_chooses_the_state_a_block_is_placed_in() {
     use crate::fluid::{FluidKind, FluidState};
     use horizon_core::geometry::Vec3;
-    use std::cell::RefCell;
 
     /// What one call of the hook was asked.
     struct Asked {
@@ -5211,21 +5169,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
     }
     impl crate::level::BlockEntityNeighbors for Placer {}
     impl LevelAccess for Placer {
-        fn block_state(&self, pos: BlockPos) -> BlockStateId {
-            self.inner.block_state(pos)
-        }
-        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
-            self.inner.set_raw(pos, state)
-        }
-        fn is_loaded(&self, pos: BlockPos) -> bool {
-            self.inner.is_loaded(pos)
-        }
-        fn random(&mut self) -> &mut LegacyRandom {
-            self.inner.random()
-        }
-        fn game_time(&self) -> i64 {
-            self.inner.game_time()
-        }
+        forward_level_access!();
         fn emit(&mut self, event: LevelEvent) {
             self.inner.emit(event);
         }
@@ -5486,21 +5430,7 @@ fn survive_hooks_answer_for_the_block() {
     }
     impl crate::level::BlockEntityNeighbors for Rules {}
     impl LevelAccess for Rules {
-        fn block_state(&self, pos: BlockPos) -> BlockStateId {
-            self.inner.block_state(pos)
-        }
-        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
-            self.inner.set_raw(pos, state)
-        }
-        fn is_loaded(&self, pos: BlockPos) -> bool {
-            self.inner.is_loaded(pos)
-        }
-        fn random(&mut self) -> &mut LegacyRandom {
-            self.inner.random()
-        }
-        fn game_time(&self) -> i64 {
-            self.inner.game_time()
-        }
+        forward_level_access!();
         fn emit(&mut self, event: LevelEvent) {
             self.inner.emit(event);
         }
@@ -6047,8 +5977,6 @@ mod respawn_anchor;
 #[test]
 #[ignore = "daily"]
 fn a_shulker_lid_updates_the_shapes_and_redstone_of_its_neighbours() {
-    use std::cell::RefCell;
-
     struct Observer {
         inner: TestLevel,
         seen: RefCell<Vec<(BlockPos, BlockStateId, BlockId, bool)>>,

@@ -335,8 +335,10 @@ struct Launcher {
     /// The Stable build Home's Update is installing (`nightly::install_stable`).
     stable_install: Option<Release>,
     /// A Stable build whose download failed: not offered again until the release list is read
-    /// from the network (`Msg::ReleasesFromNetwork`).
+    /// from the network (`backend::ReleaseSource::Network`).
     stable_failed: Option<Release>,
+    /// Incremented on each Stable failure. An earlier list request cannot clear it.
+    stable_generation: u64,
     /// The install bar's previous and current fraction, so it moves rather than jumps.
     bar: (f32, f32),
     releases: Load<Vec<Release>>,
@@ -382,6 +384,8 @@ struct Launcher {
     /// The native update whose mods change with it: builds of its instance on its base use them.
     native_along: Option<native_build::Along>,
     disk_for: Vec<String>,
+    /// What the installed versions take together, a file they share counted once.
+    disk_total: u64,
     install_error: Option<(String, String)>,
     /// Import a game build (`build_import`, on the Versions page): whether one is being copied in,
     /// and why the last one failed.
@@ -509,6 +513,7 @@ struct Launcher {
     location_error: Option<String>,
     location_note: Option<String>,
     settings: Settings,
+    settings_baseline: Settings,
     /// The last failed settings write, kept across page changes until a save succeeds.
     settings_save_error: Option<String>,
     /// The Discord, sponsor and website links: built in until links.json on main has been read.
@@ -550,6 +555,8 @@ struct Launcher {
     root_focus: FocusHandle,
     /// Microsoft accounts (accounts.json), the sign-in under way and what it last showed.
     accounts: Accounts,
+    #[cfg(target_os = "linux")]
+    storage_note: Option<(String, Option<String>)>,
     auth_status: HashMap<String, account::session::Status>,
     auth_progress: HashMap<String, account::session::Phase>,
     profile_heads: profile_heads::Heads,

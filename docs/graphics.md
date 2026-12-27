@@ -131,12 +131,32 @@ Hidden and Hollow also cover the side faces two mangrove roots share. Vanilla sk
 
 A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). A resource pack that overrides or filters leaf assets turns leaf culling off, mangrove roots included. One that changes only the roots does not.
 
+## Simple distant mobs
+
+**Simple Distant Mobs** (Performance, under Far Detail; a slider from Off to 64 blocks, off by default) draws mobs and other players past that distance with less detail: **past it you don't see what another player or a mob holds, or the armour it wears.** It is stored as `simpleDistantMobs` in `horizon-graphics.txt`, and no preset changes it. It only changes drawing.
+
+- A far mob is posed once in four frames, a quarter of them each frame. Its limbs and head hold that pose in between, while it still moves and turns every frame. Light and texture changes can be three frames late.
+- Its armour and held items are not drawn, nor another player's armour, ears, shoulder parrots and stuck arrows. What makes a mob look like itself stays: wool, markings, a slime's outer shell, glowing eyes, clothing, saddles, a horse's or wolf's body armour, a llama's carpet, capes and elytra.
+- Glowing, burning and invisible mobs, the ender dragon and the wither are never changed. Name tags are never changed. A hurt or dying mob keeps animating every frame.
+- Other players with their own skin still animate every frame.
+
+A mob is near again once it is four blocks inside the distance.
+
+## Simple distant decorations
+
+**Simple Distant Decorations** (Performance, under Far Detail; a slider of Off, 8, 16, 24, 32 or 48 blocks, off by default) draws decorations past that distance with less detail: signs without their text, item frames without their items (framed maps stay), armor stands with empty hands, and banners that do not wave. An invisible item frame shows nothing past the distance unless it holds a map. It is stored as `simpleDistantDecorations` in `horizon-graphics.txt`, and no preset changes it. The distance is in blocks because vanilla stops drawing signs and banners at 64. A thing switches 2 blocks past the distance and switches back at it.
+
 ## Simple distant chunks
 
 **Simple Distant Chunks** (Performance, under Far Detail; a slider from Off to 64 chunks, off by default) meshes full chunks past that distance with less detail. It is stored as `simpleDistantChunks` in `horizon-graphics.txt`, and no preset changes it. It changes only section meshes, not far terrain.
 
 - Small plants are left out: short and tall grass, ferns, flowers, bushes, saplings, mushrooms, and nether roots, sprouts and fungi. Crops, stems, sugar cane, bamboo, vines, kelp, tall flowers, petals, leaf litter and anything with light, fluid or a block entity stay.
 - Leaves draw solid, as with Cutout Leaves off.
+- Light is flat, as with Smooth Lighting off: no soft shading in corners and crevices.
+- Each block takes its state's first model, so textures that are turned or mirrored at random (grass tops, stone, sand) repeat.
+- Neighbouring faces with the same texture, light and tint are merged into larger ones, which is where most of the frame time is saved. Single bright or dark pixels can show along the merged edges.
+
+Under a shader pack or ray tracing, lighting stays smooth, textures stay varied and nothing is merged.
 
 A chunk meshes this way once it is more than the distance plus two chunks away, and in full again when it comes within the distance. A chunk that only moves away keeps its full mesh until something else meshes it again, so memory is saved on chunks first meshed far off and never more is used than with the setting off.
 
@@ -178,7 +198,9 @@ Upscalers come in two kinds. AMD FSR is MIT-licensed, so it lives in this reposi
 DLSS and other NVIDIA-licensed technology never do: the project decided on 2026-11-09 that they go in an optional
 [native mod](native-mods.md) that downloads NVIDIA's libraries itself on the player's machine, so the repository and
 Horizon's downloads hold no NVIDIA binary, header or SDK file. The game's side, planned in
-[#12918](https://github.com/horizon-rust/horizon/issues/12918), is a vendor-neutral upscaler interface such a mod plugs into.
+[#12918](https://github.com/horizon-rust/horizon/issues/12918), is a vendor-neutral upscaler interface such a mod plugs into
+(`native_upscale`), and one for frame generation (`native_frame_generation`,
+[Frame generation](modding/src/how-to/client/render-pipelines.md#frame-generation)).
 
 **Frame Generation** (`frameGeneration` in `horizon-graphics.txt`, Off or FSR 3.1, off by default) shows a made frame between each two real ones: AMD FidelityFX Super Resolution 3.1's optical flow and frame interpolation (FidelityFX SDK 1.1.4, MIT), ported to WGSL, so it runs on every GPU Horizon does. Each frame keeps the world without the hand and HUD at the screen's size; the optical flow finds how its 8×8 blocks moved since the last one, and the interpolation builds the frame halfway from those and the motion vectors, fills what neither frame shows from a pyramid of the result, and the hand and HUD are drawn over it as over the real frame, the hand at its halfway pose. The motion vectors are the camera's (from the depth and the camera's movement), except on mobs and dropped items: the game tags each one's vertices with its entity id, and one whose model has the same shape as last frame gets each vertex's own motion (walking, limbs, bobbing and spin) where the world shows it (its depth, or a translucent item's texture). Other moving things (boats, minecarts, projectiles) follow the optical flow. A present thread copies the made frame to the swapchain, then the real one half a real frame later, so frames show about half a frame later than without it. With VSync on, real frames run at half the refresh rate and the screen gets one frame per refresh. With HDR output it runs on the float frame with the HUD's layer (HDR, above): the world it keeps is light before the tone curve, and the made frame goes through the tone curve, the HUD's layer and the last pass as the real one does, so the two match in brightness and HUD; the optical flow reads that light as perceived brightness up to the Peak Brightness. It is off under a shader pack, with HDR output on another frame, on the title screen and over menus that blur the world. The F3 screen's first line adds the frames per second reaching the screen while it runs. `HORIZON_FRAMEGEN_DEBUG=generated` shows (and screenshots) only made frames; `motion` paints, on each made frame, what has motion vectors of its own in blue. What differs from AMD's code is listed at the top of `gfx/frame_gen/*.rs`: WGSL has no image atomics, wave operations or 16-bit floats everywhere, so those are storage buffers, workgroup atomics and integer packing, with the same results.
 

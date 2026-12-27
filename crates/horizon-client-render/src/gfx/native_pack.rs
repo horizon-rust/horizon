@@ -101,7 +101,7 @@ pub struct NativePack {
     /// With kept resources, what lets a rebuild keep them (`carry`).
     kept: Option<super::native_post::kept::Signature>,
     /// Whether its solid terrain takes the depth pre-pass, where it has one.
-    pub prepass: super::prepass_tune::PrepassTune,
+    pub prepass: super::tune::Tune,
 }
 
 /// What the game reads of the running pack's manifest beside its executor
@@ -1015,9 +1015,11 @@ impl NativePack {
             window,
             scene,
             motion,
+            taa,
         } = post;
         self.post.set_motion(motion);
         let scene = scene.and_then(|(scene, camera)| scene.traced(camera));
+        self.post.set_taa(taa);
         self.post.run_chain(
             device,
             encoder,
@@ -1036,6 +1038,11 @@ impl NativePack {
         );
     }
 
+    /// After `run_post`, where TAA resolves its picture: the views it reads and writes onto.
+    pub fn taa_source(&self) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        self.post.taa_source()
+    }
+
     /// The post stage's output after `run_post`: its tonemap onto the screen.
     pub fn run_output(&mut self, output: WorldOutput<'_>) {
         let WorldOutput {
@@ -1052,6 +1059,8 @@ impl NativePack {
     /// from the pack's install on (`replace_executor`).
     pub fn capabilities(&self) -> Capabilities {
         let engine_resolve = !self.post.chain() && !self.frame.linear;
+        // `[frame] antialiasing = "engine"`: TAA resolves the chain's picture instead of the world.
+        let chain_resolve = self.post.resolves_chain();
         Capabilities {
             shadow: self.shadow.is_some(),
             entity_shadow: self.shadow.as_ref().is_some_and(|s| s.entities),
@@ -1074,10 +1083,11 @@ impl NativePack {
             ray_looks: self.traces_looks(),
             looks: self.looks,
             engine_resolve,
-            engine_upscale: engine_resolve && self.post.upscalable(),
+            engine_upscale: engine_resolve && self.post.upscalable() || chain_resolve,
             // Where the renderer resolves the world, its TAA jitters it already.
             jitter: self.jitter && !engine_resolve,
             motion: self.post.reads_motion(),
+            chain_resolve,
         }
     }
 
@@ -1144,13 +1154,13 @@ pub(in crate::gfx) mod tests {
         frame_inputs, reads_block_light, sky_turn, turned,
     };
     use horizon_shader_api::manifest::{OptionKind, PackOption, Reflection, Shadow};
+    use horizon_shader_api::{MANIFEST, Pack, check};
 
     /// The world before translucent terrain is copied only for a pack whose material, or the
     /// functions it calls, or its `displacement`, reads `opaque_depth` or `opaque_color` (#16124).
     #[test]
     fn the_opaque_copies_are_made_only_for_a_pack_that_reads_them() {
         let _gpu = crate::gfx::test_gpu::lock();
-        use horizon_shader_api::{MANIFEST, Pack, check};
         let reads = |material: &str, displacement: &str| {
             let manifest = "schema = 1
 id = \"t\"
@@ -1212,7 +1222,6 @@ file = \"material.wgsl\"
     #[test]
     fn the_block_light_grid_is_updated_only_for_a_pack_that_reads_it() {
         let _gpu = crate::gfx::test_gpu::lock();
-        use horizon_shader_api::{MANIFEST, Pack, check};
         let reads = |material: &str, displacement: &str| {
             let manifest = "schema = 1
 id = \"t\"
@@ -1262,8 +1271,6 @@ fn behind(position: vec3<f32>) -> vec4<f32> {{ return block_light_color(position
 
     #[test]
     fn disabled_passes_need_neither_opaque_copies_nor_the_ray_entity_layer() {
-        use horizon_shader_api::{MANIFEST, Pack, check};
-
         let manifest = r#"
 schema = 1
 id = "t"
@@ -1498,7 +1505,6 @@ reads = ["hits"]
     /// refuses the pack with its error, as the docs' limits say, and one with room builds it.
     #[test]
     fn sixteen_post_outputs_are_refused_by_a_device_with_sixteen_textures_a_stage() {
-        use horizon_shader_api::{MANIFEST, Pack, check};
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
@@ -1555,7 +1561,6 @@ reads = ["hits"]
     /// the device's panicking handler (#18349).
     #[test]
     fn a_stage_opengl_cannot_translate_refuses_the_pack() {
-        use horizon_shader_api::{MANIFEST, Pack, check};
         // OpenGL, which `test_gpu::instance` leaves out on Windows: WGL instances made on many
         // test threads at once deadlocked NVIDIA's driver (#5238). The lock keeps this one alone.
         // CI's `WGPU_BACKEND=dx12` keeps GPU tests off Mesa's software drivers (ci.yml); honour it.
@@ -1797,7 +1802,6 @@ reads = ["hits"]
     /// `a_pack_the_backend_refuses_is_an_error_not_a_panic`.
     #[test]
     fn a_pack_whose_entities_read_the_atlas_maps_builds() {
-        use horizon_shader_api::{MANIFEST, Pack, check};
         use wgpu::util::DeviceExt;
         let _gpu = crate::gfx::test_gpu::lock();
         let instance = crate::gfx::test_gpu::instance();
@@ -1956,7 +1960,6 @@ reads = ["hits"]
 
     /// `pack` with `material`'s own file in place of the one that returns the albedo.
     fn pack_with(stages: &str, material: &str) -> horizon_shader_api::Report {
-        use horizon_shader_api::{MANIFEST, Pack, check};
         let manifest = format!(
             "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
              [sky]\nfile = \"sky.wgsl\"\n{stages}"
@@ -2103,7 +2106,6 @@ reads = ["hits"]
         textures: u32,
         post_targets: Option<u32>,
     ) -> Result<(NativePack, Vec<String>), String> {
-        use horizon_shader_api::{MANIFEST, Pack, check};
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -2956,7 +2958,6 @@ reads = ["hits"]
     /// pack names `RAY_ENTITY`; one that doesn't trace is built once, as before.
     #[test]
     fn an_entity_stage_that_traces_is_built_against_the_scene() {
-        use horizon_shader_api::{MANIFEST, Pack, check};
         let ray_query = crate::gfx::rt::scene::entity_tests::ray_device;
         let Some((device, queue)) = ray_query() else {
             eprintln!("no GPU with ray queries: skipped");

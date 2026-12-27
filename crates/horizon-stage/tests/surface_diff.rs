@@ -290,6 +290,149 @@ fn literal(fields: &[&str]) -> Surface {
     )
 }
 
+fn actuallyadditions_transition_surface(
+    use_animation_host: &str,
+    slots_type: &str,
+    container_facing: bool,
+    has_screen_slot: bool,
+) -> Surface {
+    let field = |type_name: &str, name: &str, ty: &str| {
+        Field::new(
+            format!("type:{type_name}.{name}"),
+            "",
+            FieldContract {
+                ty: ty.into(),
+                refs: vec![],
+            },
+        )
+    };
+    let type_contract = || TypeContract {
+        kind: TypeKind::Struct,
+        generics: String::new(),
+        wire: false,
+        wire_form: None,
+        constructible: true,
+        non_exhaustive: false,
+        target: None,
+        members: vec![],
+        refs: vec![],
+    };
+    let record = |name: &str, fields: Vec<Field>| {
+        Type::new(
+            format!("type:{name}"),
+            "",
+            None,
+            type_contract(),
+            fields,
+            vec![],
+        )
+    };
+    let mut types = vec![
+        record(
+            "ModContainer",
+            if container_facing {
+                vec![field("ModContainer", "facing", "Option<String>")]
+            } else {
+                vec![]
+            },
+        ),
+        record(
+            "ModEnergyBuffer",
+            if container_facing {
+                vec![field("ModEnergyBuffer", "facing", "Option<String>")]
+            } else {
+                vec![]
+            },
+        ),
+        record("Screen", vec![field("Screen", "slots", slots_type)]),
+    ];
+    if has_screen_slot {
+        types.push(record(
+            "ScreenSlot",
+            vec![field("ScreenSlot", "position", "[f32; 2]")],
+        ));
+    }
+    let item_part = Trait::new(
+        "trait:ItemPart",
+        "",
+        TraitContract {
+            role: Role::Implement,
+            side: Side::Both,
+            generics: String::new(),
+            bounds: vec![],
+            required: vec![],
+            refs: vec![],
+        },
+        vec![Method::new(
+            "method:ItemPart::use_animation",
+            "",
+            MethodContract {
+                signature: format!(
+                    "fn use_animation(&self, _: &dyn {use_animation_host}, _: &mut UseAnimationEvent<'_>)"
+                ),
+                required: false,
+                wasm: true,
+                refs: vec![],
+            },
+        )],
+        vec![],
+    );
+    Surface::new(
+        vec![],
+        vec![item_part],
+        vec![],
+        vec![],
+        vec![],
+        types,
+        vec![],
+        vec![],
+    )
+}
+
+#[test]
+#[ignore = "daily"]
+fn published_sdk_breaks_are_caught_for_actuallyadditions_transitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let published =
+        actuallyadditions_transition_surface("Host", "Vec<Option<ScreenSlot>>", true, true);
+    let current =
+        actuallyadditions_transition_surface("ClientHost", "Vec<Option<[f32; 2]>>", false, false);
+    for (file, surface) in [
+        ("published.json", &published),
+        ("old.json", &published),
+        ("new.json", &current),
+    ] {
+        std::fs::write(dir.path().join(file), surface.to_json()).unwrap();
+    }
+    note(
+        dir.path(),
+        "changes",
+        "actuallyadditions.toml",
+        "ids = [\"method:ItemPart::use_animation\", \"type:ModContainer.facing\", \"type:ModEnergyBuffer.facing\", \"type:Screen.slots\", \"type:ScreenSlot\"]\nwhy = \"The compatibility transition restores the older source forms.\"\nmigrate = \"Use the restored source forms or the new compatibility names.\"\n",
+    );
+    let without_published = ["--gate", "--notes", "changes", "--base-notes", "base"];
+    let (code, out, err) = run(dir.path(), &without_published);
+    assert_eq!(code, 0, "{out}\n{err}");
+
+    let with_published = [
+        &without_published[..],
+        &["--published", "sdk-c666", "published.json"][..],
+    ]
+    .concat();
+    let (code, _, err) = run(dir.path(), &with_published);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("Published mods use the items above"), "{err}");
+    for id in [
+        "method:ItemPart::use_animation",
+        "type:ModContainer.facing",
+        "type:ModEnergyBuffer.facing",
+        "type:Screen.slots",
+        "type:ScreenSlot",
+    ] {
+        assert!(err.contains(id), "{id} missing from {err}");
+    }
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_field_added_to_a_published_literal_fails_the_gate_unless_allowed() {
@@ -308,6 +451,45 @@ fn a_field_added_to_a_published_literal_fails_the_gate_unless_allowed() {
     assert!(err.contains("docs/design/mod-api/struct-kinds.md"), "{err}");
     let allow = [&gate[..], &["--allow-shape", "type:Screen.tip"]].concat();
     let (code, _, err) = run(dir.path(), &allow);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+#[ignore = "daily"]
+fn what_a_published_sdk_has_stays_unless_a_note_says_why_not() {
+    let dir = tempfile::tempdir().unwrap();
+    // `spawn` left the API before this change, and `summon` is in no SDK yet.
+    for (file, functions) in [
+        ("first.json", &["give", "spawn"][..]),
+        ("last.json", &["give", "heal"]),
+        ("old.json", &["give", "heal", "summon"]),
+        ("new.json", &["heal"]),
+    ] {
+        std::fs::write(dir.path().join(file), surface(functions).to_json()).unwrap();
+    }
+    let gate = [
+        &["--gate", "--notes", "changes", "--base-notes", "base"][..],
+        &["--published", "aaaa", "first.json"],
+        &["--published", "bbbb", "last.json"],
+    ]
+    .concat();
+    let text = "ids = [\"fn:give\", \"fn:summon\"]\nwhy = \"Gone.\"\n";
+    note(dir.path(), "changes", "gone.toml", text);
+    let (code, _, err) = run(dir.path(), &gate);
+    assert_eq!(code, 1);
+    let mut lines = err.lines();
+    assert_eq!(
+        lines.next(),
+        Some("fn:give: is gone (published SDK aaaa, bbbb)")
+    );
+    assert!(lines.next().unwrap().contains("Keep the old form"), "{err}");
+    assert_eq!(lines.next(), None);
+    // The list for types mods write out doesn't excuse anything here.
+    let allowed = [&gate[..], &["--allow-shape", "fn:give"]].concat();
+    assert_eq!(run(dir.path(), &allowed).0, 1);
+    let text = format!("{text}breaks_published = \"The game has no items now.\"\n");
+    note(dir.path(), "changes", "gone.toml", &text);
+    let (code, _, err) = run(dir.path(), &gate);
     assert_eq!(code, 0, "{err}");
 }
 

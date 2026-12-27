@@ -281,18 +281,12 @@ impl GraphicsApi {
     /// The APIs this system offers, in the order the setting cycles through
     /// them: DirectX 12 is Windows' third backend, and macOS has no choice.
     pub fn choices() -> &'static [GraphicsApi] {
-        const WINDOWS: [GraphicsApi; 4] = [
-            GraphicsApi::Auto,
-            GraphicsApi::Vulkan,
-            GraphicsApi::Dx12,
-            GraphicsApi::OpenGl,
-        ];
         const LINUX: [GraphicsApi; 3] =
             [GraphicsApi::Auto, GraphicsApi::Vulkan, GraphicsApi::OpenGl];
         const MACOS: [GraphicsApi; 1] = [GraphicsApi::Auto];
         if cfg!(windows) {
-            &WINDOWS
-        } else if cfg!(target_os = "macos") {
+            &Self::ALL
+        } else if cfg!(target_vendor = "apple") {
             &MACOS
         } else {
             &LINUX
@@ -354,8 +348,13 @@ pub enum Overlay {
     Graph,
 }
 
+/// The choices of `simpleDistantMobs`, in blocks.
+pub const SIMPLE_DISTANT_MOBS_STEPS: [u32; 6] = [0, 16, 24, 32, 48, 64];
+
 /// The choices of `simpleDistantChunks`.
 pub const SIMPLE_DISTANT_STEPS: [u32; 11] = [0, 8, 12, 16, 20, 24, 28, 32, 40, 48, 64];
+/// The choices of `simpleDistantDecorations`, in blocks.
+pub const SIMPLE_DECORATION_STEPS: [u32; 6] = [0, 8, 16, 24, 32, 48];
 /// Default distant terrain disk cache limit, in MiB (`lod::bake::DEFAULT_LIMIT`).
 pub const LOD_DISK_CACHE_DEFAULT_MIB: u32 = 512;
 /// Sentinel value for `lod_disk_cache_mib` meaning no eviction limit.
@@ -1068,6 +1067,12 @@ pub struct Graphics {
     pub dither_cutout_mips: bool,
     /// Sections past this many chunks mesh with less detail ([`SIMPLE_DISTANT_STEPS`]); 0 is off.
     pub simple_distant_chunks: u32,
+    /// Signs, banners and item frames past this many blocks draw with less detail
+    /// ([`SIMPLE_DECORATION_STEPS`]); 0 is off.
+    pub simple_distant_decorations: u32,
+    /// Mobs past this many blocks are posed less often and drawn without armour and held items
+    /// ([`SIMPLE_DISTANT_MOBS_STEPS`]); 0 is off.
+    pub simple_distant_mobs: u32,
     pub present_mode: PresentMode,
     pub pacing: Pacing,
     /// Chunk worker threads; 0 uses every core but one. Applies at the next start.
@@ -1150,6 +1155,8 @@ pub struct Graphics {
     pub watchdog_api: Option<GraphicsApi>,
     /// Graphics driver on which [`Graphics::watchdog_api`] settled (`watchdogDriver`).
     pub watchdog_driver: Option<String>,
+    /// Exact backend and driver fingerprints deferred by Auto after consecutive losses.
+    pub lost_drivers: Vec<String>,
     /// Translucent quads in vertex buffers of their own (`gfx`'s translucent arena), so their
     /// back-to-front draws go out in a few calls, for a little more video memory. On by
     /// default (Translucent Batching, Advanced graphics); read when a renderer is made (start,
@@ -1195,6 +1202,8 @@ impl Default for Graphics {
             animated_textures: true,
             dither_cutout_mips: false,
             simple_distant_chunks: 0,
+            simple_distant_decorations: 0,
+            simple_distant_mobs: 0,
             present_mode: PresentMode::Auto,
             pacing: Pacing::Efficient,
             workers: 0,
@@ -1226,6 +1235,7 @@ impl Default for Graphics {
             terrain_pipeline: TerrainPipelineMode::Auto,
             watchdog_api: None,
             watchdog_driver: None,
+            lost_drivers: Vec::new(),
             translucent_batching: true,
             shader_pack: String::new(),
         }
@@ -1276,10 +1286,14 @@ impl Graphics {
         }
         true
     }
-    /// The graphics API to start the renderer with: any active watchdog step-down hold
-    /// ([`Graphics::watchdog_api`]), else the player's configured [`Graphics::api`].
+    /// The graphics API to start the renderer with. A watchdog step-down hold applies while the
+    /// player leaves the API on Auto. An explicit [`Graphics::api`] choice always wins.
     pub fn effective_api(&self) -> GraphicsApi {
-        self.watchdog_api.unwrap_or(self.api)
+        if self.api == GraphicsApi::Auto {
+            self.watchdog_api.unwrap_or(self.api)
+        } else {
+            self.api
+        }
     }
     pub fn parse(text: &str) -> Self {
         let mut g = Self::default();
@@ -1358,6 +1372,18 @@ impl Graphics {
                         g.simple_distant_chunks = chunks;
                     }
                 }
+                "simpleDistantDecorations" => {
+                    let blocks = number(g.simple_distant_decorations);
+                    if SIMPLE_DECORATION_STEPS.contains(&blocks) {
+                        g.simple_distant_decorations = blocks;
+                    }
+                }
+                "simpleDistantMobs" => {
+                    let blocks = number(g.simple_distant_mobs);
+                    if SIMPLE_DISTANT_MOBS_STEPS.contains(&blocks) {
+                        g.simple_distant_mobs = blocks;
+                    }
+                }
                 "presentMode" => g.present_mode = PresentMode::parse(value),
                 "framePacing" => {
                     g.pacing = if value == "precise" {
@@ -1406,6 +1432,7 @@ impl Graphics {
                 "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default(),
                 "terrainPipeline" => g.terrain_pipeline = TerrainPipelineMode::parse(value),
                 "watchdogApi" => g.watchdog_api = GraphicsApi::from_name(value),
+                "lostDriver" => g.lost_drivers.push(value.to_owned()),
                 "watchdogDriver" => g.watchdog_driver = Some(value.to_owned()),
                 "pickedShaderPack" => g.shader_pack = value.to_owned(),
                 "overlay" => {
@@ -1445,7 +1472,7 @@ impl Graphics {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantDecorations:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1473,6 +1500,8 @@ impl Graphics {
             bool_text(self.animated_textures),
             bool_text(self.dither_cutout_mips),
             self.simple_distant_chunks,
+            self.simple_distant_decorations,
+            self.simple_distant_mobs,
             self.present_mode.name(),
             match self.pacing {
                 Pacing::Efficient => "efficient",
@@ -1515,6 +1544,9 @@ impl Graphics {
         if let Some(driver) = &self.safe_start {
             text += &format!("safeStart:{driver}\n");
         }
+        for driver in &self.lost_drivers {
+            text += &format!("lostDriver:{driver}\n");
+        }
         if let Some(api) = self.watchdog_api {
             text += &format!("watchdogApi:{}\n", api.name());
         }
@@ -1535,7 +1567,7 @@ impl Graphics {
     }
     pub fn try_save(&self, dir: &Path) -> std::io::Result<()> {
         crate::lod::bake::set_client_limit(lod_disk_cache_limit_bytes(self.lod_disk_cache_mib));
-        fs::write(dir.join(FILE), self.serialize())
+        horizon_core::settings_file::write(&dir.join(FILE), &self.serialize())
     }
     /// Paper white, in nits: the player's, or on Auto the desktop's SDR white as the
     /// system `reported` it for the renderer's display, else 203 (BT.2408's reference white).
@@ -1770,7 +1802,7 @@ mod tests {
         let choices = GraphicsApi::choices();
         if cfg!(windows) {
             assert_eq!(choices, GraphicsApi::ALL);
-        } else if cfg!(target_os = "macos") {
+        } else if cfg!(target_vendor = "apple") {
             assert_eq!(choices, [GraphicsApi::Auto]);
         } else {
             assert_eq!(
@@ -1891,6 +1923,8 @@ mod tests {
             animated_textures: false,
             dither_cutout_mips: true,
             simple_distant_chunks: 48,
+            simple_distant_decorations: 16,
+            simple_distant_mobs: 32,
             present_mode: PresentMode::Mailbox,
             pacing: Pacing::Precise,
             workers: 6,
@@ -1923,6 +1957,7 @@ mod tests {
             api: GraphicsApi::Dx12,
             terrain_pipeline: TerrainPipelineMode::Flat,
             watchdog_api: Some(GraphicsApi::OpenGl),
+            lost_drivers: vec!["Vulkan 10de:25a9 NVIDIA GPU".into(), "Gl gpu".into()],
             watchdog_driver: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             translucent_batching: false,
             shader_pack: "Golden Hour".into(),

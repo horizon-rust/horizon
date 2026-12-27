@@ -15,11 +15,11 @@ use super::{
         NoiseBasedAquifer, RegistryAquiferBlockStates,
     },
     biome::BiomeId,
-    biome_chunk::{BiomeChunk, BiomeRegionError, BlockBiomeChunk, bake_block_biomes},
+    biome_chunk::{BiomeChunk, BiomeRegionError, BlockBiomeChunk, bake_biome_columns},
     biome_chunks::BiomeChunks,
     biome_source::{BiomeSourceCatalog, ResolvedBiomeSource, regions::RegionLayout},
     biome_temperature::{BiomeTemperature, BiomeTemperatureSettings, Precipitation},
-    carver::{CarverCatalog, WorldCarver, generate_carving_mask_seeded},
+    carver::{CarverCatalog, CarverPaths, MaskGenerationError, WorldCarver, carving_mask},
     carving::{CarvingBlocks, apply_carving_mask_shared},
     climate::{ClimateSampler, decode_parameter, quantize},
     decode_noise,
@@ -278,6 +278,8 @@ pub struct ProtoChunk {
     pub terrain: TerrainChunk<'static, GenBlockStates>,
     biomes: Arc<BiomeChunk<BiomeId>>,
     baked_biomes: Arc<BlockBiomeChunk<BiomeId>>,
+    /// Whether `biomes` changed after `baked_biomes` was worked out from them.
+    biomes_replaced: bool,
     data: Arc<GeneratorData>,
     decorated: bool,
     /// Block-entity data placed by structures and template features, in
@@ -521,9 +523,16 @@ impl ProtoChunk {
             replacement.set_section(index, values);
         }
         self.biomes = Arc::new(replacement);
+        self.biomes_replaced = true;
     }
     pub fn baked_biomes(&self) -> &BlockBiomeChunk<BiomeId> {
         &self.baked_biomes
+    }
+    /// [`Self::baked_biomes`], unless the quart biomes were replaced since or this chunk stands
+    /// in for an alias of itself: the zoom's answers belong to the place they were baked at.
+    pub(super) fn current_block_biomes(&self) -> Option<Arc<BlockBiomeChunk<BiomeId>>> {
+        (!self.biomes_replaced && self.baked_biomes.position() == self.biomes.position())
+            .then(|| self.baked_biomes.clone())
     }
     pub fn data(&self) -> &Arc<GeneratorData> {
         &self.data
@@ -709,7 +718,8 @@ struct Recipe {
     dimension: Option<String>,
 }
 /// Carver origins whose biome is kept.
-const CARVER_CACHE_LIMIT: usize = 65536;
+/// Origin chunks. A chunk reads 289, its neighbours almost the same ones.
+const CARVER_CACHE_LIMIT: usize = 4096;
 /// What a generator's shared caches hold ([`OverworldGenerator::cache_census`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CacheCensus {
@@ -773,6 +783,8 @@ impl ChunkWork {
     }
 }
 
+/// Origin chunks a worker keeps for itself, to read them without a lock.
+const WORKER_CARVER_LIMIT: usize = 1024;
 const CACHE_SHARDS: usize = 64;
 /// ~33 KB a chunk in To The Max; misses only resample.
 const LATTICE_CACHE_LIMIT: usize = 1024;
@@ -839,7 +851,9 @@ impl BiomeCache {
 }
 
 type LatticeCache = PositionCache<Arc<Vec<LatticeSamples>>, LATTICE_CACHE_LIMIT>;
-type CarverCache = PositionCache<BiomeId, CARVER_CACHE_LIMIT>;
+/// The carver walks from an origin chunk, None when no carver starts there.
+type OriginPaths = Option<Arc<CarverPaths>>;
+type CarverCache = PositionCache<OriginPaths, CARVER_CACHE_LIMIT>;
 
 struct PositionCache<V, const LIMIT: usize>(Box<[CachePadded<RwLock<FxHashMap<(i32, i32), V>>>]>);
 impl<V: Clone, const LIMIT: usize> PositionCache<V, LIMIT> {
@@ -1347,18 +1361,46 @@ where
         self.biome_cache.insert((pos.x, pos.z), chunk.clone());
         Ok(Some(chunk))
     }
-    fn carver_biome(&self, worker: &mut WorkerState, origin: ChunkPos) -> Result<BiomeId, String> {
+    /// The walks of the carvers that start in `origin`, for every chunk around it.
+    fn carver_paths(
+        &self,
+        worker: &mut WorkerState,
+        origin: ChunkPos,
+    ) -> Result<OriginPaths, MaskGenerationError<String>> {
         let key = (origin.x, origin.z);
-        if let Some(id) = worker.carver_biomes.get(&key) {
-            return Ok(*id);
+        if let Some(paths) = worker.carver_paths.get(&key) {
+            return Ok(paths.clone());
         }
-        if worker.carver_biomes.len() >= 4096 {
-            worker.carver_biomes.clear();
+        if worker.carver_paths.len() >= WORKER_CARVER_LIMIT {
+            worker.carver_paths.clear();
         }
-        if let Some(id) = self.carver_cache.get(&key) {
-            worker.carver_biomes.insert(key, id);
-            return Ok(id);
+        if let Some(paths) = self.carver_cache.get(&key) {
+            worker.carver_paths.insert(key, paths.clone());
+            return Ok(paths);
         }
+        let biome = self
+            .carver_biome(worker, origin)
+            .map_err(MaskGenerationError::Source)?;
+        let seeded = match &self.coordinate_map {
+            Some(map) => {
+                let [x, z] = map.seed_chunk(origin.x, origin.z);
+                ChunkPos::new(x, z)
+            }
+            None => origin,
+        };
+        let paths = CarverPaths::from_origin(
+            self.seed,
+            self.generation(),
+            origin,
+            seeded,
+            &self.data.biome_carvers[biome.0 as usize],
+        )?
+        .map(Arc::new);
+        self.carver_cache.insert(key, paths.clone());
+        worker.carver_paths.insert(key, paths.clone());
+        Ok(paths)
+    }
+    fn carver_biome(&self, worker: &mut WorkerState, origin: ChunkPos) -> Result<BiomeId, String> {
         let mut resolver = self.source.resolver(
             &self.climate,
             self.router.get(RouterField::Erosion).as_ref(),
@@ -1371,10 +1413,7 @@ where
         let name = resolver
             .sample(&mut worker.carver_context, quart)
             .map_err(|e| e.to_string())?;
-        let id = self.data.biome_id(name).ok_or_else(|| name.to_owned())?;
-        self.carver_cache.insert(key, id);
-        worker.carver_biomes.insert(key, id);
-        Ok(id)
+        self.data.biome_id(name).ok_or_else(|| name.to_owned())
     }
     fn generate(
         &self,
@@ -1436,6 +1475,8 @@ where
         pos: ChunkPos,
         context: &mut SamplerContext,
     ) -> Result<ProtoChunk, GeneratorError> {
+        // Taken before anything can panic: the worker outlives a failed job.
+        let unfilled = std::mem::take(&mut worker.unfilled);
         let data = &self.data;
         let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
         let mut clock = std::time::Instant::now();
@@ -1462,26 +1503,22 @@ where
                 Some(chunk) => chunk,
                 None => self.biome_chunk(worker, around(i as i32))?,
             };
-            let mut section = 0;
             let mut last = None;
-            while let Some(biomes) = chunk.section(section) {
-                for &id in biomes {
-                    if last == Some(id) {
-                        continue;
-                    }
-                    last = Some(id);
-                    let word = id.0 as usize / 64;
-                    if let Some(bits) = seen.get_mut(word) {
-                        *bits |= 1 << (id.0 % 64);
-                    } else {
-                        let spill_word = word - seen.len();
-                        if seen_spill.len() <= spill_word {
-                            seen_spill.resize(spill_word + 1, 0);
-                        }
-                        seen_spill[spill_word] |= 1 << (id.0 % 64);
-                    }
+            for &id in chunk.distinct_sections().iter().flatten() {
+                if last == Some(id) {
+                    continue;
                 }
-                section += 1;
+                last = Some(id);
+                let word = id.0 as usize / 64;
+                if let Some(bits) = seen.get_mut(word) {
+                    *bits |= 1 << (id.0 % 64);
+                } else {
+                    let spill_word = word - seen.len();
+                    if seen_spill.len() <= spill_word {
+                        seen_spill.resize(spill_word + 1, 0);
+                    }
+                    seen_spill[spill_word] |= 1 << (id.0 % 64);
+                }
             }
             neighbors_opt[i] = Some(chunk);
         }
@@ -1501,12 +1538,15 @@ where
             self.zoom,
         )
         .map_err(stage("biomes"))?;
-        let baked_biomes = bake_block_biomes(
+        let baked_biomes = bake_biome_columns(
             pos,
             self.settings.level_min_y,
             self.settings.level_height,
             obfuscate_seed(self.seed),
-            |quart| biomes.noise_biome(quart).unwrap_or(BiomeId(0)),
+            |[x, z], bottom, count, out| match biomes.chunk(ChunkPos::new(x >> 2, z >> 2)) {
+                Some(chunk) => chunk.extend_column([x, z], bottom, count, out),
+                None => out.extend((0..count).map(|_| BiomeId(0))),
+            },
         )
         .map_err(stage("biomes"))?;
         let baked_biomes = Arc::new(baked_biomes);
@@ -1554,32 +1594,37 @@ where
             _ => (Vec::new(), Starts::default(), Vec::new()),
         };
         // `FlatLevelSource.buildTerrain`: the layers, and nothing else (no noise, surface or carvers).
-        if let Some(flat) = &self.flat {
-            for (i, &state) in flat.states.iter().enumerate() {
-                let y = flat.min_y + i as i32;
-                if y >= self.settings.level_min_y + self.settings.level_height {
-                    break;
-                }
-                if flat.null[i] || data.states.get(state).is_air() {
-                    continue;
-                }
-                for z in 0..16 {
-                    for x in 0..16 {
-                        chunk
-                            .set_block_raw(
-                                pos.x.wrapping_shl(4) + x,
-                                y,
-                                pos.z.wrapping_shl(4) + z,
-                                state,
-                            )
-                            .map_err(stage("flat"))?;
+        // A saved chunk replaces every block: nothing is filled, carved or surfaced under it.
+        // A mod's terrain stages run as they always did.
+        let unfilled = unfilled && self.mod_terrain.is_none();
+        if self.flat.is_some() || unfilled {
+            if let Some(flat) = self.flat.as_ref().filter(|_| !unfilled) {
+                for (i, &state) in flat.states.iter().enumerate() {
+                    let y = flat.min_y + i as i32;
+                    if y >= self.settings.level_min_y + self.settings.level_height {
+                        break;
+                    }
+                    if flat.null[i] || data.states.get(state).is_air() {
+                        continue;
+                    }
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            chunk
+                                .set_block_raw(
+                                    pos.x.wrapping_shl(4) + x,
+                                    y,
+                                    pos.z.wrapping_shl(4) + z,
+                                    state,
+                                )
+                                .map_err(stage("flat"))?;
+                        }
                     }
                 }
+                // As for the noise fill below: vanilla's terrain post-step
+                // (ChunkStatusTasks.buildTerrain) primes the final maps and copies
+                // WORLD_SURFACE/OCEAN_FLOOR onto the `*_WG` ones, freezing them over the
+                // finished layers for decoration.
             }
-            // As for the noise fill below: vanilla's terrain post-step
-            // (ChunkStatusTasks.buildTerrain) primes the final maps and copies
-            // WORLD_SURFACE/OCEAN_FLOOR onto the `*_WG` ones, freezing them over the
-            // finished layers for decoration.
             chunk
                 .prime_heightmaps(&[
                     HeightmapType::MotionBlocking,
@@ -1596,6 +1641,7 @@ where
                 terrain: chunk,
                 biomes: center,
                 baked_biomes: baked_biomes.clone(),
+                biomes_replaced: false,
                 data: data.clone(),
                 decorated: false,
                 block_entities: Vec::new(),
@@ -1652,7 +1698,7 @@ where
         worker.timings.noise += lap(&mut clock);
         let mut aquifer: Box<dyn TerrainAquifer> = match &self.aquifer {
             Some(samplers) => Box::new(
-                NoiseBasedAquifer::new(
+                NoiseBasedAquifer::sharing(
                     AquiferSamplers::new(samplers.clone()),
                     self.picker,
                     self.root
@@ -1661,10 +1707,10 @@ where
                     RegistryAquiferBlockStates::new(data.registry).map_err(stage("aquifer"))?,
                     volume,
                     context,
+                    shares_surfaces.then(|| self.surface_levels.clone()),
                 )
                 .map_err(stage("aquifer"))?
-                .for_terrain()
-                .share_surfaces(shares_surfaces.then(|| self.surface_levels.clone())),
+                .for_terrain(),
             ),
             None => Box::new(DisabledAquifer::new(
                 self.picker,
@@ -1698,31 +1744,15 @@ where
             .mod_terrain
             .as_ref()
             .is_some_and(|terrain| terrain.owns(pos));
-        let seed_chunk = |origin: ChunkPos| match &self.coordinate_map {
-            Some(map) => {
-                let [x, z] = map.seed_chunk(origin.x, origin.z);
-                ChunkPos::new(x, z)
-            }
-            None => origin,
-        };
         if !mod_owned && !self.identity_end_surface(pos) {
             // Vanilla 26.4 `buildTerrain`: the carving mask is generated
             // before `ChunkTerrainBuilder.fillChunk`'s fused per-column
             // fill, surface and carving. A mod's own terrain (and the End
             // identity shortcut) keeps the separate stages below.
             worker.timings.noise += lap(&mut clock);
-            let carvers = &data.biome_carvers;
-            let mask = generate_carving_mask_seeded(
-                self.seed,
-                pos,
-                generation,
-                false,
-                |origin| {
-                    self.carver_biome(worker, origin)
-                        .map(|id| carvers[id.0 as usize].as_slice())
-                },
-                &seed_chunk,
-            )
+            let mask = carving_mask(pos, generation, false, |origin| {
+                self.carver_paths(worker, origin)
+            })
             .map_err(stage("carvers"))?;
             worker.timings.carvers += lap(&mut clock);
             worker
@@ -1732,6 +1762,17 @@ where
                 .registry
                 .default_state("minecraft:water")
                 .ok_or_else(|| stage("surface")("missing minecraft:water"))?;
+            // The sky bound holds without world fields and in unmapped columns.
+            let rows = match (self.router.sky(), aquifer.air_above_y()) {
+                (Some((bound, cell)), Some(limit))
+                    if shares_surfaces && self.coordinate_map.is_none() =>
+                {
+                    context
+                        .rows_below_sky(bound, cell, volume, limit)
+                        .map_err(stage("noise"))?
+                }
+                _ => height as usize,
+            };
             build_terrain_fused(
                 &mut chunk,
                 &self.rule,
@@ -1750,6 +1791,7 @@ where
                     },
                     preliminary_surface: self.preliminary.clone(),
                     density_context: context,
+                    rows,
                 },
                 &self.extensions,
                 water_block,
@@ -1817,22 +1859,13 @@ where
                 .map_err(stage("surface"))?;
             }
             worker.timings.surface += lap(&mut clock);
-            let carvers = &data.biome_carvers;
             let carves = stages.is_none_or(|stages| stages.carvers);
-            let mask = generate_carving_mask_seeded(
-                self.seed,
-                pos,
-                generation,
-                false,
-                |origin| {
-                    if !carves {
-                        return Ok(&[][..]);
-                    }
-                    self.carver_biome(worker, origin)
-                        .map(|id| carvers[id.0 as usize].as_slice())
-                },
-                &seed_chunk,
-            )
+            let mask = carving_mask(pos, generation, false, |origin| {
+                if !carves {
+                    return Ok(None);
+                }
+                self.carver_paths(worker, origin)
+            })
             .map_err(stage("carvers"))?;
             worker.timings.carvers += lap(&mut clock);
             if !mask.is_empty() {
@@ -1889,6 +1922,7 @@ where
             terrain: chunk,
             biomes: center,
             baked_biomes,
+            biomes_replaced: false,
             data: data.clone(),
             decorated: false,
             block_entities,
@@ -2608,6 +2642,8 @@ pub struct StageTimings {
 /// Worker-owned mutable caches. Biome temperature caches mirror vanilla's
 /// thread-local caches and never change results.
 pub(super) struct WorkerState {
+    /// Set for [`GeneratorWorker::resume_proto`].
+    unfilled: bool,
     pub(super) temperatures: Vec<BiomeTemperature>,
     terrain_context: SamplerContext,
     biome_context: SamplerContext,
@@ -2618,7 +2654,7 @@ pub(super) struct WorkerState {
     climate_buffers: [Vec<f32>; 6],
     /// Seed/dimension-bound lookups avoid the shared mutex for overlapping
     /// carver neighborhoods. Bounded independently of the shared cache.
-    carver_biomes: FxHashMap<(i32, i32), BiomeId>,
+    carver_paths: FxHashMap<(i32, i32), OriginPaths>,
     /// Noise biomes asked one at a time by structure placement checks
     /// (`StartContext::noise_biome`): several structures test the same
     /// quarts, column checks whole columns, and each is a full climate sample.
@@ -2639,8 +2675,6 @@ pub(super) struct WorkerState {
     /// Empty stand-in chunks recycled across decorated chunks so decoration
     /// does not allocate 9 throwaway `TerrainChunk`s per chunk.
     pub(super) decor_standins: Vec<TerrainChunk<'static, GenBlockStates>>,
-    /// Uniform-biome section cache recycled across decorated chunks.
-    pub(super) decor_uniform_biomes: Vec<u32>,
 }
 /// `Mob.finalizeSpawn(level, difficulty, STRUCTURE, null)` of the entities a
 /// structure places with finalizeEntities, run by the game, which owns mobs.
@@ -2754,6 +2788,7 @@ trait SeededPipeline: Send + Sync {
         pieces: &[serde_json::Value],
     ) -> Result<(), String>;
     fn forget_structure_starts(&self);
+    fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool);
     fn ring_positions(
         &self,
         worker: &mut WorkerState,
@@ -2836,8 +2871,7 @@ where
                 decoration.decorate(
                     &self.data,
                     self.seed,
-                    self.feature_seed_salt
-                        .load(std::sync::atomic::Ordering::Relaxed),
+                    self.feature_seed_salt(),
                     self.dimension.as_deref(),
                     self.generation(),
                     worker,
@@ -2892,10 +2926,7 @@ where
             self.router.get(RouterField::Erosion).as_ref(),
         );
         let mut context = SamplerContext::cached();
-        let feature_seed = self.seed
-            ^ self
-                .feature_seed_salt
-                .load(std::sync::atomic::Ordering::Relaxed);
+        let feature_seed = self.seed ^ self.feature_seed_salt();
         decoration.origins(feature_seed, chunk, |position| {
             let quart = [position[0] >> 2, position[1] >> 2, position[2] >> 2];
             resolver.sample(&mut context, quart).ok() == Some("minecraft:small_end_islands")
@@ -2928,9 +2959,7 @@ where
             recipe.coordinate_map.clone(),
             recipe.dimension.as_deref(),
         );
-        let salt = self
-            .feature_seed_salt
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let salt = self.feature_seed_salt();
         Some(built.map(|generator| {
             let generator = match &recipe.dimension {
                 Some(dimension) => generator.with_chunk_shaper(dimension, seed),
@@ -3070,6 +3099,11 @@ where
     fn forget_structure_starts(&self) {
         if let Some(structures) = &self.structures {
             structures.forget_starts();
+        }
+    }
+    fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        if let Some(structures) = &self.structures {
+            structures.forget_starts_of(which);
         }
     }
     #[cfg(test)]
@@ -3902,6 +3936,10 @@ impl OverworldGenerator {
     pub fn forget_structure_starts(&self) {
         self.pipeline.forget_structure_starts();
     }
+    /// [`Self::forget_structure_starts`] for the chunks `which` names.
+    pub fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        self.pipeline.forget_structure_starts_of(which);
+    }
     /// The chunks an older version generated, which new chunks blend with
     /// (`Blender.of`); set once, before chunks are generated.
     pub fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>) {
@@ -4213,6 +4251,7 @@ impl OverworldGenerator {
         GeneratorWorker {
             pipeline: self.pipeline.clone(),
             state: WorkerState {
+                unfilled: false,
                 temperatures: data
                     .temperatures
                     .iter()
@@ -4224,7 +4263,7 @@ impl OverworldGenerator {
                 column_context: SamplerContext::cached(),
                 column_density: Vec::new(),
                 climate_buffers: Default::default(),
-                carver_biomes: FxHashMap::default(),
+                carver_paths: FxHashMap::default(),
                 structure_biomes: FxHashMap::default(),
                 timings: StageTimings::default(),
                 structures_only: false,
@@ -4234,7 +4273,6 @@ impl OverworldGenerator {
                 surface_rule: None,
                 uniform_biomes: UniformSurfaceBiomes::empty(),
                 decor_standins: Vec::new(),
-                decor_uniform_biomes: Vec::new(),
             },
         }
     }
@@ -4284,6 +4322,12 @@ impl GeneratorWorker {
         });
         self.state.timings.chunks += 1;
         result
+    }
+    /// [`Self::generate_proto`] for a chunk a saved record is about to overwrite: biomes and
+    /// structure starts and references, with the terrain left air.
+    pub fn resume_proto(&mut self, pos: ChunkPos) -> Result<ProtoChunk, GeneratorError> {
+        self.state.unfilled = true;
+        self.generate_proto(pos)
     }
     /// Noise/aquifer surface and its material rule, without chunks, structures or features.
     pub fn surface_sample(&mut self, x: i32, z: i32) -> Option<SurfaceSample> {
@@ -4492,13 +4536,12 @@ impl GeneratorWorker {
         }
         state.column_density = Vec::new();
         state.climate_buffers = Default::default();
-        state.carver_biomes = FxHashMap::default();
+        state.carver_paths = FxHashMap::default();
         state.structure_biomes = FxHashMap::default();
         state.heights = FxHashMap::default();
         state.surface_rule = None;
         state.uniform_biomes = UniformSurfaceBiomes::empty();
         state.decor_standins = Vec::new();
-        state.decor_uniform_biomes = Vec::new();
         super::terrain::release_scratch();
         super::material_condition::release_density_scratch();
         super::material_stage::release_scratch();
@@ -4596,6 +4639,27 @@ mod tests {
         )]);
         let none = WorldgenOverrides::default();
         assert!(build_tags(&broken, &none, "biome_tags", &mut dropped, known).is_err());
+    }
+    /// A pack's filter may hide a tag another one names: that one is dropped, and the world loads.
+    #[test]
+    fn a_tag_naming_one_a_pack_hides_is_dropped() {
+        let raw = BTreeMap::from([
+            ("c:stones".to_owned(), r#"{"values":["a"]}"#.to_owned()),
+            (
+                "p:uses".to_owned(),
+                r##"{"values":["#c:stones"]}"##.to_owned(),
+            ),
+            ("p:own".to_owned(), r#"{"values":["a"]}"#.to_owned()),
+        ]);
+        let meta = serde_json::json!({"filter": {"block": [{"namespace": "c"}]}});
+        let filter = crate::pack_filter::PackFilter::from_meta("file/p", &meta).unwrap();
+        let mut ov = WorldgenOverrides::default();
+        ov.hide_mod_terrain(&filter, "block_tags", raw.keys());
+        let mut dropped = Vec::new();
+        let raw = ov.apply("block_tags", raw);
+        let tags = build_tags(&raw, &ov, "block_tags", &mut dropped, |_| true).unwrap();
+        assert_eq!(tags.keys().collect::<Vec<_>>(), ["p:own"]);
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
     }
     #[test]
     fn malformed_pack_block_tag_layers_are_skipped_without_clearing_valid_ones() {
@@ -4996,6 +5060,13 @@ mod tests {
         )
         .unwrap()
         .worker();
+        // Packed as saves are, which drops the order the blocks joined the palette in.
+        let saved = |terrain: &TerrainChunk<'_, _>, section| {
+            let tag = terrain.section(section).unwrap().to_nbt().unwrap();
+            crate::chunk::PalettedContainer::from_nbt(&tag, 4096, 4)
+                .unwrap()
+                .to_nbt()
+        };
         assert!(pipeline.identity_end_surface(ChunkPos::new(0, 0)));
         for pos in [
             ChunkPos::new(0, 0),
@@ -5016,8 +5087,8 @@ mod tests {
             );
             for section in 0..actual.terrain.height() as usize / 16 {
                 assert_eq!(
-                    actual.terrain.section(section).unwrap().to_nbt().unwrap(),
-                    expected.terrain.section(section).unwrap().to_nbt().unwrap()
+                    saved(&actual.terrain, section),
+                    saved(&expected.terrain, section)
                 );
             }
             for kind in HeightmapType::ALL {
@@ -5410,19 +5481,24 @@ mod tests {
         let mut first = generator.worker();
         let mut second = generator.worker();
         let pos = ChunkPos::new(0, 0);
+        let origins = |worker: &GeneratorWorker| {
+            let mut origins: Vec<_> = worker.state.carver_paths.keys().copied().collect();
+            origins.sort_unstable();
+            origins
+        };
         let before = first.generate_proto(pos).unwrap();
-        assert!(!first.state.carver_biomes.is_empty());
-        assert!(second.state.carver_biomes.is_empty());
+        assert!(!first.state.carver_paths.is_empty());
+        assert!(second.state.carver_paths.is_empty());
         second.generate_proto(pos).unwrap();
-        assert_eq!(first.state.carver_biomes, second.state.carver_biomes);
-        let expected = first.state.carver_biomes.clone();
-        first.state.carver_biomes.clear();
+        assert_eq!(origins(&first), origins(&second));
+        let expected = origins(&first);
+        first.state.carver_paths.clear();
         // Fill unrelated origins to force eviction on the next local miss.
-        for x in 0..4096 {
-            first.state.carver_biomes.insert((x, 100_000), BiomeId(0));
+        for x in 0..WORKER_CARVER_LIMIT as i32 {
+            first.state.carver_paths.insert((x, 100_000), None);
         }
         let after = first.generate_proto(pos).unwrap();
-        assert_eq!(first.state.carver_biomes, expected);
+        assert_eq!(origins(&first), expected);
         for y in -64..320 {
             for z in 0..16 {
                 for x in 0..16 {
@@ -5436,10 +5512,10 @@ mod tests {
                 .unwrap()
                 .worker()
                 .state
-                .carver_biomes
+                .carver_paths
                 .is_empty()
         );
-        assert_eq!(second.state.carver_biomes, expected);
+        assert_eq!(origins(&second), expected);
     }
 
     /// A level whose coordinate map moves every column 4096 blocks along X reads the terrain
@@ -7804,7 +7880,6 @@ mod tests {
                 }
             }
             assert_eq!(reused.state.decor_standins.len(), 9);
-            assert!(!reused.state.decor_uniform_biomes.is_empty());
         }
         // Verify release() drops cached surface-rule, uniform-biome, and
         // decoration scratch state cleanly and subsequent generation still
@@ -7814,7 +7889,6 @@ mod tests {
         assert!(reused.state.surface_rule.is_none());
         assert!(reused.state.uniform_biomes.cells.is_empty());
         assert!(reused.state.decor_standins.is_empty());
-        assert!(reused.state.decor_uniform_biomes.is_empty());
         if let Some(&center) = centers.last() {
             let chunk = reused.generate_proto(center).unwrap();
             assert_proto_snapshot_equal(
@@ -8039,7 +8113,6 @@ mod tests {
         let mut region_a = std::array::from_fn(|i| worker.generate_proto(positions_a[i]).unwrap());
         let _ = worker.decorate(&mut region_a).unwrap();
         assert_eq!(worker.state.decor_standins.len(), 9);
-        assert!(!worker.state.decor_uniform_biomes.is_empty());
 
         // Build a second 3×3 neighborhood at (5, 1) and replace slot 0's terrain
         // with a terrain-stage chunk at the same position but mismatched height
@@ -8096,7 +8169,6 @@ mod tests {
 
         worker.release();
         assert!(worker.state.decor_standins.is_empty());
-        assert!(worker.state.decor_uniform_biomes.is_empty());
     }
 
     #[test]
@@ -8545,16 +8617,17 @@ mod tests {
         let carver_key = (1, 2);
         let carver_shard = shard_of(carver_key, CACHE_SHARDS);
         let carver_bystander = other_shard_key(carver_shard);
-        carver_cache.insert(carver_key, BiomeId(11));
-        carver_cache.insert(carver_bystander, BiomeId(13));
-        assert_eq!(carver_cache.get(&carver_key), Some(BiomeId(11)));
+        let paths = Some(Arc::new(CarverPaths::default()));
+        carver_cache.insert(carver_key, paths.clone());
+        carver_cache.insert(carver_bystander, paths);
+        assert!(matches!(carver_cache.get(&carver_key), Some(Some(_))));
         assert_eq!(carver_cache.len(), 2);
         let carver_cap = (CARVER_CACHE_LIMIT / CACHE_SHARDS).max(1);
         for k in same_shard_keys(carver_shard, carver_cap, 400) {
-            carver_cache.insert(k, BiomeId(21));
+            carver_cache.insert(k, None);
         }
         assert!(carver_cache.get(&carver_key).is_none());
-        assert_eq!(carver_cache.get(&carver_bystander), Some(BiomeId(13)));
+        assert!(matches!(carver_cache.get(&carver_bystander), Some(Some(_))));
         carver_cache.clear();
         assert_eq!(carver_cache.len(), 0);
     }

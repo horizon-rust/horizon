@@ -317,6 +317,9 @@ pub struct Manifest {
     pub fog: Fog,
     /// `[frame] jitter`.
     pub jitter: Jitter,
+    /// `[frame] antialiasing = "engine"`: the player's TAA resolves (and upscales) the picture the last
+    /// `[[post]]` pass draws, at the world's size, before the pack's tonemap (#16126 steps 6-7).
+    pub engine_antialiasing: bool,
     pub options: Vec<PackOption>,
     /// How the settings page lays the options out; the first page is the one it opens on.
     /// Empty: one page with every option.
@@ -586,16 +589,18 @@ pub struct EntityMaterial {
 /// numbered as `EntityInput.kind`: an entity type (0), a block entity's block (1) or an item (2);
 /// 0 when none does, and for every other kind.
 pub fn entity_material(materials: &[EntityMaterial], name: &str, kind: u32) -> u32 {
-    let names = |m: &EntityMaterial| {
+    for m in materials {
         let patterns = match kind {
             0 => &m.entities,
             1 => &m.block_entities,
             2 => &m.items,
-            _ => return false,
+            _ => return 0,
         };
-        patterns.iter().any(|pattern| sprite_matches(pattern, name))
-    };
-    materials.iter().find(|m| names(m)).map_or(0, |m| m.id)
+        if patterns.iter().any(|p| sprite_matches(p, name)) {
+            return m.id;
+        }
+    }
+    0
 }
 
 /// `[[biomes]]`: `frame.biome_key` is `key` while the camera is in one of the biomes the entry
@@ -990,6 +995,7 @@ struct RawFrame {
     primaries: Option<String>,
     fog: Option<String>,
     jitter: Option<RawJitter>,
+    antialiasing: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1244,6 +1250,17 @@ impl Manifest {
             Some(RawJitter::On(true)) => Jitter::On,
             Some(RawJitter::While(id)) => Jitter::While(id.clone()),
         };
+        let engine_antialiasing = match raw.frame.as_ref().and_then(|f| f.antialiasing.as_deref()) {
+            None => false,
+            Some("engine") => true,
+            Some(a) => return Err(err(format!("frame.antialiasing {a:?}: engine, or no key"))),
+        };
+        if engine_antialiasing && raw.post.is_empty() {
+            return Err(err(
+                "frame.antialiasing needs [[post]]: without it Horizon resolves the world already"
+                    .into(),
+            ));
+        }
         let id_ok = (1..=64).contains(&raw.id.len())
             && raw
                 .id
@@ -2158,6 +2175,7 @@ impl Manifest {
             translucent_surface,
             fog,
             jitter,
+            engine_antialiasing,
             options,
             pages,
             tags: raw.tags,

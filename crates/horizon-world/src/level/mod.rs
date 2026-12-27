@@ -276,27 +276,25 @@ pub fn vanilla_sea_level(level: LevelKey) -> i32 {
 static SEA_LEVELS: std::sync::LazyLock<RwLock<HashMap<LevelKey, i32>>> =
     std::sync::LazyLock::new(Default::default);
 
+fn sea_levels_mut() -> std::sync::RwLockWriteGuard<'static, HashMap<LevelKey, i32>> {
+    SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Replaces every registered sea level, as a world opens.
 pub fn set_sea_levels(levels: Vec<(LevelKey, i32)>) {
-    *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()) = levels.into_iter().collect();
+    *sea_levels_mut() = levels.into_iter().collect();
 }
 
 /// Registers one level's sea level: its generator's, or the one a server sent
 /// (`CommonPlayerSpawnInfo.seaLevel`).
 pub fn register_sea_level(level: LevelKey, sea_level: i32) {
-    SEA_LEVELS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(level, sea_level);
+    sea_levels_mut().insert(level, sea_level);
 }
 
 /// Removes one level's registered sea level, as a runtime level is unpublished: a later
 /// open of the same id must not inherit the previous generator's sea level.
 pub fn remove_sea_level(level: LevelKey) {
-    SEA_LEVELS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&level);
+    sea_levels_mut().remove(&level);
 }
 
 /// The sea level a mod's level was registered with, if it has one.
@@ -394,6 +392,9 @@ pub enum LevelEvent {
         pos: BlockPos,
         tag: horizon_core::nbt::Tag,
     },
+    /// A placed template's sign with `allow_op_features`: the caller resolves
+    /// its text (`SignBlockEntity.resolveLines`).
+    OperatorSignText { pos: BlockPos },
     /// `Block.dropResources(state, level, pos)`: the caller evaluates the
     /// block's loot table (no tool, no breaker) and pops the items.
     DropResources { pos: BlockPos, state: BlockStateId },
@@ -1262,6 +1263,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     ) -> bool {
         vanilla
     }
+    /// Whether [`Self::adjust_signal_source`] has a listener.
+    fn has_signal_source_hook(&self) -> bool {
+        false
+    }
     /// Whether redstone wire connection queries need the level hook.
     fn has_redstone_wire_connection_hook(&self) -> bool {
         false
@@ -1407,6 +1412,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     /// LevelChunk.setBlockState does. The actual state is supplied; an existing
     /// valid same-block instance must survive. Defaults to no additional factory.
     fn ensure_block_entity(&mut self, _pos: BlockPos, _state: BlockStateId) {}
+    /// The block entity of the second half `Block.setPlacedBy` puts beside a placed block (a door's
+    /// upper half), which `LevelChunk.setBlockState` makes as for any `EntityBlock`. The placed
+    /// position's own is made by the caller of the placement.
+    fn ensure_companion_block_entity(&mut self, _pos: BlockPos, _state: BlockStateId) {}
     /// EntityBlock class identity, independent of whether this particular
     /// state's factory creates an instance (e.g. an empty machine cage).
     fn has_native_block_entity(&self, _state: BlockStateId) -> bool {
@@ -2318,6 +2327,9 @@ pub(crate) struct Sim<'a, L: LevelAccess + ?Sized> {
     /// above the build limit during this placement, so vanilla would have
     /// told the placing server player (`sendBuildLimitMessage`).
     pub scaffolding_too_high: bool,
+    /// Where `set_placed_by` is writing the second half of a placed block, whose
+    /// block entity the write makes too (`LevelAccess::ensure_companion_block_entity`).
+    pub(crate) companion: Option<BlockPos>,
 }
 /// A read-only view of a level for the queries that change nothing: `SignalGetter`,
 /// and the block, shape and moving-piston reads its wire connections ask. `Sim`
@@ -2368,6 +2380,7 @@ impl Behaviours {
             signal_ticks: None,
             wire_signal_off: std::cell::Cell::new(false),
             scaffolding_too_high: false,
+            companion: None,
         }
     }
 }
@@ -2388,8 +2401,7 @@ mod dimension_key_tests {
             let lock = SEA_LEVEL_TEST_LOCK
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let previous =
-                std::mem::take(&mut *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()));
+            let previous = std::mem::take(&mut *sea_levels_mut());
             Self {
                 _lock: lock,
                 previous,
@@ -2399,8 +2411,7 @@ mod dimension_key_tests {
 
     impl Drop for SeaLevelTestGuard {
         fn drop(&mut self) {
-            *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()) =
-                std::mem::take(&mut self.previous);
+            *sea_levels_mut() = std::mem::take(&mut self.previous);
         }
     }
 

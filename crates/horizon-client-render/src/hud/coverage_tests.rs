@@ -16,6 +16,7 @@ fn dynamic_texture_repeats_without_glint_after_a_region_write() {
             handle: 1,
             size: [2, 1],
             pixels: [255, 0, 0, 255].repeat(2),
+            sampler: mod_api::DynamicTextureSampler::default(),
         },
         DynamicTextureCommand::UpdateRegion {
             handle: 1,
@@ -46,6 +47,69 @@ fn dynamic_texture_repeats_without_glint_after_a_region_write() {
     let (pixels, _) = gpu.draw(&batch, 0.0, 0.0, false);
     assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
     assert_eq!(&pixels[8..12], &[0, 255, 0, 255]);
+}
+
+#[test]
+fn dynamic_texture_sampler_options_filter_and_clamp() {
+    use dynamic_textures::DynamicTextureCommand;
+    use mod_api::{DynamicTextureAddress, DynamicTextureFilter, DynamicTextureSampler};
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut gpu) = Gpu::new() else {
+        eprintln!("no HUD adapter: skipped");
+        return;
+    };
+    let mut batch = HudBatch::scratch([4, 2]);
+    batch.dynamic_store = Some(Default::default());
+    let commands = [
+        DynamicTextureCommand::Create {
+            handle: 1,
+            size: [2, 1],
+            pixels: vec![255, 0, 0, 255, 0, 255, 0, 255],
+            sampler: DynamicTextureSampler::new(
+                DynamicTextureFilter::Nearest,
+                DynamicTextureAddress::ClampToEdge,
+            ),
+        },
+        DynamicTextureCommand::Create {
+            handle: 2,
+            size: [2, 1],
+            pixels: vec![255, 0, 0, 255, 0, 255, 0, 255],
+            sampler: DynamicTextureSampler::new(
+                DynamicTextureFilter::Linear,
+                DynamicTextureAddress::Repeat,
+            ),
+        },
+    ];
+    let mut uploads = crate::gfx::upload::Uploads::new(&gpu.device);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    batch.dynamic_store.as_ref().unwrap().lock().unwrap().apply(
+        &gpu.device,
+        &mut uploads,
+        &mut encoder,
+        &commands,
+    );
+    uploads.finish(&encoder);
+    gpu.queue.submit([encoder.finish()]);
+    // u = 2.25 clamps to the last texel (green) instead of repeating to the first (red).
+    quad(&mut batch, Blend::DynamicTexture(1), u32::MAX, 0.0, 2.25);
+    // u = 0.5 is halfway between the two texels, so linear filtering blends red and green.
+    quad(&mut batch, Blend::DynamicTexture(2), u32::MAX, 2.0, 0.5);
+    // u = 0.4 with nearest filtering picks the red texel instead of blending with green. Over the
+    // inner half of the other two, as the target is four pixels wide.
+    quad(&mut batch, Blend::DynamicTexture(1), u32::MAX, 1.0, 0.4);
+    gpu.prepare(&batch);
+    let (pixels, _) = gpu.draw(&batch, 0.0, 0.0, false);
+    assert_eq!(&pixels[..4], &[0, 255, 0, 255], "clamp-to-edge");
+    let filtered = &pixels[12..16];
+    assert!(
+        (100..=155).contains(&filtered[0]) && (100..=155).contains(&filtered[1]),
+        "linear filtering blended {filtered:?}"
+    );
+    assert_eq!(
+        &pixels[4..8],
+        &[255, 0, 0, 255],
+        "nearest filtering keeps the red texel"
+    );
 }
 
 #[test]
@@ -159,7 +223,7 @@ impl Gpu {
             pixels,
         );
         let view = atlas.create_view(&Default::default());
-        let hud = HudRenderer::new(
+        let mut hud = HudRenderer::new(
             &device,
             hud_coverage::HUD_FORMAT,
             &view,
@@ -169,6 +233,7 @@ impl Gpu {
             true,
         )
         .unwrap();
+        hud.atlas_texture = Some(atlas);
         Some(Self { device, queue, hud })
     }
 
@@ -306,6 +371,79 @@ fn quad(batch: &mut HudBatch, blend: Blend, color: u32, x: f32, uv: f32) {
         color,
     );
     batch.blend_since(start, blend);
+}
+
+#[test]
+fn rejected_hud_growth_keeps_the_previous_buffer_for_smaller_frames() {
+    use crate::gfx::frame_targets;
+
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut gpu) = Gpu::new() else {
+        return;
+    };
+    let old = gpu.hud.buffer.clone();
+    let capacity = old.size() as usize / std::mem::size_of::<HudVertex>();
+    let mut batch = HudBatch::scratch([4, 2]);
+    quad(&mut batch, Blend::Alpha, rgba(0, 255, 0, 255), 0.0, 0.25);
+    for scaled in [false, true] {
+        frame_targets::begin_frame();
+        frame_targets::NO_ROOM.set(1);
+        let mut grow = || gpu.hud.reserve_vertices(&gpu.device, capacity + 1);
+        let grew = if scaled {
+            frame_targets::in_screenshot(grow)
+        } else {
+            grow()
+        };
+        assert!(!grew);
+        assert_eq!(gpu.hud.buffer, old);
+        frame_targets::begin_frame();
+        gpu.prepare(&batch);
+        let (pixels, _) = gpu.draw(&batch, 0.0, 0.0, true);
+        assert_eq!(&pixels[..4], &[0, 255, 0, 255]);
+    }
+    assert!(gpu.hud.reserve_vertices(&gpu.device, capacity + 1));
+    assert!(gpu.hud.buffer.size() > old.size());
+}
+
+#[test]
+fn rejected_scaled_capture_replays_a_one_shot_atlas_patch_before_retry() {
+    use crate::gfx::frame_targets::finish_frame;
+
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(mut gpu) = Gpu::new() else {
+        return;
+    };
+    let mut batch = HudBatch::scratch([4, 2]);
+    quad(&mut batch, Blend::Alpha, u32::MAX, 0.0, 0.25);
+    batch.patches.push(crate::font::Patch {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        rgba: vec![255, 0, 0, 255],
+    });
+    // Record the patch with the capture, but discard that encoder as on rejection.
+    let mut uploads = crate::gfx::upload::Uploads::new(&gpu.device);
+    let mut capture = gpu.device.create_command_encoder(&Default::default());
+    assert!(gpu.hud.reserve_vertices(&gpu.device, batch.vertices.len()));
+    gpu.hud
+        .prepare(&gpu.device, &mut uploads, &mut capture, &batch, [4, 2]);
+    uploads.finish(&capture);
+    drop(capture);
+    let (presented, replay) = finish_frame(Ok(false), true, &batch.patches);
+    assert!(!presented.unwrap());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    gpu.hud.upload_patches(&mut uploads, &mut encoder, replay);
+    uploads.finish(&encoder);
+    gpu.queue.submit([encoder.finish()]);
+
+    let (presented, replay) = finish_frame(Ok(true), true, &batch.patches);
+    assert!(!presented.unwrap());
+    assert!(replay.is_empty());
+    batch.patches.clear();
+    gpu.prepare(&batch);
+    let (pixels, _) = gpu.draw(&batch, 0.0, 0.0, true);
+    assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
 }
 
 #[test]

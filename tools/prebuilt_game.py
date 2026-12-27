@@ -80,9 +80,12 @@ INPUTS = ROOT / "crates/horizon-mod-package/src/sdk/inputs.json"
 API_ROOTS = ("horizon-mod-api", "horizon-mod-points")
 # The game libraries outside the API closure, in the runtime archive.
 GAME_LIBRARIES = ("horizon_mod_host", "horizon_mod_wasm")
+# The names a mod made for an earlier build has to use in this one, which the launcher writes into its copy.
+MOD_RENAMES = "mod-renames.toml"
 # Source files the folder carries besides compiler outputs.
 CARRIED = {"Cargo.toml": None, IDENTITY: None, LOCK: ROOT / LOCK, TEMPLATE: ROOT / "crates/horizon-client/src" / TEMPLATE,
-           NATIVE_MODS_TEMPLATE: ROOT / "crates/horizon-client/src" / NATIVE_MODS_TEMPLATE}
+           NATIVE_MODS_TEMPLATE: ROOT / "crates/horizon-client/src" / NATIVE_MODS_TEMPLATE,
+           MOD_RENAMES: ROOT / "crates/horizon-mod-vocab" / MOD_RENAMES}
 # What the game's build script asks the `horizon-client` executable's link for (Windows' 8 MB main stack).
 LINK_ARG = "cargo:horizon-executable-link-arg="
 # Native libraries the build scripts point the final link at (the `windows` crates' MinGW import libraries):
@@ -361,7 +364,7 @@ def slices(metadata: dict, copied: dict[str, list[str]], api_route: list[str]) -
                 if package_id in closure or names.get(package_id) in libraries
                 for file in files if dynamic(file) and not file.startswith("host/")]
     api = [file for package_id in closure for file in copied.get(package_id, [])
-           if not dynamic(file) or file.startswith("host/")] + [*API_BUILD_DATA, NATIVE_MODS_TEMPLATE]
+           if not dynamic(file) or file.startswith("host/")] + [*API_BUILD_DATA, NATIVE_MODS_TEMPLATE, MOD_RENAMES]
 
     return {"runtime": sorted(set(runtime)), "api": sorted(set(api))}
 
@@ -560,6 +563,14 @@ def official_link(artifacts: list[dict], target: Path, folder: Path) -> Path:
     return folder
 
 
+def one_unit(manifest: str) -> list[str]:
+    """Cargo's arguments that build every crate as one unit again. The release profile splits the largest crates to build
+    faster and relies on LTO to optimise across the pieces; the SDK's game is built without LTO."""
+    packages = tomllib.loads(manifest)["profile"][PROFILE].get("package", {})
+    return [word for name, settings in packages.items() if "codegen-units" in settings
+            for word in ("--config", f"profile.{PROFILE}.package.{name}.codegen-units=1")]
+
+
 def build(out: Path, server: bool) -> None:
     layout = package_format(ROOT)
     # Resolved here: the staging and build steps run from the staged copy.
@@ -581,7 +592,7 @@ def build(out: Path, server: bool) -> None:
     environment = {key: value for key, value in os.environ.items() if key != "CARGO_ENCODED_RUSTFLAGS"}
     # --timings writes target/prebuilt/cargo-timings/, outside the package; the workflow uploads it on its own.
     common = [*(["--timings"] if os.environ.get(TIMINGS) else []), "--target", host, "--profile", PROFILE,
-              "--message-format", "json-render-diagnostics"]
+              "--message-format", "json-render-diagnostics", *one_unit((staged / "Cargo.toml").read_text(encoding="utf-8"))]
     flags = " ".join([rustflags, *rpath])
     if server:
         # The dedicated server's game is horizon-client's, with no Horizon part (docs/layers.md, "What players get").

@@ -454,7 +454,7 @@ impl Game<'_> {
                 size_answer: None,
             }),
             // FallingBlockEntity.recreateFromPacket: the block state is the data.
-            "minecraft:falling_block" => self.falling.push(FallingBlock {
+            "minecraft:falling_block" => self.falling.push(Box::new(FallingBlock {
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
@@ -476,7 +476,7 @@ impl Game<'_> {
                 damage: Default::default(),
                 saved: None,
                 size_answer: None,
-            }),
+            })),
             "minecraft:trident" => {
                 let mut t = super::trident::ThrownTrident::remote(id, at, yaw, pitch);
                 t.velocity = velocity;
@@ -891,8 +891,11 @@ impl Game<'_> {
         let mut falling = self.falling.lift();
         #[cfg(test)]
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::Falling);
+        let mut air = self.air_moves(&falling).into_iter();
         falling.for_each_mut(|f| {
-            if let Ok(FallStep::Landed(_)) = self.fall_step(f, false, &[]) {
+            if let Some(moved) = air.next().flatten() {
+                moved.apply(f);
+            } else if let Ok(FallStep::Landed(_)) = self.fall_step(f, false, &[]) {
                 // Block.updateEntityMovementAfterFallOn, then getAirDrag 0.98F.
                 let drag = f64::from(0.98_f32);
                 f.velocity = Vec3::new(f.velocity.x * drag, 0.0, f.velocity.z * drag);

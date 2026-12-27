@@ -7,8 +7,12 @@ use std::{
     cell::RefCell,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
+    ops::DerefMut,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    },
 };
 use {
     crate::compression::{Compression, invalid},
@@ -23,6 +27,9 @@ const SECTOR: usize = 4096;
 const ZERO_PAD: [u8; SECTOR] = [0; SECTOR];
 const HEADER: usize = SECTOR * 2;
 const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
+/// The `.mcc` removals one handle tries before it lists its folder to learn
+/// which of them have a file: a few cost less than a listing.
+const REMOVALS_BEFORE_LISTING: u32 = 16;
 /// Chunk size for a positioned payload read below.
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -52,7 +59,7 @@ pub fn set_sync_chunk_writes(writes: bool) {
 /// normal chunk decodes to well under this, and a crafted one that expands
 /// toward [`Limits::saved`]'s byte cap must not pin that much per thread for
 /// the thread's life.
-const RETAINED_DECODE_BYTES: usize = 1 << 20;
+pub const RETAINED_DECODE_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Debug)]
 pub struct ChunkRecord {
@@ -68,9 +75,13 @@ impl ChunkRecord {
         limits: Limits,
     ) -> io::Result<Self> {
         let bytes = nbt::write_named(root, limits).map_err(|e| invalid(e.to_string()))?;
+        Self::from_bytes(&bytes, compression, timestamp)
+    }
+    /// The record of a root already written as NBT.
+    pub fn from_bytes(bytes: &[u8], compression: Compression, timestamp: u32) -> io::Result<Self> {
         Ok(Self {
             compression,
-            compressed: compression.encode(&bytes)?,
+            compressed: compression.encode(bytes)?,
             timestamp,
         })
     }
@@ -99,11 +110,19 @@ impl ChunkRecord {
 /// What a region file's bytes are kept in: the file, or in tests a disk that
 /// loses what was not synced when the power goes (`tests::sim`).
 enum Disk {
-    File(File),
+    File(Arc<File>),
     #[cfg(test)]
     Sim(tests::sim::Handle),
 }
 impl Disk {
+    /// The same open file, for `sync_shared` to sync while the region isn't locked.
+    fn share(&self) -> Self {
+        match self {
+            Self::File(file) => Self::File(Arc::clone(file)),
+            #[cfg(test)]
+            Self::Sim(sim) => Self::Sim(sim.clone()),
+        }
+    }
     fn sync_data(&self) -> io::Result<()> {
         match self {
             Self::File(file) => file.sync_data(),
@@ -132,11 +151,11 @@ impl Disk {
             Self::File(file) => {
                 #[cfg(unix)]
                 {
-                    std::os::unix::fs::FileExt::read_at(file, buf, offset)
+                    std::os::unix::fs::FileExt::read_at(&**file, buf, offset)
                 }
                 #[cfg(windows)]
                 {
-                    std::os::windows::fs::FileExt::seek_read(file, buf, offset)
+                    std::os::windows::fs::FileExt::seek_read(&**file, buf, offset)
                 }
                 #[cfg(not(any(unix, windows)))]
                 {
@@ -196,12 +215,44 @@ impl Seek for Disk {
     }
 }
 
+/// Which chunks a [`RegionFile`] holds, for a reader that must not wait for
+/// the file: the writer keeps that locked through a whole batch and its syncs.
+/// Each slot follows the header in memory, but a cleared one counts as held
+/// until the file's header has it cleared too: until then the clear can still
+/// be dropped ([`RegionFile::discard`]), and a reader must wait to know.
+#[derive(Default)]
+pub struct HeldChunks([AtomicU64; 16]);
+impl HeldChunks {
+    /// Whether the region has a place for `chunk`, which must be one of its own.
+    pub fn holds(&self, chunk: ChunkPos) -> bool {
+        let (x, z) = chunk.region_local();
+        let i = usize::from(x) + usize::from(z) * 32;
+        self.0[i / 64].load(Ordering::Acquire) & (1 << (i % 64)) != 0
+    }
+    fn set(&self, i: usize, held: bool) {
+        let bit = 1 << (i % 64);
+        if held {
+            self.0[i / 64].fetch_or(bit, Ordering::Release);
+        } else {
+            self.0[i / 64].fetch_and(!bit, Ordering::Release);
+        }
+    }
+    fn set_all(&self, offsets: &[u32; 1024]) {
+        for (i, &offset) in offsets.iter().enumerate() {
+            self.set(i, offset != 0);
+        }
+    }
+}
+
 pub struct RegionFile {
     file: Disk,
     path: PathBuf,
     position: ChunkPos,
     offsets: [u32; 1024],
     timestamps: [u32; 1024],
+    /// The slots `offsets` gives a place, and those cleared since the header
+    /// was last written.
+    held: Arc<HeldChunks>,
     /// The sectors in use (`RegionBitmap`): the header's two and every
     /// chunk's, and the old sectors of the chunks written or cleared since
     /// the last `sync` (`pending_free`).
@@ -226,6 +277,10 @@ pub struct RegionFile {
     /// finish it first, the way it was started, so `durable` names what
     /// the file holds before a `.mcc` is matched to it.
     commit_unfinished: Option<Commit>,
+    /// Whether `sync_shared` waits for the disk with the region unlocked.
+    /// Nothing may change it then: the header going to the disk would name
+    /// sectors that are not there yet.
+    syncing: bool,
     /// Whether this handle took over an unfinished commit from a handle
     /// closed before it ([`UNCOMMITTED`]).
     inherited_commit: bool,
@@ -244,6 +299,12 @@ pub struct RegionFile {
     /// written inline or cleared since the last `sync`, and any whose removal
     /// failed after a header that no longer names it was written.
     pending_removals: Vec<usize>,
+    /// The slots known to have no `c.X.Z.mcc` in the folder, one bit each:
+    /// their removal is done already.
+    without_external: [u64; 16],
+    /// How many removals this handle has tried, its one listing of the folder
+    /// counted too ([`REMOVALS_BEFORE_LISTING`]).
+    removals_tried: u32,
 }
 
 /// The region files and folders `open_writable` created whose names their
@@ -311,6 +372,37 @@ fn position(region: ChunkPos, index: usize) -> ChunkPos {
 }
 fn external_path(directory: &Path, chunk: ChunkPos) -> PathBuf {
     directory.join(format!("c.{}.{}.mcc", chunk.x, chunk.z))
+}
+
+/// The slots of `region` with no `c.X.Z.mcc` in `directory`, one bit each. A
+/// name counts whatever its case and whatever it names (a folder too).
+fn slots_without_external(directory: &Path, region: ChunkPos) -> io::Result<[u64; 16]> {
+    let directory = if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    };
+    let mut absent = [u64::MAX; 16];
+    for entry in fs::read_dir(directory)? {
+        let name = entry?.file_name();
+        let Some(chunk) = name.to_str().and_then(position_from_external_name) else {
+            continue;
+        };
+        if let Ok(i) = slot(region, chunk) {
+            absent[i / 64] &= !(1u64 << (i % 64));
+        }
+    }
+    Ok(absent)
+}
+/// The chunk of a `c.X.Z.mcc` file name.
+fn position_from_external_name(name: &str) -> Option<ChunkPos> {
+    let mut parts = name.split('.');
+    let mut next = || parts.next();
+    let (c, x, z, mcc) = (next()?, next()?, next()?, next()?);
+    if next().is_some() || !c.eq_ignore_ascii_case("c") || !mcc.eq_ignore_ascii_case("mcc") {
+        return None;
+    }
+    Some(ChunkPos::new(x.parse().ok()?, z.parse().ok()?))
 }
 
 fn write_region_header(
@@ -470,8 +562,11 @@ fn read_record(
         // data only warns; and a stub whose file is gone is a chunk that is
         // not there (`null`), not a damaged one.
         let path = external_path(directory, chunk);
-        if !path.is_file() {
-            return Ok(None);
+        match fs::metadata(&path) {
+            Ok(meta) if !meta.is_file() => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+            Ok(_) => {}
         }
         let file = File::open(path)?;
         let mut data = Vec::new();
@@ -584,10 +679,14 @@ impl RegionFile {
     pub fn position(&self) -> ChunkPos {
         self.position
     }
+    /// The chunks this handle holds, readable while the handle is in use.
+    pub fn held_chunks(&self) -> Arc<HeldChunks> {
+        Arc::clone(&self.held)
+    }
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_owned();
         let file = File::open(&path)?;
-        Self::from_file(path, Disk::File(file), false)
+        Self::from_file(path, Disk::File(Arc::new(file)), false)
     }
 
     /// Open an offline source without silently dropping damaged header entries.
@@ -595,7 +694,7 @@ impl RegionFile {
         let path = path.as_ref().to_owned();
         let mut file = File::open(&path)?;
         let header = read_header_with(&mut file, true)?;
-        Self::from_header(path, Disk::File(file), false, header)
+        Self::from_header(path, Disk::File(Arc::new(file)), false, header)
     }
 
     /// Open for reading and in-place writes (`write`, `clear`, made durable
@@ -628,7 +727,7 @@ impl RegionFile {
             // written where it points.
             horizon_core::no_follow::open(&options, &path)?
         };
-        Self::from_file(path, Disk::File(file), true)
+        Self::from_file(path, Disk::File(Arc::new(file)), true)
     }
 
     fn from_file(path: PathBuf, mut file: Disk, writable: bool) -> io::Result<Self> {
@@ -649,6 +748,7 @@ impl RegionFile {
             position,
             offsets,
             timestamps,
+            held: Arc::default(),
             used: Vec::new(),
             first_free: 0,
             header_staged: false,
@@ -657,11 +757,14 @@ impl RegionFile {
             durable: offsets,
             durable_timestamps: timestamps,
             commit_unfinished: None,
+            syncing: false,
             inherited_commit: false,
             writable,
             pending_free: Vec::new(),
             overlaps: false,
             pending_removals: Vec::new(),
+            without_external: [0; 16],
+            removals_tried: 0,
         };
         region.mark_used();
         let left = uncommitted().get(&region.path).cloned();
@@ -679,6 +782,7 @@ impl RegionFile {
                 region.inherited_commit = true;
             }
         }
+        region.held.set_all(&region.offsets);
         Ok(region)
     }
 
@@ -809,6 +913,7 @@ impl RegionFile {
                 return Err(e);
             }
             temporary = Some(path);
+            self.without_external[i / 64] &= !(1u64 << (i % 64));
         }
         // The sectors first, then the `.mcc`: until the rename the chunk's
         // stub in memory still names the `.mcc` it had, so a step that fails
@@ -857,6 +962,7 @@ impl RegionFile {
         }
         let old = self.offsets[i];
         self.offsets[i] = (start as u32) << 8 | sectors as u32;
+        self.held.set(i, true);
         self.timestamps[i] = record.timestamp;
         self.stage_old_sectors(old);
         Ok(())
@@ -932,34 +1038,96 @@ impl RegionFile {
     /// so writes go through the page cache: order is kept but a crash can
     /// lose recent chunks without corrupting the header's view.
     pub fn sync(&mut self) -> io::Result<()> {
+        Self::commit(self, |region| {
+            let synced = region.file.sync_data();
+            (region, synced)
+        })
+    }
+
+    /// [`sync`](Self::sync) for a region that other threads read: it is
+    /// locked while the file or the header in memory changes, but not while
+    /// the disk works. That takes milliseconds on an SSD and tens of them on
+    /// a hard disk, twice a batch, and every chunk about to be generated asks
+    /// its region first whether it was saved.
+    ///
+    /// A reader that comes in between finds the chunks just written, as it
+    /// would after the sync. If the disk then refuses their sectors, the
+    /// region drops them and answers with the last ones it has on the disk
+    /// again; if it refuses only the header, they stay. Either way whoever
+    /// wrote them keeps them until a sync succeeds, and answers with them
+    /// first (`SaveDir`'s pending records). For the region's one writer only:
+    /// a write, clear or sync by anyone else fails until this returns
+    /// (`syncing`).
+    pub fn sync_shared(region: &Mutex<Self>) -> io::Result<()> {
+        let lock = || region.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::commit(lock(), |mut held| {
+            held.syncing = true;
+            let file = held.file.share();
+            drop(held);
+            let synced = file.sync_data();
+            let mut held = lock();
+            held.syncing = false;
+            (held, synced)
+        })
+    }
+
+    /// The steps of a sync. `sync_data` puts what the file was given so far
+    /// on the disk; it may let go of the region meanwhile.
+    fn commit<R: DerefMut<Target = Self>>(
+        mut region: R,
+        sync_data: impl Fn(R) -> (R, io::Result<()>),
+    ) -> io::Result<()> {
+        region.check_not_syncing()?;
         let writes = SYNC_CHUNK_WRITES.load(Ordering::SeqCst);
-        if !self.header_staged {
+        let sync_data = |region: R| {
             if writes {
-                self.file.sync_data()?;
+                sync_data(region)
+            } else {
+                (region, Ok(()))
             }
-            self.sync_folder()?;
-            return self.remove_unused_externals();
+        };
+        let mut synced;
+        if !region.header_staged {
+            (region, synced) = sync_data(region);
+            synced?;
+            region.sync_folder()?;
+            return region.remove_unused_externals();
         }
-        if self.sectors_written {
-            if writes && let Err(e) = self.file.sync_data() {
+        if region.sectors_written {
+            (region, synced) = sync_data(region);
+            if let Err(e) = synced {
                 // A retried sync could report written pages the kernel
                 // dropped after this failure as on the disk, and the header
                 // would then name sectors that are not there.
-                if self.commit_unfinished.is_none() {
-                    self.discard_staged();
+                if region.commit_unfinished.is_none() {
+                    region.discard_staged();
                 }
                 return Err(e);
             }
-            self.sectors_written = false;
+            region.sectors_written = false;
         }
-        self.sync_folder()?;
-        self.commit_unfinished = Some(Commit::Sync);
-        self.write_header()?;
-        if writes {
-            self.file.sync_data()?;
+        region.sync_folder()?;
+        region.commit_unfinished = Some(Commit::Sync);
+        region.write_header()?;
+        (region, synced) = sync_data(region);
+        synced?;
+        region.header_written();
+        region.remove_unused_externals()
+    }
+
+    fn check_not_syncing(&self) -> io::Result<()> {
+        if self.syncing {
+            return Err(io::Error::other("the region is being synced"));
         }
-        self.header_written();
-        self.remove_unused_externals()
+        Ok(())
+    }
+
+    /// The writes and clears that are staged dropped, for a caller that
+    /// wants all of them or none. A header commit that began stays.
+    pub fn discard(&mut self) {
+        if self.commit_unfinished.is_none() {
+            self.discard_staged();
+        }
     }
 
     /// The writes and clears since the last commit dropped, after their
@@ -972,6 +1140,7 @@ impl RegionFile {
     fn discard_staged(&mut self) {
         let staged = self.offsets;
         self.offsets = self.durable;
+        self.held.set_all(&self.offsets);
         self.timestamps = self.durable_timestamps;
         self.mark_used();
         self.pending_free.clear();
@@ -1012,6 +1181,7 @@ impl RegionFile {
     /// A header commit that failed partway finished the way it started,
     /// before the header in memory changes again.
     fn finish_commit(&mut self) -> io::Result<()> {
+        self.check_not_syncing()?;
         match self.commit_unfinished {
             Some(Commit::Sync) => self.sync(),
             Some(Commit::Flush) => self.flush(),
@@ -1052,6 +1222,7 @@ impl RegionFile {
     /// the chunks written since the last `sync` or read them as another
     /// chunk's bytes. Whatever must survive a power cut uses `sync`.
     pub fn flush(&mut self) -> io::Result<()> {
+        self.check_not_syncing()?;
         if self.header_staged {
             self.commit_unfinished = Some(Commit::Flush);
             self.write_header()?;
@@ -1068,6 +1239,7 @@ impl RegionFile {
         self.commit_unfinished = None;
         self.header_staged = false;
         self.durable = self.offsets;
+        self.held.set_all(&self.offsets);
         self.durable_timestamps = self.timestamps;
         let old = std::mem::take(&mut self.pending_free);
         if self.overlaps {
@@ -1083,10 +1255,28 @@ impl RegionFile {
     /// The `.mcc` files that no chunk the file's header names uses any more
     /// removed. One that can't be removed stays queued, with those after it,
     /// for the next `sync` or `flush` to retry.
+    ///
+    /// Vanilla tries the removal at every inline write, as the last stub can't
+    /// tell: a crash between a `.mcc`'s rename and the header, or between the
+    /// header and the removal, leaves a file no stub names. So the folder is
+    /// asked: once it is listed, a slot with no file there needs no removal
+    /// until this handle writes one.
     fn remove_unused_externals(&mut self) -> io::Result<()> {
         let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
         while let Some(&i) = self.pending_removals.first() {
-            remove_if_exists(&external_path(&directory, position(self.position, i)))?;
+            let (word, bit) = (i / 64, 1u64 << (i % 64));
+            if self.without_external[word] & bit == 0
+                && self.removals_tried == REMOVALS_BEFORE_LISTING
+                && let Ok(absent) = slots_without_external(&directory, self.position)
+            {
+                self.without_external = absent;
+                self.removals_tried += 1;
+            }
+            if self.without_external[word] & bit == 0 {
+                self.removals_tried = self.removals_tried.saturating_add(1);
+                remove_if_exists(&external_path(&directory, position(self.position, i)))?;
+                self.without_external[word] |= bit;
+            }
             self.pending_removals.remove(0);
         }
         Ok(())
@@ -1329,7 +1519,7 @@ impl RegionHeader {
         }
         let directory = self.path.parent().unwrap_or(Path::new("."));
         read_record(
-            &mut Disk::File(File::open(&self.path)?),
+            &mut Disk::File(Arc::new(File::open(&self.path)?)),
             directory,
             chunk,
             self.offsets[i],

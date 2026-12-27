@@ -295,6 +295,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         alpha: f64,
         light: u32,
+        hands: bool,
         skin: Option<HeldSkin<'_>>,
         out: &mut Vec<Vertex>,
     ) {
@@ -304,7 +305,7 @@ impl Game<'_> {
         if head {
             self.captain_banner_geometry(mob, camera, alpha, light, out);
         }
-        if mob.extra.main_hand_id().is_some() || mob.extra.off_hand_id().is_some() {
+        if hands && (mob.extra.main_hand_id().is_some() || mob.extra.off_hand_id().is_some()) {
             self.held_item_geometry(mob, camera, alpha, light, true, skin, out);
         }
         self.worn_block_geometry(mob, camera, alpha, light, out);
@@ -613,7 +614,8 @@ impl Game<'_> {
                 owner.using_this_item = true;
                 owner.use_duration = 72_000;
                 owner.use_item_remaining_ticks = 72_000 - mob.extra.using_item;
-                owner.crossbow_charge_duration = 25;
+                // CrossbowPull: CrossbowItem.getChargeDuration of this stack.
+                owner.crossbow_charge_duration = self.crossbow_charge_preview(&stack, &mob.random);
             }
             use horizon_assets::item_model::DisplayContext as Context;
             let (context, ordinal) = match spyglass_to_eye {
@@ -682,6 +684,20 @@ impl Game<'_> {
         )?;
         Some((transforms, head))
     }
+    /// Only a player head reads the profile. Keep its decoded component, but
+    /// let the item host resolve the skin each draw as downloads finish.
+    pub(in crate::game) fn worn_head_profile(
+        &self,
+        kind: &str,
+        stack: &ItemStack,
+    ) -> Option<std::sync::Arc<serde_json::Value>> {
+        if kind != "player" {
+            return None;
+        }
+        let profile = stack.data()?.other("minecraft:profile")?;
+        Some(self.skin_profiles.borrow_mut().head_profile_nbt(profile))
+    }
+
     /// `CustomHeadLayer.submit`: non-armour items worn in the head slot (carved
     /// pumpkins, mob skulls and player heads, or custom blocks) on players and
     /// the mobs whose renderer adds the layer ([`custom_head_transforms`]).
@@ -792,16 +808,11 @@ impl Game<'_> {
                 tier: 0,
                 core: self.gui.atlas.core_models(),
             };
-            let profile = stack
-                .extra
-                .as_deref()
-                .and_then(|d| d.other.iter().find(|(k, _)| k == "minecraft:profile"))
-                .map(|(_, t)| horizon_client::scoreboard::tag_to_json(t))
-                .unwrap_or(serde_json::Value::Null);
+            let profile = self.worn_head_profile(kind, &stack);
             let has_foil = !unglinted && stack.data().is_some_and(|d| !d.enchantments.is_empty());
             self.pack.item_renderer.submit_special(
                 &special,
-                &profile,
+                profile.as_deref().unwrap_or(&serde_json::Value::Null),
                 has_foil,
                 pose,
                 &self.gui.atlas.sprites,

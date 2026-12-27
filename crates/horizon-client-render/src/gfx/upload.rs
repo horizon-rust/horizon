@@ -64,7 +64,7 @@ pub struct Uploads {
     chunk: u64,
     active_chunks: Vec<Chunk>,
     free_chunks: Vec<Chunk>,
-    sender: Mutex<mpsc::Sender<Chunk>>,
+    sender: mpsc::Sender<Chunk>,
     receiver: Mutex<mpsc::Receiver<Chunk>>,
     epoch: u64,
     last_finish_at: Instant,
@@ -87,7 +87,7 @@ impl Uploads {
             chunk,
             active_chunks: Vec::new(),
             free_chunks: Vec::new(),
-            sender: Mutex::new(sender),
+            sender,
             receiver: Mutex::new(receiver),
             epoch: 0,
             last_finish_at: Instant::now(),
@@ -316,19 +316,17 @@ impl Uploads {
     pub fn finish(&mut self, encoder: &wgpu::CommandEncoder) {
         let now = Instant::now();
         self.last_finish_at = now;
-        let sender = self
-            .sender
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for mut chunk in self.active_chunks.drain(..) {
             chunk.last_used_epoch = self.epoch;
             chunk.last_used_at = now;
             chunk.buffer.unmap();
             let buffer = chunk.buffer.clone();
-            let sender = sender.clone();
+            let sender = self.sender.clone();
             encoder.map_buffer_on_submit(&buffer, wgpu::MapMode::Write, .., move |result| {
-                if result.is_ok() {
-                    let _ = sender.send(chunk);
+                if result.is_err() {
+                    crate::background_free::defer(chunk);
+                } else if let Err(retired) = sender.send(chunk) {
+                    crate::background_free::defer(retired.0);
                 }
             });
         }
@@ -343,31 +341,34 @@ impl Uploads {
     /// the title never writes again, so nothing would ever release it. A chunk a
     /// submission still copies from is freed when that submission finishes.
     pub fn release_world(&mut self) {
-        self.receive_chunks();
-        // A chunk `finish` has not closed yet is still mapped: it is undone first, as it
-        // would be there.
-        let mut freed = Vec::with_capacity(self.active_chunks.len() + self.free_chunks.len());
-        for chunk in self.active_chunks.drain(..) {
+        // Retire the receiver too: a callback racing this swap either queues its chunk
+        // for the background drop or finds its channel closed. Neither needs a title upload.
+        let (sender, receiver) = mpsc::channel();
+        self.sender = sender;
+        let retired = std::mem::replace(&mut self.receiver, Mutex::new(receiver));
+        for chunk in &self.active_chunks {
             chunk.buffer.unmap();
-            freed.push(chunk.buffer);
         }
-        freed.extend(self.free_chunks.drain(..).map(|chunk| chunk.buffer));
-        if !freed.is_empty() {
-            super::arena::free_later(freed);
-        }
-        // A made-anew pool's counters, so chunks still on their way back are not taken
-        // for long-idle ones; `chunk` stays what this pool was made with.
+        crate::background_free::defer((
+            retired,
+            std::mem::take(&mut self.active_chunks),
+            std::mem::take(&mut self.free_chunks),
+        ));
         self.epoch = 0;
         self.last_finish_at = Instant::now();
     }
 }
 
-/// About how much one band stages; a large upload holds at most about two.
-const BAND: usize = 8 << 20;
+/// How much one band of a large texture stages.
+const BAND: usize = 2 << 20;
 
 /// `device.create_texture_with_data(queue, desc, LayerMajor, data)`, staged a
-/// band at a time: each band is submitted, and the one before waited for, so
-/// its staging buffer is freed before the next is written.
+/// band at a time through a belt of its own: each band is submitted, and the
+/// one before waited for, so the next one is written into its buffer.
+/// `Queue::write_texture` takes new memory for every level of every layer
+/// instead, and getting and freeing that costs far more than the copy: the
+/// 1,323 block sprites took a Radeon Pro Vega 64X 0.4 s, for which the menu
+/// stood still (#27765).
 pub(crate) fn create_texture_with_data(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -385,10 +386,10 @@ fn create_banded(
     band: usize,
 ) -> wgpu::Texture {
     use wgpu::util::DeviceExt as _;
-    let block = desc.format.block_copy_size(None).unwrap_or(0) as usize;
-    if data.len() <= band
-        || block == 0
-        || desc.format.block_dimensions() != (1, 1)
+    let layers = desc.array_layer_count();
+    if (data.len() <= band && layers == 1)
+        // `Uploads::texture` copies four bytes a texel.
+        || desc.format.block_copy_size(None) != Some(4)
         || desc.dimension != wgpu::TextureDimension::D2
     {
         return device.create_texture_with_data(
@@ -401,46 +402,34 @@ fn create_banded(
     let mut desc = desc.clone();
     desc.usage |= wgpu::TextureUsages::COPY_DST;
     let texture = device.create_texture(&desc);
+    let mut uploads = Uploads::with_chunk(device, band as u64);
+    let mut encoder = device.create_command_encoder(&Default::default());
     let (mut offset, mut staged, mut previous) = (0, 0, None);
     // A driver that stopped answering is waited for once, not once a band.
     let mut answering = true;
     // The order `create_texture_with_data` reads `LayerMajor` data in.
-    for layer in 0..desc.array_layer_count() {
+    'data: for layer in 0..layers {
         for mip in 0..desc.mip_level_count {
             let Some(size) = desc.mip_level_size(mip) else {
                 continue;
             };
-            let row = size.width as usize * block;
-            let rows_per_band = (band / row).clamp(1, size.height as usize) as u32;
-            let mut y = 0;
-            while y < size.height {
+            let row = size.width as usize * 4;
+            // As the belt stages it.
+            let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+            let rows_per_band = (band / padded).clamp(1, size.height as usize) as u32;
+            for y in (0..size.height).step_by(rows_per_band as usize) {
                 let rows = rows_per_band.min(size.height - y);
                 let bytes = row * rows as usize;
                 let Some(texels) = data.get(offset..offset + bytes) else {
-                    return texture;
+                    break 'data;
                 };
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: mip,
-                        origin: wgpu::Origin3d { x: 0, y, z: layer },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    texels,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row as u32),
-                        rows_per_image: Some(rows),
-                    },
-                    wgpu::Extent3d {
-                        width: size.width,
-                        height: rows,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                (offset, staged, y) = (offset + bytes, staged + bytes, y + rows);
-                if staged >= band {
-                    if let Some(index) = queue.submit([])
+                let stages = (padded * rows as usize)
+                    .next_multiple_of(TEXTURE_COPY_OFFSET_ALIGNMENT as usize);
+                if staged + stages > band {
+                    uploads.finish(&encoder);
+                    let next = device.create_command_encoder(&Default::default());
+                    let full = std::mem::replace(&mut encoder, next);
+                    if let Some(index) = queue.submit([full.finish()])
                         && let Some(earlier) = previous.replace(index)
                         && answering
                     {
@@ -448,9 +437,24 @@ fn create_banded(
                     }
                     staged = 0;
                 }
+                uploads.texture(
+                    &mut encoder,
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: mip,
+                        origin: wgpu::Origin3d { x: 0, y, z: layer },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    size.width,
+                    rows,
+                    texels,
+                );
+                (offset, staged) = (offset + bytes, staged + stages);
             }
         }
     }
+    uploads.finish(&encoder);
+    queue.submit([encoder.finish()]);
     texture
 }
 
@@ -462,10 +466,12 @@ mod tests {
         crate::gfx::test_gpu::optional_device().map(|(_, device, queue)| (device, queue))
     }
 
-    /// Every mip level of one layer, read back as tightly packed RGBA8.
+    /// Every mip level of every layer, read back as tightly packed RGBA8.
     fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
         let mut out = Vec::new();
-        for level in 0..texture.mip_level_count() {
+        let levels = 0..texture.mip_level_count();
+        let layers = 0..texture.depth_or_array_layers();
+        for (layer, level) in layers.flat_map(|l| levels.clone().map(move |level| (l, level))) {
             let edge = texture.width() >> level;
             let padded = (edge * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -479,7 +485,11 @@ mod tests {
                 wgpu::TexelCopyTextureInfo {
                     texture,
                     mip_level: level,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: 1 },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyBufferInfo {
@@ -507,6 +517,38 @@ mod tests {
             }
         }
         out
+    }
+
+    /// #27765: another thread uploads the block sprites while the menu draws, and the world
+    /// renderer finds every one of them, mips included, in the arrays its GPU takes.
+    #[test]
+    fn block_sprites_uploaded_beside_the_menu_are_all_there() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((adapter, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (size, layers) = (16, 8);
+        let pixels: Vec<u8> = (0..size * size * layers)
+            .flat_map(|i| [i as u8, (i >> 8) as u8, 77, 255])
+            .collect();
+        let expected = crate::gfx::mip_chain(&pixels, size, &[], 0, layers).0;
+        // Cut into three arrays before the GPU was known.
+        let border = [0; 4];
+        let prepared =
+            crate::gfx::PreparedTextures::with_split(&pixels, size, layers, &[], (&border, 1), 3);
+        let gpu = crate::gfx::Gpu {
+            adapter,
+            device: device.clone(),
+            queue: queue.clone(),
+        };
+        let mut prepared = std::thread::scope(|scope| {
+            let upload = scope.spawn(|| prepared.uploaded(&gpu, size, layers));
+            upload.join().unwrap()
+        });
+        let textures = prepared.sprite_textures(&device, &queue, false, size, layers);
+        assert_eq!(textures.sprites.len(), 1);
+        assert_eq!(read_back(&device, &queue, &textures.sprites[0]), expected);
     }
 
     #[test]
@@ -586,6 +628,36 @@ mod tests {
         // Finishing an empty frame takes back every recalled buffer.
         uploads.finish(&device.create_command_encoder(&Default::default()));
         uploads.active_chunks.len() + uploads.free_chunks.len()
+    }
+
+    #[test]
+    fn late_world_uploads_retire_without_repopulating_the_next_pool() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let target = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut uploads = Uploads::with_chunk(&device, 16);
+        let record = |uploads: &mut Uploads, bytes: &[u8]| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            uploads.buffer(&mut encoder, &target, 0, bytes);
+            uploads.finish(&encoder);
+            encoder.finish()
+        };
+        // Delay submission itself so even a synchronous backend returns the old chunk late.
+        let old = record(&mut uploads, &[1; 64]);
+        uploads.release_world();
+        queue.submit([old, record(&mut uploads, &[2; 16])]);
+        assert_eq!(kept_buffers(&device, &mut uploads), 1);
+        assert_eq!(uploads.free_chunks[0].buffer.size(), 16);
+        // Without a world release (e.g. a dimension change), the pool stays warm.
+        queue.submit([record(&mut uploads, &[3; 16])]);
+        assert_eq!(kept_buffers(&device, &mut uploads), 1);
     }
 
     /// #2826: a write larger than the chunk that grows a little every frame
@@ -693,8 +765,8 @@ mod tests {
         }
     }
 
-    /// Banded uploads, by rows of a layer and by layers of mips, put every
-    /// texel where wgpu's one-shot upload does.
+    /// Banded uploads, by rows of a layer and by layers of a mip level, put
+    /// every texel where wgpu's one-shot upload does.
     #[test]
     fn banded_uploads_match_one_upload() {
         let _gpu = crate::gfx::test_gpu::lock();
@@ -723,8 +795,8 @@ mod tests {
                 .sum::<u32>()
                 * 3;
             let data: Vec<u8> = (0..len).map(|i| (i * 7 + i / 251) as u8).collect();
-            // Three rows of the largest level a band: many submissions, each waited for.
-            let banded = create_banded(&device, &queue, &desc, &data, 3 * edge as usize * 4);
+            // Three staged rows a band: many submissions, each waited for.
+            let banded = create_banded(&device, &queue, &desc, &data, 3 * 256);
             let whole = wgpu::util::DeviceExt::create_texture_with_data(
                 &device,
                 &queue,
