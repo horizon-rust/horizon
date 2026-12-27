@@ -220,18 +220,16 @@ fn pin(mut endpoint: Url, upload: &mut UploadReply) -> Result<(), PinError> {
 struct Receipt {
     endpoint: String,
     upload: UploadReply,
-    /// The uploaded capture's SHA-256; receipts from before it have none.
+    /// The uploaded capture's SHA-256. A receipt from before it has none and doesn't say what was uploaded, so its
+    /// capture is uploaded once more.
     #[serde(default)]
     sha256: Option<String>,
 }
 
 impl Receipt {
-    /// Whether the upload is of the capture `bytes`; without a digest, by its length.
+    /// Whether the upload is of the capture `bytes`.
     fn is_of(&self, bytes: &[u8]) -> bool {
-        match &self.sha256 {
-            Some(digest) => *digest == sha256(bytes),
-            None => self.upload.bytes == bytes.len() as u64,
-        }
+        self.sha256.as_deref() == Some(&*sha256(bytes))
     }
 }
 

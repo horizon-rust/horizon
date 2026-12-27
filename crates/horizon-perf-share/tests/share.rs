@@ -128,6 +128,9 @@ fn serve(
     (tokens, bodies)
 }
 
+/// The SHA-256 of `\x1f\x8bcapture`.
+const CAPTURE_SHA256: &str = "d22e8b52333a9c695b1a4170dd3a38f39d40c0d315c93cfa2145c6ce1c9356f5";
+
 #[test]
 #[ignore = "daily"]
 fn an_upload_the_server_no_longer_has_is_made_again_and_its_receipt_replaced() {
@@ -139,7 +142,7 @@ fn an_upload_the_server_no_longer_has_is_made_again_and_its_receipt_replaced() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let endpoint = format!("{origin}/api/perf/captures");
     let receipt = path.with_extension("hzperf.share.json");
-    let old = serde_json::json!({"endpoint": endpoint, "upload": {"id":"oldoldoldo","url":format!("{origin}/perf/c/oldoldoldo"),"delete_token":"old-secret","shared":true,"expires_utc":"long ago","bytes":9,"summary":{"kind":"client","seconds":1.0,"version":"test"}}});
+    let old = serde_json::json!({"endpoint": endpoint, "sha256": CAPTURE_SHA256, "upload": {"id":"oldoldoldo","url":format!("{origin}/perf/c/oldoldoldo"),"delete_token":"old-secret","shared":true,"expires_utc":"long ago","bytes":9,"summary":{"kind":"client","seconds":1.0,"version":"test"}}});
     std::fs::write(&receipt, old.to_string()).unwrap();
     let link = format!("{origin}/perf/c/newnewnewn");
     let steps = vec![
@@ -175,6 +178,43 @@ fn an_upload_the_server_no_longer_has_is_made_again_and_its_receipt_replaced() {
             0o600
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_receipt_without_a_digest_is_not_trusted_to_be_of_the_capture() {
+    let dir =
+        std::env::temp_dir().join(format!("horizon-perf-share-legacy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("capture.hzperf");
+    // The old upload is of another capture of the same length, and the server still has it.
+    std::fs::write(&path, b"\x1f\x8berutpac").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let endpoint = format!("{origin}/api/perf/captures");
+    let upload = |id: &str| serde_json::json!({"id":id,"url":format!("{origin}/perf/c/{id}"),"delete_token":format!("{id}-secret"),"shared":false,"expires_utc":"temporary","bytes":9,"summary":{"kind":"client","seconds":1.0,"version":"test"}});
+    let receipt = path.with_extension("hzperf.share.json");
+    let old = serde_json::json!({"endpoint": endpoint, "upload": upload("oldoldoldo")});
+    std::fs::write(&receipt, old.to_string()).unwrap();
+    let pin = || {
+        (
+            "POST /api/perf/captures/newnewnewn/share".to_owned(),
+            200,
+            serde_json::json!({"id":"newnewnewn","url":format!("{origin}/perf/c/newnewnewn"),"shared":true,"expires_utc":"pinned"}),
+        )
+    };
+    let first = (
+        "POST /api/perf/captures".to_owned(),
+        201,
+        upload("newnewnewn"),
+    );
+    let steps = vec![first, pin(), pin()];
+    let server = std::thread::spawn(move || serve(listener, steps));
+    // Uploaded once; the new receipt has the digest.
+    for _ in 0..2 {
+        assert_eq!(share_saved(&endpoint, &path).unwrap().id, "newnewnewn");
+    }
+    assert_eq!(server.join().unwrap().1[0], b"\x1f\x8berutpac");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
