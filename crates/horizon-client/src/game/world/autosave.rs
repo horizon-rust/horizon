@@ -621,8 +621,12 @@ mod tests {
                 assert!(Instant::now() < deadline);
                 game.poll_closing_save().unwrap_or_else(|error| {
                     panic!(
-                        "retry failed: {error}, blocker exists: {}",
-                        blocker.exists()
+                        "retry failed: {error}, blocker exists: {}, entries: {:?}",
+                        blocker.exists(),
+                        std::fs::read_dir(game.save.root.join("data/horizon"))
+                            .unwrap()
+                            .map(|e| e.unwrap().file_name())
+                            .collect::<Vec<_>>()
                     )
                 });
             }
