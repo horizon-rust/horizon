@@ -15,6 +15,7 @@ pub(crate) struct Regs {
     pub(crate) pc: usize,
     pub(crate) fp: usize,
     pub(crate) sp: usize,
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) lr: usize,
 }
 

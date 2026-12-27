@@ -170,11 +170,11 @@ fn arm_timer(state: &Arc<ThreadState>, hz: u32, wall: bool) -> io::Result<Timer>
     Ok(Timer(id))
 }
 
-pub fn arm(state: &Arc<ThreadState>, hz: u32) -> io::Result<Timer> {
+pub(super) fn arm(state: &Arc<ThreadState>, hz: u32) -> io::Result<Timer> {
     arm_timer(state, hz, false)
 }
 
-pub fn arm_wall(state: &Arc<ThreadState>, hz: u32) -> io::Result<Timer> {
+pub(super) fn arm_wall(state: &Arc<ThreadState>, hz: u32) -> io::Result<Timer> {
     arm_timer(state, hz, true)
 }
 
