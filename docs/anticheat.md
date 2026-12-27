@@ -145,6 +145,14 @@ folder, the commands and chat alerts by operators of `alert_level` and up, and t
 
 Turning the export off leaves its files: delete them by hand.
 
+## Elytra glides
+
+The movement replay plays plain glides, so `prediction` and `blatant` judge them, but only into the log: a glide's turn
+that lands off writes `<name> gliding, would fail <check>: ...; log only` and, with the recorder on, opens a window. It
+raises no level, case, alert or shadow score and never restricts, sends back or kicks, whatever the check's mode.
+`tools/anticheat_review.py` counts these lines apart. Excused, as other turns are: a firework attached to the player
+(and, in a glide, for a short while after, until the client can have heard it ended) and a riptide in a glide.
+
 ## Reviewing prediction corrections
 
 Set `log_only_unanswered = true` in `[anticheat.prediction]` to log delayed

@@ -281,15 +281,7 @@ impl Game<'_> {
             .as_deref()
             .and_then(|ac| ac.recorder.as_deref())
             .is_some_and(Recorder::recording);
-        if over.is_none() && !recording {
-            let _ = host.hub.update_guest(conn, drop_spent_launch);
-            return;
-        }
-        // Through the guest list alone: the excuse borrows from it while the recorder takes it.
-        let guests = &host.hub.guests;
-        let Some(g) = guests.connection_index(conn).and_then(|i| guests.get(i)) else {
-            return;
-        };
+        // Every turn, clean ones too: a rocket the client hasn't heard of yet moves nothing off.
         let attached = self
             .rockets
             .iter()
@@ -302,13 +294,26 @@ impl Game<'_> {
         // had seen at least that.
         let answered = std::mem::replace(
             &mut play.answered,
-            g.record.as_deref().and_then(Record::seen),
+            host
+                .hub
+                .guest(conn)
+                .and_then(|g| g.record.as_deref())
+                .and_then(Record::seen),
         );
         let firework = Firework {
             attached,
             lately: play
                 .boosted
                 .is_some_and(|last| boost_unheard(last, tick, answered)),
+        };
+        if over.is_none() && !recording {
+            let _ = host.hub.update_guest(conn, drop_spent_launch);
+            return;
+        }
+        // Through the guest list alone: the excuse borrows from it while the recorder takes it.
+        let guests = &host.hub.guests;
+        let Some(g) = guests.connection_index(conn).and_then(|i| guests.get(i)) else {
+            return;
         };
         let disguised = Arc::clone(&host.hub.was_disguised);
         let disguised = disguised.read().unwrap_or_else(PoisonError::into_inner);
