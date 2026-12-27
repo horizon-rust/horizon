@@ -3207,7 +3207,10 @@ impl Mob {
     pub fn clean_stacks(&mut self, prototypes: &crate::item_data::ItemPrototypes) {
         use crate::item_data::clean_stacks;
         let extra = &mut self.extra;
-        clean_stacks(extra.equipment.iter_mut().flatten(), prototypes);
+        clean_stacks(
+            extra.equipment.stacks_mut().map(|(_, stack)| stack),
+            prototypes,
+        );
         clean_stacks(extra.items.iter_mut().flatten(), prototypes);
         clean_stacks(&mut extra.inventory, prototypes);
         if let Some(villager) = extra.villager.as_mut() {

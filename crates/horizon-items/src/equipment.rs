@@ -70,12 +70,20 @@ impl Equipment {
     pub fn iter(&self) -> std::slice::Iter<'_, Option<ItemStack>> {
         self.slots().iter()
     }
-    /// The slots, to change the stacks in them: no slot at all where none was ever filled.
+    /// Every slot, filled or not. [`Self::stacks_mut`] makes no slots for a holder without any.
     pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Option<ItemStack>> {
-        match &mut self.0 {
-            Some(slots) => slots.iter_mut(),
-            None => Default::default(),
-        }
+        self.slots_mut().iter_mut()
+    }
+    /// The stacks it holds, each with its slot, in slot order.
+    pub fn stacks_mut(&mut self) -> impl Iterator<Item = (usize, &mut ItemStack)> {
+        let slots = self
+            .0
+            .as_mut()
+            .into_iter()
+            .flat_map(|slots| slots.iter_mut());
+        slots
+            .enumerate()
+            .filter_map(|(slot, stack)| Some((slot, stack.as_mut()?)))
     }
     /// `EntityEquipment.CODEC` read: the slots of an `equipment` compound.
     pub fn read(tag: &Tag) -> Self {
@@ -169,7 +177,18 @@ mod tests {
         let tag = e.write().unwrap();
         assert!(tag.get("head").is_none() && tag.get("saddle").is_some());
         assert_eq!(Equipment::read(&tag), e);
+        let held: Vec<usize> = e.stacks_mut().map(|(slot, _)| slot).collect();
+        assert_eq!(held, [BODY, SADDLE]);
         assert_eq!(e.take_all().count(), 2);
-        assert!(e.is_empty());
+        assert!(e.is_empty() && e.stacks_mut().next().is_none());
+    }
+
+    /// Whether or not anything was ever in it, a holder hands out all eight slots to write to.
+    #[test]
+    fn every_slot_can_be_filled_through_iter_mut() {
+        let mut e = Equipment::default();
+        assert_eq!(e.iter_mut().count(), SLOT_NAMES.len());
+        *e.iter_mut().nth(SADDLE).unwrap() = Some(ItemStack::new("minecraft:saddle", 1));
+        assert!(e.get(SADDLE).is_some());
     }
 }

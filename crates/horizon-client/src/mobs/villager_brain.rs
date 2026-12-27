@@ -349,7 +349,7 @@ pub struct Brain {
     /// The activity of each behaviour in `list` and whether it runs, side by side: a tick asks
     /// every behaviour for both, and a hall's villagers keep far more of them than fit in the
     /// caches near the core.
-    marks: Vec<(Act, bool)>,
+    marks: Marks,
     pub shuffle_seed: i64,
     baby: bool,
     /// Whether the nearest-bed sensor's batch cache is used (`NearestBedSensor`).
@@ -370,6 +370,21 @@ struct Entry {
     prio: i32,
     act: Act,
     b: B,
+}
+/// [`Brain::marks`]. A copied brain starts without them, as a copied mod behaviour stops running:
+/// its next tick makes them again.
+#[derive(Debug, Default)]
+struct Marks(Vec<(Act, bool)>);
+impl Clone for Marks {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl Marks {
+    fn set(&mut self, list: &[Entry]) {
+        self.0.clear();
+        self.0.extend(list.iter().map(Entry::mark));
+    }
 }
 impl Entry {
     /// Its activity and whether it runs, as [`Brain::marks`] keeps them.
@@ -409,7 +424,7 @@ impl Brain {
             default_activity: Act::Idle,
             last_schedule_update: -9999,
             list: packages(baby, shuffle_seed, farmer),
-            marks: Vec::new(),
+            marks: Marks::default(),
             shuffle_seed,
             baby,
             bed_cache: Vec::new(),
@@ -426,7 +441,6 @@ impl Brain {
         if b.list.len() > before {
             b.list.sort_by_key(|e| (e.prio, e.act.slot()));
         }
-        b.marks = b.list.iter().map(Entry::mark).collect();
         b
     }
     fn requirements_met(&self, a: Act) -> bool {
@@ -544,6 +558,9 @@ pub fn tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut
     tick_sensors(m, w, level.random(), events, delta);
     let mut list = std::mem::take(&mut brain_mut(m).list);
     let mut marks = std::mem::take(&mut brain_mut(m).marks);
+    if marks.0.len() != list.len() {
+        marks.set(&list);
+    }
     let mut cx = Bx {
         w,
         level,
@@ -557,7 +574,7 @@ pub fn tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut
     let mut old_activity: Option<Act> = None;
     let mut refreshed = false;
     for i in 0..list.len() {
-        let (act, running) = marks[i];
+        let (act, running) = marks.0[i];
         debug_assert_eq!((act, running), list[i].mark());
         let active = match old_activity {
             Some(a) => act == Act::Core || act == a,
@@ -565,18 +582,17 @@ pub fn tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut
         };
         if active && !running {
             list[i].b.try_start(m, &mut cx);
-            marks[i] = list[i].mark();
+            marks.0[i] = list[i].mark();
             if cx.refresh {
                 cx.refresh = false;
                 old_activity = Some(brain_mut(m).activity);
                 refresh(m, &mut list, i, &mut cx);
-                marks.clear();
-                marks.extend(list.iter().map(Entry::mark));
+                marks.set(&list);
                 refreshed = true;
             }
         }
     }
-    for (e, mark) in list.iter_mut().zip(&mut marks) {
+    for (e, mark) in list.iter_mut().zip(&mut marks.0) {
         if mark.1 {
             e.b.tick_or_stop(m, &mut cx);
             *mark = e.mark();
