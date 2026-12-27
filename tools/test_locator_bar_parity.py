@@ -282,9 +282,9 @@ class Client:
                     raise AssertionError(f'the client exited (see {self.log.name})')
                 self.log.write(line)
 
-    def wait(self, server, names, ticks):
+    def wait(self, server, names, ticks, *, rate=None):
         self.sync(names)
-        wait_ticks(server, ticks)
+        wait_ticks(server, ticks, rate=rate)
         self.sync(names)
 
     def wait_join(self, server, name):
@@ -317,6 +317,13 @@ class Client:
 TEMPLATE_WAIT_SECONDS = 60
 
 
+def template_dir():
+    # Keep one slot per set of properties across runs. In particular, generators
+    # with and without synchronous chunk writes can run alongside each other.
+    variant = hashlib.sha256(json.dumps(PROPERTIES).encode()).hexdigest()[:16]
+    return lab.LOCAL / 'flat-world-template' / variant
+
+
 def generate_world(server_command, build, *, share=False):
     """Where requested, make one vanilla template per parity run. A separate copy goes
     to each harness, which still starts each server on a copy of its own."""
@@ -327,7 +334,7 @@ def generate_world(server_command, build, *, share=False):
         return _generate_world(server_command, build)
 
     key = hashlib.sha256(json.dumps([run, list(map(str, server_command)), PROPERTIES, ops_json()]).encode()).hexdigest()
-    template = lab.LOCAL / 'flat-world-template'
+    template = template_dir()
     template.mkdir(parents=True, exist_ok=True)
     ready = template / 'ready'
     with (template / 'generate.lock').open('a') as handle:
@@ -339,7 +346,7 @@ def generate_world(server_command, build, *, share=False):
                 return _generate_world(server_command, build)
             time.sleep(min(0.1, remaining))
         if not ready.exists() or ready.read_text() != key:
-            # One slot across batches. Never publish a partial world, even if killed mid-save.
+            # Never publish a partial world, even if killed mid-save.
             ready.unlink(missing_ok=True)
             _generate_world(server_command, template)
             ready.write_text(key)
@@ -452,6 +459,7 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
     the transcript the client wrote just before them."""
     lock, build, vanilla_server, horizon_server, client = sides(name)
     ticks = round(step_seconds * 20)
+    rate = 80 if fast else None
 
     def sample(server, lines, expected):
         """`facts(server)` when the transcript `lines` calls for it (see above), else None."""
@@ -470,20 +478,20 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
         server = Server(server_command, directory, label)
         try:
             server.wait_for(r'Done \(')
-            if fast:
-                server.console('tick rate 80')
+            if rate:
+                server.console(f'tick rate {rate}')
             with (build / f'{label}-client.log').open('w') as log:
                 session = Client(client, port, out, log)
                 try:
                     for line in ['players on', 'state on', 'step joins', 'join Alice']:
                         session.tell(line)
                     server.wait_for(r'Alice joined the game', timeout=120)
-                    session.wait(server, ['Alice'], ticks)
+                    session.wait(server, ['Alice'], ticks, rate=rate)
                     for step, actions in script:
                         session.tell(f'step {step}')
                         for action in actions:
                             session.tell(action)
-                        session.wait(server, ['Alice'], ticks)
+                        session.wait(server, ['Alice'], ticks, rate=rate)
                     if facts:
                         # What is compared is this snapshot, taken before the diagnostics: they can't change it.
                         try:

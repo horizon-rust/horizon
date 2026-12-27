@@ -223,7 +223,7 @@ def main():
             lock, build, vanilla, _, client = sides(name, binary='unused')
             return lock, build, vanilla, vanilla, client
         locator.sides = twice
-    lines = locator.one_player(NAME, script(), shown, check, __doc__.splitlines()[0], step_seconds=0.6)
+    lines = locator.one_player(NAME, script(), shown, check, __doc__.splitlines()[0], step_seconds=0.6, fast=True)
     print(f'rocket hits: {len(lines)} lines identical', *lines, sep='\n')
 
 
