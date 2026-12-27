@@ -273,6 +273,14 @@ fn waiter() -> Option<&'static Waiter> {
     WAITER.get().filter(|waiter| !waiter.0.is_null())
 }
 
+fn earliest_deadline(deadlines: impl Iterator<Item = Instant>) -> Option<Instant> {
+    deadlines.min()
+}
+
+fn next_deadline(sampler: &Sampler, fallback: Instant) -> Instant {
+    earliest_deadline(sampler.armed.iter().map(|a| a.due)).unwrap_or(fallback)
+}
+
 /// Wakes a sampler waiting for its next deadline, so it recomputes the earliest one: a timer that was just armed may
 /// be due first, and one that was just stopped may have been the only one.
 fn wake_sampler() {
@@ -325,7 +333,7 @@ fn run() {
                 });
             }
         }
-        let next = sampler.armed.iter().map(|a| a.due).min().unwrap_or(now);
+        let next = next_deadline(&sampler, now);
         // Armed under the lock, so `wake_sampler` from `arm` or `disarm` either follows this deadline or is seen by
         // the next pass, never lost in between.
         let timed = waiter().is_some_and(|waiter| waiter.set(next));
@@ -350,7 +358,9 @@ fn run() {
         } else {
             sampler = SAMPLER.lock().unwrap();
             if waiter().is_none() {
-                // No high-resolution timer: sleep on the condition variable instead, which `arm` and `disarm` notify.
+                // Recompute after reacquiring the lock: a schedule change can happen while visits run and before this
+                // fallback wait begins.
+                let next = next_deadline(&sampler, Instant::now());
                 let still = next.saturating_duration_since(Instant::now());
                 sampler = ARMED.wait_timeout(sampler, still).unwrap().0;
             }
@@ -361,6 +371,35 @@ fn run() {
 /// The 16-byte alignment GetThreadContext requires of a CONTEXT.
 #[repr(C, align(16))]
 struct Aligned(CONTEXT);
+
+#[cfg(test)]
+mod tests {
+    use super::{Armed, Sampler, next_deadline};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn fallback_wait_rechecks_a_schedule_changed_before_wait() {
+        let old = Instant::now() + Duration::from_secs(60);
+        let mut sampler = Sampler {
+            armed: Vec::new(),
+            next_id: 0,
+        };
+        let before = next_deadline(&sampler, old);
+        sampler.armed.push(Armed {
+            id: 0,
+            state: Arc::new(Default::default()),
+            live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            wall: false,
+            period: Duration::from_secs(1),
+            due: Instant::now() + Duration::from_millis(1),
+            cycles: 0,
+            owed: 0,
+        });
+        let after_reacquiring_the_lock = next_deadline(&sampler, old);
+        assert!(after_reacquiring_the_lock < before);
+    }
+}
 
 /// Samples one due thread: suspend, read the registers, record the samples, resume.
 fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cycles: u64) {

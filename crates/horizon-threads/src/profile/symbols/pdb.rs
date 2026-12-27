@@ -176,6 +176,19 @@ fn with_pdb<R>(path: &str, f: impl FnOnce(Option<&Context>, &Names) -> R) -> R {
     f(context.as_ref(), &names)
 }
 
+fn containing_function(functions: &[(u32, u32)], rva: u32) -> Option<u32> {
+    functions
+        .partition_point(|f| f.0 <= rva)
+        .checked_sub(1)
+        .map(|at| functions[at])
+        .filter(|&(_, end)| rva < end)
+        .map(|(start, _)| start)
+}
+
+fn keep_context_frames(containing: Option<u32>, fallback_start: Option<u32>) -> bool {
+    containing.is_none() || containing == fallback_start
+}
+
 /// The frames at `rva`, innermost inlined function first; empty when the PDB names nothing there.
 fn frames_at(context: Option<&Context>, names: &Names, rva: u64) -> Vec<Sym> {
     let Ok(rva) = u32::try_from(rva) else {
@@ -185,14 +198,8 @@ fn frames_at(context: Option<&Context>, names: &Names, rva: u64) -> Vec<Sym> {
     // The `.pdata` function containing `rva`, whose start its public symbol is named at. In a PDB where the module
     // has no procedure records, pdb-addr2line falls back to the preceding public symbol within the section
     // contribution, and that start can belong to another function: `.pdata` has this one's.
-    let containing = names
-        .functions
-        .partition_point(|f| f.0 <= rva)
-        .checked_sub(1)
-        .map(|at| names.functions[at])
-        .filter(|&(_, end)| rva < end)
-        .map(|(start, _)| start);
-    let start = containing.or_else(|| found.as_ref().map(|f| f.start_rva));
+    let containing = containing_function(&names.functions, rva);
+    let fallback_start = found.as_ref().map(|f| f.start_rva);
     let mut frames: Vec<Sym> = found.map_or_else(Vec::new, |f| {
         f.frames
             .into_iter()
@@ -203,6 +210,10 @@ fn frames_at(context: Option<&Context>, names: &Names, rva: u64) -> Vec<Sym> {
             })
             .collect()
     });
+    if !keep_context_frames(containing, fallback_start) {
+        frames.clear();
+    }
+    let start = containing.or(fallback_start);
     // The public symbol at the function's start. Without a `.pdata` entry (a leaf function can lack one) the start
     // pdb-addr2line reported is all there is.
     let public = start.and_then(|start| names.publics.name(start));
@@ -259,9 +270,8 @@ pub(super) fn resolve_module(module: &Loaded, addrs: &[u64], out: &mut Symbols) 
 
 #[cfg(test)]
 mod tests {
-    use super::same_build;
+    use super::{containing_function, keep_context_frames, same_build};
 
-    /// The metadata check that selects a module's PDB.
     #[test]
     fn a_pdb_is_the_images_build_only_with_its_guid_and_age() {
         let guid = [7; 16];
@@ -277,5 +287,14 @@ mod tests {
         assert!(!same_build(guid, 9, guid, 10, Some(8)));
         // A different GUID never matches.
         assert!(!same_build(guid, 9, [8; 16], 9, Some(9)));
+    }
+
+    #[test]
+    fn a_pdata_function_rejects_a_preceding_public_fallback_frame() {
+        let functions = [(100, 150), (200, 250)];
+        assert_eq!(containing_function(&functions, 220), Some(200));
+        assert!(!keep_context_frames(Some(200), Some(100)));
+        assert!(keep_context_frames(Some(200), Some(200)));
+        assert!(keep_context_frames(None, Some(100)));
     }
 }
