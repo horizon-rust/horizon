@@ -675,6 +675,10 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         visibility_unwind_tests::with_save_game(dir.path(), |game| {
             block_attachment_write(game);
+            assert!(
+                game.save.save_attachments(&game.world.attachments).is_err(),
+                "temporary attachment blocker did not fail a direct write"
+            );
             let mods: Mods = vec![ModEntry::new(
                 "save-order-probe",
                 Box::new(SaveOrderProbe {
