@@ -108,9 +108,7 @@ pub struct TectonicWorldgenSettings {
 impl TectonicWorldgenSettings {
     fn from_densities(densities: &Bundle, warnings: &mut Vec<String>) -> Self {
         let read = |id: &str, warnings: &mut Vec<String>| {
-            let Some(raw) = densities.get(id) else {
-                return None;
-            };
+            let raw = densities.get(id)?;
             let value = serde_json::from_str::<serde_json::Value>(raw).ok();
             let integer = value.as_ref().and_then(|value| {
                 value.as_i64().or_else(|| {
