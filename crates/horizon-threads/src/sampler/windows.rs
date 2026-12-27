@@ -372,35 +372,6 @@ fn run() {
 #[repr(C, align(16))]
 struct Aligned(CONTEXT);
 
-#[cfg(test)]
-mod tests {
-    use super::{Armed, Sampler, next_deadline};
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn fallback_wait_rechecks_a_schedule_changed_before_wait() {
-        let old = Instant::now() + Duration::from_secs(60);
-        let mut sampler = Sampler {
-            armed: Vec::new(),
-            next_id: 0,
-        };
-        let before = next_deadline(&sampler, old);
-        sampler.armed.push(Armed {
-            id: 0,
-            state: Arc::new(Default::default()),
-            live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            wall: false,
-            period: Duration::from_secs(1),
-            due: Instant::now() + Duration::from_millis(1),
-            cycles: 0,
-            owed: 0,
-        });
-        let after_reacquiring_the_lock = next_deadline(&sampler, old);
-        assert!(after_reacquiring_the_lock < before);
-    }
-}
-
 /// Samples one due thread: suspend, read the registers, record the samples, resume.
 fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cycles: u64) {
     if !live.load(Acquire) {
@@ -473,5 +444,34 @@ pub(crate) fn loaded_modules() -> Vec<Loaded> {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Armed, Sampler, next_deadline};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn fallback_wait_rechecks_a_schedule_changed_before_wait() {
+        let old = Instant::now() + Duration::from_secs(60);
+        let mut sampler = Sampler {
+            armed: Vec::new(),
+            next_id: 0,
+        };
+        let before = next_deadline(&sampler, old);
+        sampler.armed.push(Armed {
+            id: 0,
+            state: Arc::new(Default::default()),
+            live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            wall: false,
+            period: Duration::from_secs(1),
+            due: Instant::now() + Duration::from_millis(1),
+            cycles: 0,
+            owed: 0,
+        });
+        let after_reacquiring_the_lock = next_deadline(&sampler, old);
+        assert!(after_reacquiring_the_lock < before);
     }
 }
