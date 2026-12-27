@@ -876,7 +876,7 @@ impl<V: Clone, const LIMIT: usize> PositionCache<V, LIMIT> {
 
 /// Zero-copy 3x3 chunk biome neighborhood backed directly by shared `Arc<BiomeChunk>`.
 pub(super) struct SurfaceBiomeRegion {
-    center: ChunkPos,
+    positions: [ChunkPos; 9],
     chunks: [Arc<BiomeChunk<BiomeId>>; 9],
     zoom: BiomeZoom,
 }
@@ -886,32 +886,42 @@ impl SurfaceBiomeRegion {
         chunks: [Arc<BiomeChunk<BiomeId>>; 9],
         zoom: BiomeZoom,
     ) -> Result<Self, BiomeRegionError> {
+        let positions = std::array::from_fn(|i| {
+            ChunkPos::new(
+                center.x.wrapping_add(i as i32 % 3 - 1),
+                center.z.wrapping_add(i as i32 / 3 - 1),
+            )
+        });
+        Self::new_with_positions(center, positions, chunks, zoom)
+    }
+    pub(super) fn new_with_positions(
+        center: ChunkPos,
+        positions: [ChunkPos; 9],
+        chunks: [Arc<BiomeChunk<BiomeId>>; 9],
+        zoom: BiomeZoom,
+    ) -> Result<Self, BiomeRegionError> {
         let min_y = chunks[4].min_y();
         let height = chunks[4].height();
         for (i, chunk) in chunks.iter().enumerate() {
-            let expected = ChunkPos::new(
-                center.x.wrapping_add((i % 3) as i32 - 1),
-                center.z.wrapping_add((i / 3) as i32 - 1),
-            );
-            if chunk.position() != expected || chunk.min_y() != min_y || chunk.height() != height {
+            if chunk.position() != positions[i]
+                || chunk.min_y() != min_y
+                || chunk.height() != height
+            {
                 return Err(BiomeRegionError::InvalidChunks);
             }
         }
         Ok(Self {
-            center,
+            positions,
             chunks,
             zoom,
         })
     }
     #[inline]
     pub(super) fn chunk(&self, pos: ChunkPos) -> Option<&BiomeChunk<BiomeId>> {
-        let dx = pos.x.wrapping_sub(self.center.x).wrapping_add(1) as u32;
-        let dz = pos.z.wrapping_sub(self.center.z).wrapping_add(1) as u32;
-        if dx >= 3 || dz >= 3 {
-            return None;
-        }
-        let chunk = &self.chunks[(dz * 3 + dx) as usize];
-        (chunk.position() == pos).then_some(chunk.as_ref())
+        self.positions
+            .iter()
+            .position(|&candidate| candidate == pos)
+            .map(|index| self.chunks[index].as_ref())
     }
     #[inline]
     pub(super) fn noise_biome(&self, quart: [i32; 3]) -> Option<BiomeId> {
@@ -1331,7 +1341,7 @@ where
             volume.recycle(climate_buffers);
         }
         fill_result.map_err(stage("biomes"))?;
-        self.apply_mod_biomes(pos, &mut chunk)
+        self.apply_mod_biomes(pos, &mut chunk, &worker.alias)
             .map_err(stage("biomes"))?;
         let chunk = Arc::new(chunk);
         self.biome_cache.insert((pos.x, pos.z), chunk.clone());
@@ -1436,8 +1446,12 @@ where
         let mut seen_spill = Vec::new();
         // Build the neighbours no other thread is building first, then wait
         // for the rest (each is built once, by whichever thread gets it).
-        let around =
-            |i: i32| ChunkPos::new(pos.x.wrapping_add(i % 3 - 1), pos.z.wrapping_add(i / 3 - 1));
+        let around = |i: i32| {
+            let dx = i % 3 - 1;
+            let dz = i / 3 - 1;
+            let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
+            ChunkPos::new(x, z)
+        };
         let mut ready: [Option<Arc<BiomeChunk<BiomeId>>>; 9] = Default::default();
         for (i, slot) in ready.iter_mut().enumerate() {
             *slot = self.biome_chunk_or_busy(worker, around(i as i32), false)?;
@@ -1480,7 +1494,13 @@ where
         };
         let neighbors = neighbors_opt.map(Option::unwrap);
         let center = Arc::clone(&neighbors[4]);
-        let biomes = SurfaceBiomeRegion::new(pos, neighbors, self.zoom).map_err(stage("biomes"))?;
+        let biomes = SurfaceBiomeRegion::new_with_positions(
+            pos,
+            std::array::from_fn(|i| around(i as i32)),
+            neighbors,
+            self.zoom,
+        )
+        .map_err(stage("biomes"))?;
         let baked_biomes = bake_block_biomes(
             pos,
             self.settings.level_min_y,
@@ -1656,10 +1676,8 @@ where
         // of this chunk and its +X/+Z neighbours, sampled for their biomes.
         let mut lattice = Vec::new();
         for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            if let Some(samples) = self
-                .lattice_cache
-                .get(&(pos.x.wrapping_add(dx), pos.z.wrapping_add(dz)))
-            {
+            let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
+            if let Some(samples) = self.lattice_cache.get(&(x, z)) {
                 lattice.extend(samples.iter().cloned());
             }
         }
@@ -1746,7 +1764,14 @@ where
             worker.timings.noise += lap(&mut clock);
         } else {
             let filled = self
-                .try_fill_mod_terrain(pos, &mut chunk, &mut block_entities, [min, height], &center)
+                .try_fill_mod_terrain(
+                    pos,
+                    &mut chunk,
+                    &mut block_entities,
+                    [min, height],
+                    &center,
+                    &worker.alias,
+                )
                 .unwrap_or_else(|| {
                     fill_noise(
                         &mut chunk,
@@ -4396,7 +4421,39 @@ impl GeneratorWorker {
         &mut self,
         region: &mut [ProtoChunk; 9],
     ) -> Result<DecorateStats, GeneratorError> {
-        self.pipeline.decorate(&mut self.state, region)
+        let alias = self.state.alias.clone();
+        if !alias.has_topology() {
+            return self.pipeline.decorate(&mut self.state, region);
+        }
+        let topology = alias.topology().clone();
+        let stored_positions = std::array::from_fn(|i| region[i].position());
+        let center = stored_positions[4];
+        let (x, z) = alias.logical_chunk(center.x, center.z);
+        let logical_center = ChunkPos::new(x, z);
+        let logical_positions = std::array::from_fn(|i| {
+            let dx = i as i32 % 3 - 1;
+            let dz = i as i32 / 3 - 1;
+            let (x, z) = alias.logical_neighbor(logical_center.x, logical_center.z, dx, dz);
+            ChunkPos::new(x, z)
+        });
+        let logical_map = |block: BlockPos| {
+            let (x, y, z) = topology.logical_block(block.x, block.y, block.z);
+            BlockPos::new(x, y, z)
+        };
+        let logical_entity = |entity| topology.logical_entity(entity);
+        for (chunk, position) in region.iter_mut().zip(logical_positions) {
+            chunk.remap(position, &logical_map, &logical_entity)?;
+        }
+        let result = self.pipeline.decorate(&mut self.state, region);
+        let stored_map = |block: BlockPos| {
+            let (x, y, z) = topology.block(block.x, block.y, block.z);
+            BlockPos::new(x, y, z)
+        };
+        let stored_entity = |entity| topology.entity(entity);
+        for (chunk, position) in region.iter_mut().zip(stored_positions) {
+            chunk.remap(position, &stored_map, &stored_entity)?;
+        }
+        result
     }
     /// Skip placed features when decorating and keep structure pieces only
     /// (for structure placement parity checks).

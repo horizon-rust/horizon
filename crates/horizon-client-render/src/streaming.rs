@@ -1014,7 +1014,9 @@ impl DecorationWait<'_> {
         self.wants(x, z)
             && (-1..=1).all(|dz| {
                 (-1..=1).all(|dx| {
-                    let n = self.ranges.stored(x + dx, z + dz);
+                    let n = self.ranges
+                        .alias
+                        .stored_neighbor_from_stored(x, z, dx, dz);
                     if self.world.chunks.contains_key(&n) {
                         self.saves_beside_final
                     } else {
@@ -2525,9 +2527,10 @@ impl Streaming {
         self.lit.insert(key);
         self.generated_total += 1;
         let mask = SectionMask::below(world.layout().sections());
+        let alias = world.chunks.alias().clone();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let n = world.chunks.canonical((key.0 + dx, key.1 + dz));
+                let n = alias.stored_neighbor_from_stored(key.0, key.1, dx, dz);
                 if n == key || world.chunks.contains_key(&n) {
                     world.dirty_sections.insert_column_mask(n, mask);
                 }
@@ -2559,13 +2562,15 @@ impl Streaming {
     /// (`setSectionDirtyWithNeighbors`). A resent column's sections with new
     /// biomes remesh the same way.
     pub fn light_updated(world: &mut World, x: i32, z: i32, sections: &[usize]) {
+        let alias = world.chunks.alias().clone();
         for &sy in sections {
             for dz in -1..=1 {
                 for dy in -1..=1 {
                     for dx in -1..=1 {
                         let s = sy as i32 + dy;
                         if (0..world.layout().sections() as i32).contains(&s) {
-                            world.dirty_sections.insert((x + dx, s, z + dz));
+                            let (nx, nz) = alias.stored_neighbor_from_stored(x, z, dx, dz);
+                            world.dirty_sections.insert((nx, s, nz));
                         }
                     }
                 }
@@ -2874,9 +2879,10 @@ impl Streaming {
                 world.dirty_sections.insert((key.0, sy, key.1));
             }
         }
+        let alias = world.chunks.alias().clone();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let n = world.chunks.canonical((key.0 + dx, key.1 + dz));
+                let n = alias.stored_neighbor_from_stored(key.0, key.1, dx, dz);
                 if !loaded || world.chunks.get(&n).is_some_and(|c| !c.light_loaded) {
                     world.dirty_light.insert(n);
                 }
@@ -2901,11 +2907,15 @@ impl Streaming {
     fn light_region(&mut self, world: &World, x: i32, z: i32) -> Option<Box<Region>> {
         let mut region: Region = Default::default();
         let mut complete = true;
+        let alias = world.chunks.alias().clone();
         for dz in 0..3 {
             for dx in 0..3 {
-                let n = world
-                    .chunks
-                    .canonical((x + dx as i32 - 1, z + dz as i32 - 1));
+                let n = alias.stored_neighbor_from_stored(
+                    x,
+                    z,
+                    dx as i32 - 1,
+                    dz as i32 - 1,
+                );
                 region[dz][dx] = match world.chunks.get(&n) {
                     Some(chunk) => Some(chunk.clone()),
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
@@ -2968,14 +2978,16 @@ impl Streaming {
     }
     fn region(world: &World, x: i32, z: i32) -> Option<Arc<Region>> {
         let mut region: Region = Default::default();
+        let alias = world.chunks.alias().clone();
         for dz in 0..3 {
             for dx in 0..3 {
-                region[dz][dx] = Some(
-                    world
-                        .chunks
-                        .get(&(x + dx as i32 - 1, z + dz as i32 - 1))?
-                        .clone(),
+                let n = alias.stored_neighbor_from_stored(
+                    x,
+                    z,
+                    dx as i32 - 1,
+                    dz as i32 - 1,
                 );
+                region[dz][dx] = Some(world.chunks.get(&n)?.clone());
             }
         }
         Some(Arc::new(region))
@@ -3548,9 +3560,10 @@ impl Streaming {
                     }
                     let ready = (-1..=1).all(|dz| {
                         (-1..=1).all(|dx| {
-                            self.decorated
-                                .contains(&world.chunks.canonical((x + dx, z + dz)))
-                                || world.chunks.contains_key(&(x + dx, z + dz))
+                            let n = self
+                                .alias
+                                .stored_neighbor_from_stored(x, z, dx, dz);
+                            self.decorated.contains(&n) || world.chunks.contains_key(&n)
                         })
                     });
                     if ready {
@@ -3691,9 +3704,12 @@ impl Streaming {
                     // On an aliased level a neighbour across the aliased edge is its stored chunk:
                     // the region's slots hold it where its alias lies.
                     let keys: [(i32, i32); 9] = std::array::from_fn(|i| {
-                        world
-                            .chunks
-                            .canonical((x + (i as i32 % 3) - 1, z + (i as i32 / 3) - 1))
+                        self.alias.stored_neighbor_from_stored(
+                            x,
+                            z,
+                            i as i32 % 3 - 1,
+                            i as i32 / 3 - 1,
+                        )
                     });
                     // A final neighbour cannot be generated again: a generator that
                     // can decorates beside it (a chunk of an older world), writing
@@ -3876,7 +3892,7 @@ impl Streaming {
                 // back.
                 let ready = (-1..=1).all(|dz| {
                     (-1..=1).all(|dx| {
-                        let n = world.chunks.canonical((x + dx, z + dz));
+                        let n = self.alias.stored_neighbor_from_stored(x, z, dx, dz);
                         self.lit.contains(&n) && !self.lighting.contains_key(&n)
                     })
                 });
@@ -5674,11 +5690,12 @@ fn take_resent_column(
         return;
     }
     if relight {
+        let alias = world.chunks.alias().clone();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                world
-                    .dirty_light
-                    .insert(world.chunks.canonical((key.0 + dx, key.1 + dz)));
+                world.dirty_light.insert(
+                    alias.stored_neighbor_from_stored(key.0, key.1, dx, dz),
+                );
             }
         }
     }

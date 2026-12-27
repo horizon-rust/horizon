@@ -51,18 +51,13 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
         pos
     }
 
-    /// The stored chunk reached by moving a logical chunk step from `stored`.
+    /// The stored chunk reached by moving a logical chunk step from `logical`.
     ///
-    /// The default follows the inverse chunk mapping first, then maps the logical
-    /// neighbour back into storage. A topology with a seam rotation can override
-    /// this when the logical neighbourhood is not represented by this simple
-    /// inverse.
-    fn stored_neighbor(&self, stored: ChunkPos, dx: i32, dz: i32) -> ChunkPos {
-        let logical = self.logical_chunk(stored);
-        self.stored_chunk(ChunkPos::new(
-            logical.x.wrapping_add(dx),
-            logical.z.wrapping_add(dz),
-        ))
+    /// The input is in the logical frame, just like [`Self::stored_chunk`].
+    /// A topology with a seam rotation can override this when the logical
+    /// neighbourhood is not represented by simply mapping the logical neighbour.
+    fn stored_neighbor(&self, logical: ChunkPos, dx: i32, dz: i32) -> ChunkPos {
+        self.stored_chunk(self.logical_neighbor(logical, dx, dz))
     }
 
     /// The logical chunk reached by moving a logical chunk step from `logical`.
@@ -184,7 +179,7 @@ impl LevelTopology {
         }
     }
 
-    /// The stored chunk reached by moving a logical chunk step from `stored`.
+    /// The stored chunk reached by moving a logical chunk step from `logical`.
     #[inline(always)]
     pub fn stored_neighbor(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
         match &self.0 {
@@ -194,6 +189,19 @@ impl LevelTopology {
             }
             None => (cx.wrapping_add(dx), cz.wrapping_add(dz)),
         }
+    }
+
+    /// The stored chunk reached by moving a logical chunk step from `stored`.
+    #[inline(always)]
+    pub fn stored_neighbor_from_stored(
+        &self,
+        cx: i32,
+        cz: i32,
+        dx: i32,
+        dz: i32,
+    ) -> (i32, i32) {
+        let logical = self.logical_chunk(cx, cz);
+        self.stored_neighbor(logical.0, logical.1, dx, dz)
     }
 
     /// The logical chunk reached by moving a logical chunk step from `logical`.

@@ -108,6 +108,12 @@ impl ChunkBiomes for FillingBiomes<'_> {
     fn pos(&self) -> ChunkPos {
         self.pos
     }
+    fn logical_pos(&self) -> ChunkPos {
+        self.pos
+    }
+    fn stored_pos(&self) -> ChunkPos {
+        self.pos
+    }
     fn level(&self) -> &str {
         &self.terrain.level
     }

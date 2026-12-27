@@ -80,6 +80,8 @@ pub trait ChunkAccess {
 /// The chunk's biome cells at the biome step (`ChunkGenerator.createBiomes` /
 /// `ChunkAccess.fillBiomesFromNoise`).
 pub trait ChunkBiomes {
+    /// `ChunkAccess.getPos` in the logical frame.
+    fn pos(&self) -> ChunkPos;
     /// The logical chunk this biome generator is filling.
     fn logical_pos(&self) -> ChunkPos {
         self.pos()

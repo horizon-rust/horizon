@@ -1423,18 +1423,20 @@ impl ChunkGenerator for VanillaTerrain {
                 Ok(a) => a,
                 Err(_) => unreachable!(),
             };
-            // Across an aliased edge a neighbour is its stored chunk: it stands at its alias's
-            // position while the region decorates, then goes back with what was placed.
+            // Legacy aliases temporarily stand stored chunks at their logical image. Custom
+            // topologies perform the complete logical/storage remap inside the worldgen worker.
+            let alias = self.alias();
             let center = array[4].position();
             let shifts: [[i32; 2]; 9] = std::array::from_fn(|i| {
                 let pos = array[i].position();
                 let i = i as i32;
                 [center.x + i % 3 - 1 - pos.x, center.z + i / 3 - 1 - pos.z]
             });
-            for (chunk, &shift) in array.iter_mut().zip(&shifts) {
-                chunk.shift_chunks(shift);
+            if alias.has_legacy_alias() {
+                for (chunk, &shift) in array.iter_mut().zip(&shifts) {
+                    chunk.shift_chunks(shift);
+                }
             }
-            let alias = self.alias();
             worker.set_alias(alias.clone());
             if alias.has_legacy_alias() {
                 place_across_edges(worker, &mut array, &alias);
@@ -1442,8 +1444,10 @@ impl ChunkGenerator for VanillaTerrain {
             if let Err(e) = worker.decorate(&mut array) {
                 log::warn!("Horizon: decorating chunk failed: {e}");
             }
-            for (chunk, &[dx, dz]) in array.iter_mut().zip(&shifts) {
-                chunk.shift_chunks([-dx, -dz]);
+            if alias.has_legacy_alias() {
+                for (chunk, &[dx, dz]) in array.iter_mut().zip(&shifts) {
+                    chunk.shift_chunks([-dx, -dz]);
+                }
             }
             for (((slot, chunk), saved_biomes), saved_noise_biomes) in region
                 .iter_mut()

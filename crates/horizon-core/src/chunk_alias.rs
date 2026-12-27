@@ -131,6 +131,15 @@ impl LevelAlias {
         self.chunk(cx.wrapping_add(dx), cz.wrapping_add(dz))
     }
 
+    /// The stored chunk reached by moving a logical chunk step from a stored chunk.
+    #[inline(always)]
+    pub fn stored_neighbor_from_stored(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.stored_neighbor_from_stored(cx, cz, dx, dz);
+        }
+        self.chunk(cx.wrapping_add(dx), cz.wrapping_add(dz))
+    }
+
     /// The logical chunk reached by moving a logical chunk step from (`cx`, `cz`).
     #[inline(always)]
     pub fn logical_neighbor(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
