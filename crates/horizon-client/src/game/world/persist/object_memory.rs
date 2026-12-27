@@ -1,5 +1,8 @@
 //! Object-owned passenger memory and typed transfer loading.
-use super::{loaded_pass::{decode_disk_entity, disk_entity_load_active}, *};
+use super::{
+    loaded_pass::{decode_disk_entity, disk_entity_load_active},
+    *,
+};
 
 fn repair_legacy_villager_pickup(mob: &mut Mob, tag: &Tag) {
     if !disk_entity_load_active()

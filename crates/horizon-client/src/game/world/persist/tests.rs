@@ -651,6 +651,11 @@ fn entity(kind: &str) -> Tag {
 #[ignore = "daily"]
 fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
     super::super::native_entity_refs::tests::with_game(|game| {
+        game.build_registries();
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+        );
         for (cured, pickup, marked, expected) in [
             (true, false, false, true),
             (true, false, true, false),
@@ -671,6 +676,14 @@ fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
                 ("id", Tag::String("minecraft:villager".into())),
                 ("UUID", Tag::IntArray(vec![1, 2, 3, 5])),
                 ("CanPickUpLoot", flag.clone()),
+                (
+                    "Pos",
+                    Tag::List(vec![
+                        Tag::Double(5.5f64.to_bits()),
+                        Tag::Double(100.0f64.to_bits()),
+                        Tag::Double(5.5f64.to_bits()),
+                    ]),
+                ),
                 ("Gossips", gossips.clone()),
             ]);
             if marked && let Tag::Compound(fields) = &mut tag {
@@ -681,10 +694,29 @@ fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
             })
             .unwrap();
             let index = game.mobs.iter().position(|m| m.id == id).unwrap();
+            if cured && !pickup && !marked {
+                game.creatures.ticked.insert(id);
+                game.spawn_item(
+                    horizon_client::items::ItemStack::new("minecraft:bread", 1),
+                    [6.5, 100.0, 5.5],
+                    [0.0; 3],
+                    0,
+                );
+                game.villager_pickups();
+                assert!(game.dropped.is_empty(), "the repaired villager takes bread");
+                let villager = horizon_client::mobs::villager::ext(&game.mobs[index]).unwrap();
+                assert_eq!(villager.count_item("minecraft:bread"), 1);
+            }
             assert_eq!(game.mobs[index].extra.pick_up_loot, expected);
             let saved = game.mob_object_nbt(MobObject::Resident(index));
-            assert_eq!(saved.get("CanPickUpLoot"), Some(&Tag::Byte(i8::from(expected))));
-            assert_eq!(saved.get("horizon:pickup_off"), (!expected).then_some(&Tag::Byte(1)));
+            assert_eq!(
+                saved.get("CanPickUpLoot"),
+                Some(&Tag::Byte(i8::from(expected)))
+            );
+            assert_eq!(
+                saved.get("horizon:pickup_off"),
+                (!expected).then_some(&Tag::Byte(1))
+            );
             assert_eq!(saved.get("Gossips"), Some(&gossips));
             game.remove_vehicle_tree(id);
 
@@ -695,8 +727,14 @@ fn saved_villagers_keep_explicit_pickup_flags_with_cure_gossip() {
             let index = game.mobs.iter().position(|m| m.id == id).unwrap();
             assert_eq!(game.mobs[index].extra.pick_up_loot, expected);
             let restored = game.mob_object_nbt(MobObject::Resident(index));
-            assert_eq!(restored.get("CanPickUpLoot"), Some(&Tag::Byte(i8::from(expected))));
-            assert_eq!(restored.get("horizon:pickup_off"), (!expected).then_some(&Tag::Byte(1)));
+            assert_eq!(
+                restored.get("CanPickUpLoot"),
+                Some(&Tag::Byte(i8::from(expected)))
+            );
+            assert_eq!(
+                restored.get("horizon:pickup_off"),
+                (!expected).then_some(&Tag::Byte(1))
+            );
             assert_eq!(restored.get("Gossips"), Some(&gossips));
             game.remove_vehicle_tree(id);
         }

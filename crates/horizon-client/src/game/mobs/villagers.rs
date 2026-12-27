@@ -839,7 +839,14 @@ mod pickup_reach_tests {
                     (0, 0),
                     std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
                 );
-                assert!(game.run_command("summon villager 5.5 100 5.5 {CanPickUpLoot:0b}"));
+                assert!(game.run_command(
+                    r#"summon villager 5.5 100 5.5 {CanPickUpLoot:0b,Gossips:[{Type:"major_positive",Value:20,Target:[I;1,2,3,4]}]}"#
+                ));
+                assert!(!game.mobs[0].extra.pick_up_loot);
+                let villager = horizon_client::mobs::villager::ext(&game.mobs[0]).unwrap();
+                assert!(villager.gossips.entries().any(|(_, kind, value)| {
+                    kind == horizon_client::gossip::GossipType::MajorPositive && value == 20
+                }));
                 let id = game.mobs[0].id;
                 game.creatures.ticked.insert(id);
                 game.spawn_item(
