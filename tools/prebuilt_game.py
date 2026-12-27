@@ -220,6 +220,10 @@ def stage(target_dir: Path, stage_tool: Path | None = None, prepare=None) -> Pat
         (staged / name).write_bytes(data)
     arguments = [str(staged), str(staged / POINTS), str(staged / INTERNALS), commit]
     command = [str(stage_tool.resolve())] if stage_tool is not None else STAGE_TOOL
+    # On Apple Silicon only this source generator can use native Rust for an Intel SDK.
+    # Keep the override local to this Cargo command so the SDK's host compiler stays Intel.
+    if stage_tool is None and (toolchain := os.environ.get("HORIZON_SDK_STAGE_TOOLCHAIN")):
+        command = ["cargo", f"+{toolchain}", *STAGE_TOOL[1:]]
     print(f"stage_phase=copy_setup seconds={time.monotonic() - setup_started:.3f}", flush=True)
     started = time.monotonic()
     print(run(command + arguments, cwd=staged,
