@@ -854,7 +854,7 @@ class SdkPairTests(unittest.TestCase):
                 (work / "base-layouts.json").write_text("prepared base\n")
                 if complete:
                     (work / "head-layouts.json").write_text("prepared head\n")
-                env = dict(os.environ, PREVIOUS=previous, COMMIT="c" * 40, RUNNER_TEMP=tmp,
+                env = dict(os.environ, PREVIOUS=previous, COMMIT="c" * 40, RUNNER_TEMP=tmp, TMPDIR=tmp,
                            GITHUB_OUTPUT=os.devnull, GITHUB_STEP_SUMMARY=os.devnull)
                 subprocess.run([BASH, "-eo", "pipefail", "-c", commands + compare],
                                cwd=tmp, env=env, check=True, stdout=subprocess.DEVNULL)
