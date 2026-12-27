@@ -1595,8 +1595,8 @@ fn build_overlay_uncached(
 ///
 /// An `unstitch` region follows the same rules, but no file holds its pixels: they are cut from
 /// its sheet and returned as PNGs by resource name, without a `.mcmeta`, as vanilla's
-/// `Unstitcher.RegionInstance` gives its sprite no metadata (#29896). `sheet` is told each sheet
-/// before it is read: the packs' file, or `None` for vanilla's of that name.
+/// `Unstitcher.RegionInstance` gives its sprite no metadata (#29896). `sheet` is told each sheet an
+/// atlas names, there or not: the packs' file, or `None` for vanilla's of that name.
 fn add_atlas_sprites(
     vanilla: &crate::resource_source::ResourceSource,
     merged: &BTreeMap<String, Vec<u8>>,
@@ -1629,6 +1629,21 @@ fn add_atlas_sprites(
     };
     if !atlases.iter().flatten().any(adds_sprites) {
         return BTreeMap::new();
+    }
+    // Before `list` drops the sheets that aren't there: one added later has to be noticed too.
+    let sheets: BTreeSet<String> = atlases
+        .iter()
+        .flatten()
+        .filter_map(|source| match source {
+            SpriteSource::Unstitch {
+                resource, regions, ..
+            } if !regions.is_empty() => Some(texture_resource(resource, "textures")),
+            _ => None,
+        })
+        .filter(|name| stays_inside(name))
+        .collect();
+    for name in &sheets {
+        sheet(files.get(name).map(|(_, file)| file), name);
     }
     // The textures a source can list: the packs' and vanilla's the packs leave visible.
     let mut textures: Vec<String> = list_textures(vanilla)
@@ -1687,18 +1702,10 @@ fn add_atlas_sprites(
             crate::hud::decode_bytes(&bytes.ok()?).ok()
         });
         let load = |id: &str, directory: &str| sheets.get(&texture_resource(id, directory));
-        let mut told = BTreeSet::new();
         let mut left = MAX_CUT_BYTES;
         for (region, to) in regions {
             if !stays_inside(&to) {
                 continue;
-            }
-            if let SpriteOrigin::Region { texture, .. } = &region {
-                let name = texture_resource(texture, "textures");
-                if !told.contains(&name) {
-                    sheet(files.get(&name).map(|(_, file)| file), &name);
-                    told.insert(name);
-                }
             }
             let Some(image) = generate_within(&region, &load, left) else {
                 continue;
@@ -3320,6 +3327,8 @@ mod tests {
                     {"sprite":"m:item/upper","x":0,"y":0,"width":16,"height":16},
                     {"sprite":"m:../../../escape","x":0,"y":0,"width":16,"height":16},
                     {"sprite":"minecraft:item/stick","x":0,"y":0,"width":16,"height":16}]},
+                {"type":"unstitch","resource":"minecraft:item/new_sheet","divisor_x":16,"divisor_y":32,"regions":[
+                    {"sprite":"m:item/late","x":0,"y":16,"width":16,"height":16}]},
                 {"type":"unstitch","resource":"m:gone","regions":[
                     {"sprite":"m:item/none","x":0,"y":0,"width":1,"height":1}]},
                 {"type":"filter","pattern":{"namespace":"m","path":"item/dropped"}}
@@ -3369,6 +3378,19 @@ mod tests {
         assert_eq!(
             crate::hud::decode_bytes(&cut).ok(),
             Some((1, 1, vec![0, 255, 0, 255]))
+        );
+        // So is one that appears in a vanilla folder the overlay only links.
+        let late = out.join("assets/m/textures/item/late.png");
+        assert!(!late.exists());
+        let sheet = encode_png(&(1, 2, vec![0, 255, 0, 255, 0, 0, 255, 255])).unwrap();
+        write(
+            vanilla.join("assets/minecraft/textures/item/new_sheet.png"),
+            &sheet,
+        );
+        build_overlay(&vanilla, &packs, &out).unwrap();
+        assert_eq!(
+            crate::hud::decode_bytes(&fs::read(late).unwrap()).ok(),
+            Some((1, 1, vec![0, 0, 255, 255]))
         );
         let _ = fs::remove_dir_all(base);
     }
