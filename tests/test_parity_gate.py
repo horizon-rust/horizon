@@ -60,7 +60,7 @@ class World:
             query = dict(urllib.parse.parse_qsl(path.split("?", 1)[1]))
             found = [run for run in self.runs if run["event"] == query["event"] and run["head_branch"] == query["branch"]
                      and query.get("head_sha") in (None, run["head_sha"])
-                     and query.get("status") in (None, run["conclusion"])]
+                     and query.get("status") in (None, run["status"], run["conclusion"])]
             first = 100 * (int(query["page"]) - 1)
             return {"workflow_runs": copy.deepcopy(found[first:first + 100])}
         if path == "commits/refs/tags/nightly":
@@ -267,6 +267,50 @@ class ParityGateTests(unittest.TestCase):
         world.record["attempt"] = "2"
         with world.answers():
             self.assertEqual(gate.newest_green(), SHA)
+
+    def test_a_commit_whose_full_run_is_going_on_can_be_built_on_but_is_not_green(self):
+        def going(shards, **run):
+            world = World()
+            world.artifacts.clear()
+            world.run.update({"status": "in_progress", "conclusion": None, **run})
+            world.jobs = [{"name": "hosted parity plan", "conclusion": "success"}] + [
+                {"name": name, "conclusion": ended} for name, ended in shards]
+            return world
+        first, second = "hosted parity 1/2 (game)", "hosted parity 2/2 (world)"
+        for world, taken in ((going([(first, None), (second, "success")]), True),
+                             (going([(first, None), (second, "failure")]), False),
+                             (going([("hosted parity 1/1 (game)", None)]), False),  # a few harnesses by name
+                             (going([]), False),  # the spacing job may still end it
+                             (going([(first, None)], head_repository={"id": 12}), False)):
+            with self.subTest(jobs=world.jobs), world.answers(), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gate.newest_green(going=True), SHA if taken else None)
+                self.assertIsNone(gate.newest_green(going=True, also=lambda sha: False))
+                self.assertIsNone(gate.newest_green())
+                self.assertFalse(gate.passed(SHA))
+
+    def test_waiting_ends_with_the_runs_own_verdict(self):
+        def waited(ending):
+            """The answer and the number of pauses, when the run ends as `ending` makes it after the second."""
+            world, ended, pauses = World(), World(), []
+            ending(ended)
+            world.run.update(status="in_progress", conclusion=None)
+            world.jobs = [{"name": "hosted parity 1/2 (game)", "conclusion": None}]
+
+            def pause(_):
+                pauses.append(1)
+                if len(pauses) == 2:
+                    vars(world).update(vars(ended))
+            with world.answers(), mock.patch.object(gate.time, "sleep", pause), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                return gate.wait(SHA), len(pauses)
+        self.assertEqual(waited(lambda world: None), (True, 2))
+        self.assertFalse(waited(lambda world: world.run.update(conclusion="failure"))[0])
+        self.assertFalse(waited(lambda world: world.record.update(selection="subset"))[0])
+
+    def test_waiting_outlasts_a_call_that_fails(self):
+        with World().answers(), mock.patch.object(gate.time, "sleep"), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(gate, "under_way", side_effect=[SystemExit("HTTP 502")] * 5 + [False]):
+            self.assertTrue(gate.wait(SHA))
 
     def test_mains_head_gets_a_full_run_when_it_has_none(self):
         def started(change=lambda world: None):
