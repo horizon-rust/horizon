@@ -1178,10 +1178,15 @@ impl RegionFile {
         self.header_staged
     }
 
-    /// Whether `.mcc` files no slot names are left that could not be removed:
-    /// this handle's next `sync` tries again, another handle would not know.
-    pub fn has_pending_removals(&self) -> bool {
-        !self.pending_removals.is_empty()
+    /// Whether anything is left for the next `sync`, after one that failed: a
+    /// header, sectors or `.mcc` names not on the disk yet, or old `.mcc`
+    /// files to remove. Another handle on the file would not know.
+    pub fn needs_sync(&self) -> bool {
+        self.header_staged
+            || self.sectors_written
+            || self.externals_written
+            || self.commit_unfinished.is_some()
+            || !self.pending_removals.is_empty()
     }
 
     /// A header commit that failed partway finished the way it started,

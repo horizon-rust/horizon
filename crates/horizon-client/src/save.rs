@@ -2982,33 +2982,35 @@ impl RegionFiles {
             Arc::strong_count(r) == 1 && r.try_lock().is_ok_and(|r| !r.has_staged_changes())
         })
     }
+    /// Whether a failed sync left the region something to finish, which only
+    /// its own handle knows.
+    fn unfinished((region, ..): &CachedRegion) -> bool {
+        region
+            .as_ref()
+            .is_some_and(|r| r.try_lock().is_ok_and(|r| r.needs_sync()))
+    }
     /// Close the regions with a chunk in their last row that `which` names and
-    /// that were not asked for since the last call. One with old `.mcc` files
-    /// still to remove stays, for its next write to try again.
+    /// that were not asked for since the last call. One with a sync to finish
+    /// stays, for its next write to try again.
     fn close_unused(&mut self, which: &dyn Fn(i32, i32) -> bool) {
         let before = std::mem::replace(&mut self.closed_at, self.clock);
         self.regions.retain(|&(x, z), region| {
             let used = region.1;
             let (x0, last_row) = (x << 5, (z << 5) + 31);
             let named = || (x0..x0 + 32).any(|x| which(x, last_row));
-            let removing = || {
-                region
-                    .0
-                    .as_ref()
-                    .is_some_and(|r| r.try_lock().is_ok_and(|r| r.has_pending_removals()))
-            };
-            used > before || !named() || !Self::closable(region) || removing()
+            used > before || !named() || !Self::closable(region) || Self::unfinished(region)
         });
     }
     /// Close the least recently used regions until there is room for one
-    /// more, as `RegionFileStorage.getRegionFile` does.
+    /// more, as `RegionFileStorage.getRegionFile` does, and those with a sync
+    /// to finish last.
     fn make_room(&mut self) {
         while self.regions.len() >= MAX_OPEN_REGIONS {
             let oldest = self
                 .regions
                 .iter()
                 .filter(|(_, region)| Self::closable(region))
-                .min_by_key(|(_, (_, used, _))| *used)
+                .min_by_key(|(_, region)| (Self::unfinished(region), region.1))
                 .map(|(key, _)| *key);
             let Some(key) = oldest else {
                 return;

@@ -3109,7 +3109,7 @@ fn a_region_with_an_mcc_left_to_remove_stays_open() {
     std::fs::remove_file(&mcc).unwrap();
     std::fs::create_dir_all(mcc.join("x")).unwrap();
     let _ = write(10);
-    assert!(region.lock().unwrap().has_pending_removals());
+    assert!(region.lock().unwrap().needs_sync());
     std::fs::remove_dir_all(&mcc).unwrap();
     std::fs::write(&mcc, [1]).unwrap();
     drop(region);
