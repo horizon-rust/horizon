@@ -68,7 +68,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 
 ## Performance and telemetry
 
-- [Benchmark](benchmark.md): Horizon against vanilla 26.4.1 and vanilla with performance mods, on the same machine, world, path and settings: what is measured, how it is kept fair, how to reproduce it.
+- [Benchmark](benchmark.md): Horizon against vanilla 26.4.1, on the same machine, world, path and settings: what is measured, how it is kept fair, how to reproduce it. The recorded comparison with performance mods is on 26.3.
 - [Benchmark report format](benchmark-report.md): the versioned JSON every benchmark writes (game, launcher, `tools/perf_bench.py`) and the local log.
 - [Region CPU baseline](performance/region-baseline/README.md) compares regions off and on for 0–200 bots, with per-round data, worker profiles and rerun guidance.
 - [Server benchmarks](performance/server-benchmarks.md): Horizon's server, vanilla 26.3, Paper, Fabric + Lithium and Pumpkin under the same bots at 0 to 100 players: tick time, CPU, memory, startup, chunk throughput and join; where Horizon loses, and how to run it again.
