@@ -244,8 +244,9 @@ jobs:
             # Do not overwrite an exact-build SDK, even on a forced rebuild or concurrent publication.
             python3 tools/ci/nightly.py require-sdk "$COMMIT"
           elif grep -q 'HTTP 404' <<< "$answer"; then
+            python3 tools/prebuilt_game.py release-notes dist "$COMMIT" > "$RUNNER_TEMP/sdk-notes.md"
             gh release create "$TAG" dist/* --target "$COMMIT" --prerelease --latest=false \
-              --title "Mod SDK ${COMMIT::10}" --notes "Exact-build SDK for $COMMIT; sdk.json inventories every asset and SHA256SUMS is signed for $TAG."
+              --title "Mod SDK ${COMMIT::10}" --notes-file "$RUNNER_TEMP/sdk-notes.md"
           else
             echo "$answer"; exit 1
           fi
