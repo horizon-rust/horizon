@@ -453,3 +453,56 @@ fn the_control_close_closes_the_sign_editor() {
         "the typed line was lost"
     );
 }
+
+/// `[tick_guards] sign_spam_threshold_seconds` and `book_spam_threshold_seconds`: without them nobody is
+/// kicked for how often they write; with them each write counts a second, as a chat message does.
+#[test]
+#[ignore = "daily"]
+fn writing_signs_and_books_is_counted_only_with_the_guards() {
+    let mut resources = None;
+    let mut w = Edits::new(&[oak_sign()], &mut resources);
+    fn kicked(w: &mut Edits<'_>, conn: u32) -> bool {
+        for guest in &w.host().hub.guests {
+            guest.sender.flush();
+        }
+        let (_, rx) = w.inbox.iter().find(|(c, _)| *c == conn).unwrap();
+        rx.try_iter().any(|out| matches!(out, Out::Disconnect(_)))
+    }
+    let book = |w: &mut Edits<'_>, conn| {
+        let pages = vec!["page".to_owned()];
+        w.packet(
+            conn,
+            S::EditBook(play::EditBook {
+                slot: 0,
+                pages,
+                title: None,
+            }),
+        );
+    };
+    for _ in 0..50 {
+        w.write(A, SIGN, ["", "", "", ""]);
+        book(&mut w, A);
+    }
+    assert!(!kicked(&mut w, A), "vanilla has no limit");
+
+    w.game.tick_guards.sign_spam_threshold_seconds = Some(3);
+    w.game.tick_guards.book_spam_threshold_seconds = Some(4);
+    for _ in 0..2 {
+        w.write(A, SIGN, ["", "", "", ""]);
+    }
+    for _ in 0..3 {
+        book(&mut w, A);
+    }
+    assert!(!kicked(&mut w, A), "each is counted by itself");
+    w.host().hub.ops.insert(B_UUID, 4);
+    for _ in 0..10 {
+        w.write(B, SIGN, ["", "", "", ""]);
+        book(&mut w, B);
+    }
+    assert!(!kicked(&mut w, B), "an operator is never kicked");
+    w.host().hub.ops.clear();
+    book(&mut w, B);
+    assert!(kicked(&mut w, B), "past the book limit");
+    w.write(A, SIGN, ["", "", "", ""]);
+    assert!(kicked(&mut w, A), "at the sign limit");
+}

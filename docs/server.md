@@ -763,6 +763,10 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
   - `item_age_floor` (`-32767` to `0`): the lowest `Age` a dropped item keeps. Vanilla never ages an item whose
     `Age` is -32768, so it stays for good. With `-6000` every dropped item is gone after ten minutes in a loaded
     chunk. Don't set it on a map that shows such items as decoration.
+  - `sign_spam_threshold_seconds` and `book_spam_threshold_seconds` (`2` to `600`): the limits of
+    `chat-spam-threshold-seconds`, for sign texts and for saved or signed books. Each adds a second, and a second
+    passing takes one away. A player who reaches the limit is kicked for spamming, unless they are an operator.
+    Vanilla has no limit on either. `10` never touches a player who types.
 
   ```toml
   [tick_guards]

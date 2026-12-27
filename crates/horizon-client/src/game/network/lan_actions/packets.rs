@@ -976,7 +976,11 @@ impl Game<'_> {
                 self.lan_station_button(conn, p.container, p.button);
             }
             S::RenameItem(p) => self.lan_station_rename(conn, &p.name),
-            S::SignUpdate(p) => self.lan_sign_update(conn, p),
+            S::SignUpdate(p) => {
+                if !self.sign_spam(conn) {
+                    self.lan_sign_update(conn, p);
+                }
+            }
             S::SetCommandBlock(p) => self.lan_set_command_block(conn, p),
             S::SetCommandMinecart(p) => self.lan_set_command_minecart(conn, p),
             S::SetStructureBlock(p) => self.lan_set_structure_block(conn, p),
@@ -984,7 +988,11 @@ impl Game<'_> {
             S::SetTestBlock(p) => self.lan_set_test_block(conn, p),
             S::SetJigsawBlock(p) => self.lan_set_jigsaw_block(conn, p),
             S::JigsawGenerate(p) => self.lan_jigsaw_generate(conn, p),
-            S::EditBook(p) => self.lan_edit_book(conn, p),
+            S::EditBook(p) => {
+                if !self.book_spam(conn) {
+                    self.lan_edit_book(conn, p);
+                }
+            }
             S::ContainerSlotStateChanged(p) => {
                 self.lan_crafter_slot_state(conn, p.container, p.slot, p.enabled);
             }

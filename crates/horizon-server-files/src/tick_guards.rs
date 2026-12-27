@@ -55,6 +55,11 @@ tick_guards! {
     trident_orphan_timeout_ticks: 1200..=1_728_000;
     /// The lowest `Age` a dropped item keeps: an item that never ages (-32,768) is raised to it.
     item_age_floor: -32767..=0;
+    /// As `chat-spam-threshold-seconds`, for sign texts: each counts a second, and a player who isn't an
+    /// operator is kicked at this many.
+    sign_spam_threshold_seconds: 2..=600;
+    /// The same for saved and signed books.
+    book_spam_threshold_seconds: 2..=600;
 }
 
 impl TickGuards {

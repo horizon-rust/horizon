@@ -1,0 +1,1 @@
+horizon-client game::sign_edit::sign_edit_tests::writing_signs_and_books_is_counted_only_with_the_guards lib daily resources

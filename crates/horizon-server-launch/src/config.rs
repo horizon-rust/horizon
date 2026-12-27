@@ -174,6 +174,8 @@ enabled = true               # false pauses it and keeps the webhook
 # arrow_flight_life_ticks = 1200  # ticks an arrow may stay in flight (1200 to 72000)
 # trident_orphan_timeout_ticks = 72000 # ticks a Loyalty trident waits for an absent owner (1200 to 1728000)
 # item_age_floor = -6000          # lowest Age of a dropped item, so that none lasts forever (-32767 to 0)
+# sign_spam_threshold_seconds = 10 # kicks for sign texts sent this far ahead of one a second (2 to 600)
+# book_spam_threshold_seconds = 10 # the same for saved and signed books (2 to 600)
 
 # Players in separate areas of a level are ticked in parallel, each area (a region) on a thread of its own
 # (docs/hosting.md). Not vanilla's serial tick, so off. To turn it on:

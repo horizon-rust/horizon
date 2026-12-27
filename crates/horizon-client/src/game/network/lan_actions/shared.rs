@@ -25,6 +25,9 @@ pub(in crate::game) struct GuestPlay {
     pub(super) chat_spam: u32,
     /// `commandSpamThrottler`: 20 for each command, one less each tick.
     pub(super) command_spam: u32,
+    /// The same for the guest's sign texts and book edits, counted only with `[tick_guards]` set.
+    pub(super) sign_spam: u32,
+    pub(super) book_spam: u32,
     /// The log lines of the guest's quiet command batches (`lan_quiet.rs`).
     pub(in crate::game) quiet_log: crate::game::lan_quiet::QuietLog,
     /// The recipe viewer's transfer checks (`horizon:recipe_check`): 20 for

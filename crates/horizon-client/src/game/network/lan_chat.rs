@@ -48,33 +48,56 @@ impl Game<'_> {
     /// ServerGamePacketListenerImpl.detectRateSpam: a chat message or command adds 20 to the
     /// guest's throttler; over the threshold, a guest who is not an operator is kicked.
     pub(super) fn detect_rate_spam(&mut self, conn: u32, command: bool) {
+        let Some(host) = self.lan.as_ref() else {
+            return;
+        };
+        if command {
+            let threshold = host.hub.command_spam_threshold;
+            self.count_spam(conn, threshold, |play| &mut play.command_spam);
+        } else {
+            let threshold = host.hub.chat_spam_threshold;
+            self.count_spam(conn, threshold, |play| &mut play.chat_spam);
+        }
+    }
+
+    /// Adds 20 to one of the guest's throttlers. Over `threshold`, a guest who is not an operator is
+    /// kicked; returns whether they were.
+    fn count_spam(
+        &mut self,
+        conn: u32,
+        threshold: i32,
+        throttler: fn(&mut super::lan_actions::GuestPlay) -> &mut u32,
+    ) -> bool {
         let Some(host) = self.lan.as_mut() else {
-            return;
+            return false;
         };
-        let Some(i) = host.hub.guests.iter().position(|g| g.conn == conn) else {
-            return;
+        let Some(uuid) = host.hub.guest(conn).map(|g| g.uuid) else {
+            return false;
         };
-        let threshold = if command {
-            host.hub.command_spam_threshold
-        } else {
-            host.hub.chat_spam_threshold
-        };
-        let uuid = host.hub.guests[i].uuid;
-        let play = host.play.entry(conn).or_default();
-        let count = if command {
-            &mut play.command_spam
-        } else {
-            &mut play.chat_spam
-        };
+        let count = throttler(host.play.entry(conn).or_default());
         *count = count.saturating_add(20);
         // TickThrottler.isUnderThreshold: a threshold of 0 or less never kicks.
         let under = threshold <= 0 || i64::from(*count) < i64::from(threshold);
-        if !under && !host.hub.ops.contains_key(&uuid) {
+        let kicked = !under && !host.hub.ops.contains_key(&uuid);
+        if kicked {
             host.hub.kick(
                 conn,
                 horizon_protocol::text::translatable("disconnect.spam", &[]),
             );
         }
+        kicked
+    }
+
+    /// `[tick_guards] sign_spam_threshold_seconds`: whether a sign text of the guest's was one too many.
+    pub(super) fn sign_spam(&mut self, conn: u32) -> bool {
+        (self.tick_guards.sign_spam_threshold_seconds)
+            .is_some_and(|seconds| self.count_spam(conn, seconds * 20, |play| &mut play.sign_spam))
+    }
+
+    /// `[tick_guards] book_spam_threshold_seconds`, for a saved or signed book.
+    pub(super) fn book_spam(&mut self, conn: u32) -> bool {
+        (self.tick_guards.book_spam_threshold_seconds)
+            .is_some_and(|seconds| self.count_spam(conn, seconds * 20, |play| &mut play.book_spam))
     }
 
     /// handleChatCommand (performUnsignedChatCommand): refused when the
