@@ -109,8 +109,8 @@ impl Changes {
 #[derive(Default)]
 struct Frames {
     last: Snapshot,
-    /// The poll in flight and when it was asked for.
-    pending: Option<(Instant, mpsc::Receiver<Snapshot>)>,
+    /// The poll in flight and when it was asked for. Its reply says when it was read.
+    pending: Option<(Instant, mpsc::Receiver<(Instant, Snapshot)>)>,
     changes: Changes,
 }
 
@@ -148,7 +148,7 @@ impl Frames {
                     .as_mut()
                     .map(|sdl| sdl.snapshot(targets, changes))
                     .unwrap_or_default();
-                let _ = tx.send(snapshot);
+                let _ = tx.send((Instant::now(), snapshot));
             });
             if worker().try_send(job).is_err() {
                 return;
@@ -160,19 +160,22 @@ impl Frames {
         // Never start the next pump (which clears SDL's history) before
         // consuming the previous reply, even if it missed its frame.
         let (asked, reply) = self.pending.as_ref().unwrap();
-        let answer = reply.recv_timeout(wait);
-        let stale = asked.elapsed() >= STALE;
-        match answer {
-            // Its buttons may have been let go long ago. The next poll reads them again.
-            Ok(_) if stale => self.pending = None,
-            Ok(mut snapshot) => {
+        match reply.recv_timeout(wait) {
+            // The game itself was held up, and the buttons may have been let go since.
+            Ok((read, _)) if read.elapsed() >= STALE => {
+                self.last = Snapshot::default();
+                self.pending = None;
+            }
+            Ok((_, mut snapshot)) => {
                 self.changes.invalidate(&mut snapshot);
                 self.last = snapshot;
                 self.pending = None;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => *self = Self::default(),
             // With no state of SDL's left, gilrs reads the pad again.
-            Err(mpsc::RecvTimeoutError::Timeout) if stale => self.last = Snapshot::default(),
+            Err(mpsc::RecvTimeoutError::Timeout) if asked.elapsed() >= STALE => {
+                self.last = Snapshot::default();
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
@@ -304,11 +307,11 @@ fn late_steam_tap_replays_once_while_the_next_poll_stalls() {
     let (tx, rx) = mpsc::channel();
     FRAMES.with_borrow_mut(|frames| frames.pending = Some((Instant::now(), rx)));
     pump(None);
-    tx.send(Snapshot {
+    let late = Snapshot {
         solo: Some((neutral, vec![down, neutral], "Steam".into(), 0x28de, 0x1302)),
         ..Snapshot::default()
-    })
-    .unwrap();
+    };
+    tx.send((Instant::now(), late)).unwrap();
     pump(None);
     let read = |taps: &mut Taps| {
         let mut seen = Seen::default();
@@ -327,7 +330,7 @@ fn late_steam_tap_replays_once_while_the_next_poll_stalls() {
 }
 
 #[test]
-fn a_stuck_sdl_worker_lets_go_of_a_held_button() {
+fn a_held_button_is_let_go_when_its_state_is_too_old() {
     use horizon_client::gamepad::Button;
     let mut down = PadState::default();
     down.set(Button::South, true);
@@ -336,20 +339,29 @@ fn a_stuck_sdl_worker_lets_go_of_a_held_button() {
         ..Snapshot::default()
     };
     let live = || state_any(&mut Seen::default(), &mut [[0.0; 2]; 2]).map(|(live, ..)| live);
-    let (tx, rx) = mpsc::channel();
-    FRAMES.with_borrow_mut(|frames| {
-        frames.last = held();
-        frames.pending = Some((Instant::now(), rx));
-    });
+    let long_ago = Instant::now().checked_sub(STALE).unwrap();
+    // Leaves `down` held, with a poll asked for at `asked`.
+    let stall = |asked| {
+        let (tx, rx) = mpsc::channel();
+        FRAMES.with_borrow_mut(|frames| {
+            frames.last = held();
+            frames.pending = Some((asked, rx));
+        });
+        tx
+    };
+    let _tx = stall(Instant::now());
     pump(None);
     assert_eq!(live(), Some(down), "a short stall keeps the button down");
-    FRAMES.with_borrow_mut(|frames| {
-        frames.pending.as_mut().unwrap().0 = Instant::now().checked_sub(STALE).unwrap();
-    });
+    let tx = stall(long_ago);
     pump(None);
-    assert_eq!(live(), None);
-    // The answer comes after all, from before the button was let go.
-    tx.send(held()).unwrap();
+    assert_eq!(live(), None, "no reply for too long");
+    // A slow poll still counts once it answers.
+    tx.send((Instant::now(), held())).unwrap();
     pump(None);
-    assert_eq!(live(), None);
+    assert_eq!(live(), Some(down));
+    // The game was held up, and this was read long before it could look.
+    let tx = stall(long_ago);
+    tx.send((long_ago, held())).unwrap();
+    pump(None);
+    assert_eq!(live(), None, "an old reply");
 }
