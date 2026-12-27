@@ -251,24 +251,32 @@ fn parse_here(stage: ShaderStage, text: &str) -> Result<naga::Module, String> {
 }
 
 /// Translates the vertex and fragment shader a pass names (`minecraft:post/invert`). What naga
-/// takes as it is stays as it is: the rewrites for the rest don't follow `#if` or scopes.
+/// takes as it is stays as it is, each stage for itself: the rewrites for the rest don't follow
+/// `#if` or scopes.
 pub fn translate(root: &ResourceSource, vertex: &str, fragment: &str) -> Result<Program, String> {
-    translate_with(root, vertex, fragment, str::to_owned)
-        .or_else(|_| translate_with(root, vertex, fragment, crate::core_shader::plain_glsl))
+    let with = |rewritten| translate_with(root, vertex, fragment, rewritten);
+    with([false, false])
+        .or_else(|_| with([false, true]))
+        .or_else(|_| with([true, false]))
+        .or_else(|_| with([true, true]))
 }
 
 fn translate_with(
     root: &ResourceSource,
     vertex: &str,
     fragment: &str,
-    prepare: impl Fn(&str) -> String,
+    [vertex_rewritten, fragment_rewritten]: [bool; 2],
 ) -> Result<Program, String> {
-    let source = |id: &str, ext: &str| {
+    let source = |id: &str, ext: &str, rewritten: bool| {
         let text = include(root, &read_source(root, id, ext)?)?;
-        Ok::<_, String>(prepare(&text))
+        Ok::<_, String>(if rewritten {
+            crate::core_shader::plain_glsl(&text)
+        } else {
+            text
+        })
     };
-    let vs = source(vertex, "vsh")?;
-    let fs = source(fragment, "fsh")?;
+    let vs = source(vertex, "vsh", vertex_rewritten)?;
+    let fs = source(fragment, "fsh", fragment_rewritten)?;
     // Blocks and samplers are shared by name across the stages, so both agree on a binding.
     let mut blocks: Vec<(String, u32)> = Vec::new();
     let mut names: Vec<String> = Vec::new();
@@ -411,7 +419,10 @@ mod tests {
     #[test]
     fn a_shader_naga_takes_is_not_rewritten() {
         use horizon_assets::resource_source::Resource;
-        const VERTEX: &str = "#version 330\nvoid main() { gl_Position = vec4(0.0); }\n";
+        // This one has to be rewritten, which leaves the fragment stage alone.
+        const VERTEX: &str = "#version 330\nuniform sampler2D InSampler;\n\
+            vec4 at(sampler2D s) { return textureLod(s, vec2(0.0), 0.0); }\n\
+            void main() { gl_Position = at(InSampler); }\n";
         const FRAGMENT: &str = "#version 330\n\
             #if 0\nvec4 tap(sampler2D s) { return missing_symbol; }\n#endif\n\
             uniform sampler2D InSampler;\n\
