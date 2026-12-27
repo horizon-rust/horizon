@@ -439,9 +439,9 @@ impl Game<'_> {
         }
         match self.save_game_inner(wait, terminal_shutdown) {
             Err(error) if error.is::<horizon_client::save::StorageFailed>() => Ok(false),
-            // One level's tickets don't stop a running server: they stay in memory for the
-            // next save, and only a shutdown fails with them.
-            Err(error) if !terminal_shutdown && error.is::<super::persist::TicketSaveError>() => {
+            // A running server keeps unsaved tickets and attachments in memory for the
+            // next save. A shutdown must report the incomplete save.
+            Err(error) if !terminal_shutdown && super::persist::is_partial_save(error.as_ref()) => {
                 log::error!("{error}; the next save tries again");
                 Ok(false)
             }
@@ -605,6 +605,10 @@ mod tests {
         visibility_unwind_tests::with_save_game(dir.path(), |game| {
             let blocker = block_attachment_write(game);
             let expected = game.world.attachments.to_nbt();
+            assert!(
+                !expected.is_empty(),
+                "fixture did not install an attachment"
+            );
             let (reply, _rx) = std::sync::mpsc::channel();
             game.begin_control_save(false, reply).unwrap();
             let deadline = Instant::now() + Duration::from_secs(30);
@@ -615,7 +619,12 @@ mod tests {
             std::fs::remove_dir(blocker).unwrap();
             while game.pending_save.is_some() {
                 assert!(Instant::now() < deadline);
-                game.poll_closing_save().unwrap();
+                game.poll_closing_save().unwrap_or_else(|error| {
+                    panic!(
+                        "retry failed: {error}, blocker exists: {}",
+                        blocker.exists()
+                    )
+                });
             }
             assert_eq!(game.save.load_attachments().to_nbt(), expected);
         });
