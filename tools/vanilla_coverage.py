@@ -266,6 +266,7 @@ def select(names, nightly_all, exclude):
     if names:
         expanded = []
         for name in names:
+            name = parity_tool.ALIASES.get(name, name)
             if name in found:
                 expanded.append(name)
             elif name in parity_tool.MANUAL:
