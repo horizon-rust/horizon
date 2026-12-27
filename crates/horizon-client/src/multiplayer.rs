@@ -1354,7 +1354,8 @@ impl Screen {
                     true,
                 );
                 if *save_error {
-                    centered(batch, &save_failure_message(), 34.0, rgba(255, 85, 85, 255));
+                    // In the header, under the title: the list starts right below it.
+                    centered(batch, &save_failure_message(), 22.0, rgba(255, 85, 85, 255));
                 }
                 let games = lan.games();
                 let (top, bottom, left) = list_area(w, h);
