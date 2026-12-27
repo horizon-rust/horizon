@@ -15,7 +15,7 @@ outputs that changed after every tick, the tick the step ended on, and a hash of
 fixture can't drive yet (analog levels, lecterns, bare wire) are listed as unsupported.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
@@ -93,8 +93,13 @@ def fetch_schematics(entries):
         file_lock.lock(lock)
         missing = [rel for rel in sorted(paths) if not (root / rel).exists()]
         if missing:
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                list(pool.map(fetch, missing))
+            pool = ThreadPoolExecutor(max_workers=4)
+            try:
+                for download in as_completed([pool.submit(fetch, rel) for rel in missing]):
+                    download.result()
+            finally:
+                # A failed fetch should only wait for the other in-flight writes before unlocking.
+                pool.shutdown(cancel_futures=True)
     sums = {rel: lab.digest(root / rel, 'sha256') for rel in paths}
     listing = ''.join(f'{rel} {sums[rel]}\n' for rel in sorted(sums))
     combined = hashlib.sha256(listing.encode()).hexdigest()
