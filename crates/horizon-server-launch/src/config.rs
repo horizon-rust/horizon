@@ -16,6 +16,7 @@ use horizon_platform::server_files::mod_http::ModHttp;
 use horizon_platform::server_files::properties::{
     DIFFICULTIES, GAME_MODES, ServerProperties, SystemEntropy, parse_permission_level,
 };
+pub use horizon_platform::server_files::tick_guards::{TickGuards, range as tick_guard_range};
 use horizon_platform::server_files::virtual_operator::VirtualOperatorConfig;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::Path};
@@ -165,6 +166,10 @@ enabled = true               # false pauses it and keeps the webhook
 # disable_tnt_duplication = true
 # disable_vanilla_chunk_loaders = true  # load travel destinations without ticking them
 
+# Limits on what lag machines may cost a tick (docs/server.md). Vanilla has none, so every key is unset.
+# [tick_guards]
+# hopper_miss_cooldown_ticks = 8  # ticks a hopper waits after a try that moved nothing (1 to 8)
+
 # Players in separate areas of a level are ticked in parallel, each area (a region) on a thread of its own
 # (docs/hosting.md). Not vanilla's serial tick, so off. To turn it on:
 # [regions]
@@ -305,6 +310,10 @@ pub struct Config {
     /// `[exploits]` (docs/server.md): opt-in chunk loading and duplication toggles, read by the game; written only when not default.
     #[serde(default, skip_serializing_if = "Exploits::is_default")]
     pub exploits: Exploits,
+    /// `[tick_guards]` (docs/server.md): opt-in limits on the work of a tick, read by the game; written only
+    /// when one is set.
+    #[serde(default, skip_serializing_if = "TickGuards::is_default")]
+    pub tick_guards: TickGuards,
     /// `[regions]` (docs/hosting.md): region ticking, passed to the game; written only when it isn't the default.
     #[serde(default, skip_serializing_if = "Regions::is_default")]
     pub regions: Regions,
@@ -1418,6 +1427,7 @@ pub fn render(config: &Config) -> String {
         "biome_regions",
         "entities",
         "exploits",
+        "tick_guards",
         "regions",
         "mod_http",
         "proxy",
@@ -2556,6 +2566,18 @@ words_file = \"../a.txt\"
             assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tick_guards_default_to_vanilla_and_round_trip() {
+        assert!(Config::default().tick_guards.is_default());
+        assert!(!TEMPLATE.lines().any(|l| l.trim() == "[tick_guards]"));
+        let text = format!("{TEMPLATE}\n[tick_guards]\nhopper_miss_cooldown_ticks = 8\n");
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.tick_guards.hopper_miss_cooldown_ticks, Some(8));
+        let again = Config::parse(&render(&config)).unwrap();
+        assert_eq!(again.tick_guards, config.tick_guards);
+        assert!(Config::parse("[tick_guards]\nhopper_miss_cooldown_ticks = 9\n").is_err());
     }
 
     #[test]

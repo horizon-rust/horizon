@@ -206,6 +206,7 @@ fn optional_setting_type(current: &toml::Table, section: &str, field: &str) -> O
             | "disable_tnt_duplication"
             | "disable_vanilla_chunk_loaders",
         ) => Some(toml::Value::Boolean(false)),
+        ("tick_guards", key) => config::tick_guard_range(key).map(|_| toml::Value::Integer(0)),
         ("virtual_operator", "enabled") => Some(toml::Value::Boolean(false)),
         ("virtual_operator", "name" | "uuid") => Some(toml::Value::String(String::new())),
         ("virtual_operator", "log_capacity") => Some(toml::Value::Integer(0)),
@@ -242,6 +243,7 @@ pub(crate) fn range(section: &str, field: &str) -> Option<std::ops::RangeInclusi
             | "spawn_limits.water_creature"
             | "spawn_limits.water_ambient",
         ) => Some(0..=i64::from(config::MAX_SPAWN_LIMIT)),
+        ("tick_guards", key) => config::tick_guard_range(key),
         ("virtual_operator", "log_capacity") => Some(16..=4096),
         _ => None,
     }
@@ -1149,6 +1151,26 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn config_set_takes_tick_guards_on_a_default_server_toml() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-tick-guard-settings-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(config::FILE), config::TEMPLATE).unwrap();
+        let set = |value: &str| apply(&dir, &[&*format!("tick_guards.{value}")], None);
+        let outcome = set("hopper_miss_cooldown_ticks=8").unwrap();
+        assert_eq!(outcome.saved, ["tick_guards.hopper_miss_cooldown_ticks"]);
+        let saved = std::fs::read_to_string(dir.join(config::FILE)).unwrap();
+        let config = config::Config::parse(&saved).unwrap();
+        assert_eq!(config.tick_guards.hopper_miss_cooldown_ticks, Some(8));
+        assert!(set("hopper_miss_cooldown_ticks=9").is_err());
+        assert!(set("unknown=1").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

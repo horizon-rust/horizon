@@ -1178,6 +1178,8 @@ struct Game<'a> {
     regions: regions::RegionState,
     /// Opt-in `[exploits]` toggles from `server.toml` (all `false` by default for 1:1 vanilla parity).
     pub(in crate::game) exploits: horizon_server_files::exploits::Exploits,
+    /// Opt-in `[tick_guards]` limits from `server.toml` (all unset by default, as in vanilla).
+    pub(in crate::game) tick_guards: horizon_server_files::tick_guards::TickGuards,
     /// Shared with an integrated server; `collision` and `motion` borrow from it.
     res: Arc<Resources>,
     rest_loader: Option<WorldRestLoader>,
@@ -12281,6 +12283,7 @@ impl<'a> Game<'a> {
         let resource_source = pack.source.clone();
         let mut game = Game {
             exploits: Default::default(),
+            tick_guards: Default::default(),
             structure_spawns: horizon_client::mobs::spawn_selection::StructureSpawns::load(
                 &options.resources,
             ),

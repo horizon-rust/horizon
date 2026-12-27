@@ -1351,8 +1351,17 @@ impl Game<'_> {
             self.hoppers.remove(&self.world.block_entities.stored(pos));
             return;
         }
-        self.hopper_try_move_items_with_state(pos, state);
+        let missed = self.hopper_try_move_items_with_state(pos, state) == Some(false);
         self.sleep_idle_hopper(pos, state);
+        // `[tick_guards] hopper_miss_cooldown_ticks`: one that stays awake looks around again later, not
+        // the next tick. A sleeping one costs nothing, and takes what wakes it at once.
+        if let Some(ticks) = self.tick_guards.hopper_miss_cooldown_ticks
+            && missed
+            && !self.world.block_entities.is_asleep(&pos)
+            && let Some(hopper) = self.hoppers.get_mut(&self.world.block_entities.stored(pos))
+        {
+            hopper.cooldown = ticks;
+        }
     }
     /// Puts the hopper at `pos` to sleep when nothing it can reach could change
     /// without waking it: it is switched off by redstone (`state_changed` wakes
@@ -1457,19 +1466,18 @@ impl Game<'_> {
         let state = self.world.block(pos.0, pos.1, pos.2);
         self.hopper_try_move_items_with_state(pos, state);
     }
-    fn hopper_try_move_items_with_state(&mut self, pos: Pos, state: BlockStateId) {
+    /// Whether anything moved; `None` when the hopper didn't try (it waits, or redstone locks it).
+    fn hopper_try_move_items_with_state(&mut self, pos: Pos, state: BlockStateId) -> Option<bool> {
         let c = self.containers();
         let enabled = c.prop(state, "enabled") != Some("false");
-        let Some(view) = c.view(pos, false) else {
-            return;
-        };
+        let view = c.view(pos, false)?;
         if self
             .hoppers
             .get(&self.world.block_entities.stored(pos))
             .is_some_and(|h| h.cooldown > 0)
             || !enabled
         {
-            return;
+            return None;
         }
         self.native_prepare_hopper_transfer([pos.0, pos.1, pos.2]);
         self.unpack_loot(super::container_loot::LootTarget::Block(pos), None);
@@ -1488,6 +1496,7 @@ impl Game<'_> {
                 .cooldown = 8;
             self.container_changed(pos);
         }
+        Some(changed)
     }
     /// `HopperBlockEntity.entityInside` for the item entities that moved this
     /// tick or ran their tick (`item_ticks`, from `tick_items`, with each
@@ -3086,6 +3095,56 @@ mod brewing_fuel_transfer_tests {
             assert_eq!(stack.item.as_ref(), "minecraft:stone");
             assert_eq!(stack.count, 1);
         });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_hopper_that_moved_nothing_waits_only_with_the_guard() {
+        // An empty chest above keeps the hopper awake. The ticks on which it looked, and the one on
+        // which it took the stone put into the chest after tick 20.
+        let run = |guard: Option<i32>| {
+            let mut result = (0, 0);
+            with_game(|game| {
+                game.options.dedicated = Some(Vec::new());
+                game.tick_guards.hopper_miss_cooldown_ticks = guard;
+                game.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+                );
+                let (pos, above) = ((8, 64, 8), (8, 65, 8));
+                for (at, name, slots) in [
+                    (pos, "minecraft:hopper", HOPPER_SLOTS),
+                    (above, "minecraft:chest", 27),
+                ] {
+                    let state = game.pack.assets.registry.default_state(name).unwrap();
+                    game.world.set(at.0, at.1, at.2, state).unwrap();
+                    game.world
+                        .block_entities
+                        .insert(at, BlockEntity::Chest(vec![None; slots]));
+                }
+                for tick in 1..=40 {
+                    game.world.game_time += 1;
+                    if tick == 21
+                        && let Some(BlockEntity::Chest(slots)) =
+                            game.world.block_entities.get_mut(&above)
+                    {
+                        slots[0] = Some(ItemStack::new("minecraft:stone", 1));
+                    }
+                    if tick <= 20 && game.hopper_cooldown(pos) <= 1 {
+                        result.0 += 1;
+                    }
+                    game.tick_hopper(pos);
+                    let containers = game.containers();
+                    let view = containers.view(pos, false).unwrap();
+                    if result.1 == 0 && containers.get(&view, 0).is_some() {
+                        result.1 = tick;
+                    }
+                }
+            });
+            result
+        };
+        assert_eq!(run(None), (20, 21), "vanilla looks every tick");
+        assert_eq!(run(Some(8)), (3, 25), "ticks 1, 9, 17 and 25");
     }
 
     #[test]

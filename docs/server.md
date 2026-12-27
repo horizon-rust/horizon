@@ -741,6 +741,17 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
   # disable_tnt_duplication = true
   # disable_vanilla_chunk_loaders = true
   ```
+- **Tick limits (`[tick_guards]`).** Opt-in, vanilla when omitted: each key bounds what one kind of lag machine
+  may cost a tick. Restart the server to apply changes.
+  - `hopper_miss_cooldown_ticks` (`1` to `8`): how long a hopper waits after a try that moved nothing. Vanilla
+    looks again on the next tick, so hoppers under an empty chest or with nowhere to put their items search
+    20 times a second. An item that arrives meanwhile is taken up to that many ticks later, which shifts the
+    timing of hopper clocks and fast sorters. Hoppers Horizon has put to sleep still react at once.
+
+  ```toml
+  [tick_guards]
+  hopper_miss_cooldown_ticks = 8
+  ```
 - **Import.** `horizon-server init` in a folder with a `server.properties`, or `horizon-server import
   server.properties`, reads it with vanilla's own parser (`ServerProperties`). Keys with typed fields go into
   their sections; any other key that differs from vanilla's default goes into `[properties]`. Keys left at

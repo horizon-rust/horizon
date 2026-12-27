@@ -18,6 +18,7 @@ pub mod old_users;
 pub mod private_file;
 pub mod profiles;
 pub mod properties;
+pub mod tick_guards;
 pub mod user_cache;
 pub mod user_lists;
 pub mod virtual_operator;

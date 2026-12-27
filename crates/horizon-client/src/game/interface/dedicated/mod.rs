@@ -1064,6 +1064,46 @@ fn load_exploits() -> horizon_server_files::exploits::Exploits {
     }
 }
 
+/// The `[tick_guards]` section of a `server.toml` (docs/server.md).
+fn parse_tick_guards(
+    text: &str,
+) -> std::result::Result<horizon_server_files::tick_guards::TickGuards, String> {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct File {
+        tick_guards: horizon_server_files::tick_guards::TickGuards,
+    }
+    toml::from_str::<File>(text)
+        .map(|file| file.tick_guards)
+        .map_err(|e| format!("[tick_guards]: {e}"))
+}
+
+/// `server.toml`'s `[tick_guards]` (docs/server.md): opt-in limits on the work of a tick. All unset,
+/// as in vanilla, without the file or section, and (with an error logged) when the section is invalid.
+fn load_tick_guards() -> horizon_server_files::tick_guards::TickGuards {
+    let Ok(text) = std::fs::read_to_string("server.toml") else {
+        return Default::default();
+    };
+    match parse_tick_guards(&text) {
+        Ok(guards) => {
+            if !guards.is_default() {
+                log(
+                    "INFO",
+                    &format!("Tick limits active (server.toml [tick_guards]): {guards:?}"),
+                );
+            }
+            guards
+        }
+        Err(e) => {
+            log(
+                "ERROR",
+                &format!("server.toml: {e}; no tick limits are set"),
+            );
+            Default::default()
+        }
+    }
+}
+
 /// The supervisor filters server.toml against local owner decisions for this exact
 /// engine. Direct launches, stale exports and missing or malformed handoffs grant nothing.
 fn load_mod_http() -> horizon_server_files::mod_http::ModHttp {
@@ -2757,6 +2797,7 @@ impl Game<'_> {
         load_entities();
         // Apply the ticket policy before the first level restores saved portal tickets.
         self.exploits = load_exploits();
+        self.tick_guards = load_tick_guards();
         drop(init_step);
         log("INFO", &format!("Preparing level \"{level_name}\""));
         let before_world_step = startup::step("server.before_world");
@@ -5353,6 +5394,21 @@ mod tests {
                 .unwrap()
                 .disable_vanilla_chunk_loaders
         );
+    }
+
+    #[test]
+    fn tick_guards_section_defaults_to_vanilla_and_refuses_bad_values() {
+        use super::parse_tick_guards;
+        assert!(
+            parse_tick_guards("[server]\nport = 1\n")
+                .unwrap()
+                .is_default()
+        );
+        let set = parse_tick_guards("[tick_guards]\nhopper_miss_cooldown_ticks = 8\n").unwrap();
+        assert_eq!(set.hopper_miss_cooldown_ticks, Some(8));
+        for bad in ["hopper_miss_cooldown_ticks = 9", "unknown = 1"] {
+            assert!(parse_tick_guards(&format!("[tick_guards]\n{bad}\n")).is_err());
+        }
     }
 
     #[test]
