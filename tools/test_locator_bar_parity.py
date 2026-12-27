@@ -314,6 +314,9 @@ class Client:
             self.process.kill()
 
 
+TEMPLATE_WAIT_SECONDS = 60
+
+
 def generate_world(server_command, build, *, share=False):
     """Where requested, make one vanilla template per parity run. A separate copy goes
     to each harness, which still starts each server on a copy of its own."""
@@ -328,7 +331,13 @@ def generate_world(server_command, build, *, share=False):
     template.mkdir(parents=True, exist_ok=True)
     ready = template / 'ready'
     with (template / 'generate.lock').open('a') as handle:
-        file_lock.lock(handle)
+        # A stalled generator must not consume another harness's entire timeout.
+        deadline = time.monotonic() + TEMPLATE_WAIT_SECONDS
+        while not file_lock.lock(handle, wait=False):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return _generate_world(server_command, build)
+            time.sleep(min(0.1, remaining))
         if not ready.exists() or ready.read_text() != key:
             # One slot across batches. Never publish a partial world, even if killed mid-save.
             ready.unlink(missing_ok=True)
