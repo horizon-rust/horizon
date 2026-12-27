@@ -1892,7 +1892,7 @@ pub(crate) fn cannot_freeze_fast(
 }
 
 #[inline]
-fn cannot_freeze_fast_with_snow_start_offset(
+pub(crate) fn cannot_freeze_fast_with_snow_start_offset(
     settings: BiomeTemperatureSettings,
     y: i32,
     sea_level: i32,
@@ -1913,7 +1913,7 @@ pub(crate) fn cannot_snow_fast(settings: BiomeTemperatureSettings, y: i32, sea_l
 }
 
 #[inline]
-fn cannot_snow_fast_with_snow_start_offset(
+pub(crate) fn cannot_snow_fast_with_snow_start_offset(
     settings: BiomeTemperatureSettings,
     y: i32,
     sea_level: i32,
@@ -1927,7 +1927,8 @@ fn cannot_snow_fast_with_snow_start_offset(
 mod tests {
     use super::{
         BiomeTemperature, BiomeTemperatureSettings, BlockPos, TemperatureModifier,
-        cannot_freeze_fast, cannot_snow_fast, loot_table_nbt,
+        cannot_freeze_fast, cannot_freeze_fast_with_snow_start_offset, cannot_snow_fast,
+        cannot_snow_fast_with_snow_start_offset, loot_table_nbt,
     };
     use crate::registry::BlockRegistry;
     use horizon_core::random::{LegacyRandom, RandomSource};
@@ -2122,5 +2123,44 @@ mod tests {
         assert!(!cannot_freeze_fast(dry_cold, sea_level, sea_level));
         assert!(cannot_snow_fast(dry_cold, sea_level, sea_level));
         assert!(cannot_snow_fast(dry_cold, 256, sea_level));
+    }
+
+    #[test]
+    fn live_feature_weather_shortcuts_use_the_level_snow_start_offset() {
+        use super::super::biome_temperature::Precipitation;
+
+        let settings = BiomeTemperatureSettings {
+            base_temperature: 0.2,
+            modifier: TemperatureModifier::None,
+            has_precipitation: true,
+            downfall: 0.5,
+        };
+        let sea_level = 63;
+        let y = 130;
+        let snow_start_offset = Some(128);
+
+        assert!(!cannot_freeze_fast(settings, y, sea_level));
+        assert!(!cannot_snow_fast(settings, y, sea_level));
+        assert!(cannot_freeze_fast_with_snow_start_offset(
+            settings,
+            y,
+            sea_level,
+            snow_start_offset,
+        ));
+        assert!(cannot_snow_fast_with_snow_start_offset(
+            settings,
+            y,
+            sea_level,
+            snow_start_offset,
+        ));
+        assert_eq!(
+            BiomeTemperature::new(settings).precipitation_at(BlockPos::new(0, y, 0), sea_level),
+            Precipitation::Snow
+        );
+        assert_eq!(
+            BiomeTemperature::with_snow_start_offset(settings, snow_start_offset)
+                .precipitation_at(BlockPos::new(0, y, 0), sea_level),
+            Precipitation::Rain
+        );
     }
 }

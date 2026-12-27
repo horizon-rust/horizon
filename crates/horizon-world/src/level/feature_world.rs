@@ -270,14 +270,16 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
         let settings = features
             .biome_temperature(biome)
             .ok_or(PlacementQueryError::Unavailable)?;
-        if crate::worldgen::generator_decoration::cannot_freeze_fast(
+        let snow_start_offset = self.sim.level.tectonic_snow_start_offset();
+        if crate::worldgen::generator_decoration::cannot_freeze_fast_with_snow_start_offset(
             settings,
             position[1],
             self.sea(),
+            snow_start_offset,
         ) {
             return Ok(false);
         }
-        let mut temperature = BiomeTemperature::new(settings);
+        let mut temperature = BiomeTemperature::with_snow_start_offset(settings, snow_start_offset);
         weather.should_freeze(self, &mut temperature, position, require_edge)
     }
     /// `Biome.shouldSnow(level, pos)` on the live level.
@@ -293,14 +295,16 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
         let settings = features
             .biome_temperature(biome)
             .ok_or(PlacementQueryError::Unavailable)?;
-        if crate::worldgen::generator_decoration::cannot_snow_fast(
+        let snow_start_offset = self.sim.level.tectonic_snow_start_offset();
+        if crate::worldgen::generator_decoration::cannot_snow_fast_with_snow_start_offset(
             settings,
             position[1],
             self.sea(),
+            snow_start_offset,
         ) {
             return Ok(false);
         }
-        let mut temperature = BiomeTemperature::new(settings);
+        let mut temperature = BiomeTemperature::with_snow_start_offset(settings, snow_start_offset);
         weather.should_snow(self, &mut temperature, position)
     }
     fn block_brightness(&mut self, position: [i32; 3]) -> Result<i32, PlacementQueryError> {

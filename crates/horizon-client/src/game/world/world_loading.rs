@@ -1113,6 +1113,7 @@ pub(super) fn set_level_sea_levels(
         }
     }
     horizon_world::level::set_sea_levels(levels);
+    horizon_world::level::set_external_client_session(false);
     horizon_world::level::set_tectonic_snow_start_offsets(Vec::new());
 }
 

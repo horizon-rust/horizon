@@ -583,7 +583,7 @@ impl Game<'_> {
                     sea_level,
                     horizon_core::LevelKey::parse(level.dimension_id())
                         .ok()
-                        .and_then(horizon_world::level::tectonic_snow_start_offset_of),
+                        .and_then(horizon_world::level::client_tectonic_snow_start_offset_of),
                 ),
         )
     }
@@ -604,7 +604,7 @@ impl Game<'_> {
                     sea_level,
                     horizon_core::LevelKey::parse(level.dimension_id())
                         .ok()
-                        .and_then(horizon_world::level::tectonic_snow_start_offset_of),
+                        .and_then(horizon_world::level::client_tectonic_snow_start_offset_of),
                 ) {
                 horizon_world::worldgen::biome_temperature::Precipitation::None => {
                     mod_api::BiomePrecipitation::None

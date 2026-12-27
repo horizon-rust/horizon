@@ -816,7 +816,7 @@ impl Game<'_> {
         let sea_level = crate::game::Dim::sea_level_of_id(self.dim.id());
         let snow_start_offset = horizon_core::LevelKey::parse(self.dim.id())
             .ok()
-            .and_then(horizon_world::level::tectonic_snow_start_offset_of);
+            .and_then(horizon_world::level::client_tectonic_snow_start_offset_of);
         let raining_at = |p: [i32; 3]| {
             raining
                 && motion_blocking_height(world, properties, p[0], p[2]) <= p[1]

@@ -744,7 +744,8 @@ impl MobWorld<'_> {
         if !biome.precipitation {
             return None;
         }
-        let snow_start_offset = horizon_world::level::tectonic_snow_start_offset_of(self.level);
+        let snow_start_offset =
+            horizon_world::level::client_tectonic_snow_start_offset_of(self.level);
         Some(
             biome.temperature_at_with_snow_start_offset(
                 BlockPos::new(x, y, z),

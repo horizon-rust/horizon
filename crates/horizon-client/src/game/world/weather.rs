@@ -61,7 +61,7 @@ impl Game<'_> {
                 y,
                 z,
                 Dim::sea_level_of_id(self.dim.id()),
-                horizon_world::level::tectonic_snow_start_offset_of(
+                horizon_world::level::client_tectonic_snow_start_offset_of(
                     horizon_core::LevelKey::parse(self.dim.id()).ok()?,
                 ),
             )
