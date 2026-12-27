@@ -2879,7 +2879,10 @@ impl crate::Device for super::Device {
             .unwrap_or(Duration::MAX)
             .as_nanos()
             .min(u64::MAX as _) as u64;
-        let result = lost_wait_result(self.shared.wait_for_fence(fence, wait_value, timeout_ns), timeout);
+        let result = lost_wait_result(
+            self.shared.wait_for_fence(fence, wait_value, timeout_ns),
+            timeout,
+        );
         if let Ok(true) = result {
             // Keep wgpu-core's fence value consistent with an unbounded lost-device wait.
             // Otherwise Device::maintain sees the old value and turns the successful wait
