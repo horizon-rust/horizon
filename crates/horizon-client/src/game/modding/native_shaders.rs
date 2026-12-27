@@ -72,6 +72,7 @@ pub(super) struct NativeShaders {
     resolved: PathBuf,
     resolved_at: Option<Instant>,
     resolved_exists: Option<bool>,
+    switched_off: Option<bool>,
     /// `shape`'s last reading, with the look and the outcome it was read for.
     shape: Option<(
         (Option<Instant>, Option<bool>),
@@ -132,6 +133,7 @@ impl NativeShaders {
             self.selection = picked.to_owned();
             self.resolved_at = Some(Instant::now());
             self.resolved_exists = None;
+            self.switched_off = None;
         }
         self.resolved.clone()
     }
@@ -141,6 +143,13 @@ impl NativeShaders {
         *self
             .resolved_exists
             .get_or_insert_with(|| self.resolved.exists())
+    }
+
+    /// Whether the pick's own options switch it off, as of the current look: nothing of it runs.
+    pub fn switched_off(&mut self) -> bool {
+        *self
+            .switched_off
+            .get_or_insert_with(|| horizon_client::shader_pack_list::switched_off(&self.resolved))
     }
 
     /// The pick's shape, read by `read` again only when `resolve_path` looked at the disk again,
@@ -185,6 +194,7 @@ impl NativeShaders {
         self.looked = None;
         self.shape = None;
         self.resolved_exists = None;
+        self.switched_off = None;
     }
 
     /// The world's block tags changed: a pack whose `[[materials]] blocks` name one is built
@@ -396,6 +406,11 @@ impl Game<'_> {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
         let picked = if selected.is_empty()
             || super::shader_packs::active_pack(&file, &self.settings.mods).is_empty()
+            || {
+                // A capture is of the options as they are saved now.
+                self.native_shaders.check_now();
+                self.native_shaders.switched_off()
+            }
         {
             String::new()
         } else {

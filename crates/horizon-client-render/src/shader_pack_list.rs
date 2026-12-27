@@ -371,6 +371,17 @@ pub fn load_values(pack: &Path, options: &[PackOption]) -> Vec<f64> {
         .collect()
 }
 
+/// Whether the player's options switch the Horizon pack at `path` off (`[frame] option` at 0).
+pub fn switched_off(path: &Path) -> bool {
+    let Ok(manifest) = horizon_shader_api::Pack::cached_manifest(path) else {
+        return false;
+    };
+    manifest.runs_while.is_some_and(|i| {
+        let values = native_values_pack(path, &manifest.id);
+        load_values(&values, &manifest.options)[i] == 0.0
+    })
+}
+
 /// Saves non-default values. An empty file records a reset, so old sidecars stay retired.
 fn save_values(pack: &Path, options: &[PackOption], values: &[f64]) -> std::io::Result<()> {
     let text: String = options
@@ -753,6 +764,35 @@ mod tests {
             description: String::new(),
             kind,
         }
+    }
+
+    #[test]
+    fn a_pack_is_off_only_while_its_own_switch_is_at_zero() {
+        let root = std::env::temp_dir().join(format!("horizon-pack-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (id, frame) in [
+            ("plain", ""),
+            ("switched", "[frame]\noption = \"strength\"\n"),
+        ] {
+            let pack = root.join(id);
+            std::fs::create_dir_all(&pack).unwrap();
+            let manifest = format!(
+                "schema = 1\nid = \"{id}\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+                 [[post]]\nfile = \"p.wgsl\"\n{frame}[[options]]\nid = \"strength\"\n\
+                 name = \"Strength\"\ntype = \"float\"\ndefault = 1.0\nmin = 0.0\nmax = 1.0\nstep = 0.5\n"
+            );
+            std::fs::write(pack.join(horizon_shader_api::MANIFEST), manifest).unwrap();
+            let options = &horizon_shader_api::Pack::cached_manifest(&pack)
+                .unwrap()
+                .options;
+            let values = native_values_pack(&pack, id);
+            for (value, off) in [(0.5, false), (0.0, id == "switched"), (1.0, false)] {
+                save_values(&values, options, &[value]).unwrap();
+                assert_eq!(switched_off(&pack), off, "{id} at {value}");
+            }
+        }
+        assert!(!switched_off(&root.join("gone")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

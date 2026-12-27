@@ -40,6 +40,11 @@ fn the_built_in_packs_pass() {
         }
         check(&pack).unwrap();
         assert!(pack.manifest.engine_antialiasing, "keeps the player's TAA");
+        let switch = pack
+            .manifest
+            .runs_while
+            .map(|i| &*pack.manifest.options[i].id);
+        assert_eq!(switch, Some("strength"));
     }
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/packs/clear_view");
     let report = check(&Pack::read(Path::new(dir)).unwrap()).unwrap();

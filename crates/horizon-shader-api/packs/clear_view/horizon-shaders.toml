@@ -7,9 +7,10 @@ description = "A light touch on the finished picture: softer bright areas, a lit
 authors = ["Horizon"]
 license = "MIT"
 
-# The player's TAA and upscaling stay on.
+# The player's TAA and upscaling stay on. At Strength 0 the pack doesn't run.
 [frame]
 antialiasing = "engine"
+option = "strength"
 
 [[post]]
 file = "grade.wgsl"
