@@ -1395,10 +1395,15 @@ impl Game<'_> {
                 None => true,
                 Some(view) => {
                     !c.is_empty(&view)
-                        || !self.carts.is_empty()
-                        || !self.boats.is_empty()
                         || mod_api::has_entity_providers(&ENTITY_AUTOMATION)
                         || c.hopper_insertion_view(above).is_some()
+                        || !self
+                            .container_entities_at([
+                                f64::from(above.0) + 0.5,
+                                f64::from(above.1) + 0.5,
+                                f64::from(above.2) + 0.5,
+                            ])
+                            .is_empty()
                 }
             };
         if hopper_beside || busy {
@@ -1421,7 +1426,8 @@ impl Game<'_> {
     }
     /// Wakes the sleeping hoppers a minecart or boat could be taken from: those
     /// whose container cell above, or suck area, the vehicle's box reaches.
-    /// Runs before the block entities tick.
+    /// Runs before the block entities tick, and again after one that added or
+    /// moved a vehicle (a spawner, a mod's).
     pub(super) fn wake_hoppers_near_vehicles(&mut self) {
         let entities = &mut self.world.block_entities;
         if entities.any_asleep() {

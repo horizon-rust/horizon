@@ -432,6 +432,13 @@ impl Game<'_> {
         this.wake_hoppers_near_vehicles();
         // Items spawned in the entity pass, after the pickup's wake scan (a laid egg).
         this.wake_hoppers_near_items();
+        let mut vehicles = (this.carts.stamp(), this.boats.stamp());
+        let hopper_hooked = [
+            mod_api::HookId::InventoryMoveItem,
+            mod_api::HookId::HopperInventorySearch,
+        ]
+        .into_iter()
+        .any(mod_api::__private::listened);
         // The game's own loop reads the pending-entity set in place; a mod's slot may change it
         // mid-pass, so it keeps the start-of-pass copy.
         let levels = this.tickets.levels();
@@ -450,6 +457,10 @@ impl Game<'_> {
         // check here and nothing per tick.
         let tick_post_hooked =
             mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityTickPost);
+        // On a server with no slot and no part listening, a block entity that has nothing to do
+        // needs no visit of its own: a window's client half and a mod's slots get every one.
+        let quick = !S::RECHECK && !tick_post_hooked && this.options.dedicated.is_some();
+        let spawner_hooked = mod_api::__private::listened(mod_api::HookId::SpawnerActive);
         // Once something wakes mid-pass, the rest of the pass walks the full ticker list from
         // where it got to, skipping sleepers below: one switch, not a rebuild per wake.
         let mut all: Option<std::sync::Arc<Vec<(Pos, u32)>>> = None;
@@ -526,8 +537,21 @@ impl Game<'_> {
                 }
                 continue;
             };
+            // Nothing for it to do, by what this visit already read, and nobody to hear of it.
+            let rests = quick
+                && match entity {
+                    BlockEntity::Vault(vault) => vault.waits(this.world.game_time),
+                    BlockEntity::Beehive(hive) => hive.bees.is_empty(),
+                    BlockEntity::Spawner(spawner) => {
+                        !spawner_hooked && !this.spawner_near(this.in_view(&viewers, pos), spawner)
+                    }
+                    _ => false,
+                };
             // A valid tick resets the invalid-state warning.
             this.world.block_entities.clear_invalid_warned(ticker);
+            if rests {
+                continue;
+            }
             match slot.before(&mut BlockEntityTick {
                 game: this,
                 pos,
@@ -644,6 +668,15 @@ impl Game<'_> {
                 kind,
                 mod_type,
             });
+            // A vehicle a spawner or a mod just put or moved over a sleeping hopper later in the
+            // list is seen this tick. A hopper alone writes only the items of the one it is at.
+            let written = (this.carts.stamp(), this.boats.stamp());
+            if vehicles != written {
+                vehicles = written;
+                if kind != TickedKind::Hopper || S::RECHECK || hopper_hooked {
+                    this.wake_hoppers_near_vehicles();
+                }
+            }
         }
         horizon_threads::work::clear_work();
         // Items move between passes: the columns hold for this one only.
@@ -986,6 +1019,11 @@ mod slot_guard_tests;
 #[cfg(test)]
 #[path = "block_entity_ticks/slot_mutation_tests.rs"]
 mod slot_mutation_tests;
+
+/// Block entities with nothing to do, against a full tick of each.
+#[cfg(test)]
+#[path = "block_entity_ticks/idle_ticks_tests.rs"]
+mod idle_ticks_tests;
 
 /// Slots that pick out their own mod's block entities (`OwnBlockEntities`).
 #[cfg(test)]
