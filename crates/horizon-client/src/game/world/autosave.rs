@@ -619,16 +619,8 @@ mod tests {
             std::fs::remove_dir_all(&blocker).unwrap();
             while game.pending_save.is_some() {
                 assert!(Instant::now() < deadline);
-                game.poll_closing_save().unwrap_or_else(|error| {
-                    panic!(
-                        "retry failed: {error}, blocker exists: {}, entries: {:?}",
-                        blocker.exists(),
-                        std::fs::read_dir(game.save.root.join("data/horizon"))
-                            .unwrap()
-                            .map(|e| e.unwrap().file_name())
-                            .collect::<Vec<_>>()
-                    )
-                });
+                game.poll_closing_save()
+                    .unwrap_or_else(|error| panic!("retry failed: {error}"));
             }
             assert_eq!(game.save.load_attachments().to_nbt(), expected);
         });
