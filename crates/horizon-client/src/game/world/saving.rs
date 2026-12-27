@@ -858,6 +858,7 @@ impl Game<'_> {
         }
         self.regions.entities_before_save = None;
         let mut partial_error = None;
+        let mut attachments_failed = false;
         if !region {
             self.save_border();
             partial_error = self.save_chunk_tickets().err();
@@ -899,6 +900,7 @@ impl Game<'_> {
         let census = self.collect_chunk_provenance(keys.iter().copied());
         // The level's attachments stay with the server's game (`World::lend` leaves them).
         if !region && let Err(error) = self.save_level_attachments() {
+            attachments_failed = true;
             partial_error.get_or_insert(error);
         }
         if !self.region_write_allowed() {
@@ -972,7 +974,7 @@ impl Game<'_> {
             }
         }
         if !region
-            && partial_error.is_none()
+            && !attachments_failed
             && mod_api::__private::listened(mod_api::HookId::LevelSave)
         {
             self.native_level_save(self.dim.id());
