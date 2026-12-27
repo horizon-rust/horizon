@@ -9,6 +9,13 @@ pub mod allocator_stats;
 #[cfg(target_os = "windows")]
 pub mod boot_paint;
 pub mod callgrind;
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    all(windows, target_arch = "x86_64")
+))]
+#[path = "sampler/eh.rs"]
+mod eh;
 #[cfg(target_os = "macos")]
 pub mod file_acl;
 #[cfg(windows)]
@@ -31,6 +38,13 @@ pub mod sampler;
 pub mod server_core;
 pub mod sizing;
 pub mod stack_dump;
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    all(windows, target_arch = "x86_64")
+))]
+#[path = "profile/symbols.rs"]
+mod symbols;
 /// Alt+Space and a bare Alt never open the window's system menu, as in GLFW.
 #[cfg(target_os = "windows")]
 pub mod system_menu;

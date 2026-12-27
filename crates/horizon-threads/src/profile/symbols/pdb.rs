@@ -8,7 +8,7 @@ use pdb_addr2line::pdb::{FallibleIterator, PDB, SymbolData, SymbolIndex, SymbolT
 use pdb_addr2line::{Context, ContextPdbData, TypeFormatterFlags};
 
 use super::{Sym, SymbolQuality, Symbols, base_name, demangled};
-use crate::sampler::Loaded;
+use crate::eh::Loaded;
 
 /// The PDB the linker wrote for the module at `path`: beside the module, then at the path its CodeView record names
 /// when `follow_recorded` allows it. None when there is none that is the module's build (a stale PDB from another

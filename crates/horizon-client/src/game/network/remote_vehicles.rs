@@ -496,6 +496,7 @@ impl Game<'_> {
             }
             r.passenger_vehicles
                 .retain(|_, seat| seat.vehicle != old_u32);
+            r.refresh_passenger_index();
             for tracked in r.entities.values_mut() {
                 if tracked.vehicle == Some(old_u32) {
                     tracked.vehicle = None;
@@ -1291,6 +1292,9 @@ mod boat_boarding_tests;
 #[cfg(test)]
 #[path = "remote_vehicles/correction_tests.rs"]
 mod correction_tests;
+#[cfg(test)]
+#[path = "remote_vehicles/first_passenger_tests.rs"]
+mod first_passenger_tests;
 
 /// Avatar's VEHICLE attachment scales independently of the vehicle's seat.
 fn generic_player_seat(at: glam::DVec3, before: glam::DVec3, scale: f32) -> (Vec3, Vec3) {
@@ -1303,25 +1307,22 @@ fn generic_player_seat(at: glam::DVec3, before: glam::DVec3, scale: f32) -> (Vec
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Audio, Progress, Settings, execution_role::ExecutionRole, load_resources};
+    use horizon_client::{items::ItemStack, motion::PlayerMotion};
+    use horizon_protocol::connection::Pipe;
+
     #[test]
-    fn local_player_on_block_display_and_interaction() {
-        for kind in ["minecraft:block_display", "minecraft:interaction"] {
-            let at = glam::DVec3::new(10.5, -59.5, 0.5);
-            let before = glam::DVec3::new(10.0, -59.0, 0.5);
-            let (seat, previous) = super::generic_player_seat(at, before, 1.0);
-            assert_eq!(
-                seat,
-                horizon_core::geometry::Vec3::new(10.5, -60.1, 0.5),
-                "{kind}"
-            );
-            assert_eq!(
-                previous,
-                horizon_core::geometry::Vec3::new(10.0, -59.6, 0.5),
-                "{kind}"
-            );
-            let (scaled, _) = super::generic_player_seat(at, before, 2.0);
-            assert_eq!(scaled.y, -60.7, "{kind}");
-        }
+    fn generic_player_seat_offsets_both_positions_and_scales() {
+        let at = glam::DVec3::new(10.5, -59.5, 0.5);
+        let before = glam::DVec3::new(10.0, -59.0, 0.5);
+        let (seat, previous) = super::generic_player_seat(at, before, 1.0);
+        assert_eq!(seat, horizon_core::geometry::Vec3::new(10.5, -60.1, 0.5));
+        assert_eq!(
+            previous,
+            horizon_core::geometry::Vec3::new(10.0, -59.6, 0.5)
+        );
+        let (scaled, _) = super::generic_player_seat(at, before, 2.0);
+        assert_eq!(scaled.y, -60.7);
     }
 
     use super::*;
@@ -1330,11 +1331,7 @@ mod tests {
     #[test]
     #[ignore = "requires prepared resources and the vanilla mount-control reference"]
     fn steering_mount_control_matches_vanilla() {
-        use super::super::{
-            Audio, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-        };
-        use horizon_client::{items::ItemStack, motion::PlayerMotion};
-        use horizon_protocol::connection::Pipe;
+        use super::super::Options;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         // The harness supplies a fresh oracle result; ordinary ignored-test runs use
         // the same 26.3 oracle's recorded cases.
@@ -1414,10 +1411,12 @@ mod tests {
                 let before = game.mobs[0].position;
                 assert!(game.remote_ride(Keys::default(), 0).unwrap());
                 let m = &game.mobs[0];
-                assert_eq!(
-                    f64::from(m.ai.zza),
-                    row["forward"].as_f64().unwrap(),
-                    "{row}"
+                // The input isn't kept on the mount: it shows in the step it took from rest, a
+                // tenth of its speed in the air (`getFlyingSpeed`).
+                let input = (m.position.z - before.z) / f64::from(m.ai.speed * 0.1);
+                assert!(
+                    (input - row["forward"].as_f64().unwrap()).abs() < 1e-6,
+                    "{row}: {input}"
                 );
                 assert!(m.position.z > before.z, "{row}: mount did not move forward");
                 match &game.remote_vehicle_packets()[0] {
@@ -1542,11 +1541,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_driven_horse_moves_on_the_riders_last_tick_input() {
-        use super::super::{
-            Audio, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-        };
-        use horizon_client::{items::ItemStack, motion::PlayerMotion};
-        use horizon_protocol::connection::Pipe;
+        use super::super::Options;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
         let loaded = load_resources(
@@ -1592,18 +1587,22 @@ mod tests {
             forward: true,
             ..Keys::default()
         };
-        let zza = |game: &mut Game, keys| {
+        // The input shows in the step the horse takes from rest: a tenth of its speed in the air.
+        let input = |game: &mut Game, keys| {
+            let from = game.mobs[0].position.z;
+            game.mobs[0].velocity.z = 0.0;
             assert!(game.remote_ride(keys, 0).unwrap());
-            game.mobs[0].ai.zza
+            let horse = &game.mobs[0];
+            ((horse.position.z - from) / f64::from(horse.ai.speed * 0.1)) as f32
         };
-        assert_eq!(zza(&mut game, forward), 0.0, "the press waits a tick");
-        assert_eq!(zza(&mut game, forward), 0.98, "modifyInput's 0.98");
+        assert_eq!(input(&mut game, forward), 0.0, "the press waits a tick");
+        assert_eq!(input(&mut game, forward), 0.98, "modifyInput's 0.98");
         assert_eq!(
-            zza(&mut game, Keys::default()),
+            input(&mut game, Keys::default()),
             0.98,
             "the release waits a tick"
         );
-        assert_eq!(zza(&mut game, Keys::default()), 0.0);
+        assert_eq!(input(&mut game, Keys::default()), 0.0);
     }
 
     /// The rider's client walks its horse (`Entity.move` runs there too, as
@@ -1613,11 +1612,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_driven_horse_leaves_its_steps_to_the_server() {
-        use super::super::{
-            Audio, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-        };
-        use horizon_client::{items::ItemStack, motion::PlayerMotion};
-        use horizon_protocol::connection::Pipe;
+        use super::super::Options;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
         let loaded = load_resources(

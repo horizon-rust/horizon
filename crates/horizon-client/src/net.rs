@@ -1888,11 +1888,21 @@ fn run(
     let e = |e: horizon_protocol::Error| connection_lost(e, lang);
     status(send, &tr(lang, "connect.joining"));
     // ClientHandshakePacketListenerImpl.handleLoginFinished: the brand, then
-    // the client information.
+    // vanilla's empty mod list, then the client information. Horizon's own
+    // list in `configure` stays Horizon-servers-only.
     c.send(
         &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
             channel: "minecraft:brand".into(),
             data: brand(),
+        })
+        .try_encode()
+        .map_err(e)?,
+    )
+    .map_err(e)?;
+    c.send(
+        &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+            channel: horizon_protocol::mod_list::VANILLA_CHANNEL.into(),
+            data: horizon_protocol::mod_list::encode_vanilla(&[]),
         })
         .try_encode()
         .map_err(e)?,
@@ -2795,6 +2805,7 @@ fn configure(
 ) -> Result<Dynamic, Reason> {
     let mut registries = Dynamic::default();
     let mut content_verified = false;
+    let mut announced_mods = false;
     let mut reset_chat = false;
     payloads.begin_configuration();
     crate::chunk_ref_net::close();
@@ -2937,6 +2948,7 @@ fn configure(
                         channel: "minecraft:brand".into(),
                         data: w.data,
                     }))?;
+                    announced_mods = true;
                     // Announce before replying to known packs, even when the
                     // server has no mods. Never disclose this to vanilla servers.
                     reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
@@ -2952,6 +2964,11 @@ fn configure(
                             data,
                         }))?;
                     }
+                }
+                if announced_mods && p.channel == horizon_protocol::mod_list::CHANNEL {
+                    use horizon_protocol::mod_list;
+                    registries.matching_mods = mod_list::decode(&p.data)
+                        .is_ok_and(|mods| mod_list::compare(&mods, &mod_list::local()).is_empty());
                 }
                 receive_brand(&p, send);
             }
@@ -3419,6 +3436,8 @@ fn lan_target(address: &str) -> Option<(String, u16)> {
 
 #[cfg(test)]
 mod tests {
+    use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
+
     #[test]
     fn a_lan_join_takes_only_an_ip_and_a_port() {
         use super::lan_target;
@@ -3549,7 +3568,7 @@ mod tests {
 
     #[test]
     fn a_restarting_older_server_is_known_by_its_release_name() {
-        use horizon_protocol::{PROTOCOL_VERSION, adapter::ServerVersion};
+        use horizon_protocol::adapter::ServerVersion;
         let ping = super::pinged_version;
         // horizon-server's proxy while its 26.3 game restarts, asked by this client.
         assert_eq!(
@@ -3948,7 +3967,6 @@ mod tests {
         // The first configuration completes and reinstalls the process-global
         // synced looks: keep it out of the looks tests' assertions.
         let _looks = crate::mobs::pack_variants::looks_test_guard();
-        use horizon_protocol::payload_negotiation::{Control, Manifest};
         let payloads =
             crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
         let (result, ..) = configure_on(
@@ -3970,8 +3988,6 @@ mod tests {
     #[test]
     fn two_configurations_in_a_row_read_numbers_of_any_tag() {
         use crate::lan::data::world::Definitions;
-        use horizon_core::nbt::Tag;
-        use horizon_protocol::payload_negotiation::{Control, Manifest};
         let _looks = crate::mobs::pack_variants::looks_test_guard();
         let double = |v: f64| Tag::Double(v.to_bits());
         let one = |registry: &str, id: &str, data: Tag| cfg::RegistryData {
@@ -4138,7 +4154,7 @@ mod tests {
     /// #27627: a server without a mod's payload says nothing about its build.
     #[test]
     fn a_server_without_a_mod_is_refused_by_naming_the_mod() {
-        use horizon_protocol::payload_negotiation::{Flow, Manifest, RegistrationPhase};
+        use horizon_protocol::payload_negotiation::{Flow, RegistrationPhase};
         let mut builder = Manifest::builder();
         builder
             .register(
@@ -4177,7 +4193,7 @@ mod tests {
         // The answering server completes configuration and reinstalls the
         // process-global synced looks: keep it out of the looks tests.
         let _looks = crate::mobs::pack_variants::looks_test_guard();
-        use horizon_protocol::payload_negotiation::{Control, Manifest, RAW_PROTOCOL};
+        use horizon_protocol::payload_negotiation::RAW_PROTOCOL;
         let (result, ..) = configure_with_horizon_server(
             "raw-protocol-wrong-version",
             &[vec![0, RAW_PROTOCOL + 1]],
@@ -4212,9 +4228,7 @@ mod tests {
 
     #[test]
     fn configuration_holds_mod_payload_negotiation_until_server_initiates() {
-        use horizon_protocol::payload_negotiation::{
-            CHANNEL, Control, Flow, Manifest, Phase, RegistrationPhase,
-        };
+        use horizon_protocol::payload_negotiation::{Flow, Phase, RegistrationPhase};
         let mut builder = Manifest::builder();
         builder
             .register(
@@ -4341,15 +4355,59 @@ mod tests {
         // Each brand's configuration completes and reinstalls the
         // process-global synced looks: keep it out of the looks tests.
         let _looks = crate::mobs::pack_variants::looks_test_guard();
-        for (server_brand, expected_mods) in [
-            ("vanilla", false),
-            ("vanilla (Velocity)", false),
-            ("horizon (custom)", false),
-            ("horizon (Proxy)", false),
-            ("horizon", true),
-            ("horizon (Velocity)", true),
+        #[derive(Clone, Copy)]
+        enum ModListReply {
+            Ignored,
+            Echo,
+            Incompatible,
+        }
+        for (case, server_brand, expected_mods, mod_list_reply, matching_mods) in [
+            ("vanilla", "vanilla", false, ModListReply::Ignored, false),
+            (
+                "vanilla-velocity",
+                "vanilla (Velocity)",
+                false,
+                ModListReply::Ignored,
+                false,
+            ),
+            (
+                "horizon-custom",
+                "horizon (custom)",
+                false,
+                ModListReply::Ignored,
+                false,
+            ),
+            (
+                "horizon-proxy",
+                "horizon (Proxy)",
+                false,
+                ModListReply::Ignored,
+                false,
+            ),
+            ("horizon", "horizon", true, ModListReply::Echo, true),
+            (
+                "horizon-velocity",
+                "horizon (Velocity)",
+                true,
+                ModListReply::Echo,
+                true,
+            ),
+            (
+                "horizon-no-reply",
+                "horizon",
+                true,
+                ModListReply::Ignored,
+                false,
+            ),
+            (
+                "horizon-incompatible",
+                "horizon",
+                true,
+                ModListReply::Incompatible,
+                false,
+            ),
         ] {
-            let (root, data) = empty_item_data(&format!("mod-list-{server_brand}"));
+            let (root, data) = empty_item_data(&format!("mod-list-{case}"));
             let (client, server) = horizon_protocol::connection::Pipe::pair();
             let (mut reader, writer) = Connection::local(client).split();
             reader
@@ -4410,7 +4468,6 @@ mod tests {
                 )
                 .unwrap();
             if expected_mods {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control};
                 server
                     .send(
                         &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
@@ -4435,7 +4492,6 @@ mod tests {
                     cfg::Serverbound::CustomPayload(p)
                         if p.channel == horizon_protocol::payload_negotiation::CHANNEL =>
                     {
-                        use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
                         if Control::decode(&p.data).unwrap() == Control::Query {
                             server
                                 .send(
@@ -4454,13 +4510,47 @@ mod tests {
                         if p.channel == horizon_protocol::mod_list::CHANNEL =>
                     {
                         declared_mods = true;
+                        let reply = match mod_list_reply {
+                            ModListReply::Ignored => None,
+                            ModListReply::Echo => Some(p.data.clone()),
+                            ModListReply::Incompatible => {
+                                use horizon_protocol::mod_list::{Entry, Side};
+                                let mut list = horizon_protocol::mod_list::local();
+                                if let Some(first) = list.iter_mut().find(|e| e.side == Side::Both)
+                                {
+                                    first.version = if first.version == "incompatible" {
+                                        "other".into()
+                                    } else {
+                                        "incompatible".into()
+                                    };
+                                } else {
+                                    list.push(Entry {
+                                        id: "incompatible".into(),
+                                        version: "1".into(),
+                                        side: Side::Both,
+                                    });
+                                }
+                                Some(horizon_protocol::mod_list::encode(&list))
+                            }
+                        };
+                        if let Some(data) = reply {
+                            server
+                                .send(
+                                    &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                                        channel: p.channel,
+                                        data,
+                                    })
+                                    .encode(),
+                                )
+                                .unwrap();
+                        }
                     }
                     cfg::Serverbound::SelectKnownPacks(_) => break,
                     _ => {}
                 }
             }
-            assert_eq!(declared_mods, expected_mods, "{server_brand}");
-            assert_eq!(saw_offer, expected_mods, "{server_brand}");
+            assert_eq!(declared_mods, expected_mods, "{case}");
+            assert_eq!(saw_offer, expected_mods, "{case}");
             server
                 .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
                 .unwrap();
@@ -4469,10 +4559,11 @@ mod tests {
                 cfg::Serverbound::decode(id, &body).unwrap(),
                 cfg::Serverbound::FinishConfiguration(Empty)
             );
-            thread
+            let registries = thread
                 .join()
                 .unwrap()
                 .unwrap_or_else(|reason| panic!("configuration failed: {}", reason.text));
+            assert_eq!(registries.matching_mods, matching_mods, "{case}");
             drop(shared_writer);
             std::fs::remove_dir_all(root).unwrap();
         }
@@ -4785,13 +4876,21 @@ mod tests {
                 login::Serverbound::decode(id, &body).unwrap(),
                 login::Serverbound::LoginAcknowledged(_)
             ));
-            // handleLoginFinished: the brand first, then the information.
+            // handleLoginFinished: the brand, then vanilla's mod list, then the information.
             let (id, body) = server.recv().unwrap();
             assert_eq!(
                 cfg::Serverbound::decode(id, &body).unwrap(),
                 cfg::Serverbound::CustomPayload(cfg::CustomPayload {
                     channel: "minecraft:brand".into(),
                     data: b"\x07vanilla".to_vec(),
+                })
+            );
+            let (id, body) = server.recv().unwrap();
+            assert_eq!(
+                cfg::Serverbound::decode(id, &body).unwrap(),
+                cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                    channel: horizon_protocol::mod_list::VANILLA_CHANNEL.into(),
+                    data: vec![0],
                 })
             );
             let (id, body) = server.recv().unwrap();
@@ -4817,7 +4916,6 @@ mod tests {
                 continue;
             }
             if expects_offer {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control};
                 server
                     .send(
                         &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
@@ -4835,7 +4933,6 @@ mod tests {
                 )
                 .unwrap();
             if expects_offer {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
                 let (id, body) = server.recv().unwrap();
                 assert_eq!(
                     cfg::Serverbound::decode(id, &body).unwrap(),
@@ -4880,7 +4977,6 @@ mod tests {
                     cfg::Serverbound::CustomPayload(p) => {
                         assert_ne!(p.channel, "minecraft:brand");
                         if p.channel == horizon_protocol::payload_negotiation::CHANNEL {
-                            use horizon_protocol::payload_negotiation::Control;
                             // A client with no mods offers the engine's declarations.
                             let local = crate::raw_payloads::Local::capture(
                                 crate::raw_payloads::Side::Client,
@@ -6475,19 +6571,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
-    /// A client behind a busy server has a full queue: a bundle arriving then
-    /// waits for the game to drain it, it does not end the connection.
-    #[test]
-    fn a_bundle_waits_for_room_in_a_full_queue() {
-        let (root, data) = empty_item_data("bundle-full-queue");
+    struct BundleReceiver {
+        server: Connection,
+        writer: Arc<Mutex<Option<QueuedWriter>>>,
+        thread: std::thread::JoinHandle<Result<Reason, Reason>>,
+    }
+
+    fn bundle_receiver(
+        data: Arc<ItemData>,
+        send: ingress::Producer<Event>,
+        payloads: Arc<crate::raw_payloads::Transport>,
+    ) -> BundleReceiver {
         let (client, server) = horizon_protocol::connection::Pipe::pair();
         let (mut reader, writer) = Connection::local(client).split();
         let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
-        let filler = Event::Packet(Box::new(play::Clientbound::Unknown(1, vec![0; 64 * 1024])));
-        let capacity = filler.ingress_charge()
-            + horizon_mod_runtime::byte_channel::message_overhead::<Event>();
-        let (send, events) = event_channel_with_capacity(capacity);
-        send.send(filler).unwrap();
         let thread_writer = writer.clone();
         let thread = std::thread::spawn(move || {
             receive_play(
@@ -6501,15 +6598,34 @@ mod tests {
                 &crate::lod_net::Inbox::default(),
                 &data,
                 &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
+                &payloads,
             )
         });
-        let mut server = Connection::local(server);
+        BundleReceiver {
+            server: Connection::local(server),
+            writer,
+            thread,
+        }
+    }
+
+    /// A client behind a busy server has a full queue: a bundle arriving then
+    /// waits for the game to drain it, it does not end the connection.
+    #[test]
+    fn a_bundle_waits_for_room_in_a_full_queue() {
+        let (root, data) = empty_item_data("bundle-full-queue");
+        let filler = Event::Packet(Box::new(play::Clientbound::Unknown(1, vec![0; 64 * 1024])));
+        let capacity = filler.ingress_charge()
+            + horizon_mod_runtime::byte_channel::message_overhead::<Event>();
+        let (send, events) = event_channel_with_capacity(capacity);
+        send.send(filler).unwrap();
+        let BundleReceiver {
+            mut server,
+            writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
         server.send(&delimiter).unwrap();
-        server
-            .send(&play::Clientbound::Ping(cfg::Ping { id: 7 }).encode())
-            .unwrap();
+        server.send(&ping(7).encode()).unwrap();
         server.send(&delimiter).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert!(!thread.is_finished(), "a full queue ended the connection");
@@ -6527,32 +6643,16 @@ mod tests {
     #[test]
     fn a_bundle_is_dispatched_only_when_its_closing_delimiter_arrives() {
         let (root, data) = empty_item_data("bundle");
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (mut reader, writer) = Connection::local(client).split();
-        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let (send, events) = event_channel();
-        let thread_writer = writer.clone();
-        let thread = std::thread::spawn(move || {
-            receive_play(
-                &mut reader,
-                &thread_writer,
-                &Arc::new(AtomicBool::new(false)),
-                &Arc::new(AtomicU64::new(0)),
-                &Language::new(),
-                &send,
-                &Cookies::default(),
-                &crate::lod_net::Inbox::default(),
-                &data,
-                &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
-            )
-        });
-        let mut server = Connection::local(server);
+        let BundleReceiver {
+            mut server,
+            writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
-        let ping = |id| play::Clientbound::Ping(cfg::Ping { id }).encode();
         server.send(&delimiter).unwrap();
-        server.send(&ping(7)).unwrap();
-        server.send(&ping(8)).unwrap();
+        server.send(&ping(7).encode()).unwrap();
+        server.send(&ping(8).encode()).unwrap();
         // PacketBundlePacker holds the sub-packets until the closing delimiter.
         let timeout = Duration::from_millis(200);
         assert!(
@@ -6584,38 +6684,22 @@ mod tests {
     #[test]
     fn a_bundle_carries_a_brand_event_in_packet_order() {
         let (root, data) = empty_item_data("bundle-brand");
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (mut reader, writer) = Connection::local(client).split();
-        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let (send, events) = event_channel();
-        let thread_writer = writer.clone();
-        let thread = std::thread::spawn(move || {
-            receive_play(
-                &mut reader,
-                &thread_writer,
-                &Arc::new(AtomicBool::new(false)),
-                &Arc::new(AtomicU64::new(0)),
-                &Language::new(),
-                &send,
-                &Cookies::default(),
-                &crate::lod_net::Inbox::default(),
-                &data,
-                &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
-            )
-        });
-        let mut server = Connection::local(server);
+        let BundleReceiver {
+            mut server,
+            writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
-        let ping = |id| play::Clientbound::Ping(cfg::Ping { id }).encode();
         let brand_payload = play::Clientbound::CustomPayload(cfg::CustomPayload {
             channel: "minecraft:brand".into(),
             data: brand(),
         })
         .encode();
         server.send(&delimiter).unwrap();
-        server.send(&ping(7)).unwrap();
+        server.send(&ping(7).encode()).unwrap();
         server.send(&brand_payload).unwrap();
-        server.send(&ping(8)).unwrap();
+        server.send(&ping(8).encode()).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert!(
             events.take_turn().is_empty(),
@@ -6665,29 +6749,13 @@ mod tests {
     #[test]
     fn a_transfer_inside_a_closed_bundle_publishes_the_events_staged_before_it() {
         let (root, data) = empty_item_data("bundle-transfer");
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (mut reader, writer) = Connection::local(client).split();
-        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let (send, events) = event_channel();
-        let thread_writer = writer.clone();
-        let thread = std::thread::spawn(move || {
-            receive_play(
-                &mut reader,
-                &thread_writer,
-                &Arc::new(AtomicBool::new(false)),
-                &Arc::new(AtomicU64::new(0)),
-                &Language::new(),
-                &send,
-                &Cookies::default(),
-                &crate::lod_net::Inbox::default(),
-                &data,
-                &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
-            )
-        });
-        let mut server = Connection::local(server);
+        let BundleReceiver {
+            mut server,
+            writer: _writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
-        let ping = |id| play::Clientbound::Ping(cfg::Ping { id }).encode();
         let transfer = play::Clientbound::Transfer(cfg::Transfer {
             host: "example.net".into(),
             port: 25566,
@@ -6695,8 +6763,8 @@ mod tests {
         })
         .encode();
         server.send(&delimiter).unwrap();
-        server.send(&ping(7)).unwrap();
-        server.send(&ping(8)).unwrap();
+        server.send(&ping(7).encode()).unwrap();
+        server.send(&ping(8).encode()).unwrap();
         server.send(&transfer).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert!(events.take_turn().is_empty(), "an open bundle was polled");
@@ -6739,36 +6807,20 @@ mod tests {
     #[test]
     fn a_disconnect_inside_a_closed_bundle_publishes_the_events_staged_before_it() {
         let (root, data) = empty_item_data("bundle-disconnect");
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (mut reader, writer) = Connection::local(client).split();
-        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let (send, events) = event_channel();
-        let thread_writer = writer.clone();
-        let thread = std::thread::spawn(move || {
-            receive_play(
-                &mut reader,
-                &thread_writer,
-                &Arc::new(AtomicBool::new(false)),
-                &Arc::new(AtomicU64::new(0)),
-                &Language::new(),
-                &send,
-                &Cookies::default(),
-                &crate::lod_net::Inbox::default(),
-                &data,
-                &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
-            )
-        });
-        let mut server = Connection::local(server);
+        let BundleReceiver {
+            mut server,
+            writer: _writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
-        let ping = |id| play::Clientbound::Ping(cfg::Ping { id }).encode();
         let disconnect = play::Clientbound::Disconnect(cfg::Disconnect {
             reason: Tag::String("Closed by the server".into()),
         })
         .encode();
         server.send(&delimiter).unwrap();
-        server.send(&ping(7)).unwrap();
-        server.send(&ping(8)).unwrap();
+        server.send(&ping(7).encode()).unwrap();
+        server.send(&ping(8).encode()).unwrap();
         server.send(&disconnect).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert!(events.take_turn().is_empty(), "an open bundle was polled");
@@ -6818,29 +6870,14 @@ mod tests {
     #[test]
     fn a_payload_error_inside_a_closed_bundle_publishes_the_events_staged_before_it() {
         let (root, data) = empty_item_data("bundle-payload-error");
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (mut reader, writer) = Connection::local(client).split();
-        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let (send, events) = event_channel();
-        let thread_writer = writer.clone();
-        let thread = std::thread::spawn(move || {
-            receive_play(
-                &mut reader,
-                &thread_writer,
-                &Arc::new(AtomicBool::new(false)),
-                &Arc::new(AtomicU64::new(0)),
-                &Language::new(),
-                &send,
-                &Cookies::default(),
-                &crate::lod_net::Inbox::default(),
-                &data,
-                &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
-            )
-        });
-        let mut server = Connection::local(server);
+        let BundleReceiver {
+            mut server,
+            writer: _writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
-        let ping = play::Clientbound::Ping(cfg::Ping { id: 7 }).encode();
+        let ping = ping(7).encode();
         // The negotiation channel with nothing negotiated: classification
         // fails, which ends the connection.
         let unnegotiated = play::Clientbound::CustomPayload(cfg::CustomPayload {
@@ -6876,35 +6913,18 @@ mod tests {
     #[test]
     fn a_bundled_transfer_refused_by_ingress_is_not_a_successful_handoff() {
         let (root, data) = empty_item_data("bundle-transfer-refused");
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (mut reader, writer) = Connection::local(client).split();
-        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let (send, events) = event_channel();
         // The connection may still receive the bundle after its game consumer
         // has closed. Successful decoding does not mean the target was delivered.
         drop(events);
-        let thread_writer = writer.clone();
-        let thread = std::thread::spawn(move || {
-            receive_play(
-                &mut reader,
-                &thread_writer,
-                &Arc::new(AtomicBool::new(false)),
-                &Arc::new(AtomicU64::new(0)),
-                &Language::new(),
-                &send,
-                &Cookies::default(),
-                &crate::lod_net::Inbox::default(),
-                &data,
-                &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
-            )
-        });
-        let mut server = Connection::local(server);
+        let BundleReceiver {
+            mut server,
+            writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
         server.send(&delimiter).unwrap();
-        server
-            .send(&play::Clientbound::Ping(cfg::Ping { id: 7 }).encode())
-            .unwrap();
+        server.send(&ping(7).encode()).unwrap();
         server
             .send(
                 &play::Clientbound::Transfer(cfg::Transfer {
@@ -6927,32 +6947,16 @@ mod tests {
     #[test]
     fn poll_returns_a_whole_bundle_and_never_a_prefix() {
         let (root, data) = empty_item_data("bundle-poll");
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (mut reader, writer) = Connection::local(client).split();
-        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let (send, events) = event_channel_with_capacity(1 << 20);
-        let thread_writer = writer.clone();
-        let thread = std::thread::spawn(move || {
-            receive_play(
-                &mut reader,
-                &thread_writer,
-                &Arc::new(AtomicBool::new(false)),
-                &Arc::new(AtomicU64::new(0)),
-                &Language::new(),
-                &send,
-                &Cookies::default(),
-                &crate::lod_net::Inbox::default(),
-                &data,
-                &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
-            )
-        });
-        let mut server = Connection::local(server);
+        let BundleReceiver {
+            mut server,
+            writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
-        let ping = |id| play::Clientbound::Ping(cfg::Ping { id }).encode();
         server.send(&delimiter).unwrap();
-        server.send(&ping(7)).unwrap();
-        server.send(&ping(8)).unwrap();
+        server.send(&ping(7).encode()).unwrap();
+        server.send(&ping(8).encode()).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         // `Session::poll` is `take_turn`: a bundle that is still open is not
         // visible, and a closed one is never visible in parts.
@@ -6976,7 +6980,7 @@ mod tests {
             matches!(&bundle[1], Event::Packet(p) if **p == play::Clientbound::Ping(cfg::Ping { id: 8 }))
         );
         // A packet outside delimiters is still its own polled event.
-        server.send(&ping(9)).unwrap();
+        server.send(&ping(9).encode()).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while events.stats().queued_items == 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -6995,29 +6999,14 @@ mod tests {
     #[test]
     fn a_bundle_over_the_ingress_budget_is_rejected() {
         let (root, data) = empty_item_data("bundle-budget");
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (mut reader, writer) = Connection::local(client).split();
-        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         // A tiny budget keeps the test allocation small; the check itself is
         // the production one, against the channel's capacity.
         let (send, _events) = event_channel_with_capacity(4 << 10);
-        let thread_writer = writer.clone();
-        let thread = std::thread::spawn(move || {
-            receive_play(
-                &mut reader,
-                &thread_writer,
-                &Arc::new(AtomicBool::new(false)),
-                &Arc::new(AtomicU64::new(0)),
-                &Language::new(),
-                &send,
-                &Cookies::default(),
-                &crate::lod_net::Inbox::default(),
-                &data,
-                &Arc::new(Mutex::new(None)),
-                &crate::raw_payloads::Transport::empty(),
-            )
-        });
-        let mut server = Connection::local(server);
+        let BundleReceiver {
+            mut server,
+            writer,
+            thread,
+        } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
         server.send(&delimiter).unwrap();
         // Retained raw payload plus decoded packet exceeds the 4 KiB budget,
@@ -7048,29 +7037,13 @@ mod tests {
         use crate::raw_payloads::test_support::{CLIENT_MAIN_CHANNEL, CLIENT_NETWORK_CHANNEL};
         let (root, data) = empty_item_data("bundle-application");
         crate::raw_payloads::test_support::with_client_peer(|payloads, main, network| {
-            let (client, server) = horizon_protocol::connection::Pipe::pair();
-            let (mut reader, writer) = Connection::local(client).split();
-            let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
             let (send, events) = event_channel();
-            let thread_writer = writer.clone();
-            let thread = std::thread::spawn(move || {
-                receive_play(
-                    &mut reader,
-                    &thread_writer,
-                    &Arc::new(AtomicBool::new(false)),
-                    &Arc::new(AtomicU64::new(0)),
-                    &Language::new(),
-                    &send,
-                    &Cookies::default(),
-                    &crate::lod_net::Inbox::default(),
-                    &data,
-                    &Arc::new(Mutex::new(None)),
-                    &payloads,
-                )
-            });
-            let mut server = Connection::local(server);
+            let BundleReceiver {
+                mut server,
+                writer,
+                thread,
+            } = bundle_receiver(data, send, payloads);
             let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
-            let ping = |id| play::Clientbound::Ping(cfg::Ping { id }).encode();
             let application = |channel: &str, byte: u8| {
                 play::Clientbound::CustomPayload(cfg::CustomPayload {
                     channel: channel.into(),
@@ -7079,7 +7052,7 @@ mod tests {
                 .encode()
             };
             server.send(&delimiter).unwrap();
-            server.send(&ping(7)).unwrap();
+            server.send(&ping(7).encode()).unwrap();
             server.send(&application(CLIENT_MAIN_CHANNEL, 1)).unwrap();
             server
                 .send(&application(CLIENT_NETWORK_CHANNEL, 2))
@@ -7087,7 +7060,7 @@ mod tests {
             server
                 .send(&application(CLIENT_NETWORK_CHANNEL, 3))
                 .unwrap();
-            server.send(&ping(8)).unwrap();
+            server.send(&ping(8).encode()).unwrap();
             // An open bundle neither runs a registered handler nor publishes.
             std::thread::sleep(Duration::from_millis(200));
             assert!(events.take_turn().is_empty(), "an open bundle was polled");

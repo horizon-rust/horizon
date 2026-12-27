@@ -282,7 +282,10 @@ impl Game<'_> {
                 }
             } else if let Some(a) = self.armor_stands.iter_mut().find(|a| a.id == id) {
                 match (index, value) {
-                    (0, Value::Byte(flags)) => a.invisible = flags & 0x20 != 0,
+                    (0, Value::Byte(flags)) => {
+                        a.fire_ticks = i32::from(flags & 1);
+                        a.invisible = flags & 0x20 != 0;
+                    }
                     // Entity.DATA_CUSTOM_NAME and DATA_CUSTOM_NAME_VISIBLE.
                     (2, Value::OptText(name)) => {
                         a.custom_name = name.as_ref().map(horizon_client::entity_nbt::name_text);
@@ -304,6 +307,11 @@ impl Game<'_> {
                         a.marker = flags & 16 != 0;
                     }
                     _ => {}
+                }
+            } else if let Some(d) = self.dropped.iter_mut().find(|d| d.id == id) {
+                // Entity.DATA_SHARED_FLAGS_ID's on-fire bit.
+                if let (0, Value::Byte(flags)) = (index, value) {
+                    d.fire_ticks = i32::from(flags & 1);
                 }
             } else if let Some(c) = self.cushions.iter_mut().find(|c| c.id == id) {
                 // Cushion.DATA_COLOR (DyeColor, a byte-backed id).

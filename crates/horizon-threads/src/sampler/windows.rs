@@ -25,8 +25,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
-use super::eh::Loaded;
-use super::{Regs, TIME_EVERY, ThreadState};
+use super::{Regs, ThreadState};
+use crate::eh::Loaded;
 
 /// A duplicated handle to a sampled thread, with the rights to suspend it and read its context and cycle count.
 pub struct Target(HANDLE);
@@ -362,21 +362,11 @@ fn run() {
 #[repr(C, align(16))]
 struct Aligned(CONTEXT);
 
-/// Samples one due thread: suspend, read the registers, copy the stack, resume.
+/// Samples one due thread: suspend, read the registers, record the samples, resume.
 fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cycles: u64) {
     if !live.load(Acquire) {
         return;
     }
-    if !wall {
-        let cpu_ns = cycles_to_ns(cycles);
-        if state.cpu_signals.load(Relaxed) == 0 {
-            state.cpu_first_ns.store(cpu_ns, Relaxed);
-        }
-        state.cpu_last_ns.store(cpu_ns, Relaxed);
-        state.cpu_signals.fetch_add(count, Release);
-    }
-    let timed = state.seen.load(Relaxed).is_multiple_of(TIME_EVERY);
-    let started = if timed { thread_cpu_ns() } else { 0 };
     let handle = state.target.0;
     // SAFETY: a live thread handle with suspend rights; it is resumed below on every path.
     if unsafe { SuspendThread(handle) } == u32::MAX {
@@ -386,10 +376,10 @@ fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cycles
         ContextFlags: CONTEXT_CONTROL_AMD64 | CONTEXT_INTEGER_AMD64,
         ..CONTEXT::default()
     });
-    // GetThreadContext also waits until the suspension has taken effect.
+    let cpu_ns = cycles_to_ns(cycles);
+    // GetThreadContext also waits until the suspension has taken effect. A stop may also have run while this thread
+    // was suspended; its flag then keeps this sample out of the next capture.
     // SAFETY: the handle has get-context rights and the CONTEXT is 16-byte aligned.
-    let mut recorded = false;
-    // A stop may have run while this thread was suspended; its flag then keeps this sample out of the next capture.
     if unsafe { GetThreadContext(handle, &mut context.0) } != 0 && live.load(Acquire) {
         let c = &context.0;
         let regs = Regs {
@@ -400,14 +390,11 @@ fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cycles
         };
         for _ in 0..count {
             // SAFETY: the thread is suspended and these are its registers, so its stack above sp stays put.
-            recorded |= unsafe { super::record_sample(state, regs, wall, cycles_to_ns(cycles)) };
+            super::record_sample(state, regs, wall, || cpu_ns);
         }
     }
     // SAFETY: suspended above.
     unsafe { ResumeThread(handle) };
-    if recorded && timed {
-        state.add_timed(thread_cpu_ns().saturating_sub(started));
-    }
 }
 
 /// The modules loaded in the process now, with their files' paths.

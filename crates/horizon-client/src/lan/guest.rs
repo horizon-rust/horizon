@@ -498,6 +498,8 @@ pub struct Guest {
     /// The last accepted move hovered where the client can't fall yet (`Hub::hover_excused`): it
     /// floats once that deadline passes, with no new move needed.
     pub hover_excused: bool,
+    /// The last hub tick a mod's hold (`Hub::hold_up`) counts in.
+    pub held_up_until: Option<u64>,
     /// The same for the vehicle the player drives (`clientVehicleIsFloating`,
     /// `aboveGroundVehicleTickCount`), with that vehicle's gravity
     /// (`getMaximumFlyingTicks(lastVehicle)`) and whether its last accepted
@@ -780,6 +782,10 @@ pub struct Guest {
     pub moves: Vec<GuestMove>,
     /// Whether the guest was on the ground before the first of `moves`.
     pub moves_from_ground: bool,
+    /// The bursts that reached the guest's body after `moves`, which vanilla has checked by then
+    /// (`handlePlayerPositionChange`): whether each was a wind charge's, and where. They count
+    /// once the moves are checked.
+    pub bursts_after_moves: Vec<(bool, Vec3)>,
     pub(super) moves_origin: MoveOrigin,
     pub(super) movement_boundary: Option<(MoveBoundary, [f64; 3])>,
     /// `ServerPlayer.lastKnownClientMovement`: the last move accepted from
@@ -1213,6 +1219,7 @@ impl Guest {
             client_is_floating: false,
             above_ground_ticks: 0,
             hover_excused: false,
+            held_up_until: None,
             vehicle_floating: false,
             above_ground_vehicle_ticks: 0,
             vehicle_gravity: 0.0,
@@ -1332,6 +1339,7 @@ impl Guest {
             ticks: 0,
             moves: Vec::new(),
             moves_from_ground: false,
+            bursts_after_moves: Vec::new(),
             moves_origin: MoveOrigin::default(),
             movement_boundary: None,
             known_movement: [0.0; 3],
@@ -1899,6 +1907,7 @@ impl Guest {
             self.death_canceled = false;
             self.death_time = 0;
         }
+        self.bursts_after_moves.clear();
         let mut m = self.motion.take()?;
         self.carried_attributes = Some(m.carried_attributes(restore_all));
         if restore_all {
@@ -3499,7 +3508,8 @@ fn encode_stack(
                                 .collect()
                         },
                         resolved: w.resolved,
-                        ..Default::default()
+                        title_filtered: w.title_filtered.clone(),
+                        pages_filtered: w.pages_filtered.clone(),
                     },
                 ),
             ));
@@ -4844,8 +4854,6 @@ mod tests {
     #[test]
     fn told_selected_records_the_predicted_drop() {
         use crate::lan::PlayerSender;
-        use std::sync::Arc;
-        use std::sync::atomic::AtomicI32;
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut guest = Guest::new(
             Joined {

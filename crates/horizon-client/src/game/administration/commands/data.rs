@@ -109,15 +109,11 @@ pub(in crate::game) fn place_summoned(tag: &mut Tag, pos: [f64; 3]) {
             ]),
         );
     }
-    if let Tag::Compound(c) = tag
-        && let Some(Tag::List(riders)) = c.get_mut(&"Passengers".into())
-    {
-        for r in riders {
-            if matches!(r, Tag::Compound(_)) {
-                place_summoned(r, pos);
-            }
+    entity_nbt::for_each_rider(tag, |rider| {
+        if matches!(rider, Tag::Compound(_)) {
+            place_summoned(rider, pos);
         }
-    }
+    });
 }
 
 impl Game<'_> {
@@ -384,7 +380,9 @@ impl Game<'_> {
                 let raw = self.persist_anon("minecraft:end_crystal", c.position);
                 let uuid = self.persist.uuids.get(&id).copied();
                 let tag = c.to_nbt(uuid.unwrap_or_else(random_uuid), raw);
-                crate::game::persist::with_raw(tag, self.persist.raw.get(&id))
+                let mut tag = crate::game::persist::with_raw(tag, self.persist.raw.get(&id));
+                self.save_portal_cooldown(id, &mut tag);
+                tag
             }
             Target::Dragon(id) => {
                 let d = self.dragon.get(id)?;
@@ -669,6 +667,10 @@ impl Game<'_> {
                     let merged_ref = slot.ai.last_hurt_by_player_ref;
                     let merged_memory = slot.ai.last_hurt_by_player;
                     slot.ai = old.ai;
+                    // The age that AI is set up for (`happy_ghast::ensure_setup`).
+                    if slot.species() == horizon_client::mobs::Species::HappyGhast {
+                        slot.extra.scratch[0] = old.extra.scratch[0];
+                    }
                     slot.ai.last_hurt_by_player_ref = merged_ref;
                     slot.ai.last_hurt_by_player = merged_memory;
                     merged_player_hurt = Some((merged_ref, merged_memory));
@@ -1276,7 +1278,6 @@ impl Game<'_> {
         pos: [i32; 3],
         mut tag: horizon_core::nbt::Tag,
     ) -> bool {
-        use horizon_core::nbt::Tag;
         self.normalize_command_block_data(pos, &mut tag);
         if self.pot_data(pos).is_some() {
             return self.set_pot_data(pos, &tag).unwrap_or(false);
@@ -1305,6 +1306,7 @@ impl Game<'_> {
         let Some((_, mut new)) = self.decode_block_entity_at(key, &tag) else {
             return false;
         };
+        self.resolve_loaded_sign(pos, &mut new);
         let rolled = self.take_loot_table(key, &tag, &mut new);
         let after = horizon_client::save::block_entity_encode::encode(key, &new, &name);
         let metadata_changed = self.world.set_block_entity_metadata(key, &tag);
@@ -1641,6 +1643,11 @@ impl Game<'_> {
         let key = (p[0], p[1], p[2]);
         let name = self.data_block_name(p);
         let e = self.world.block_entities.get(&key)?;
+        // These stay stored until their own tick notices the block is gone;
+        // vanilla removes them with the block.
+        if matches!(e, BlockEntity::Sculk(_) | BlockEntity::CreakingHeart(_)) && !e.fits(&name) {
+            return None;
+        }
         let mut tag = save::block_entity_data(key, e, &name, self.world.block_lock(key));
         save::write_stored_block_entity_components(
             &mut tag,
@@ -1714,6 +1721,7 @@ impl Game<'_> {
                             super::super::machines::HopperState::load(&tag),
                         );
                     }
+                    self.resolve_loaded_sign(*p, &mut new);
                     self.take_loot_table(key, &tag, &mut new);
                     self.load_block_name(key, &new, &tag);
                     let structure_mode = match &new {
@@ -1766,7 +1774,10 @@ impl Game<'_> {
         tag: &Tag,
     ) -> bool {
         let mut normalized;
-        let tag = if ["components", "CustomName", "lock"].iter().any(|key| tag.get(key).is_some()) {
+        let tag = if ["components", "CustomName", "lock"]
+            .iter()
+            .any(|key| tag.get(key).is_some())
+        {
             normalized = tag.clone();
             self.normalize_command_block_data([key.0, key.1, key.2], &mut normalized);
             &normalized
@@ -1779,6 +1790,7 @@ impl Game<'_> {
             return false;
         };
         new.clean_stacks(&self.items().component_defaults);
+        self.resolve_loaded_sign([key.0, key.1, key.2], &mut new);
         self.take_loot_table(key, tag, &mut new);
         self.load_block_name(key, &new, tag);
         self.world.block_entities.insert(key, new);
@@ -2077,7 +2089,7 @@ impl Game<'_> {
     }
 }
 
-/// `horizon:finalize` off `tag` and off the riders under its `Passengers`:
+/// `horizon:finalize` off `tag` and off its riders:
 /// only worldgen leaves it, for a structure mob the game finishes when its
 /// chunk loads (`Game::load_mob`), never for a player to ask for. Taken off the
 /// compounds a player's NBT arrives in: `/summon`'s argument, `/data`'s and the
@@ -2086,11 +2098,7 @@ impl Game<'_> {
 pub(in crate::game) fn strip_finalize_tree(tag: &mut Tag) {
     let Tag::Compound(c) = tag else { return };
     c.remove(&"horizon:finalize".into());
-    if let Some(Tag::List(passengers)) = c.get_mut(&"Passengers".into()) {
-        for passenger in passengers {
-            strip_finalize_tree(passenger);
-        }
-    }
+    entity_nbt::for_each_rider(tag, strip_finalize_tree);
 }
 
 #[cfg(test)]
@@ -2979,6 +2987,33 @@ mod bell_command_identity_tests {
 
     #[test]
     #[ignore = "daily"]
+    fn data_get_finds_no_block_entity_in_the_tick_its_block_is_broken() {
+        with_game(|game| {
+            let pos = [4, 200, 4];
+            for block in [
+                "sculk_catalyst",
+                "creaking_heart",
+                "sculk_sensor",
+                "calibrated_sculk_sensor",
+                "sculk_shrieker",
+            ] {
+                assert!(game.run_command(&format!("setblock 4 200 4 {block} strict")));
+                assert!(
+                    game.run_command("data get block 4 200 4"),
+                    "{block}: placed"
+                );
+                assert!(game.player_break_block(pos).unwrap(), "{block}: broken");
+                assert!(
+                    !game.run_command("data get block 4 200 4"),
+                    "{block}: broken"
+                );
+                assert!(game.block_entity_nbt(pos).is_none(), "{block}: saved data");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn placed_bell_is_a_real_stored_entity_with_command_metadata() {
         with_game(|game| {
             let clock = game.world.game_time;
@@ -3152,7 +3187,7 @@ mod shelf_setblock_tests {
 
 #[cfg(test)]
 mod falling_live_adoption_tests {
-    use crate::game::{Audio, Game, Options, Progress, Settings, commands::Target, load_resources};
+    use crate::game::{Game, commands::Target};
     use horizon_client::chunk::Chunk;
     use horizon_core::nbt::Tag;
     use horizon_core::{
@@ -3162,39 +3197,12 @@ mod falling_live_adoption_tests {
     use std::sync::Arc;
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir = Some(
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                .join(format!("h098-{:?}", std::thread::current().id())),
+                .join(format!("h098-{:?}", std::thread::current().id()))
         );
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
 

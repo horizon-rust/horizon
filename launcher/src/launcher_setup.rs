@@ -60,6 +60,8 @@ impl Launcher {
             }
         })
         .detach();
+        let consent_error =
+            horizon_launcher::native_status::migrate_native_consents_on_disk().err();
         let mut settings = Settings::load();
         startup::after_first_frame(window, startup::cleanup_updates);
         if migration_error.is_some() {
@@ -68,6 +70,11 @@ impl Launcher {
         i18n::set(settings.language());
         if settings.minecraft_dir.is_none() {
             settings.minecraft_dir = backend::default_minecraft_dir();
+        }
+        let settings_baseline = settings.clone();
+        if consent_error.is_some() {
+            // Settled now and saved with the next change, so mods turned on later still ask.
+            horizon_launcher::native_status::migrate_native_consents(&mut settings);
         }
         // Release builds on Linux put their entry back in the applications menu when there is
         // none or it starts a program that is gone (a moved or deleted binary), never over one
@@ -115,11 +122,6 @@ impl Launcher {
             })
             .collect();
         settings.keep_installed_selection(&installed);
-        // The one-time migration from the global native permission: mods turned on now are
-        // grandfathered per-mod, so only a new or changed native mod asks again.
-        if horizon_launcher::native_status::migrate_native_consents(&mut settings) {
-            let _ = settings.save();
-        }
         // Pin the window's chrome (macOS title bar) to the choice before the theme reads
         // `window.appearance()`, so both draw the same look.
         titlebar::apply_appearance(window, settings.appearance);
@@ -165,6 +167,7 @@ impl Launcher {
             install_queue: VecDeque::new(),
             stable_install: None,
             stable_failed: None,
+            stable_generation: 0,
             bar: (0., 0.),
             releases: Load::Loading,
             stale_list: None,
@@ -187,6 +190,7 @@ impl Launcher {
             native_consent_build: None,
             native_along: None,
             disk_for: Vec::new(),
+            disk_total: 0,
             install_error: None,
             importing_build: false,
             import_error: None,
@@ -270,8 +274,9 @@ impl Launcher {
                     .map(|err| tr(&err).to_string())
             }),
             cert_focus: cx.focus_handle(),
+            settings_baseline,
             settings,
-            settings_save_error: migration_error,
+            settings_save_error: migration_error.or(consent_error),
             links: backend::Links::default(),
             preparing: false,
             prepare_log: VecDeque::new(),
@@ -279,7 +284,7 @@ impl Launcher {
             prepare_error: None,
             prepare_fix: None,
             client: None,
-            client_error: None,
+            client_error: cli::steam_error(),
             client_started: None,
             client_home: None,
             client_build: None,
@@ -293,6 +298,8 @@ impl Launcher {
             palette_leaving: None,
             toast_seen: None,
             accounts: Accounts::load(),
+            #[cfg(target_os = "linux")]
+            storage_note: None,
             auth_status: HashMap::new(),
             auth_progress: HashMap::new(),
             profile_heads: profile_heads::Heads::default(),
@@ -468,12 +475,21 @@ impl Launcher {
                 self.settings_save_error = Some(error);
                 return false;
             }
-            self.settings.selection_from(&Settings::load());
+            self.use_saved_selection(&Settings::load());
             self.settings.instance_versions_migrated = true;
+            self.settings_baseline.instance_versions_migrated = true;
             self.reload_instances();
         }
-        self.settings_save_error = self.settings.save().err();
+        self.settings_save_error = self
+            .settings
+            .save_changes(&mut self.settings_baseline)
+            .err();
         self.settings_save_error.is_none()
+    }
+
+    pub(crate) fn use_saved_selection(&mut self, saved: &Settings) {
+        self.settings.selection_from(saved);
+        self.settings_baseline.selection_from(saved);
     }
 
     pub(crate) fn settings_save_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -637,17 +653,11 @@ impl Launcher {
         let tx = self.tx.clone();
         // A failed Stable download is offered again only after a list read from the network.
         let failed = self.stable_failed.is_some();
+        let generation = self.stable_generation;
         std::thread::spawn(move || {
-            if let Some(list) = failed
-                .then(backend::releases_from_network)
-                .and_then(Result::ok)
-            {
-                let _ = tx.send(Msg::ReleasesFromNetwork(list));
-            }
-            // A failed Stable's read above was already the network's.
-            let updates = backend::releases_and_updates(fresh && !failed, |releases| {
+            let updates = backend::releases_and_updates(fresh || failed, |releases| {
                 if releases.is_ok() {
-                    let _ = tx.send(Msg::Releases(releases));
+                    let _ = tx.send(Msg::Releases(generation, releases));
                 }
             });
             let _ = tx.send(Msg::Updates(updates.map(Box::new)));
@@ -802,8 +812,9 @@ impl Launcher {
         self.releases = Load::Loading;
         self.notes.clear();
         let tx = self.tx.clone();
+        let generation = self.stable_generation;
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Releases(backend::releases()));
+            let _ = tx.send(Msg::Releases(generation, backend::release_catalog()));
         });
     }
 
@@ -814,9 +825,10 @@ impl Launcher {
         self.checked = Some(Instant::now());
         self.checking_updates = true;
         let tx = self.tx.clone();
+        let generation = self.stable_generation;
         std::thread::spawn(move || {
             let updates = backend::releases_and_updates(false, |releases| {
-                let _ = tx.send(Msg::Releases(releases));
+                let _ = tx.send(Msg::Releases(generation, releases));
             });
             let _ = tx.send(Msg::Updates(updates.map(Box::new)));
         });
