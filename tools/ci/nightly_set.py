@@ -672,7 +672,8 @@ def command() -> None:
             result = apply(state, cmd, actor, now, lookup(repo), patterns)
             results.append(result)
             if result.dry_run is not None:  # the set stays, the run counts
-                return count_dry_run(state, now), builds, f"{cmd.text()} by {login}"
+                # The comment's link keeps two asked for in the same second from being one and the same commit.
+                return count_dry_run(state, now), builds, f"{cmd.text()} by {login} ({url})"
             if result.state is state:  # status: nothing to save
                 return None
             return log_command(result.state, cmd, login, now, issue, url), builds, f"{cmd.text()} by {login}"
@@ -688,10 +689,13 @@ def command() -> None:
             run = dispatch(repo, issue, f"{issue}-{int(time.time())}", result.dry_run)
         except RuntimeError as e:
             # The set is saved already, so asking for the same change again can be refused: say what starts it.
+            # A dry run keeps its place in the day's count: GitHub may have started it before the error.
             numbers = " ".join(str(entry["number"]) for entry in result.state.get("prs", []))
-            retry = (f"`{cmd.text()}` tries again." if result.dry_run is not None else
-                     f"The set is saved: `/nightly {numbers or 'clear'}` starts its build, or the next scheduled "
-                     "one (20:17 UTC) does.")
+            retry = (f"It counts toward the day's {MAX_BUILDS_PER_DAY} builds all the same; while there is room, "
+                     f"`{cmd.text()}` tries again." if result.dry_run is not None else
+                     "The set is saved and the next scheduled build (20:17 UTC) takes it. To build now, "
+                     f"`/nightly {numbers or 'clear'}` asks for the same set again"
+                     + (", at its newest heads and with every pull request still open." if numbers else "."))
             answer(repo, issue, f"{text}\n\nThe build didn't start ({plain(str(e))}). {retry}")
             raise SystemExit(1) from e
         text += f"\n\nBuilding: {run}. I'll answer here when it's {'done' if result.dry_run else 'published'}."

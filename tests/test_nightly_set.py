@@ -81,14 +81,14 @@ class CommandTests(unittest.TestCase):
 
     def test_dry_runs_count_toward_the_days_cap(self):
         state = {"prs": [], "blocked": [], "dry_runs": ["2026-10-01T00:00:00+00:00"]}
-        builds = [f"nightly/build-today-{n}" for n in range(ns.MAX_BUILDS_PER_DAY - 2)]
+        builds = [f"nightly/build-today-{n}" for n in range(10)]  # two short of the 12 a day takes
         for _ in range(2):
             self.assertIn("Building: ", self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)],
                                                          builds=builds)[0])
         self.assertEqual((state["prs"], len(state["dry_runs"])), ([], 2))  # the set stays, yesterday's are gone
         for text in ("/nightly dry-run 1", "/nightly add 1"):
             answer, = self.run_command(text, state=state, prs=[pr(1)], builds=builds)
-            self.assertIn(f"{ns.MAX_BUILDS_PER_DAY} Nightly builds today already", answer)
+            self.assertIn("12 Nightly builds today already", answer)
         self.assertEqual((state["prs"], len(state["dry_runs"])), ([], 2))
         self.assertEqual(len(self.run_command("/nightly status", state=state, builds=builds)), 1)
 
@@ -100,13 +100,15 @@ class CommandTests(unittest.TestCase):
         answer, failed = self.run_command("/nightly remove 1", state=state, dispatch=dispatch)
         self.assertEqual([e["number"] for e in state["prs"]], [2])
         self.assertIn("The build didn't start", answer)
-        self.assertIn("`/nightly 2` starts its build", answer)
+        self.assertIn("`/nightly 2` asks for the same set again, at its newest heads", answer)
         self.assertNotIn("@everyone", answer)
         self.assertEqual(failed, "failed")  # and the workflow's run is red
         answer, _ = self.run_command("/nightly remove 2", state=state, dispatch=dispatch)
-        self.assertIn("`/nightly clear` starts its build", answer)
+        self.assertIn("`/nightly clear` asks for the same set again.", answer)
         answer, _ = self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)], dispatch=dispatch)
+        self.assertIn("It counts toward the day's 12 builds all the same", answer)
         self.assertIn("`/nightly dry-run 1` tries again", answer)
+        self.assertEqual(len(state["dry_runs"]), 1)
 
 
 class NoReviewNeededTests(unittest.TestCase):
