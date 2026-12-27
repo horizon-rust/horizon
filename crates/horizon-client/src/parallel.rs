@@ -448,10 +448,11 @@ const CROWD_LANES: usize = 3;
 /// terrain loads they never do, so a frame never waits for a helper behind them.
 const QUIET: Duration = Duration::from_millis(40);
 
-/// Since when the chunk workers have had nothing to do.
+/// Since when the chunk workers were seen to have nothing to do; `None` while they were last seen
+/// busy.
 struct Quiet {
     queued: u64,
-    since: Instant,
+    since: Option<Instant>,
 }
 
 impl Quiet {
@@ -460,9 +461,10 @@ impl Quiet {
     fn observe(&mut self, (queued, running): (u64, usize), now: Instant) -> bool {
         if running > 0 || queued != self.queued {
             self.queued = queued;
-            self.since = now;
+            self.since = None;
         }
-        now.duration_since(self.since) >= QUIET
+        // A job's end isn't counted, so the wait starts at the first look that finds none running.
+        running == 0 && now.duration_since(*self.since.get_or_insert(now)) >= QUIET
     }
 }
 
@@ -496,7 +498,7 @@ pub fn share_crowd() -> Option<CrowdShare> {
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert(Quiet {
             queued: activity.0,
-            since: now,
+            since: None,
         })
         .observe(activity, now);
     quiet.then(|| {
@@ -1268,15 +1270,21 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         let mut quiet = Quiet {
             queued: 7,
-            since: start,
+            since: None,
         };
+        assert!(!quiet.observe((7, 0), at(0)));
         assert!(!quiet.observe((7, 0), at(39)));
         assert!(quiet.observe((7, 0), at(40)));
         assert!(!quiet.observe((7, 1), at(50)), "a job is running");
-        assert!(!quiet.observe((7, 0), at(89)));
-        assert!(quiet.observe((7, 0), at(90)));
-        assert!(!quiet.observe((8, 0), at(100)), "a job came and went");
-        assert!(quiet.observe((8, 0), at(140)));
+        assert!(
+            !quiet.observe((7, 0), at(100)),
+            "it may have ended just now"
+        );
+        assert!(!quiet.observe((7, 0), at(139)));
+        assert!(quiet.observe((7, 0), at(140)));
+        assert!(!quiet.observe((8, 0), at(150)), "a job came and went");
+        assert!(!quiet.observe((8, 0), at(189)));
+        assert!(quiet.observe((8, 0), at(190)));
     }
 
     /// `HORIZON_PARALLEL_TICK` keeps frames on the render thread and the helpers unraised
