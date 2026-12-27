@@ -325,7 +325,8 @@ fn a_digest_is_kept_only_for_the_files_it_was_read_from() {
     let cache = root.0.join("game/.horizon-cache");
     let paths = [root.0.join("block-tags.json")];
     fs::write(&paths[0], "[1]").unwrap();
-    fs::write(other.0.join("block-tags.json"), "[2]").unwrap();
+    // Another length too, which tells them apart on every file system.
+    fs::write(other.0.join("block-tags.json"), "[2, 2]").unwrap();
     CLOCK.set(later());
     let digest = |key_use| paths_digest_in(Some(&cache), &root.0, &paths, key_use);
     let own = digest(KeyUse::Store).unwrap();

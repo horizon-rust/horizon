@@ -82,7 +82,8 @@ pub(super) fn load_world_rest(
     conditions: InitialConditions,
     resources: &Resources,
     assets: &Assets,
-    behaviour_sources: &resource_load::BehaviourSources,
+    behaviour_sources: Option<&resource_load::BehaviourSources>,
+    behaviours_read: Option<&horizon_world::level::data::snapshots::SourceStamps>,
     entity_models: Option<&horizon_client::mobs::EntityModelDocument>,
     item_defaults: &horizon_world::item_defaults::ItemDefaults,
     visibility: horizon_world::block_render::FaceVisibility,
@@ -172,8 +173,7 @@ pub(super) fn load_world_rest(
         // the behaviours read its shapes from there instead of the table again.
         let shapes = resources.collision().cached_shapes();
         startup::time("rest.behaviours", || {
-            let read = behaviour_sources.read.as_ref();
-            match &behaviour_sources.parsed {
+            match behaviour_sources {
                 Some((behaviour_json, gameplay_projection)) => {
                     Behaviours::load_with_gameplay_and_shapes(
                         registry,
@@ -181,12 +181,12 @@ pub(super) fn load_world_rest(
                         behaviour_json,
                         gameplay_projection,
                         shapes,
-                        read,
+                        behaviours_read,
                     )
                 }
                 // The block facts came from their snapshot: the behaviours
                 // take theirs, or read the sources themselves.
-                None => Behaviours::load_with_shapes(registry, root, shapes, read),
+                None => Behaviours::load_with_shapes(registry, root, shapes, behaviours_read),
             }
         })
     };

@@ -219,25 +219,22 @@ pub(super) struct CoreTables {
     pub(super) environment: Environment,
     pub(super) collision: Arc<BlockCollisionRegistry<'static>>,
 }
-/// What the core tables already read of the behaviours' sources, for
-/// `rest.behaviours`.
-pub(super) struct BehaviourSources {
-    /// The parsed `block-behaviours.json` and the gameplay projection, when the
-    /// block facts were decoded from the sources. `None` when they came from
-    /// the snapshot: the behaviours then load by themselves, from their own
-    /// snapshot or the sources.
-    pub(super) parsed: Option<(
-        serde_json::Value,
-        Vec<horizon_client::blocks::GameplayProjection>,
-    )>,
-    /// The stamps of the files read for `parsed` and for the collision table,
-    /// from before they were: the behaviours' snapshot is only stored if they
-    /// still hold. `None` when a file had none.
-    pub(super) read: Option<horizon_world::level::data::snapshots::SourceStamps>,
-}
+pub(super) type BehaviourSources = (
+    serde_json::Value,
+    Vec<horizon_client::blocks::GameplayProjection>,
+);
 /// The block facts and the tables read from them.
 pub(super) struct GameplayTables {
-    pub(super) behaviour_sources: BehaviourSources,
+    /// The parsed `block-behaviours.json` and the gameplay projection, kept
+    /// for `rest.behaviours` when the block facts were decoded from the
+    /// sources. `None` when they came from the snapshot: the behaviours then
+    /// load by themselves, from their own snapshot or the sources.
+    pub(super) behaviour_sources: Option<BehaviourSources>,
+    /// The stamps of the files read for `behaviour_sources` and, from
+    /// [`load_core`], for the collision table, from before they were: the
+    /// behaviours' snapshot is only stored if they still hold. `None` when a
+    /// file had none.
+    pub(super) behaviours_read: Option<horizon_world::level::data::snapshots::SourceStamps>,
     pub(super) facts: BlockFacts,
     pub(super) light: LightTables,
     pub(super) motion: MotionResources,
@@ -425,9 +422,8 @@ pub(super) fn load_core(
     };
     let mut gameplay = gameplay?;
     let (collision, collision_read) = collision?;
-    let read = &mut gameplay.behaviour_sources.read;
-    *read = read
-        .take()
+    gameplay.behaviours_read = gameplay
+        .behaviours_read
         .zip(collision_read)
         .map(|(read, collision)| [read, collision].concat());
     progress.set(3);
@@ -457,11 +453,9 @@ pub(super) fn gameplay_tables(
     let facts_step = startup::step("core.block_facts");
     // The game folder's snapshot when it matches this build and these
     // sources: parsing the two documents below is most of this step.
+    let mut behaviours_read = Some(Vec::new());
     let (facts, behaviour_sources) = match BlockFacts::load_snapshot(root, assets.registry) {
-        Some(facts) => {
-            let read = Some(Vec::new());
-            (facts, BehaviourSources { parsed: None, read })
-        }
+        Some(facts) => (facts, None),
         None => {
             // Stamps of the sources before they are read, so the background
             // snapshot store can skip its write if they change under the
@@ -480,11 +474,8 @@ pub(super) fn gameplay_tables(
             if let Some(stamps_before) = &stamps_before {
                 facts.store_snapshot(root, assets.registry, stamps_before);
             }
-            let sources = BehaviourSources {
-                parsed: Some((behaviour_json, gameplay_projection)),
-                read: stamps_before,
-            };
-            (facts, sources)
+            behaviours_read = stamps_before;
+            (facts, Some((behaviour_json, gameplay_projection)))
         }
     };
     drop(facts_step);
@@ -556,6 +547,7 @@ pub(super) fn gameplay_tables(
         light: light?,
         motion: motion?,
         behaviour_sources,
+        behaviours_read,
         facts,
     })
 }
@@ -903,6 +895,7 @@ pub(super) fn load_resources_with_source(
         gameplay:
             GameplayTables {
                 behaviour_sources,
+                behaviours_read,
                 facts,
                 light,
                 motion,
@@ -1066,7 +1059,8 @@ pub(super) fn load_resources_with_source(
                     conditions,
                     &resources,
                     &assets,
-                    &behaviour_sources,
+                    behaviour_sources.as_ref(),
+                    behaviours_read.as_ref(),
                     entity_models.as_deref(),
                     item_defaults.as_ref(),
                     visibility,
@@ -1101,7 +1095,8 @@ pub(super) fn load_resources_with_source(
             conditions,
             &resources,
             &assets,
-            &behaviour_sources,
+            behaviour_sources.as_ref(),
+            behaviours_read.as_ref(),
             entity_models.as_deref(),
             item_defaults.as_ref(),
             visibility,
