@@ -143,7 +143,7 @@ def main():
     horizon_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.LocatorBarClient']
 
-    world = generate_world(vanilla_server, build)
+    world = generate_world(vanilla_server, build, share=True)
     vanilla_all = run_side('vanilla', vanilla_server, client, build, world)
     horizon_all = run_side('horizon', horizon_server, client, build, world)
     errors = [l for l in vanilla_all + horizon_all if ' error ' in f' {l} ' or 'disconnected' in l]

@@ -130,7 +130,7 @@ def main():
     horizon_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.LocatorBarClient']
 
-    world = generate_world(vanilla_server, build)
+    world = generate_world(vanilla_server, build, share=True)
     sides = {'vanilla': ([], []), 'horizon': ([], [])}
     for case in CASES:
         for label, command in [('vanilla', vanilla_server), ('horizon', horizon_server)]:

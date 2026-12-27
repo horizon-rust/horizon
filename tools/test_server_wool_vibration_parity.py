@@ -410,7 +410,7 @@ def main():
     horizon_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.KnockbackClient']
 
-    world = generate_world(vanilla_server, build)
+    world = generate_world(vanilla_server, build, share=True)
     vanilla_problems, horizon_problems = {}, {}
     vanilla = compared(run_side('vanilla', vanilla_server, client, build, world), vanilla_problems)
     horizon = compared(run_side('horizon', horizon_server, client, build, world), horizon_problems)

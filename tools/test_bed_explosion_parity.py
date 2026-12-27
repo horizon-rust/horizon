@@ -259,7 +259,7 @@ def main():
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.KnockbackClient']
     kb.CASES, kb.SETUP, kb.PLAYERS = CASES, SETUP, ('Alice',)
     kb.PROPERTIES['allow-flight'] = 'true'
-    world = generate_world(vanilla_server, build)
+    world = generate_world(vanilla_server, build, share=True)
     vanilla_details, horizon_details = {}, {}
     vanilla = compared(kb.run_side('vanilla', vanilla_server, client, build, world), vanilla_details)
     horizon = compared(kb.run_side('horizon', horizon_server, client, build, world), horizon_details)
