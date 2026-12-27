@@ -721,9 +721,9 @@ mod level_feature_world_tests {
         );
         assert!(settings.has_precipitation);
 
-        assert!(live_feature_should_snow(&f, &features, biome, None));
-        assert!(!live_feature_should_snow(&f, &features, biome, Some(128)));
-        assert!(live_feature_should_freeze(&f, &features, biome, None));
-        assert!(!live_feature_should_freeze(&f, &features, biome, Some(128)));
+        assert!(live_feature_should_snow(f, &features, biome, None));
+        assert!(!live_feature_should_snow(f, &features, biome, Some(128)));
+        assert!(live_feature_should_freeze(f, &features, biome, None));
+        assert!(!live_feature_should_freeze(f, &features, biome, Some(128)));
     }
 }
