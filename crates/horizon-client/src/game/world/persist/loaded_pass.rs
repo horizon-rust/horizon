@@ -27,10 +27,6 @@ pub(super) fn decode_disk_entity<R>(decode: impl FnOnce() -> R) -> R {
     horizon_client::lan::provenance::maybe_disk_codec(DISK_ENTITY_LOAD.get(), decode)
 }
 
-pub(super) fn disk_entity_load_active() -> bool {
-    DISK_ENTITY_LOAD.get()
-}
-
 pub(super) struct VehicleRestore<'a> {
     pub(super) batch: usize,
     pub(super) player: u128,
@@ -61,8 +57,12 @@ impl Game<'_> {
             // What a player's file or the game itself brings is in no record yet.
             let mut stored = Some(batch) != restored;
             for pending in tags {
-                let (tag, reason) = pending.into_parts();
-                stored &= !is_fresh(&tag);
+                let (mut tag, reason) = pending.into_parts();
+                let fresh = is_fresh(&tag);
+                stored &= !fresh;
+                if !fresh && reason == horizon_client::world::EntityLoadReason::Ordinary {
+                    repair_legacy_villager_pickup(&mut tag);
+                }
                 self.spawn_loaded_entity_inner(key, tag, None, reason, provenance);
             }
             if provenance
