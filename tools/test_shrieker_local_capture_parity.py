@@ -231,6 +231,8 @@ def main():
             return result
         # Separate world copies and proxies. Keep observer then actor within each
         # capture, and the declared case order in the reference and report.
+        if os.name == 'nt':
+            return [capture(case) for case in CASES]
         with ThreadPoolExecutor(max_workers=2) as pool:
             return list(pool.map(capture, CASES))
     reference=args.reference_dir.resolve() if args.reference_dir else build

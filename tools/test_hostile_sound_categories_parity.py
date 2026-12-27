@@ -247,7 +247,7 @@ def main():
         pending = None
         if not args.reference_dir:
             world = generate(java, build)
-            if not args.reference_only:
+            if not args.reference_only and os.name != 'nt':
                 pending = pool.submit(run, 'native', native, client, build, world, spec)
             data = run('java', java, client, build, world, spec)
             assert data['contract'] == spec['expected'], data

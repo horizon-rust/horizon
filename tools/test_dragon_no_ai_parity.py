@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import time
 
 try:
@@ -35,6 +36,26 @@ PLAYER = 'Tester'
 MESSAGE = re.compile(r'\[Server thread/INFO\]: (?:System chat: )?(.*)$')
 DATA = re.compile(r'has the following entity data: (.*)$')
 STEPS = 100
+_ACTIVE_PROCESSES = set()
+_ACTIVE_LOCK = threading.Lock()
+
+
+def track_process(process):
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCESSES.add(process)
+
+
+def untrack_process(process):
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCESSES.discard(process)
+
+
+def stop_active_processes():
+    with _ACTIVE_LOCK:
+        processes = tuple(_ACTIVE_PROCESSES)
+    for process in processes:
+        if process.poll() is None:
+            process.kill()
 
 
 def run_side(label, command, client_command, out):
@@ -76,6 +97,7 @@ def run_side(label, command, client_command, out):
     reads = {}
     server = Server(command, directory, label)
     servers.append(server)
+    track_process(server.process)
     try:
         server.wait_for(r'Done \(')
         reply(server, 'tick freeze')
@@ -98,6 +120,7 @@ def run_side(label, command, client_command, out):
         server.stop()
         server = Server(command, directory, f'{label}-restart')
         servers.append(server)
+        track_process(server.process)
         server.wait_for(r'Done \(')
         # A chunk's entities load a few ticks after it (PersistentEntitySectionManager).
         deadline = time.monotonic() + 60
@@ -112,7 +135,9 @@ def run_side(label, command, client_command, out):
         with (out / f'{label}-client.log').open('w') as log:
             client = subprocess.Popen([*map(str, client_command), '127.0.0.1', str(port), PLAYER, str(transcript),
                                        'entities'], cwd=lab.ROOT, stdout=log, stderr=subprocess.STDOUT)
-            servers.append(type('C', (), {'process': client})())
+            client_holder = type('C', (), {'process': client})()
+            servers.append(client_holder)
+            track_process(client)
             server.wait_for(rf'<{PLAYER}> summon the entities', timeout=180)
             reply(server, 'summon minecraft:ender_dragon 8.5 100 8.5 {NoAI:1b,Tags:["no_ai"]}')
             client.wait(timeout=180)
@@ -123,7 +148,11 @@ def run_side(label, command, client_command, out):
         flags = [kv.split('=', 1)[1] for kv in pairing.group(1).split() if kv.startswith('15=')] if pairing else []
         reads['client_flags'] = flags[0] if flags else None
     finally:
-        server.stop()
+        try:
+            server.stop()
+        finally:
+            for process_holder in servers:
+                untrack_process(process_holder.process)
     return reads
 
 
@@ -154,9 +183,23 @@ def main():
                     source / 'dev/horizonlab/parity/VanillaProtocolClient.java'], check=True)
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + cp, 'dev.horizonlab.parity.VanillaProtocolClient']
     # Each engine owns its world and client, including across its save and restart.
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    # Windows cannot reserve a free port after lab.free_port closes its probe socket.
+    # Keep the sibling servers sequential there, while retaining overlap on Unix.
+    if os.name == 'nt':
+        results = {label: run_side(label, command, client, out) for label, command in commands.items()}
+    else:
+        pool = ThreadPoolExecutor(max_workers=2)
         runs = {label: pool.submit(run_side, label, command, client, out) for label, command in commands.items()}
-        results = {label: run.result() for label, run in runs.items()}
+        try:
+            results = {label: run.result() for label, run in runs.items()}
+        except BaseException:
+            stop_active_processes()
+            for run in runs.values():
+                run.cancel()
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
     lab.write_json(out / 'records.json', results)
     for label, result in results.items():
         print(f'{label}: {result}', flush=True)
