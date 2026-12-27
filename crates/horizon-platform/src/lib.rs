@@ -22,6 +22,8 @@ pub use horizon_core::version;
 
 /// The player's "no AI" switch, which the launcher, the game and their agent tools share.
 pub use horizon_core::no_ai;
+/// The staged save shared by the game and its tools for whole settings text files.
+pub use horizon_core::settings_file;
 
 /// The prepared folder's file of files (`prepared_files::FILE_NAME`).
 pub use horizon_core::prepared_files;
@@ -135,8 +137,8 @@ pub mod title {
 #[cfg(feature = "protocol")]
 pub mod servers {
     pub use horizon_protocol::servers::{
-        ServerEntry, load, lock, parse_address, parse_address_with_query, prepend, remove_where,
-        save,
+        ServerEntry, ServerList, load, lock, parse_address, parse_address_with_query, prepend,
+        remove_where, save,
     };
 }
 

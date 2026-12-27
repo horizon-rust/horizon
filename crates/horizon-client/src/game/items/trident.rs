@@ -455,7 +455,7 @@ impl Game<'_> {
         stack: &ItemStack,
         power: f32,
         uncertainty: f32,
-        owner: Option<[i32; 4]>,
+        spawner_owner: Option<[i32; 4]>,
     ) {
         // Only a whole stack takes its ID along: two stacks never share one.
         let one = Self::one_of(stack);
@@ -465,7 +465,7 @@ impl Game<'_> {
         // (`EnchantmentHelper.getPiercingCount`, `Math.max(0, count.intValue())`)
         // becomes the pierce level when above 0, cast to a byte.
         let ctx = horizon_client::enchant::EffectContext {
-            tool: Some(&one.item),
+            tool: Some(&one),
             items: Some(world_items!(self)),
             ..Default::default()
         };
@@ -494,7 +494,14 @@ impl Game<'_> {
             .and_then(|d| d.other("minecraft:can_break"))
             .and_then(horizon_client::projectiles::can_break_predicate);
         t.stack = one;
-        t.pickup = Pickup::Allowed;
+        // TridentItem.asProjectile allows pickup, but AbstractArrow.setOwner
+        // changes it to DISALLOWED for an OminousItemSpawner. A dispenser's
+        // ownerless projectile keeps ALLOWED.
+        t.pickup = if spawner_owner.is_some() {
+            Pickup::Disallowed
+        } else {
+            Pickup::Allowed
+        };
         let mut shot = horizon_client::projectiles::Projectile::new(
             horizon_client::projectiles::ProjectileKind::Trident { critical: false },
             at,
@@ -508,7 +515,7 @@ impl Game<'_> {
         if let Some(uuid) = shot.uuid {
             self.persist.uuids.insert(t.id, uuid);
         }
-        t.owner_uuid = owner;
+        t.owner_uuid = spawner_owner;
         self.tridents.push(t);
     }
     /// The thrower's `PLAYER_HURT_ENTITY` for a trident hit: run as the
@@ -910,7 +917,7 @@ impl Game<'_> {
             }
             g.projectile_breaks_block(hit, pos);
             if burning {
-                g.burning_projectile_hit(hit, pos);
+                g.burning_projectile_hit(&hitter, hit.owner_uuid, pos);
             }
             let nbt = |g: &mut Self| g.command_target_nbt(Target::Trident(id));
             g.target_block_hit(&hitter, nbt, pos, at, face);
@@ -1301,7 +1308,6 @@ impl Game<'_> {
                             direct_attacker: Some("minecraft:trident"),
                             is_direct: true,
                             damage_type: Some("minecraft:trident"),
-                            items: None,
                             // `Enchantment.damageContext`: ORIGIN is the
                             // victim's position, where it is a mob here.
                             origin: self
@@ -1318,7 +1324,10 @@ impl Game<'_> {
                             self.evaluate_weapon_damage(&t.stack, Some((attacker, id)), ctx, 8.0);
                         t.dealt_damage = true;
                         let mut hurt_at = None;
-                        let aim = self.attacker_aim(Some(Who::Player));
+                        // A guest catcher uses a mob id for collision, but the
+                        // damage and statistics still belong to that player.
+                        let thrower = owner.map(|_| Who::Player).or(owner_who);
+                        let aim = self.attacker_aim(thrower);
                         let mut attack = self.attack_of(attacker as i32);
                         attack.projectile = Some(t.id as i32);
                         attack.projectile_entity = Some((
@@ -1334,14 +1343,16 @@ impl Game<'_> {
                             })
                             .map(std::sync::Arc::new);
                         let mut hurt_events = Vec::new();
+                        let mut dealt = (0, 0);
                         if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
+                            let pending = super::mace::swap_dealt_stats(m, (0, 0));
                             let from = Some([t.position.x, t.position.y, t.position.z]);
                             let hurt = m.damage_projectile(
                                 crate::game::entity::damage_level_of!(self, &attack),
                                 damage,
                                 Damage {
                                     kind: DamageKind::Trident,
-                                    attacker: Some(Who::Player),
+                                    attacker: thrower,
                                     from,
                                     attacker_species: None,
                                     direct: true,
@@ -1353,6 +1364,7 @@ impl Game<'_> {
                                 aim,
                                 [t.velocity.x, t.velocity.z],
                             );
+                            dealt = super::mace::swap_dealt_stats(m, pending);
                             if hurt {
                                 hurt_at = Some([m.position.x, m.position.y, m.position.z]);
                             }
@@ -1366,7 +1378,9 @@ impl Game<'_> {
                         }
                         let _ = self.handle_mob_events(hurt_events);
                         self.settle_creaking_hurt(id);
-                        self.settle_dealt_stats_of(t.guest);
+                        if let Some(player) = owner {
+                            self.award_shot_stats(player.guest, dealt);
+                        }
                         // ThrownTrident.onHitEntity on a boat or minecart:
                         // VehicleEntity.hurtServer takes the damage; an item
                         // frame's ItemFrame.hurtServer.
@@ -1817,7 +1831,7 @@ impl Game<'_> {
                 * glam::Mat4::from_rotation_y((t.yaw - 90.0).to_radians())
                 * glam::Mat4::from_rotation_z((t.pitch + 90.0).to_radians());
             let l = self.trident_light(t);
-            if t.fire_ticks > 0 && seen {
+            if t.fire_ticks > 0 && seen && !self.entity_flames_hidden(t.id, "minecraft:trident") {
                 // The flames face the camera, turned round in the front view.
                 let fire_yaw =
                     if self.camera_type == horizon_client::camera::CameraType::ThirdPersonFront {
@@ -1875,6 +1889,14 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::game::{
+        PlayerMotion,
+        native_projectiles::impact_probe::{Action, with_probe},
+    };
+    use horizon_client::mobs::Mob;
+    use horizon_core::{geometry::Vec3, nbt::Tag};
+    use std::sync::Arc;
+
     /// `AbstractArrow.tick`'s `clipIncludingBorder`, then the border branch of
     /// `hitTargetOrDeflectSelf`: a trident thrown at the world border stops on
     /// it and comes back at a tenth of its speed (`REVERSE` at 0.2), without
@@ -1882,8 +1904,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_trident_bounces_back_off_the_world_border() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_core::geometry::Vec3;
         with_probe(Action::Allow, true, |game, observed| {
             // The border's east edge at x = 3, short of the throw's 4.5.
             game.border.set_size(6.0);
@@ -1911,8 +1931,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_trident_does_not_hit_a_mob_past_the_world_border() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         crate::game::native_entity_refs::tests::with_game(|game| {
             // The border's east edge at x = 3, short of the pig at 4.2.
             game.border.set_size(6.0);
@@ -1944,8 +1962,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_trident_does_not_hit_a_mob_past_the_world_border_on_a_diagonal_flight() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         crate::game::native_entity_refs::tests::with_game(|game| {
             // The border's east and south edges at 3; the pig's box starts
             // at x = 3.2, which the (4, 0, 2) ray from (0.5, 64.5, 0.5)
@@ -1978,12 +1994,11 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_players_trident_breaks_pointed_dripstone() {
-        use horizon_core::geometry::Vec3;
         const SURVIVAL: i32 = 0;
         const ADVENTURE: i32 = 2;
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let empty = horizon_client::chunk::Chunk::empty(0, 0);
-            game.world.chunks.insert((0, 0), std::sync::Arc::new(empty));
+            game.world.chunks.insert((0, 0), Arc::new(empty));
             let registry = game.pack.assets.registry;
             let dripstone = registry.default_state("minecraft:pointed_dripstone");
             let dripstone = dripstone.unwrap();
@@ -2027,9 +2042,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_trident_does_not_hit_a_mob_past_a_block_face() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.world
                 .chunks
@@ -2069,10 +2081,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mob_owned_loyalty_trident_is_discarded_at_its_owners_eye() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         with_probe(Action::Allow, true, |game, _observed| {
             game.world
                 .chunks
@@ -2110,11 +2118,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_tridents_own_post_attack_effects_run_on_the_victim() {
-        use crate::game::PlayerMotion;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         use serde_json::json;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             // A datapack defining trident_test:hot: post_attack ignite, attacker -> victim.
             let root = std::env::temp_dir().join(format!(
@@ -2226,10 +2230,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn an_ownerless_trident_with_fire_aspect_ignites_its_victim() {
-        use crate::game::PlayerMotion;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.world
                 .chunks
@@ -2265,11 +2265,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mob_owned_tridents_post_attack_answers_the_mob_owner_not_the_player() {
-        use crate::game::PlayerMotion;
-        use horizon_client::mobs::{Mob, finalize};
-        use horizon_core::geometry::Vec3;
+        use horizon_client::mobs::finalize;
         use serde_json::json;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             let root = std::env::temp_dir()
                 .join(format!("horizon-trident-attacker-{}", std::process::id()));
@@ -2374,6 +2371,8 @@ mod tests {
                          owner: Option<[i32; 4]>| {
                 let mut mob = Mob::new(victim_id, pig.clone(), feet, 0.0);
                 mob.no_ai = true;
+                mob.add_effect("minecraft:absorption", 600, 0);
+                mob.absorption = 1.0;
                 let mut chest = super::ItemStack::new("minecraft:iron_chestplate", 1);
                 chest.enchant("trident_test:thornback", 1);
                 finalize::set_item_stack(&mut mob, finalize::CHEST, chest);
@@ -2412,6 +2411,10 @@ mod tests {
             );
             assert!(mob_health(game, 9201) < 10.0, "the hit itself landed");
             assert_eq!(mob_fire(game, 9201), 0, "attacker is the player");
+            let absorbed = |game: &super::Game<'_>| {
+                game.stats.get("custom", "minecraft:damage_dealt_absorbed")
+            };
+            assert_eq!(absorbed(game), 10);
             assert!(
                 player_health(game) < before,
                 "thornback answers the player owner"
@@ -2430,6 +2433,7 @@ mod tests {
             );
             assert!(mob_health(game, 9202) < 10.0, "the hit itself landed");
             assert_eq!(mob_fire(game, 9202), 80, "attacker is the drowned owner");
+            assert_eq!(absorbed(game), 10, "a drowned's hit is not the player's");
             assert!(
                 mob_health(game, 9101) < owner_before,
                 "thornback lands on the mob owner"
@@ -2447,6 +2451,7 @@ mod tests {
             throw(game, 9203, 9303, Vec3::new(2.5, 64.0, 14.5), None);
             assert!(mob_health(game, 9203) < 10.0, "the hit itself landed");
             assert_eq!(mob_fire(game, 9203), 0, "no drowned attacker");
+            assert_eq!(absorbed(game), 10, "a dispenser has no player owner");
             assert_eq!(player_health(game), player_before);
             assert_eq!(mob_health(game, 9101), owner_before);
             let _ = std::fs::remove_dir_all(root);
@@ -2463,9 +2468,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_burning_thrown_trident_primes_a_sulfur_cube_before_its_hit_sound() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_client::mobs::{Mob, sulfur_cube};
-        use horizon_core::geometry::Vec3;
+        use horizon_client::mobs::sulfur_cube;
         with_probe(Action::Allow, true, |game, _observed| {
             sulfur_cube::set_tnt_explodes(true);
             let kind = game
@@ -2511,9 +2514,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mod_can_cancel_or_discard_a_trident_in_its_impact() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         for into_block in [false, true] {
             for action in [Action::Allow, Action::Cancel, Action::Discard] {
                 with_probe(action, true, |game, observed| {
@@ -2556,7 +2556,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_mod_can_give_a_trident_another_owner_in_its_impact() {
         use horizon_client::lan::playerdata::uuid_ints;
-        use horizon_core::geometry::Vec3;
         struct GiveTo13;
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for GiveTo13 {
@@ -2583,10 +2582,9 @@ mod tests {
         mod_platform::testing::with_mods(mods.into(), || {
             crate::game::native_guest_turn_tests::with_guests(|game| {
                 game.options.dedicated = Some(Vec::new());
-                game.world.chunks.insert(
-                    (0, 0),
-                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-                );
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
                 game.block_ticks
                     .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
                     .unwrap();
@@ -2673,7 +2671,6 @@ mod tests {
     #[ignore = "daily"]
     fn an_unbreakable_trident_at_its_last_point_still_throws() {
         use crate::game::game_tests::tests::server_game;
-        use horizon_core::nbt::Tag;
         let mut resources = None;
         let mut game = server_game(&mut resources);
         game.player = Some(
@@ -2721,8 +2718,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_dispensed_trident_pierces_by_its_own_piercing() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_core::geometry::Vec3;
         with_probe(Action::Allow, true, |game, _| {
             let shoot = |game: &mut crate::game::Game<'_>, piercing: Option<u32>| {
                 let mut stack = super::ItemStack::new("minecraft:trident", 1);
@@ -2747,12 +2742,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_piercing_trident_passes_a_guests_raised_shield() {
-        use horizon_core::geometry::Vec3;
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             let hit = |game: &mut crate::game::Game<'_>, conn: u32, pierce: i8| {
                 game.lan
                     .as_mut()
@@ -2797,12 +2790,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_guests_trident_hits_its_thrower_only_after_leaving_them() {
-        use horizon_core::geometry::Vec3;
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             game.tickets.update(None);
             // The other guest stands away from the flight.
             let hub = &mut game.lan.as_mut().unwrap().hub;
@@ -2833,9 +2824,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_full_inventory_does_not_take_a_trident() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_core::geometry::Vec3;
-
         with_probe(Action::Allow, true, |game, _| {
             game.inventory = vec![Some(super::ItemStack::new("minecraft:stone", 64)); 36];
             game.offhand = Some(super::ItemStack::new("minecraft:stone", 64));
@@ -2884,8 +2872,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn trident_release_rechecks_stack_durability_after_charge() {
-        use crate::game::{Audio, Options, PlayerMotion, Progress, Settings, load_resources};
-        use horizon_core::nbt::Tag;
+        use crate::game::{Audio, Options, Progress, Settings, load_resources};
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
         let loaded = load_resources(
@@ -2991,7 +2978,6 @@ mod tests {
         use crate::game::native_sound_refs::tests::packets;
         use horizon_client::lan::PlayerSender;
         use horizon_protocol::packets::play::Clientbound as C;
-        use std::sync::Arc;
 
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.world
@@ -3037,10 +3023,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_partial_survival_pickup_does_not_duplicate_a_stacked_trident() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_core::geometry::Vec3;
-        use horizon_core::nbt::Tag;
-
         with_probe(Action::Allow, true, |game, _| {
             let mut slot = super::ItemStack::new("minecraft:trident", 63);
             slot.data_mut()
@@ -3072,12 +3054,12 @@ mod tests {
         });
     }
 
-    /// An ominous item spawner's trident is one item of its stack, and of two it has no ID of
-    /// its own. A guest who takes it is seen taking it: the ledger gives it an ID in the
-    /// guest's inventory at once, and nothing raises an alert.
+    /// An ominous item spawner's trident cannot be picked up. An ownerless
+    /// shot of one item from a stack of two can be: the ledger gives the item
+    /// an ID in the guest's inventory at once, and nothing raises an alert.
     #[test]
     #[ignore = "daily"]
-    fn provenance_a_guest_takes_a_spawners_trident_into_the_ledger() {
+    fn provenance_a_guest_cannot_take_a_spawners_trident_but_can_take_an_ownerless_one() {
         use crate::game::native_guest_turn_tests::with_guests;
         use horizon_core::provenance::{Actor, Loaded, Query, StackId};
 
@@ -3106,10 +3088,44 @@ mod tests {
             assert_eq!(game.tridents[0].stack.count, 1);
             assert!(!game.tridents[0].stack.stack_id.is_tracked());
 
-            // As `tick_tridents` does: the trident leaves the list, then the guest takes it.
             let catchers = game.trident_catchers();
             let by = catchers.iter().find(|c| c.guest == Some(12)).unwrap();
             let t = game.tridents.remove(0);
+            let before = game
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guest(12)
+                .unwrap()
+                .inventory
+                .clone();
+            assert_eq!(t.pickup, super::Pickup::Disallowed);
+            assert!(!game.trident_taken(&t, by));
+            assert_eq!(
+                game.lan.as_ref().unwrap().hub.guest(12).unwrap().inventory,
+                before
+            );
+
+            // TridentItem.asProjectile without an ominous owner, as used by a
+            // projectile dispenser: keep the original ledger pickup control.
+            let mut stack = super::ItemStack::new("minecraft:trident", 2);
+            let source = StackId::from_raw(sink.reserve(1).start);
+            stack.stack_id = source;
+            game.shoot_trident_item(
+                horizon_core::geometry::Vec3::new(0.5, 80.0, 0.5),
+                [0.0, -1.0, 0.0],
+                &stack,
+                1.1,
+                6.0,
+                None,
+            );
+            let t = game.tridents.remove(0);
+            assert_eq!(t.pickup, super::Pickup::Allowed);
+            assert_eq!(t.owner_uuid, None);
+            assert_eq!(t.stack.count, 1);
+            assert!(!t.stack.stack_id.is_tracked());
+            // As tick_tridents does: remove it from the list before taking it.
             assert!(game.trident_taken(&t, by));
             let hub = &game.lan.as_ref().unwrap().hub;
             let inventory = &hub.guest(12).unwrap().inventory;

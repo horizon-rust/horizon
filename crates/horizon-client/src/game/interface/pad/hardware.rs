@@ -876,12 +876,23 @@ fn state_for_id(gilrs: &gilrs::Gilrs, id: PadId) -> PadState {
     if let Some((left_id, right_id)) = joycon_pair::pair_ids(id, gilrs) {
         let left = gilrs.gamepad(left_id);
         let right = gilrs.gamepad(right_id);
-        return joycon_pair::merge(
-            &state_of(&left),
-            &state_of(&right),
-            sdl_row::uses_sideways_joycon_row(&left),
-            sdl_row::uses_sideways_joycon_row(&right),
-        );
+        let left_sdl = sdl_row::uses_sideways_joycon_row(&left);
+        let right_sdl = sdl_row::uses_sideways_joycon_row(&right);
+        let mut state =
+            joycon_pair::merge(&state_of(&left), &state_of(&right), left_sdl, right_sdl);
+        for (pad, half, sideways) in [
+            (left, joycon_pair::Half::Left, left_sdl),
+            (right, joycon_pair::Half::Right, right_sdl),
+        ] {
+            if sideways {
+                let pressed = pad
+                    .state()
+                    .buttons()
+                    .filter_map(|(code, data)| data.is_pressed().then_some(code.into_u32()));
+                joycon_pair::shoulders(&mut state, half, pressed);
+            }
+        }
+        return state;
     }
     state_of(&gilrs.gamepad(id))
 }
@@ -1230,6 +1241,8 @@ impl PadRouter {
         self.xbox.clear();
         self.rumbles.clear();
         horizon_dualsense::finish(LAST_STOP);
+        #[cfg(target_os = "macos")]
+        steam_sdl::close();
     }
 
     /// Routing ends: P1 gets the reader back, open as it was, and plays on with `owner`.
@@ -1716,6 +1729,8 @@ impl Game<'_> {
         // Splitscreen's router waits once, for all its players.
         if self.pad.feed.is_none() {
             horizon_dualsense::finish(LAST_STOP);
+            #[cfg(target_os = "macos")]
+            steam_sdl::close();
         }
     }
 

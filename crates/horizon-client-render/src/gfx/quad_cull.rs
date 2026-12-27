@@ -18,11 +18,24 @@
 //! place (a face and the overlay drawn over it) always go in the same phase, in order.
 //!
 //! Where the buffer has no room for a chunk's choice, the chunk is drawn whole.
+//!
+//! On a discrete GPU every frame with enough quads culls them. On an integrated one the
+//! compute shares the chip with the vertex work it saves, so frames with and without it are
+//! timed in turns there and the faster way is taken (`tune`).
 
-use super::{arena::Arena, flat::Flat, pack_timing::PassTiming, upload::Uploads};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU8, Ordering},
+use super::{
+    arena::Arena,
+    flat::Flat,
+    pack_timing::PassTiming,
+    tune::{Key, QUADS, Tune},
+    upload::Uploads,
+};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Instant,
 };
 
 /// Quads in a chunk at most: its draw's indices are within 16 bits.
@@ -268,19 +281,32 @@ fn split(
     (list, runs, first_runs, first_chunks)
 }
 
+/// How a device that can cull quads does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Mode {
+    /// In every frame the gate lets through.
+    Always,
+    /// In those frames where timing them both ways found it faster (`tune`).
+    Measured,
+}
+
 pub struct QuadCull {
     pub(super) gate: Gate,
+    /// `Mode::Measured`'s choice.
+    tune: Option<Tune>,
+    /// Whether the tuner has this frame cull, and the mark its GPU time comes back with.
+    on: bool,
+    mark: Option<u32>,
     first: wgpu::ComputePipeline,
     second: wgpu::ComputePipeline,
     globals_layout: wgpu::BindGroupLayout,
     vertices_layout: wgpu::BindGroupLayout,
     lists_layout: wgpu::BindGroupLayout,
-    indices: wgpu::Buffer,
-    /// The words `indices` has for chosen quads, 0 until it is made, and those it should.
-    index_words: u32,
+    indices: Option<wgpu::Buffer>,
+    /// Words reserved for the chosen quads, after the pattern.
     wanted_words: u32,
     usage: Usage,
-    readbacks: [Readback; READBACKS],
+    readbacks: Vec<Readback>,
     cursor: wgpu::Buffer,
     frame: wgpu::Buffer,
     chunks: wgpu::Buffer,
@@ -335,21 +361,31 @@ fn entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntr
     }
 }
 
-/// Where it is on: `HORIZON_QUAD_CULL=1` or `0` says, else on discrete NVIDIA and AMD
-/// GPUs under Vulkan, where the vertex work it saves is far past the compute it costs.
-pub(super) fn wanted(info: &wgpu::AdapterInfo, device: &wgpu::Device) -> bool {
+/// Whether and how: `HORIZON_QUAD_CULL=1`, `0` or `measure` says. Else, under Vulkan, always
+/// on discrete NVIDIA and AMD GPUs, where the vertex work it saves is far past the compute it
+/// costs, and where it measures faster on integrated AMD and Intel GPUs.
+pub(super) fn wanted(info: &wgpu::AdapterInfo, device: &wgpu::Device) -> Option<Mode> {
     let limits = device.limits();
     if limits.max_storage_buffers_per_shader_stage < 8 || limits.max_bind_groups < 4 {
-        return false;
+        return None;
     }
     match std::env::var("HORIZON_QUAD_CULL").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => {
-            info.backend == wgpu::Backend::Vulkan
-                && info.device_type == wgpu::DeviceType::DiscreteGpu
-                && matches!(info.vendor, 0x10de | 0x1002)
-        }
+        Ok("0") => None,
+        Ok("1") => Some(Mode::Always),
+        Ok("measure") => Some(Mode::Measured),
+        _ => default_mode(info),
+    }
+}
+
+fn default_mode(info: &wgpu::AdapterInfo) -> Option<Mode> {
+    use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu};
+    if info.backend != wgpu::Backend::Vulkan {
+        return None;
+    }
+    match (info.device_type, info.vendor) {
+        (DiscreteGpu, 0x10de | 0x1002) => Some(Mode::Always),
+        (IntegratedGpu, 0x1002 | 0x8086) => Some(Mode::Measured),
+        _ => None,
     }
 }
 
@@ -360,10 +396,11 @@ impl QuadCull {
         device: &wgpu::Device,
         terrain: &str,
         hiz: &wgpu::BindGroupLayout,
+        mode: Mode,
     ) -> Option<Self> {
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let cull = Self::build(device, terrain, hiz);
+        let cull = Self::build(device, terrain, hiz, mode);
         let validation = pollster::block_on(validation.pop());
         let memory = pollster::block_on(memory.pop());
         if let Some(e) = validation.or(memory) {
@@ -373,7 +410,12 @@ impl QuadCull {
         Some(cull)
     }
 
-    fn build(device: &wgpu::Device, terrain: &str, hiz: &wgpu::BindGroupLayout) -> Self {
+    fn build(
+        device: &wgpu::Device,
+        terrain: &str,
+        hiz: &wgpu::BindGroupLayout,
+        mode: Mode,
+    ) -> Self {
         use wgpu::BufferBindingType::{Storage, Uniform};
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Quad culling"),
@@ -435,25 +477,19 @@ impl QuadCull {
         let storage = wgpu::BufferUsages::STORAGE;
         Self {
             gate: Gate::default(),
+            tune: (mode == Mode::Measured).then(|| Tune::new(&QUADS)),
+            on: false,
+            mark: None,
             first: pipeline("cull_first"),
             second: pipeline("cull_second"),
             globals_layout,
             vertices_layout,
             lists_layout,
             // Made by the first frame that culls.
-            indices: index_buffer(device, 0),
-            index_words: 0,
+            indices: None,
             wanted_words: INDEX_WORDS,
             usage: Usage::default(),
-            readbacks: std::array::from_fn(|_| Readback {
-                buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Quad culling count"),
-                    size: 4,
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
-                state: Default::default(),
-            }),
+            readbacks: Vec::new(),
             cursor: buffer(
                 device,
                 "Quad culling cursor",
@@ -485,23 +521,60 @@ impl QuadCull {
         }
     }
 
-    /// Lets go of the arena pages it binds, and what it remembers of their quads.
-    pub(super) fn release(&mut self) {
+    /// Before every frame: an abandoned one may have left its choice and mark.
+    pub(super) fn begin_frame(&mut self) {
+        self.on = false;
+        self.mark = None;
+    }
+
+    /// Before a frame that could cull quads: whether it should, which also forces `cull`'s
+    /// section test. Where measured, this is one frame of the tuner's.
+    pub(super) fn wants(&mut self, key: Key, now: Instant) -> bool {
+        if !self.gate.on() {
+            return false;
+        }
+        let Some(tune) = &mut self.tune else {
+            return true;
+        };
+        self.mark = tune.frame(key, now);
+        self.on = tune.on();
+        self.on
+    }
+
+    /// Whether the tuner lets this frame cull, after `wants`.
+    pub(super) fn allowed(&self) -> bool {
+        self.tune.is_none() || self.on
+    }
+
+    /// The GPU time of a marked frame, this one's or another tuner's.
+    pub(super) fn sample(&mut self, mark: u32, ms: f32) {
+        if let Some(tune) = &mut self.tune {
+            tune.sample(mark, ms);
+        }
+    }
+
+    fn clear_view(&mut self) {
         self.pages = Vec::new();
         self.shared = None;
-        // What this view grew the indices to goes too.
+        self.indices = None;
         self.wanted_words = INDEX_WORDS;
         self.usage = Usage::default();
+    }
+
+    /// A world left or culling idle: there may be no next prepare to replace the buffer.
+    pub(super) fn release(&mut self) {
+        self.clear_view();
+        // Old counts, even those still mapping, must not grow the next view's buffer.
+        self.readbacks.clear();
     }
 
     /// Makes every buffer and binding again with the next frame, and leaves the word counts
     /// on their way: for a frame that may or may not have been submitted (`upload_again`).
     /// One whose copy never ran reads an older count.
     pub(super) fn remake(&mut self) {
-        self.release();
+        self.clear_view();
         self.capacity = 0;
         self.run_capacity = 0;
-        self.index_words = 0;
     }
 
     /// For a dropped encoder, or a buffer the device would not make: nothing of what was
@@ -517,7 +590,16 @@ impl QuadCull {
     }
 
     /// Takes in the word counts that came back, and asks for those of submitted frames.
-    fn read_counts(&mut self) {
+    fn read_counts(&mut self, device: &wgpu::Device) {
+        self.readbacks.resize_with(READBACKS, || Readback {
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Quad culling count"),
+                size: 4,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            state: Default::default(),
+        });
         for r in &self.readbacks {
             match r.state.load(Ordering::Acquire) {
                 COPIED => {
@@ -548,11 +630,14 @@ impl QuadCull {
     }
 
     /// After each world frame: a while without culling lets go of the pages, so a page the
-    /// arena retired is not kept alive by a binding.
-    pub(super) fn end_frame(&mut self, culled: bool) {
+    /// arena retired is not kept alive by a binding. Returns the mark to time this frame with,
+    /// if it is one of a trial and was drawn the way the trial asked.
+    pub(super) fn end_frame(&mut self, culled: bool) -> Option<u32> {
         if self.gate.idle(culled) {
             self.release();
         }
+        let on = std::mem::take(&mut self.on);
+        self.mark.take().filter(|_| culled == on)
     }
 
     /// The frame's chunks and buffers, and phase 1's pass, recorded before the world pass.
@@ -578,14 +663,6 @@ impl QuadCull {
             hiz,
         } = lists;
         self.forget(encoder, arena);
-        self.read_counts();
-        if self.index_words != self.wanted_words {
-            self.index_words = self.wanted_words;
-            self.indices = index_buffer(device, self.index_words);
-            for page in self.pages.iter_mut().flatten() {
-                page.lists = None;
-            }
-        }
         (self.first_runs, self.first_chunks) = split_into(
             &mut self.list,
             &mut self.run_list,
@@ -597,6 +674,17 @@ impl QuadCull {
         if self.list.is_empty() {
             return false;
         }
+        let previous = self.wanted_words;
+        self.read_counts(device);
+        if self.wanted_words != previous {
+            self.indices = None;
+            for page in self.pages.iter_mut().flatten() {
+                page.lists = None;
+            }
+        }
+        let indices = self
+            .indices
+            .get_or_insert_with(|| index_buffer(device, self.wanted_words));
         let chunks = self.list.len() as u64;
         if chunks > self.capacity {
             self.capacity = chunks.next_power_of_two();
@@ -629,7 +717,7 @@ impl QuadCull {
         let pattern: Vec<u16> = (0..CHUNK as u16)
             .flat_map(|q| [0, 1, 2, 2, 3, 0].map(|c| q * 4 + c))
             .collect();
-        uploads.buffer(encoder, &self.indices, 0, bytemuck::cast_slice(&pattern));
+        uploads.buffer(encoder, indices, 0, bytemuck::cast_slice(&pattern));
         uploads.buffer(encoder, &self.chunks, 0, bytemuck::cast_slice(&self.list));
         let mut words = vec![0u32; (runs * RUN_STRIDE / 4) as usize];
         for (i, r) in self.run_list.iter().enumerate() {
@@ -639,7 +727,7 @@ impl QuadCull {
         uploads.buffer(encoder, &self.cursor, 0, bytemuck::bytes_of(&0u32));
         let frame = Frame {
             size: size.map(|s| s as f32),
-            capacity: self.index_words,
+            capacity: self.wanted_words,
             phase1: self.first_chunks,
         };
         uploads.buffer(encoder, &self.frame, 0, bytemuck::bytes_of(&frame));
@@ -715,6 +803,7 @@ impl QuadCull {
                 page.lists = None;
             }
         }
+        let indices = self.indices.as_ref().expect("prepared quad indices");
         for r in &self.run_list {
             let at = r.page as usize;
             if self.pages.len() <= at {
@@ -747,7 +836,7 @@ impl QuadCull {
             let entries = [
                 (0, self.chunks.as_entire_binding()),
                 (1, self.draws.as_entire_binding()),
-                (3, self.indices.as_entire_binding()),
+                (3, indices.as_entire_binding()),
                 (4, self.cursor.as_entire_binding()),
                 (5, section_draws.as_entire_binding()),
                 (6, origins.as_entire_binding()),
@@ -823,7 +912,8 @@ impl QuadCull {
         second: bool,
         limit: u32,
     ) {
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        let indices = self.indices.as_ref().expect("prepared quad indices");
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
         let (runs, base) = if second {
             (&self.run_list[..], u64::from(self.first_chunks))
         } else {
@@ -913,6 +1003,29 @@ mod tests {
         }
         assert!(!gate.listed(0));
         assert!(!gate.listed(super::MIN_QUADS - 1));
+    }
+
+    #[test]
+    fn only_vulkan_gpus_cull_and_integrated_ones_only_as_measured() {
+        use super::{Mode, default_mode};
+        use wgpu::{Backend, DeviceType};
+        let mode = |backend, device_type, vendor| {
+            let mut info = wgpu::AdapterInfo::new(device_type, backend);
+            info.vendor = vendor;
+            default_mode(&info)
+        };
+        let (vulkan, discrete, shared) = (
+            Backend::Vulkan,
+            DeviceType::DiscreteGpu,
+            DeviceType::IntegratedGpu,
+        );
+        assert_eq!(mode(vulkan, discrete, 0x10de), Some(Mode::Always));
+        assert_eq!(mode(vulkan, shared, 0x1002), Some(Mode::Measured));
+        assert_eq!(mode(vulkan, shared, 0x8086), Some(Mode::Measured));
+        assert_eq!(mode(vulkan, shared, 0x10de), None);
+        assert_eq!(mode(Backend::Gl, shared, 0x8086), None);
+        assert_eq!(mode(Backend::Dx12, discrete, 0x10de), None);
+        assert_eq!(mode(vulkan, DeviceType::Cpu, 0x10005), None);
     }
 
     #[test]

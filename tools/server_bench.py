@@ -6,7 +6,7 @@ offline, creative so the bots can fly), waits for `Done`, lets `horizon-bots` jo
 then measures for a while:
 
 - MSPT (average, P50, P95, P99) from each server's own `/tick query`, asked every 5 seconds on the console:
-  vanilla's ServerTickRateManager numbers, which Horizon reproduces, so both measure themselves the same way;
+  with regions on, these times cover only the global server thread (see region_windows for worker timings).
 - RSS and CPU of the server's whole process tree, once a second; on Linux also its anonymous memory, peak RSS and
   job pool workers (threads named `horizon-worker-*`: how many, and their CPU over the window), Horizon's own memory
   report (`memory` on the engine's control endpoint) and the resident part of the guest-sized thread stacks at the end
@@ -592,6 +592,20 @@ def tick_query(server):
     return result
 
 
+def tick_report(ticks, regions_on):
+    mspt = {k: round(statistics.fmean(t[k] for t in ticks), 2) if ticks else None
+            for k in ('average', 'p50', 'p95', 'p99')}
+    report = {'mspt': mspt, 'mspt_worst_p99': max((t['p99'] for t in ticks), default=None)}
+    if regions_on:
+        report['mspt_scope'] = 'global_server_thread'
+        report['tps_unavailable_reason'] = 'Region TPS is unavailable because tick query samples only the global server thread.'
+    else:
+        # /tick query reports times, so estimate 20 TPS while the average fits in 50 ms.
+        average = statistics.fmean(t['average'] for t in ticks) if ticks else None
+        report['tps'] = round(min(20.0, 1000 / max(average, 1e-9)), 2) if average is not None else None
+    return report
+
+
 # The server's own profile of region ticking (one line every 200 ticks), and what a problem looks like in its log.
 REGION_WINDOW = re.compile(r'regions: region ticks .*?split ticks (\d+) \(.*?; landed for: ?(.*)$')
 # The regions' own ticks in a window, on their threads (each region on its own schedule).
@@ -1097,11 +1111,21 @@ def start_sidecars(server, args, port, bot_lines, stop):
     return threads, procs
 
 
+def horizon_server_env(regions_on, region_profile):
+    env = lab.game_env(HORIZON_TRACE_MOVEMENT=1, HORIZON_REGIONS=int(regions_on))
+    if regions_on:
+        # The benchmark's region mode must agree with the mode the game uses.
+        env.update(HORIZON_PARALLEL_TICK='1', HORIZON_REGION_THREADS='1')
+    if region_profile:
+        env['HORIZON_REGION_PROFILE'] = '1'
+    return env
+
+
 def run_once(kind, bots, behaviour, args, out, regions=None):
     """One run. `regions` is None for a server without the setting (or when --regions is plain on or off), else
     True or False, the side of a `--regions alternate` pair."""
     label = kind if regions is None else f'{kind}-regions-{"on" if regions else "off"}'
-    args.regions_on = args.regions == 'on' if regions is None else regions
+    args.regions_on = kind == 'horizon' and (args.regions == 'on' if regions is None else regions)
     name = f'{label}-{behaviour}-{bots}'
     directory = out / name
     shutil.rmtree(directory, ignore_errors=True)
@@ -1141,9 +1165,7 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
     if args.nice:
         command = ['nice', '-n', str(args.nice), *command]
     started = time.time()
-    env = lab.game_env(HORIZON_TRACE_MOVEMENT=1) if kind == 'horizon' else None
-    if env is not None and args.region_profile:
-        env['HORIZON_REGION_PROFILE'] = '1'
+    env = horizon_server_env(args.regions_on, args.region_profile) if kind == 'horizon' else None
     server = Server(command, directory, out / f'{name}.log', env=env)
     try:
         server.wait_for(PUMPKIN_READY if kind == 'pumpkin' else DONE, 600)
@@ -1342,10 +1364,7 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
         for b in per_bot:
             by_behaviour.setdefault(b['behaviour'], []).append(b)
         result.update({
-            'mspt': {k: mean([t[k] for t in ticks]) for k in ('average', 'p50', 'p95', 'p99')},
-            'mspt_worst_p99': max((t['p99'] for t in ticks), default=None),
-            # /tick query reports times, not the rate: 20 while the average fits in 50 ms.
-            'tps': round(min(20.0, 1000 / max(statistics.fmean([t['average'] for t in ticks]), 1e-9)), 2) if ticks else None,
+            **tick_report(ticks, args.regions_on),
             'rss_mb': {'mean': mean([r / 1e6 for r in rss]), 'max': round(max(rss) / 1e6, 1) if rss else None},
             # Total CPU time over total elapsed time, so samples spanning a
             # pending save (or a tick query) weigh by their span, not equally.
@@ -1494,10 +1513,9 @@ def region_pairs(runs):
         elif not work([off, on])[0]['equal']:
             row['excluded'] = 'unequal chunk throughput'
         else:
-            for key, getter in [('cpu', lambda r: r['cpu_percent']), ('rss', lambda r: r['rss_mb']['mean']),
-                                ('mspt', lambda r: r['mspt']['average']), ('p95', lambda r: r['mspt']['p95']),
-                                ('p99', lambda r: r['mspt']['p99'])]:
-                before, after = getter(off), getter(on)
+            # Only process-wide costs cover the same work with and without region workers.
+            for key, before, after in [('cpu', off['cpu_percent'], on['cpu_percent']),
+                                       ('rss', off['rss_mb']['mean'], on['rss_mb']['mean'])]:
                 if before and after is not None:
                     row[key + '_change_pct'] = round(100 * (after / before - 1), 2)
     return rows
@@ -1692,7 +1710,7 @@ def main():
     path = args.out or out / 'report.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2) + '\n')
-    print(f'\n{"server":20} {"pass":8} {"bots":>4} {"start s":>8} {"MSPT":>6} {"P95":>6} {"P99":>6} {"RSS MB":>7} '
+    print(f'\n{"server":20} {"pass":8} {"bots":>4} {"start s":>8} {"scope":6} {"MSPT":>6} {"P95":>6} {"P99":>6} {"RSS MB":>7} '
           f'{"CPU %":>6} {"chunks/s":>8} {"/bot":>6} {"resent":>6} {"pulled":>6} {"joined":>6} {"join ms":>7}')
     for r in runs:
         if 'error' in r:
@@ -1700,10 +1718,13 @@ def main():
             continue
         # A mixed pass: every bot's.
         per_bot = r['chunks_per_bot'].get(r['behaviour']) or round((r['chunks_total'] or 0) / max(r['bots'], 1))
-        print(f'{r["server"]:20} {r["behaviour"]:8} {r["bots"]:>4} {r["start_seconds"]:>8} {r["mspt"]["average"]!s:>6} '
+        scope = 'global' if r.get('mspt_scope') == 'global_server_thread' else 'server'
+        print(f'{r["server"]:20} {r["behaviour"]:8} {r["bots"]:>4} {r["start_seconds"]:>8} {scope:6} {r["mspt"]["average"]!s:>6} '
               f'{r["mspt"]["p95"]!s:>6} {r["mspt"]["p99"]!s:>6} {r["rss_mb"]["mean"]!s:>7} {r["cpu_percent"]!s:>6} '
               f'{r["chunks_per_second"]!s:>8} {per_bot!s:>6} {r["resent"]!s:>6} {r["pulled_back"]!s:>6} '
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')
+    if reason := next((r['tps_unavailable_reason'] for r in runs if 'tps_unavailable_reason' in r), None):
+        print(f'\n{reason} MSPT, P95 and P99 for regions-on runs describe that thread.')
     measured = [r for r in runs if (r.get('memory') or {}).get('columns')]
     if measured:
         print('\nColumns as the window ended (the game\'s census, MiB): total, blocks, light, biomes, sections, '

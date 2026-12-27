@@ -510,7 +510,7 @@ impl Opt {
                 return directional_audio_tooltip(s.directional_audio()).into();
             }
             // Options.improvedTransparency's tooltip is the OIT one.
-            Opt::ImprovedTransparency => "options.improvedTransparency.oit",
+            Opt::ImprovedTransparency => "options.improvedTransparency.oitWithCloudsInFog",
             // Options.realmsNotifications: the caption's `.button` is not in its tooltip key.
             Opt::RealmsNotifications => "options.realmsNotifications",
             // InputQuirks.REPLACE_CTRL_KEY_WITH_CMD_KEY: Cmd+B on macOS.
@@ -862,7 +862,7 @@ impl Opt {
             ][s.file.int("textureFiltering").clamp(0, 2) as usize]),
             Opt::GraphicsBackend => tr(match s.horizon.api {
                 crate::graphics::GraphicsApi::OpenGl => "options.graphicsApi.opengl",
-                crate::graphics::GraphicsApi::Vulkan => "options.graphicsApi.vulkan",
+                crate::graphics::GraphicsApi::Vulkan => "options.graphicsApi.vulkanNonExperimental",
                 _ => "options.graphicsApi.default",
             }),
             Opt::SmoothLighting => on_off(s.smooth_lighting),
@@ -1204,8 +1204,7 @@ impl Opt {
                     (at + 1) % count
                 }];
                 s.horizon.api = api;
-                s.horizon.watchdog_api = None;
-                s.horizon.watchdog_driver = None;
+                s.horizon.clear_api_holds();
                 s.file.set_name(
                     "preferredGraphicsBackend",
                     match api {
@@ -1454,7 +1453,7 @@ fn set_filtering(s: &mut Settings, anisotropy_bit: i32, filtering: i32) {
 }
 
 /// `Options.preferredGraphicsBackend`'s tooltip: the restart note once the choice differs from
-/// the startup one, the description, and Vulkan's warning.
+/// the startup one, then the description.
 fn graphics_api_tooltip(s: &Settings) -> Text {
     let line = |key: &str| lang::get_or(key, key);
     let mut lines = Vec::new();
@@ -1463,10 +1462,6 @@ fn graphics_api_tooltip(s: &Settings) -> Text {
         lines.push(String::new());
     }
     lines.push(line("options.graphicsApi.tooltip"));
-    if s.horizon.api == crate::graphics::GraphicsApi::Vulkan {
-        lines.push(String::new());
-        lines.push(line("options.graphicsApi.tooltip.vulkan"));
-    }
     Text::literal(lines.join("\n"))
 }
 
@@ -4261,9 +4256,14 @@ impl OptionsUi {
     fn mods_page(&mut self, s: &Settings, size: (f32, f32)) -> &mut crate::mods_screen::ModsScreen {
         let (w, h) = (size.0 as i32, size.1 as i32);
         let in_world = self.in_world;
-        let screen = self
-            .mods_screen
-            .get_or_insert_with(|| crate::mods_screen::ModsScreen::new(w, h, in_world, &s.mods));
+        let screen = self.mods_screen.get_or_insert_with(|| {
+            let mut screen = crate::mods_screen::ModsScreen::new(w, h, in_world, &s.mods);
+            let vanilla = self.pack_infos.iter().find(|p| p.id == "vanilla");
+            screen.set_icon("minecraft", vanilla.and_then(|p| p.icon.clone()));
+            let horizon = crate::window::icon_png().and_then(crate::pack_screen::load_icon);
+            screen.set_icon("horizon", horizon);
+            screen
+        });
         if screen.width != w || screen.height != h {
             screen.resize(w, h);
         }
@@ -5110,13 +5110,17 @@ mod tests {
     use crate::bundled_text::bundled;
     use crate::extras_ui::ExtraRow;
     use crate::gfx::EffectiveOutput;
+    use crate::{
+        mod_list::{NativeSetting, NativeSettingValue as V},
+        widgets::{Cursor, take_cursor},
+    };
+    use winit::keyboard::KeyCode;
 
     /// A renderer whose destination offers nothing and whose display reports nothing.
     const NONE: EffectiveOutput = EffectiveOutput::NONE;
 
     #[test]
     fn a_mods_text_fields_take_typing_and_its_lists_add_and_remove_rows() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
         use winit::keyboard::KeyCode as K;
         let setting = |key: &str, value: V| NativeSetting {
             key: key.into(),
@@ -5154,10 +5158,7 @@ mod tests {
                 ..Default::default()
             }),
         });
-        let atlas = HudAtlas::build(&crate::resource_source::ResourceSource::directory(
-            std::path::PathBuf::from("/nonexistent/horizon-test-assets"),
-        ))
-        .unwrap();
+        let atlas = crate::hud::test_atlas();
         let value = |s: &Settings, j: usize| {
             s.mods.installed[0].native.as_ref().unwrap().settings[j]
                 .value
@@ -5218,10 +5219,7 @@ mod tests {
     fn pack_options_leave_with_a_change_and_with_nothing_after_its_undo() {
         use crate::settings_shell::Screen as _;
         let mut s = Settings::default();
-        let atlas = HudAtlas::build(&crate::resource_source::ResourceSource::directory(
-            std::path::PathBuf::from("/nonexistent/horizon-test-assets"),
-        ));
-        let atlas = atlas.unwrap();
+        let atlas = crate::hud::test_atlas();
         let mut ui = OptionsUi::default();
         let mut configs = horizon_polytone::pack::Configs::default();
         let birds = serde_json::json!({"default_value": true});
@@ -5786,12 +5784,7 @@ mod tests {
         assert!(file.set_text("renderDistance", "1").is_err());
         assert_eq!(file.int("renderDistance"), 128);
     }
-    pub(super) fn atlas() -> HudAtlas {
-        HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
-            (std::path::Path::new("/nonexistent/horizon-test-assets")).to_owned(),
-        ))
-        .unwrap()
-    }
+    pub(super) use crate::hud::test_atlas as atlas;
 
     /// Picking another pack keeps the last one's changed options before the next one's are
     /// read, and leaving the shader screen applies them.
@@ -5846,7 +5839,6 @@ mod tests {
 
     #[test]
     fn resource_reload_error_blocks_options_until_dismissed() {
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut settings = Settings::default();
         let mut ui = OptionsUi {
@@ -6046,7 +6038,7 @@ mod tests {
 
     #[test]
     fn range_captions_round_decimal_ties_up_before_trimming_zeroes() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue};
+        use crate::mod_list::NativeSettingValue;
         for (value, expected) in [
             (1.005_f64.next_down(), "Speed: 1"),
             (1.005, "Speed: 1.01"),
@@ -6076,7 +6068,6 @@ mod tests {
 
     #[test]
     fn a_mod_page_draws_its_settings_and_a_change_reaches_the_game() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -6216,7 +6207,6 @@ mod tests {
 
     #[test]
     fn an_uncategorized_mod_page_has_no_headings() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
         let mut s = Settings::default();
         let ui = OptionsUi::default();
         let setting = |key: &str, value: V| NativeSetting {
@@ -6409,7 +6399,7 @@ mod tests {
 
     #[test]
     fn native_mod_with_keys_and_settings_draws_keys_before_grouped_settings() {
-        use crate::mod_list::{KeyMapping, NativeSetting, NativeSettingValue as V};
+        use crate::mod_list::KeyMapping;
 
         let mut s = Settings::default();
         s.mods.installed.push(crate::mod_list::Installed {
@@ -6463,7 +6453,7 @@ mod tests {
 
     #[test]
     fn a_mod_page_shows_only_matching_conditional_settings() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V, NativeSettingVisibility};
+        use crate::mod_list::NativeSettingVisibility;
         use mod_api::SettingValue;
         let atlas = atlas();
         let mut s = Settings::default();
@@ -6607,7 +6597,7 @@ mod tests {
 
     #[test]
     fn hiding_a_mod_setting_drops_its_keyboard_focus_and_slider_drag() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V, NativeSettingVisibility};
+        use crate::mod_list::NativeSettingVisibility;
         use mod_api::SettingValue;
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -6703,7 +6693,6 @@ mod tests {
 
     #[test]
     fn toggle_choice_and_colour_buttons_carry_their_settings_tooltips() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
         // Real bundled tooltip keys stand in for the ones a mod registers.
         const TOGGLE: &str = "horizon.pages.mods.tooltip";
         const CHOICE: &str = "horizon.pages.music.tooltip";
@@ -7265,7 +7254,6 @@ mod tests {
 
     #[test]
     fn pointer_cursor_leaves_a_clicked_option_while_its_focus_stays() {
-        use crate::widgets::{Cursor, take_cursor};
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -7361,7 +7349,6 @@ mod tests {
 
     #[test]
     fn pointer_cursor_on_the_list_scrollbar_points_then_resizes_while_dragged() {
-        use crate::widgets::{Cursor, take_cursor};
         let atlas = atlas();
         let s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -7408,7 +7395,6 @@ mod tests {
 
     #[test]
     fn pointer_cursor_leaves_a_disabled_option_without_focusing_it() {
-        use crate::widgets::{Cursor, take_cursor};
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -7696,7 +7682,7 @@ mod tests {
         );
         lang::scoped(lang::Language::load(&[&root], "en_us"), || {
             let mut s = Settings::default();
-            assert_eq!(Opt::ExclusiveMode.label(&s).plain(), "Setting unavailable");
+            assert_eq!(Opt::ExclusiveMode.label(&s).plain(), "Setting Unavailable");
             s.video_modes = vec![mode(1280, 60.0), mode(1920, 144.0), mode(2560, 59.94)];
             assert_eq!(
                 Opt::ExclusiveMode.label(&s).plain(),
@@ -7705,17 +7691,17 @@ mod tests {
             Opt::ExclusiveMode.set_slider(&mut s, 2.0 / 3.0);
             assert_eq!(
                 Opt::ExclusiveMode.label(&s).plain(),
-                "Exclusive Fullscreen Mode: 1920x1080@144 (24bit)"
+                "Exclusive Fullscreen Mode: 1920x1080@144 (24-bit)"
             );
             Opt::ExclusiveMode.set_slider(&mut s, 1.0);
             assert_eq!(
                 Opt::ExclusiveMode.label(&s).plain(),
-                "Exclusive Fullscreen Mode: 2560x1440@59.94 (24bit)"
+                "Exclusive Fullscreen Mode: 2560x1440@59.94 (24-bit)"
             );
             s.horizon.api = GraphicsApi::Vulkan;
             assert_eq!(
                 Opt::GraphicsBackend.label(&s).plain(),
-                "Graphics API: Prefer Vulkan (Experimental)"
+                "Graphics API: Prefer Vulkan"
             );
             assert!(
                 graphics_api_tooltip(&s)
@@ -7795,7 +7781,7 @@ mod tests {
             s.improved_transparency = enabled;
             assert_eq!(
                 Opt::ImprovedTransparency.tooltip_key(&s),
-                "options.improvedTransparency.oit.tooltip",
+                "options.improvedTransparency.oitWithCloudsInFog.tooltip",
                 "{enabled}"
             );
             s.file
@@ -8432,7 +8418,6 @@ mod tests {
     /// page is gone after Enter and the language is already applied.
     #[test]
     fn the_selection_key_picks_a_language_and_finishes_the_page() {
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let rows = languages();
         let code = {
@@ -9018,7 +9003,6 @@ mod tests {
     fn enter_does_not_redispatch_a_reset_all_made_inactive() {
         // The first Enter resets and disables Reset All but keeps its
         // focus; a second Enter must not dispatch the inactive button.
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         s.keys.set("key.jump", "key.keyboard.z");
@@ -9043,7 +9027,6 @@ mod tests {
     fn tab_reaches_a_section_header() {
         // `OptionsList.addHeader`'s `FocusableTextWidget` is a child of the
         // list entry: keyboard focus lands on it between the options.
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -9076,7 +9059,6 @@ mod tests {
         // bottom-aligned in the content box (`getContentBottom()` is
         // entryY+18), so the 17-tall widget sits at entry y+1 (its text,
         // 4 down, at y+5).
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -9634,7 +9616,6 @@ mod tests {
 
     #[test]
     fn slider_keyboard_navigation_and_selection_toggle_parity() {
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -9707,7 +9688,6 @@ mod tests {
 
     #[test]
     fn escape_closes_options_with_search_focused() {
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -9998,7 +9978,6 @@ mod tests {
 
     #[test]
     fn options_keyboard_space_enter_emits_button_click_for_cycle_and_default_buttons() {
-        use winit::keyboard::KeyCode;
         let mut ui = OptionsUi::default();
         let mut s = Settings::default();
         let atlas = atlas();

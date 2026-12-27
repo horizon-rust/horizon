@@ -54,6 +54,10 @@ impl StorageSlot {
 /// The most entries one [`StoragePage`] holds: the host's cap, whatever limit a caller asks.
 pub const MAX_STORAGE_PAGE: usize = 256;
 
+/// The most pages one pass of [`transfer_matching`] fetches from a handler before the listing is
+/// treated as not advancing: over 16 million entries at full pages.
+const MAX_TRANSFER_PAGES: u32 = 65_536;
+
 /// Why a [`STORAGE`] question or move was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -191,8 +195,10 @@ pub trait ItemStorage {
     ) -> u64;
     /// Clears `page` and fills it with what it holds from position `cursor` on, as far as the page
     /// has room: the position to ask for next, or none when the listing reached its end. The
-    /// cursor is a plain value the caller keeps, 0 for the start; a listing changed between pages
-    /// may pass a kind over or give it twice.
+    /// cursor is a plain value the caller keeps, 0 for the start; a returned cursor must be
+    /// greater than the one passed in, as one that repeats or moves backwards fails the transfer
+    /// ([`transfer_matching`] ends with [`StorageError::Unavailable`] naming the owner). A listing
+    /// changed between pages may pass a kind over or give it twice.
     fn page(
         &self,
         host: &mut dyn ServerHost,
@@ -572,7 +578,10 @@ pub fn transfer(
 /// `ResourceHandlerUtil.move`, by kind), in transaction `tx`: how much moved. `from` is listed a
 /// full page ([`MAX_STORAGE_PAGE`]) at a time, into the one page this call allocates, and each
 /// kind moved with [`transfer`]; a pass that moved something is followed by another, as a kind
-/// emptied mid-listing can shift another past the cursor.
+/// emptied mid-listing can shift another past the cursor. A `max` of 0 returns 0 without listing.
+/// A pass is capped at 65,536 pages; a page cursor that does not advance, or a handler still
+/// offering another page past the cap, ends the transfer with [`StorageError::Unavailable`]
+/// naming the handler's owner.
 ///
 /// Use [`transfer_matching_with_host`] when `filter` needs access to `host` to consult
 /// host-backed container or world rules.
@@ -597,12 +606,29 @@ pub fn transfer_matching_with_host(
     max: u64,
     tx: &Transaction,
 ) -> Result<u64, StorageError> {
+    if max == 0 {
+        return Ok(0);
+    }
     let mut moved = 0;
     let mut page = StoragePage::new(MAX_STORAGE_PAGE)?;
     loop {
-        let (mut cursor, mut moved_in_pass) = (Some(0), 0);
+        let (mut cursor, mut moved_in_pass, mut pages) = (Some(0), 0, 0u32);
         while let Some(at) = cursor {
-            cursor = from.page(host, at, &mut page)?;
+            if pages == MAX_TRANSFER_PAGES {
+                warn_cursor(from.owner, "passed the transfer page cap");
+                return Err(StorageError::Unavailable {
+                    owner: from.owner(),
+                });
+            }
+            let next = from.page(host, at, &mut page)?;
+            pages += 1;
+            if let Some(next) = next && next <= at {
+                warn_cursor(from.owner, "returned a page cursor that did not advance");
+                return Err(StorageError::Unavailable {
+                    owner: from.owner(),
+                });
+            }
+            cursor = next;
             for (resource, _) in page.entries() {
                 if moved == max {
                     return Ok(moved);
@@ -613,11 +639,27 @@ pub fn transfer_matching_with_host(
                 let went = transfer(host, from, to, resource, max - moved, tx)?;
                 moved += went;
                 moved_in_pass += went;
+                if moved == max {
+                    return Ok(moved);
+                }
             }
         }
         if moved_in_pass == 0 || moved == max {
             return Ok(moved);
         }
+    }
+}
+
+/// A transfer ended because `owner`'s handler broke the page cursor contract: a mod bug, warned
+/// once per mod.
+fn warn_cursor(owner: Option<&'static str>, detail: &str) {
+    let owner = owner.unwrap_or("the game");
+    if crate::dispatch_scope::backend()
+        .is_none_or(|backend| (backend.diagnostics.first_broken_warning)(owner))
+    {
+        log::warn!(
+            "Horizon: {owner}'s handler {detail}; the transfer ended. Page cursors must increase."
+        );
     }
 }
 
@@ -969,6 +1011,201 @@ mod tests {
         assert_eq!(from.amount(host, &r[0]), Ok(30));
         assert_eq!(into_store.held.borrow().get(&r[0]), None);
         assert_eq!(into_store.held.borrow().get(&r[1]), Some(&32));
+    }
+
+    struct CursorData {
+        held: RefCell<HashMap<ItemResource, u64>>,
+        room: u64,
+        pages: Cell<u32>,
+        panic_after: u32,
+        script: Box<dyn Fn(u64, &mut StoragePage, &HashMap<ItemResource, u64>) -> Option<u64>>,
+    }
+    #[derive(Clone)]
+    struct CursorStore(std::rc::Rc<CursorData>);
+    impl ItemStorage for CursorStore {
+        fn amount(&self, _: &mut dyn ServerHost, r: &ItemResource) -> Result<u64, StorageError> {
+            Ok(self.0.held.borrow().get(r).copied().unwrap_or(0))
+        }
+        fn space_for(&self, _: &mut dyn ServerHost, _: &ItemResource) -> Result<u64, StorageError> {
+            Ok(self.0.room - self.0.held.borrow().values().sum::<u64>())
+        }
+        fn insert(&self, _: &mut dyn ServerHost, _: &Transaction, r: &ItemResource, n: u64) -> u64 {
+            let went = n.min(self.0.room - self.0.held.borrow().values().sum::<u64>());
+            *self.0.held.borrow_mut().entry(r.clone()).or_default() += went;
+            went
+        }
+        fn extract(&self, _: &mut dyn ServerHost, _: &Transaction, r: &ItemResource, n: u64) -> u64 {
+            let came = n.min(self.0.held.borrow().get(r).copied().unwrap_or(0));
+            *self.0.held.borrow_mut().entry(r.clone()).or_default() -= came;
+            came
+        }
+        fn page(
+            &self,
+            _: &mut dyn ServerHost,
+            cursor: u64,
+            page: &mut StoragePage,
+        ) -> Result<Option<u64>, StorageError> {
+            let calls = self.0.pages.get() + 1;
+            self.0.pages.set(calls);
+            assert!(
+                calls <= self.0.panic_after,
+                "page called {calls} times, past the guard"
+            );
+            page.clear();
+            Ok((self.0.script)(cursor, page, &self.0.held.borrow()))
+        }
+    }
+    fn cursor_store(
+        held: &[(&ItemResource, u64)],
+        room: u64,
+        panic_after: u32,
+        script: impl Fn(u64, &mut StoragePage, &HashMap<ItemResource, u64>) -> Option<u64>
+            + 'static,
+    ) -> (CursorStore, Capability<dyn ItemStorage>) {
+        let store = CursorStore(std::rc::Rc::new(CursorData {
+            held: RefCell::new(held.iter().map(|(r, n)| ((*r).clone(), *n)).collect()),
+            room,
+            pages: Cell::new(0),
+            panic_after,
+            script: Box::new(script),
+        }));
+        let handler = Capability {
+            handler: Box::new(store.clone()) as Box<dyn ItemStorage>,
+            owner: Some("badmod"),
+        };
+        (store, handler)
+    }
+
+    #[test]
+    fn transfer_matching_ends_when_a_cursor_repeats() {
+        let (mut host, r) = host_with(&["minecraft:stone"]);
+        let (from_store, from) = cursor_store(&[(&r[0], 10)], u64::MAX, 2, |at, _, _| Some(at));
+        let (_, into) = bulk(u64::MAX, &[]);
+        let host: &mut dyn ServerHost = &mut host;
+        let moved = host
+            .transaction(|host, tx| transfer_matching(host, &from, &into, |_| true, u64::MAX, tx));
+        assert_eq!(
+            moved,
+            Err(StorageError::Unavailable {
+                owner: "badmod".to_owned()
+            })
+        );
+        assert_eq!(from_store.0.pages.get(), 1);
+    }
+
+    #[test]
+    fn transfer_matching_returns_at_max_before_a_repeated_cursor() {
+        let (mut host, r) = host_with(&["minecraft:stone"]);
+        let stone = r[0].clone();
+        let (from_store, from) = cursor_store(
+            &[(&r[0], 10)],
+            u64::MAX,
+            1,
+            move |at, page, held| {
+                if at == 0 {
+                    page.push(stone.clone(), held.get(&stone).copied().unwrap_or(0));
+                    Some(1)
+                } else {
+                    Some(at)
+                }
+            },
+        );
+        let (_, into) = bulk(u64::MAX, &[]);
+        let host: &mut dyn ServerHost = &mut host;
+        let moved =
+            host.transaction(|host, tx| transfer_matching(host, &from, &into, |_| true, 10, tx));
+        assert_eq!(moved, Ok(10));
+        assert_eq!(from_store.0.pages.get(), 1);
+    }
+
+    #[test]
+    fn transfer_matching_ends_when_a_cursor_goes_backwards() {
+        let (mut host, r) = host_with(&["minecraft:stone"]);
+        let (from_store, from) =
+            cursor_store(&[(&r[0], 10)], u64::MAX, 3, |at, _, _| {
+                Some(if at == 0 { 1 } else { 0 })
+            });
+        let (_, into) = bulk(u64::MAX, &[]);
+        let host: &mut dyn ServerHost = &mut host;
+        let moved = host
+            .transaction(|host, tx| transfer_matching(host, &from, &into, |_| true, u64::MAX, tx));
+        assert_eq!(
+            moved,
+            Err(StorageError::Unavailable {
+                owner: "badmod".to_owned()
+            })
+        );
+        assert_eq!(from_store.0.pages.get(), 2);
+    }
+
+    #[test]
+    fn transfer_matching_ends_past_the_page_cap() {
+        let (mut host, _) = host_with(&["minecraft:stone"]);
+        let (from_store, from) = cursor_store(
+            &[],
+            u64::MAX,
+            MAX_TRANSFER_PAGES + 1,
+            |at, _, _| Some(at + 1),
+        );
+        let (_, into) = bulk(u64::MAX, &[]);
+        let host: &mut dyn ServerHost = &mut host;
+        let moved = host
+            .transaction(|host, tx| transfer_matching(host, &from, &into, |_| true, u64::MAX, tx));
+        assert_eq!(
+            moved,
+            Err(StorageError::Unavailable {
+                owner: "badmod".to_owned()
+            })
+        );
+        assert_eq!(from_store.0.pages.get(), MAX_TRANSFER_PAGES);
+    }
+
+    #[test]
+    fn transfer_matching_with_zero_max_lists_nothing() {
+        let (mut host, r) = host_with(&["minecraft:stone"]);
+        let (from_store, from) =
+            cursor_store(&[(&r[0], 10)], u64::MAX, 0, |_, _, _| None);
+        let (_, into) = bulk(u64::MAX, &[]);
+        let host: &mut dyn ServerHost = &mut host;
+        let moved =
+            host.transaction(|host, tx| transfer_matching(host, &from, &into, |_| true, 0, tx));
+        assert_eq!(moved, Ok(0));
+        assert_eq!(from_store.0.pages.get(), 0);
+    }
+
+    #[test]
+    fn transfer_matching_advances_pages_and_restarts_a_second_pass() {
+        let (mut host, r) = host_with(&["minecraft:stone", "minecraft:dirt"]);
+        let (stone, dirt) = (r[0].clone(), r[1].clone());
+        let (from_store, from) = cursor_store(
+            &[(&r[0], 10), (&r[1], 20)],
+            u64::MAX,
+            7,
+            {
+                let (stone, dirt) = (stone.clone(), dirt.clone());
+                move |at, page, held| match at {
+                    0 => {
+                        page.push(stone.clone(), held.get(&stone).copied().unwrap_or(0));
+                        Some(1)
+                    }
+                    1 => {
+                        page.push(dirt.clone(), held.get(&dirt).copied().unwrap_or(0));
+                        Some(2)
+                    }
+                    _ => None,
+                }
+            },
+        );
+        let (into_store, into) = bulk(u64::MAX, &[]);
+        let host: &mut dyn ServerHost = &mut host;
+        let moved = host
+            .transaction(|host, tx| transfer_matching(host, &from, &into, |_| true, u64::MAX, tx));
+        assert_eq!(moved, Ok(30));
+        assert_eq!(from_store.0.held.borrow().values().sum::<u64>(), 0);
+        assert_eq!(into_store.held.borrow()[&r[0]], 10);
+        assert_eq!(into_store.held.borrow()[&r[1]], 20);
+        // Pass one: cursors 0, 1, 2. Pass two restarts at 0, then 1 and 2 again.
+        assert_eq!(from_store.0.pages.get(), 6);
     }
 
     #[test]

@@ -721,9 +721,7 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) {
         for m in &self.mobs {
-            // Blaze.isOnFire: a charged blaze burns.
-            let blazing = m.species() == horizon_client::mobs::Species::Blaze && m.extra.flag;
-            if (m.is_on_fire() || blazing) && !m.removed {
+            if m.is_on_fire_by_type() && !m.removed {
                 let at = m.previous.lerp(m.position, alpha);
                 if !fire_view.is_none_or(|view| {
                     horizon_client::fire_render::in_view(
@@ -734,6 +732,9 @@ impl Game<'_> {
                         m.height(),
                     )
                 }) {
+                    continue;
+                }
+                if self.entity_flames_hidden(m.id, &m.kind.id) {
                     continue;
                 }
                 self.mark_entity(out.len(), &m.kind.id);
@@ -780,7 +781,8 @@ impl Game<'_> {
                     p.dimensions.width,
                     p.dimensions.height,
                 )
-            }) {
+            }) && !self.own_flames_hidden()
+            {
                 horizon_client::fire_render::flames(
                     [feet.x, feet.y, feet.z],
                     p.dimensions.width,

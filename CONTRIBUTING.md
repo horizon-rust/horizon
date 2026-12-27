@@ -130,6 +130,13 @@ vanilla harnesses only when your branch changes a harness, an oracle, a probe or
 ones your change can affect, and main's parity run checks them after the merge. `--harnesses` runs them on your
 machine anyway (it needs the vanilla data). It exits non-zero when something fails.
 
+If your machine is small or busy, your fork can run the same checks on GitHub's free runners, one runner per part, and
+print the same block in the run's summary (sync your fork's `main` first, so that it has the workflow):
+
+```sh
+gh workflow run self-check.yml --repo <you>/horizon --ref <branch>
+```
+
 For the game workspace, Clippy checks all targets of the touched crates and their transitive workspace dependents,
 including examples. The dependency scope includes optional, platform, build and development dependencies. Tests run
 library, binary, integration and doc tests without building unrelated example executables. Shared Cargo
@@ -213,6 +220,8 @@ is verified fixed on the current head, another `@horizon-rust/horizon-team` revi
 PRs do not collide.
 A bot, CodeRabbit, also comments when a pull request opens. Treat it like any reviewer: fix what's right, say why
 when it isn't, and resolve the thread. It can't block a merge; `@coderabbitai review` asks it to look again.
+A second bot, Greptile, reviews only when asked: comment `@greptileai` on a pull request with risky changes. Its
+reviews come from a small monthly allowance, and its findings are advice too.
 Stay with your pull request after opening it: watch it until CI passes and CodeRabbit's first round of comments
 is fixed or answered, so reviewers find it green and ready.
 

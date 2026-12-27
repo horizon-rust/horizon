@@ -14,7 +14,8 @@ A block's `ItemStorage` answers by kind, with `u64` amounts:
   would take (a figure to plan by, not a promise).
 - `insert(host, tx, resource, amount)` and `extract(...)`: writes in the caller's transaction, never more than asked.
 - `page(host, cursor, page)`: one page of what it holds. The cursor is a plain value the caller keeps (0 for the
-  start); the answer is the cursor to ask for next, or `None` at the end. A listing that changes between pages can skip a kind or return it twice.
+  start); the answer is the cursor to ask for next, or `None` at the end. The returned cursor must increase; one that
+  repeats or goes backwards fails the transfer. A listing that changes between pages can skip a kind or return it twice.
 
 **Who answers it.** The game answers `STORAGE` for every container or composter port `ITEMS` reaches. Its own containers are asked in
 one pass over the slots the side reaches, by the rules hoppers follow, so a chest, a hopper, a decorated pot, a composter and a furnace give the same
@@ -42,7 +43,8 @@ the filter, listing the source a page at a time.
 **Limits the host keeps.** A `StoragePage` holds at most `MAX_STORAGE_PAGE` (256) entries whatever limit a caller asks,
 and a limit of 0 is refused with `StorageError::ZeroPage`. A handler cannot push past its page, and a page crossing the
 wasm boundary is checked again when it is read. Totals and cursors that do not fit in 64 bits are refused with
-`StorageError::Overflow`, never wrapped.
+`StorageError::Overflow`, never wrapped. A pass of `transfer_matching` fetches at most 65,536 pages, ending with
+`StorageError::Unavailable` if the handler still wants another, and a `max` of 0 returns 0 without listing.
 
 **Cost.** A bulk store can use a by-kind index to avoid scanning slots. The game's adapter answers in one pass over the slots
 (O(slots)), with no work per item moved, so a question about a chest costs the same whether it moves one item or a

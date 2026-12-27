@@ -121,6 +121,90 @@ pub fn float(v: &Value, mut draw: impl FnMut(&Value) -> f32) -> Option<f32> {
     Some(if result.is_finite() { result } else { 0.0 })
 }
 
+/// Whether a loot table's evaluator can read `range`: one int provider, or a
+/// `min` and `max` of them. It reads a provider it does not know as 0, which a
+/// check must not take for a bound.
+pub fn readable_range(range: &Value) -> bool {
+    readable_bounds(range, true)
+}
+
+fn readable_bounds(range: &Value, int: bool) -> bool {
+    if range.is_number() || range.get("type").is_some() {
+        return readable(range, int);
+    }
+    range.is_object()
+        && ["min", "max"]
+            .iter()
+            .all(|key| range[*key].is_null() || readable(&range[*key], int))
+}
+
+// A condition can itself choose a branch by drawing a provider.
+fn readable_condition(c: &Value) -> bool {
+    if let Some(terms) = c.as_array() {
+        return terms.iter().all(readable_condition);
+    }
+    match kind(c) {
+        "inverted" => readable_condition(&c["term"]),
+        "all_of" | "any_of" => readable_condition(&c["terms"]),
+        "int_value_check" | "float_value_check" => {
+            let int = kind(c) == "int_value_check";
+            readable(&c["value"], int) && readable_bounds(&c["test"], int)
+        }
+        "random_chance" => readable(&c["chance"], false),
+        "time_check" => readable_range(&c["value"]),
+        "entity_scores" => c["scores"]
+            .as_object()
+            .is_some_and(|scores| scores.values().all(readable_range)),
+        _ => true,
+    }
+}
+
+/// Whether the provider `v`, an int or a float one, and all it draws from are
+/// of types the evaluator knows. A name of a registered provider is not.
+fn readable(v: &Value, int: bool) -> bool {
+    if v.is_number() {
+        return true;
+    }
+    let fields = |keys: &[&str], int: bool| keys.iter().all(|key| readable(&v[*key], int));
+    let optional = |key: &str| v.get(key).is_none_or(|value| readable(value, int));
+    match v["type"].as_str().unwrap_or("") {
+        "minecraft:constant" => fields(&["value"], int),
+        "minecraft:uniform" => fields(&["min", "max"], int),
+        "minecraft:binomial" => int && fields(&["n"], true) && fields(&["p"], false),
+        "minecraft:enchantment_level" => true,
+        "minecraft:from_float" => int && fields(&["input"], false),
+        "minecraft:from_int" => !int && fields(&["input"], true),
+        "minecraft:conditional" => {
+            readable_condition(&v["condition"])
+                && readable(&v["on_true"], int)
+                && optional("on_false")
+        }
+        "minecraft:number_dispatcher" => {
+            optional("default")
+                && v["cases"].as_array().is_some_and(|cases| {
+                    cases.iter().all(|case| {
+                        readable_condition(&case["condition"]) && readable(&case["value"], int)
+                    })
+                })
+        }
+        "minecraft:weighted_list" => v["distribution"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(|entry| readable(&entry["data"], int))),
+        _ => match kind(v) {
+            "add" | "mul" | "avg" | "min" | "max" => inputs(v).iter().all(|x| readable(x, int)),
+            "length" => !int && inputs(v).iter().all(|x| readable(x, int)),
+            "sub" | "div" | "mod" => fields(&["left", "right"], int),
+            "floor_div" | "floor_mod" => int && fields(&["left", "right"], int),
+            "pow" => fields(&["base", "exponent"], int),
+            "abs" | "negate" => fields(&["input"], int),
+            "floor" | "ceil" | "round" | "truncate" | "sqrt" | "sin" | "cos" => {
+                !int && fields(&["input"], int)
+            }
+            _ => false,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};

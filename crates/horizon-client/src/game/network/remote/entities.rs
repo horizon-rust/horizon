@@ -96,6 +96,15 @@ impl Game<'_> {
             }
 
             r.glowing.remove(&id);
+            // An AddEntity can replace an id without RemoveEntities. A discarded
+            // entity's old UUID may already have been assigned to a different id.
+            if let Some(old) = r.entities.get(&id)
+                && old.uuid != uuid
+                && r.entity_uuids.get(&old.uuid) == Some(&id)
+            {
+                r.entity_uuids.remove(&old.uuid);
+            }
+            r.entity_uuids.insert(uuid, id);
             r.entities.insert(
                 id,
                 Tracked {

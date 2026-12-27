@@ -419,7 +419,10 @@ impl Loading {
             .options
             .as_ref()
             .map_or_else(Vec::new, |options| pack_finders::data_packs(&options.mods));
-        super::startup_menu::list_menu_mods(&mut self.settings.mods);
+        if let Some(options) = &self.options {
+            let (dir, native) = (Game::game_dir(), &options.mods.native);
+            super::startup_menu::list_menu_mods(&mut self.settings.mods, &dir, native);
+        }
         self.menu.set_root(
             root,
             source,
@@ -822,15 +825,17 @@ pub(super) fn missing_resources(
         });
         return Some(format!(
             "Horizon's prepared game files are missing: no horizon-resources.json in {}\n\
-             {launcher}horizon-prepare --prepare, or pass --resources <folder>",
+             {launcher}{}, or pass --resources <folder>",
             shown.display(),
+            horizon_protocol::registry::PREPARE_COMMAND,
         ));
     }
     damaged_prepared(root).map(|problem| {
         format!(
             "Horizon's prepared game files are damaged: {problem} in {}\n\
-             Prepare them again with the launcher, or: horizon-prepare --prepare",
-            shown.display()
+             Prepare them again with the launcher, or run: {}",
+            shown.display(),
+            horizon_protocol::registry::PREPARE_COMMAND,
         )
     })
 }
@@ -846,6 +851,9 @@ pub(super) fn damaged_prepared(root: &std::path::Path) -> Option<String> {
     }
     if serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
         return Some("horizon-resources.json is not valid JSON".into());
+    }
+    if horizon_protocol::registry::Builtin::find(root).is_none() {
+        return Some("registries.json is missing".into());
     }
     for entry in std::fs::read_dir(root).ok()?.flatten() {
         let path = entry.path();
