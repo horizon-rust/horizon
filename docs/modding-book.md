@@ -84,6 +84,9 @@ building. A new item's `///` doc is its reference.
 
 A new or changed catalog point is proven by the wasm fixture: real wasm mods (`crates/horizon-mod-wasm/tests/fixture`,
 `library-fixture` and `groups`) built with `cargo horizon-mod build --wasm` and loaded by the real loader. No CI
-workflow builds these fixtures, so build them locally and run the tests that load them yourself; those tests are
-ignored by default and listed in `tools/ci/ignored-tests/wasm-fixture.txt`. To check one change, build only the
-member that uses it and run its test. The build rewrites files in the fixture folders; don't commit them.
+workflow builds these fixtures, so build them locally and run the tests that load them yourself. Tests of
+`fixture` are ignored by default and listed in `tools/ci/ignored-tests/wasm-fixture.txt`. The `real_library`
+test (three `library-fixture` packages) and the `groups` test (five `groups` packages) aren't ignored: they pass
+without checking anything unless the `HORIZON_WASM_*` variables they read are set. To check one change, build
+only the packages its test loads and run that test. The build rewrites files in the fixture folders; don't
+commit them.
