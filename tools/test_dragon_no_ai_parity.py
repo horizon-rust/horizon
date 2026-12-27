@@ -10,24 +10,24 @@ must match vanilla's: the dragon where it was summoned, NoAI kept through the sa
 Mob.DATA_MOB_FLAGS_ID (15) sent to the client (EnderDragon.aiStep on the client stops there too).
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import threading
 import time
 
 try:
     from . import fast_bins, lab, test_rust_parity as base
+    from .paired_captures import capture_all, game_time
     from .test_dedicated_server_parity import Server, free_port
     from .test_server_world_gen_parity import escape
 except ImportError:
     import fast_bins
     import lab
     import test_rust_parity as base
+    from paired_captures import capture_all, game_time
     from test_dedicated_server_parity import Server, free_port
     from test_server_world_gen_parity import escape
 
@@ -37,30 +37,29 @@ DATA = re.compile(r'has the following entity data: (.*)$')
 STEPS = 100
 
 
-class Captures:
-    """The two sides own at most six processes, including restarts and clients."""
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.processes = []
-        self.cancelled = False
-
-    def track(self, process):
-        with self.lock:
-            if not self.cancelled:
-                self.processes.append(process)
-                return
-        # A start already in progress when the other side failed.
-        process.kill()
-        process.wait()
-
-    def cancel(self):
-        with self.lock:
-            self.cancelled = True
-            processes = self.processes.copy()
-        for process in processes:
-            if process.poll() is None:
-                process.kill()
+def pair_dragon(label, client_command, port, out, captures, summon):
+    transcript = out / f'{label}-packets.txt'
+    transcript.unlink(missing_ok=True)
+    with (out / f'{label}-client.log').open('w') as log:
+        client = subprocess.Popen([*map(str, client_command), '127.0.0.1', str(port), PLAYER, str(transcript),
+                                   'entities'], cwd=lab.ROOT, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            captures.track(client)
+            summon(client)
+            status = client.wait(timeout=180)
+            if status or not transcript.is_file():
+                raise AssertionError(f'{label}: client exited {status}, expected a fresh transcript (see {log.name})')
+        except BaseException as error:
+            error.add_note(f'{label}: see {log.name}')
+            client.kill()
+            client.wait()
+            raise
+    lines = [line for line in transcript.read_text().splitlines()
+             if line.startswith('play-entities entity minecraft:ender_dragon ')]
+    assert len(lines) == 1, (label, lines, log.name)
+    pairing = re.search(r'[|] pairing ([^|]*)[|]', lines[0])
+    flags = [kv.split('=', 1)[1] for kv in pairing.group(1).split() if kv.startswith('15=')] if pairing else []
+    return flags[0] if flags else None
 
 
 def run_side(label, command, client_command, out, captures):
@@ -97,17 +96,8 @@ def run_side(label, command, client_command, out, captures):
             found[key] = data[0] if data else None
         return found
 
-    def game_time(server):
-        # The console barrier notices server exit even when cancellation
-        # interrupts a clock query before the server can answer it.
-        for line in reply(server, 'time query gametime'):
-            if match := re.search(r'The (?:game )?time is (\d+)', line):
-                return int(match.group(1))
-        raise AssertionError(f'{label}: no game time')
-
     reads = {}
     server = Server(command, directory, label)
-    client = None
     try:
         captures.track(server.process)
         server.wait_for(r'Done \(')
@@ -141,26 +131,23 @@ def run_side(label, command, client_command, out, captures):
         # What a client is told: the dragon's pairing data carries Mob.DATA_MOB_FLAGS_ID (15), NoAI its first bit.
         # The client records the entities added once it asks for them: a new dragon then.
         reply(server, 'kill @e[tag=no_ai]')
-        transcript = out / f'{label}-packets.txt'
-        with (out / f'{label}-client.log').open('w') as log:
-            client = subprocess.Popen([*map(str, client_command), '127.0.0.1', str(port), PLAYER, str(transcript),
-                                       'entities'], cwd=lab.ROOT, stdout=log, stderr=subprocess.STDOUT)
-            captures.track(client)
-            server.wait_for(rf'<{PLAYER}> summon the entities', timeout=180)
+
+        def summon(client):
+            deadline = time.monotonic() + 180
+            while not any(f'<{PLAYER}> summon the entities' in line for line in server.lines):
+                if server.process.poll() is not None or time.monotonic() >= deadline:
+                    raise AssertionError(f'{label}: no summon request (see {server.log_path})')
+                try:
+                    status = client.wait(timeout=.1)
+                except subprocess.TimeoutExpired:
+                    continue
+                raise AssertionError(f'{label}: client exited {status} before requesting the dragon')
             reply(server, 'summon minecraft:ender_dragon 8.5 100 8.5 {NoAI:1b,Tags:["no_ai"]}')
-            client.wait(timeout=180)
-        lines = [line for line in transcript.read_text().splitlines()
-                 if line.startswith('play-entities entity minecraft:ender_dragon ')]
-        assert len(lines) == 1, (label, lines)
-        pairing = re.search(r'[|] pairing ([^|]*)[|]', lines[0])
-        flags = [kv.split('=', 1)[1] for kv in pairing.group(1).split() if kv.startswith('15=')] if pairing else []
-        reads['client_flags'] = flags[0] if flags else None
+
+        reads['client_flags'] = pair_dragon(label, client_command, port, out, captures, summon)
     except BaseException:
         # A stalled server must not delay reporting failure to the other side.
         server.process.kill()
-        if client is not None:
-            client.kill()
-            client.wait()
         raise
     finally:
         server.stop()
@@ -168,20 +155,9 @@ def run_side(label, command, client_command, out, captures):
 
 
 def run_pair(commands, client, out):
-    captures = Captures()
-    # lab.free_port has no inter-worker lock on Windows.
-    if os.name == 'nt':
-        return {label: run_side(label, command, client, out, captures) for label, command in commands.items()}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        try:
-            runs = {label: pool.submit(run_side, label, command, client, out, captures)
-                    for label, command in commands.items()}
-            for future in as_completed(runs.values()):
-                future.result()  # Surface either failure immediately, keeping report order below.
-            return {label: future.result() for label, future in runs.items()}
-        except BaseException:
-            captures.cancel()  # Before the executor joins workers, including on SIGINT.
-            raise
+    def capture(label, captures):
+        return run_side(label, commands[label], client, out, captures)
+    return dict(zip(commands, capture_all(commands, capture), strict=True))
 
 
 def main():

@@ -5,17 +5,17 @@ Seeds, pitch, payloads, packet order, chat, bodies and real clocks stay raw.
 Only the predeclared event/category/position contract is compared across sides.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import datetime
 import hashlib
 import json
 import math
-import os
+import sys
 from pathlib import Path
 import time
 
 import test_locator_bar_parity as net
-from test_dedicated_server_parity import Server, game_time
+from paired_captures import capture_all, game_time
+from test_dedicated_server_parity import Server
 
 PLAYER = 'Alice'
 FAMILIES = ['bogged', 'breeze', 'endermite', 'parched', 'warden', 'zombie_villager', 'vex', 'wither', 'giant', 'zombie', 'cow']
@@ -58,8 +58,44 @@ def program():
                 scope='Positional sound category and admitted live actor/action; no exact random pitch/seed/trajectory or packet-family claim')
 
 
-def dump(client, label):
+class CaptureClient(net.Client):
+    """Keep the live sound clients' syncs and diagnostic dumps bounded."""
+
+    def __init__(self, captures, command, port, path, log):
+        super().__init__(command, port, path, log)
+        captures.track(self.process)
+        self.output = net.ClientOutput(self.process, log, f'client (see {log.name})')
+
+    def sync(self, names):
+        for name in names:
+            self.tell(f'sync {name}')
+        for name in names:
+            self.output.expect(f'synced {name}', 120)
+
+    def end(self):
+        super().end()
+        if self.process.returncode:
+            raise AssertionError(f'client exited {self.process.returncode} (see {self.log.name})')
+
+    def finish(self):
+        failure = sys.exception()
+        try:
+            dump(self, 'failure-or-final', timeout=2 if failure else 60)
+            if failure is None:
+                self.end()
+        except Exception as error:
+            if failure is None:
+                raise
+            failure.add_note(f'Final capture failed: {error}')
+        finally:
+            self.kill()
+            self.process.wait()
+
+
+def dump(client, label, timeout=60):
     client.tell('dump ' + label)
+    if client.output is not None:
+        return client.output.expect('dumped ' + label, timeout)
     while (line := client.process.stdout.readline()) != 'dumped ' + label + '\n':
         if not line:
             raise AssertionError('client exited before dump')
@@ -128,10 +164,11 @@ def generate(java, build):
     return directory / 'world'
 
 
-def run(label, command, client_command, build, world, spec):
+def run(label, command, client_command, build, world, spec, captures):
     directory = build / label
     port = net.server_dir(directory, world)
     server = Server(command, directory, label)
+    captures.track(server.process)
     commands = Commands(server, build / (label + '-commands.json'))
     path = build / (label + '-wire.txt')
     client_log = (build / (label + '-client.log')).open('w')
@@ -142,7 +179,7 @@ def run(label, command, client_command, build, world, spec):
         server.wait_for(r'Done \(')
         commands.reply('tick freeze')
         commands.reply('scoreboard objectives add h068 dummy')
-        client = net.Client(client_command, port, path, client_log)
+        client = CaptureClient(captures, client_command, port, path, client_log)
         for line in ['sounds on', 'chat on', 'spawns on', 'join ' + PLAYER, 'fly Alice on']:
             client.tell(line)
         server.wait_for('Alice joined the game', timeout=120)
@@ -214,11 +251,10 @@ def run(label, command, client_command, build, world, spec):
         (build / (label + '-stages.json')).write_text(json.dumps(timeline, indent=2) + '\n')
         try:
             if client:
-                try:
-                    dump(client, 'failure-or-final'); client.end()
-                finally:
-                    client.kill()
+                client.finish()
         finally:
+            if sys.exception() is not None:
+                server.process.kill()
             server.stop(); client_log.close()
             (build / (label + '-sounds.json')).write_text(json.dumps(raw_sounds(path), indent=2) + '\n')
     records = raw_sounds(path)
@@ -242,23 +278,36 @@ def main():
     name = str(build.relative_to(net.lab.LOCAL.resolve()))
     _, _, java, native, client = net.sides(name, args.binary.resolve() if args.binary else None)
     reference = args.reference_dir.resolve() if args.reference_dir else build
-    # Both servers copy the finished world. Neither needs the other's captures
-    # until comparison. A supplied reference must still be checked before use.
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = None
-        if not args.reference_dir:
-            world = generate(java, build)
-            if not args.reference_only and os.name != 'nt':
-                pending = pool.submit(run, 'native', native, client, build, world, spec)
-            data = run('java', java, client, build, world, spec)
-            assert data['contract'] == spec['expected'], data
-            (build / 'reference.json').write_text(json.dumps(data, indent=2) + '\n')
-        if args.reference_only:
-            return
+    # Each worker gets its own copy of the completed world. Validate a supplied
+    # reference before starting native and retain the reference bytes across the comparison.
+    if not args.reference_dir:
+        generate(java, build)
+    elif args.reference_only:
+        return
+
+    def read_reference():
         expected_bytes = (reference / 'reference.json').read_bytes()
         expected = json.loads(expected_bytes)
         assert expected['contract'] == spec['expected']
-        actual = pending.result() if pending else run('native', native, client, build, reference / 'generate/world', spec)
+        return expected_bytes, expected
+
+    def capture(label, captures):
+        data = run(label, java if label == 'java' else native, client, build,
+                   reference / 'generate/world', spec, captures)
+        if label == 'native':
+            return data
+        assert data['contract'] == spec['expected'], data
+        (build / 'reference.json').write_text(json.dumps(data, indent=2) + '\n')
+        return read_reference()
+
+    if args.reference_only:
+        capture_all(['java'], capture)
+        return
+    if args.reference_dir:
+        expected_bytes, expected = read_reference()
+        actual, = capture_all(['native'], capture)
+    else:
+        (expected_bytes, expected), actual = capture_all(['java', 'native'], capture)
     assert expected_bytes == (reference / 'reference.json').read_bytes()
     report = dict(expected=expected, actual=actual, pass_=expected['contract'] == actual['contract'],
                   reference_sha256=hashlib.sha256(expected_bytes).hexdigest())

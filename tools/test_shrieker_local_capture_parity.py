@@ -5,7 +5,6 @@ Only the shriek's shared-packet absence, admitted level event and explicit share
 controls form the contract. Seeds, random pitch/order and unrelated counts stay raw.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -15,12 +14,14 @@ import anvil_dump as nbt
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import time
 
 import net_capture
 import test_hostile_sound_categories_parity as sound
 import test_locator_bar_parity as net
-from test_dedicated_server_parity import Server, game_time
+from paired_captures import capture_all, game_time
+from test_dedicated_server_parity import Server
 
 PLAYER = 'Alice'
 ACTOR = 'Bob'
@@ -28,7 +29,7 @@ SHRIEK = 'minecraft:block.sculk_shrieker.shriek'
 CONTROL = 'minecraft:block.note_block.pling'
 FIELDS = ['event', 'source', 'position', 'volume_bits', 'pitch_bits']
 CASES = [('dry', False), ('waterlogged', True)]
-HELPERS = ['tools/anvil_dump.py','tools/net_capture.py','tools/test_hostile_sound_categories_parity.py',
+HELPERS = ['tools/paired_captures.py','tools/anvil_dump.py','tools/net_capture.py','tools/test_hostile_sound_categories_parity.py',
            'tools/test_locator_bar_parity.py','tools/test_dedicated_server_parity.py',
            'mods/horizon/src/test/java/dev/horizonlab/parity/LocatorBarClient.java',
            'mods/horizon/src/test/java/dev/horizonlab/parity/VanillaPacketCodecOracle.java']
@@ -48,10 +49,11 @@ def program():
                 sound_emission_time=None)
 
 
-def run(label, wet, command, client_command, build, world):
+def run(label, wet, command, client_command, build, world, captures):
     directory = build / label
     port = net.server_dir(directory, world)
     server = Server(command, directory, label)
+    captures.track(server.process)
     commands = sound.Commands(server, build / (label+'-commands.json'))
     capture = build / (label+'-packets.jsonl')
     client_log = (build / (label+'-client.log')).open('w')
@@ -67,7 +69,7 @@ def run(label, wet, command, client_command, build, world):
         server.wait_for(r'Done \(')
         listen = net.lab.free_port()  # The server has bound its port, including on Windows.
         stop = net_capture.start_background(listen, f'127.0.0.1:{port}', capture, full=True)
-        client = net.Client(client_command, listen, build/(label+'-wire.txt'), client_log)
+        client = sound.CaptureClient(captures, client_command, listen, build/(label+'-wire.txt'), client_log)
         for line in ['sounds on', 'events on', 'chat on', 'join Alice', 'fly Alice on']:
             client.tell(line)
         server.wait_for('Alice joined the game', timeout=120)
@@ -75,7 +77,7 @@ def run(label, wet, command, client_command, build, world):
         commands.reply('tp Alice 2.5 100 2.5 0 0')
         commands.passed('execute if entity @a[name=Alice,type=player,nbt={UUID:[I;'+sound.uuid_words(PLAYER)+'],Health:20f,Pos:[2.5d,100d,2.5d],playerGameType:1}]')
         commands.reply('data get entity Alice')
-        actor=net.Client(client_command,listen,build/(label+'-actor-wire.txt'),actor_log)
+        actor=sound.CaptureClient(captures, client_command,listen,build/(label+'-actor-wire.txt'),actor_log)
         for line in ['chat on','join Bob','fly Bob on']:actor.tell(line)
         server.wait_for('Bob joined the game',timeout=120);actor.sync([ACTOR])
         commands.reply('tick freeze')
@@ -113,6 +115,8 @@ def run(label, wet, command, client_command, build, world):
                 for tick in range(1,13):
                     deadline=time.monotonic()+45
                     while movement_count()<initial_moves+tick:
+                        if captures.cancelled:
+                            raise InterruptedError(label)
                         assert time.monotonic()<deadline,('no actual movement input',tick)
                         time.sleep(.02)
                     # Observe real input and pass a server receipt barrier while
@@ -159,9 +163,10 @@ def run(label, wet, command, client_command, build, world):
         try:
             if actor:actor.kill()
             if client:
-                try:sound.dump(client,'failure-or-final');client.end()
-                finally:client.kill()
+                client.finish()
         finally:
+            if sys.exception() is not None:
+                server.process.kill()
             server.stop();client_log.close();actor_log.close()
             if stop:stop.set()
     # The actual saved actor is authoritative for position and ground state;
@@ -223,18 +228,23 @@ def main():
     subprocess.run(['javac','--release',str(lock['minecraft']['java_major']),'-proc:none','-cp',str(build/'classes')+os.pathsep+cp,'-d',build/'classes',oracle],check=True,capture_output=True)
     codec=['java','-cp',str(build/'classes')+os.pathsep+cp,'dev.horizonlab.parity.VanillaPacketCodecOracle']
     def side(prefix,command,world):
-        def capture(case):
+        def capture(case, captures):
             name,wet=case
             label=prefix+'-'+name
-            result=run(label,wet,command,client,build,world)
-            subprocess.run([*codec,build/(label+'-codec-input.jsonl'),build/(label+'-codec.txt'),'--verbose'],check=True)
+            result=run(label,wet,command,client,build,world,captures)
+            command_line = [*codec,build/(label+'-codec-input.jsonl'),build/(label+'-codec.txt'),'--verbose']
+            decoder = subprocess.Popen(command_line)
+            try:
+                captures.track(decoder)
+                if decoder.wait(timeout=180):
+                    raise subprocess.CalledProcessError(decoder.returncode, command_line)
+            finally:
+                decoder.kill()
+                decoder.wait()
             return result
         # Separate world copies and proxies. Keep observer then actor within each
         # capture, and the declared case order in the reference and report.
-        if os.name == 'nt':
-            return [capture(case) for case in CASES]
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            return list(pool.map(capture, CASES))
+        return capture_all(CASES, capture)
     reference=args.reference_dir.resolve() if args.reference_dir else build
     if not args.reference_dir:
         world=sound.generate(java,build)

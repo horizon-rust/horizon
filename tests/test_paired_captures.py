@@ -1,0 +1,97 @@
+"""Cancellation and live client failures during paired network captures, without game data."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.paired_captures import Captures, capture_all
+from tools.test_dragon_no_ai_parity import pair_dragon
+
+
+# The first server waits forever for more input. Only once it is running does
+# the second server exit or interrupt the harness alone, leaving both children alive.
+DRIVER = """
+import os, sys
+from pathlib import Path
+from tools.test_dragon_no_ai_parity import run_pair
+
+out = Path(sys.argv[1])
+os.mkfifo(out / 'ready')
+first = "open('../ready', 'w').close(); import sys; sys.stdin.read()"
+second = "open('../ready').close(); " + sys.argv[2]
+commands = {key: [sys.executable, '-c', cmd] for key, cmd in [('vanilla', first), ('horizon', second)]}
+run_pair(commands, [], out)
+"""
+
+
+class PairedCapturesTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'parallel captures and POSIX signals')
+    def test_blocked_first_server_does_not_delay_cancellation(self):
+        for action, error in [('raise SystemExit(23)', 'horizon.log'),
+                              ('import os, signal, sys; os.kill(os.getppid(), signal.SIGINT); sys.stdin.read()',
+                               'KeyboardInterrupt')]:
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as folder:
+                result = subprocess.run([sys.executable, '-c', DRIVER, folder, action], timeout=15,
+                                        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+
+    def test_process_registered_after_cancel_is_stopped(self):
+        captures = Captures()
+        with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE) as child:
+            captures.cancel()
+            captures.track(child)
+            self.assertNotEqual(child.wait(timeout=5), 0)
+
+    def test_pairing_requires_success_and_a_fresh_transcript(self):
+        packet = 'play-entities entity minecraft:ender_dragon | pairing 15=1 |'
+        for status, write in [(0, False), (23, True)]:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                out = Path(folder)
+                path = out / 'vanilla-packets.txt'
+                path.write_text(packet)
+                program = ("import os, sys, pathlib; assert os.environ['PARITY_JAVA_CACHE'] == '0'; "
+                           "path = pathlib.Path(sys.argv[4]); assert not path.exists(); "
+                           f"{write} and path.write_text({packet!r}); sys.exit({status})")
+
+                def capture(label, captures):
+                    return pair_dragon(label, [sys.executable, '-c', program], 0, out, captures, lambda client: None)
+
+                with self.assertRaisesRegex(AssertionError, f'client exited {status}.*vanilla-client.log'):
+                    capture_all(['vanilla'], capture)
+                self.assertEqual(path.exists(), write)
+
+    @unittest.skipUnless(os.name == 'posix', 'parallel captures')
+    def test_second_failure_stops_a_blocked_sound_client_and_surfaces_the_original_error(self):
+        # The sound harness uses script-relative imports. Isolate its tools/ search path.
+        script = """
+import sys, threading
+from pathlib import Path
+sys.path.insert(0, 'tools')
+from test_hostile_sound_categories_parity import CaptureClient, capture_all
+ready = threading.Event()
+out = Path(sys.argv[1])
+def capture(label, captures):
+    if label == 'native':
+        assert ready.wait(5)
+        raise ValueError('native capture failed')
+    with (out / 'client.log').open('w') as log:
+        command = [sys.executable, '-c', 'import sys; sys.stdin.read()']
+        client = CaptureClient(captures, command, 0, out / 'wire.txt', log)
+        try:
+            ready.set()
+            client.sync(['Alice'])
+        finally:
+            client.finish()
+try:
+    capture_all(['java', 'native'], capture)
+except ValueError as error:
+    print(error)
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run([sys.executable, '-c', script, folder], timeout=15, capture_output=True,
+                                    cwd=Path(__file__).resolve().parents[1], text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), 'native capture failed')
