@@ -491,6 +491,11 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
     def run(label, server_command, world, expected=None):
         directory = build / label
         port = server_dir(directory, world)
+        if exact_steps:
+            # Keep the harness's tick commands out of the operator's chat.
+            # Player commands still reply normally, including while frozen.
+            with (directory / 'server.properties').open('a', encoding='iso-8859-1') as properties:
+                properties.write('broadcast-console-to-ops=false\n')
         out = build / f'{label}.txt'
         out.unlink(missing_ok=True)
         snapshot = None

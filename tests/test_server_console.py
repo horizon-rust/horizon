@@ -12,9 +12,8 @@ from tools.test_dedicated_server_parity import Server, game_time
 
 
 class Console(unittest.TestCase):
-    def test_short_step_respects_the_clock_and_leaves_time_to_read_the_pulse(self):
-        # A query takes one server tick. The two surrounding client syncs
-        # and the read take three more. A busy server can run below 80 TPS.
+    def test_short_wait_rechecks_the_clock_before_a_full_poll_interval(self):
+        # A query takes one server tick. A busy server can run below 80 TPS.
         for actual in (80, 20):
             elapsed = 0
 
@@ -31,7 +30,7 @@ class Console(unittest.TestCase):
                     patch.object(dedicated.time, 'sleep', advance):
                 dedicated.wait_ticks(None, 12, rate=80)
                 self.assertGreaterEqual(elapsed - 1, 12)
-                self.assertLess(elapsed + 3, 20)
+                self.assertLess(elapsed - 1, 16)
 
     def test_clock_queries_ignore_old_replies_and_fail_on_eof(self):
         with tempfile.TemporaryDirectory() as root:

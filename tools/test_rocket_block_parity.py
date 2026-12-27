@@ -198,10 +198,14 @@ def shown(lines):
 
 def check(vanilla, _):
     wanted = ['target-side pass', 'target-nothing fail', 'target-snowball pass', 'crossbow-plain pass',
-              'crossbow-star pass', 'target-dispensed pass', 'target-dust-7 pass', 'target-dust-8 fail', 'target-pulse pass',
+              'crossbow-star pass', 'target-dispensed pass', 'target-dust-7 pass', 'target-dust-8 fail',
               'bell-side heard minecraft:block.bell.use', 'pot fail', 'pot-shot-adventure pass', 'sensor-rocket fail',
               'dripleaf heard minecraft:block.big_dripleaf.tilt_down']
     names = [c[0] for c in CASES]
+    # Both reads must pass: the power has reset and the dropper fired.
+    pulse = [line for line in vanilla if line.startswith('target-pulse ')]
+    if 'target-pulse' in names and pulse != ['target-pulse pass'] * 2:
+        return f'expected a completed target pulse: {pulse}'
     # Every case answers with a read or a sound, so two silent games don't count as the same.
     wanted = [w for w in wanted if w.split(' ')[0] in names] + [f'{name} ' for name in names]
     missing = [w for w in wanted if not any(l.startswith(w) for l in vanilla)]
