@@ -16,15 +16,17 @@ as it plays the real game:
 
 1. It builds the programs with counters in them.
 2. It plays them: 10 bots explore, build and walk among mobs on a server, then the game flies over three landscapes and
-   looks at mobs, frames, chests, signs and particles. The recording holds Horizon's function names and counts,
+   looks at mobs, frames, chests, signs and particles. It stops when a part of this is missing. The recording holds Horizon's function names and counts,
    nothing of Minecraft's.
 3. It builds the programs again with the recording. Only this step counts for players, and it is shorter than a normal
    release build, since code that never ran gets less work.
 
 A recording can be made on Linux and macOS, not on Windows: `server_bench.py` needs `ps`.
 
-`--recording target/tuned/play.profdata` (in the same `tuned` folder as above) skips the first two steps. A recording
-finds a function by its name, and Cargo changes the names in a crate when its version, features, dependencies or profile
+`--recording target/tuned/play.profdata` (in the same `tuned` folder as above) skips the first two steps. The build uses a
+copy in `used`, named after its content, so another recording always compiles again.
+
+A recording finds a function by its name, and Cargo changes the names in a crate when its version, features, dependencies or profile
 change, or the Rust version does. Those crates are then compiled as if there were no recording for them, without an error.
 
 ## What it gains

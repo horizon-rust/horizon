@@ -17,12 +17,14 @@ functions and nothing of Minecraft's. A function that this play never reaches is
 extend SERVER, FLIGHTS or SCENES when something that players do often is missing. What it gains: docs/tuned-build.md.
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 try:
@@ -33,11 +35,15 @@ except ImportError:
     import stress_scenes
 
 PROGRAMS = ("horizon-official", "horizon-ctl", "horizon-prepare", "horizon-server")
+PASSES = ("explore", "build", "walk")
 # Another seed than server_bench.py's default, so that measuring with that one is a fair test.
-SERVER = ("--servers", "horizon", "--bots", "10", "--behaviour", "explore,build,walk", "--seed", "424242",
+SERVER = ("--servers", "horizon", "--bots", "10", "--behaviour", ",".join(PASSES), "--seed", "424242",
           "--entities", "200,20,300", "--difficulty", "hard", "--join-every", "0.5", "--warmup", "10", "--seconds", "40")
 FLIGHTS = ("village", "forest", "mountain")
+FLIGHT_DISTANCE = 8
 SCENES = ("stress_mob_ai", "stress_held", "stress_frames", "stress_chests", "stress_signs", "stress_particles")
+# Below it, the game leaves out entities that the scenes hold in view (stress_scenes.py).
+SCENE_DISTANCE = 16
 SECONDS = 6
 START_SECONDS = 300
 # No optimisation across crates in the programs that only count: with it, their build needed more than 16 GB. Compiler flags
@@ -83,39 +89,44 @@ def profdata() -> Path:
     return tool
 
 
-def play_environment(**extra) -> dict[str, str]:
-    environment = lab.game_env(**extra)
-    # It would send the counts elsewhere than the build says.
-    environment.pop("LLVM_PROFILE_FILE", None)
-    return environment
-
-
-def play_server(programs: Path, bots: Path, out: Path) -> None:
+def play_server(programs: Path, bots: Path, out: Path, raw: Path) -> None:
     """Bots explore new land, build and walk among mobs on a dedicated server."""
+    # A file for each process (%p) of each program (%m).
+    environment = lab.game_env(HORIZON_BENCH_BIN=programs, LLVM_PROFILE_FILE=raw / "server-%m-%p.profraw")
     subprocess.run([sys.executable, lab.ROOT / "tools/server_bench.py", *SERVER, "--bots-bin", bots, "--out", out],
-                   cwd=lab.ROOT, env=play_environment(HORIZON_BENCH_BIN=programs), check=True)
-    # server_bench.py notes a run that failed in its report and ends well. A server that was killed wrote no counts.
-    for run in json.loads(out.read_text(encoding="utf-8"))["runs"]:
+                   cwd=lab.ROOT, env=environment, check=True)
+    # server_bench.py notes a run that failed in its report and ends well.
+    runs = json.loads(out.read_text(encoding="utf-8"))["runs"]
+    if sorted(run["behaviour"] for run in runs) != sorted(PASSES):
+        raise SystemExit(f"the server's recording is incomplete, it needs the passes {', '.join(PASSES)}. Report: {out}")
+    for run in runs:
         wrong = {key: run[key] for key in ("error", "problems", "killed", "bots_failed") if run.get(key)}
         if wrong or run.get("bots_joined") != run["bots"]:
             raise SystemExit(f"the server's recording is incomplete ({run['behaviour']}, {run.get('bots_joined')} of "
                              f"{run['bots']} bots joined): {wrong}. Report: {out}")
+    # In each pass horizon-server and the game under it run twice: to import the settings, and to play. A process that
+    # crashed, even while it was stopping, wrote no counts.
+    written = Counter(file.name.split("-")[1] for file in raw.glob("server-*.profraw"))
+    if sorted(written.values()) != [2 * len(PASSES)] * 2:
+        raise SystemExit(f"horizon-server and the game should each have written counts {2 * len(PASSES)} times to {raw}, "
+                         f"not {sorted(written.values())}")
 
 
-def play_game(programs: Path) -> None:
+def play_game(programs: Path, raw: Path) -> None:
     """Fly over new land, then stand in front of mobs, frames, chests, signs and particles. Not with perf_bench.py: it
     waits until no chunk is meshed any more, which a game drawn in software may never reach."""
     with lab.temp_folder("tuned-build-") as scratch:
         folder = Path(scratch)
-        (folder / "options.txt").write_text(graphics_bench.OPTIONS.format(distance=8), encoding="utf-8")
+        (folder / "options.txt").write_text(graphics_bench.OPTIONS.format(distance=FLIGHT_DISTANCE), encoding="utf-8")
         socket = folder / "control.sock"
-        environment = play_environment()
+        # A file for each program (%m): horizon-ctl runs too often for one each time.
+        environment = lab.game_env(LLVM_PROFILE_FILE=raw / "game-%m.profraw")
         game = graphics_bench.Game(lab.binary(programs, "horizon-ctl"), socket, environment, folder)
         # Started here and not by horizon-ctl: the counts are only complete once the process has ended.
         process = subprocess.Popen(
             [lab.binary(programs, "horizon-client"), "--control-socket", socket, "--world", "Tuned", "--seed", graphics_bench.SEED,
-             "--creative", "--render-distance", "8", "--resources", lab.RESOURCES, "--no-pause", "--weather", "clear", "--time",
-             "6000", "--offscreen"], cwd=folder, env=environment, stdin=subprocess.DEVNULL)
+             "--creative", "--render-distance", str(FLIGHT_DISTANCE), "--resources", lab.RESOURCES, "--no-pause", "--weather",
+             "clear", "--time", "6000", "--offscreen"], cwd=folder, env=environment, stdin=subprocess.DEVNULL)
         try:
             for _ in range(START_SECONDS):
                 if process.poll() is not None or "error" not in game.run("status", check=False):
@@ -125,6 +136,8 @@ def play_game(programs: Path) -> None:
             scenes = [scene for scene in graphics_bench.SCENES if scene[0] in FLIGHTS] + list(map(stress_scenes.scene, SCENES))
             for name, start, end, pitch in scenes:
                 print(f"recording {name}", flush=True)
+                if name == SCENES[0]:
+                    game.run("render-distance", SCENE_DISTANCE)
                 game.run("tp", *start)
                 game.run("wait-ready", 300)
                 for line in stress_scenes.setup(name, first=name == SCENES[0]) if name in SCENES else ():
@@ -138,6 +151,8 @@ def play_game(programs: Path) -> None:
         finally:
             process.kill()
             process.wait()
+    if len(list(raw.glob("game-*.profraw"))) != 2:
+        raise SystemExit(f"not both the game and horizon-ctl wrote their counts to {raw}")
 
 
 def record(folder: Path, merge: Path) -> Path:
@@ -155,14 +170,27 @@ def record(folder: Path, merge: Path) -> Path:
     programs.mkdir(parents=True, exist_ok=True)
     for name in ("horizon-client", "horizon-ctl", "horizon-server"):
         shutil.copy2(lab.binary(built, name), programs)
-    play_server(programs, lab.binary(bots / host() / "fast", "horizon-bots"), folder / "server.json")
-    play_game(programs)
+    play_server(programs, lab.binary(bots / host() / "fast", "horizon-bots"), folder / "server.json", raw)
+    play_game(programs, raw)
     counts = sorted(raw.glob("*.profraw"))
-    if not counts:
-        raise SystemExit(f"nothing was counted in {raw}: the programs write it when they end in the normal way")
     recording = folder / "play.profdata"
     subprocess.run([merge, "merge", "-o", recording, *counts], check=True)
     return recording
+
+
+def named(recording: Path, folder: Path) -> Path:
+    """A copy of the recording that is named after what it holds: Cargo compiles again when a flag changes, and is not
+    known to when only a file that a flag names does."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with recording.open("rb") as file:
+        copy = folder / f"{hashlib.file_digest(file, 'sha256').hexdigest()[:16]}.profdata"
+    if not copy.exists():
+        # Under its name only when it is whole.
+        os.replace(shutil.copy2(recording, folder / "copying"), copy)
+    for old in folder.glob("*.profdata"):
+        if old != copy:
+            old.unlink()
+    return copy
 
 
 def main() -> int:
@@ -182,7 +210,7 @@ def main() -> int:
         if not lab.RESOURCES.is_dir():
             parser.error(f"{lab.RESOURCES}: the game files aren't prepared (docs/parity-workflow.md)")
         recording = record(folder, merge)
-    print(build(folder, f"-Cprofile-use={recording}"))
+    print(build(folder, f"-Cprofile-use={named(recording, folder / 'used')}"))
     return 0
 
 
