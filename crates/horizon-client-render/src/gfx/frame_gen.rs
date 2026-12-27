@@ -1171,6 +1171,42 @@ mod tests {
     /// A mod whose frames had no room leaves Horizon's own free to be made, and the other way
     /// round; both may try again once the surface is configured.
     #[test]
+    fn stopping_a_stuck_presenter_returns_to_the_window_loop() {
+        // Model a present that needs the window thread to process a message.
+        // The watchdog releases it even if stop waits forever for the worker.
+        let (resume, blocked) = mpsc::channel();
+        let (give, free) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let resumed = blocked.recv_timeout(Duration::from_secs(5)).is_ok();
+            drop(give);
+            assert!(resumed);
+        });
+        let mut fg = FrameGen::new(true);
+        fg.presenter = Some(Presenter {
+            config: wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+                format: wgpu::TextureFormat::Rgb10a2Unorm,
+                width: 1,
+                height: 1,
+                present_mode: wgpu::PresentMode::Fifo,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                view_formats: vec![],
+                color_space: wgpu::SurfaceColorSpace::default(),
+
+            },
+            by_mod: false,
+            send: None,
+            free,
+            failed: Arc::new(AtomicBool::new(false)),
+            shown: Arc::new(AtomicBool::new(false)),
+            thread: Some(worker),
+        });
+        fg.stop();
+        assert!(resume.send(()).is_ok(), "stop waited for the blocked worker");
+    }
+
+    #[test]
     fn no_room_stops_only_who_was_making_frames() {
         for by_mod in [2, 0] {
             let mut frame_gen = FrameGen::new(true);
