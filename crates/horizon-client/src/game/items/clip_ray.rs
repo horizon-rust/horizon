@@ -26,12 +26,44 @@ impl Game<'_> {
         if !self.world.has_targeted_ghosts() {
             return self.pick();
         }
-        if let Some(hit) = self.forced_hit {
-            return Some(hit);
+        if self.forced_hit.is_some() {
+            return self.pick();
         }
         let (origin, dir) = self.aim()?;
         let reach = self.block_interaction_range();
-        self.clip_ray(origin, dir, reach)
+        let ray = reach.max(self.entity_interaction_range());
+        // With no marked ghost on the ray the crosshair reads the world already.
+        if !self.ray_meets_targeted_ghost(origin, dir, ray) {
+            return self.pick();
+        }
+        self.clip_targeting_ray_over(origin, dir, ray, false)
+            .filter(|hit| {
+                let distance: [f64; 3] = std::array::from_fn(|i| hit.point[i] - origin[i]);
+                distance.iter().map(|v| v * v).sum::<f64>() <= reach.powi(2)
+            })
+    }
+
+    /// Whether the ray passes through a cell with a ghost marked for targeting.
+    fn ray_meets_targeted_ghost(&self, origin: [f64; 3], dir: [f64; 3], reach: f64) -> bool {
+        let mut pos = origin.map(|v| v.floor() as i32);
+        let mut next: [f64; 3] = std::array::from_fn(|i| {
+            if dir[i] == 0.0 {
+                f64::INFINITY
+            } else {
+                (f64::from(pos[i] + i32::from(dir[i] > 0.0)) - origin[i]) / dir[i]
+            }
+        });
+        loop {
+            if self.world.targeted_ghost_at(pos).is_some() {
+                return true;
+            }
+            let axis = (0..3).fold(0, |a, b| if next[b] < next[a] { b } else { a });
+            if next[axis] > reach {
+                return false;
+            }
+            pos[axis] += if dir[axis] > 0.0 { 1 } else { -1 };
+            next[axis] += (1.0 / dir[axis]).abs();
+        }
     }
 
     /// A marked ghost over a block of the world with nothing to hit (air, water, lava): an

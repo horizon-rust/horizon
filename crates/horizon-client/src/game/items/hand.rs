@@ -449,12 +449,17 @@ impl Game<'_> {
                 self.tick_hit.set(Some(None));
             }
         }
+        self.tick_mob = Some(self.tick_mob_pick());
+        self.select_queued_hotbar();
+    }
+    /// The mob the tick's clicks act on: within the held item's `attack_range`, else the
+    /// entity reach. Read while no tick's mob is cached.
+    pub(in crate::game) fn tick_mob_pick(&self) -> Option<(usize, f64, [f64; 3])> {
         let mob = match self.active_attack_range() {
             Some(range) => self.attack_range_pick(&range),
             None => None,
         };
-        self.tick_mob = Some(mob.unwrap_or_else(|| self.mob_hit()));
-        self.select_queued_hotbar();
+        mob.unwrap_or_else(|| self.mob_hit())
     }
     /// `handleKeybinds`' number keys (`keyHotbarSlots[i].consumeClick`).
     ///

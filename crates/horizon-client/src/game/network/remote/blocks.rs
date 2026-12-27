@@ -202,7 +202,9 @@ impl Game<'_> {
     /// view too, which a block may hide.
     fn pick_again(&mut self) {
         self.tick_hit.set(None);
-        self.tick_mob = None;
+        if self.tick_mob.take().is_some() {
+            self.tick_mob = Some(self.tick_mob_pick());
+        }
     }
 
     /// `ClientHost::client_set_block_targeting`: has the local player's crosshair read the

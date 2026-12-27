@@ -171,7 +171,7 @@ fn an_entity_behind_a_marked_air_ghost_is_picked() {
             .clone();
         game.mobs.push(horizon_client::mobs::Mob::new(
             42,
-            zombie,
+            zombie.clone(),
             Vec3::new(11.3, 64.0, 8.5),
             0.0,
         ));
@@ -186,6 +186,16 @@ fn an_entity_behind_a_marked_air_ghost_is_picked() {
         assert!(game.mob_hit().is_none(), "the stone is in the way");
         hide(game);
         assert!(game.mob_hit().is_some());
+        game.release_tick_targets();
+        // Past the entity reach (3), inside the spear's: the pick made again keeps it.
+        let far = Vec3::new(12.3, 64.0, 8.5);
+        game.mobs.clear();
+        game.mobs
+            .push(horizon_client::mobs::Mob::new(43, zombie, far, 0.0));
+        assert!(game.client_reset_block(COVER));
+        game.pick_tick_targets();
+        hide(game);
+        assert!(game.mob_hit().is_some(), "the spear's range");
         game.release_tick_targets();
     });
 }
@@ -269,5 +279,70 @@ fn a_marked_ghosts_new_state_is_picked_and_filled_by_its_shape() {
         assert!(game.client_reset_block(NEAR));
         assert_eq!(picked(game), Some(COVER));
         game.release_tick_targets();
+    });
+}
+
+/// An item traces its own ray, so a marked ghost off that ray leaves it the tick's pick.
+#[test]
+#[ignore = "daily"]
+fn an_items_ray_is_the_ordinary_pick_without_a_marked_ghost_on_it() {
+    with_lever(|game, _| {
+        // Above the ray. Stone: a ghost of the server's own air would be no ghost.
+        draw_marked(game, [9, 68, 8], state(game, "minecraft:stone"));
+        game.tick_hit.set(Some(None));
+        assert!(game.pick_without_ghosts().is_none(), "the tick's pick");
+        hide(game);
+        game.tick_hit.set(Some(None));
+        let own = game.pick_without_ghosts().map(|hit| hit.pos);
+        assert_eq!(own, Some(COVER), "traced past the ghost on the ray");
+    });
+}
+
+/// A fluid the crosshair reads fills its cell under more of itself, ghost or server's.
+#[test]
+#[ignore = "daily"]
+fn a_marked_ghosts_fluid_height_reads_the_blocks_the_crosshair_reads() {
+    use crate::game::boats::OutlineFluidRay;
+    use horizon_core::position::BlockPos;
+    use horizon_world::world_ray::RayWorld;
+    with_lever(|game, _| {
+        let (air, water) = (state(game, "minecraft:air"), state(game, "minecraft:water"));
+        let above = [NEAR[0], NEAR[1] + 1, NEAR[2]];
+        server_sends(game, above, water);
+        draw_marked(game, NEAR, water);
+        let height = |game: &Game<'_>| {
+            let pos = BlockPos::new(NEAR[0], NEAR[1], NEAR[2]);
+            let fluid = OutlineFluidRay(game, true).fluid_state(pos).unwrap();
+            fluid.map(|(height, ..)| height)
+        };
+        assert_eq!(height(game), Some(1.0), "under the server's water");
+        draw_marked(game, above, air);
+        assert_eq!(height(game), Some(8.0 / 9.0), "the water above is hidden");
+    });
+}
+
+/// A ghost is drawn at rest, so an open shulker box it covers lends it no lid.
+#[test]
+#[ignore = "daily"]
+fn a_marked_shulker_ghost_is_picked_at_rest() {
+    use horizon_client::block_entity_anim::{Shulker, ShulkerStatus};
+    with_lever(|game, _| {
+        let shulker = state(game, "minecraft:shulker_box");
+        let open = Shulker {
+            open_count: 1,
+            status: ShulkerStatus::Opened,
+            progress: 1.0,
+            progress_old: 1.0,
+        };
+        game.be_anims.shulkers.insert(NEAR, open);
+        assert!(game.client_set_block(NEAR, shulker));
+        let top = |game: &Game<'_>| {
+            let state = game.crosshair_state(NEAR);
+            game.outline_boxes_iter(&game.world, state, &game.be_anims, NEAR, true)
+                .map(|b| b[4])
+                .reduce(f64::max)
+        };
+        assert!(game.client_set_block_targeting(NEAR, true));
+        assert_eq!(top(game), Some(66.0));
     });
 }

@@ -28,29 +28,18 @@ impl RayWorld for OutlineFluidRay<'_, '_> {
         })
     }
     fn fluid_state(&mut self, p: BlockPos) -> io::Result<Self::Fluid> {
-        // A ghost holds its own state's fluid, not the server's.
-        if self.1
-            && let Some(ghost) = self.0.world.targeted_ghost_at([p.x, p.y, p.z])
-        {
-            let facts = self.0.res.facts().get(ghost);
-            let source = facts.fluid_level == 8 && !facts.fluid_falling;
-            let height = f32::from(facts.fluid_level) / 9.0;
-            return Ok((facts.fluid != Fluid::None).then_some((height, source, facts.fluid)));
-        }
-        Ok(self
-            .0
-            .fluid_height_of(p.x, p.y, p.z, None)
-            .map(|(h, source)| {
-                (
-                    h,
-                    source,
-                    self.0
-                        .res
-                        .facts()
-                        .get(self.0.world.block(p.x, p.y, p.z))
-                        .fluid,
-                )
-            }))
+        let (game, crosshair) = (self.0, self.1);
+        let read = |at: [i32; 3]| {
+            if crosshair {
+                game.crosshair_state(at)
+            } else {
+                game.world.block(at[0], at[1], at[2])
+            }
+        };
+        let pos = [p.x, p.y, p.z];
+        Ok(game
+            .fluid_height_in(pos, None, read)
+            .map(|(h, source)| (h, source, game.res.facts().get(read(pos)).fluid)))
     }
     fn block_shape(
         &mut self,

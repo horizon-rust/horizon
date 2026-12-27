@@ -2859,7 +2859,12 @@ impl Game<'_> {
         if !self.res.behaviours().is_shulker_box(state) {
             return None;
         }
-        let progress = anims.shulkers.get(&pos).map_or(0.0, |s| s.progress);
+        // A ghost marked for targeting is drawn at rest, whatever lid the block it covers has.
+        let progress = if self.world.targeted_ghost_at(pos) == Some(state) {
+            0.0
+        } else {
+            anims.shulkers.get(&pos).map_or(0.0, |s| s.progress)
+        };
         let facing = self
             .pack
             .assets
