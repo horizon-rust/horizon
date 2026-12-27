@@ -242,7 +242,6 @@ impl BlockMap {
 }
 
 /// The memory `strings` take, slots and text.
-#[expect(clippy::ptr_arg, reason = "its spare room counts")]
 fn strings_bytes(strings: &Vec<Box<str>>) -> usize {
     let text: usize = strings.iter().map(|text| text.len()).sum();
     strings.capacity() * size_of::<Box<str>>() + text
