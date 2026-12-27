@@ -10,6 +10,7 @@ use horizon_client::lan::prediction::turn::Turn;
 use horizon_client::lan::recorder::{Level, Recorder, STOP_WAIT, play_turn};
 use horizon_client::motion::{MotionWorld, PlayerMotion};
 use horizon_core::geometry::Vec3;
+use std::sync::{Arc, PoisonError};
 
 impl Game<'_> {
     /// The end of the server's tick in this level, for the anticheat's recorder: the blocks every
@@ -292,12 +293,14 @@ impl Game<'_> {
             .rockets
             .iter()
             .any(|r| r.attached && r.guest == Some(conn));
+        let disguised = Arc::clone(&host.hub.was_disguised);
+        let disguised = disguised.read().unwrap_or_else(PoisonError::into_inner);
         let live = Live {
             g,
             world: &self.world,
             entities: host.states.as_slice(),
             guests: &host.hub.guests,
-            disguised: &host.hub.was_disguised,
+            disguised: &disguised,
         };
         let (excused, seen) = excuse::judge(over.as_ref(), &live, firework, recording);
         if let Some(seen) = seen
@@ -848,8 +851,8 @@ mod tests {
         assert!(!entity_near(&[item], 0, at, s));
     }
 
-    /// An entity that can't push, hold up, pull or (hit) slow a vanilla client's player excuses
-    /// nothing: beside one, the moves count. One that can, or whose kind isn't known, still does.
+    /// An entity that can't move a vanilla client's player excuses nothing: beside one, the moves
+    /// count. One that can, or whose kind isn't known, still does.
     #[test]
     fn only_entities_that_can_move_a_player_excuse_its_moves() {
         let at = [0.0, 64.0, 0.0];
@@ -872,6 +875,7 @@ mod tests {
             "text_display",
             "interaction",
             "leash_knot",
+            "cushion",
             "armor_stand",
             "bat",
             "arrow",
@@ -922,7 +926,6 @@ mod tests {
             "minecraft:minecart",
             "minecraft:end_crystal",
             "minecraft:shulker_bullet",
-            "minecraft:cushion",
         ] {
             assert!(
                 near(moving),

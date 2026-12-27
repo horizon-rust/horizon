@@ -128,16 +128,15 @@ pub fn close(at: [f64; 3], slack: f64, p: [f64; 3]) -> bool {
 
 /// Whether a vanilla client's player can be moved by an entity of type `kind`: pushed (a living
 /// entity's `pushEntities`, a boat's tick), held up (`canBeCollidedWith`: boats, shulkers, happy
-/// ghasts), pulled (a fishing hook) or slowed by hitting it (`hurtClient` true, so `Player.attack`
-/// cuts the attacker's speed: minecarts, End crystals, shulker bullets, cushions); a firework
-/// boosts the glider it is attached to. A type not listed here (a mod's, or a new one) can.
+/// ghasts), pulled (a fishing hook) or changed in motion by its own hit on it (minecarts, End
+/// crystals, shulker bullets); a firework boosts the glider it is attached to. A type not listed
+/// here (a mod's, or a new one) can.
 ///
 /// The types listed can't, but for a riptide spin ([`bounces`]). They keep `Entity`'s
 /// `isPushable` and `canBeCollidedWith` (both false) and no client code of theirs moves the
 /// player: what a hit or a blast does to it, the server sends and the replay plays (velocity,
 /// knockback, teleport, effects). Armor stands and bats override `doPush` to do nothing. Parrots
-/// skip players in `doPush` too, but Horizon's client lets them push. Paintings, item frames and
-/// leash knots do slow a hitter; they were listed before that was looked at.
+/// skip players in `doPush` too, but Horizon's client lets them push.
 pub fn can_move(kind: &str) -> bool {
     let Some(name) = kind.strip_prefix("minecraft:") else {
         return true;
@@ -155,6 +154,7 @@ pub fn can_move(kind: &str) -> bool {
             | "text_display"
             | "interaction"
             | "leash_knot"
+            | "cushion"
             | "armor_stand"
             | "bat"
             | "arrow"
