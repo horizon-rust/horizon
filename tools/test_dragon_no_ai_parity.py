@@ -10,8 +10,7 @@ must match vanilla's: the dragon where it was summoned, NoAI kept through the sa
 Mob.DATA_MOB_FLAGS_ID (15) sent to the client (EnderDragon.aiStep on the client stops there too).
 """
 import argparse
-import atexit
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
@@ -23,42 +22,48 @@ import time
 
 try:
     from . import fast_bins, lab, test_rust_parity as base
-    from .test_dedicated_server_parity import Server, free_port, game_time
+    from .test_dedicated_server_parity import Server, free_port
     from .test_server_world_gen_parity import escape
 except ImportError:
     import fast_bins
     import lab
     import test_rust_parity as base
-    from test_dedicated_server_parity import Server, free_port, game_time
+    from test_dedicated_server_parity import Server, free_port
     from test_server_world_gen_parity import escape
 
 PLAYER = 'Tester'
 MESSAGE = re.compile(r'\[Server thread/INFO\]: (?:System chat: )?(.*)$')
 DATA = re.compile(r'has the following entity data: (.*)$')
 STEPS = 100
-_ACTIVE_PROCESSES = set()
-_ACTIVE_LOCK = threading.Lock()
 
 
-def track_process(process):
-    with _ACTIVE_LOCK:
-        _ACTIVE_PROCESSES.add(process)
+class Captures:
+    """The two sides own at most six processes, including restarts and clients."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.processes = []
+        self.cancelled = False
+
+    def track(self, process):
+        with self.lock:
+            if not self.cancelled:
+                self.processes.append(process)
+                return
+        # A start already in progress when the other side failed.
+        process.kill()
+        process.wait()
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled = True
+            processes = self.processes.copy()
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
 
 
-def untrack_process(process):
-    with _ACTIVE_LOCK:
-        _ACTIVE_PROCESSES.discard(process)
-
-
-def stop_active_processes():
-    with _ACTIVE_LOCK:
-        processes = tuple(_ACTIVE_PROCESSES)
-    for process in processes:
-        if process.poll() is None:
-            process.kill()
-
-
-def run_side(label, command, client_command, out):
+def run_side(label, command, client_command, out, captures):
     directory = out / label
     if directory.exists():
         shutil.rmtree(directory)
@@ -71,8 +76,6 @@ def run_side(label, command, client_command, out):
     (directory / 'server.properties').write_text(
         ''.join(f'{k}={escape(v)}\n' for k, v in props.items()), encoding='iso-8859-1')
     (directory / 'eula.txt').write_text('eula=true\n')
-    servers = []
-    atexit.register(lambda: [s.process.kill() for s in servers if s.process.poll() is None])
     serial = 0
 
     def reply(server, text):
@@ -94,11 +97,19 @@ def run_side(label, command, client_command, out):
             found[key] = data[0] if data else None
         return found
 
+    def game_time(server):
+        # The console barrier notices server exit even when cancellation
+        # interrupts a clock query before the server can answer it.
+        for line in reply(server, 'time query gametime'):
+            if match := re.search(r'The (?:game )?time is (\d+)', line):
+                return int(match.group(1))
+        raise AssertionError(f'{label}: no game time')
+
     reads = {}
     server = Server(command, directory, label)
-    servers.append(server)
-    track_process(server.process)
+    client = None
     try:
+        captures.track(server.process)
         server.wait_for(r'Done \(')
         reply(server, 'tick freeze')
         # Only accelerate the frozen, counted steps. Restart at the default rate for pairing.
@@ -119,8 +130,7 @@ def run_side(label, command, client_command, out):
         reply(server, 'save-all flush')
         server.stop()
         server = Server(command, directory, f'{label}-restart')
-        servers.append(server)
-        track_process(server.process)
+        captures.track(server.process)
         server.wait_for(r'Done \(')
         # A chunk's entities load a few ticks after it (PersistentEntitySectionManager).
         deadline = time.monotonic() + 60
@@ -135,9 +145,7 @@ def run_side(label, command, client_command, out):
         with (out / f'{label}-client.log').open('w') as log:
             client = subprocess.Popen([*map(str, client_command), '127.0.0.1', str(port), PLAYER, str(transcript),
                                        'entities'], cwd=lab.ROOT, stdout=log, stderr=subprocess.STDOUT)
-            client_holder = type('C', (), {'process': client})()
-            servers.append(client_holder)
-            track_process(client)
+            captures.track(client)
             server.wait_for(rf'<{PLAYER}> summon the entities', timeout=180)
             reply(server, 'summon minecraft:ender_dragon 8.5 100 8.5 {NoAI:1b,Tags:["no_ai"]}')
             client.wait(timeout=180)
@@ -147,13 +155,33 @@ def run_side(label, command, client_command, out):
         pairing = re.search(r'[|] pairing ([^|]*)[|]', lines[0])
         flags = [kv.split('=', 1)[1] for kv in pairing.group(1).split() if kv.startswith('15=')] if pairing else []
         reads['client_flags'] = flags[0] if flags else None
+    except BaseException:
+        # A stalled server must not delay reporting failure to the other side.
+        server.process.kill()
+        if client is not None:
+            client.kill()
+            client.wait()
+        raise
     finally:
-        try:
-            server.stop()
-        finally:
-            for process_holder in servers:
-                untrack_process(process_holder.process)
+        server.stop()
     return reads
+
+
+def run_pair(commands, client, out):
+    captures = Captures()
+    # lab.free_port has no inter-worker lock on Windows.
+    if os.name == 'nt':
+        return {label: run_side(label, command, client, out, captures) for label, command in commands.items()}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            runs = {label: pool.submit(run_side, label, command, client, out, captures)
+                    for label, command in commands.items()}
+            for future in as_completed(runs.values()):
+                future.result()  # Surface either failure immediately, keeping report order below.
+            return {label: future.result() for label, future in runs.items()}
+        except BaseException:
+            captures.cancel()  # Before the executor joins workers, including on SIGINT.
+            raise
 
 
 def main():
@@ -182,24 +210,7 @@ def main():
                     '-sourcepath', source, '-cp', cp, '-d', classes,
                     source / 'dev/horizonlab/parity/VanillaProtocolClient.java'], check=True)
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + cp, 'dev.horizonlab.parity.VanillaProtocolClient']
-    # Each engine owns its world and client, including across its save and restart.
-    # Windows cannot reserve a free port after lab.free_port closes its probe socket.
-    # Keep the sibling servers sequential there, while retaining overlap on Unix.
-    if os.name == 'nt':
-        results = {label: run_side(label, command, client, out) for label, command in commands.items()}
-    else:
-        pool = ThreadPoolExecutor(max_workers=2)
-        runs = {label: pool.submit(run_side, label, command, client, out) for label, command in commands.items()}
-        try:
-            results = {label: run.result() for label, run in runs.items()}
-        except BaseException:
-            stop_active_processes()
-            for run in runs.values():
-                run.cancel()
-            pool.shutdown(wait=True, cancel_futures=True)
-            raise
-        else:
-            pool.shutdown(wait=True)
+    results = run_pair(commands, client, out)
     lab.write_json(out / 'records.json', results)
     for label, result in results.items():
         print(f'{label}: {result}', flush=True)

@@ -53,7 +53,6 @@ def run(label, wet, command, client_command, build, world):
     port = net.server_dir(directory, world)
     server = Server(command, directory, label)
     commands = sound.Commands(server, build / (label+'-commands.json'))
-    listen = net.lab.free_port()
     capture = build / (label+'-packets.jsonl')
     client_log = (build / (label+'-client.log')).open('w')
     client = actor = stop = None
@@ -66,6 +65,7 @@ def run(label, wet, command, client_command, build, world):
         assert value-start == elapsed, clocks[-1]
     try:
         server.wait_for(r'Done \(')
+        listen = net.lab.free_port()  # The server has bound its port, including on Windows.
         stop = net_capture.start_background(listen, f'127.0.0.1:{port}', capture, full=True)
         client = net.Client(client_command, listen, build/(label+'-wire.txt'), client_log)
         for line in ['sounds on', 'events on', 'chat on', 'join Alice', 'fly Alice on']:
