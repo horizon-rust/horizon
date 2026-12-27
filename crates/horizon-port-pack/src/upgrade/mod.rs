@@ -24,11 +24,7 @@ use noise::noise;
 pub use noise::parity_base_amplitude;
 use registries::{biome, carver, dimension_type, structure};
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 /// 26.3's data pack format (`version.json`'s `pack_version.data_major`).
 pub const PACK_FORMAT: u64 = 121;
@@ -81,17 +77,21 @@ pub fn upgrade_pack_with_config(
     files: &BTreeMap<String, Vec<u8>>,
     config: Option<&Value>,
 ) -> (BTreeMap<String, Vec<u8>>, Report) {
-    upgrade_pack_with_context(files, &BTreeMap::new(), config)
+    upgrade_pack_with_context(files, &BTreeMap::new(), config, false)
 }
 
 fn upgrade_pack_with_context(
     files: &BTreeMap<String, Vec<u8>>,
     inherited: &BTreeMap<String, Vec<u8>>,
     config: Option<&Value>,
+    context_includes_current: bool,
 ) -> (BTreeMap<String, Vec<u8>>, Report) {
     let mut root = files.clone();
-    let mut overlays = Vec::new();
-    let mut directories: Vec<_> = overlay_directories(files).into_iter().collect();
+    let declarations = overlay_declarations(files);
+    let mut directories: Vec<_> = declarations
+        .iter()
+        .map(|(directory, _)| directory.clone())
+        .collect();
     directories.sort_by(|left, right| {
         Path::new(right)
             .components()
@@ -99,6 +99,7 @@ fn upgrade_pack_with_context(
             .cmp(&Path::new(left).components().count())
             .then_with(|| left.cmp(right))
     });
+    let mut extracted = BTreeMap::new();
     for directory in directories {
         let prefix = format!("{directory}/");
         let child: BTreeMap<String, Vec<u8>> = root
@@ -112,18 +113,41 @@ fn upgrade_pack_with_context(
             continue;
         }
         root.retain(|path, _| !path.starts_with(&prefix));
-        let target_active = overlay_is_target_active(files, &directory);
-        overlays.push((directory, child, target_active));
+        extracted.insert(directory, child);
     }
 
-    let mut effective = inherited.clone();
-    effective.extend(root.clone());
+    let mut base_context = inherited.clone();
+    if !context_includes_current {
+        base_context.extend(root.clone());
+    }
+    let overlays: Vec<_> = declarations
+        .into_iter()
+        .filter_map(|(directory, target_active)| {
+            extracted
+                .remove(&directory)
+                .map(|child| (directory, child, target_active))
+        })
+        .collect();
+    let mut effective = base_context.clone();
+    for (_, child, target_active) in &overlays {
+        if *target_active {
+            effective.extend(child.clone());
+        }
+    }
     let (mut out, mut report) = upgrade_pack_level(&root, &effective, config);
     for issue in overlay_format_issues(files) {
         report.unknown(issue);
     }
     for (directory, files, target_active) in overlays {
-        let (upgraded, nested) = upgrade_pack_with_context(&files, &effective, config);
+        let mut child_context = if target_active {
+            effective.clone()
+        } else {
+            base_context.clone()
+        };
+        if !target_active {
+            child_context.extend(files.clone());
+        }
+        let (upgraded, nested) = upgrade_pack_with_context(&files, &child_context, config, true);
         merge_report(&mut report, &directory, nested, target_active);
         for (path, bytes) in upgraded {
             out.insert(format!("{directory}/{path}"), bytes);
@@ -225,21 +249,44 @@ fn upgrade_pack_level(
     (out, report)
 }
 
-fn overlay_directories(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
+fn overlay_declarations(files: &BTreeMap<String, Vec<u8>>) -> Vec<(String, bool)> {
     let Some(meta) = files
         .get("pack.mcmeta")
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
     else {
-        return BTreeSet::new();
+        return Vec::new();
     };
-    ["overlays", "fabric:overlays", "neoforge:overlays"]
-        .into_iter()
-        .filter_map(|key| meta.get(key)?.get("entries")?.as_array())
-        .flatten()
-        .filter_map(|entry| entry.get("directory")?.as_str())
-        .filter(|directory| is_inside(Path::new(directory)))
-        .map(str::to_owned)
-        .collect()
+    let mut declarations: Vec<(String, bool)> = Vec::new();
+    for key in ["overlays", "fabric:overlays", "neoforge:overlays"] {
+        let Some(entries) = meta
+            .get(key)
+            .and_then(|section| section.get("entries"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for entry in entries {
+            let Some(directory) = entry.get("directory").and_then(Value::as_str) else {
+                continue;
+            };
+            if !is_inside(Path::new(directory)) {
+                continue;
+            }
+            let target_active = match overlay_format_range(entry) {
+                Some((min, max)) => {
+                    let target = (PACK_FORMAT as i64, 0);
+                    min <= target && target <= max
+                }
+                None => key != "overlays",
+            };
+            if let Some((_, active)) = declarations.iter_mut().find(|(name, _)| name == directory) {
+                *active |= target_active;
+            } else {
+                declarations.push((directory.to_owned(), target_active));
+            }
+        }
+    }
+    declarations
 }
 
 fn overlay_format_issues(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
@@ -272,37 +319,6 @@ fn overlay_format_issues(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
             }
         })
         .collect()
-}
-
-fn overlay_is_target_active(files: &BTreeMap<String, Vec<u8>>, directory: &str) -> bool {
-    let Some(meta) = files
-        .get("pack.mcmeta")
-        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-    else {
-        return true;
-    };
-    let Some(entries) = meta
-        .get("overlays")
-        .and_then(|section| section.get("entries"))
-        .and_then(Value::as_array)
-    else {
-        return true;
-    };
-    let mut found = false;
-    for entry in entries
-        .iter()
-        .filter(|entry| entry.get("directory").and_then(Value::as_str) == Some(directory))
-    {
-        found = true;
-        let Some((min, max)) = overlay_format_range(entry) else {
-            return true;
-        };
-        let target = (PACK_FORMAT as i64, 0);
-        if min <= target && target <= max {
-            return true;
-        }
-    }
-    !found
 }
 
 fn overlay_format_range(entry: &Value) -> Option<((i64, i64), (i64, i64))> {
@@ -377,7 +393,56 @@ fn mcmeta(mut meta: Value) -> Value {
             d.push_str(" (upgraded to 26.3)");
         }
     }
+    for key in ["overlays", "fabric:overlays", "neoforge:overlays"] {
+        if let Some(entries) = meta
+            .get_mut(key)
+            .and_then(|section| section.get_mut("entries"))
+            .and_then(Value::as_array_mut)
+        {
+            for entry in entries {
+                let Some(entry) = entry.as_object_mut() else {
+                    continue;
+                };
+                let range = entry.get("formats").and_then(legacy_overlay_format_range);
+                if let Some((min, max)) = range {
+                    if !entry.contains_key("min_format") {
+                        entry.insert("min_format".into(), format_value(min));
+                    }
+                    if !entry.contains_key("max_format") {
+                        entry.insert("max_format".into(), format_value(max));
+                    }
+                }
+                if !entry.contains_key("formats")
+                    && let (Some(min), Some(max)) = (
+                        entry.get("min_format").and_then(overlay_format),
+                        entry.get("max_format").and_then(overlay_format),
+                    )
+                    && min.0 < PACK_FORMAT as i64
+                {
+                    let old_max = max.0.min(PACK_FORMAT as i64 - 1);
+                    if min.0 <= old_max {
+                        entry.insert(
+                            "formats".into(),
+                            if min.0 == old_max {
+                                json!(min.0)
+                            } else {
+                                json!([min.0, old_max])
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
     meta
+}
+
+fn format_value((major, minor): (i64, i64)) -> Value {
+    if minor == 0 {
+        json!(major)
+    } else {
+        json!([major, minor])
+    }
 }
 
 /// `data/<ns>/<registry...>/<path>.json`, split by the registries the
@@ -928,37 +993,73 @@ mod tests {
     }
 
     #[test]
-    fn overlay_surface_rule_keeps_biomes_defined_by_the_base_pack() {
+    fn overlay_surface_rule_uses_active_siblings_not_inactive_ones() {
         let rule = json!({"type": "minecraft:condition",
-            "if_true": {"type": "minecraft:biome", "biome_is": ["x:b"]},
+            "if_true": {"type": "minecraft:biome", "biome_is": ["x:b", "x:inactive"]},
             "then_run": {"type": "minecraft:block", "result_state": {"Name": "minecraft:dirt"}}});
         let settings = json!({"noise": {"size_horizontal": 1, "size_vertical": 2},
             "noise_router": {}, "surface_rule": rule});
         let files = BTreeMap::from([
             (
                 "pack.mcmeta".to_owned(),
-                br#"{"pack":{"pack_format":121},"overlays":{"entries":[{"directory":"overlay","formats":[121,121]}]}}"#.to_vec(),
+                br#"{"pack":{"pack_format":121},"overlays":{"entries":[{"directory":"biomes","formats":[121,121]},{"directory":"surface","formats":[121,121]},{"directory":"inactive","formats":[48,48]}]}}"#.to_vec(),
             ),
             (
-                "data/x/worldgen/biome/b.json".to_owned(),
+                "biomes/data/x/worldgen/biome/b.json".to_owned(),
                 b"{}".to_vec(),
             ),
             (
-                "overlay/pack.mcmeta".to_owned(),
+                "surface/pack.mcmeta".to_owned(),
                 br#"{"pack":{"pack_format":121}}"#.to_vec(),
             ),
             (
-                "overlay/data/x/worldgen/noise_settings/s.json".to_owned(),
+                "surface/data/x/worldgen/noise_settings/s.json".to_owned(),
                 serde_json::to_vec(&settings).unwrap(),
+            ),
+            (
+                "inactive/data/x/worldgen/biome/inactive.json".to_owned(),
+                b"{}".to_vec(),
             ),
         ]);
         let (out, report) = upgrade_pack(&files);
         let material_rule: Value = serde_json::from_slice(
-            &out["overlay/data/x/worldgen/material_rule/s/upgraded/material_rule.json"],
+            &out["surface/data/x/worldgen/material_rule/s/upgraded/material_rule.json"],
         )
         .unwrap();
         assert_eq!(material_rule["if_true"]["biome_is"], json!(["x:b"]));
-        assert!(report.lossy.is_empty(), "{:?}", report.lossy);
+        assert_eq!(
+            report.lossy.get("surface rule: biomes nothing defines"),
+            Some(&1)
+        );
+        assert!(report.unknown.contains_key(
+            "format overlay \"inactive\" does not include target data pack format 121"
+        ));
+    }
+
+    #[test]
+    fn root_noise_references_keep_a_resource_defined_by_an_active_overlay() {
+        let files = BTreeMap::from([
+            (
+                "pack.mcmeta".to_owned(),
+                br#"{"pack":{"pack_format":121},"overlays":{"entries":[{"directory":"noise","formats":[121,121]}]}}"#.to_vec(),
+            ),
+            (
+                "data/x/worldgen/density_function/f.json".to_owned(),
+                br#"{"type":"minecraft:shifted_noise","noise":"tectonic:parameter/continentalness","shift_x":0.0,"shift_y":0.0,"shift_z":0.0,"xz_scale":1.0,"y_scale":1.0}"#.to_vec(),
+            ),
+            (
+                "noise/pack.mcmeta".to_owned(),
+                br#"{"pack":{"pack_format":121}}"#.to_vec(),
+            ),
+            (
+                "noise/data/tectonic/worldgen/noise/parameter/continentalness.json".to_owned(),
+                br#"{"firstOctave":-2,"amplitudes":[1.0]}"#.to_vec(),
+            ),
+        ]);
+        let (out, _) = upgrade_pack(&files);
+        let density: Value =
+            serde_json::from_slice(&out["data/x/worldgen/density_function/f.json"]).unwrap();
+        assert_eq!(density["noise"], "tectonic:parameter/continentalness");
     }
 
     /// A world pack's 1.21.1 `lithostitched:weighted_selector` (Regions
@@ -1272,6 +1373,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(overlay_density, json!(-80));
+        let metadata: Value =
+            serde_json::from_slice(&fs::read(out.join("pack.mcmeta")).unwrap()).unwrap();
+        assert_eq!(metadata["overlays"]["entries"][0]["min_format"], json!(107));
+        assert_eq!(metadata["overlays"]["entries"][0]["max_format"], json!(999));
         assert!(!out.join("data/root/ignored.json").exists());
         assert!(!out.join("resourcepacks/other/pack.mcmeta").exists());
         assert!(read_resourcepack(&jar, "../tectonic").is_err());
@@ -1357,6 +1462,8 @@ mod tests {
         let (out, report) = upgrade_pack_with_config(&files, None);
         let meta: Value = serde_json::from_slice(&out["pack.mcmeta"]).unwrap();
         assert_eq!(meta["overlays"]["entries"][0]["formats"], json!([48, 48]));
+        assert_eq!(meta["overlays"]["entries"][0]["min_format"], json!(48));
+        assert_eq!(meta["overlays"]["entries"][0]["max_format"], json!(48));
         assert_eq!(
             report
                 .unknown
@@ -1417,6 +1524,19 @@ mod tests {
                 .unwrap();
         assert_eq!(density["noise"], "tectonic:parameter/custom");
         assert!(report.unknown.is_empty(), "{:?}", report.unknown);
+
+        let files = BTreeMap::from([(
+            "data/tectonic/worldgen/density_function/custom.json".to_owned(),
+            br#"{"type":"minecraft:shifted_noise","noise":"tectonic:parameter/custom","shift_x":0.0,"shift_y":0.0,"shift_z":0.0,"xz_scale":1.0,"y_scale":1.0}"#.to_vec(),
+        )]);
+        let (out, report) = upgrade_pack(&files);
+        let density: Value =
+            serde_json::from_slice(&out["data/tectonic/worldgen/density_function/custom.json"])
+                .unwrap();
+        assert_eq!(density["noise"], "tectonic:parameter/custom");
+        assert!(report.unknown.contains_key(
+            "Tectonic parameter noise tectonic:parameter/custom is not a recognized vanilla alias"
+        ));
     }
 
     #[test]

@@ -28,10 +28,12 @@ cargo run --release -p horizon-port-pack-cli -- upgrade-datapack Tectonic.jar OU
 The config path is optional. Tectonic settings missing from the file use
 Tectonic's 1.21.1 defaults. Recognized Tectonic parameter noise aliases without
 a pack-defined resource map to vanilla equivalents; pack-defined noise IDs are
-preserved. Standard format overlays whose declared range does not include
-target format 121 remain unchanged in `pack.mcmeta` and are listed in the
-report because the game will not select them for 26.3. Unsupported Tectonic
-settings in such an inactive overlay are also reported but do not block output.
+preserved. Legacy standard overlay ranges are carried into the modern
+`min_format` and `max_format` fields so 26.3 can validate the metadata. The
+declared range stays the same; overlays that exclude target format 121 are
+listed in the report because the game will not select them. Unsupported
+Tectonic settings in such an inactive overlay are also reported but do not
+block output.
 
 `--world` writes the upgraded pack to `<world>/datapacks/<pack name>-26.3/`.
 The input is a zip or a folder; nothing is downloaded, and the pack stays on

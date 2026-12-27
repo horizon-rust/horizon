@@ -21,6 +21,16 @@ const VANILLA_FLAT: [&str; 13] = [
     "minecraft:end/sloped_cheese",
 ];
 
+/// Tectonic's configured climate noise IDs that correspond to vanilla's.
+const TECTONIC_PARAMETER_ALIASES: [&str; 6] = [
+    "continentalness",
+    "erosion",
+    "ridge",
+    "island",
+    "temperature",
+    "vegetation",
+];
+
 pub(super) struct Context<'a> {
     /// The pack's own density functions by id, in 26.2's form.
     functions: BTreeMap<String, &'a Value>,
@@ -364,8 +374,13 @@ impl<'a> Context<'a> {
         };
         if self.noises.contains(id) {
             holder
-        } else {
+        } else if TECTONIC_PARAMETER_ALIASES.contains(&path) {
             Value::String(format!("minecraft:{path}"))
+        } else {
+            report.unknown(format!(
+                "Tectonic parameter noise {id} is not a recognized vanilla alias"
+            ));
+            holder
         }
     }
 
