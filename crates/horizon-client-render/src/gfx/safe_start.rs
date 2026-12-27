@@ -93,6 +93,11 @@ fn take_watchdog_with_env(
     }
     let marker = dir.join(WATCHDOG_MARKER);
     let text = std::fs::read_to_string(&marker).ok()?;
+    if os == "ios" {
+        // Metal only: there is no other API to hold.
+        let _ = std::fs::remove_file(&marker);
+        return None;
+    }
     let hung = text
         .lines()
         .find_map(|line| line.strip_prefix("api:"))
@@ -650,6 +655,14 @@ mod tests {
         let after_linux = Graphics::parse(&std::fs::read_to_string(dir.join(FILE)).unwrap());
         assert_eq!(after_linux.api, GraphicsApi::Auto);
         assert_eq!(after_linux.watchdog_api, Some(GraphicsApi::OpenGl));
+
+        // iOS has no other API: nothing is held, and the marker goes.
+        Graphics::default().save(&dir);
+        std::fs::write(dir.join(WATCHDOG_MARKER), "api:auto\n").unwrap();
+        assert_eq!(take_watchdog_with_env(&dir, "ios", false), None);
+        let after_ios = Graphics::parse(&std::fs::read_to_string(dir.join(FILE)).unwrap());
+        assert_eq!(after_ios.watchdog_api, None);
+        assert!(!dir.join(WATCHDOG_MARKER).exists());
 
         // HORIZON_GRAPHICS_API override skips both marking and stepping down the file setting.
         arm_watchdog_dir(&dir);

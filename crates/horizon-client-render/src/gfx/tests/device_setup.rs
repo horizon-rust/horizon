@@ -861,6 +861,7 @@ fn auto_uses_directx_12_first_on_windows_arm64() {
             [Backends::default()]
         );
         assert_eq!(order(api, "macos", "aarch64"), [Backends::default()]);
+        assert_eq!(order(api, "ios", "aarch64"), [Backends::default()]);
     }
 }
 #[test]
