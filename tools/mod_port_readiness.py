@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import zipfile
@@ -421,21 +422,56 @@ def _import_map(text: str, suffix: str) -> dict[str, str]:
     return mapping
 
 
+def _source_files(root: Path, skipped: list[str]) -> list[Path]:
+    """The scannable files under `root`, linked folders followed.
+
+    Each real folder is read once, so a link back into the tree ends there. What
+    can't be read or followed (a folder without permission, a dangling link, a
+    link to a folder that holds `root` itself) goes to `skipped`.
+    """
+    files: list[Path] = []
+    top = root.resolve()
+    seen = {top}
+
+    def unreadable(error: OSError) -> None:
+        skipped.append(str(error.filename))
+
+    for folder, dirs, names in os.walk(root, onerror=unreadable, followlinks=True):
+        follow = []
+        for name in sorted(dirs):
+            path = Path(folder, name)
+            real = path.resolve()
+            if real in seen:
+                continue
+            if real in top.parents:
+                skipped.append(str(path))
+                continue
+            seen.add(real)
+            follow.append(name)
+        dirs[:] = follow
+        for name in sorted(names):
+            path = Path(folder, name)
+            source = path.suffix in {".java", ".kt", ".rs", ".toml"}
+            if source and path.is_file():
+                files.append(path)
+            elif (source or not path.suffix) and not path.exists():
+                # A dangling link: to a source file, or (no suffix) to a folder.
+                skipped.append(str(path))
+    return files
+
+
 def scan_symbols(root: Path) -> tuple[set[str], list[str]]:
     """Collect distinct API-looking symbol references under a mod source tree.
 
-    Returns `(symbols, skipped)`: `skipped` lists files that exist and look
-    scannable but could not be read (e.g. a permission error), so a caller can
-    tell a complete scan from an incomplete one. The scanner never raises on a
-    single unreadable file; it reports it instead of silently dropping it.
+    Returns `(symbols, skipped)`: `skipped` lists files and folders that exist
+    and look scannable but could not be read (e.g. a permission error), so a
+    caller can tell a complete scan from an incomplete one. The scanner never
+    raises on a single unreadable file; it reports it instead of silently
+    dropping it. Linked folders are followed (see `_source_files`).
     """
     symbols: set[str] = set()
     skipped: list[str] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if path.suffix not in {".java", ".kt", ".rs", ".toml"}:
-            continue
+    for path in _source_files(root, skipped):
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -888,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
     if "skipped" in locals() and skipped:
         # An incomplete scan (unreadable source files) is not a clean result:
         # distinguish it from a complete scan that simply found no gaps.
-        print(f"\nwarning: {len(skipped)} file(s) could not be read and were "
+        print(f"\nwarning: {len(skipped)} path(s) could not be read and were "
               f"skipped:", file=sys.stderr)
         for path in skipped:
             print(f"  {path}", file=sys.stderr)

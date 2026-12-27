@@ -285,6 +285,35 @@ class ScanSymbols(unittest.TestCase):
         self.assertIn("LivingEntity", symbols)
         self.assertEqual(skipped, [])
 
+    def _link(self, link, target):
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"no links here: {error}")
+
+    def test_follows_a_linked_source_folder_once(self):
+        with TemporaryDirectory() as tmp:
+            real, root = Path(tmp) / "real", Path(tmp) / "mod"
+            real.mkdir()
+            root.mkdir()
+            (real / "E.java").write_text("class E { NoSuchEvent e; }", encoding="utf-8")
+            self._link(root / "src", real)
+            self._link(real / "loop", real)
+            symbols, skipped = scan_symbols(root)
+        self.assertIn("NoSuchEvent", symbols)
+        self.assertEqual(skipped, [])
+
+    def test_reports_links_it_does_not_follow(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mod"
+            root.mkdir()
+            (Path(tmp) / "Other.java").write_text("class O { NotOursEvent e; }", encoding="utf-8")
+            self._link(root / "gone", Path(tmp) / "missing")
+            self._link(root / "up", Path(tmp))
+            symbols, skipped = scan_symbols(root)
+        self.assertNotIn("NotOursEvent", symbols)
+        self.assertEqual(sorted(Path(path).name for path in skipped), ["gone", "up"])
+
     def test_reports_unreadable_files(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
