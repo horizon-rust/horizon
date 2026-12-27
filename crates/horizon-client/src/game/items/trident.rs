@@ -1120,6 +1120,12 @@ impl Game<'_> {
                     // `discard()`: gone for everything after, so no block
                     // effects (`isAlive`) and no pickup this tick.
                     continue;
+                } else if let Some(most) = self.tick_guards.trident_orphan_timeout_ticks
+                    && owner_eye.is_none()
+                    && t.tick_orphan(most)
+                {
+                    self.spawn_at_location(t.position, f64::from(0.1f32), t.stack.clone());
+                    continue;
                 }
                 t.in_ground_time += 1;
                 if !t.no_physics {
@@ -2105,6 +2111,42 @@ mod tests {
             game.tickets.update(None);
             game.tick_tridents();
             assert!(game.tridents.is_empty(), "discarded at the owner's eye");
+        });
+    }
+
+    /// `[tick_guards] trident_orphan_timeout_ticks`: a stuck Loyalty trident whose owner is away drops as an
+    /// item only when it is set.
+    #[test]
+    #[ignore = "daily"]
+    fn an_orphaned_loyalty_trident_drops_only_with_the_guard() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let stone = game.pack.assets.registry.default_state("minecraft:stone");
+            game.world.set(8, 64, 8, stone.unwrap()).unwrap();
+            // The forced chunk ticks entities once its ticket is applied.
+            game.tickets.update(None);
+            // The trident's count after each of two ticks, and the items dropped.
+            let mut wait = |guard: Option<i32>, loyalty: u32| {
+                game.tick_guards.trident_orphan_timeout_ticks = guard;
+                game.tridents.clear();
+                game.dropped.clear();
+                let mut t = super::ThrownTrident::remote(9, Vec3::new(8.5, 65.0, 8.5), 0.0, 0.0);
+                (t.in_ground, t.life, t.pickup) = (true, 1198, super::Pickup::Allowed);
+                t.loyalty = loyalty;
+                t.owner_uuid = Some([1, 2, 3, 4]);
+                game.tridents.push(t);
+                let life = [(); 2].map(|()| {
+                    game.tick_tridents();
+                    game.tridents.first().map(|t| t.life)
+                });
+                (life, game.dropped.len())
+            };
+            assert_eq!(wait(None, 3), ([Some(1198), Some(1198)], 0));
+            assert_eq!(wait(Some(1200), 3), ([Some(1199), None], 1));
+            // Without Loyalty it goes after 1,200 ticks as in vanilla, with no item.
+            assert_eq!(wait(Some(72000), 0), ([Some(1199), None], 0));
         });
     }
 

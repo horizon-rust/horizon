@@ -1,0 +1,1 @@
+horizon-client game::trident::tests::an_orphaned_loyalty_trident_drops_only_with_the_guard lib daily resources

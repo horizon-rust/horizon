@@ -757,6 +757,9 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
   - `arrow_flight_life_ticks` (`1200` to `72000`): how long an arrow may stay in flight before it is removed.
     Vanilla removes an arrow after 1,200 ticks stuck in a block, and one that never lands, such as in a bubble
     column, never. Tridents aren't counted.
+  - `trident_orphan_timeout_ticks` (`1200` to `1728000`): how long a Loyalty trident stuck in a block waits for an
+    owner who isn't there (offline, dead or in another dimension) before it drops as an item, which then lasts
+    five minutes as any other. In vanilla such a trident stays for good. Only ticks in a loaded chunk count.
 
   ```toml
   [tick_guards]

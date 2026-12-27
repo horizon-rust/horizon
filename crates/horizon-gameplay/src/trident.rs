@@ -346,6 +346,15 @@ impl ThrownTrident {
         self.life += 1;
         self.life >= 1200
     }
+    /// `[tick_guards] trident_orphan_timeout_ticks`, for a stuck trident whose owner isn't there: counts one
+    /// that `tick_despawn` never does, in the same `life`. True after `most` ticks.
+    pub fn tick_orphan(&mut self, most: i32) -> bool {
+        if self.loyalty == 0 || self.pickup != Pickup::Allowed {
+            return false;
+        }
+        self.life += 1;
+        self.life >= most
+    }
     /// `AbstractArrow.startFalling`: unstick, scaling the velocity by three
     /// draws of `nextFloat() * 0.2F` in x, y, z order.
     pub fn start_falling(&mut self) {

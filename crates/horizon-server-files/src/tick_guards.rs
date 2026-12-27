@@ -51,6 +51,8 @@ tick_guards! {
     max_forced_chunks: 1..=1_000_000;
     /// Ticks an arrow may stay in flight before it is removed. Vanilla only counts the ones it is stuck.
     arrow_flight_life_ticks: 1200..=72000;
+    /// Ticks a Loyalty trident stuck in a block waits for an owner who isn't there before it drops as an item.
+    trident_orphan_timeout_ticks: 1200..=1_728_000;
 }
 
 impl TickGuards {
