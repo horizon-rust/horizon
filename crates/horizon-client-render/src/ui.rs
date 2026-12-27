@@ -215,8 +215,8 @@ pub fn nine_slice(
     h: f32,
     color: u32,
 ) {
-    if let Some(r) = atlas.sprites.get(sprite) {
-        match crate::hud::sprite_modifiers::draws(atlas, sprite, *r, [x, y, w, h], color) {
+    if let Some(quad) = GuiQuad::packed(atlas, sprite) {
+        match crate::hud::sprite_modifiers::draws(atlas, sprite, quad.native, [x, y, w, h], color) {
             Some(draws) => {
                 for d in draws {
                     draw_scaling(
@@ -230,8 +230,8 @@ pub fn nine_slice(
             }
             None => draw_scaling(
                 batch,
-                GuiQuad::packed(atlas, sprite, *r),
-                scaling(sprite, r, true),
+                quad,
+                scaling(sprite, &quad.native, true),
                 [x, y, w, h],
                 color,
             ),
@@ -251,8 +251,8 @@ pub fn blit_sprite(
     h: f32,
     color: u32,
 ) {
-    if let Some(r) = atlas.sprites.get(sprite) {
-        match crate::hud::sprite_modifiers::draws(atlas, sprite, *r, [x, y, w, h], color) {
+    if let Some(quad) = GuiQuad::packed(atlas, sprite) {
+        match crate::hud::sprite_modifiers::draws(atlas, sprite, quad.native, [x, y, w, h], color) {
             Some(draws) => {
                 for d in draws {
                     draw_scaling(
@@ -266,8 +266,8 @@ pub fn blit_sprite(
             }
             None => draw_scaling(
                 batch,
-                GuiQuad::packed(atlas, sprite, *r),
-                scaling(sprite, r, false),
+                quad,
+                scaling(sprite, &quad.native, false),
                 [x, y, w, h],
                 color,
             ),
@@ -288,11 +288,9 @@ pub fn blit_sprite_region(
     h: f32,
     color: u32,
 ) {
-    if let Some(r) = atlas.sprites.get(sprite) {
-        let size = [r.w as f32, r.h as f32];
-        GuiQuad::packed(atlas, sprite, *r)
-            .crop(size, src)
-            .draw(batch, [x, y, w, h], color);
+    if let Some(quad) = GuiQuad::packed(atlas, sprite) {
+        let size = [quad.native.w as f32, quad.native.h as f32];
+        quad.crop(size, src).draw(batch, [x, y, w, h], color);
     }
 }
 fn draw_scaling(

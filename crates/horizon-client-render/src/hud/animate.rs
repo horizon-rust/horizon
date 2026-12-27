@@ -446,21 +446,24 @@ fn upload_cpu_sprite(
 }
 
 impl super::HudRenderer {
-    /// Shows each animated sprite's frame: its mcmeta's, or what its Polytone `mode` picks.
-    pub(crate) fn animate(
+    /// Run after picture preparation, including on the atlas's first visible frame.
+    pub(super) fn prepare_pack_sprite_animation(
         &mut self,
         uploads: &mut crate::gfx::upload::Uploads,
         encoder: &mut wgpu::CommandEncoder,
-        tick: u64,
-        animator: &crate::gfx::animate::SpriteAnimator,
     ) {
-        let inputs = animator.mode_inputs();
-        let inputs = Some(&inputs);
         if let Some(gui) = &mut self.pack_sprite_animation
             && let Some(picture) = self.pictures.get(&gui.picture_id)
+            && let Some(clock) = gui.clock.as_ref()
         {
+            let inputs = horizon_assets::animation::ModeInputs {
+                day_time: clock.day_time,
+                screen_time: clock.screen_time,
+                weather: clock.weather,
+                expression: &|_| None,
+            };
             for sprite in &mut gui.sprites {
-                let blend = sprite.animation.blend_with(tick, inputs);
+                let blend = sprite.animation.blend_with(clock.tick, Some(&inputs));
                 let state = Some((blend.frame, blend.next, blend.millis));
                 if sprite.previous != state {
                     upload_cpu_sprite(
@@ -476,6 +479,26 @@ impl super::HudRenderer {
                 }
             }
         }
+    }
+
+    /// Shows each animated sprite's frame: its mcmeta's, or what its Polytone `mode` picks.
+    pub(crate) fn animate(
+        &mut self,
+        uploads: &mut crate::gfx::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        tick: u64,
+        animator: &crate::gfx::animate::SpriteAnimator,
+    ) {
+        let inputs = animator.mode_inputs();
+        if let Some(gui) = &mut self.pack_sprite_animation {
+            gui.clock = Some(super::pack_sprites::Clock {
+                tick,
+                day_time: inputs.day_time,
+                screen_time: inputs.screen_time,
+                weather: inputs.weather,
+            });
+        }
+        let inputs = Some(&inputs);
         let Some(texture) = &self.atlas_texture else {
             return;
         };

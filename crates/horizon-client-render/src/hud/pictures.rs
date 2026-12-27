@@ -11,6 +11,7 @@ pub struct Picture {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) pixels: Vec<u8>,
+    pub(super) pack_only: bool,
     pub(super) flags: TextureFlags,
 }
 
@@ -76,6 +77,7 @@ impl Cache {
                     width: 16,
                     height: 16,
                     pixels: missing_image(),
+                    pack_only: false,
                     flags: TextureFlags::default(),
                 })
             })
@@ -127,6 +129,7 @@ impl Cache {
             width,
             height,
             pixels,
+            pack_only: false,
             flags,
         }))
     }
@@ -157,6 +160,7 @@ impl Cache {
                     width,
                     height,
                     pixels,
+                    pack_only: false,
                     flags,
                 })
             });
@@ -306,7 +310,7 @@ impl HudBatch {
         );
         self.blend_since(start, Blend::PackBlit(picture.id));
         if !self.pictures.iter().any(|p| p.id == picture.id) {
-            self.pictures.push(picture);
+            self.pictures.push(Arc::clone(picture));
         }
     }
 
@@ -510,12 +514,20 @@ impl HudRenderer {
         self.pack_blit_groups
             .retain(|id, _| self.pictures.contains_key(id));
         for picture in &batch.pictures {
+            if picture.pack_only && (self.pack_blit.is_none() || self.pack_sprite_upload_failed) {
+                continue;
+            }
             if picture.width > device.limits().max_texture_dimension_2d
                 || picture.height > device.limits().max_texture_dimension_2d
             {
                 continue;
             }
-            self.pictures.entry(picture.id).or_insert_with(|| {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.pictures.entry(picture.id)
+            {
+                let memory = picture
+                    .pack_only
+                    .then(|| device.push_error_scope(wgpu::ErrorFilter::OutOfMemory));
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("GUI picture"),
                     size: wgpu::Extent3d {
@@ -531,6 +543,13 @@ impl HudRenderer {
                     view_formats: &[],
                     texture_binding_view_dimension: None,
                 });
+                if let Some(scope) = memory
+                    && let Some(error) = pollster::block_on(scope.pop())
+                {
+                    log::warn!("GUI atlas upload failed; drawing sprites natively: {error}");
+                    self.pack_sprite_upload_failed = true;
+                    continue;
+                }
                 uploads.texture(
                     encoder,
                     texture.as_image_copy(),
@@ -578,12 +597,20 @@ impl HudRenderer {
                         },
                     ],
                 });
-                GpuPicture {
+                entry.insert(GpuPicture {
                     picture: picture.clone(),
                     group,
                     texture,
+                });
+                // The new texture holds first frames: every animated sprite is due again.
+                if let Some(gui) = &mut self.pack_sprite_animation
+                    && gui.picture_id == picture.id
+                {
+                    for sprite in &mut gui.sprites {
+                        sprite.previous = None;
+                    }
                 }
-            });
+            }
         }
     }
 }

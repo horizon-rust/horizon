@@ -1175,7 +1175,7 @@ fn paint_translated_with_scratch(
                     continue;
                 };
                 let at = [*x as f32, *y as f32, *w as f32, *h as f32];
-                let quad = if !effect && *blend == Blend::Textured {
+                let quad = if *blend == Blend::Textured {
                     crate::hud::GuiQuad::sprite(atlas, sprite, r)
                 } else {
                     crate::hud::GuiQuad::native(r)

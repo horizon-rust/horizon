@@ -4403,6 +4403,7 @@ const GUI_ADDITIVE: wgpu::BlendState = wgpu::BlendState {
 pub struct HudRenderer {
     pictures: HashMap<u64, pictures::GpuPicture>,
     pack_sprite_animation: Option<pack_sprites::Animation>,
+    pack_sprite_upload_failed: bool,
     dynamic_groups: HashMap<u32, (u64, wgpu::BindGroup)>,
     dynamic_missing_group: Option<wgpu::BindGroup>,
     pub sprite_animations: Vec<(Rect, crate::sprites::SpriteAnimation, (usize, usize, u32))>,
@@ -4731,6 +4732,7 @@ impl HudRenderer {
         Ok(Self {
             pictures: HashMap::new(),
             pack_sprite_animation: None,
+            pack_sprite_upload_failed: false,
             dynamic_groups: HashMap::new(),
             dynamic_missing_group: None,
             atlas_texture: None,
@@ -4869,6 +4871,7 @@ impl HudRenderer {
         self.pictures.clear();
         self.pack_blit_groups.clear();
         self.pack_sprite_animation = None;
+        self.pack_sprite_upload_failed = false;
         self.pack_blit = shader.and_then(|shader| {
             pack_text::PackText::new(
                 device,
@@ -4963,6 +4966,7 @@ impl HudRenderer {
         size: [u32; 2],
     ) {
         self.prepare_pictures(device, uploads, encoder, batch);
+        self.prepare_pack_sprite_animation(uploads, encoder);
         self.prepare_dynamic_textures(device, uploads, encoder, batch);
         self.upload_patches(uploads, encoder, &batch.patches);
         if batch.vertices.is_empty() || size.contains(&0) {

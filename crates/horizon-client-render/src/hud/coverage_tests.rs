@@ -121,6 +121,7 @@ fn standalone_picture_draw_order_and_screen_exit_release() {
         width: 1,
         height: 1,
         pixels: vec![255, 0, 0, 255],
+        pack_only: false,
         flags: TextureFlags::default(),
     });
     let weak = Arc::downgrade(&image);
@@ -905,6 +906,7 @@ fn a_pack_blit_replaces_its_native_tiles_only_with_the_packs_shader() {
         width: 1,
         height: 1,
         pixels: vec![255, 0, 0, 255],
+        pack_only: false,
         flags: TextureFlags::default(),
     });
     let mut batch = HudBatch::scratch([4, 2]);
@@ -1477,6 +1479,90 @@ fn gui_atlas_sprite_runs_the_pack_shader_with_stitched_uvs_and_corner_texels() {
     let (rgba, mask) = gpu.draw(&full, 0.0, 0.0, true);
     assert_eq!(mask, [255, 255, 0, 0, 0, 0, 0, 0]);
     assert!(rgba[..8].iter().any(|&component| component != 0));
+}
+
+/// The shader's GUI atlas is uploaded when a sprite first draws, after the frame's animation
+/// step: that first frame must show the sprite's current animation frame, padding included.
+#[test]
+fn an_animated_gui_sprite_shows_its_current_frame_when_the_pack_atlas_first_draws() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let stock = tempfile::tempdir().unwrap();
+    let pack = tempfile::tempdir().unwrap();
+    let atlases = pack.path().join("assets/minecraft/atlases");
+    fs::create_dir_all(&atlases).unwrap();
+    fs::write(
+        atlases.join("gui.json"),
+        r#"{"sources":[{"type":"directory","source":"gui/sprites","prefix":""}]}"#,
+    )
+    .unwrap();
+    let gui = pack
+        .path()
+        .join("assets/minecraft/textures/gui/sprites/hud");
+    fs::create_dir_all(&gui).unwrap();
+    let (red, green) = ([255u8, 0, 0, 255], [0u8, 255, 0, 255]);
+    let mut png = png::Encoder::new(fs::File::create(gui.join("hotbar.png")).unwrap(), 2, 4);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header()
+        .unwrap()
+        .write_image_data(&[[red; 4], [green; 4]].concat().concat())
+        .unwrap();
+    fs::write(
+        gui.join("hotbar.png.mcmeta"),
+        r#"{"animation":{"frametime":1,"width":2,"height":2}}"#,
+    )
+    .unwrap();
+    write_gui_fixture_shader(
+        pack.path(),
+        "position_tex_color",
+        "#version 330\n\
+         layout(std140) uniform Projection { mat4 ProjMat; };\n\
+         layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; };\n\
+         in vec3 Position; in vec4 Color; in vec2 UV0; out vec2 uv;\n\
+         void main() { uv = UV0; gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0); }\n",
+        // One texel left of the sprite too: the padding must follow the animation.
+        "#version 330\n\
+         uniform sampler2D Sampler0; in vec2 uv; out vec4 frag;\n\
+         void main() {\n\
+             vec2 texel = 1.0 / vec2(textureSize(Sampler0, 0));\n\
+             frag = 0.5 * (texture(Sampler0, uv) + texture(Sampler0, uv - vec2(texel.x, 0.0)));\n\
+         }\n",
+    );
+    let atlas = HudAtlas::build_over(
+        &crate::resource_source::ResourceSource::directory(pack.path().to_owned()),
+        &crate::resource_source::ResourceSource::directory(stock.path().to_owned()),
+    )
+    .unwrap();
+    let Some(mut gpu) = Gpu::with_pixels(atlas.width, atlas.height, &atlas.pixels()) else {
+        return;
+    };
+    gpu.hud.install_atlas(&gpu.device, &atlas);
+    let mut batch = HudBatch::scratch([4, 2]);
+    crate::hud_layout::paint(
+        &mut batch,
+        &atlas,
+        &[crate::hud_layout::GuiDraw::Sprite {
+            sprite: "hud/hotbar".into(),
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 2,
+            region: None,
+            color: u32::MAX,
+            blend: crate::hud_layout::Blend::Textured,
+        }],
+    );
+    for (tick, want) in [(1, green), (2, red), (3, green)] {
+        gpu.hud.pack_sprite_animation.as_mut().unwrap().clock = Some(pack_sprites::Clock {
+            tick,
+            day_time: 0,
+            screen_time: 0,
+            weather: 0.0,
+        });
+        gpu.prepare(&batch);
+        let (rgba, _) = gpu.draw(&batch, 0.0, 0.0, true);
+        assert_eq!(rgba, want.repeat(8), "tick {tick}");
+    }
 }
 
 /// Installing a `HudAtlas` wires its pack core GUI shaders (`position_tex_color`, `gui`, `text`)

@@ -17,6 +17,14 @@ pub(super) struct PackSpriteAtlas {
 pub(super) struct Animation {
     pub(super) picture_id: u64,
     pub(super) sprites: Vec<AnimatedSprite>,
+    pub(super) clock: Option<Clock>,
+}
+
+pub(super) struct Clock {
+    pub(super) tick: u64,
+    pub(super) day_time: i64,
+    pub(super) screen_time: i64,
+    pub(super) weather: f32,
 }
 
 pub(super) struct AnimatedSprite {
@@ -29,6 +37,7 @@ impl PackSpriteAtlas {
     pub(super) fn animation(&self) -> Animation {
         Animation {
             picture_id: self.picture.id,
+            clock: None,
             sprites: self
                 .animated
                 .iter()
@@ -80,7 +89,8 @@ impl PackSpriteAtlas {
             .iter()
             .map(|(r, animation)| (rect_key(*r), animation))
             .collect();
-        for (((id, r), [w, h]), [x, y]) in sprites.into_iter().zip(sizes).zip(stitched.holders) {
+        for (((id, r), [w, h]), position) in sprites.into_iter().zip(sizes).zip(stitched.holders) {
+            let Some([x, y]) = position else { continue };
             let sx = (r.u0 * atlas.width as f32).round() as u32;
             let sy = (r.v0 * atlas.height as f32).round() as u32;
             for row in 0..h + 2 * PADDING {
@@ -112,6 +122,7 @@ impl PackSpriteAtlas {
                 width,
                 height,
                 pixels,
+                pack_only: true,
                 flags: TextureFlags {
                     blur: false,
                     clamp: true,
@@ -149,23 +160,31 @@ impl<'a> GuiQuad<'a> {
     pub(crate) fn sprite(atlas: &'a HudAtlas, id: &str, native: Rect) -> Self {
         Self {
             native,
-            pack: atlas
-                .pack_sprite_atlas
-                .as_ref()
-                .and_then(|pack| Some((&pack.picture, *pack.rects.get(gui_id(id))?))),
+            pack: atlas.pack_sprite_atlas.as_ref().and_then(|pack| {
+                let id = gui_id(id);
+                let rect = pack.rects.get(id).or_else(|| {
+                    atlas.gui_sprites.get(id)?.as_ref()?;
+                    pack.rects.get(MISSING)
+                })?;
+                Some((&pack.picture, *rect))
+            }),
         }
     }
 
-    pub(crate) fn packed(atlas: &'a HudAtlas, key: &str, native: Rect) -> Self {
+    pub(crate) fn packed(atlas: &'a HudAtlas, key: &str) -> Option<Self> {
         let (namespace, path) = key.split_once(':').unwrap_or(("minecraft", key));
         let Some(path) = path.strip_prefix("gui/sprites/") else {
-            return Self::native(native);
+            return Some(Self::native(*atlas.sprites.get(key)?));
         };
-        if namespace == "minecraft" {
-            Self::sprite(atlas, path, native)
+        let qualified;
+        let id = if namespace == "minecraft" {
+            path
         } else {
-            Self::sprite(atlas, &format!("{namespace}:{path}"), native)
-        }
+            qualified = format!("{namespace}:{path}");
+            &qualified
+        };
+        let native = atlas.gui_sprite_or_packed(id, key)?;
+        Some(Self::sprite(atlas, id, native))
     }
 
     pub(crate) fn crop(self, size: [f32; 2], [x, y, w, h]: [f32; 4]) -> Self {
