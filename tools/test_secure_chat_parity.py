@@ -277,6 +277,18 @@ def play_pair(play, sides):
             raise pair.failure from None
 
 
+def capture_client(label, scenario, directory, port, client, pair):
+    out = directory.parent / f'{label}-{scenario}.txt'
+    out.unlink(missing_ok=True)
+    client(port, scenario, out, pair)
+    # SecureChatClient exits successfully even when a scenario threw before Carol joined.
+    lines = out.read_text(encoding='utf-8').splitlines()
+    errors = [line for line in lines if line.startswith('error')]
+    if errors:
+        raise AssertionError(f'{label}-{scenario}: the client failed: {errors}')
+    return lines
+
+
 def run_side(label, scenario, command, directory, client, pair):
     port = lab.free_port()
     shutil.rmtree(directory, ignore_errors=True)
@@ -312,11 +324,10 @@ def run_side(label, scenario, command, directory, client, pair):
             except (OSError, IndexError):
                 if attempt == 4 or pair.stopped.wait(2):
                     raise
-        out = directory.parent / f'{label}-{scenario}.txt'
-        client(port, scenario, out, pair)
+        lines = capture_client(label, scenario, directory, port, client, pair)
         # Carol leaves last: stopping before the server saw her go would log another reason.
         server.wait_for(r'Carol lost connection', timeout=30)
-        transcript = [f'status enforcesSecureChat {enforces}'] + out.read_text(encoding='utf-8').splitlines()
+        transcript = [f'status enforcesSecureChat {enforces}'] + lines
     except BaseException as error:
         pair.cancel(error)
         raise
@@ -404,9 +415,6 @@ def main():
                         if l[:1] in '+-' and l[:3] not in ('+++', '---')]
                 if diff:
                     differences.append(f'{scenario} {part}:\n  ' + '\n  '.join(diff[:60]))
-            errors = [l for l in results['vanilla'][0] if l.startswith('error')]
-            if errors:
-                differences.append(f'{scenario}: the vanilla run failed: {errors}')
     finally:
         services.stop()
     if differences:

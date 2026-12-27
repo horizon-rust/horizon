@@ -1,25 +1,34 @@
 """One failed capture must interrupt the other side and keep the original failure."""
 import os
+from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-from tools.test_secure_chat_parity import play_pair, status
+from tools.test_secure_chat_parity import capture_client, play_pair, status
 
 
 class SecureChatPair(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'the Windows runner starts one side at a time')
-    def test_second_side_failure_stops_the_first_client(self):
+    def test_zero_exit_with_error_stops_the_first_client(self):
         started = threading.Event()
         stopped = []
 
         def play(label, scenario, pair):
             if label == 'horizon':
                 self.assertTrue(started.wait(10))
-                raise RuntimeError('failed online')
+
+                def client(port, scenario, out, pair):
+                    subprocess.run([sys.executable, '-c',
+                                    'import pathlib, sys; pathlib.Path(sys.argv[1]).write_text("error login failed")',
+                                    out], check=True)
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    return capture_client(label, scenario, Path(tmp) / 'server', 12345, client, pair)
             with subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE) as client:
                 try:
                     pair.track(client)
@@ -29,7 +38,7 @@ class SecureChatPair(unittest.TestCase):
                     if client.poll() is None:
                         client.kill()
 
-        with self.assertRaisesRegex(RuntimeError, 'failed online'):
+        with self.assertRaisesRegex(AssertionError, 'horizon-online: .*error login failed'):
             play_pair(play, [('vanilla', 'offline'), ('horizon', 'online')])
         self.assertEqual(len(stopped), 1)
         self.assertLess(stopped[0], 0)
