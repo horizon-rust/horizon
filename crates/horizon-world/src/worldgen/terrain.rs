@@ -1108,6 +1108,16 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
     pub fn clear_postprocessing(&mut self) {
         self.postprocessing.iter_mut().for_each(Vec::clear);
     }
+    /// How many entries each section has, for [`Self::truncate_postprocessing`].
+    pub(super) fn postprocessing_lens(&self) -> Vec<usize> {
+        self.postprocessing.iter().map(Vec::len).collect()
+    }
+    /// Drops the entries marked since `lens` was taken.
+    pub(super) fn truncate_postprocessing(&mut self, lens: &[usize]) {
+        for (entries, &len) in self.postprocessing.iter_mut().zip(lens) {
+            entries.truncate(len);
+        }
+    }
     /// Preserves duplicates and insertion order, as ProtoChunk does.
     pub fn mark_postprocessing(&mut self, x: i32, y: i32, z: i32) {
         if let Some(section) = self.blocks.section_index(y) {

@@ -127,7 +127,14 @@ impl<'r> BlockSection<'r> {
             match self.storage.as_ref().map(|s| s.bits()) {
                 None => return Ok(true),
                 Some(4) => self.replace_with(rows, from, to)?,
-                Some(_) => return self.replace_each(rows, choose).map(|_| true),
+                // What the section held before the call decides: a block just written may be of a
+                // state it didn't hold, which `choose` would answer for again.
+                Some(_) => {
+                    let known = |state| chosen.iter().find(|&&(from, _)| from == state);
+                    return self
+                        .replace_each(rows, |state| Some(known(state)?.1))
+                        .map(|_| true);
+                }
             }
         }
         // Blocks that are what they become already.
@@ -311,6 +318,35 @@ mod tests {
             }
         }
         assert!(replaced > 100_000, "only {replaced}");
+    }
+    /// The replacing state is new to the section and would be replaced itself: with room for it
+    /// in four bits, and as the state that outgrows them.
+    #[test]
+    fn a_new_state_is_not_replaced_again() {
+        let registry = registry();
+        for states in [15, 16] {
+            let mut section = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
+            for index in 0..4096 {
+                let state = BlockStateId(index as u32 % states);
+                section.set(index, state).unwrap();
+            }
+            let chain = |state: BlockStateId| match state.0 {
+                1 => Some(BlockStateId(20)),
+                20 => Some(BlockStateId(21)),
+                _ => None,
+            };
+            let found = section.replace_rows(&[[u16::MAX; 16]; 16], chain).unwrap();
+            assert!(found);
+            for index in 0..4096 {
+                let old = index as u32 % states;
+                let new = if old == 1 { 20 } else { old };
+                assert_eq!(
+                    section.state(index).0,
+                    new,
+                    "{states} states, block {index}"
+                );
+            }
+        }
     }
     /// A section made from rows is the one its blocks make written one by one, with up to more
     /// states than four bits tell apart, with and without a block left over, and with one state.

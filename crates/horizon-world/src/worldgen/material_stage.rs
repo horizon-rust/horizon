@@ -1072,7 +1072,8 @@ where
         // `cells` from here up are air.
         let mut air_from = 0usize;
         let mut marks = Marks::new(gen_min_y, chunk.height());
-        let result = (|| -> Result<(), SurfaceError> {
+        let entries = chunk.postprocessing_lens();
+        let walked = (|| -> Result<(), SurfaceError> {
             for xi in 0..sx {
                 let bx = bx0.wrapping_add(xi as i32);
                 for zi in 0..sz {
@@ -1390,8 +1391,16 @@ where
                     }
                 }
             }
-            marks.write(&worker, chunk)
+            Ok(())
         })();
+        let result = match walked {
+            Ok(()) => marks.write(&worker, chunk),
+            Err(error) => {
+                // No block is written, so no fluid needs an update.
+                chunk.truncate_postprocessing(&entries);
+                Err(error)
+            }
+        };
         worker.finish_shared_surface(shared, variants, cached_slot);
         let (_, mut context) = worker.into_surface().into_parts();
         std::mem::swap(&mut context, density_context);
@@ -1861,7 +1870,8 @@ mod tests {
                 Ok((self.0)(p[1]))
             }
         }
-        struct Pockets;
+        /// Fails at the last column's pocket when told to.
+        struct Pockets(bool);
         impl TerrainAquifer for Pockets {
             fn air_above_y(&self) -> Option<i32> {
                 Some(0)
@@ -1872,6 +1882,9 @@ mod tests {
                 p: [i32; 3],
                 _: f64,
             ) -> Result<Option<BlockStateId>, AquiferError> {
+                if self.0 && p == [15, -42, 15] {
+                    return Err(SampleError::ZeroGradientPeriod.into());
+                }
                 Ok(Some(if p[1] < -35 { WATER } else { AIR }))
             }
             fn should_schedule_fluid_update(&self) -> bool {
@@ -1913,10 +1926,10 @@ mod tests {
             MaterialRule::Block(STONE),
         ]);
         let mut shared = None;
-        for level in [0, 4] {
+        for (level, fails) in [(0, false), (4, false), (4, true)] {
             let mut actual = chunk(&registry, -65);
             let mut expected = chunk(&registry, -65);
-            build_terrain_fused::<LegacyRandom, _, _>(
+            let result = build_terrain_fused::<LegacyRandom, _, _>(
                 &mut actual,
                 &rule,
                 &mut shared,
@@ -1942,12 +1955,17 @@ mod tests {
                         1.
                     }
                 }),
-                &mut Pockets,
+                &mut Pockets(fails),
                 &mask,
                 &blocks,
                 |p| p[1] != -25,
-            )
-            .unwrap();
+            );
+            assert_eq!(result.is_err(), fails);
+            if fails {
+                // Neither blocks nor the updates of blocks that were never written.
+                assert_same(&actual, &expected);
+                continue;
+            }
             for x in 0..16 {
                 for z in 0..16 {
                     for y in (-64..=22).rev() {
