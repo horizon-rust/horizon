@@ -10,7 +10,7 @@
 //! A reader asks it first and falls back to the folder for what it doesn't hold
 //! (sounds, the top-level tables), and for everything when it is missing,
 //! written for another root (a resource pack's or a content mod's mirror of
-//! this one), from another preparation (its copy of `horizon-resources.json`
+//! this one) that did not [`adopt`] it, from another preparation (its copy of `horizon-resources.json`
 //! differs), or damaged. `HORIZON_NO_DATA_FILE=1` turns it off. A mirror's folders
 //! that only link to this root's are read through it too, once [`share`] says so.
 //!
@@ -39,6 +39,9 @@ use std::{
 
 /// The file, in the prepared folder's root.
 pub const FILE_NAME: &str = "horizon-data.bin";
+/// Beside a file written for another root: the canonical path of this one, which may use it
+/// ([`adopt`]). Any other folder it is linked or copied into, a mirror's say, is not that path.
+const ADOPTED: &str = "horizon-data.bin.root";
 /// The file it checks its preparation against.
 const SOURCE: &str = "horizon-resources.json";
 /// The folders it holds, with their subfolders: the resources, and the
@@ -228,8 +231,10 @@ impl PreparedFiles {
         let (written_root, rest) = index.split_at(pad(root_len) as usize);
         let (source, rest) = rest.split_at(pad(source_len) as usize);
         let (raw_entries, pool) = rest.split_at(index_len as usize);
-        if written_root[..root_len as usize]
-            != *fs::canonicalize(root)?.as_os_str().as_encoded_bytes()
+        let canonical = fs::canonicalize(root)?;
+        let canonical = canonical.as_os_str().as_encoded_bytes();
+        if (written_root[..root_len as usize] != *canonical
+            && fs::read(root.join(ADOPTED)).ok().as_deref() != Some(canonical))
             || source[..source_len as usize] != *fs::read(root.join(SOURCE))?
         {
             return Ok(None);
@@ -307,6 +312,37 @@ fn holder(root: &Path, rel: &str) -> PathBuf {
         .iter()
         .find(|(mirror, folder, _)| Path::new(rel).starts_with(folder) && mirror == root)
         .map_or_else(|| root.to_owned(), |(.., base)| base.clone())
+}
+
+/// Whether `root` has a file its readers can use. Unlike [`open`], keeps nothing open.
+pub fn usable(root: &Path) -> bool {
+    matches!(PreparedFiles::open(root), Ok(Some(_)))
+}
+
+/// Gives `root` the file of `from`, a root with the same files under the folders it holds, by
+/// `place(from's file, root's file)`: a hard link costs no space, as [`write`] replaces the file
+/// and nothing changes it in place. Returns whether `root` can use it now; when it can't, `root`
+/// is left without one. Does nothing for a `root` that has a file already.
+pub fn adopt(
+    root: &Path,
+    from: &Path,
+    place: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<bool> {
+    let file = root.join(FILE_NAME);
+    if file.exists() || !usable(from) {
+        return Ok(false);
+    }
+    // First, so that stopping between the two leaves no file `root` can't use.
+    let adopted = root.join(ADOPTED);
+    let canonical = fs::canonicalize(root)?;
+    let placed = fs::write(&adopted, canonical.as_os_str().as_encoded_bytes())
+        .and_then(|()| place(&from.join(FILE_NAME), &file));
+    if placed.is_ok() && usable(root) {
+        return Ok(true);
+    }
+    let _ = fs::remove_file(&file);
+    let _ = fs::remove_file(&adopted);
+    placed.map(|()| false)
 }
 
 /// `root`'s file, opened once per process; `None` when it has no usable one.
@@ -459,7 +495,10 @@ pub fn write_with_readers(root: &Path, readers: usize) -> io::Result<()> {
         out.into_inner()
             .map_err(io::IntoInnerError::into_error)?
             .sync_all()?;
-        fs::rename(&tmp, root.join(FILE_NAME))
+        fs::rename(&tmp, root.join(FILE_NAME))?;
+        // It names this root itself now.
+        let _ = fs::remove_file(root.join(ADOPTED));
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -596,6 +635,65 @@ fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second root with the same files shares the first one's file; a folder that only got
+    /// the files copied, or one from another preparation, does not.
+    #[test]
+    fn a_root_adopts_the_file_of_one_with_the_same_files() {
+        fn copy(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for entry in fs::read_dir(from).unwrap().map(Result::unwrap) {
+                let target = to.join(entry.file_name());
+                if entry.path().is_dir() {
+                    copy(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        let first = root("adopt-from");
+        let second = first.with_file_name(format!("hz-prepared-adopt-to-{}", std::process::id()));
+        let mirror = first.with_file_name(format!("hz-prepared-adopt-mi-{}", std::process::id()));
+        for dir in [&second, &mirror] {
+            let _ = fs::remove_dir_all(dir);
+        }
+        copy(&first, &second);
+        let link = |from: &Path, to: &Path| fs::hard_link(from, to);
+        assert!(!adopt(&second, &first, link).unwrap(), "nothing to share");
+        write(&first).unwrap();
+        assert!(adopt(&second, &first, link).unwrap());
+        assert!(usable(&second));
+
+        // Read through the shared file: the folder's own copy is gone.
+        let recipe = "data/minecraft/recipe/stick.json";
+        fs::remove_file(second.join(recipe)).unwrap();
+        assert_eq!(read(&second.join(recipe)).unwrap(), b"{\"stick\":1}");
+
+        // Another folder with the same files, `ADOPTED` included, is not the root it names.
+        copy(&second, &mirror);
+        assert!(!usable(&mirror));
+        // Writing puts a file of its own there and leaves the first root's alone.
+        let shared = fs::read(first.join(FILE_NAME)).unwrap();
+        write(&mirror).unwrap();
+        assert!(usable(&mirror) && !mirror.join(ADOPTED).exists());
+        assert_eq!(fs::read(first.join(FILE_NAME)).unwrap(), shared);
+
+        // Another preparation refuses it and keeps neither file.
+        fs::remove_file(mirror.join(FILE_NAME)).unwrap();
+        fs::write(mirror.join(SOURCE), "{\"client_sha256\":\"b\"}").unwrap();
+        assert!(!adopt(&mirror, &first, link).unwrap());
+        assert!(!mirror.join(FILE_NAME).exists() && !mirror.join(ADOPTED).exists());
+
+        // The first root can go while the second's file is open.
+        let open = PreparedFiles::open(&second).unwrap().unwrap();
+        fs::remove_dir_all(&first).unwrap();
+        assert!(!first.exists());
+        assert_eq!(open.read(recipe).unwrap().unwrap(), b"{\"stick\":1}");
+        drop(open);
+        for dir in [&second, &mirror] {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
 
     /// A prepared root with a few files, as `horizon-prepare` leaves it.
     fn root(tag: &str) -> PathBuf {

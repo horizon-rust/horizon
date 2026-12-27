@@ -1956,10 +1956,18 @@ const SHARED_RESOURCES: [&str; 2] = ["assets", "data"];
 /// from before `REPLACES_SHARED_FILES` writes into them, which would change every version that
 /// has the file.
 fn replaces_shared_files(dir: &Path) -> bool {
-    fs::read_to_string(dir.join(PREPARER_CRATE).join("src/lib.rs")).is_ok_and(|lib| {
-        lib.lines()
-            .any(|line| line == "pub const REPLACES_SHARED_FILES: bool = true;")
-    })
+    preparer_says(dir, "pub const REPLACES_SHARED_FILES: bool = true;")
+}
+
+/// Whether the game in version folder `dir` can use another version's data file
+/// (`prepared_files::adopt`). One that can't would have to write its own at its first start.
+fn adopts_data_file(dir: &Path) -> bool {
+    preparer_says(dir, "pub const ADOPTS_DATA_FILE: bool = true;")
+}
+
+fn preparer_says(dir: &Path, declaration: &str) -> bool {
+    fs::read_to_string(dir.join(PREPARER_CRATE).join("src/lib.rs"))
+        .is_ok_and(|lib| lib.lines().any(|line| line == declaration))
 }
 
 /// Puts the prepared resources at `from` into the new folder `to`, leaving out `skip`. With
@@ -2099,7 +2107,7 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             held: Some(held),
         };
         let _ = fs::remove_dir_all(&partial);
-        // Without the data file: it names its own root, so the copy could not use it.
+        // Without the data file: it names its own root, so the copy has to adopt it (below).
         let data_file = from.join(prepared_files::FILE_NAME);
         // Either version may prepare again later, with its own preparer.
         let link = replaces_shared_files(&source) && replaces_shared_files(&target);
@@ -2115,7 +2123,16 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             fs::rename(&partial, &to).map(|_| true)
         });
         match copied {
-            Ok(true) => return Some(other),
+            Ok(true) => {
+                // Before anything is added to the new version's files, which removes the data
+                // file again (`complete_assets_in`). Without one, `write_data_file` writes it.
+                if link && adopts_data_file(&target) {
+                    if let Err(e) = prepared_files::adopt(&to, &from, prepare::clone_link_or_copy) {
+                        eprintln!("{tag}: the data file of {other} was not shared: {e}");
+                    }
+                }
+                return Some(other);
+            }
             Ok(false) => return None,
             Err(_) => {}
         }
@@ -9777,7 +9794,11 @@ pub fn {f}("
         write("v1", &format!("{root}/worldgen/biomes.json"), b"{}");
         write("v1", &format!("{root}/{sound}"), &texture);
         write("v1", &format!("{root}/{tag_file}"), b"[1]");
+        let big = "assets/minecraft/textures/a.png";
+        write("v1", &format!("{root}/{big}"), &texture);
+        write_data_file(&versions.join("v1").join(root)).unwrap();
         assert_eq!(reuse_prepared(versions, "v2"), Some("v1".into()));
+        assert!(prepared_files::usable(&versions.join("v2").join(root)));
         let at = |tag: &str, name: &str| versions.join(tag).join(root).join(name);
         for name in [sound, tag_file, "worldgen/biomes.json", RESOURCES_MANIFEST] {
             assert_eq!(
@@ -9792,13 +9813,15 @@ pub fn {f}("
         let tags = ["v1".to_string(), "v2".to_string()];
         let (each, total) = disk_use_of(versions, &tags);
         let size = texture.len() as u64;
-        assert!(each.iter().all(|(_, bytes)| *bytes >= size), "{each:?}");
+        // The sound, the texture and the data file's copy of the texture.
+        assert!(each.iter().all(|(_, bytes)| *bytes >= 3 * size), "{each:?}");
         if cfg!(windows) {
-            assert!(total < 2 * size, "{total} for {each:?}");
+            assert!(total < 4 * size, "{total} for {each:?}");
         }
 
         // A version whose preparer writes into the files gets its own copies.
         assert!(reuse_prepared(versions, "old").is_some());
+        assert!(!at("old", prepared_files::FILE_NAME).exists());
         fs::write(at("old", sound), b"written in place").unwrap();
         for tag in ["v1", "v2"] {
             assert_eq!(fs::read(at(tag, sound)).unwrap(), texture, "{tag}");
@@ -9810,6 +9833,7 @@ pub fn {f}("
         fs::remove_dir_all(versions.join("v1")).unwrap();
         assert_eq!(fs::read(at("v2", sound)).unwrap(), texture);
         assert_eq!(fs::read(at("v2", tag_file)).unwrap(), b"[1]");
+        assert!(prepared_files::usable(&versions.join("v2").join(root)));
     }
 
     #[test]
