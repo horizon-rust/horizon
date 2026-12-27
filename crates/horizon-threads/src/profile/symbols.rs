@@ -1,20 +1,23 @@
 //! In-process symbolization: the running binary's own DWARF line tables (inlined frames included), then its symbol
 //! table. On Windows, each module's PDB instead (`pdb`).
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::borrow::Cow;
 use std::collections::HashMap;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::fs::File;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use addr2line::gimli::{self, EndianSlice, RunTimeEndian};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use object::{Object, ObjectSection, ObjectSymbol, SymbolKind};
 
-use crate::eh::{Loaded, loaded_modules};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::eh::Loaded;
+use crate::eh::loaded_modules;
 
 #[cfg(windows)]
+#[path = "symbols/pdb.rs"]
 mod pdb;
 #[cfg(windows)]
 use pdb::resolve_module;
@@ -58,7 +61,7 @@ pub enum SymbolQuality {
 }
 
 /// How well [`symbolize`] can name the functions of the running executable.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn symbol_quality() -> SymbolQuality {
     let opened = std::env::current_exe().and_then(File::open).ok();
     // SAFETY: the mapping is read-only and dropped before this returns; see `resolve_module`.
@@ -86,11 +89,11 @@ fn base_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 /// A function symbol: start, size (0 when unknown) and name.
 struct FnSym(u64, u64, String);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn function_symbols(file: &object::File) -> Vec<FnSym> {
     let mut found: Vec<FnSym> = file
         .symbols()
@@ -102,14 +105,14 @@ fn function_symbols(file: &object::File) -> Vec<FnSym> {
     found
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn from_symbol_table(symbols: &[FnSym], svma: u64) -> Option<&str> {
     let at = symbols.partition_point(|s| s.0 <= svma).checked_sub(1)?;
     let s = &symbols[at];
     (s.1 == 0 || svma < s.0 + s.1).then_some(s.2.as_str())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn resolve_module(module: &Loaded, addrs: &[u64], out: &mut Symbols) {
     let Some(file) = File::open(&module.path).ok() else {
         return;

@@ -2,7 +2,7 @@
 //! Runs on the draining thread only.
 
 use std::collections::HashSet;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::ffi::{CStr, c_int, c_void};
 use std::fs::File;
 use std::ops::Range;
@@ -41,7 +41,7 @@ impl ModuleSectionInfo<Data> for Sections<'_> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 unsafe extern "C" fn collect(
     info: *mut libc::dl_phdr_info,
     _: libc::size_t,
@@ -77,7 +77,7 @@ unsafe extern "C" fn collect(
 }
 
 /// The objects mapped into the process now.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn loaded_modules() -> Vec<Loaded> {
     let mut modules: Vec<Loaded> = Vec::new();
     // SAFETY: the callback runs before this returns and only touches `modules`.

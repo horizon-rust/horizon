@@ -412,7 +412,7 @@ fn record_sample(state: &ThreadState, regs: Regs, wall: bool, cpu_ns: impl Fn() 
         return;
     };
     let Some(ring) = state.ring() else { return };
-    let timed = state.seen.fetch_add(1, Relaxed) % TIME_EVERY == 0;
+    let timed = state.seen.fetch_add(1, Relaxed).is_multiple_of(TIME_EVERY);
     let started = if timed || !wall { cpu_ns() } else { 0 };
     if !wall {
         if state.cpu_signals.load(Relaxed) == 0 {

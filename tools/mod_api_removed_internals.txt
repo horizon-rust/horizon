@@ -1021,6 +1021,24 @@ horizon_client::game::initial_spawn::Game<'_>::spawn_area_missing  kind=method  
 # The projectile tick is split at waiting armor stands; the whole-batch helpers are test-only now.
 horizon_client::game::creatures::Game<'_>::tick_projectiles_now  kind=method  #29308
 horizon_client::game::entity_sections::Game<'_>::tick_projectiles  kind=method  #29308
+# Windows x86-64 adds the profiler implementation alongside Linux; native mods may no longer resolve the Linux-only cfg variants.
+horizon_client_perf::server_perf::samples::linux::Sampling  kind=struct  cfg=target_os = "linux"  #28389
+horizon_client_perf::server_perf::samples::other::Sampling  kind=enum  cfg=not (target_os = "linux")  #28389
+horizon_threads::heap_sample::Session  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::Config  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::Finished  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::Names  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::Session  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::Shared  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::agg::Aggregate  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::agg::Frame  kind=enum  cfg=target_os = "linux"  #28389
+horizon_threads::profile::agg::Key  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::agg::Pending  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::profile::agg::State  kind=enum  cfg=target_os = "linux"  #28389
+horizon_threads::profile::agg::TickStats  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::sampler::Config  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::sampler::Stats  kind=struct  cfg=target_os = "linux"  #28389
+horizon_threads::sampler::Unwind  kind=enum  cfg=target_os = "linux"  #28389
 # A command target's view reads the player without its vehicle first: `entity_view_of`, `player_entity_looking`.
 horizon_client::game::advancements::Game<'_>::player_entity  kind=method  #29227
 # Far terrain builds its generator from the level's own one, not from the preset's name.
