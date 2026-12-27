@@ -20,6 +20,7 @@ console steps one tick per phase. The transcripts, every console answer and the 
 are kept; the derived dance timelines and the raw transcripts are compared.
 """
 import argparse
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -76,6 +77,27 @@ TIMELINE = [
 ]
 
 
+@contextmanager
+def dance_client(command, log_path, label):
+    with log_path.open('w') as log, subprocess.Popen(
+            command, cwd=lab.ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding='utf-8', errors='replace') as client:
+        output = ClientOutput(client, log, f'{label} allay client')
+        try:
+            yield client, output
+            client.wait(timeout=180)
+        except BaseException:
+            # Even a failed startup can leave diagnostics in the reader queue.
+            # Don't replace the scene failure with a timeout draining the pipe.
+            if client.poll() is None:
+                client.kill()
+            client.wait()
+            with suppress(AssertionError, OSError):
+                output.drain(10)
+            raise
+        output.drain(10)
+
+
 def run_side(label, command, client_command, out):
     directory = out / label
     if directory.exists():
@@ -92,7 +114,6 @@ def run_side(label, command, client_command, out):
     (directory / 'eula.txt').write_text('eula=true\n')
     transcript = out / f'{label}-packets.txt'
     server = Server(command, directory, label)
-    client = None
     console = Console(server)
     console_log = []
     clocks = []
@@ -138,12 +159,8 @@ def run_side(label, command, client_command, out):
 
     try:
         server.wait_for(r'Done \(')
-        with (out / f'{label}-client.log').open('w') as log:
-            client = subprocess.Popen([*map(str, client_command), '127.0.0.1', str(port), PLAYER,
-                                       str(transcript), 'allay-dance'], cwd=lab.ROOT,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      text=True, encoding='utf-8', errors='replace')
-            output = ClientOutput(client, log, f'{label} allay client')
+        command_line = [*map(str, client_command), '127.0.0.1', str(port), PLAYER, str(transcript), 'allay-dance']
+        with dance_client(command_line, out / f'{label}-client.log', label) as (_, output):
             server.wait_for(rf'<{PLAYER}> summon the scene', timeout=180)
             reply('tick freeze')
             reply('tick rate 200')
@@ -196,12 +213,7 @@ def run_side(label, command, client_command, out):
                         reply(c)
                     read_state(name)
             server.console('say allay_dance_done')
-            client.wait(timeout=180)
-            output.drain(10)
     finally:
-        if client is not None and client.poll() is None:
-            client.kill()
-            client.wait()
         server.stop()
     lines = transcript.read_text().splitlines()
     assert not any(line.startswith('error ') for line in lines), lines[-10:]
