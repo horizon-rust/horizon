@@ -555,6 +555,13 @@ class BranchBuilds(unittest.TestCase):
         self.assertEqual(smoke["runs_on"], "macos-15-intel")
         self.assertNotIn("Smoke test", [step["name"] for step in smoke["steps"]])
         self.assertEqual(hosted.pop("smoke macos")["runs_on"], "macos-15")
+        # Nor do the tests: the Intel ones run, the arm64 ones only compile.
+        for name, arm64 in (("test macos", "yes"), ("test macos-x64", "")):
+            tests, regular = moved.pop(name), hosted.pop(name)
+            self.assertEqual((tests["runs_on"], tests["env"]["ARM64_ON_INTEL"]), ("macos-15-intel", arm64))
+            self.assertEqual((regular["runs_on"], regular["env"]["ARM64_ON_INTEL"]), ("blacksmith-12vcpu-macos-15", ""))
+            self.assertIn("${ARM64_ON_INTEL:+--target aarch64-apple-darwin --no-run}",
+                          next(step["run"] for step in tests["steps"] if step["name"].startswith("Test every")))
         self.assertEqual(moved, hosted)
         # Without hosted_macos, or off main, the input changes nothing.
         for event, ref, extra in (("workflow_dispatch", "refs/heads/main", {"hosted_macos": False}),

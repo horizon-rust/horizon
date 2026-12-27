@@ -20,7 +20,7 @@ name: launcher
 # Mac is gone (2026-12); a manual run with hosted_macos=false waits for it.
 # With hosted_macos, macos_on_intel builds both macOS launchers on hosted Intel Macs instead (macos-15-intel), for when
 # no hosted Apple Silicon runner is free: the Intel one natively, the Apple Silicon one cross-compiled for
-# aarch64-apple-darwin, whose version check and smoke test are skipped (the `test` job still runs its tests), since
+# aarch64-apple-darwin, whose tests compile but don't run, and whose version check and smoke test are skipped, since
 # an Intel Mac can't run it.
 # After publishing on main, the homebrew job updates horizon-rust/homebrew-tap's Casks/horizon.rb with the release's
 # version and .dmg checksums (packaging/macos/README.md); without HOMEBREW_TAP_TOKEN in the release environment it
@@ -397,9 +397,11 @@ jobs:
           - name: linux
             os: blacksmith-16vcpu-ubuntu-2204
           - name: macos
+            mac: true
             os: blacksmith-12vcpu-macos-15
           # Under Rosetta 2.
           - name: macos-x64
+            mac: true
             os: blacksmith-12vcpu-macos-15
             target: x86_64-apple-darwin
           - name: windows
@@ -409,9 +411,12 @@ jobs:
             os: windows-11-vs2026-arm
             target: aarch64-pc-windows-msvc
             rustflags: -C target-feature=+crt-static
-    runs-on: ${{ matrix.os }}
+    # macos_on_intel is for when no Apple silicon runner answers: these legs ask for none then either, and the arm64
+    # tests only compile, as in build.
+    runs-on: ${{ matrix.mac && needs.decide.outputs.macos_on_intel == 'true' && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 60
     env:
+      ARM64_ON_INTEL: ${{ matrix.name == 'macos' && needs.decide.outputs.macos_on_intel == 'true' && 'yes' || '' }}
       # As in build, less the CurseForge key.
       RUSTFLAGS: ${{ matrix.rustflags }}
       HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
@@ -429,7 +434,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
         with:
           toolchain: stable
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target || matrix.name == 'macos' && needs.decide.outputs.macos_on_intel == 'true' && 'aarch64-apple-darwin' || '' }}
       - name: Linux libraries GPUI and gilrs (controllers) link to
         if: runner.os == 'Linux'
         run: |
@@ -469,7 +474,7 @@ jobs:
           export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
           # Four at a time, as tools/pr_ready.py: the download tests time their retries, and a dozen at once made them late.
           cargo test --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} ${LAUNCHER_FEATURES:+--features "$LAUNCHER_FEATURES"} \
-            -- --test-threads=4
+            ${ARM64_ON_INTEL:+--target aarch64-apple-darwin --no-run} -- --test-threads=4
       - name: Windows ARM64 passed
         if: matrix.name == 'windows-arm64'
         run: echo passed > tests-passed
