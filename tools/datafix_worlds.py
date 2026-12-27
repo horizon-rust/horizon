@@ -32,6 +32,32 @@ from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
+# Include the lazy imports used only by older scenes and the spawn decoder.
+RECIPE_FILES = (
+    'tools/datafix_worlds.py', 'tools/datafix_scene.py', 'tools/datafix_scene_12.py', 'tools/datafix_scene_old.py',
+    'tools/anvil_dump.py', 'tools/modified_utf8.py', 'tools/lab.py', 'tools/datafix_paths.py', 'tools/file_lock.py',
+    'research-lock.json',
+)
+
+
+def recipe():
+    digest = hashlib.sha256()
+    for name in RECIPE_FILES:
+        digest.update(hashlib.sha256((ROOT / name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+# Pin the sources before loading the scenes and runtime pins. An edit on disk
+# won't update Python's imported modules, even between two builds in this process.
+INITIAL_RECIPE = recipe()
+
+
+def check_recipe():
+    if recipe() != INITIAL_RECIPE:
+        raise ValueError('datafix generator changed during this run, restart it')
+
+
 _saved_path = sys.path[:]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import datafix_scene as scene  # noqa: E402
@@ -41,7 +67,6 @@ import datafix_paths  # noqa: E402
 import file_lock  # noqa: E402
 sys.path[:] = _saved_path  # importing must not leave tools/ shadowing unittest discovery
 
-ROOT = Path(__file__).resolve().parent.parent
 writable_root = datafix_paths.writable_root
 
 LOCAL = writable_root()
@@ -502,15 +527,6 @@ def build(name):
     return problems
 
 
-def recipe():
-    # Include the lazy imports used only by older scenes and the spawn decoder.
-    inputs = [ROOT / 'tools' / name for name in (
-        'datafix_worlds.py', 'datafix_scene.py', 'datafix_scene_12.py', 'datafix_scene_old.py',
-        'anvil_dump.py', 'modified_utf8.py', 'lab.py', 'datafix_paths.py', 'file_lock.py')]
-    inputs.append(ROOT / 'research-lock.json')
-    return hashlib.sha256(''.join(lab.digest(path, 'sha256') for path in inputs).encode()).hexdigest()
-
-
 def source_digest(world):
     """Include every file, even metadata and files ignored by the upgrade comparison."""
     def fail(error):
@@ -533,8 +549,8 @@ def source_digest(world):
 def prepared_source(name, stamp, force):
     """Called under the source lock. The receipt lives outside the vanilla input."""
     world = worlds_dir(name) / name
-    prefix = f'{name}:{recipe()}:'.encode()
-    if world.exists() and not force:
+    prefix = f'{name}:{INITIAL_RECIPE}:'.encode()
+    if world.exists() and (not force or not stamp.is_file()):
         saved = stamp.read_bytes() if stamp.is_file() else b''
         if saved.startswith(prefix):
             return world, saved[len(prefix):].decode('ascii')
@@ -545,9 +561,12 @@ def prepared_source(name, stamp, force):
         backup = Path(tempfile.mkdtemp(prefix='unverified-', dir=scratch)) / name
         world.rename(backup)
         print(f'{name}: kept unverified source at {backup}')
-    stamp.unlink(missing_ok=True)
+    # Even outside WORLDS a failed replacement must remain recognizable as
+    # generated. Only a genuinely hand-supplied save has no receipt.
+    publish(stamp, b'pending')
     build(name)  # both builders rename a complete .partial tree into place
     expected = source_digest(world)
+    check_recipe()
     publish(stamp, prefix + expected.encode())
     return world, expected
 
@@ -558,6 +577,7 @@ def source(name, force=False, generate=False):
     if not name or Path(name).name != name or name == '..' or name.endswith('.partial'):
         raise ValueError(f'invalid datafix source name: {name!r}')
     with locked('source-' + name):
+        check_recipe()
         stamp = LOCAL / 'locks' / (name + '.sha256')
         if generate or name in WORLDS or stamp.exists():
             world, before = prepared_source(name, stamp, force)
@@ -570,11 +590,13 @@ def source(name, force=False, generate=False):
             if not world.is_dir():
                 raise SystemExit(f'no generated source world or generator for {name}')
             before = source_digest(world)
+        check_recipe()
         try:
             yield world
         finally:
             if source_digest(world) != before:
                 raise ValueError(f'{world}: datafix source changed during upgrade')
+            check_recipe()
 
 
 def main():
@@ -585,7 +607,8 @@ def main():
     for version in args.versions or [*VERSIONS, *VARIANTS]:
         for name in (version, *(also for also, by in MADE_WITH.items() if by == version)):
             with source(name, args.force, generate=True):
-                print(f'{name}: ready')
+                pass
+            print(f'{name}: ready')
 
 
 if __name__ == '__main__':

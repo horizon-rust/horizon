@@ -33,6 +33,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import datafix_worlds  # noqa: E402
 import anvil_dump  # noqa: E402
 import parity_shard  # noqa: E402
 
@@ -252,7 +253,6 @@ def main():
     args = p.parse_args()
     if args.band and not args.versions and os.environ.get('PARITY_SHARD'):
         p.error('--band picks its worlds from all of them: run it without PARITY_SHARD')
-    import datafix_worlds
     if args.versions:
         versions = parity_shard.shard(args.versions)
         if not versions:

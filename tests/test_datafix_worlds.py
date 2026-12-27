@@ -149,26 +149,81 @@ class SourcePublication(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(datafix_worlds, 'LOCAL', self.root))
 
-    def test_old_scene_and_spawn_decoder_changes_invalidate_saved_sources(self):
-        # A synthetic checkout lets the real recipe hash see changes to lazy imports.
+    def synthetic_checkout(self):
         tools = self.root / 'tools'
         tools.mkdir()
-        for path in (ROOT / 'tools').glob('*.py'):
-            (tools / path.name).touch()
-        (self.root / 'research-lock.json').touch()
+        for name in datafix_worlds.RECIPE_FILES:
+            (self.root / name).touch()
         self.enterContext(mock.patch.object(datafix_worlds, 'ROOT', self.root))
+        self.enterContext(mock.patch.object(datafix_worlds, 'INITIAL_RECIPE', datafix_worlds.recipe()))
+        return tools
 
-        def generate(name):
-            world = datafix_worlds.worlds_dir(name) / name
-            world.mkdir(parents=True)
-            (world / 'level.dat').write_text(revision)
-            (world / 'datafix-source.json').write_text('{}')
+    def write_world(self, name, contents):
+        world = datafix_worlds.worlds_dir(name) / name
+        world.mkdir(parents=True)
+        (world / 'level.dat').write_text(contents)
+        (world / 'datafix-source.json').write_text('{}')
 
+    def test_old_scene_and_spawn_decoder_changes_invalidate_saved_sources(self):
+        tools = self.synthetic_checkout()
         for revision in ('initial', 'datafix_scene_old.py', 'anvil_dump.py', 'modified_utf8.py'):
             (tools / revision).write_text('updated')
-            with (mock.patch.object(datafix_worlds, 'build', generate), contextlib.redirect_stdout(io.StringIO()),
+            # Each revision starts a fresh generator with that revision loaded.
+            with (mock.patch.object(datafix_worlds, 'INITIAL_RECIPE', datafix_worlds.recipe()),
+                  mock.patch.object(datafix_worlds, 'build', lambda name: self.write_world(name, revision)),
+                  contextlib.redirect_stdout(io.StringIO()),
                   datafix_worlds.source('1.11.2') as world):
                 self.assertEqual((world / 'level.dat').read_text(), revision)
+
+    def test_edit_between_worlds_stops_reuse_and_generation_with_old_imports(self):
+        tools = self.synthetic_checkout()
+        with mock.patch.object(datafix_worlds, 'build', lambda name: self.write_world(name, 'original')):
+            with datafix_worlds.source('26.3'):
+                pass
+            (tools / 'datafix_scene.py').write_text('new scene')
+            for name in ('26.3', '26.4'):
+                with self.assertRaisesRegex(ValueError, 'generator changed'), datafix_worlds.source(name):
+                    self.fail('accepted a world with stale imports')
+            self.assertFalse((self.root / 'worlds/26.4').exists())
+
+    def test_edit_during_build_does_not_publish_a_reusable_save(self):
+        scene = self.synthetic_checkout() / 'datafix_scene.py'
+
+        def generate(name):
+            self.write_world(name, 'interrupted')
+            scene.write_text('edited')
+
+        with (mock.patch.object(datafix_worlds, 'build', generate),
+              self.assertRaisesRegex(ValueError, 'generator changed'), datafix_worlds.source('26.3')):
+            self.fail('accepted a world built during an edit')
+        scene.write_text('')
+        with (mock.patch.object(datafix_worlds, 'build', lambda name: self.write_world(name, 'fresh')),
+              contextlib.redirect_stdout(io.StringIO()), datafix_worlds.source('26.3') as world):
+            self.assertEqual((world / 'level.dat').read_text(), 'fresh')
+
+    def test_edit_during_upgrade_cannot_report_success(self):
+        tools = self.synthetic_checkout()
+        with (mock.patch.object(datafix_worlds, 'build', lambda name: self.write_world(name, 'original')),
+              self.assertRaisesRegex(ValueError, 'generator changed'), datafix_worlds.source('26.3')):
+            (tools / 'datafix_scene.py').write_text('edited')
+
+    def test_failed_forced_rebuild_cannot_turn_an_extra_generated_version_into_a_manual_save(self):
+        tools = self.synthetic_checkout()
+        self.write_world('manual', 'supplied')
+        with (mock.patch.object(datafix_worlds, 'build', lambda name: self.write_world(name, 'old')),
+              datafix_worlds.source('1.20.3', generate=True)):
+            pass
+        (tools / 'datafix_scene.py').write_text('edited')
+        with mock.patch.object(datafix_worlds, 'INITIAL_RECIPE', datafix_worlds.recipe()):
+            with (mock.patch.object(datafix_worlds, 'build', side_effect=OSError('download failed')),
+                  self.assertRaisesRegex(OSError, 'download failed'),
+                  datafix_worlds.source('1.20.3', force=True, generate=True)):
+                self.fail('unexpected successful rebuild')
+            with (mock.patch.object(datafix_worlds, 'build', lambda name: self.write_world(name, 'fresh')),
+                  contextlib.redirect_stdout(io.StringIO()), datafix_worlds.source('1.20.3') as world,
+                  datafix_worlds.source('manual') as manual):
+                self.assertEqual((world / 'level.dat').read_text(), 'fresh')
+                self.assertEqual((manual / 'level.dat').read_text(), 'supplied')
 
     def test_legacy_probes_do_not_move_or_filter_the_next_1_12_scene(self):
         scene = datafix_worlds.scene12
@@ -237,6 +292,7 @@ class SourcePublication(unittest.TestCase):
                 (world / 'datafix-source.json').write_text('{}')
 
             with (mock.patch.object(datafix_worlds, 'recipe', return_value=revision),
+                  mock.patch.object(datafix_worlds, 'INITIAL_RECIPE', revision),
                   mock.patch.object(datafix_worlds, 'build', generate),
                   contextlib.redirect_stdout(io.StringIO()), datafix_worlds.source('26.3') as source):
                 self.assertEqual((source / 'level.dat').read_text(), revision)
