@@ -157,6 +157,11 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     fn create_biomes(&self, chunk: &mut dyn ChunkBiomes) {
         let _ = chunk;
     }
+    /// Whether this generator implements the logical/stored coordinate callbacks and can run in a
+    /// level with a registered coordinate topology. Old generators default to refusing such levels.
+    fn supports_topology(&self) -> bool {
+        false
+    }
     /// The vanilla stages the level runs after [`build_terrain`](Self::build_terrain),
     /// asked once, at registration. None by default.
     fn vanilla_stages(&self) -> VanillaStages {

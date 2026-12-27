@@ -72,6 +72,11 @@ impl ProtoSnapshot<'_> {
 pub trait ChunkGenerator: Send + Sync + 'static {
     type Worker: Send + 'static;
     fn worker(&self) -> Self::Worker;
+    /// Whether this generator consumes the level's logical/stored topology callbacks.
+    /// Generators that write directly in stored coordinates must opt out.
+    fn supports_topology(&self) -> bool {
+        false
+    }
     /// The persistent wrapper supplies starts from their owning chunk, in every dimension.
     fn set_saved_starts(
         &self,
@@ -368,9 +373,15 @@ enum Job {
     /// A chunk to read or generate, and the [`Tenure::since`] it is read under.
     Generate(i32, i32, Option<u64>),
     /// A region to decorate, with the final chunks in it (region index and
-    /// the chunk as it is): their slots hold nothing until the worker makes
-    /// their proto chunks.
-    Decorate(i32, i32, Box<[Proto; 9]>, Vec<(usize, Chunk)>),
+    /// the chunk as it is), their stored checkout keys, and the region slots
+    /// holding nothing until the worker makes their proto chunks.
+    Decorate(
+        i32,
+        i32,
+        Box<[Proto; 9]>,
+        Vec<(usize, Chunk)>,
+        [(i32, i32); 9],
+    ),
     /// A proto chunk to finish, its position, and the [`Tenure::since`] it is finished under.
     /// With the flag, another streamer may have finished and saved the chunk since the proto was made: a saved
     /// one is taken instead.
@@ -410,9 +421,16 @@ pub enum Done {
     Generated(Chunk, Option<u64>),
     /// A proto chunk, and whether it was decorated (loaded so from the save).
     Proto(i32, i32, Proto, bool),
-    /// A decorated region, the region indices of its final chunks and what
-    /// decoration wrote into them.
-    Decorated(i32, i32, Box<[Proto; 9]>, Vec<usize>, FinalWrites),
+    /// A decorated region, the region indices of its final chunks, their
+    /// checkout keys, and what decoration wrote into them.
+    Decorated(
+        i32,
+        i32,
+        Box<[Proto; 9]>,
+        Vec<usize>,
+        [(i32, i32); 9],
+        FinalWrites,
+    ),
     Lit(i32, i32, Vec<crate::chunk::Light>, u64),
     /// `Job::LightFour`'s columns and the light of each.
     LitFour([((i32, i32), u64); 4], Box<light_four::LitFour>),
@@ -1403,6 +1421,8 @@ pub struct Streaming {
     /// centre, the band, the extra areas, and the forced chunks.
     queue_basis: forced_ring::Basis,
     finishing: FxHashSet<(i32, i32)>,
+    /// Whether the installed generator understands the level's coordinate topology.
+    supports_topology: bool,
     decorates: bool,
     /// `ChunkGenerator::decorates_beside_final`.
     saves_beside_final: bool,
@@ -2079,7 +2099,7 @@ impl<G: ChunkGenerator> Jobs<G> {
                     Done::Proto(x, z, proto, decorated)
                 }
             },
-            Job::Decorate(x, z, mut region, finals) => {
+            Job::Decorate(x, z, mut region, finals, keys) => {
                 // The final chunks' proto chunks, made here: a
                 // generated proto chunk holding their blocks.
                 for (i, snapshot) in &finals {
@@ -2105,7 +2125,7 @@ impl<G: ChunkGenerator> Jobs<G> {
                     region[*i] = Box::new(());
                 }
                 let finals = finals.into_iter().map(|(i, _)| i).collect();
-                Done::Decorated(x, z, region, finals, writes)
+                Done::Decorated(x, z, region, finals, keys, writes)
             }
             Job::Finish(proto, (x, z), read, shared) => {
                 let saved = shared.then(|| generator.load(x, z)).flatten();
@@ -2370,6 +2390,7 @@ impl Streaming {
             order_area: None,
             queue_basis: Default::default(),
             finishing: Default::default(),
+            supports_topology: generator.supports_topology(),
             decorates: generator.decorates(),
             saves_beside_final: generator.decorates_beside_final(),
             lighting: Default::default(),
@@ -2834,6 +2855,7 @@ impl Streaming {
         z: i32,
         region: [Proto; 9],
         finals: Vec<usize>,
+        keys: [(i32, i32); 9],
         writes: FinalWrites,
         world: &mut World,
     ) {
@@ -2842,17 +2864,11 @@ impl Streaming {
         // (`abort_generation`): its late result must not take it below zero.
         self.decorating = self.decorating.saturating_sub(1);
         for i in &finals {
-            let key = self.stored(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1);
-            self.decorating_finals.remove(&key);
+            self.decorating_finals.remove(&keys[*i]);
         }
-        let (kept, failed) = keep_decorated(region, (x, z), &finals, &*self.generated);
-        // Across an aliased edge a neighbour is its stored chunk.
-        let failed: Vec<(i32, i32)> = failed
-            .into_iter()
-            .map(|(fx, fz)| self.stored(fx, fz))
-            .collect();
-        for ((kx, kz), proto) in kept {
-            let key = self.stored(kx, kz);
+        let (kept, failed) = keep_decorated(region, keys, &finals, &*self.generated);
+        let failed: Vec<(i32, i32)> = failed.into_iter().collect();
+        for (key, proto) in kept {
             self.light_views.remove(&key);
             if world.chunks.contains_key(&key) {
                 continue;
@@ -3151,6 +3167,7 @@ impl Streaming {
             |x, z| !self.owns(x, z),
             &self.decorated,
             &self.protos,
+            &self.alias,
             x,
             z,
         )
@@ -3474,8 +3491,8 @@ impl Streaming {
                     }
                     self.column_settled((x, z), world);
                 }
-                Done::Decorated(x, z, region, finals, writes) => {
-                    self.receive_decorated(x, z, *region, finals, writes, world)
+                Done::Decorated(x, z, region, finals, keys, writes) => {
+                    self.receive_decorated(x, z, *region, finals, keys, writes, world)
                 }
                 Done::Generated(chunk, read) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -3907,7 +3924,9 @@ impl Streaming {
                     // into it as vanilla's features do; the others skip decoration
                     // (worlds saved before proto chunks were saved get here: their
                     // final chunks' neighbours are generated again).
-                    if keys.iter().any(|k| self.decorating_finals.contains(k)) {
+                    if keys.iter().any(|k| self.decorating_finals.contains(k))
+                        || !ready_columns::unique_decoration_keys(&self.alias, x, z)
+                    {
                         continue;
                     }
                     let has_final = keys.iter().any(|k| world.chunks.contains_key(k));
@@ -3941,7 +3960,11 @@ impl Streaming {
                     self.decorating += 1;
                     self.decorating_finals
                         .extend(finals.iter().map(|(i, _)| keys[*i]));
-                    self.submit(Some((x, z)), 1, Job::Decorate(x, z, region, finals));
+                    self.submit(
+                        Some((x, z)),
+                        1,
+                        Job::Decorate(x, z, region, finals, keys),
+                    );
                 }
             }
         }
@@ -4563,8 +4586,8 @@ impl Streaming {
             let done = (self.deferred_for_save())
                 .or_else(|| self.shared.done.recv_timeout(left.min(CRASH_POLL)));
             match done {
-                Some(Done::Decorated(x, z, region, finals, writes)) => {
-                    self.receive_decorated(x, z, *region, finals, writes, world)
+                Some(Done::Decorated(x, z, region, finals, keys, writes)) => {
+                    self.receive_decorated(x, z, *region, finals, keys, writes, world)
                 }
                 Some(Done::Generated(chunk, read)) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -4622,8 +4645,8 @@ impl Streaming {
                 break;
             };
             match done {
-                Done::Decorated(x, z, region, finals, writes) => {
-                    self.receive_decorated(x, z, *region, finals, writes, world)
+                Done::Decorated(x, z, region, finals, keys, writes) => {
+                    self.receive_decorated(x, z, *region, finals, keys, writes, world)
                 }
                 Done::Generated(chunk, read) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -4923,6 +4946,10 @@ impl Streaming {
                 center,
                 reach,
             )
+    }
+
+    pub fn supports_topology(&self) -> bool {
+        self.supports_topology
     }
 
     /// Release every `/forceload`ed chunk (`/forceload remove all`, a game-test
@@ -6045,7 +6072,7 @@ fn forget_pending_sections(
 /// centre is not marked decorated either, and the column is asked for again.
 fn keep_decorated(
     region: [Proto; 9],
-    center: (i32, i32),
+    keys: [(i32, i32); 9],
     finals: &[usize],
     generated: &dyn Fn(&Proto) -> bool,
 ) -> (Vec<((i32, i32), Proto)>, Vec<(i32, i32)>) {
@@ -6057,7 +6084,7 @@ fn keep_decorated(
         if finals.contains(&i) {
             continue;
         }
-        let key = (center.0 + (i % 3) as i32 - 1, center.1 + (i / 3) as i32 - 1);
+        let key = keys[i];
         if generated(&proto) {
             kept.push((key, proto));
         } else {
@@ -8549,6 +8576,7 @@ mod tests {
             |_, _| false,
             &none,
             &empty,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -8560,6 +8588,7 @@ mod tests {
             |_, _| false,
             &none,
             &empty,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -8573,6 +8602,7 @@ mod tests {
             |_, _| false,
             &decorated,
             &protos,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -8584,6 +8614,7 @@ mod tests {
             |_, _| false,
             &decorated,
             &protos,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -8598,6 +8629,7 @@ mod tests {
             |_, _| false,
             &inside,
             &protos,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -9009,7 +9041,10 @@ mod tests {
         let keys = |kept: &[((i32, i32), Proto)]| -> Vec<(i32, i32)> {
             kept.iter().map(|(key, _)| *key).collect()
         };
-        let (kept, failed) = keep_decorated(region(None), (10, -4), &[4], &generated);
+        let region_keys = std::array::from_fn(|i| {
+            (10 + i as i32 % 3 - 1, -4 + i as i32 / 3 - 1)
+        });
+        let (kept, failed) = keep_decorated(region(None), region_keys, &[4], &generated);
         assert!(failed.is_empty());
         assert_eq!(
             keys(&kept),
@@ -9026,7 +9061,7 @@ mod tests {
         );
         // The generation at (11, -3) failed: the whole region reports it, so
         // nothing is decorated, and the failed column is not kept.
-        let (kept, failed) = keep_decorated(region(Some(8)), (10, -4), &[4], &generated);
+        let (kept, failed) = keep_decorated(region(Some(8)), region_keys, &[4], &generated);
         assert_eq!(failed, [(11, -3)]);
         assert_eq!(keys(&kept).len(), 7);
         assert!(!keys(&kept).contains(&(11, -3)));

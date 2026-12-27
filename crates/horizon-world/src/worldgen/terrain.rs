@@ -618,6 +618,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         &self,
         position: ChunkPos,
         map: &dyn Fn(horizon_core::position::BlockPos) -> horizon_core::position::BlockPos,
+        state_map: &dyn Fn(BlockStateId) -> BlockStateId,
     ) -> Result<Self, TerrainError>
     where
         B: Clone,
@@ -647,7 +648,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
                         {
                             continue;
                         }
-                        let state = self.block(source.x, source.y, source.z);
+                        let state = state_map(self.block(source.x, source.y, source.z));
                         out.set_block_raw(target.x, target.y, target.z, state)?;
                     }
                 }
@@ -696,6 +697,48 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
     #[inline]
     pub fn block(&self, x: i32, y: i32, z: i32) -> BlockStateId {
         self.blocks.block(x, y, z)
+    }
+    pub fn air(&self) -> BlockStateId {
+        self.blocks.air
+    }
+    /// Rebuild the frozen generation-stage heightmaps from a block snapshot.
+    /// The live terrain may already contain decoration writes, so this uses a
+    /// separate temporary terrain and copies only the `*_WG` maps back.
+    pub fn replace_generation_heightmaps_from(
+        &mut self,
+        blocks: &[BlockStateId],
+    ) -> Result<(), TerrainError>
+    where
+        B: Clone,
+    {
+        let mut frozen = Self::new(
+            self.position,
+            self.min_y(),
+            self.height(),
+            self.blocks.registry,
+            self.blocks.properties.clone(),
+        )?;
+        let expected = self.height() as usize * 256;
+        if blocks.len() != expected {
+            return Err(TerrainError::InvalidVolume);
+        }
+        for (index, &state) in blocks.iter().enumerate() {
+            let index = index as i32;
+            let x = index & 15;
+            let z = (index >> 4) & 15;
+            let y = self.min_y() + (index >> 8);
+            frozen.set_block_raw(self.position.x * 16 + x, y, self.position.z * 16 + z, state)?;
+        }
+        frozen.prime_heightmaps(&[
+            HeightmapType::WorldSurfaceWg,
+            HeightmapType::OceanFloorWg,
+        ])?;
+        for kind in [HeightmapType::WorldSurfaceWg, HeightmapType::OceanFloorWg] {
+            if self.heightmap(kind).is_some() {
+                self.heightmaps[kind as usize] = frozen.heightmaps[kind as usize].clone();
+            }
+        }
+        Ok(())
     }
     /// The states of the 16-block section starting at block `y` (a multiple
     /// of 16 inside this chunk), in `(y << 8) | (z << 4) | x` order, read in

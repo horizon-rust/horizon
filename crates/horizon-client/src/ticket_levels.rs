@@ -1083,7 +1083,7 @@ impl ChunkTickets {
             visit("player_loading", i32::from(ENTITY_TICKING));
         }
         // Without an alias only the chunk itself names it: the sorted players are searched.
-        let has_player = if alias.has_legacy_alias() {
+        let has_player = if alias.is_some() {
             s.players.iter().any(|&player| on(player))
         } else {
             s.players.binary_search(&chunk).is_ok()

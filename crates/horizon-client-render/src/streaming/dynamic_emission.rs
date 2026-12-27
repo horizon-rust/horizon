@@ -5,6 +5,7 @@ use crate::{
     fast_hash::{FxHashMap, FxHashSet},
     world::World,
 };
+use horizon_core::chunk_alias::LevelAlias;
 
 /// Whether the 3x3 a light job for (x, z) reads is all there: every
 /// neighbour a finished column whose `dynamic_light` cells are asked, or a
@@ -17,12 +18,13 @@ pub(super) fn light_region_ready(
     foreign: impl Fn(i32, i32) -> bool,
     decorated: &FxHashSet<(i32, i32)>,
     protos: &FxHashMap<(i32, i32), Option<Proto>>,
+    alias: &LevelAlias,
     x: i32,
     z: i32,
 ) -> bool {
-    for dz in 0..3 {
-        for dx in 0..3 {
-            let n = (x + dx - 1, z + dz - 1);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let n = alias.stored_neighbor_from_stored(x, z, dx, dz);
             if world.chunks.get(&n).is_some_and(|c| !c.dynamic_pending)
                 || (!world.chunks.contains_key(&n) && foreign(n.0, n.1))
                 || (!in_range(n.0, n.1)
@@ -58,7 +60,16 @@ mod tests {
         let none = FxHashSet::default();
         let protos = FxHashMap::default();
         let ready = |world: &World| {
-            light_region_ready(world, |_, _| true, |_, _| false, &none, &protos, 0, 0)
+            light_region_ready(
+                world,
+                |_, _| true,
+                |_, _| false,
+                &none,
+                &protos,
+                &LevelAlias::default(),
+                0,
+                0,
+            )
         };
         assert!(ready(&world));
         let corner = world.chunks.get_mut(&(1, 1)).unwrap();

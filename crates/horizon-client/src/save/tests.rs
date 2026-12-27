@@ -7,7 +7,54 @@ use std::{
 };
 
 #[test]
-fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
+fn a_saved_dimension_rejects_a_changed_coordinate_mapping() {
+    use super::*;
+    use horizon_core::chunk_alias::{LevelAlias, RepeatX};
+    use std::sync::Arc;
+    let temp = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(temp.path().join("dimension"), LevelShape::OVERWORLD);
+    let first = LevelAlias::new(Some(Arc::new(RepeatX(4))));
+    let changed = LevelAlias::new(Some(Arc::new(RepeatX(64))));
+    save.ensure_mapping_compatible("minecraft:overworld", &first)
+        .unwrap();
+    assert!(
+        save.ensure_mapping_compatible("minecraft:overworld", &changed)
+            .is_err()
+    );
+}
+
+#[test]
+fn an_existing_unmarked_dimension_refuses_first_topology_adoption() {
+    use super::*;
+    use horizon_core::chunk_alias::LevelAlias;
+    use horizon_core::chunk_topology::{ChunkTopology, LevelTopology};
+    use horizon_core::position::ChunkPos;
+    use std::sync::Arc;
+    #[derive(Debug)]
+    struct Identity;
+    impl ChunkTopology for Identity {
+        fn compatibility_key(&self) -> String {
+            "test:identity".to_owned()
+        }
+        fn stored_chunk(&self, pos: ChunkPos) -> ChunkPos {
+            pos
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("dimension");
+    std::fs::create_dir_all(root.join("region")).unwrap();
+    std::fs::write(root.join("region/r.0.0.mca"), []).unwrap();
+    let save = SaveDir::new(root, LevelShape::OVERWORLD);
+    let mapping = LevelAlias::with_topology(
+        None,
+        LevelTopology::new(Some(Arc::new(Identity))),
+    );
+    assert!(save
+        .ensure_mapping_compatible("minecraft:overworld", &mapping)
+        .is_err());
+}
+
+
     use super::*;
     let temp = tempfile::tempdir().unwrap();
     let orphan = temp.path().join("orphan");

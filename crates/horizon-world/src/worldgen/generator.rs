@@ -298,6 +298,10 @@ pub struct ProtoChunk {
     /// Unmodelled root keys retained from a saved proto chunk.
     pub saved_root: horizon_core::nbt::Compound,
     full: bool,
+    /// Pre-decoration terrain states in the current coordinate frame. Topology
+    /// remapping carries this separately so frozen `*_WG` heightmaps do not
+    /// absorb feature writes.
+    generation_blocks: Option<Vec<BlockStateId>>,
 }
 impl ProtoChunk {
     /// Its own heap bytes by part (`horizon-ctl memory`): packed blocks,
@@ -326,10 +330,51 @@ impl ProtoChunk {
         position: ChunkPos,
         map: &dyn Fn(BlockPos) -> BlockPos,
         entity_map: &dyn Fn([f64; 3]) -> [f64; 3],
+        rotation_map: &dyn Fn([f32; 2]) -> [f32; 2],
+        state_map: &dyn Fn(BlockStateId) -> BlockStateId,
     ) -> Result<(), GeneratorError> {
+        let source_position = self.terrain.position();
+        let source_blocks = self.generation_blocks.clone().unwrap_or_else(|| {
+            let min_y = self.terrain.min_y();
+            (0..self.terrain.height())
+                .flat_map(|dy| {
+                    (0..16).flat_map(move |z| {
+                        (0..16).map(move |x| {
+                            self.terrain.block(
+                                source_position.x * 16 + x,
+                                min_y + dy,
+                                source_position.z * 16 + z,
+                            )
+                        })
+                    })
+                })
+                .collect()
+        });
         self.terrain = self
             .terrain
-            .remap(position, map)
+            .remap(position, map, state_map)
+            .map_err(stage("topology"))?;
+        let min_y = self.terrain.min_y();
+        let height = self.terrain.height();
+        let air = self.terrain.air();
+        let mut generation_blocks = vec![air; source_blocks.len()];
+        for (index, state) in source_blocks.into_iter().enumerate() {
+            let index = index as i32;
+            let source = BlockPos::new(
+                source_position.x * 16 + (index & 15),
+                min_y + (index / 256),
+                source_position.z * 16 + ((index / 16) & 15),
+            );
+            let target = map(source);
+            if target.chunk() == position && (min_y..min_y + height).contains(&target.y) {
+                let local = ((target.y - min_y) * 256 + (target.z & 15) * 16 + (target.x & 15))
+                    as usize;
+                generation_blocks[local] = state_map(state);
+            }
+        }
+        self.generation_blocks = Some(generation_blocks.clone());
+        self.terrain
+            .replace_generation_heightmaps_from(&generation_blocks)
             .map_err(stage("topology"))?;
         self.biomes = Arc::new(
             self.biomes
@@ -375,6 +420,32 @@ impl ProtoChunk {
                         }
                     }
                 }
+            }
+            let rotation = entity.get(&"Rotation".into()).and_then(|tag| match tag {
+                horizon_core::nbt::Tag::List(values) if values.len() >= 2 => {
+                    let yaw = match values.first()? {
+                        horizon_core::nbt::Tag::Float(bits) => f32::from_bits(*bits),
+                        horizon_core::nbt::Tag::Double(bits) => f64::from_bits(*bits) as f32,
+                        _ => return None,
+                    };
+                    let pitch = match values.get(1)? {
+                        horizon_core::nbt::Tag::Float(bits) => f32::from_bits(*bits),
+                        horizon_core::nbt::Tag::Double(bits) => f64::from_bits(*bits) as f32,
+                        _ => return None,
+                    };
+                    Some([yaw, pitch])
+                }
+                _ => None,
+            });
+            if let Some(rotation) = rotation {
+                let mapped = rotation_map(rotation);
+                entity.insert(
+                    "Rotation".into(),
+                    horizon_core::nbt::Tag::List(vec![
+                        horizon_core::nbt::Tag::Float(mapped[0].to_bits()),
+                        horizon_core::nbt::Tag::Float(mapped[1].to_bits()),
+                    ]),
+                );
             }
             let block_pos = entity.get(&"block_pos".into()).and_then(|tag| match tag {
                 horizon_core::nbt::Tag::IntArray(values) if values.len() == 3 => {
@@ -1651,6 +1722,7 @@ where
                 entities: Vec::new(),
                 saved_root: Default::default(),
                 full: false,
+                generation_blocks: None,
             });
         }
         let volume = DensityVolume::new(
@@ -1932,6 +2004,7 @@ where
             entities: Vec::new(),
             saved_root: Default::default(),
             full: false,
+            generation_blocks: None,
         })
     }
 }
@@ -4316,7 +4389,9 @@ impl GeneratorWorker {
                     BlockPos::new(x, y, z)
                 };
                 let entity_map = |entity| topology.entity(entity);
-                chunk.remap(pos, &map, &entity_map)?;
+                let rotation_map = |rotation| topology.stored_rotation(rotation);
+                let state_map = |state| BlockStateId(topology.stored_state(state.0));
+                chunk.remap(pos, &map, &entity_map, &rotation_map, &state_map)?;
             }
             Ok(chunk)
         });
@@ -4480,22 +4555,65 @@ impl GeneratorWorker {
             let (x, z) = alias.logical_neighbor(logical_center.x, logical_center.z, dx, dz);
             ChunkPos::new(x, z)
         });
-        let logical_map = |block: BlockPos| {
-            let (x, y, z) = topology.logical_block(block.x, block.y, block.z);
-            BlockPos::new(x, y, z)
-        };
-        let logical_entity = |entity| topology.logical_entity(entity);
-        for (chunk, position) in region.iter_mut().zip(logical_positions) {
-            chunk.remap(position, &logical_map, &logical_entity)?;
+        let logical_maps: [(Box<dyn Fn(BlockPos) -> BlockPos>, Box<dyn Fn([f64; 3]) -> [f64; 3]>, Box<dyn Fn([f32; 2]) -> [f32; 2]>, Box<dyn Fn(BlockStateId) -> BlockStateId>); 9] =
+            std::array::from_fn(|i| {
+                let image = (logical_positions[i].x, logical_positions[i].z);
+                let topology = topology.clone();
+                (
+                    Box::new(move |block| {
+                        let (x, y, z) = topology.logical_block_for(
+                            block.x,
+                            block.y,
+                            block.z,
+                            image,
+                        );
+                        BlockPos::new(x, y, z)
+                    }),
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |entity| topology.logical_entity_for(entity, image))
+                    },
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |rotation| topology.logical_rotation_for(rotation, image))
+                    },
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |state| BlockStateId(topology.logical_state_for(state.0, image)))
+                    },
+                )
+            });
+        for (i, chunk) in region.iter_mut().enumerate() {
+            let (block, entity, rotation, state) = &logical_maps[i];
+            chunk.remap(logical_positions[i], block, entity, rotation, state)?;
         }
         let result = self.pipeline.decorate(&mut self.state, region);
-        let stored_map = |block: BlockPos| {
-            let (x, y, z) = topology.block(block.x, block.y, block.z);
-            BlockPos::new(x, y, z)
-        };
-        let stored_entity = |entity| topology.entity(entity);
-        for (chunk, position) in region.iter_mut().zip(stored_positions) {
-            chunk.remap(position, &stored_map, &stored_entity)?;
+        let stored_maps: [(Box<dyn Fn(BlockPos) -> BlockPos>, Box<dyn Fn([f64; 3]) -> [f64; 3]>, Box<dyn Fn([f32; 2]) -> [f32; 2]>, Box<dyn Fn(BlockStateId) -> BlockStateId>); 9] =
+            std::array::from_fn(|i| {
+                let image = (logical_positions[i].x, logical_positions[i].z);
+                let topology = topology.clone();
+                (
+                    Box::new(move |block| {
+                        let (x, y, z) = topology.block_for(block.x, block.y, block.z, image);
+                        BlockPos::new(x, y, z)
+                    }),
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |entity| topology.stored_entity_for(entity, image))
+                    },
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |rotation| topology.stored_rotation_for(rotation, image))
+                    },
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |state| BlockStateId(topology.stored_state_for(state.0, image)))
+                    },
+                )
+            });
+        for (i, chunk) in region.iter_mut().enumerate() {
+            let (block, entity, rotation, state) = &stored_maps[i];
+            chunk.remap(stored_positions[i], block, entity, rotation, state)?;
         }
         result
     }

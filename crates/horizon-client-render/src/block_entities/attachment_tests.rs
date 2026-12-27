@@ -29,6 +29,47 @@ fn values(index: &Index) -> Vec<i32> {
         .collect()
 }
 
+#[derive(Debug)]
+struct FlipY;
+impl horizon_core::chunk_topology::ChunkTopology for FlipY {
+    fn stored_chunk(&self, pos: horizon_core::position::ChunkPos) -> horizon_core::position::ChunkPos {
+        pos
+    }
+    fn stored_block(&self, pos: horizon_core::position::BlockPos) -> horizon_core::position::BlockPos {
+        horizon_core::position::BlockPos::new(pos.x, 255 - pos.y, pos.z)
+    }
+    fn logical_block(&self, pos: horizon_core::position::BlockPos) -> horizon_core::position::BlockPos {
+        horizon_core::position::BlockPos::new(pos.x, 255 - pos.y, pos.z)
+    }
+}
+
+fn flip_y_alias() -> horizon_core::chunk_alias::LevelAlias {
+    horizon_core::chunk_alias::LevelAlias::with_topology(
+        None,
+        horizon_core::chunk_topology::LevelTopology::new(Some(Arc::new(FlipY))),
+    )
+}
+
+#[test]
+fn topology_restore_generation_keeps_the_logical_attachment_identity() {
+    let mut entities = BlockEntities::default();
+    let index = observe(&mut entities);
+    entities.set_alias(flip_y_alias());
+    let logical = (1, 64, 1);
+    entities.insert(logical, BlockEntity::Chest(vec![]));
+    let generation = entities.generation(&logical).unwrap();
+    let mut saved = Attachments::default();
+    VALUE.set(&mut saved, Holder::Level, 7).unwrap();
+    entities.restore_attachments(logical, saved);
+    assert_eq!(values(&index), [7]);
+
+    entities.restore_generation(logical, generation);
+
+    assert_eq!(entities.generation(&logical), Some(generation));
+    assert!(entities.get(&logical).is_some());
+    assert_eq!(values(&index), [7]);
+}
+
 #[test]
 fn replacement_columns_keep_surviving_ticker_slots_in_order() {
     use crate::{chunk::Chunk, world::World};

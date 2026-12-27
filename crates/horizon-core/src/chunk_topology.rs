@@ -42,6 +42,13 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
     /// The stored chunk that owns logical chunk `pos`.
     fn stored_chunk(&self, pos: ChunkPos) -> ChunkPos;
 
+    /// A stable identifier for the exact mapping implementation and its configuration.
+    ///
+    /// This value is persisted with worlds that use this topology. It must include every
+    /// constructor value that can change coordinate interpretation and change whenever saved
+    /// coordinates would be interpreted differently.
+    fn compatibility_key(&self) -> String;
+
     /// The logical chunk represented by stored chunk `pos`.
     ///
     /// This is the inverse used by world generation. When several logical
@@ -79,6 +86,11 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
         )
     }
 
+    /// The stored block corresponding to logical block `pos` for the requested image.
+    fn stored_block_for(&self, pos: BlockPos, _image: ChunkPos) -> BlockPos {
+        self.stored_block(pos)
+    }
+
     /// The logical block represented by stored block `pos`.
     ///
     /// A topology that rotates or reflects a seam must override both block
@@ -104,6 +116,61 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
     /// Map a stored absolute entity coordinate back to logical space.
     fn logical_entity(&self, pos: [f64; 3]) -> [f64; 3] {
         map_entity(pos, |block| self.logical_block(block))
+    }
+
+    /// The logical block represented by stored block `pos` for the requested image.
+    fn logical_block_for(&self, pos: BlockPos, image: ChunkPos) -> BlockPos {
+        BlockPos::new(
+            image.x.wrapping_shl(4) | (pos.x & 15),
+            pos.y,
+            image.z.wrapping_shl(4) | (pos.z & 15),
+        )
+    }
+
+    /// Map an absolute logical entity coordinate into the requested stored image.
+    fn stored_entity_for(&self, pos: [f64; 3], _image: ChunkPos) -> [f64; 3] {
+        self.stored_entity(pos)
+    }
+
+    /// Map an absolute stored entity coordinate into the requested logical image.
+    fn logical_entity_for(&self, pos: [f64; 3], image: ChunkPos) -> [f64; 3] {
+        map_entity(pos, |block| self.logical_block_for(block, image))
+    }
+
+    /// Transform a block state from logical to stored orientation.
+    fn stored_state(&self, state: u32) -> u32 {
+        state
+    }
+
+    /// Transform a block state from stored to logical orientation.
+    fn logical_state(&self, state: u32) -> u32 {
+        state
+    }
+
+    fn stored_state_for(&self, state: u32, _image: ChunkPos) -> u32 {
+        self.stored_state(state)
+    }
+
+    fn logical_state_for(&self, state: u32, _image: ChunkPos) -> u32 {
+        self.logical_state(state)
+    }
+
+    /// Transform entity yaw and pitch from logical to stored orientation.
+    fn stored_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
+        rotation
+    }
+
+    /// Transform entity yaw and pitch from stored to logical orientation.
+    fn logical_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
+        rotation
+    }
+
+    fn stored_rotation_for(&self, rotation: [f32; 2], _image: ChunkPos) -> [f32; 2] {
+        self.stored_rotation(rotation)
+    }
+
+    fn logical_rotation_for(&self, rotation: [f32; 2], _image: ChunkPos) -> [f32; 2] {
+        self.logical_rotation(rotation)
     }
 
     /// Other logical chunk positions that name `stored` within `reach` chunks.
@@ -148,6 +215,13 @@ impl LevelTopology {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
+    }
+
+    /// A stable identifier for the installed mapping, or an empty string when none is installed.
+    pub fn compatibility_key(&self) -> String {
+        self.0
+            .as_ref()
+            .map_or_else(String::new, |topology| topology.compatibility_key())
     }
 
     /// The stored chunk for a logical chunk.
@@ -217,6 +291,20 @@ impl LevelTopology {
         }
     }
 
+    #[inline]
+    pub fn block_for(&self, x: i32, y: i32, z: i32, image: (i32, i32)) -> (i32, i32, i32) {
+        match &self.0 {
+            Some(topology) => {
+                let pos = topology.stored_block_for(
+                    BlockPos::new(x, y, z),
+                    ChunkPos::new(image.0, image.1),
+                );
+                (pos.x, pos.y, pos.z)
+            }
+            None => (x, y, z),
+        }
+    }
+
     /// The logical block represented by a stored block.
     #[inline(always)]
     pub fn logical_block(&self, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
@@ -227,6 +315,83 @@ impl LevelTopology {
             }
             None => (x, y, z),
         }
+    }
+
+    /// The logical block represented by stored block `pos` for the requested image.
+    #[inline]
+    pub fn logical_block_for(&self, x: i32, y: i32, z: i32, image: (i32, i32)) -> (i32, i32, i32) {
+        match &self.0 {
+            Some(topology) => {
+                let pos = topology.logical_block_for(
+                    BlockPos::new(x, y, z),
+                    ChunkPos::new(image.0, image.1),
+                );
+                (pos.x, pos.y, pos.z)
+            }
+            None => (x, y, z),
+        }
+    }
+
+    #[inline]
+    pub fn logical_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
+        self.0.as_ref().map_or(pos, |topology| {
+            topology.logical_entity_for(pos, ChunkPos::new(image.0, image.1))
+        })
+    }
+
+    #[inline]
+    pub fn stored_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
+        self.0.as_ref().map_or(pos, |topology| {
+            topology.stored_entity_for(pos, ChunkPos::new(image.0, image.1))
+        })
+    }
+
+    #[inline]
+    pub fn stored_state(&self, state: u32) -> u32 {
+        self.0.as_ref().map_or(state, |topology| topology.stored_state(state))
+    }
+
+    #[inline]
+    pub fn logical_state(&self, state: u32) -> u32 {
+        self.0.as_ref().map_or(state, |topology| topology.logical_state(state))
+    }
+
+    #[inline]
+    pub fn stored_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
+        self.0.as_ref().map_or(rotation, |topology| topology.stored_rotation(rotation))
+    }
+
+    #[inline]
+    pub fn logical_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
+        self.0.as_ref().map_or(rotation, |topology| topology.logical_rotation(rotation))
+    }
+
+    #[inline]
+    pub fn stored_state_for(&self, state: u32, image: (i32, i32)) -> u32 {
+        self.0.as_ref().map_or(state, |topology| {
+            topology.stored_state_for(state, ChunkPos::new(image.0, image.1))
+        })
+    }
+
+    #[inline]
+    pub fn logical_state_for(&self, state: u32, image: (i32, i32)) -> u32 {
+        self.0.as_ref().map_or(state, |topology| {
+            topology.logical_state_for(state, ChunkPos::new(image.0, image.1))
+        })
+    }
+
+    #[inline]
+    pub fn stored_rotation_for(&self, rotation: [f32; 2], image: (i32, i32)) -> [f32; 2] {
+        self.0.as_ref().map_or(rotation, |topology| {
+            topology.stored_rotation_for(rotation, ChunkPos::new(image.0, image.1))
+        })
+    }
+
+    #[inline]
+    pub fn logical_rotation_for(&self, rotation: [f32; 2], image: (i32, i32)) -> [f32; 2] {
+        self.0.as_ref().map_or(rotation, |topology| {
+            topology.logical_rotation_for(rotation, ChunkPos::new(image.0, image.1))
+        })
     }
 
     /// Map an absolute entity coordinate across the seam.

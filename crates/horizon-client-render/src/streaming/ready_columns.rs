@@ -5,8 +5,20 @@ use super::{
     World,
 };
 use std::collections::HashSet;
+use horizon_core::chunk_alias::LevelAlias;
 
 type Key = (i32, i32);
+
+fn decoration_keys(alias: &LevelAlias, x: i32, z: i32) -> [Key; 9] {
+    std::array::from_fn(|i| {
+        alias.stored_neighbor_from_stored(x, z, i as i32 % 3 - 1, i as i32 / 3 - 1)
+    })
+}
+
+pub(super) fn unique_decoration_keys(alias: &LevelAlias, x: i32, z: i32) -> bool {
+    let keys = decoration_keys(alias, x, z);
+    (0..keys.len()).all(|i| !keys[..i].contains(&keys[i]))
+}
 
 /// A proto chunk back from a job: the chunks whose 3x3 it is in.
 pub(super) const RETURNED: i32 = 1;
@@ -157,11 +169,11 @@ impl Streaming {
             && !world.chunks.contains_key(&(x, z))
             && !self.finishing.contains(&(x, z))
             && self.owns(x, z)
+            && unique_decoration_keys(ranges.alias, x, z)
             && (-1..=1).all(|dz| {
                 (-1..=1).all(|dx| {
-                    self.decorated
-                        .contains(&world.chunks.canonical((x + dx, z + dz)))
-                        || world.chunks.contains_key(&(x + dx, z + dz))
+                    let key = ranges.alias.stored_neighbor_from_stored(x, z, dx, dz);
+                    self.decorated.contains(&key) || world.chunks.contains_key(&key)
                 })
             })
     }
@@ -196,14 +208,15 @@ impl Streaming {
                     .blocked(x, z, |x, z| wait.waits_for(x, z))
         };
         let misses_a_neighbour = |(x, z): Key| {
-            (-1..=1).any(|dz| {
-                (-1..=1).any(|dx| {
-                    let key = (x + dx, z + dz);
-                    self.decorating_finals.contains(&key)
-                        || !(world.chunks.contains_key(&key)
-                            || matches!(self.protos.get(&key), Some(Some(_))))
+            !unique_decoration_keys(ranges.alias, x, z)
+                || (-1..=1).any(|dz| {
+                    (-1..=1).any(|dx| {
+                        let key = ranges.alias.stored_neighbor_from_stored(x, z, dx, dz);
+                        self.decorating_finals.contains(&key)
+                            || !(world.chunks.contains_key(&key)
+                                || matches!(self.protos.get(&key), Some(Some(_))))
+                    })
                 })
-            })
         };
         !self.decorates
             || present_protos(&self.protos, None).all(|key| {

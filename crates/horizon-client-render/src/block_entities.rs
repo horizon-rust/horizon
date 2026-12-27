@@ -527,7 +527,7 @@ impl BlockEntities {
         while *remaining > 0 {
             *remaining -= 1;
             let (pos, generation) = self.on_load.pop_front()?;
-            if self.generation(&pos) == Some(generation)
+            if self.generation_stored(&pos) == Some(generation)
                 && matches!(self.map.get(&pos), Some(BlockEntity::Mod(_)))
             {
                 return Some((pos, generation));
@@ -544,14 +544,17 @@ impl BlockEntities {
 
     /// Runtime identity, retained while an entity is temporarily taken for its tick.
     pub fn generation(&self, pos: &Pos) -> Option<u64> {
-        let pos = &self.stored(*pos);
+        let pos = self.stored(*pos);
+        self.generation_stored(&pos)
+    }
+    fn generation_stored(&self, pos: &Pos) -> Option<u64> {
         self.generations.get(pos).copied()
     }
     /// Restore the identity captured with an existing entity by a transaction.
     pub fn restore_generation(&mut self, pos: Pos, generation: u64) {
         let pos = self.stored(pos);
         assert!(self.map.contains_key(&pos));
-        if self.generation(&pos) != Some(generation) {
+        if self.generation_stored(&pos) != Some(generation) {
             retire_attachments(
                 &mut self.attachments,
                 self.attachment_observer.as_ref(),
@@ -664,7 +667,10 @@ impl BlockEntities {
     }
     /// Wakes the block entity at `pos` (or the position it aliases), if it sleeps.
     pub fn wake(&mut self, pos: &Pos) {
-        let pos = &self.stored(*pos);
+        let pos = self.stored(*pos);
+        self.wake_stored(&pos);
+    }
+    fn wake_stored(&mut self, pos: &Pos) {
         if self.asleep.remove(pos) {
             self.awake_tickers = None;
             self.wake_epoch = self.wake_epoch.wrapping_add(1);
@@ -682,7 +688,7 @@ impl BlockEntities {
         if let Some(journal) = self.journal.as_mut() {
             journal.record_cancel(*pos, self.borrowed.contains(pos));
         }
-        self.wake(pos);
+        self.wake_stored(pos);
         if let Some(slot) = self.live.remove(pos) {
             self.freed = true;
             self.released.insert(*pos, slot);
@@ -933,8 +939,15 @@ impl BlockEntities {
         data: Option<horizon_mod_runtime::attachments::Attachments>,
     ) {
         let pos = self.stored(pos);
+        self.set_attachments_stored(pos, data);
+    }
+    fn set_attachments_stored(
+        &mut self,
+        pos: Pos,
+        data: Option<horizon_mod_runtime::attachments::Attachments>,
+    ) {
         match data {
-            Some(data) => self.restore_attachments(pos, data),
+            Some(data) => self.restore_attachments_stored(pos, data),
             None => {
                 retire_attachments(
                     &mut self.attachments,
@@ -992,7 +1005,7 @@ impl BlockEntities {
     /// in the same transaction put back.
     pub fn reattach_retired(&mut self, pos: Pos, generation: u64) {
         let pos = self.stored(pos);
-        if self.generation(&pos) != Some(generation) || self.attachments.contains_key(&pos) {
+        if self.generation_stored(&pos) != Some(generation) || self.attachments.contains_key(&pos) {
             return;
         }
         let Some(retiring) = &mut self.retiring else {
@@ -1023,7 +1036,7 @@ impl BlockEntities {
             Some(retiring.swap_remove(at).2)
         });
         match (kept, data) {
-            (Some(mut map), Some(data)) if self.generation(&pos) == generation => {
+            (Some(mut map), Some(data)) if self.generation_stored(&pos) == generation => {
                 map.replace_contents(data);
                 if let Some(current) = self.attachments.insert(pos, map) {
                     // A map the transaction made for the same block entity after it went:
@@ -1040,9 +1053,9 @@ impl BlockEntities {
                     });
                 }
                 drop(map);
-                self.set_attachments(pos, None);
+                self.set_attachments_stored(pos, None);
             }
-            (None, data) => self.set_attachments(pos, data),
+            (None, data) => self.set_attachments_stored(pos, data),
         }
     }
     /// Attachment maps in a loaded chunk, for a save snapshot.
@@ -1072,8 +1085,16 @@ impl BlockEntities {
         }
         grouped
     }
-    /// Restore a loaded block entity's attachment map.
+    /// Restore a loaded block entity's attachment map at a logical position.
     pub fn restore_attachments(
+        &mut self,
+        pos: Pos,
+        data: horizon_mod_runtime::attachments::Attachments,
+    ) {
+        let pos = self.stored(pos);
+        self.restore_attachments_stored(pos, data);
+    }
+    pub(crate) fn restore_attachments_stored(
         &mut self,
         pos: Pos,
         data: horizon_mod_runtime::attachments::Attachments,
@@ -1200,8 +1221,8 @@ impl BlockEntities {
         self.map.revision(&self.stored(*pos))
     }
     pub fn get_mut(&mut self, pos: &Pos) -> Option<&mut BlockEntity> {
-        let pos = &self.stored(*pos);
-        self.wake(pos);
+        let pos = self.stored(*pos);
+        self.wake_stored(&pos);
         let entity = self.map.get_mut(pos)?;
         if matches!(entity, BlockEntity::Sign(_) | BlockEntity::Skull(_)) {
             self.sign_revision.0 = next_sign_revision();
@@ -1240,7 +1261,8 @@ impl BlockEntities {
     /// Wakes the block entity directly below `pos`: a hopper sleeping there
     /// reads the container above it, so a change up here is a change for it.
     pub fn wake_below(&mut self, pos: &Pos) {
-        self.wake(&(pos.0, pos.1 - 1, pos.2));
+        let pos = self.stored(*pos);
+        self.wake_stored(&(pos.0, pos.1 - 1, pos.2));
     }
     /// Wakes the hoppers a block entity at `pos` can reach: the one below reads
     /// it, and one beside may be fed by it (a feeder reads the receiver's
@@ -1248,7 +1270,7 @@ impl BlockEntities {
     /// server's menu with no block is kept at `i32::MIN`, which has no neighbour.
     fn wake_neighbours(&mut self, pos: &Pos) {
         for (dx, dy, dz) in [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
-            self.wake(&(
+            self.wake_stored(&(
                 pos.0.wrapping_add(dx),
                 pos.1.wrapping_add(dy),
                 pos.2.wrapping_add(dz),
@@ -1301,7 +1323,7 @@ impl BlockEntities {
         let new_box = shows_box(&entity);
         self.note_sign_editor(pos, &entity);
         note_listed(&mut self.listed, pos, Some(&entity));
-        self.wake(&pos);
+        self.wake_stored(&pos);
         self.wake_neighbours(&pos);
         index_chunk(&mut self.by_chunk, pos);
         let old = self.map.insert(pos, entity);
@@ -1348,7 +1370,7 @@ impl BlockEntities {
             self.boxes.remove(&pos);
             self.add(pos);
         }
-        self.wake(&pos);
+        self.wake_stored(&pos);
         self.wake_neighbours(&pos);
         index_chunk(&mut self.by_chunk, pos);
         let entity = self.map.get_or_insert_with(pos, make);
@@ -1463,11 +1485,14 @@ impl BlockEntities {
     }
     /// `LevelChunk.removeBlockEntity`: the block entity and its slot.
     pub fn remove(&mut self, pos: &Pos) -> Option<BlockEntity> {
-        let pos = &self.stored(*pos);
+        let pos = self.stored(*pos);
+        self.remove_stored(&pos)
+    }
+    fn remove_stored(&mut self, pos: &Pos) -> Option<BlockEntity> {
         self.out.remove(pos);
         self.retire(*pos);
         self.generations.remove(pos);
-        self.wake(pos);
+        self.wake_stored(pos);
         self.cancel(pos);
         let removed = self.map.remove(pos);
         if matches!(removed, Some(BlockEntity::Sign(_) | BlockEntity::Skull(_))) {
@@ -1484,7 +1509,7 @@ impl BlockEntities {
     /// for `put` to bring it back (a tick working on it).
     pub fn take(&mut self, pos: &Pos) -> Option<(BlockEntityLease, BlockEntity)> {
         let pos = &self.stored(*pos);
-        self.wake(pos);
+        self.wake_stored(pos);
         let entity = self.map.remove(pos)?;
         if matches!(entity, BlockEntity::Sign(_) | BlockEntity::Skull(_)) {
             self.bump_sign_revision();
@@ -1508,7 +1533,7 @@ impl BlockEntities {
         let pos = &self.stored(*pos);
         if lease.pos != *pos
             || self.out.get(pos) != Some(&lease.token)
-            || self.generation(pos) != Some(lease.generation)
+            || self.generation_stored(pos) != Some(lease.generation)
         {
             return false;
         }
@@ -1520,12 +1545,12 @@ impl BlockEntities {
     pub fn put(&mut self, lease: BlockEntityLease, entity: BlockEntity) -> bool {
         let pos = lease.pos;
         if self.out.get(&pos) != Some(&lease.token)
-            || self.generation(&pos) != Some(lease.generation)
+            || self.generation_stored(&pos) != Some(lease.generation)
         {
             return false;
         }
         self.out.remove(&pos);
-        self.wake(&pos);
+        self.wake_stored(&pos);
         if matches!(entity, BlockEntity::Mod(_)) {
             self.mods.entry(chunk_of(pos)).or_default().insert(pos);
         }
@@ -1547,7 +1572,7 @@ impl BlockEntities {
         let mut out = std::mem::take(&mut self.out);
         out.retain(|pos, _| {
             if gone(pos) {
-                self.remove(pos);
+                self.remove_stored(pos);
                 false
             } else {
                 true
@@ -1678,7 +1703,7 @@ impl BlockEntities {
             forget_listed(&mut self.listed, p);
             unindex_chunk(&mut self.by_chunk, p);
             self.sign_editors.remove(p);
-            self.wake(p);
+            self.wake_stored(p);
         }
         if removed_text {
             self.bump_sign_revision();
@@ -1752,7 +1777,7 @@ impl BlockEntities {
                 &p,
             );
             self.new_generation(p);
-            self.wake(&p);
+            self.wake_stored(&p);
             let new_is_mod = matches!(e, BlockEntity::Mod(_));
             let new_has_text = matches!(e, BlockEntity::Sign(_) | BlockEntity::Skull(_));
             self.note_box(p, Some(&e));
@@ -1791,7 +1816,7 @@ impl BlockEntities {
     /// The stored-coordinate form of [`Self::state_changed`], for a world write
     /// that already applied its level mapping.
     pub(crate) fn state_changed_stored(&mut self, pos: Pos, old: u32, new: u32) {
-        self.wake(&pos);
+        self.wake_stored(&pos);
         self.wake_neighbours(&pos);
         if self.states.is_empty() || !self.map.contains_key(&pos) {
             return;

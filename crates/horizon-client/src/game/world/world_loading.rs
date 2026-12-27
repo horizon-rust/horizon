@@ -1265,6 +1265,7 @@ fn mod_terrain(
     biomes: &horizon_client::biome::Biomes,
     dim: Dim,
     shape: horizon_client::chunk::LevelShape,
+    alias: &horizon_core::chunk_alias::LevelAlias,
     seed: i64,
     structures: bool,
     runtime_stem: Option<&serde_json::Value>,
@@ -1309,6 +1310,12 @@ fn mod_terrain(
         .and_then(|id| horizon_core::identifier::Identifier::parse(id).ok())
         .and_then(|id| generators.get_key_value(&id))?;
     let generator_id = generator_id.clone();
+    if alias.has_topology() && !generator.supports_topology() {
+        return Some(Err(format!(
+            "{}: generator {generator_id} does not support coordinate topology",
+            dim.id()
+        )));
+    }
     if generator.vanilla_stages().any() || generator.declines_chunks() {
         let staged = VanillaTerrain::for_mod(
             terrain_resources,
@@ -1681,6 +1688,7 @@ pub(super) fn make_streaming(
         &biomes,
         dim,
         shape,
+        alias,
         seed,
         automatic_structures,
         match runtime {
@@ -1692,16 +1700,19 @@ pub(super) fn make_streaming(
     .transpose()?
     {
         let streaming = match level {
-            ModLevel::Terrain(inner) => Streaming::new(
-                Arc::new(Persistent {
-                    inner: Arc::new(inner),
-                    save: save.clone(),
-                    registry: pack.assets.clone(),
-                    biomes: biomes.clone(),
-                }),
-                pack.context_with(biomes.clone()),
-                res.threads(),
-            ),
+            ModLevel::Terrain(inner) => {
+                inner.set_alias(alias.clone());
+                Streaming::new(
+                    Arc::new(Persistent {
+                        inner: Arc::new(inner),
+                        save: save.clone(),
+                        registry: pack.assets.clone(),
+                        biomes: biomes.clone(),
+                    }),
+                    pack.context_with(biomes.clone()),
+                    res.threads(),
+                )
+            }
             ModLevel::Staged(mut inner) => {
                 configure_seeds(&inner)?;
                 inner.add_mod_signs(res.facts());
@@ -1833,6 +1844,11 @@ pub(super) fn make_streaming(
     };
     // The forced chunks below are kept by stored chunk.
     streaming.set_alias(alias.clone());
+    // A topology is usable only when the selected generator explicitly consumes logical/stored
+    // callbacks; built-in flat/debug/test generators remain stored-coordinate generators.
+    if alias.has_topology() && !streaming_supports_topology(&streaming) {
+        return Err("the selected chunk generator does not support coordinate topology".into());
+    }
     let slot_of = |id: &str| mod_api::TicketController::from_id(id).map(|c| c.slot());
     streaming.load_forced(
         save.load_forced_chunks(),
@@ -1872,7 +1888,6 @@ pub(super) fn make_streaming(
     Ok((streaming, save, locator, generator_type))
 }
 
-/// Level `level`'s (sky light, Nether shading), from its own dimension type, a data pack's
 /// included: `ChunkMap.<init>` gives the level a sky light engine when `DimensionType.hasSkyLight`
 /// (which `shape` holds, as the chunk encoder and the save read it), and
 /// `ClientLevel.cardinalLighting` shades by `DimensionType.cardinalLightType`.
@@ -2449,6 +2464,7 @@ mod tests {
                 &biomes,
                 dim,
                 shape,
+                &horizon_core::chunk_alias::LevelAlias::NONE,
                 0,
                 true,
                 None,

@@ -74,6 +74,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           OUTCOME: ${{ steps.judge.outcome }}
           BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || '' }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           if [ "$BRANCH" != "l10n/crowdin" ]; then
             conclusion=success
@@ -89,4 +90,4 @@ jobs:
             --arg summary "$summary" \
             '{name: $name, head_sha: $sha, status: "completed", conclusion: $conclusion,
               output: {title: "l10n (changed paths)", summary: $summary}}' |
-            gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" --input -
+            gh api -X POST "repos/$REPOSITORY/check-runs" --input -

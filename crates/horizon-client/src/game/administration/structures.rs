@@ -135,10 +135,16 @@ pub(super) fn reaching(
     // Several references can name starts of one chunk (a village and its
     // outpost piece in the same chunk): resolve that chunk once per call.
     let mut resolved: Option<((i32, i32), Vec<Arc<StructureStart>>)> = None;
-    // `pos` as stored, and where its aliases meet the stored chunks (none without an alias).
-    let (x, y, z) = alias.block3(pos[0], pos[1], pos[2]);
-    let pos = [x, y, z];
+    // Structure starts are generated in their logical frame. A topology query
+    // must be inverse-mapped into that frame before box and piece checks.
+    let query = if alias.has_topology() {
+        alias.logical_block_for3(pos[0], pos[1], pos[2], (chunk.x, chunk.z))
+    } else {
+        alias.block3(pos[0], pos[1], pos[2])
+    };
+    let pos = [query.0, query.1, query.2];
     let mut images = Vec::new();
+    let (x, _, z) = alias.block3(pos[0], pos[1], pos[2]);
     alias.aliases_near(x >> 4, z >> 4, 8, |(cx, cz)| {
         images.push([x + (cx - (x >> 4)) * 16, pos[1], z + (cz - (z >> 4)) * 16]);
     });

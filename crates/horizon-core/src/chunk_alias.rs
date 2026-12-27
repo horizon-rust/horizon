@@ -14,6 +14,9 @@ use std::sync::Arc;
 
 /// Which stored chunk each chunk position of a level names.
 pub trait ChunkAlias: std::fmt::Debug + Send + Sync {
+    /// A stable identifier for this alias implementation and its configuration.
+    /// Implementors whose mapping depends on constructor data must include that data.
+    fn compatibility_key(&self) -> String;
     /// The stored chunk that chunk (`cx`, `cz`) names: itself, when it is stored. Pure, stored
     /// chunks name themselves (`stored(stored(c)) == stored(c)`), and the neighbourhood moves
     /// along: `stored(c + d) == stored(stored(c) + d)` for every offset `d`. One chunk mapped
@@ -101,6 +104,17 @@ impl LevelAlias {
         aliases_same && self.topology.same(&other.topology)
     }
 
+    /// A stable identifier for the complete mapping, including legacy aliases.
+    pub fn compatibility_key(&self) -> String {
+        if self.topology.is_some() {
+            format!("topology:{}", self.topology.compatibility_key())
+        } else if let Some(alias) = &self.alias {
+            format!("alias:{}", alias.compatibility_key())
+        } else {
+            String::new()
+        }
+    }
+
     /// The stored chunk (`cx`, `cz`) names.
     #[inline(always)]
     pub fn chunk(&self, cx: i32, cz: i32) -> (i32, i32) {
@@ -119,7 +133,7 @@ impl LevelAlias {
     /// The stored chunk reached by moving `dx`, `dz` logical chunks from (`cx`, `cz`).
     #[inline(always)]
     pub fn neighbor(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
-        self.chunk(cx.wrapping_add(dx), cz.wrapping_add(dz))
+        self.stored_neighbor(cx, cz, dx, dz)
     }
 
     /// The stored chunk reached by moving a logical chunk step from (`cx`, `cz`).
@@ -242,6 +256,49 @@ impl LevelAlias {
         }
     }
 
+    /// The stored block for a logical block in a requested logical image.
+    #[inline]
+    pub fn stored_block_for3(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        image: (i32, i32),
+    ) -> (i32, i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.block_for(x, y, z, image);
+        }
+        self.block3(x, y, z)
+    }
+
+    /// The logical block represented by a stored block in a requested logical image.
+    #[inline]
+    pub fn logical_block_for3(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        image: (i32, i32),
+    ) -> (i32, i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.logical_block_for(x, y, z, image);
+        }
+        self.logical_block3(x, y, z)
+    }
+
+    /// Map an absolute logical entity coordinate to a requested stored image.
+    #[inline]
+    pub fn stored_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
+        self.topology
+            .stored_entity_for(pos, image)
+    }
+
+    /// The logical entity position represented by stored `pos` in an image.
+    #[inline]
+    pub fn logical_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
+        self.topology.logical_entity_for(pos, image)
+    }
+
     /// The stored block column (`x`, `z`) names, retaining the old alias API.
     #[inline(always)]
     pub fn block(&self, x: i32, z: i32) -> (i32, i32) {
@@ -256,6 +313,10 @@ impl LevelAlias {
 pub struct RepeatX(pub i32);
 
 impl ChunkAlias for RepeatX {
+    fn compatibility_key(&self) -> String {
+        format!("{}:{}", std::any::type_name::<Self>(), self.0)
+    }
+
     fn stored(&self, cx: i32, cz: i32) -> [i32; 2] {
         [cx.rem_euclid(self.0), cz]
     }
@@ -314,6 +375,9 @@ mod tests {
         #[derive(Debug)]
         struct Shift;
         impl ChunkAlias for Shift {
+            fn compatibility_key(&self) -> String {
+                "test:shift".to_owned()
+            }
             fn stored(&self, cx: i32, cz: i32) -> [i32; 2] {
                 [cx.wrapping_add(1), cz]
             }

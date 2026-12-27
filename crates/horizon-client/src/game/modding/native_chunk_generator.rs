@@ -32,6 +32,9 @@ impl ModChunkGenerator for Adapter {
         self.generator
             .create_biomes(&mut ConvertingBiomes { inner: chunk });
     }
+    fn supports_topology(&self) -> bool {
+        self.generator.supports_topology()
+    }
     fn vanilla_stages(&self) -> VanillaStages {
         self.stages
     }

@@ -7,7 +7,7 @@ use crate::{
     chunk::{Chunk, LevelShape},
     streaming::ChunkGenerator,
 };
-use horizon_core::{identifier::Identifier, nbt::Compound, position::ChunkPos};
+use horizon_core::{identifier::Identifier, nbt::{Compound, Tag}, position::ChunkPos};
 use horizon_world::{
     registry::{BlockRegistry, BlockStateId},
     worldgen::{
@@ -30,6 +30,7 @@ pub struct ModTerrain {
     biome_ids: HashMap<String, u16>,
     level: Box<str>,
     seed: i64,
+    alias: std::sync::OnceLock<horizon_core::chunk_alias::LevelAlias>,
 }
 
 /// Where a level's chunks get their biomes.
@@ -87,12 +88,21 @@ impl ModTerrain {
             biome_ids,
             level: level.into(),
             seed,
+            alias: std::sync::OnceLock::new(),
         }))
     }
 
     /// The registered identifier of the mod generator that built this terrain.
     pub fn generator_type(&self) -> &Identifier {
         &self.generator_type
+    }
+
+    pub fn set_alias(&self, alias: horizon_core::chunk_alias::LevelAlias) {
+        let _ = self.alias.set(alias);
+    }
+
+    fn alias(&self) -> horizon_core::chunk_alias::LevelAlias {
+        self.alias.get().cloned().unwrap_or_default()
     }
 }
 
@@ -109,10 +119,20 @@ impl ChunkBiomes for FillingBiomes<'_> {
         self.pos
     }
     fn logical_pos(&self) -> ChunkPos {
-        self.pos
+        let alias = self.terrain.alias();
+        let (x, z) = alias.logical_chunk(self.pos.x, self.pos.z);
+        ChunkPos::new(x, z)
     }
     fn stored_pos(&self) -> ChunkPos {
         self.pos
+    }
+    fn stored_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        let (x, y, z) = self.terrain.alias().block3(x, y, z);
+        [x, y, z]
+    }
+    fn logical_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        let (x, y, z) = self.terrain.alias().logical_block3(x, y, z);
+        [x, y, z]
     }
     fn level(&self) -> &str {
         &self.terrain.level
@@ -132,12 +152,12 @@ impl ChunkBiomes for FillingBiomes<'_> {
         }
         let min_section_y = self.terrain.shape.min_y >> 4;
         let section_count = self.terrain.shape.section_count() as i32;
-        let first = min_section_y - (self.chunk.min_y() >> 4);
         for section_idx in 0..section_count {
             let section_y = min_section_y + section_idx;
             let mut cells = [0u16; 64];
+            let logical = self.logical_pos();
             if let Err(error) = horizon_world::worldgen::biome_chunk::fill_section(
-                self.pos,
+                logical,
                 section_y,
                 &mut cells,
                 |quart| {
@@ -156,8 +176,18 @@ impl ChunkBiomes for FillingBiomes<'_> {
                 for dz in 0..4 {
                     for dx in 0..4 {
                         let id = cells[((dy << 4) | (dz << 2) | dx) as usize];
-                        self.chunk
-                            .set_biome_cell(dx, (first + section_idx) * 4 + dy, dz, id);
+                        let logical = [
+                            logical.x * 4 + dx * 4 + 2,
+                            section_y * 16 + dy * 4 + 2,
+                            logical.z * 4 + dz * 4 + 2,
+                        ];
+                        let [x, y, z] = self.stored_block(logical);
+                        self.chunk.set_biome_cell(
+                            (x >> 2) & 3,
+                            (y - self.chunk.min_y()) >> 2,
+                            (z >> 2) & 3,
+                            id,
+                        );
                     }
                 }
             }
@@ -177,8 +207,21 @@ impl ChunkAccess for Filling<'_> {
     fn registry(&self) -> &'static BlockRegistry {
         self.terrain.registry
     }
-    fn pos(&self) -> ChunkPos {
+    fn logical_pos(&self) -> ChunkPos {
+        let alias = self.terrain.alias();
+        let (x, z) = alias.logical_chunk(self.pos.x, self.pos.z);
+        ChunkPos::new(x, z)
+    }
+    fn stored_pos(&self) -> ChunkPos {
         self.pos
+    }
+    fn stored_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        let (x, y, z) = self.terrain.alias().block3(x, y, z);
+        [x, y, z]
+    }
+    fn logical_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        let (x, y, z) = self.terrain.alias().logical_block3(x, y, z);
+        [x, y, z]
     }
     fn level(&self) -> &str {
         &self.terrain.level
@@ -199,18 +242,39 @@ impl ChunkAccess for Filling<'_> {
         block_state(self.terrain.registry, name, properties)
     }
     fn set_block(&mut self, [x, y, z]: [i32; 3], state: BlockStateId) -> bool {
-        let inside = x >> 4 == self.pos.x
-            && z >> 4 == self.pos.z
+        let pos = self.logical_pos();
+        let inside = x >> 4 == pos.x
+            && z >> 4 == pos.z
             && (self.min_y()..self.min_y() + self.height()).contains(&y);
         if inside {
+            let [x, y, z] = self.stored_block([x, y, z]);
             self.chunk.set(x & 15, y, z & 15, state.0);
         }
         inside
     }
     fn set_block_entity_nbt(&mut self, nbt: Compound) {
+        let mut nbt = nbt;
+        let logical = [
+            match nbt.get(&"x".into()) {
+                Some(Tag::Int(value)) => *value,
+                _ => return,
+            },
+            match nbt.get(&"y".into()) {
+                Some(Tag::Int(value)) => *value,
+                _ => return,
+            },
+            match nbt.get(&"z".into()) {
+                Some(Tag::Int(value)) => *value,
+                _ => return,
+            },
+        ];
+        let [x, y, z] = self.stored_block(logical);
+        nbt.insert("x".into(), Tag::Int(x));
+        nbt.insert("y".into(), Tag::Int(y));
+        nbt.insert("z".into(), Tag::Int(z));
         write_pending(
             self.block_entities,
-            self.pos,
+            self.stored_pos(),
             self.terrain.shape.min_y,
             self.terrain.shape.height,
             nbt,
@@ -230,55 +294,75 @@ enum ModProto {
 
 impl ChunkGenerator for ModTerrain {
     type Worker = ();
+    fn supports_topology(&self) -> bool {
+        true
+    }
     fn worker(&self) {}
     fn proto(&self, _: &mut (), cx: i32, cz: i32) -> crate::streaming::Proto {
-        let pos = ChunkPos::new(cx, cz);
+        let stored = ChunkPos::new(cx, cz);
+        let alias = self.alias();
+        let (lx, lz) = alias.logical_chunk(cx, cz);
+        let pos = ChunkPos::new(lx, lz);
         let mut chunk = Chunk::with_layout(cx, cz, self.shape.column());
         match &self.biomes {
             Biomes::Fixed(biome) => {
-                for s in &mut chunk.sections {
-                    Arc::make_mut(s).biomes = horizon_core::paletted::PalettedContainer::new(
-                        crate::chunk::BLOCK_BIOME_STRATEGY,
-                        u32::from(*biome),
-                    );
+                for section_y in 0..chunk.sections.len() as i32 {
+                    for qy in 0..4 {
+                        for qz in 0..4 {
+                            for qx in 0..4 {
+                                let logical = [
+                                    pos.x * 4 + qx,
+                                    (chunk.min_y() >> 2) + section_y * 4 + qy,
+                                    pos.z * 4 + qz,
+                                ];
+                                let (x, y, z) = alias.block3(
+                                    logical[0] * 4 + 2,
+                                    logical[1] * 4 + 2,
+                                    logical[2] * 4 + 2,
+                                );
+                                chunk.set_biome_cell(
+                                    (x >> 2) & 3,
+                                    (y - chunk.min_y()) >> 2,
+                                    (z >> 2) & 3,
+                                    *biome,
+                                );
+                            }
+                        }
+                    }
                 }
             }
-            // ChunkAccess.fillBiomesFromNoise: every quart cell of every section.
             Biomes::Registered(source) => {
                 let baked = horizon_world::worldgen::biome_chunk::bake_block_biomes(
-                    ChunkPos::new(cx, cz),
+                    pos,
                     self.shape.min_y,
                     self.shape.height,
                     horizon_core::biome::obfuscate_seed(self.seed),
                     |quart| *source.noise_biome(quart),
                 )
                 .expect("valid mod dimension bounds");
-                for (si, section) in chunk.sections.iter_mut().enumerate() {
-                    if let Some(id) = baked.uniform_section(si) {
-                        Arc::make_mut(section).biomes =
-                            horizon_core::paletted::PalettedContainer::new(
-                                crate::chunk::BLOCK_BIOME_STRATEGY,
-                                u32::from(*id),
+                for y in self.shape.min_y..self.shape.min_y + self.shape.height {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let source = [pos.x * 16 + x, y, pos.z * 16 + z];
+                            let target = alias.block3(source[0], source[1], source[2]);
+                            if (target.1 - chunk.min_y()) >> 4 >= chunk.sections.len() as i32 {
+                                continue;
+                            }
+                            chunk.set_biome_block(
+                                target.0,
+                                target.1,
+                                target.2,
+                                *baked.biome(source),
                             );
-                        continue;
+                        }
                     }
-                    let baked_section = baked.section(si).expect("valid mod dimension section");
-                    let mut values = [0u32; 4096];
-                    for (value, id) in values.iter_mut().zip(baked_section) {
-                        *value = u32::from(*id);
-                    }
-                    Arc::make_mut(section).biomes =
-                        horizon_core::paletted::PalettedContainer::from_values(
-                            crate::chunk::BLOCK_BIOME_STRATEGY,
-                            &values,
-                        );
                 }
             }
         }
         let mut biomes = FillingBiomes {
             chunk: &mut chunk,
             terrain: self,
-            pos,
+            pos: stored,
             error: None,
         };
         self.generator.create_biomes(&mut biomes);
@@ -295,7 +379,7 @@ impl ChunkGenerator for ModTerrain {
             chunk: &mut chunk,
             block_entities: &mut pending_block_entities,
             terrain: self,
-            pos,
+            pos: stored,
         });
         if !pending_block_entities.is_empty() {
             let mut extras = chunk
@@ -325,8 +409,6 @@ impl ChunkGenerator for ModTerrain {
     fn generated(&self, proto: &crate::streaming::Proto) -> bool {
         matches!(proto.downcast_ref::<ModProto>(), Some(ModProto::Ready(_)))
     }
-    /// A generated proto is already its finished column. Without a view, a column lit against it
-    /// submits another `LightView` job on every update.
     fn light_view(&self, proto: &crate::streaming::Proto) -> Option<Chunk> {
         match proto.downcast_ref::<ModProto>() {
             Some(ModProto::Ready(chunk)) => Some(chunk.clone()),

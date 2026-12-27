@@ -383,7 +383,7 @@ impl World {
         if let Some(extras) = &chunk.saved {
             for (pos, attachments) in &extras.block_entity_attachments {
                 self.block_entities
-                    .restore_attachments(*pos, attachments.clone());
+                    .restore_attachments_stored(*pos, attachments.clone());
             }
         }
     }
@@ -976,19 +976,14 @@ impl World {
             let record_immediate = self.player_edit_depth > 0;
             for dz in -1..=1 {
                 for dx in -1..=1 {
-                    let (x, y, z) = alias.block3(x + dx, y, z + dz);
-                    let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) else {
+                    let (nx, nz) = alias.stored_neighbor(x >> 4, z >> 4, dx, dz);
+                    let Some(chunk) = self.chunks.get_chunk(nx, nz) else {
                         continue;
                     };
-                    if chunk.section_index(y).is_none() {
-                        continue;
-                    }
                     let mask = SectionMask::below(chunk.sections.len());
-                    self.dirty_sections
-                        .insert_column_mask((x >> 4, z >> 4), mask);
+                    self.dirty_sections.insert_column_mask((nx, nz), mask);
                     if record_immediate {
-                        self.immediate_sections
-                            .insert_column_mask((x >> 4, z >> 4), mask);
+                        self.immediate_sections.insert_column_mask((nx, nz), mask);
                     }
                 }
             }
@@ -1204,6 +1199,14 @@ impl World {
     #[inline]
     pub fn world_surface(&self, x: i32, z: i32, air: impl Fn(BlockStateId) -> bool) -> i32 {
         let bottom = self.layout().min_y();
+        if self.chunks.alias().has_topology() {
+            for y in (bottom..self.layout().max_y()).rev() {
+                if !air(self.block(x, y, z)) {
+                    return y + 1;
+                }
+            }
+            return bottom;
+        }
         let (x, _, z) = self.chunks.alias().block3(x, 0, z);
         self.chunks
             .get_chunk(x >> 4, z >> 4)
@@ -1217,6 +1220,14 @@ impl World {
     #[inline]
     pub fn motion_blocking(&self, x: i32, z: i32, blocks: impl Fn(BlockStateId) -> bool) -> i32 {
         let bottom = self.layout().min_y();
+        if self.chunks.alias().has_topology() {
+            for y in (bottom..self.layout().max_y()).rev() {
+                if blocks(self.block(x, y, z)) {
+                    return y + 1;
+                }
+            }
+            return bottom;
+        }
         let (x, _, z) = self.chunks.alias().block3(x, 0, z);
         self.chunks
             .get_chunk(x >> 4, z >> 4)
@@ -1310,6 +1321,9 @@ impl World {
     /// reaches more than [`RegionStamp::MOST`] sections. Equal stamps mean the same containers
     /// with the same entries, so every read of the box answers as it did.
     pub fn region_stamp(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<RegionStamp> {
+        if self.chunks.alias().has_topology() {
+            return None;
+        }
         let mut stamp = RegionStamp {
             n: 0,
             items: [(0, 0, 0, 0, 0); RegionStamp::MOST],
@@ -1342,6 +1356,9 @@ impl World {
         hi: [i32; 3],
         mut visit: impl FnMut(Option<(u64, u32)>) -> bool,
     ) -> bool {
+        if self.chunks.alias().has_topology() {
+            return false;
+        }
         for cx in lo[0] >> 4..=hi[0] >> 4 {
             for cz in lo[2] >> 4..=hi[2] >> 4 {
                 let chunk = self.chunks.get_chunk(cx, cz);
@@ -1367,6 +1384,9 @@ impl World {
         hi: [i32; 3],
         mut matches: impl FnMut(BlockStateId) -> bool,
     ) -> bool {
+        if self.chunks.alias().has_topology() {
+            return true;
+        }
         let layout = self.layout();
         let (bottom, top) = (layout.min_y(), layout.max_y() - 1);
         // Heights outside the sections read as state 0.
@@ -1406,6 +1426,9 @@ impl World {
         mut section: impl FnMut(&horizon_core::paletted::PalettedContainer) -> u16,
         mut state: impl FnMut(BlockStateId) -> u16,
     ) -> u16 {
+        if self.chunks.alias().has_topology() {
+            return u16::MAX;
+        }
         let layout = self.layout();
         let (bottom, top) = (layout.min_y(), layout.max_y() - 1);
         let mut bits = 0;

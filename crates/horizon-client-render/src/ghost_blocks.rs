@@ -495,7 +495,7 @@ impl World {
         if self.ghosts.is_empty() {
             return None;
         }
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         self.ghosts.at([x, y, z])
     }
 
@@ -521,7 +521,7 @@ impl World {
             state,
             opened: (through < dampening(server)).then_some(through),
         };
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         self.put_ghost([x, y, z], Some(ghost));
         true
     }
@@ -531,7 +531,7 @@ impl World {
         if self.ghosts.is_empty() {
             return false;
         }
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         self.put_ghost([x, y, z], None)
     }
 

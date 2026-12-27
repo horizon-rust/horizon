@@ -94,7 +94,9 @@ impl dyn Registrar + '_ {
         self.add_chunk_topology(name, Arc::new(topology));
     }
     /// Bind a topology registered by `register_chunk_topology` to a dimension.
-    /// The dimension must be registered by this mod in the same registration pass.
+    /// A vanilla dimension such as `minecraft:overworld` may be bound directly;
+    /// a non-vanilla dimension must have been registered by this mod in the same
+    /// registration pass.
     pub fn bind_dimension_topology(&mut self, dimension: &str, topology: &str) {
         self.bind_topology(dimension, topology);
     }
@@ -199,7 +201,9 @@ pub trait DimensionsRegistrar {
         let _ = topology;
         panic!("chunk topology {name:?}: a wasm mod cannot register a chunk topology");
     }
-    /// Bind a registered topology to a registered dimension.
+    /// Bind a registered topology to a dimension. Vanilla dimensions such as
+    /// `minecraft:overworld` can be bound directly; a non-vanilla dimension must
+    /// have been registered by this mod in the same registration pass.
     fn bind_topology(&mut self, dimension: &str, topology: &str);
     /// Let generator `generator` own the vanilla level `level`; mods reach it through
     /// `replace_level_generator`.

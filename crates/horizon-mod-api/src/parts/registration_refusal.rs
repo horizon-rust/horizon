@@ -75,6 +75,8 @@ impl PartRegistrar {
             dimensions,
             preset_spawn_centers,
             chunk_generators,
+            chunk_topologies,
+            dimension_topologies,
             level_generators,
             biome_sources,
             biome_mapper_types,
