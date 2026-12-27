@@ -11881,6 +11881,7 @@ impl Game<'_> {
                         self.shader_overlay_frame = false;
                         self.export.is_some() && self.export_draw()
                     } else if self.skips_render(framerate_limit.value) {
+                        self.slowdown.mod_skipped();
                         false
                     } else {
                         self.render_and_flip(elapsed)?
@@ -11916,20 +11917,16 @@ impl Game<'_> {
                         .profiler
                         .frame(self.debug, now.elapsed(), &frame_spans);
                     let mut perf_times = None;
-                    let settled =
-                        self.screen == Screen::Playing && !self.streaming.terrain_loading();
-                    let playing = context.is_some_and(|c| {
-                        frame_autotune::playing(
-                            c,
-                            self.screen_over_playing()
-                                || self.remote_screen_up()
-                                || self.view_arriving
-                                || !settled
-                                || self.integrated_starting.is_some()
-                                || self.pending_entry.is_some()
-                                || self.pack_reload.is_some(),
-                        )
-                    });
+                    let (settled, playing) = frame_autotune::frame_activity(
+                        context,
+                        self.screen,
+                        || self.streaming.terrain_loading(),
+                        self.screen_over_playing()
+                            || self.remote_screen_up()
+                            || self.integrated_starting.is_some()
+                            || self.pending_entry.is_some()
+                            || self.pack_reload.is_some(),
+                    );
                     let refresh = self.renderer.as_ref().filter(|_| playing).and_then(|r| {
                         frame_autotune::synced_refresh(r.config.present_mode, || {
                             self.debug_refresh_rate()

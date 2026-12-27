@@ -85,8 +85,22 @@ pub(super) fn apply_world_post(r: &mut Renderer, g: &Graphics, scale: u32) {
     );
 }
 
+/// Automatic settings need a settled scene. The slowdown watch counts frames that
+/// load terrain too: in flight some terrain is always loading.
+pub(super) fn frame_activity(
+    context: Option<FrameContext>,
+    screen: super::Screen,
+    terrain_loading: impl FnOnce() -> bool,
+    loading_or_overlay: bool,
+) -> (bool, bool) {
+    let in_game = screen == super::Screen::Playing;
+    let settled = in_game && !terrain_loading();
+    let active = in_game && context.is_some_and(|c| playing(c, loading_or_overlay));
+    (settled, active)
+}
+
 /// Background windows, idle players and screens can all change the frame rate.
-pub(super) fn playing(c: FrameContext, loading_or_overlay: bool) -> bool {
+fn playing(c: FrameContext, loading_or_overlay: bool) -> bool {
     c.has_level
         && !c.has_screen
         && !loading_or_overlay
@@ -205,6 +219,11 @@ impl SlowdownWatch {
                 slowdown_line(slowdown, r, limit, g.gpu_culling, auto)
             );
         }
+    }
+
+    /// A mod's zero cap skips presentation, so the watch never sees it in `frame`.
+    pub(super) fn mod_skipped(&mut self) {
+        self.set_pacing(0, None);
     }
 
     /// A cap can change without a graphics setting changing (a mod or another monitor).
@@ -452,6 +471,39 @@ mod tests {
         watch.set_pacing(260, vsync(240_000));
         assert_eq!(play(&mut watch, 60, 3.0), 0);
         watch
+    }
+
+    #[test]
+    fn streaming_terrain_during_flight_allows_confirmation() {
+        let mut watch = baseline();
+        let mut reports = 0;
+        for frame in 0..800 {
+            let streaming = frame % 40 == 0;
+            let (_, active) = super::frame_activity(
+                Some(ACTIVE),
+                crate::game::Screen::Playing,
+                || streaming,
+                false,
+            );
+            if active {
+                reports += usize::from(watch.observe([None; 3], 50.0).is_some());
+            } else {
+                watch.interrupt();
+            }
+        }
+        assert_eq!(reports, 1);
+    }
+
+    #[test]
+    fn mod_skips_between_presentations_preserve_the_warning() {
+        let mut watch = baseline();
+        for _ in 0..400 {
+            watch.mod_skipped();
+            watch.set_pacing(260, vsync(240_000));
+            assert_eq!(watch.observe([None; 3], 104.0), None);
+        }
+        assert_eq!(play(&mut watch, 60, 3.0), 0);
+        assert_eq!(presentations(&mut watch, 56.0), 1);
     }
 
     #[test]
