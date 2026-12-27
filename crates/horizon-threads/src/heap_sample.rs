@@ -28,8 +28,7 @@ pub const SAMPLING: bool = cfg!(all(
         feature = "alloc-count",
         feature = "alloc-census",
         feature = "heap-owner"
-    )),
-    not(feature = "test-allocation-count")
+    ))
 ));
 const BUCKET_BITS: u32 = 20;
 const SATURATED: u8 = u8::MAX;
