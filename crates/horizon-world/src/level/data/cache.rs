@@ -262,26 +262,133 @@ fn path_stamps(paths: &[PathBuf]) -> io::Result<SourceStamps> {
 }
 
 /// `paths` as the hash of their names (relative to `root`), lengths and
-/// contents. Digests already computed by this process are kept by the files'
-/// lengths and modification times in [`SOURCES`]: a file that changed is read
-/// again.
+/// contents. Digests already computed are kept by the files' lengths and
+/// modification times, by this process in [`SOURCES`] and by earlier ones in
+/// the cache folder ([`kept_digests`]): a file that changed is read again.
 fn paths_digest(root: &Path, paths: &[PathBuf]) -> io::Result<[u8; 32]> {
+    paths_digest_in(DIR.get().map(PathBuf::as_path), root, paths)
+}
+
+fn paths_digest_in(cache: Option<&Path>, root: &Path, paths: &[PathBuf]) -> io::Result<[u8; 32]> {
+    let started = SystemTime::now();
     let stamps = path_stamps(paths)?;
     let known = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, digest)) = known.iter().find(|(s, _)| *s == stamps) {
         return Ok(*digest);
     }
     drop(known);
-    let mut hasher = Sha256::new();
-    for path in paths {
-        hash_file(&mut hasher, root, path)?;
-    }
-    let digest: [u8; 32] = hasher.finalize().into();
+    let kept = cache.and_then(|dir| Some((dir, kept_digests::sources(root, &stamps)?)));
+    let digest = match kept
+        .as_ref()
+        .and_then(|(dir, sources)| kept_digests::get(dir, sources))
+    {
+        Some(digest) => digest,
+        None => {
+            let mut hasher = Sha256::new();
+            for path in paths {
+                hash_file(&mut hasher, root, path)?;
+            }
+            let digest = hasher.finalize().into();
+            if let Some((dir, sources)) = kept
+                && kept_digests::settled(&stamps, started)
+                && path_stamps(paths)? == stamps
+            {
+                let _ = kept_digests::put(dir, sources, digest);
+            }
+            digest
+        }
+    };
     SOURCES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((stamps, digest));
     Ok(digest)
+}
+
+/// [`paths_digest`]'s answers from earlier starts, in the cache folder. Every
+/// start used to read and hash the 85 MB of block sources again only to learn
+/// that its snapshots still fit them. A missing, corrupt or unwritable file
+/// only means hashing.
+mod kept_digests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    const MAGIC: &[u8; 8] = b"HZDIGES\0";
+    const VERSION: u32 = 1;
+    pub(super) const FILE_NAME: &str = "source-digests-v1.bin";
+    /// The newest answers kept: a resource root has three.
+    const KEPT: usize = 12;
+    /// How long before it was hashed a file must have been written last. One
+    /// written again within its time stamp's step (2 s on FAT) would keep the
+    /// stamp it was hashed under.
+    const SETTLED: Duration = Duration::from_secs(4);
+    static FILE: Mutex<()> = Mutex::new(());
+
+    /// Files as they are looked up in a later process: the root their names
+    /// are hashed relative to, then each path, length and modification time
+    /// since 1970, all paths absolute.
+    #[derive(PartialEq, Serialize, Deserialize)]
+    pub(super) struct Sources {
+        root: String,
+        files: Vec<(String, u64, Duration)>,
+    }
+
+    /// `None` when a path is not Unicode or a file has no usable time.
+    pub(super) fn sources(root: &Path, stamps: &SourceStamps) -> Option<Sources> {
+        let absolute = |path: &Path| std::path::absolute(path).ok()?.to_str().map(str::to_owned);
+        Some(Sources {
+            root: absolute(root)?,
+            files: stamps
+                .iter()
+                .map(|(path, len, modified)| {
+                    let modified = (*modified)?.duration_since(UNIX_EPOCH).ok()?;
+                    Some((absolute(path)?, *len, modified))
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    /// Whether every file was last written well before `hashed`.
+    pub(super) fn settled(stamps: &SourceStamps, hashed: SystemTime) -> bool {
+        stamps.iter().all(|(_, _, modified)| {
+            modified
+                .and_then(|at| hashed.duration_since(at).ok())
+                .is_some_and(|age| age >= SETTLED)
+        })
+    }
+
+    fn read(dir: &Path) -> Vec<(Sources, [u8; 32])> {
+        fs::read(dir.join(FILE_NAME))
+            .ok()
+            .and_then(|bytes| decode_snapshot(&bytes, MAGIC, VERSION, &[0; 32]))
+            .and_then(|body| postcard::from_bytes(&body).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn get(dir: &Path, sources: &Sources) -> Option<[u8; 32]> {
+        let _file = FILE.lock().unwrap_or_else(|e| e.into_inner());
+        read(dir)
+            .into_iter()
+            .find_map(|(kept, digest)| (kept == *sources).then_some(digest))
+    }
+
+    pub(super) fn put(dir: &Path, sources: Sources, digest: [u8; 32]) -> io::Result<()> {
+        let _file = FILE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = read(dir);
+        // The same files' earlier states can't come back under a new time.
+        kept.retain(|(old, _)| {
+            old.root != sources.root
+                || !old
+                    .files
+                    .iter()
+                    .map(|f| &f.0)
+                    .eq(sources.files.iter().map(|f| &f.0))
+        });
+        kept.insert(0, (sources, digest));
+        kept.truncate(KEPT);
+        let body = postcard::to_allocvec(&kept).map_err(|e| invalid(e.to_string()))?;
+        write_snapshot(dir, FILE_NAME, MAGIC, VERSION, &[0; 32], &body)
+    }
 }
 
 fn hash_str(hasher: &mut Sha256, text: &str) {

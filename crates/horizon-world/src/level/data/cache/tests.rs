@@ -198,6 +198,49 @@ fn sources_are_hashed_once_until_a_file_changes() {
     assert_eq!(entries(), 2);
 }
 
+/// A later start (one that has nothing in [`SOURCES`]) takes the digest an
+/// earlier one kept without reading the files, and hashes them again once one
+/// has another modification time.
+#[test]
+fn a_later_start_reads_the_sources_only_once_they_change() {
+    let root = synthetic_fixture("horizon-kept-digest-test");
+    let cache = root.0.join("game/.horizon-cache");
+    let tags = root.0.join("block-tags.json");
+    let paths = [tags.clone()];
+    let written = |bytes: &[u8], at: SystemTime| {
+        fs::write(&tags, bytes).unwrap();
+        let file = fs::File::options().write(true).open(&tags).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    let start = || {
+        let mut known = SOURCES.lock().unwrap();
+        known.retain(|(stamps, _)| !stamps[0].0.starts_with(&root.0));
+        drop(known);
+        paths_digest_in(Some(&cache), &root.0, &paths).unwrap()
+    };
+    let day = std::time::Duration::from_secs(86_400);
+    let (old, older) = (SystemTime::now() - day, SystemTime::now() - 2 * day);
+    written(b"[1]", old);
+    let first = start();
+    // Other contents under the same stamp show that the file is not read.
+    written(b"[2]", old);
+    assert_eq!(start(), first);
+    written(b"[2]", older);
+    let second = start();
+    assert_ne!(second, first);
+    assert_eq!(second, paths_digest_in(None, &root.0, &paths).unwrap());
+
+    // A broken file of kept digests is as good as none.
+    fs::write(cache.join(kept_digests::FILE_NAME), b"broken").unwrap();
+    assert_eq!(start(), second);
+    // One hashed right after it was written could change under the same stamp.
+    let now = SystemTime::now();
+    written(b"[3]", now);
+    let third = start();
+    written(b"[4]", now);
+    assert_ne!(start(), third);
+}
+
 /// An item tag file is a resolved source: changing one (here at the same
 /// length) changes the digest, so a tag-only bundle update cannot serve
 /// a stale snapshot.
