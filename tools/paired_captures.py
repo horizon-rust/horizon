@@ -1,9 +1,8 @@
 """Run independent wire captures in order on Windows, concurrently where lab.free_port locks ports."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
-import re
+import sys
 import threading
-import time
 
 
 class Captures:
@@ -64,14 +63,19 @@ def capture_all(cases, capture):
             os.environ['PARITY_JAVA_CACHE'] = previous
 
 
-def game_time(server):
-    """Like the dedicated harness clock, but stop waiting if cancellation killed the server."""
-    start = len(server.lines)
-    server.console('time query gametime')
-    deadline = time.monotonic() + 300
-    while time.monotonic() < deadline and server.process.poll() is None:
-        for line in server.lines[start:]:
-            if match := re.search(r'The (?:game )?time is (\d+)', line):
-                return int(match.group(1))
-        time.sleep(.05)
-    raise AssertionError(f'{server.log_path}: server exited or did not return game time')
+def stop_server(server):
+    """Require a clean shutdown before reading a save or accepting a capture."""
+    failure = sys.exception()
+    try:
+        early = server.process.poll()
+        if failure is not None and early is None:
+            server.process.kill()
+        server.stop()
+        if early is not None:
+            raise AssertionError(f'{server.log_path}: server exited before stop ({early})')
+        if server.process.returncode != 0:
+            raise AssertionError(f'{server.log_path}: server shutdown failed ({server.process.returncode})')
+    except Exception as error:
+        if failure is None:
+            raise
+        failure.add_note(f'Server cleanup: {error}')

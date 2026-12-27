@@ -14,14 +14,13 @@ import anvil_dump as nbt
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import time
 
 import net_capture
 import test_hostile_sound_categories_parity as sound
 import test_locator_bar_parity as net
-from paired_captures import capture_all, game_time
-from test_dedicated_server_parity import Server
+from paired_captures import capture_all, stop_server
+from test_dedicated_server_parity import Server, game_time
 
 PLAYER = 'Alice'
 ACTOR = 'Bob'
@@ -70,16 +69,14 @@ def run(label, wet, command, client_command, build, world, captures):
         listen = net.lab.free_port()  # The server has bound its port, including on Windows.
         stop = net_capture.start_background(listen, f'127.0.0.1:{port}', capture, full=True)
         client = sound.CaptureClient(captures, client_command, listen, build/(label+'-wire.txt'), client_log)
-        for line in ['sounds on', 'events on', 'chat on', 'join Alice', 'fly Alice on']:
-            client.tell(line)
-        server.wait_for('Alice joined the game', timeout=120)
+        client.join(server, PLAYER, ['sounds on', 'events on', 'chat on', 'join Alice', 'fly Alice on'])
         client.sync([PLAYER])
         commands.reply('tp Alice 2.5 100 2.5 0 0')
         commands.passed('execute if entity @a[name=Alice,type=player,nbt={UUID:[I;'+sound.uuid_words(PLAYER)+'],Health:20f,Pos:[2.5d,100d,2.5d],playerGameType:1}]')
         commands.reply('data get entity Alice')
         actor=sound.CaptureClient(captures, client_command,listen,build/(label+'-actor-wire.txt'),actor_log)
-        for line in ['chat on','join Bob','fly Bob on']:actor.tell(line)
-        server.wait_for('Bob joined the game',timeout=120);actor.sync([ACTOR])
+        actor.join(server, ACTOR, ['chat on','join Bob','fly Bob on'])
+        actor.sync([ACTOR])
         commands.reply('tick freeze')
         commands.reply('tp Bob 8.5 100.5 1.9 0 0')
         commands.passed('execute if entity @a[name=Bob,type=player,nbt={UUID:[I;'+sound.uuid_words(ACTOR)+'],Health:20f,Pos:[8.5d,100.5d,1.9d],playerGameType:1}]')
@@ -165,10 +162,11 @@ def run(label, wet, command, client_command, build, world, captures):
             if client:
                 client.finish()
         finally:
-            if sys.exception() is not None:
-                server.process.kill()
-            server.stop();client_log.close();actor_log.close()
-            if stop:stop.set()
+            try:
+                stop_server(server)
+            finally:
+                client_log.close();actor_log.close()
+                if stop:stop.set()
     # The actual saved actor is authoritative for position and ground state;
     # retain the live command view separately rather than patching its projection.
     raw=bytearray(hashlib.md5(('OfflinePlayer:'+ACTOR).encode()).digest())

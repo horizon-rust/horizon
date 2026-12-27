@@ -6,7 +6,8 @@ import sys
 import tempfile
 import unittest
 
-from tools.paired_captures import Captures, capture_all
+from tools.paired_captures import Captures, capture_all, stop_server
+from tools.test_dedicated_server_parity import Server
 from tools.test_dragon_no_ai_parity import pair_dragon
 
 
@@ -95,3 +96,56 @@ except ValueError as error:
                                     cwd=Path(__file__).resolve().parents[1], text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), 'native capture failed')
+
+    def test_servers_must_stay_alive_and_stop_successfully(self):
+        for program, expected in [('raise SystemExit(0)', 'exited before stop'),
+                                  ('input(); raise SystemExit(23)', 'shutdown failed .*23')]:
+            with self.subTest(program=program), tempfile.TemporaryDirectory() as folder:
+                directory = Path(folder) / 'server'
+                directory.mkdir()
+                server = Server([sys.executable, '-c', program], directory, 'capture')
+                if 'before stop' in expected:
+                    server.process.wait(timeout=5)
+                with self.assertRaisesRegex(AssertionError, expected):
+                    stop_server(server)
+
+    @unittest.skipUnless(os.name == 'posix', 'parallel captures')
+    def test_early_join_failure_cancels_the_other_side_and_keeps_client_diagnostics(self):
+        script = """
+import sys, threading
+from pathlib import Path
+sys.path.insert(0, 'tools')
+from test_hostile_sound_categories_parity import CaptureClient, Server, capture_all, stop_server
+ready = threading.Event()
+out = Path(sys.argv[1])
+def capture(name, captures):
+    (out / name).mkdir()
+    server = Server([sys.executable, '-c', 'import sys; sys.stdin.read()'], out / name, name)
+    captures.track(server.process)
+    try:
+        if name == 'Alice':
+            ready.set()
+            server.wait_for('never')
+        else:
+            assert ready.wait(5)
+            with (out / 'actor.log').open('w') as log:
+                command = [sys.executable, '-c', "input(); print('join failed'); raise SystemExit(23)"]
+                client = CaptureClient(captures, command, 0, out / 'wire.txt', log)
+                try:
+                    client.join(server, name, ['join Bob'])
+                finally:
+                    client.finish()
+    finally:
+        stop_server(server)
+try:
+    capture_all(['Alice', 'Bob'], capture)
+except AssertionError as error:
+    print(error)
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run([sys.executable, '-c', script, folder], timeout=15, capture_output=True,
+                                    cwd=Path(__file__).resolve().parents[1], text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Bob client exited 23 before joining', result.stdout)
+            self.assertIn('actor.log', result.stdout)
+            self.assertEqual((Path(folder) / 'actor.log').read_text().strip(), 'join failed')

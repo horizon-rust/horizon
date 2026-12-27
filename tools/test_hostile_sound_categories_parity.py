@@ -9,13 +9,14 @@ import datetime
 import hashlib
 import json
 import math
+import subprocess
 import sys
 from pathlib import Path
 import time
 
 import test_locator_bar_parity as net
-from paired_captures import capture_all, game_time
-from test_dedicated_server_parity import Server
+from paired_captures import capture_all, stop_server
+from test_dedicated_server_parity import Server, game_time
 
 PLAYER = 'Alice'
 FAMILIES = ['bogged', 'breeze', 'endermite', 'parched', 'warden', 'zombie_villager', 'vex', 'wither', 'giant', 'zombie', 'cow']
@@ -65,6 +66,31 @@ class CaptureClient(net.Client):
         super().__init__(command, port, path, log)
         captures.track(self.process)
         self.output = net.ClientOutput(self.process, log, f'client (see {log.name})')
+
+    def join(self, server, name, lines):
+        deadline = time.monotonic() + 120
+        try:
+            for line in lines:
+                self.tell(line)
+            while not any(f'{name} joined the game' in line for line in server.lines):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or server.process.poll() is not None:
+                    raise AssertionError(f'{name} did not join (see {server.log_path} and {self.log.name})')
+                try:
+                    status = self.process.wait(timeout=min(.1, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+                raise AssertionError(f'{name} client exited {status} before joining (see {self.log.name})')
+        except BaseException as error:
+            # Even a client that died before its first sync may have useful diagnostics.
+            self.kill()
+            self.process.wait()
+            try:
+                self.output.drain(2)
+                self.log.flush()
+            except Exception as cleanup:
+                error.add_note(f'Join diagnostics: {cleanup}')
+            raise
 
     def sync(self, names):
         for name in names:
@@ -160,7 +186,7 @@ def generate(java, build):
         commands.reply('setworldspawn 2 100 2')
         commands.reply('save-all flush')
     finally:
-        server.stop()
+        stop_server(server)
     return directory / 'world'
 
 
@@ -180,9 +206,7 @@ def run(label, command, client_command, build, world, spec, captures):
         commands.reply('tick freeze')
         commands.reply('scoreboard objectives add h068 dummy')
         client = CaptureClient(captures, client_command, port, path, client_log)
-        for line in ['sounds on', 'chat on', 'spawns on', 'join ' + PLAYER, 'fly Alice on']:
-            client.tell(line)
-        server.wait_for('Alice joined the game', timeout=120)
+        client.join(server, PLAYER, ['sounds on', 'chat on', 'spawns on', 'join ' + PLAYER, 'fly Alice on'])
         client.sync([PLAYER])
         commands.reply('tp Alice 2.5 100 2.5 0 0')
         commands.passed('execute if entity @a[name=Alice,nbt={UUID:[I;' + uuid_words(PLAYER) + '],Health:20f,playerGameType:1,Pos:[2.5d,100d,2.5d]}]')
@@ -253,10 +277,11 @@ def run(label, command, client_command, build, world, spec, captures):
             if client:
                 client.finish()
         finally:
-            if sys.exception() is not None:
-                server.process.kill()
-            server.stop(); client_log.close()
-            (build / (label + '-sounds.json')).write_text(json.dumps(raw_sounds(path), indent=2) + '\n')
+            try:
+                stop_server(server)
+            finally:
+                client_log.close()
+                (build / (label + '-sounds.json')).write_text(json.dumps(raw_sounds(path), indent=2) + '\n')
     records = raw_sounds(path)
     names = {c['event'] for c in spec['expected']}
     contract = [{k: r[k] for k in spec['contract']} for r in records if r['event'] in names]

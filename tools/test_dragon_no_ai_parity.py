@@ -20,15 +20,15 @@ import time
 
 try:
     from . import fast_bins, lab, test_rust_parity as base
-    from .paired_captures import capture_all, game_time
-    from .test_dedicated_server_parity import Server, free_port
+    from .paired_captures import capture_all, stop_server
+    from .test_dedicated_server_parity import Server, free_port, game_time
     from .test_server_world_gen_parity import escape
 except ImportError:
     import fast_bins
     import lab
     import test_rust_parity as base
-    from paired_captures import capture_all, game_time
-    from test_dedicated_server_parity import Server, free_port
+    from paired_captures import capture_all, stop_server
+    from test_dedicated_server_parity import Server, free_port, game_time
     from test_server_world_gen_parity import escape
 
 PLAYER = 'Tester'
@@ -118,7 +118,8 @@ def run_side(label, command, client_command, out, captures):
             assert time.monotonic() < deadline, f'{label}: tick step stalled'
         reads['stepped'] = read(server)
         reply(server, 'save-all flush')
-        server.stop()
+        first, server = server, None
+        stop_server(first)
         server = Server(command, directory, f'{label}-restart')
         captures.track(server.process)
         server.wait_for(r'Done \(')
@@ -145,12 +146,9 @@ def run_side(label, command, client_command, out, captures):
             reply(server, 'summon minecraft:ender_dragon 8.5 100 8.5 {NoAI:1b,Tags:["no_ai"]}')
 
         reads['client_flags'] = pair_dragon(label, client_command, port, out, captures, summon)
-    except BaseException:
-        # A stalled server must not delay reporting failure to the other side.
-        server.process.kill()
-        raise
     finally:
-        server.stop()
+        if server is not None:
+            stop_server(server)
     return reads
 
 
