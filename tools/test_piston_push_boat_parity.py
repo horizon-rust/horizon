@@ -15,14 +15,15 @@ vanilla's must show the snowball by the boat stopped short of the other one.
 """
 import re
 import sys
-import time
 
 try:
     from . import test_locator_bar_parity as locator
-    from .test_dedicated_server_parity import Server
+    from .frozen_server_steps import force_load, step
+    from .test_dedicated_server_parity import Server, game_time
 except ImportError:
     import test_locator_bar_parity as locator
-    from test_dedicated_server_parity import Server
+    from frozen_server_steps import force_load, step
+    from test_dedicated_server_parity import Server, game_time
 
 NAME = 'piston-push-boat-parity'
 TICKS = 3
@@ -51,19 +52,15 @@ def run(label, command, world, build):
     try:
         server.wait_for(r'Done \(', timeout=600)
         server.console('tick freeze')
-        server.console('forceload add 0 0 31 31')
-        server.console('say READY')
-        server.wait_for(r'READY', timeout=120)
-        time.sleep(3)
+        force_load(server, 31, 31)
         for command_line in SETUP:
             server.console(command_line)
-        time.sleep(1)
+        game_time(server, timeout=120)  # Drain the console queue while frozen.
         for command_line in POWER:
             server.console(command_line)
         for tick in range(TICKS + 1):
             if tick:
-                server.console('tick step 1')
-                time.sleep(1.0)
+                step(server)
             start = len(server.lines)
             for tag in TAGS:
                 server.console(f'data get entity @e[tag={tag},limit=1] Pos')
@@ -100,7 +97,7 @@ def proves(vanilla):
 
 def main():
     lock, build, vanilla_server, horizon_server, _client = locator.sides(NAME)
-    world = locator.generate_world(vanilla_server, build)
+    world = locator.generate_world(vanilla_server, build, share=True)
     vanilla = run('vanilla', vanilla_server, world, build)
     (build / 'vanilla.txt').write_text('\n'.join(vanilla) + '\n', encoding='utf-8')
     why = proves(vanilla)
