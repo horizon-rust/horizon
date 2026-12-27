@@ -3141,6 +3141,38 @@ mod tests {
             panic!("expected the server list");
         };
         assert!(matches!(pings.lock().unwrap()[&address], Ping::Pinging));
+        assert!(Arc::ptr_eq(title.known_pings.as_ref().unwrap(), pings));
+    }
+
+    #[test]
+    fn an_online_session_pings_only_once_its_account_allows_multiplayer() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("player/saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::fs::write(
+            servers_file(&saves),
+            server_file_bytes(&[("Server", &address)], false),
+        )
+        .unwrap();
+        let mut title = crate::title::Title::new(saves, dir.path(), "");
+        let mut status = crate::ban_notice::AccountStatus::default();
+        status.properties.servers_allowed = false;
+
+        title.prefetch_server_pings(true, None);
+        title.prefetch_server_pings(true, Some(status.clone()));
+        assert!(title.known_pings.is_none());
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+
+        listener.set_nonblocking(false).unwrap();
+        status.properties.servers_allowed = true;
+        title.prefetch_server_pings(true, Some(status.clone()));
+        let started = title.known_pings.clone().unwrap();
+        listener.accept().unwrap();
+        title.prefetch_server_pings(true, Some(status));
+        assert!(Arc::ptr_eq(title.known_pings.as_ref().unwrap(), &started));
     }
 
     #[test]

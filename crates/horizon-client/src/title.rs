@@ -2147,8 +2147,16 @@ impl Title {
         }
     }
     /// Asks the saved servers for their status once the main screen shows, ahead of
-    /// Multiplayer.
-    fn prefetch_server_pings(&mut self) {
+    /// Multiplayer. An `online` session waits for an account `status` that allows it:
+    /// `allows_multiplayer` is true until the fetch lands.
+    pub(crate) fn prefetch_server_pings(
+        &mut self,
+        online: bool,
+        status: Option<crate::ban_notice::AccountStatus>,
+    ) {
+        if online && !status.is_some_and(|status| status.allows_multiplayer()) {
+            return;
+        }
         if self.known_pings.is_none() && self.allows_multiplayer && matches!(self.mode, Mode::Main)
         {
             self.known_pings = Some(crate::multiplayer::prefetch_pings(&self.saves));
@@ -4969,6 +4977,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         if let Mode::Multiplayer(screen @ crate::multiplayer::Screen::List { .. }) = &mut self.mode
         {
             *screen = crate::multiplayer::Screen::list(&self.saves);
+            screen.keep_pings(&mut self.known_pings, false);
         }
     }
 }
