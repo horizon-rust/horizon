@@ -250,11 +250,22 @@ fn parse_here(stage: ShaderStage, text: &str) -> Result<naga::Module, String> {
     Ok(module)
 }
 
-/// Translates the vertex and fragment shader a pass names (`minecraft:post/invert`).
+/// Translates the vertex and fragment shader a pass names (`minecraft:post/invert`). What naga
+/// takes as it is stays as it is: the rewrites for the rest don't follow `#if` or scopes.
 pub fn translate(root: &ResourceSource, vertex: &str, fragment: &str) -> Result<Program, String> {
+    translate_with(root, vertex, fragment, str::to_owned)
+        .or_else(|_| translate_with(root, vertex, fragment, crate::core_shader::plain_glsl))
+}
+
+fn translate_with(
+    root: &ResourceSource,
+    vertex: &str,
+    fragment: &str,
+    prepare: impl Fn(&str) -> String,
+) -> Result<Program, String> {
     let source = |id: &str, ext: &str| {
         let text = include(root, &read_source(root, id, ext)?)?;
-        Ok::<_, String>(crate::core_shader::plain_glsl(&text))
+        Ok::<_, String>(prepare(&text))
     };
     let vs = source(vertex, "vsh")?;
     let fs = source(fragment, "fsh")?;
@@ -393,6 +404,38 @@ mod tests {
         let program = translate(&root, "pack:post/kept", "pack:post/kept").unwrap();
         let names: Vec<_> = program.samplers.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["InSampler", "KeptSampler"]);
+    }
+
+    /// The rewrite for sampler parameters would move `tap` out of its `#if 0`, and the one for
+    /// array sizes would give `taps` the outer `N`.
+    #[test]
+    fn a_shader_naga_takes_is_not_rewritten() {
+        use horizon_assets::resource_source::Resource;
+        const VERTEX: &str = "#version 330\nvoid main() { gl_Position = vec4(0.0); }\n";
+        const FRAGMENT: &str = "#version 330\n\
+            #if 0\nvec4 tap(sampler2D s) { return missing_symbol; }\n#endif\n\
+            uniform sampler2D InSampler;\n\
+            #if 0\nvoid disabled() { vec4 c = tap(InSampler); }\n#endif\n\
+            layout(location = 0) out vec4 fragColor;\nconst int N = 4;\n\
+            void main() {\n    const int N = 2;\n    float taps[N];\n    taps[1] = 1.0;\n\
+            fragColor = vec4(taps[1]);\n}\n";
+        let root = ResourceSource::indexed(
+            [("vsh", VERTEX), ("fsh", FRAGMENT)]
+                .map(|(ext, text)| {
+                    let name = format!("assets/pack/shaders/post/off.{ext}");
+                    (name, Resource::bytes(text.into()))
+                })
+                .into(),
+        );
+        let program = translate(&root, "pack:post/off", "pack:post/off").unwrap();
+        let sizes: Vec<_> = (program.fragment.types.iter())
+            .filter_map(|(_, ty)| match ty.inner {
+                naga::TypeInner::Array { size, .. } => Some(size),
+                _ => None,
+            })
+            .collect();
+        let two = naga::ArraySize::Constant(2.try_into().unwrap());
+        assert_eq!(sizes, [two]);
     }
 
     #[test]

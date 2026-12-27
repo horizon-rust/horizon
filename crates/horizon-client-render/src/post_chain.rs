@@ -477,6 +477,8 @@ struct Pass {
 /// A loaded chain (`PostChain`): its targets are 0 = the frame, then the internal
 /// ones in id order.
 struct Chain {
+    /// Whether it names [`OUTLINE`] as a target it doesn't declare: only `apply_outline` has it.
+    names_outline: bool,
     targets: Vec<(String, InternalTarget)>,
     passes: Vec<Pass>,
     /// Textures for `targets[1..]`, with the size they were made at.
@@ -585,6 +587,8 @@ pub struct PostEffects {
     #[cfg(test)]
     test_workers: Vec<std::thread::JoinHandle<()>>,
     pending: HashSet<String>,
+    /// `apply_outline`'s result.
+    outline: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// Per-view uniforms must be copied in draw order, even within a single submission.
     uploads: crate::gfx::upload::Uploads,
     /// The frame's depth with GL's rows, for the passes that read `minecraft:main`'s: the
@@ -729,6 +733,7 @@ impl PostEffects {
             test_workers: Vec::new(),
             pending: HashSet::new(),
             root: empty_source().clone(),
+            outline: None,
             uploads: crate::gfx::upload::Uploads::with_chunk(device, 4096),
             gl_depth: None,
             gl_depth_target: None,
@@ -765,6 +770,7 @@ impl PostEffects {
         queue: &wgpu::Queue,
         root: &ResourceSource,
         ids: impl IntoIterator<Item = &'a str>,
+        extras: Option<&Extras>,
         format: wgpu::TextureFormat,
     ) {
         self.use_root(root);
@@ -782,13 +788,14 @@ impl PostEffects {
         let (tx, rx) = mpsc::channel();
         let (device, queue, root) = (device.clone(), queue.clone(), root.to_owned());
         let format = format.remove_srgb_suffix();
+        // What a chain may name must be the same here as in the frame: a refusal is final.
+        let extras = extras.cloned().unwrap_or_default();
         // wgpu validates each pass's module again, and runs its backend, on this thread.
         let spawned = horizon_shaders::spawn_on_glsl_stack("Post effects", {
             let ids = ids.clone();
             move || {
                 for id in ids {
-                    let chain =
-                        Self::load_checked(&root, &device, &queue, &id, &Extras::default(), format);
+                    let chain = Self::load_checked(&root, &device, &queue, &id, &extras, format);
                     if tx.send((id, chain)).is_err() {
                         return;
                     }
@@ -935,16 +942,15 @@ impl PostEffects {
         // isPostEffectValid / LevelTargetBundle.MAIN_TARGETS: the frame is the one
         // external target Horizon has. OUTLINE_TARGETS adds the outline's for its own chain:
         // `apply_outline` fills it, so it is a target nothing clears.
+        let names_outline = id == OUTLINE && config.external_targets().contains(&OUTLINE);
         if id == OUTLINE {
-            config.targets.insert(
-                OUTLINE.to_owned(),
-                InternalTarget {
-                    width: None,
-                    height: None,
-                    persistent: true,
-                    clear: [0.0; 4],
-                },
-            );
+            let filled = InternalTarget {
+                width: None,
+                height: None,
+                persistent: true,
+                clear: [0.0; 4],
+            };
+            config.targets.entry(OUTLINE.to_owned()).or_insert(filled);
         }
         if let Some(bad) = config.external_targets().into_iter().find(|t| *t != MAIN) {
             return Err(format!(
@@ -990,6 +996,7 @@ impl PostEffects {
             passes.push(pass);
         }
         Ok(Some(Chain {
+            names_outline,
             targets,
             passes,
             textures: Vec::new(),
@@ -1039,6 +1046,22 @@ impl PostEffects {
         let mut entries = Vec::new();
         let mut blocks = Vec::new();
         for (name, binding) in &program.blocks {
+            // The buffers below are this long. A longer block would only be refused when it
+            // draws, with everything else in the frame's encoder.
+            for module in [&program.vertex, &program.fragment] {
+                let size = (module.global_variables.iter())
+                    .filter(|(_, var)| {
+                        (var.binding.as_ref())
+                            .is_some_and(|b| b.group == 0 && b.binding == *binding)
+                    })
+                    .map(|(_, var)| module.types[var.ty].inner.size(module.to_ctx()))
+                    .max();
+                if size.is_some_and(|size| u64::from(size) > UNIFORM_BYTES) {
+                    return Err(format!(
+                        "pass {n}: the uniform block {name} is longer than {UNIFORM_BYTES} bytes"
+                    ));
+                }
+            }
             let block = match name.as_str() {
                 "SamplerInfo" => Block::Info,
                 "Globals" => Block::Globals,
@@ -1336,7 +1359,8 @@ impl PostEffects {
 
     /// Runs a pack's `entity_outline` chain (`LevelRenderer.render`, after the main pass and
     /// before the hand) over `frame` as [`Self::apply`] does, and over `outline`: the
-    /// silhouettes, a texture of `outline_format` at the frame's size. Returns whether it ran.
+    /// silhouettes, a texture at the frame's size. Returns whether it ran; [`Self::outline`] is
+    /// then what it left of them.
     pub(crate) fn apply_outline(
         &mut self,
         device: &wgpu::Device,
@@ -1345,7 +1369,7 @@ impl PostEffects {
         (frame, target): (&wgpu::Texture, &wgpu::TextureView),
         size: [u32; 2],
         depth: Option<&wgpu::TextureView>,
-        outline: (&wgpu::TextureView, wgpu::TextureFormat),
+        outline: &wgpu::TextureView,
         req: &Request,
         timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
     ) -> bool {
@@ -1362,6 +1386,11 @@ impl PostEffects {
         )
     }
 
+    /// The outline as the pack's chain left it, in the frame's format.
+    pub(crate) fn outline(&self) -> Option<&wgpu::TextureView> {
+        self.outline.as_ref().map(|(_, view)| view)
+    }
+
     fn apply_with(
         &mut self,
         device: &wgpu::Device,
@@ -1372,7 +1401,7 @@ impl PostEffects {
         size: [u32; 2],
         depth: Option<&wgpu::TextureView>,
         req: &Request,
-        outline: Option<(&wgpu::TextureView, wgpu::TextureFormat)>,
+        outline: Option<&wgpu::TextureView>,
         mut timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
     ) -> bool {
         self.use_root(req.root);
@@ -1381,10 +1410,6 @@ impl PostEffects {
         let mut applied = Vec::new();
         for effect in req.effects {
             let id = normalise(effect);
-            // Requested as a post effect, the outline's chain names a target that is not there.
-            if id == OUTLINE && outline.is_none() {
-                continue;
-            }
             // A chain still compiling on `preload`'s thread waits for it.
             if self.failed.contains(&id) || applied.contains(&id) || self.pending.contains(&id) {
                 continue;
@@ -1403,7 +1428,10 @@ impl PostEffects {
                     };
                 self.chains.insert(id.clone(), loaded);
             }
-            if matches!(self.chains.get(&id), Some(Some(_))) {
+            // Requested as a post effect, a chain that names the outline finds none.
+            if (self.chains.get(&id).and_then(Option::as_ref))
+                .is_some_and(|chain| outline.is_some() || !chain.names_outline)
+            {
                 applied.push(id);
             }
         }
@@ -1470,11 +1498,11 @@ impl PostEffects {
             let mut chain = self.chains.remove(&id).flatten().expect("loaded above");
             let remade = Self::make_targets(device, &mut chain, size, format);
             // The outline goes in and out with GL's rows, as the frame does.
-            let outline = outline.and_then(|(view, view_format)| {
+            let outline = outline.and_then(|view| {
                 let at = chain.targets.iter().position(|(name, _)| name == OUTLINE)?;
-                Some((at, view, view_format))
+                Some((at, view))
             });
-            if let Some((at, view, _)) = outline {
+            if let Some((at, view)) = outline {
                 self.run_pass(
                     device,
                     encoder,
@@ -1499,16 +1527,23 @@ impl PostEffects {
                 (remade, outline.map(|(at, ..)| at)),
                 timing.as_deref_mut(),
             );
-            if let Some((at, view, view_format)) = outline {
+            if let Some((at, _)) = outline {
                 let texture = &chain.textures[at - 1].1;
+                // In the frame's format, so an HDR chain's highlights reach the blend.
+                if (self.outline.as_ref())
+                    .is_none_or(|(t, _)| t.format() != format || [t.width(), t.height()] != size)
+                {
+                    self.outline = Some(Self::texture(device, format, size));
+                }
+                let (_, view) = self.outline.clone().expect("made above");
                 self.run_pass(
                     device,
                     encoder,
                     &blit,
                     [(texture, size), (texture, size)],
-                    (view, size),
+                    (&view, size),
                     0.0,
-                    view_format,
+                    format,
                     timing.as_deref_mut(),
                 );
             }
@@ -2572,6 +2607,41 @@ mod tests {
         )));
     }
 
+    /// A uniform block longer than its buffer fails its chain, not the frame it draws in.
+    #[test]
+    fn a_uniform_block_longer_than_its_buffer_is_refused() {
+        use horizon_assets::resource_source::Resource;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let load = |vectors: usize| {
+            let fragment = format!(
+                "#version 330\nlayout(std140) uniform Many {{ vec4 values[{vectors}]; }};\n\
+                 out vec4 fragColor;\nvoid main() {{ fragColor = values[0]; }}\n"
+            );
+            let chain = r#"{"targets":{"swap":{}},"passes":[{"vertex_shader":"pack:post/many",
+                "fragment_shader":"pack:post/many","output":"swap",
+                "uniforms":{"Many":[{"name":"values","type":"vec4","value":[1.0,1.0,1.0,1.0]}]}}]}"#;
+            let vertex = "#version 330\nvoid main() { gl_Position = vec4(0.0); }\n";
+            let source = ResourceSource::indexed(
+                [
+                    ("post_effect/many.json", chain.to_owned()),
+                    ("shaders/post/many.vsh", vertex.to_owned()),
+                    ("shaders/post/many.fsh", fragment),
+                ]
+                .map(|(name, text)| (format!("assets/pack/{name}"), Resource::bytes(text.into())))
+                .into(),
+            );
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            let extras = Extras::default();
+            PostEffects::load_checked(&source, &device, &queue, "pack:many", &extras, format)
+                .map(|chain| chain.is_some())
+        };
+        assert_eq!(load(16), Ok(true));
+        assert!(load(17).unwrap_err().contains("longer than 256 bytes"));
+    }
+
     /// A pack's `entity_outline` chain reads and writes the frame and the silhouettes, both
     /// upright: this one swaps them. As a requested post effect it does not run.
     #[test]
@@ -2649,6 +2719,9 @@ mod tests {
         let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
         let frame = halves(red, green);
         let outline = halves(blue, [0; 4]);
+        // The result, in a texture the test can copy from.
+        let processed = halves([0; 4], [0; 4]);
+        effects.outline = Some(processed.clone());
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut encoder = device.create_command_encoder(&Default::default());
         assert!(effects.apply_outline(
@@ -2658,7 +2731,7 @@ mod tests {
             (&frame.0, &frame.1),
             [8, 4],
             None,
-            (&outline.1, FORMAT),
+            &outline.1,
             &Request {
                 effects: &[],
                 root: &source,
@@ -2668,7 +2741,8 @@ mod tests {
             },
             None,
         ));
-        let read = [&frame.0, &outline.0]
+        assert_eq!(effects.outline().unwrap(), &processed.1);
+        let read = [&frame.0, &processed.0]
             .map(|t| crate::gfx::copy_frame(&device, &mut encoder, t, [8, 4]));
         queue.submit([encoder.finish()]);
         if let Some(error) = pollster::block_on(scope.pop()) {
@@ -2683,6 +2757,17 @@ mod tests {
             [0, 3].map(|y| [0, 1, 2, 3].map(|c| data[y * 256 + c]))
         });
         assert_eq!(rows, [[blue, [0; 4]], [red, green]]);
+        std::fs::remove_dir_all(root).unwrap();
+
+        // One that names only the frame is a post effect like any other.
+        let passes = [blit(MAIN, "swap"), blit("swap", MAIN)].join(",");
+        let chain = format!(r#"{{"targets":{{"swap":{{}}}},"passes":[{passes}]}}"#);
+        let root = scratch("entity_outline_frame", &chain);
+        let file = |name: &str| root.join(format!("assets/minecraft/post_effect/{name}.json"));
+        std::fs::rename(file("entity_outline_frame"), file("entity_outline")).unwrap();
+        let source = ResourceSource::directory(root.clone());
+        let ids = [OUTLINE.to_owned()];
+        assert!(run(&device, &queue, &mut effects, &source, &ids).0);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2929,7 +3014,14 @@ mod tests {
         std::fs::remove_dir_all(root.join("assets")).unwrap();
         let mut effects = PostEffects::new(&device);
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        effects.preload(&device, &queue, &source, ["minecraft:preloaded"], format);
+        effects.preload(
+            &device,
+            &queue,
+            &source,
+            ["minecraft:preloaded"],
+            None,
+            format,
+        );
         assert!(effects.pending.contains("minecraft:preloaded"));
         let started = std::time::Instant::now();
         while !effects.pending.is_empty() {
