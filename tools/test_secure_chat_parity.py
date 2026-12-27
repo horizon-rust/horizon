@@ -318,6 +318,9 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     report = build / 'report.json'
     report.unlink(missing_ok=True)
+    for scenario in SCENARIOS:
+        for label in ('vanilla', 'horizon'):
+            (build / f'{label}-{scenario}-all.txt').unlink(missing_ok=True)
     classes = build / 'classes'
     shutil.rmtree(classes, ignore_errors=True)
     classes.mkdir()
