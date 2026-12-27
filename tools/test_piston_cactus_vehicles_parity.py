@@ -17,15 +17,14 @@ vehicles broken and the control kept.
 """
 import re
 import sys
+import time
 
 try:
     from . import test_locator_bar_parity as locator
-    from .frozen_server_steps import step, wait_for_chunk_border
-    from .test_dedicated_server_parity import Server, game_time
+    from .test_dedicated_server_parity import Server
 except ImportError:
     import test_locator_bar_parity as locator
-    from frozen_server_steps import step, wait_for_chunk_border
-    from test_dedicated_server_parity import Server, game_time
+    from test_dedicated_server_parity import Server
 
 NAME = 'piston-cactus-vehicles-parity'
 TICKS = 3
@@ -60,16 +59,17 @@ def run(label, command, world, build):
         server.console(FORCELOAD)
         server.console('say READY')
         server.wait_for(r'READY', timeout=120)
-        wait_for_chunk_border(server, ticking=(160, 0), neighbor=(176, 0))
+        time.sleep(3)
         for command_line in BLOCKS:
             server.console(command_line)
-        game_time(server, timeout=120)  # Drain the console queue while frozen.
+        time.sleep(1)
         for command_line in ENTITIES:
             server.console(command_line)
-        game_time(server, timeout=120)  # Drain the console queue while frozen.
+        time.sleep(1)
         for tick in range(TICKS + 1):
             if tick:
-                step(server)
+                server.console('tick step 1')
+                time.sleep(1.0)
             start = len(server.lines)
             for tag, *_rest in LANES:
                 for path in ('Pos', 'Motion'):
