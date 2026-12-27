@@ -90,19 +90,29 @@ impl Entry {
 /// for one whose id an installed pack has.
 pub fn list(dir: &Path) -> Vec<Entry> {
     // Declared: a pack this build refuses has its id too, and `resolve` gives it that pack.
-    let installed: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-        .filter(|e| horizon_shader_api::package::is_pack(&e.path()))
-        .filter_map(|e| horizon_shader_api::Pack::declared_id(&e.path()))
+    let installed: Vec<_> = horizon_files(dir)
+        .iter()
+        .filter_map(|file| horizon_shader_api::Pack::declared_id(&dir.join(file)))
         .collect();
     let built_in = BUNDLED
         .iter()
         .filter(|pack| !installed.iter().any(|id| id == pack.id))
         .filter_map(|pack| place(dir, pack));
     listed(dir, built_in.collect())
+}
+
+/// The Horizon packs installed in `dir`, by file name. One whose name isn't UTF-8 can't be picked.
+fn horizon_files(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut files: Vec<_> = entries
+        .filter_map(|e| {
+            let file = e.file_name().to_str()?.to_owned();
+            (!file.starts_with('.') && horizon_shader_api::package::is_pack(&e.path()))
+                .then_some(file)
+        })
+        .collect();
+    files.sort();
+    files
 }
 
 /// Writes the built-in `pack` where the loader reads it: a file, as every pack is, so its
@@ -239,17 +249,7 @@ pub fn resolve(dir: &Path, picked: &str) -> (String, PathBuf) {
     if direct.exists() && !horizon_shader_api::package::is_pack(&direct) {
         return (picked.to_owned(), direct);
     }
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            let file = path.file_name()?.to_str()?.to_owned();
-            (!file.starts_with('.') && horizon_shader_api::package::is_pack(&path)).then_some(file)
-        })
-        .collect();
-    files.sort();
+    let files = horizon_files(dir);
     let native: Vec<_> = files
         .iter()
         .filter_map(|file| {
@@ -722,6 +722,32 @@ mod tests {
         .unwrap();
         assert_eq!(resolve(&dir, "horizon:clear_view").1, newer);
         assert!(list(&dir).iter().all(|p| p.key != "horizon:clear_view"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// macOS refuses such a file name.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_pack_whose_file_name_is_not_utf8_leaves_the_built_in_one_listed() {
+        #[cfg(windows)]
+        let name = std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xd800]);
+        #[cfg(target_os = "linux")]
+        let name = std::os::unix::ffi::OsStringExt::from_vec(vec![0x61, 0xff]);
+        let name: std::ffi::OsString = name;
+        let dir = std::env::temp_dir().join(format!("horizon-pack-utf8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let own = dir.join(name);
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join(horizon_shader_api::MANIFEST),
+            "schema = 1\nid = \"clear_view\"\nname = \"N\"\nversion = \"1\"\napi = \"0.2\"\n",
+        )
+        .unwrap();
+        assert!(horizon_shader_api::package::is_pack(&own));
+        let packs = list(&dir);
+        let listed = packs.iter().find(|p| p.key == "horizon:clear_view");
+        let picked = resolve(&dir, "horizon:clear_view").1;
+        assert_eq!(listed.map(|p| dir.join(&p.file)), Some(picked));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

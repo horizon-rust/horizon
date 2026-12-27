@@ -410,8 +410,7 @@ impl Game<'_> {
                 // A capture is of the options as they are saved now.
                 self.native_shaders.check_now();
                 self.native_shaders.switched_off()
-            }
-        {
+            } {
             String::new()
         } else {
             path.to_string_lossy().into_owned()
