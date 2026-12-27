@@ -13,6 +13,8 @@ use std::{
 };
 
 const WAIT: Duration = Duration::from_millis(1);
+// Listing HID devices can take a while. Past this, a held button counts as let go.
+const STALE: Duration = Duration::from_millis(500);
 type Job = Box<dyn FnOnce(&mut Option<SteamSdl>, &mut Option<Instant>) + Send>;
 static WORKER: OnceLock<mpsc::SyncSender<Job>> = OnceLock::new();
 
@@ -107,7 +109,8 @@ impl Changes {
 #[derive(Default)]
 struct Frames {
     last: Snapshot,
-    pending: Option<mpsc::Receiver<Snapshot>>,
+    /// The poll in flight and when it was asked for.
+    pending: Option<(Instant, mpsc::Receiver<Snapshot>)>,
     changes: Changes,
 }
 
@@ -151,18 +154,25 @@ impl Frames {
                 return;
             }
             self.changes = Changes::default();
-            self.pending = Some(rx);
+            self.pending = Some((Instant::now(), rx));
             wait = WAIT;
         }
         // Never start the next pump (which clears SDL's history) before
         // consuming the previous reply, even if it missed its frame.
-        match self.pending.as_ref().unwrap().recv_timeout(wait) {
+        let (asked, reply) = self.pending.as_ref().unwrap();
+        let answer = reply.recv_timeout(wait);
+        let stale = asked.elapsed() >= STALE;
+        match answer {
+            // Its buttons may have been let go long ago. The next poll reads them again.
+            Ok(_) if stale => self.pending = None,
             Ok(mut snapshot) => {
                 self.changes.invalidate(&mut snapshot);
                 self.last = snapshot;
                 self.pending = None;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => *self = Self::default(),
+            // With no state of SDL's left, gilrs reads the pad again.
+            Err(mpsc::RecvTimeoutError::Timeout) if stale => self.last = Snapshot::default(),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
@@ -292,7 +302,7 @@ fn late_steam_tap_replays_once_while_the_next_poll_stalls() {
     let mut taps = Taps::default();
     taps.read(&Seen::default(), &neutral, 0.5);
     let (tx, rx) = mpsc::channel();
-    FRAMES.with_borrow_mut(|frames| frames.pending = Some(rx));
+    FRAMES.with_borrow_mut(|frames| frames.pending = Some((Instant::now(), rx)));
     pump(None);
     tx.send(Snapshot {
         solo: Some((neutral, vec![down, neutral], "Steam".into(), 0x28de, 0x1302)),
@@ -307,11 +317,39 @@ fn late_steam_tap_replays_once_while_the_next_poll_stalls() {
     };
     assert_eq!(read(&mut taps), down);
     let (_tx, rx) = mpsc::channel();
-    FRAMES.with_borrow_mut(|frames| frames.pending = Some(rx));
+    FRAMES.with_borrow_mut(|frames| frames.pending = Some((Instant::now(), rx)));
     // Taps forces a release on the first read after a tap. Another
     // stalled frame would press it again if we reused the samples.
     for _ in 0..2 {
         pump(None);
         assert_eq!(read(&mut taps), neutral);
     }
+}
+
+#[test]
+fn a_stuck_sdl_worker_lets_go_of_a_held_button() {
+    use horizon_client::gamepad::Button;
+    let mut down = PadState::default();
+    down.set(Button::South, true);
+    let held = || Snapshot {
+        solo: Some((down, Vec::new(), "Steam".into(), 0x28de, 0x1302)),
+        ..Snapshot::default()
+    };
+    let live = || state_any(&mut Seen::default(), &mut [[0.0; 2]; 2]).map(|(live, ..)| live);
+    let (tx, rx) = mpsc::channel();
+    FRAMES.with_borrow_mut(|frames| {
+        frames.last = held();
+        frames.pending = Some((Instant::now(), rx));
+    });
+    pump(None);
+    assert_eq!(live(), Some(down), "a short stall keeps the button down");
+    FRAMES.with_borrow_mut(|frames| {
+        frames.pending.as_mut().unwrap().0 = Instant::now().checked_sub(STALE).unwrap();
+    });
+    pump(None);
+    assert_eq!(live(), None);
+    // The answer comes after all, from before the button was let go.
+    tx.send(held()).unwrap();
+    pump(None);
+    assert_eq!(live(), None);
 }
