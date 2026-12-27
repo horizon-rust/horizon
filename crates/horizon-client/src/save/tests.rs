@@ -3051,6 +3051,81 @@ fn region_files_kept_open_stay_under_vanillas_cache_size() {
 }
 
 #[test]
+fn pregen_closes_the_region_files_it_is_past() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = super::SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+    let entity = |z: i32| Tag::compound([("z", Tag::Int(z))]);
+    save.save_entities_later((0..4).map(|r| ((0, r * 32), vec![entity(r)])).collect())
+        .unwrap();
+    save.flush().unwrap();
+    let open = || {
+        let cache = save.entity_regions.lock().unwrap();
+        let mut open: Vec<_> = (0..4)
+            .filter(|&z| cache.regions.contains_key(&(0, z)))
+            .collect();
+        open.sort_unstable();
+        open
+    };
+    // The sweep is past the first three regions, in a strip that ends inside them.
+    let past = |x: i32, z: i32| z < 96 && x < 5;
+    let held = save.entity_regions.lock().unwrap().regions[&(0, 1)]
+        .0
+        .clone();
+    save.close_unused_regions(&past);
+    assert_eq!(open(), [0, 1, 2, 3], "all were used since the level opened");
+    assert_eq!(save.load_entities(0, 64), vec![entity(2)]);
+    save.close_unused_regions(&past);
+    assert_eq!(open(), [1, 2, 3], "one is held and one was just read");
+    drop(held);
+    save.close_unused_regions(&past);
+    assert_eq!(open(), [3], "the sweep is not past the last");
+    for r in 0..4 {
+        assert_eq!(save.load_entities(0, r * 32), vec![entity(r)]);
+    }
+}
+
+/// A region with an old `.mcc` it could not remove stays open: only its handle knows to try again.
+#[test]
+fn a_region_with_an_mcc_left_to_remove_stays_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = super::SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+    let path = save.region_path("region", 0, 0);
+    let region = super::cached_region(&save.regions, (0, 0), &path, true)
+        .unwrap()
+        .unwrap();
+    let write = |length: usize| {
+        let mut region = region.lock().unwrap();
+        let record = horizon_world::region::ChunkRecord {
+            compression: horizon_world::compression::Compression::None,
+            compressed: vec![1; length],
+            timestamp: 1,
+        };
+        region.write(ChunkPos::new(0, 0), &record).unwrap();
+        region.sync()
+    };
+    write(2 << 20).unwrap();
+    // A folder with a file in it where the `.mcc` was: removing it fails.
+    let mcc = path.with_file_name("c.0.0.mcc");
+    std::fs::remove_file(&mcc).unwrap();
+    std::fs::create_dir_all(mcc.join("x")).unwrap();
+    let _ = write(10);
+    assert!(region.lock().unwrap().needs_sync());
+    std::fs::remove_dir_all(&mcc).unwrap();
+    std::fs::write(&mcc, [1]).unwrap();
+    drop(region);
+    let is_open = || save.regions.lock().unwrap().open() == 1;
+    for _ in 0..2 {
+        save.close_unused_regions(&|_, _| true);
+        assert!(is_open());
+    }
+    let region = save.regions.lock().unwrap().regions[&(0, 0)].0.clone();
+    region.unwrap().lock().unwrap().sync().unwrap();
+    assert!(!mcc.exists());
+    save.close_unused_regions(&|_, _| true);
+    assert!(!is_open());
+}
+
+#[test]
 fn a_late_border_proto_cannot_replace_a_finished_chunk_until_deleted() {
     let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES").map(PathBuf::from) else {
         return;
@@ -7881,4 +7956,85 @@ fn a_world_left_before_its_spawn_was_found_has_none() {
     found.write(world.path()).unwrap();
     let back = Level::read(world.path()).unwrap();
     assert_eq!(back.world_spawn, Some([-6, 78, -3]));
+}
+
+/// `saved_starts` is `structures.starts` of the whole record: of a current one read past its other
+/// entries, of an older one upgraded first, and of one still waiting for the disk.
+#[test]
+fn saved_starts_are_the_whole_records() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    // Only a dimension's folder has its older records upgraded.
+    let save = SaveDir::new(
+        dimension_dir(world.path(), "minecraft:overworld"),
+        LevelShape::OVERWORLD,
+    );
+    let record = |version: Option<i32>, structures: Option<Tag>| {
+        let mut root = Compound::new();
+        if let Some(version) = version {
+            root.insert("DataVersion".into(), Tag::Int(version));
+        }
+        if let Some(structures) = structures {
+            root.insert("structures".into(), structures);
+        }
+        root.insert("status".into(), Tag::String("minecraft:full".into()));
+        root.insert("sections".into(), Tag::List(Vec::new()));
+        NamedTag {
+            name: "".into(),
+            tag: Tag::Compound(root),
+        }
+    };
+    let start = Tag::compound([
+        ("id", Tag::String("minecraft:mineshaft".into())),
+        ("references", Tag::Int(2)),
+        ("Children", Tag::List(Vec::new())),
+    ]);
+    let structures = Tag::compound([
+        ("References", Tag::Compound(Compound::new())),
+        ("starts", Tag::compound([("minecraft:mineshaft", start)])),
+    ]);
+    let empty = Tag::compound([("starts", Tag::Compound(Compound::new()))]);
+    // 1.18.2 (2975) gave the starts their configured names: `fortress` was the key before.
+    let fortress = Tag::compound([("id", Tag::String("fortress".into()))]);
+    let old = Tag::compound([("starts", Tag::compound([("fortress", fortress)]))]);
+    let whole = |x: i32| match save.raw_chunk(x, 0)?.tag.get("structures")?.get("starts")? {
+        Tag::Compound(starts) => Some(starts.clone()),
+        _ => None,
+    };
+    let current = WORLD_DATA_VERSION;
+    let records = [
+        record(Some(current), Some(structures.clone())),
+        record(Some(current), Some(empty)),
+        record(Some(current), None),
+        record(Some(current), Some(Tag::Int(1))),
+        record(Some(current - 1), Some(structures.clone())),
+        record(None, Some(structures.clone())),
+        record(Some(2900), Some(old)),
+    ];
+    let count = records.len() as i32;
+    let records = (0..).map(|x| (x, 0)).zip(records.map(Some)).collect();
+    save.write_records("region", records, true).unwrap();
+    for x in 0..=count {
+        assert_eq!(save.saved_starts(x, 0), whole(x), "record {x}");
+    }
+    assert_eq!(save.saved_starts(0, 0).map(|starts| starts.len()), Some(1));
+    assert_eq!(save.saved_starts(1, 0).map(|starts| starts.len()), Some(0));
+    assert_eq!(save.saved_starts(4, 0).map(|starts| starts.len()), Some(1));
+    let upgraded = save.saved_starts(6, 0).unwrap();
+    assert_eq!(
+        upgraded
+            .keys()
+            .map(|k| k.to_string_lossy())
+            .collect::<Vec<_>>(),
+        ["minecraft:fortress"]
+    );
+    assert_eq!(save.saved_starts(count, 0), None);
+
+    // A newer record not yet in the region file is the one read.
+    let pending = Record::Tag(Arc::new(record(Some(current), Some(structures))));
+    save.pending
+        .lock()
+        .unwrap()
+        .insert((Folder::Region, 1, 0), (1, pending));
+    assert_eq!(save.saved_starts(1, 0).map(|starts| starts.len()), Some(1));
 }

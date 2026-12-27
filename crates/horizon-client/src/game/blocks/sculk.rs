@@ -876,7 +876,7 @@ impl Game<'_> {
             owner_uuid: None,
             dampening_state: self.state_dampens(state),
             spectator: false,
-            stepping_carefully: false,
+            stepping_carefully: mob.is_some_and(Mob::stepping_carefully),
             dampens: mob.is_some_and(|m| m.species() == Species::Warden),
             targetable: mob.is_some_and(warden::can_be_targeted),
             living: true,
@@ -1580,13 +1580,14 @@ impl Game<'_> {
         self.sculk.trackers_primed = false;
         let ticking = self.entity_ticking_area();
         for i in 0..self.mobs.len() {
-            let (id, at, on_ground, alive) = {
+            let (id, at, on_ground, alive, carefully) = {
                 let m = &self.mobs[i];
                 (
                     m.id,
                     [m.position.x, m.position.y, m.position.z],
                     m.on_ground,
                     m.alive(),
+                    m.stepping_carefully(),
                 )
             };
             if alive
@@ -1594,7 +1595,7 @@ impl Game<'_> {
                 && (ticking(at[0].floor() as i32, at[2].floor() as i32)
                     || self.creatures.ticked.contains(&id))
             {
-                self.step_on_redstone_ore(at, false, false);
+                self.step_on_redstone_ore(at, carefully, false);
             }
         }
         self.item_redstone_steps();
@@ -2966,6 +2967,29 @@ impl Game<'_> {
         self.projectile_landed_event(id, owner, at);
         self.sculk.thrower = outer;
     }
+    /// [`Self::projectile_landed_by`] on the block at `pos`: posted at its
+    /// centre with the state left there, which no sensor hears on wool
+    /// (`Context.of(this, state)`).
+    pub(in crate::game) fn projectile_landed_on(
+        &mut self,
+        id: u32,
+        owner: Option<Who>,
+        guest: Option<u32>,
+        pos: [i32; 3],
+    ) {
+        let thrower = guest
+            .and_then(|conn| self.lan.as_ref()?.hub.guest(conn))
+            .map(|g| horizon_client::lan::playerdata::uuid_ints(g.uuid));
+        let state = Some(self.world.block(pos[0], pos[1], pos[2]));
+        let player = owner == Some(Who::Player) || self.rides_player(owner);
+        let ctx = Context {
+            affected_state: state,
+            dampening_state: self.state_dampens(state),
+            ..sculk::projectile_land_context(id, owner, thrower, player)
+        };
+        let at = pos.map(|v| f64::from(v) + 0.5);
+        self.post_game_event("minecraft:projectile_land", at, ctx);
+    }
     /// A projectile's own event (`gameEvent(event)`, `Context.of(this, state)`):
     /// its owner as the projectile's owner, `state` the affected state. A
     /// guest's projectile posts as theirs, or with no owner once they have left
@@ -3357,7 +3381,11 @@ impl Game<'_> {
             let ticked = self.creatures.ticked.contains(&id)
                 || ticking(at[0].floor() as i32, at[2].floor() as i32);
             if on_ground && ticked {
-                self.step_on_redstone_ore(at, false, false);
+                let carefully = matches!(species, Species::Cat | Species::Ocelot)
+                    && self
+                        .mob_slot(id)
+                        .is_some_and(|i| self.mobs[i].stepping_carefully());
+                self.step_on_redstone_ore(at, carefully, false);
             }
             // A mob first seen already riding raised its event when it spawned.
             let seen = self.sculk.steps.contains_key(&Who::Mob(id));
@@ -4763,6 +4791,45 @@ mod tests {
                 Some("true"),
                 "the ore under the pig lit while idle"
             );
+        });
+    }
+
+    /// `Cat.isSteppingCarefully`: while it crouches a cat neither lights the
+    /// redstone ore under it, with or without a sculk listener near, nor is
+    /// its step heard.
+    #[test]
+    #[ignore = "daily"]
+    fn a_crouching_cat_steps_carefully() {
+        use horizon_client::mobs::sync::{CROUCHING, STANDING};
+
+        with_game(|game| {
+            step_on_world(game);
+            let registry = game.pack.assets.registry;
+            let ore = registry.default_state("minecraft:redstone_ore").unwrap();
+            let sensor = registry.default_state("minecraft:sculk_sensor").unwrap();
+            let kind = game.res.mob_types().get("minecraft:cat").unwrap().clone();
+            let mut cat = Mob::new(1, kind, Vec3::new(2.5, 65.0, 2.5), 0.0);
+            cat.on_ground = true;
+            game.mobs.push(cat);
+            for listener in [false, true] {
+                if listener {
+                    game.world.set(5, 64, 5, sensor).unwrap();
+                    game.sculk_sync_index();
+                }
+                for (pose, lit) in [(CROUCHING, "false"), (STANDING, "true")] {
+                    game.world.set(2, 64, 2, ore).unwrap();
+                    game.mobs.update(0, |m| m.extra.pose = pose);
+                    game.tick_sculk_entities();
+                    assert_eq!(
+                        game.state_property(game.world.block(2, 64, 2), "lit"),
+                        Some(lit),
+                        "pose {pose}, listener {listener}"
+                    );
+                    let step = game.vibration_event(sculk::Listener::Sensor, "minecraft:step");
+                    let context = game.mob_context(1, None);
+                    assert_eq!(step.valid(&context), pose == STANDING, "pose {pose}");
+                }
+            }
         });
     }
 

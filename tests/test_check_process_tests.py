@@ -35,6 +35,11 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(names(source), [("direct", "runs a Command"), ("helper", "run -> runs a Command"),
                                          ("through_a_type", "start -> runs a Command")])
 
+    def test_a_test_behind_a_condition_is_named(self):
+        # The only test of its file: the quick look for a test attribute has to see this spelling too.
+        source = '#[cfg_attr(test, test)] fn t() { std::process::Command::new("sh").status().unwrap(); }'
+        self.assertEqual(names(source), [("t", "runs a Command")])
+
     def test_command_parameter_and_bare_builder_call_launch(self):
         source = """\
             use std::process::Command;
@@ -448,6 +453,63 @@ class ProcessTests(unittest.TestCase):
             }
             """
         self.assertEqual(names(source), [("returned", "runs a Command"), ("borrowed_local", "runs a Command")])
+
+    def test_command_alias_borrowed_bindings_and_assignments(self):
+        source = """\
+            use std::process::Command as C;
+            struct Ui;
+            impl Ui { fn status(&mut self) {} }
+            #[test] fn borrowed_rhs() {
+             let mut c = C::new("not-run");
+             c.arg("x");
+             let borrowed = &mut c;
+             borrowed.status().unwrap();
+            }
+            #[test] fn grouped_rhs() {
+             let mut c = C::new("not-run");
+             c.arg("x");
+             let borrowed = &mut (c);
+             borrowed.output().unwrap();
+            }
+            #[test] fn chained_borrow() {
+             let mut c = C::new("not-run");
+             let mut first = &mut c;
+             let borrowed = &mut first;
+             borrowed.status().unwrap();
+            }
+            #[test] fn reassigned_borrow() {
+             let mut c = C::new("not-run");
+             let mut d = C::new("not-run");
+             let mut borrowed = &mut d;
+             borrowed = &mut c;
+             borrowed.status().unwrap();
+            }
+            #[test] fn unrelated_borrow() {
+             let mut c = C::new("not-run");
+             c.arg("x");
+             let mut ui = Ui;
+             let borrowed = &mut ui;
+             borrowed.status();
+            }
+            #[test] fn shared_borrow_no_launch() {
+             let mut c = C::new("not-run");
+             c.arg("x");
+             let borrowed = &c;
+             let _ = borrowed.get_program();
+            }
+            #[test] fn shadow_borrow() {
+             let mut c = C::new("not-run");
+             c.arg("x");
+             let mut ui = Ui;
+             let borrowed = &mut c;
+             { let borrowed = &mut ui; borrowed.status(); }
+             let _ = borrowed.get_program();
+            }
+            """
+        self.assertEqual(names(source), [
+            ("borrowed_rhs", "runs a Command"), ("grouped_rhs", "runs a Command"),
+            ("chained_borrow", "runs a Command"), ("reassigned_borrow", "runs a Command"),
+        ])
 
     def test_the_committed_tree_has_no_process_starting_unit_test(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools/ci/check_process_tests.py")],

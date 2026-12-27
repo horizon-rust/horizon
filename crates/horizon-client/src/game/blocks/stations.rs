@@ -1648,8 +1648,8 @@ impl Game<'_> {
         };
         let cell = sheet.texels((atlas.width, atlas.height)).0 / 16;
         let (px, py) = (
-            (sheet.u0 * atlas.width as f32) as u32,
-            (sheet.v0 * atlas.height as f32) as u32,
+            (sheet.u0 * atlas.width as f32).round() as u32,
+            (sheet.v0 * atlas.height as f32).round() as u32,
         );
         let mut cursor = x;
         for ch in text.chars() {
@@ -2222,7 +2222,7 @@ impl Game<'_> {
             // would answer for the types it knows.
             match block_entity_item::spawner_entity(stack, |id| {
                 !self.entity_types_loaded()
-                    || self.entity_type_exists(id)
+                    || self.exported_entity_type_exists(id)
                     || self.res.mob_types().get(id).is_some()
             }) {
                 Some(id) => {

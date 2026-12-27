@@ -425,6 +425,9 @@ impl W<'_, '_> {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for z in z0..=z1 {
+                    if !self.f.is_placing(self.c, x, y, z) {
+                        continue;
+                    }
                     let s = self.f.get(self.c, x, y, z)?;
                     if matches!(
                         self.c.name(s),
@@ -863,6 +866,20 @@ fn doorways(w: &mut W<'_, '_>, list: &[(bool, [i32; 6])]) -> Result<()> {
     }
     Ok(())
 }
+fn simple_room_walls(w: &mut W<'_, '_>, p: &Palette) -> Result<()> {
+    let (l, k) = (p.l, p.k);
+    for (y, b) in [(1, l), (2, k), (3, l)] {
+        w.bx(0, y, 0, 0, y, 7, b)?;
+        w.bx(7, y, 0, 7, y, 7, b)?;
+        w.bx(1, y, 0, 6, y, 0, b)?;
+        w.bx(1, y, 7, 6, y, 7, b)?;
+    }
+    w.bx(0, 1, 3, 0, 2, 4, k)?;
+    w.bx(7, 1, 3, 7, 2, 4, k)?;
+    w.bx(3, 1, 0, 4, 2, 0, k)?;
+    w.bx(3, 1, 7, 4, 2, 7, k)
+}
+
 fn room(w: &mut W<'_, '_>, p: &Palette, child: &Child, rooms: &[Room]) -> Result<()> {
     let (g, l, k, lamp) = (p.g, p.l, p.k, p.lamp);
     let r = &rooms[child.room];
@@ -1363,16 +1380,7 @@ fn room(w: &mut W<'_, '_>, p: &Palette, child: &Child, rooms: &[Room]) -> Result
                     }
                 }
                 2 => {
-                    for (y, b) in [(1, l), (2, k), (3, l)] {
-                        w.bx(0, y, 0, 0, y, 7, b)?;
-                        w.bx(7, y, 0, 7, y, 7, b)?;
-                        w.bx(1, y, 0, 6, y, 0, b)?;
-                        w.bx(1, y, 7, 6, y, 7, b)?;
-                    }
-                    w.bx(0, 1, 3, 0, 2, 4, k)?;
-                    w.bx(7, 1, 3, 7, 2, 4, k)?;
-                    w.bx(3, 1, 0, 4, 2, 0, k)?;
-                    w.bx(3, 1, 7, 4, 2, 7, k)?;
+                    simple_room_walls(w, p)?;
                     doorways(
                         w,
                         &[
@@ -1407,16 +1415,7 @@ fn room(w: &mut W<'_, '_>, p: &Palette, child: &Child, rooms: &[Room]) -> Result
                     }
                 }
             }
-            for (y, b) in [(1, l), (2, k), (3, l)] {
-                w.bx(0, y, 0, 0, y, 7, b)?;
-                w.bx(7, y, 0, 7, y, 7, b)?;
-                w.bx(1, y, 0, 6, y, 0, b)?;
-                w.bx(1, y, 7, 6, y, 7, b)?;
-            }
-            w.bx(0, 1, 3, 0, 2, 4, k)?;
-            w.bx(7, 1, 3, 7, 2, 4, k)?;
-            w.bx(3, 1, 0, 4, 2, 0, k)?;
-            w.bx(3, 1, 7, 4, 2, 7, k)?;
+            simple_room_walls(w, p)?;
             if r.open[SOUTH] {
                 w.water(3, 1, 0, 4, 2, 0)?;
             }

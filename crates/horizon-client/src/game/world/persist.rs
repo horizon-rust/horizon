@@ -2376,10 +2376,8 @@ impl Game<'_> {
             }
         }
         for stand in self.armor_stands.iter_mut() {
-            for (slot, item) in stand.equipment.iter_mut().enumerate() {
-                if let Some(item) = item {
-                    add(stand.id, slot as u16, item);
-                }
+            for (slot, item) in stand.equipment.stacks_mut() {
+                add(stand.id, slot as u16, item);
             }
         }
         let mut boats: HashMap<_, Vec<_>> = HashMap::new();
@@ -2398,10 +2396,8 @@ impl Game<'_> {
             let id = mob.id;
             let species = mob.species();
             let extra = &mut mob.extra;
-            for (slot, item) in extra.equipment.iter_mut().enumerate() {
-                if let Some(item) = item {
-                    add(id, slot as u16, item);
-                }
+            for (slot, item) in extra.equipment.stacks_mut() {
+                add(id, slot as u16, item);
             }
             for (slot, item) in extra.items.iter_mut().enumerate() {
                 if let Some(item) = item {
@@ -2938,6 +2934,7 @@ impl Game<'_> {
                 (Vec::new(), keys, HashSet::new(), census, entities)
             };
         let mut limbo_read_failures: Vec<(i32, i32)> = Vec::new();
+        let mut originals = HashMap::new();
         if !merge_keys.is_empty() {
             // A held column unreadable at admission also has no loaded trees.
             // Merge its stored NBT at stop without spawning or assigning live ids.
@@ -2951,6 +2948,7 @@ impl Game<'_> {
                 &held_keys,
                 |(x, z)| self.save.try_load_entities(x, z),
                 |_| false,
+                &mut originals,
             );
             written_ids.retain(|id, root_chunk| {
                 let failed = limbo_read_failures.contains(root_chunk);
@@ -3008,7 +3006,11 @@ impl Game<'_> {
         self.prune_entity_memory();
         Self::leave_out_unread(&mut census, &mut keys, &chunks);
         let fence = self.regions.abandoned.as_deref();
-        if !wait && census.is_some() {
+        if !originals.is_empty() {
+            let columns = (!wait && census.is_some()).then_some(&keys);
+            self.save
+                .save_merged_entities(chunks, originals, wait, columns, fence)?;
+        } else if !wait && census.is_some() {
             self.save.save_entities_for_census(chunks, &keys, fence)?;
         } else {
             self.save.save_entities_fenced(chunks, wait, fence)?;

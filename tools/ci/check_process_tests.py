@@ -68,7 +68,7 @@ CALL_ARGS = r"\s*(?:::\s*<[^(){};]*>\s*)?\("
 WINDOWS = frozenset({"windows"})
 WINDOWS_ONLY = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:windows|target_os\s*=\s*\"windows\")\s*\)\s*\]")
 # Any attribute `Function.is_test` accepts. A file without one has no test to report, and is not parsed.
-TEST_HINT = re.compile(r"#\s*\[\s*(?:\w+\s*::\s*)*test\b")
+TEST_HINT = re.compile(r"#\s*\[\s*(?:(?:\w+\s*::\s*)*test|cfg_attr)\b")
 # The crates/horizon-client tree also builds horizon-client-lib (its [lib] path reaches into it).
 SHARED = {"crates/horizon-client": ("horizon-client", "horizon-client-lib")}
 
@@ -384,19 +384,20 @@ def command_alias_activity(body, body_start, names, resolves, parameters=()):
                 previous.isidentifier() and previous not in {"return", "break", "yield"}
             ):
                 return False, False
-            # Peel nested groups and remember their ends, then follow builder methods
-            # both inside and outside each group. A tuple or other expression cannot
-            # stand in for the Command receiver.
-            while values[receiver] == "(":
+        # Peel nested groups and references, including an ungrouped borrow
+        # on a binding or assignment RHS. A tuple or unrelated expression
+        # cannot stand in for a Command receiver.
+        while values[receiver] in ("(", "&"):
+            if values[receiver] == "(":
                 end = ends.get(receiver)
                 if end is None:
                     return False, False
                 closing.append(end)
                 receiver += 1
-                if values[receiver] == "&":
+            else:
+                receiver += 1
+                if values[receiver] == "mut":
                     receiver += 1
-                    if values[receiver] == "mut":
-                        receiver += 1
         name = values[receiver]
         if (name in names and values[receiver + 1:receiver + 4] == ["::", "new", "("]
                 and resolves(body_start + tokens[receiver].start(), name)):

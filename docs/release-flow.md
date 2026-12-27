@@ -227,8 +227,8 @@ About parity-main:
   `tools/ci/nightly.py`, see below), so a broken merge holds them instead of reaching players. They take the
   newest such commit even when a later run failed: that failure is in merges the green commit doesn't contain, so
   a broken harness holds only what landed after the last green run, never the whole Nightly (before
-  2026-11-03, any later failure held every Nightly until a run passed again: 30 h without one). A forced run
-  (`force=true`) doesn't wait for the harnesses.
+  2026-11-03, any later failure held every Nightly until a run passed again: 30 h without one). Forcing a Nightly
+  (`force=true`) can rebuild an unchanged commit, but the same checks still apply.
 - A harness that keeps failing on main while its issue is open gets a known-failing entry in
   `tools/differences/` ([parity-workflow.md](parity-workflow.md)): it still runs and reports, but no longer
   fails either workflow, so main's last green commit moves on and later merges are checked and bisected on their own.
@@ -425,7 +425,10 @@ commits) since the commit the published Nightly was built on:
   builds a UTC day (the reviewers' `/nightly` builds count): past that the train waits for the next day, except for
   `release-now` and `force=true`.
 - A run takes main's newest commit where `checks` and hosted parity's full run passed (a later failed run doesn't
-  change it).
+  change it). On a live run with an explicit `base`, `pick` checks both results on that commit before pushing the
+  build branch, even with `force`. A run requested while those checks are still pending must be started again once
+  they pass. An existing signed SDK cannot replace expired parity evidence. If the requested SHA no longer has
+  a qualifying run, choose a green commit or omit `base` for automatic selection. SDK publication checks again.
 
 ### Nightly only
 
@@ -471,22 +474,22 @@ the notes.
 | `horizon-linux-x86_64.tar.gz` | Blacksmith `blacksmith-16vcpu-ubuntu-2204` (Ubuntu 22.04 image, older glibc, so it runs on any recent distribution) | the standard loader and libraries only (`tools/check_imports.py`) |
 | `horizon-linux-musl-x86_64.tar.gz` | Alpine 3.22 in Docker on the same Blacksmith `blacksmith-16vcpu-ubuntu-2204`, targeting `x86_64-unknown-linux-musl` | musl loader and libraries only (`tools/check_imports.py --musl`), CPU baseline and every program's startup checked inside Alpine |
 | `horizon-server-linux-x86_64.tar.gz` | the same Linux job, after the client archive: `horizon-server`, `horizon-prepare` and the game built with `--no-default-features` as `horizon-engine` (docs/server.md) | as above, and neither `libasound.so.2` nor `libudev.so.1` (`tools/check_imports.py --server`) |
-| `horizon-windows-x64.zip` | GitHub `windows-latest`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is x64 |
+| `horizon-windows-x64.zip` | Blacksmith `blacksmith-32vcpu-windows-2025`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is x64 |
 | `horizon-windows-arm64.zip` | GitHub `windows-11-vs2026-arm`, built for `aarch64-pc-windows-msvc`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is ARM64 and binaries start on the native runner |
-| `horizon-macos-arm64.zip` | GitHub `macos-15` (Apple Silicon), every program signed ad hoc | system libraries only (`otool -L`); signatures verified before the checks and again in the packaged folder |
-| `horizon-macos-x64.zip` | the same GitHub `macos-15`, cross-built for `x86_64-apple-darwin` (#1161), signed ad hoc | as `horizon-macos-arm64.zip`, every program's checks run under Rosetta 2 |
+| `horizon-macos-arm64.zip` | Blacksmith `blacksmith-12vcpu-macos-15` (Apple Silicon), every program signed ad hoc | system libraries only (`otool -L`); signatures verified before the checks and again in the packaged folder |
+| `horizon-macos-x64.zip` | the same Blacksmith Mac, cross-built for `x86_64-apple-darwin` (#1161), signed ad hoc | as `horizon-macos-arm64.zip`, every program's checks run under Rosetta 2 |
 
 Each builds `horizon-client`, `horizon-ctl`, `horizon-prepare` and `horizon-server` in release mode, checks they
 exist, verifies Windows PE architectures, checks the `--help` and `--version` entry points, packages the folder with
-`cargo run -p xtask -- package` and archives it. Linux legs run on Blacksmith's Ubuntu 22.04 image, the rest on
-GitHub's own runners; none saves a Cargo cache for a Nightly (the Rust cache step skips Blacksmith, which reports as
-self-hosted).
+`cargo run -p xtask -- package` and archives it. The Intel SDK runs the x86-64 toolchain under
+Rosetta so its compiler host and its target match. No build saves a Cargo cache for a Nightly.
 
-**The smoke test** (`smoke-test.json`, which `publish` checks before it publishes anything) is the `smoke` job's, after
-the builds: the Linux archive draws a new world offscreen for 1500 frames (about 12 s on a GPU; 300 frames end before
-the world has loaded) on hosted `ubuntu-24.04`, on the CPU (Xvfb and Mesa's lavapipe), with resources its own
+**The smoke test** (`smoke-test.json`, which `publish` checks before it publishes anything) starts as soon as the
+Linux glibc build finishes. While other platforms build, the Linux archive draws a new world offscreen for 1500 frames
+(about 12 s on a GPU, as 300 frames end before the world has loaded) on hosted `ubuntu-24.04`, on the CPU
+(Xvfb and Mesa's lavapipe), with resources its own
 `horizon-prepare` makes from the vanilla data (`tools/ci/game_smoke.sh`: frames drawn, chunks generated and meshed, a
-player, no error). The Mac builds no longer draw a world before they ship, as the Mac mini's did: GitHub's Macs have
+player, no error). The Mac builds no longer draw a world before they ship, as the Mac mini's did: the hosted Macs have
 no game files of their own, and the data's secret steps run on Linux only. `exporters`, which every leg packages,
 takes the same data the same way. Both follow [hosted parity's rules](ci-runners.md#hosted-parity).
 
@@ -848,6 +851,48 @@ commit's `git archive`, signed with the builds in `SHA256SUMS`; and `nightly.py 
 `nightly/build-*` branch (7 days each), because native mods pin a Nightly's commit and the launcher downloads that
 commit's source to build them ([modding/src/how-to/native-mods.md](modding/src/how-to/native-mods.md)).
 
+### Published native mod compatibility
+
+Before publication, a read-only job saves the previous Nightly's name and signed SDK index. After signing,
+the advisory job uses that snapshot to compare the previous Nightly's SDK with the candidate's Linux x86-64
+client SDK. It takes one snapshot of the launcher-verified registry. For each listed native mod it uses the
+launcher's normal install and dependency selection on the baseline. It copies that installation before
+building, so both builds see the same package version and dependencies. Each installed package must match
+a version and checksum from the starting snapshot. The launcher's installer filters packages by its compiled
+game version, so the report leaves comparisons across Minecraft versions inconclusive. The launcher verifies
+the SDK signatures and runs its usual native build and fit checks. The worker never starts the game. Its
+temporary launcher home contains only the metadata needed to compile.
+
+The Actions job summary names mods that built on the baseline and then reported a compiler error or a fit
+refusal on the candidate. If a required dependency failed, the summary includes the dependency chain.
+When a partial build succeeds after the launcher identifies one mod that failed to compile, the report
+includes the compiler error it recorded for that mod.
+The report separates exact-build packages and baseline failures from inconclusive comparisons, including
+toolchain failures and timeouts. It processes native projects in descending order of registry downloads, with
+ties sorted by mod ID. Live runs install serially and compare up to six projects concurrently in separate
+containers. Each project must build on the baseline first. The report keeps download order and counts the
+projects that fit in the same one-hour budget. A dry run samples
+five projects against the previous published SDK twice, exercising the worker with a real signed SDK.
+Mods that need to compile patches against the game's source also require that source to be pinned in the
+signed releases list. A candidate with no source pin can still be checked for fit, but an attempted patch
+build on it is inconclusive until the source is pinned.
+For a worker-only dry run, dispatch `nightly-mod-compat.yml`. It uses the signed public SDK and can run on a fork.
+Changes to the worker or its workflows run the same smoke test directly on the pull request, without starting
+the Nightly release workflow.
+
+The coordinator installs packages without building them. Every build attempt runs in a fresh non-root
+container on a disposable runner. The Nightly uses `blacksmith-32vcpu-ubuntu-2404` for the worker. Pull requests
+and standalone smoke runs stay on GitHub's `ubuntu-24.04`. The image contains the launcher and its verified Rust
+toolchain. The SDK mirror and staged packages are mounted read only. Each attempt gets its own writable
+launcher home and compiler caches, including when the smoke test uses the same SDK twice. The worker can
+reach public dependency hosts and has no checkout, GitHub token, release keys or writable host mounts.
+The report is a triage aid because package code can influence logs and results in its own build container.
+Publication waits for the baseline snapshot attempt and the existing release prerequisites. It can proceed
+while the advisory builds run, and the report may arrive after the release. The advisory job has a 100-minute
+timeout including setup once the job starts. The publishing job uses only its existing release inputs.
+The first attempt captures the baseline. Retry the compatibility job to reuse that snapshot. A live comparison
+requires a baseline with a different SDK commit from the candidate.
+
 ### Trusted reviewers
 
 One list, `.github/trusted-reviewers.txt`, governs two things for the people on it (kacpherek, rdbtCVS and
@@ -1001,13 +1046,13 @@ comment on any issue or pull request (`.github/workflows/nightly-command.yml`, `
   2026-10-27), and lists each in its summary. It never deletes the newest build, a build a published `nightly` or
   `nightly-<date>` release points to, or any other branch (`nightly.py prune-builds`).
 - **Refused.** A pull request that changes a path CODEOWNERS gives to the council (`.github/`, `tools/ci/`, the
-  signing and update code, `launcher/src/backend.rs`, `launcher/links.json`…), more than 30 in a set, and more than
+  signing and update code, `launcher/src/backend.rs`, `launcher/links.json`…), in any upper or lower case, more than 30 in a set, and more than
   12 builds a day (the scheduled one always runs; 6 until 2026-10-28).
 - **No repository role.** Reviewers need no permission on the repository: the list file and the workflow are the
   whole of it.
 - **The council stays in charge.**
-  - A council member's `/nightly clear` or `/nightly remove` always applies. A pull request the council removed can
-    only come back when a council member adds it.
+  - A council member's `/nightly clear` or `/nightly remove` always applies. Past the day's 12 builds it saves the
+    set and starts no build. A pull request the council removed can only come back when a council member adds it.
   - A one-line pull request removing a login from `.github/trusted-reviewers.txt` revokes it as soon as it merges
     (the council reviews the file under CODEOWNERS).
   - A line `paused` in that file stops every reviewer's `/nightly` (and triage commands); the council's still work.
@@ -1032,8 +1077,8 @@ comment on any issue or pull request (`.github/workflows/nightly-command.yml`, `
   hashes the archives with the runner's `sha256sum` and signs with its OpenSSL: it never runs what `build` made.
   `publish` runs main's `horizon-release-sign`, never the archives.
 - **Where it builds.** `release.yml` starts `nightly-build.yml`, which calls `game-build.yml` with `trusted: false`
-  and `developer_id: false`, so releases build as Nightlies do. Every job runs on GitHub's own runners, the macOS
-  builds on `macos-15`, and the Rust cache has its own key and is never saved.
+  and `developer_id: false`, so releases build as Nightlies do. The [builders](#builds) use disposable runners, and
+  no job saves the Rust cache.
 - **Players.** Every launcher and `horizon-server update` install the `nightly` pre-release
   ([Nightly only](#nightly-only)). It is never GitHub's latest: the last `vX.Y.Z` stays that, for launchers,
   servers and `install.sh` from before the switch.
@@ -1066,7 +1111,7 @@ failed or cancelled too (`dry-run-cleanup`, by that exact name).
 What it proves: the candidate's build, smoke test and SDK indexing. It still runs main's `nightly-build.yml`, the
 reusable workflows and `nightly.py pick`, so a fix to those can't be proven this way.
 
-An off-main dry run builds with `trusted: false` on GitHub's own runners, as every Nightly does, and never saves
+An off-main dry run builds with `trusted: false` on the same runners as a Nightly, and never saves
 the Rust cache.
 
 ## Nightly audit
