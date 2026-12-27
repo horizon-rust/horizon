@@ -1741,6 +1741,7 @@ class OracleReuseTests(unittest.TestCase):
         self.assertEqual(oracle(mode="export")[0], "two")
         self.assertEqual(oracle(main="net.minecraft.server.Main")[0], "two")
         for name in ("PortalPersistence", "RedstonePersistence", "FoodStorage", "ActiveEffects",
+                     "RegisteredPlayerCombat", "PlayerHurt",
                      "AttributeMapQueries", "StoredConsume", "JavaIdentityMap"):
             self.assertEqual(oracle(main=f"dev.horizonlab.parity.Vanilla{name}Oracle")[0], "two")
         self.assertEqual(oracle(GITHUB_ACTIONS="false")[0], "two")
@@ -1749,6 +1750,19 @@ class OracleReuseTests(unittest.TestCase):
         self.assertEqual(oracle(PARITY_JAVA_CACHE="0"), ("two", "passthrough-off"))
         self.release.write_text('IMPLEMENTOR_VERSION="Other-25"\n')
         self.assertEqual(oracle()[0], "two")
+        # A Temurin home can point its bin/java at another JDK with a different vendor.
+        other = self.bin.parent / "other"
+        self.jdk(other)
+        (other / "bin").mkdir()
+        (other / "release").write_text(self.release.read_text())
+        self.release.write_text('IMPLEMENTOR_VERSION="Temurin-25+1"\n')
+        java = self.bin / "java"
+        target = java.rename(other / "bin" / "java")
+        java.symlink_to(target)
+        self.assertEqual(oracle(), ("two", "no-record"))
+        self.assertEqual(oracle(), ("two", "hit"))
+        (other / "release").write_text(self.release.read_text())
+        self.assertEqual(oracle()[0], "two")  # Even another Temurin is outside the selected home.
 
     def test_the_key_holds_the_runtime_behind_the_launcher(self):
         self.assertEqual(self.oracle(), 1)

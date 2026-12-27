@@ -609,9 +609,10 @@ def hosted_oracle(arguments, home):
     classpath, main, side, folder = arguments[2:]
     if side not in ("client", "server") or not re.fullmatch(r"dev\.horizonlab\.parity\.Vanilla[A-Za-z0-9]+Oracle", main):
         return False
-    # Leave servers, persistence and the families that feed JVM identity hashes back into
-    # Rust on the stock VM. The latter can produce different traces even on identical runs.
+    # Leave servers, persistence and player combat fixtures on the stock VM. Families that
+    # feed JVM identity hashes back into Rust can produce different traces on identical runs.
     if any(word in main for word in ("Server", "Persist", "Storage", "Save", "Load",
+                                     "RegisteredPlayerCombat", "PlayerHurt",
                                      "Effect", "Attribute", "Stored", "Identity")):
         return False
     entries = classpath.split(os.pathsep, 2)
@@ -685,12 +686,16 @@ def main():
         arguments = ["-J-XX:TieredStopAtLevel=1", *arguments]
     # Several short oracles start together on 16 vCPUs. Share those cores while keeping
     # both JIT tiers, and key the effective command before looking for a replay.
+    # JAVA_HOME may be a symlink, but its bin/java must belong to the JDK we fingerprinted.
+    launcher = os.path.realpath(program)
     if (name == "java" and environment.get("GITHUB_ACTIONS") == "true"
             and environment.get("GITHUB_WORKFLOW") == "parity-hosted" and home
-            and program == os.path.join(home, "bin", "java") and hosted_oracle(arguments, home)):
+            and program == os.path.join(home, "bin", "java")
+            and launcher == os.path.join(os.path.realpath(home), "bin", "java")
+            and hosted_oracle(arguments, home)):
         arguments = ["-XX:CICompilerCount=2", *arguments]
     paths = named_paths(arguments)
-    command = {"program": os.path.realpath(program), "arguments": arguments, "cwd": os.getcwd(), "stdin": stdin}
+    command = {"program": launcher, "arguments": arguments, "cwd": os.getcwd(), "stdin": stdin}
     key = digest({"command": command, "environment": variables, "runtime": runtime})
     record = CACHE / f"{key}.json"
     # The last key this command line ran under, to say why a call found no record.
