@@ -44,7 +44,9 @@ class TunedBuildTests(unittest.TestCase):
             tuned_build.os.environ.pop("CARGO_ENCODED_RUSTFLAGS", None)
             tuned_build.main()
             tuned_build.main()
-        counting, final, _, second = calls
+        apart, counting, final, _, _, second = calls
+        # What the first build compiles alone is used by the second only when all settings are the same.
+        self.assertEqual(apart[1:], counting[1:])
         # Cargo makes a function's name from its own command and settings: one that differed would lose the counts.
         self.assertEqual(counting[:2], final[:2])
         own = "-Ctarget-feature=+crt-static"
