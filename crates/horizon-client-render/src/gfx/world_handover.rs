@@ -33,19 +33,23 @@ impl Renderer {
             .unwrap_or_default();
         // An object that got no memory is invalid, so what uses it reports validation errors too.
         let full = |error: &wgpu::Error| matches!(error, wgpu::Error::OutOfMemory { .. });
-        if errors.iter().any(full) {
+        let fatal = if errors.iter().any(full) {
             made = Err("video memory is full".into());
-        } else if let Some(error) = errors.first() {
-            panic!("wgpu error: {error}");
-        }
-        arrays.kept = made.is_ok();
-        if made.is_err() {
+            None
+        } else {
+            errors.first()
+        };
+        arrays.kept = made.is_ok() && fatal.is_none();
+        if !arrays.kept {
             // This attempt's shaders and pipelines, invalid ones among them, are not for the next.
             self.reuse.finish(generation);
             self.lay_out_meshes();
             // What there was of it goes once the uploads into it are done.
             self.queue.submit([]);
             let _ = gpu_wait::wait(&self.device, None, None);
+        }
+        if let Some(error) = fatal {
+            panic!("wgpu error: {error}");
         }
         made
     }

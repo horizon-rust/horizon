@@ -265,16 +265,28 @@ fn sections_dropped_before_a_new_renderer_are_meshed_again() {
 }
 
 thread_local! {
-    static REFUSE_LAST_UPLOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LAST_UPLOAD: std::cell::Cell<Option<fn(&wgpu::Device)>> = const { std::cell::Cell::new(None) };
 }
 
-/// Fail a GPU allocation on a worker after the replacement has built its last shaders.
+/// Change the mesh layout and fail an upload after the replacement has built its last shaders.
 pub(super) fn last_upload(device: &wgpu::Device) {
-    if !REFUSE_LAST_UPLOAD.replace(false) {
-        return;
-    }
     use horizon_client::mesher::packed;
-    packed::pack_quads(!packed::packing());
+    if let Some(upload) = LAST_UPLOAD.take() {
+        packed::pack_quads(!packed::packing());
+        upload(device);
+    }
+}
+
+fn invalid_buffer(device: &wgpu::Device) {
+    let _ = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4,
+        usage: wgpu::BufferUsages::empty(),
+        mapped_at_creation: false,
+    });
+}
+
+fn oversized_texture(device: &wgpu::Device) {
     // The largest texture a device names, terabytes that none has.
     let limits = device.limits();
     let largest = wgpu::TextureDescriptor {
@@ -312,37 +324,32 @@ fn a_renderer_without_room_leaves_the_one_that_draws() {
         let (event_loop, key) = scene(game);
         install_and_upload(game, key, true);
         let layout = packed::packing();
-        REFUSE_LAST_UPLOAD.set(true);
+        LAST_UPLOAD.set(Some(oversized_texture));
         let refused = game.new_renderer(hidden_window(&event_loop));
         assert!(
-            !REFUSE_LAST_UPLOAD.get(),
+            LAST_UPLOAD.get().is_none(),
             "the new renderer reached its last upload"
         );
-        let drawing = game.renderer.as_ref().unwrap();
         let refused = refused.err().unwrap().to_string();
         assert_eq!(refused, "video memory is full");
         assert_eq!(packed::packing(), layout);
-        // Any other error still ends the game, and so does one that comes later.
-        let invalid = || {
-            let _ = drawing.device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 4,
-                usage: wgpu::BufferUsages::empty(),
-                mapped_at_creation: false,
-            });
-        };
+        // Validation still panics, but a caller that catches it can draw and retry.
+        LAST_UPLOAD.set(Some(invalid_buffer));
         let broken = contain(|| {
-            let _ = drawing.replacement(|| {
-                invalid();
-                Ok(())
-            });
+            let _ = game.new_renderer(hidden_window(&event_loop));
         });
-        for ended in [broken, contain(invalid)] {
+        assert_eq!(packed::packing(), layout, "after a validation error");
+        let drawing = game.renderer.as_ref().unwrap();
+        for ended in [broken, contain(|| invalid_buffer(&drawing.device))] {
             let why = ended.unwrap_err();
             assert!(why.starts_with("wgpu error"), "{why}");
         }
         frame(game);
         held_as_handed(game, key, "the renderer that stayed");
+        make_again(game, &event_loop);
+        install(game, true);
+        frame(game);
+        held_as_handed(game, key, "the retry");
     });
 }
 
