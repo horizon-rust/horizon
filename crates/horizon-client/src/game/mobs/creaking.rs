@@ -17,6 +17,7 @@ use horizon_core::{
     position::BlockPos,
     random::{LevelRandom, RandomSource},
 };
+use horizon_world::registry::BlockStateId;
 use std::sync::Arc;
 
 type Pos = (i32, i32, i32);
@@ -106,6 +107,14 @@ impl HeartHost for Host<'_> {
 }
 
 impl Game<'_> {
+    fn heart_state_name(&self, state: BlockStateId) -> String {
+        self.pack
+            .assets
+            .registry
+            .state(state)
+            .and_then(|s| s.properties.get("creaking_heart_state").cloned())
+            .unwrap_or_default()
+    }
     /// Runs `f` on the heart at `key` with the game's mobs and level random,
     /// then applies what the heart reported. `updates`: whether `f` reads the
     /// level's blocks and players, which are then gathered (`f` gets no mob
@@ -391,17 +400,12 @@ impl Game<'_> {
                 == "minecraft:creaking_heart";
         if is_heart {
             // getTicker: none once uprooted.
-            let definition = self.pack.assets.registry.state(state);
-            if definition
-                .and_then(|s| s.properties.get("creaking_heart_state"))
-                .is_some_and(|s| s == "uprooted")
-            {
+            if self.heart_state_name(state) == "uprooted" {
                 return Ok(());
             }
             // Between its updates a heart usually only counts, in place: with a creaking it reads
             // how far that one is, for which no list has to be lifted out.
-            if let Some(BlockEntity::CreakingHeart(heart)) =
-                self.world.block_entities.get_mut(&key)
+            if let Some(BlockEntity::CreakingHeart(heart)) = self.world.block_entities.get_mut(&key)
             {
                 let id = heart.creaking.and_then(|(id, _)| id);
                 let known = id.and_then(|id| self.mob_index.get(&self.mobs, id));
