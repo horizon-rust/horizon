@@ -232,8 +232,10 @@ def _pattern_regex(pattern: str, *, folder: bool = False) -> re.Pattern:
 
 
 def guarded(path: str, patterns: list[str]) -> bool:
-    p = "/" + path.lstrip("/")
-    for pat in patterns:
+    """Whether CODEOWNERS' `patterns` own `path`, in any case: on Windows and macOS `tools/CI/x.py` and `tools/ci/x.py`
+    are one file, so a second spelling would take the guarded one's place in a checkout."""
+    p = "/" + path.lstrip("/").casefold()
+    for pat in map(str.casefold, patterns):
         if not pat.startswith("/"):
             # A single name (including a trailing directory slash) applies at
             # any depth; a path containing an internal slash is root-relative.
@@ -658,17 +660,21 @@ def command() -> None:
         reviewers = read_reviewers(Path(REVIEWERS).read_text() if Path(REVIEWERS).exists() else "")
         authorize(actor, reviewers)
         patterns = guarded_patterns(Path(CODEOWNERS).read_text() if Path(CODEOWNERS).exists() else "")
-        if cmd.verb != "status":
-            done = len(builds_today(now[:10]))
+        done = len(builds_today(now[:10])) if cmd.verb != "status" else 0
+        capped = ""
         results: list[Result] = []
 
         def change(state: dict, builds: str):
+            nonlocal capped
             if cmd.verb != "status":
                 # Counted on the state being changed, so two dry runs asked for at once both count.
                 total = done + sum(at[:10] == now[:10] for at in state.get("dry_runs", []))
+                capped = ""
                 if total >= MAX_BUILDS_PER_DAY:
-                    raise Refused(f"{total} Nightly builds today already, dry runs included, the most a day takes: "
-                                  "the next scheduled one (20:17 UTC) builds the set.")
+                    capped = f"{total} Nightly builds today already, dry runs included, the most a day takes"
+                    # The council can always take something out, or the next build would still ship it.
+                    if cmd.verb not in ("clear", "remove") or not is_owner(actor):
+                        raise Refused(f"{capped}: the next scheduled one (20:17 UTC) builds the set.")
             result = apply(state, cmd, actor, now, lookup(repo), patterns)
             results.append(result)
             if result.dry_run is not None:  # the set stays, the run counts
@@ -684,7 +690,9 @@ def command() -> None:
         answer(repo, issue, str(e))
         return
     text = result.answer
-    if result.build:
+    if result.build and capped:
+        text += f"\n\nSaved, but no build started: {capped}."
+    elif result.build:
         try:
             run = dispatch(repo, issue, f"{issue}-{int(time.time())}", result.dry_run)
         except RuntimeError as e:
