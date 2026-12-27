@@ -345,6 +345,90 @@ class ProcessTests(unittest.TestCase):
                      "field_name_does_not_shadow_outer", "guard_uses_outer", "independent_block_after_loop"):
             self.assertIn(f"test `{name}` starts a process (runs a Command)", result.stdout)
 
+    def test_command_aliases_in_signatures_and_pattern_bindings(self):
+        source = """\
+            use std::process::Command as C;
+            #[derive(Default)]
+            struct Ui;
+            impl Ui { fn status(&self) {} }
+            fn maybe() -> Option<Ui> { Some(Ui) }
+            fn make() -> C { C::new("not-run") }
+            fn run(b: &mut C) { b.status().unwrap(); }
+            fn value_named_like_alias(C: Ui) { C::new("not-run").status().unwrap(); }
+            trait Factory { fn new() -> Self; fn status(&self); }
+            impl Factory for Ui { fn new() -> Self { Ui } fn status(&self) {} }
+            fn generic<C: Factory>() { C::new().status(); }
+            fn generic_make<C: Default>() -> C { C::default() }
+            fn generic_run<C: Factory>(b: &C) { b.status(); }
+            fn builder_with_bound<F: Fn(u8, u8) -> C>() -> C { C::new("not-run") }
+            type Callback = fn(u8, u8) -> C;
+            fn no_launch(b: &mut C) {
+                if let Some(b) = maybe() { b.status(); }
+            }
+            #[test] fn returned() { make().status().unwrap(); }
+            #[test] fn passed() { run(&mut C::new("not-run")); }
+            #[test] fn value_namespace() { value_named_like_alias(Ui); }
+            #[test] fn generic_type_shadow() { generic::<Ui>(); }
+            #[test] fn generic_return_shadow() { generic_make::<Ui>().status(); }
+            #[test] fn generic_parameter_shadow() { generic_run(&Ui); }
+            #[test] fn nested_generic_bound() { builder_with_bound::<Callback>().status(); }
+            #[test] fn alias_parameter_shadow() { no_launch(&mut C::new("not-run")); }
+            #[test] fn if_let_shadow() {
+                let builder = C::new("not-run");
+                if let Some(builder) = maybe() { builder.status(); }
+                drop(builder);
+            }
+            #[test] fn while_let_shadow() {
+                let builder = C::new("not-run");
+                while let Some(builder) = maybe() { builder.status(); break; }
+                drop(builder);
+            }
+            #[test] fn let_else_shadow() {
+                let builder = C::new("not-run");
+                let Some(builder) = maybe() else { return; };
+                builder.status();
+            }
+            #[test] fn if_else_restores() {
+                let mut builder = C::new("not-run");
+                if let Some(builder) = maybe() { builder.status(); }
+                else { builder.status().unwrap(); }
+            }
+            #[test] fn while_restores() {
+                let mut builder = C::new("not-run");
+                while let Some(builder) = maybe() { builder.status(); break; }
+                builder.status().unwrap();
+            }
+            #[test] fn let_else_failure_uses_outer() {
+                let mut builder = C::new("not-run");
+                let Some(builder) = maybe() else { builder.status().unwrap(); return; };
+                builder.status();
+            }
+            #[test] fn nested_let_else_restores() {
+                let mut builder = C::new("not-run");
+                { let Some(builder) = maybe() else { return; }; builder.status(); }
+                builder.status().unwrap();
+            }
+            #[test] fn if_scrutinee_uses_outer() {
+                let mut builder = C::new("not-run");
+                if let Some(builder) = { builder.status().unwrap(); maybe() } { builder.status(); }
+            }
+            mod unrelated {
+                use crate::Ui as C;
+                fn make_ui() -> C { C }
+                fn check_ui(b: &C) { b.status(); }
+                #[test] fn unrelated_return() { make_ui().status(); }
+                #[test] fn unrelated_param() { check_ui(&C); }
+            }
+            """
+        self.assertEqual(names(source), [
+            ("returned", "runs a Command"), ("passed", "run -> runs a Command"),
+            ("value_namespace", "value_named_like_alias -> runs a Command"),
+            ("nested_generic_bound", "runs a Command"),
+            ("if_else_restores", "runs a Command"), ("while_restores", "runs a Command"),
+            ("let_else_failure_uses_outer", "runs a Command"), ("nested_let_else_restores", "runs a Command"),
+            ("if_scrutinee_uses_outer", "runs a Command"),
+        ])
+
     def test_the_committed_tree_has_no_process_starting_unit_test(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools/ci/check_process_tests.py")],
                                 capture_output=True, text=True)
