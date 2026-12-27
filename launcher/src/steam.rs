@@ -107,6 +107,41 @@ pub fn instance(encoded: &str) -> std::result::Result<crate::instances::Instance
     crate::instances::for_launch_id(&id)
 }
 
+/// Steam hides stderr. Only surface a pre-launch failure when the shell
+/// never reached the handoff to the wrapper or game. Preserve game exit codes.
+pub fn play(
+    cmd: std::process::Command,
+    launch: &crate::launch::Launch,
+    run: impl FnOnce(std::process::Command) -> std::result::Result<i32, String>,
+) -> std::result::Result<i32, String> {
+    if launch.pre_launch.trim().is_empty() {
+        return run(crate::launch::wrap(cmd, launch)?);
+    }
+    let dir = std::path::absolute(std::env::temp_dir())
+        .and_then(tempfile::tempdir_in)
+        .map_err(|error| {
+            trf(
+                "Could not check the pre-launch command. {error}",
+                &[("error", &error.to_string())],
+            )
+        })?;
+    let ready = dir.path().join("ready");
+    let cmd = crate::launch::wrap_with_report(
+        cmd,
+        launch,
+        &std::sync::atomic::AtomicBool::new(false),
+        Some(&ready),
+    )?;
+    let code = run(cmd)?;
+    if code != 0 && !ready.exists() {
+        return Err(trf(
+            "The pre-launch command failed (exit {code}). Check the instance settings.",
+            &[("code", &code.to_string())],
+        ));
+    }
+    Ok(code)
+}
+
 fn profiles(home: &Path) -> Result<Vec<PathBuf>> {
     let mut users = Vec::new();
     let mut roots = Vec::new();

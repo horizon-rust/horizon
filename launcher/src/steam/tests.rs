@@ -84,6 +84,26 @@ fn shortcuts_keep_their_ids_and_custom_fields_through_rename_and_removal() {
 }
 
 #[test]
+fn another_instance_can_use_a_renamed_instances_old_name() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path());
+    let path = setup(lib.home);
+    offline(&lib, &target("Survival"), false).unwrap();
+    offline(&lib, &target("Creative"), false).unwrap();
+    let renamed = fs::read(&path).unwrap();
+    let other = Target::Instance {
+        id: "own:b".into(),
+        name: "Survival".into(),
+    };
+    offline(&lib, &other, false).unwrap();
+    let both = fs::read(&path).unwrap();
+    assert!(both.starts_with(&renamed[..renamed.len() - 2]));
+    assert!(String::from_utf8_lossy(&both).contains("Horizon — Survival"));
+    offline(&lib, &other, true).unwrap();
+    assert_eq!(fs::read(path).unwrap(), renamed);
+}
+
+#[test]
 fn import_is_requested_once_and_never_writes_a_running_clients_library() {
     let root = tempfile::tempdir().unwrap();
     let lib = library(root.path());
@@ -278,4 +298,23 @@ fn unsafe_targets_and_failed_live_imports_leave_the_library_alone() {
         ));
     }
     assert_eq!(fs::read(path).unwrap(), first);
+}
+
+#[test]
+fn steam_reports_a_failed_hook_but_preserves_the_games_exit_code() {
+    let run = |hook: &str, status: &str| {
+        let mut game = std::process::Command::new("/bin/sh");
+        game.args(["-c", r#"exit "$1""#, "game", status]);
+        let launch = crate::launch::Launch {
+            pre_launch: hook.into(),
+            ..Default::default()
+        };
+        play(game, &launch, |mut cmd| {
+            Ok(cmd.output().unwrap().status.code().unwrap())
+        })
+    };
+    assert!(run("exit 7", "0").unwrap_err().contains('7'));
+    assert_eq!(run(r#"test "$1" = /bin/sh"#, "7").unwrap(), 7);
+    assert_eq!(run("true", "0").unwrap(), 0);
+    assert_eq!(run("", "7").unwrap(), 7);
 }

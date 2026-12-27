@@ -82,7 +82,7 @@ mod steam {
     pub(super) enum State {
         Busy,
         Choose(Target, bool, Vec<String>),
-        Done(String),
+        Done(Target, String),
     }
 
     impl Launcher {
@@ -142,7 +142,11 @@ mod steam {
                     rows = rows.child(choices);
                 }
                 Some(State::Busy) => detail = tr("Checking Steam…").into(),
-                Some(State::Done(note)) => detail = note.clone(),
+                Some(State::Done(target, note))
+                    if target == &game || *target == Target::Launcher =>
+                {
+                    detail = note.clone();
+                }
                 _ => {}
             }
             rows.child(text(theme::CAPTION).text_color(t.muted).child(detail))
@@ -162,7 +166,7 @@ mod steam {
             let task = cx.background_executor().spawn(async move {
                 match steam::change(&target, remove, user.as_deref()) {
                     Ok(Outcome::Choose(users)) => State::Choose(target, remove, users),
-                    Ok(Outcome::Note(note)) | Err(note) => State::Done(note),
+                    Ok(Outcome::Note(note)) | Err(note) => State::Done(target, note),
                 }
             });
             cx.spawn(async move |this, cx| {

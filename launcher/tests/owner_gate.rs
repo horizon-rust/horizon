@@ -138,6 +138,7 @@ fn steam_play_requires_the_exact_instance_and_a_minecraft_owner() {
     assert!(renamed.status.success(), "{}", text(&renamed));
     let play = run(&["play", "--steam-instance=aG9yaXpvbg"]);
     assert!(!play.status.success());
+    assert!(text(&play).contains("雪 and caves"), "{}", text(&play));
     assert!(text(&play).contains(REFUSED), "{}", text(&play));
     // "missing" used to be a shortcut's id. Someone else's display name
     // must not reach the owner gate in its place.

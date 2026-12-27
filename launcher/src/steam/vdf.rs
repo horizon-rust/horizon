@@ -92,7 +92,9 @@ impl Entry {
     fn app_id(&self) -> u32 {
         let mut crc = flate2::Crc::new();
         crc.update(self.exe.as_bytes());
-        crc.update(self.name.as_bytes());
+        // A renamed shortcut keeps its ID. A new instance can take the old
+        // display name, so derive new IDs from the stable target instead.
+        crc.update(self.options.as_bytes());
         crc.sum() | 0x8000_0000
     }
 
