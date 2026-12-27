@@ -709,6 +709,7 @@ mod tests {
             Event::Disconnected {
                 reason: String::from("test"),
                 key: None,
+                component: None,
                 from_server: true,
                 exception: None,
             },
