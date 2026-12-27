@@ -1,6 +1,6 @@
 # Worldgen preset packs (horizonwow catalog)
 
-Six datapack-ready world-config packs for Minecraft 26.3, delivered as
+Six datapack-ready world-config packs for Minecraft 26.4.1, delivered as
 static JSON only: record forms are the ones the vanilla corpus uses,
 with no custom `dimension_type`, no custom carver/feature types, and
 no multi_noise climate points. Each pack is a directory with
