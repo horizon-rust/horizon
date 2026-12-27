@@ -1178,6 +1178,12 @@ impl RegionFile {
         self.header_staged
     }
 
+    /// Whether `.mcc` files no slot names are left that could not be removed:
+    /// this handle's next `sync` tries again, another handle would not know.
+    pub fn has_pending_removals(&self) -> bool {
+        !self.pending_removals.is_empty()
+    }
+
     /// A header commit that failed partway finished the way it started,
     /// before the header in memory changes again.
     fn finish_commit(&mut self) -> io::Result<()> {

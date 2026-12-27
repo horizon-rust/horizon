@@ -2983,14 +2983,21 @@ impl RegionFiles {
         })
     }
     /// Close the regions with a chunk in their last row that `which` names and
-    /// that were not asked for since the last call.
+    /// that were not asked for since the last call. One with old `.mcc` files
+    /// still to remove stays, for its next write to try again.
     fn close_unused(&mut self, which: &dyn Fn(i32, i32) -> bool) {
         let before = std::mem::replace(&mut self.closed_at, self.clock);
         self.regions.retain(|&(x, z), region| {
             let used = region.1;
             let (x0, last_row) = (x << 5, (z << 5) + 31);
             let named = || (x0..x0 + 32).any(|x| which(x, last_row));
-            used > before || !named() || !Self::closable(region)
+            let removing = || {
+                region
+                    .0
+                    .as_ref()
+                    .is_some_and(|r| r.try_lock().is_ok_and(|r| r.has_pending_removals()))
+            };
+            used > before || !named() || !Self::closable(region) || removing()
         });
     }
     /// Close the least recently used regions until there is room for one
