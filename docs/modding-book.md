@@ -85,8 +85,12 @@ building. A new item's `///` doc is its reference.
 A new or changed catalog point is proven by the wasm fixture: real wasm mods (`crates/horizon-mod-wasm/tests/fixture`,
 `library-fixture` and `groups`) built with `cargo horizon-mod build --wasm` and loaded by the real loader. No CI
 workflow builds these fixtures, so build them locally and run the tests that load them yourself. Tests of
-`fixture` are ignored by default and listed in `tools/ci/ignored-tests/wasm-fixture.txt`. The `real_library`
-test (three `library-fixture` packages) and the `groups` test (five `groups` packages) aren't ignored: they pass
-without checking anything unless the `HORIZON_WASM_*` variables they read are set. To check one change, build
-only the packages its test loads and run that test. The build rewrites files in the fixture folders; don't
-commit them.
+`fixture` are ignored by default and listed in `tools/ci/ignored-tests/wasm-fixture.txt`. The `real_library` and
+`groups` tests aren't ignored, but pass without checking anything unless their variables are set:
+
+- `real_library` (three `library-fixture` packages): `HORIZON_WASM_LIBRARY`, `HORIZON_WASM_DEPENDENT` and
+  `HORIZON_WASM_OBSERVER` (each a built `.hmod`), and `HORIZON_WASM_STD`.
+- `groups` (five `groups` packages): `HORIZON_WASM_GROUPS` (the `groups` folder) and `HORIZON_WASM_STD`.
+
+`cargo horizon-mod wasm-std <file>` builds the file `HORIZON_WASM_STD` points to. To check one change, build only
+the packages its test loads and run that test. The build rewrites files in the fixture folders; don't commit them.
