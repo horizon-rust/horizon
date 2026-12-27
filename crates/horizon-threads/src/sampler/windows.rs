@@ -4,7 +4,8 @@
 
 use std::io;
 use std::mem::size_of;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,8 +25,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
-use super::eh::Loaded;
-use super::{Regs, TIME_EVERY, ThreadState};
+use super::{Regs, ThreadState};
+use crate::eh::Loaded;
 
 /// A duplicated handle to a sampled thread, with the rights to suspend it and read its context and cycle count.
 pub struct Target(HANDLE);
@@ -83,6 +84,8 @@ pub struct Timer(u64);
 struct Armed {
     id: u64,
     state: Arc<ThreadState>,
+    /// Cleared by `disarm`; a visit that has not sampled yet then writes nothing.
+    live: Arc<AtomicBool>,
     wall: bool,
     period: Duration,
     due: Instant,
@@ -90,6 +93,16 @@ struct Armed {
     cycles: u64,
     /// CPU cycles run and not yet sampled (CPU timers only).
     owed: u64,
+}
+
+/// One due sample, taken out of the sampler's list so that suspending, reading and resuming a thread does not hold
+/// the lock that `disarm` needs.
+struct Visit {
+    state: Arc<ThreadState>,
+    live: Arc<AtomicBool>,
+    wall: bool,
+    count: u64,
+    cycles: u64,
 }
 
 struct Sampler {
@@ -101,7 +114,10 @@ static SAMPLER: Mutex<Sampler> = Mutex::new(Sampler {
     armed: Vec::new(),
     next_id: 0,
 });
+/// Signalled when the sampler has no timer to wait for.
 static ARMED: Condvar = Condvar::new();
+/// The timer the sampler waits on, made before its thread starts so `wake_sampler` can reach a wait in progress.
+static WAITER: OnceLock<Waiter> = OnceLock::new();
 /// Cycle counter ticks per second, measured once against the monotonic clock.
 static CYCLES_PER_SEC: OnceLock<f64> = OnceLock::new();
 /// CPU samples one visit may write for a thread the sampler reached late.
@@ -141,12 +157,15 @@ fn arm_timer(state: &Arc<ThreadState>, hz: u32, wall: bool) -> io::Result<Timer>
     sampler.armed.push(Armed {
         id,
         state: state.clone(),
+        live: Arc::new(AtomicBool::new(true)),
         wall,
         period,
         due: Instant::now() + period,
         cycles: state.target.cycles(),
         owed: 0,
     });
+    // Under the lock: the sampler arms the same timer under it, so neither write can undo the other's deadline.
+    wake_sampler();
     ARMED.notify_all();
     Ok(Timer(id))
 }
@@ -159,9 +178,20 @@ pub fn arm_wall(state: &Arc<ThreadState>, hz: u32) -> io::Result<Timer> {
     arm_timer(state, hz, true)
 }
 
-/// Removes the timer; the sampler holds the lock while it samples, so no sample of it is written after this returns.
+/// Removes the timer. A visit already suspending a thread finishes on its own, so this never waits for one; the flag
+/// it clears keeps that visit from writing a sample of a capture that has stopped.
 pub fn disarm(timer: Timer) {
-    SAMPLER.lock().unwrap().armed.retain(|a| a.id != timer.0);
+    let mut sampler = SAMPLER.lock().unwrap();
+    sampler.armed.retain(|a| {
+        if a.id == timer.0 {
+            a.live.store(false, Release);
+            false
+        } else {
+            true
+        }
+    });
+    wake_sampler();
+    ARMED.notify_all();
 }
 
 /// The calling thread's CPU time, from its cycle count.
@@ -177,6 +207,8 @@ pub fn install_handler() -> io::Result<()> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     let result = STARTED.get_or_init(|| {
         cycles_per_sec();
+        // Made here, before the thread starts, so `arm` and `disarm` can wake a wait that is already in progress.
+        let _ = WAITER.set(Waiter::new());
         std::thread::Builder::new()
             .name("cpu sampler".into())
             .spawn(run)
@@ -186,12 +218,18 @@ pub fn install_handler() -> io::Result<()> {
     result.clone().map_err(io::Error::other)
 }
 
-/// A waitable timer with sub-millisecond resolution (Windows 10 1803 and later), else none: the loop sleeps instead.
+/// A waitable timer with sub-millisecond resolution (Windows 10 1803 and later), else none: without one the loop
+/// waits on [`ARMED`] instead, at the system's coarser timer resolution.
 struct Waiter(HANDLE);
+
+// SAFETY: a timer handle is a kernel handle, usable and closable from any thread.
+unsafe impl Send for Waiter {}
+// SAFETY: see Send; the handle is never changed after creation.
+unsafe impl Sync for Waiter {}
 
 impl Waiter {
     fn new() -> Self {
-        // SAFETY: no name or security attributes; a null handle on failure is handled by `until`.
+        // SAFETY: no name or security attributes; a null handle on failure is handled by `set`.
         Self(unsafe {
             CreateWaitableTimerExW(
                 std::ptr::null(),
@@ -202,22 +240,22 @@ impl Waiter {
         })
     }
 
-    fn until(&self, at: Instant) {
+    /// Arms the timer for `at`; false when there is no timer or the time has already come.
+    fn set(&self, at: Instant) -> bool {
         let wait = at.saturating_duration_since(Instant::now());
-        if wait.is_zero() {
-            return;
+        if wait.is_zero() || self.0.is_null() {
+            return false;
         }
         // Relative due times are negative, in 100 ns units.
         let due = -((wait.as_nanos() / 100).max(1) as i64);
         // SAFETY: the handle is live; due is a live local; no completion routine.
-        let set = !self.0.is_null()
-            && unsafe { SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) } != 0;
-        if set {
-            // SAFETY: as above.
-            unsafe { WaitForSingleObject(self.0, INFINITE) };
-        } else {
-            std::thread::sleep(wait);
-        }
+        let set = unsafe { SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) };
+        set != 0
+    }
+
+    fn wait(&self) {
+        // SAFETY: the handle is live.
+        unsafe { WaitForSingleObject(self.0, INFINITE) };
     }
 }
 
@@ -230,12 +268,30 @@ impl Drop for Waiter {
     }
 }
 
+/// The high-resolution timer this system gave us, if any: a system older than Windows 10 1803 creates none.
+fn waiter() -> Option<&'static Waiter> {
+    WAITER.get().filter(|waiter| !waiter.0.is_null())
+}
+
+/// Wakes a sampler waiting for its next deadline, so it recomputes the earliest one: a timer that was just armed may
+/// be due first, and one that was just stopped may have been the only one.
+fn wake_sampler() {
+    let Some(waiter) = waiter() else {
+        return;
+    };
+    // 100 ns from now: as soon as the timer can fire. Every caller holds the sampler's lock, which `run` also holds
+    // while it arms the timer, so a deadline computed before this arm or disarm cannot replace the wake.
+    let due = -1;
+    // SAFETY: the handle is live; due is a live local; no completion routine.
+    unsafe { SetWaitableTimer(waiter.0, &due, 0, None, std::ptr::null(), 0) };
+}
+
 fn run() {
-    let waiter = Waiter::new();
     // A late visit costs the profile its timing, so the sampler runs ahead of the game's threads.
     // SAFETY: the pseudo-handle is valid for the calling thread.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
     let mut sampler = SAMPLER.lock().unwrap();
+    let mut visits = Vec::new();
     loop {
         if sampler.armed.is_empty() {
             sampler = ARMED.wait(sampler).unwrap();
@@ -248,12 +304,57 @@ fn run() {
             } else {
                 (armed.due + armed.period).max(now)
             };
-            visit(armed);
+            let cycles = armed.state.target.cycles();
+            let ran = cycles.saturating_sub(std::mem::replace(&mut armed.cycles, cycles));
+            let count = if armed.wall {
+                1
+            } else {
+                let period = (armed.period.as_secs_f64() * cycles_per_sec()) as u64;
+                armed.owed = armed.owed.saturating_add(ran);
+                let count = (armed.owed / period.max(1)).min(MAX_CATCH_UP);
+                armed.owed = (armed.owed - count * period).min(period);
+                count
+            };
+            if count > 0 && armed.live.load(Acquire) {
+                visits.push(Visit {
+                    state: armed.state.clone(),
+                    live: armed.live.clone(),
+                    wall: armed.wall,
+                    count,
+                    cycles,
+                });
+            }
         }
         let next = sampler.armed.iter().map(|a| a.due).min().unwrap_or(now);
+        // Armed under the lock, so `wake_sampler` from `arm` or `disarm` either follows this deadline or is seen by
+        // the next pass, never lost in between.
+        let timed = waiter().is_some_and(|waiter| waiter.set(next));
         drop(sampler);
-        waiter.until(next);
-        sampler = SAMPLER.lock().unwrap();
+        for visit in visits.drain(..) {
+            if visit.live.load(Acquire) {
+                sample(
+                    &visit.state,
+                    &visit.live,
+                    visit.wall,
+                    visit.count,
+                    visit.cycles,
+                );
+            }
+        }
+        if timed {
+            // Waited for outside the lock, so `arm` and `disarm`, which hold it, can wake this wait.
+            if let Some(waiter) = waiter() {
+                waiter.wait();
+            }
+            sampler = SAMPLER.lock().unwrap();
+        } else {
+            sampler = SAMPLER.lock().unwrap();
+            if waiter().is_none() {
+                // No high-resolution timer: sleep on the condition variable instead, which `arm` and `disarm` notify.
+                let still = next.saturating_duration_since(Instant::now());
+                sampler = ARMED.wait_timeout(sampler, still).unwrap().0;
+            }
+        }
     }
 }
 
@@ -261,35 +362,11 @@ fn run() {
 #[repr(C, align(16))]
 struct Aligned(CONTEXT);
 
-/// Samples one armed thread if its timer owes a sample: suspend, read the registers, copy the stack, resume.
-fn visit(armed: &mut Armed) {
-    let state = &*armed.state;
-    let cycles = state.target.cycles();
-    let ran = cycles.saturating_sub(std::mem::replace(&mut armed.cycles, cycles));
-    let count = if armed.wall {
-        1
-    } else {
-        let period = (armed.period.as_secs_f64() * cycles_per_sec()) as u64;
-        armed.owed = armed.owed.saturating_add(ran);
-        let count = (armed.owed / period.max(1)).min(MAX_CATCH_UP);
-        armed.owed = (armed.owed - count * period).min(period);
-        count
-    };
-    if count == 0 {
+/// Samples one due thread: suspend, read the registers, record the samples, resume.
+fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cycles: u64) {
+    if !live.load(Acquire) {
         return;
     }
-    if !armed.wall {
-        let cpu_ns = cycles_to_ns(cycles);
-        if state.cpu_signals.load(Relaxed) == 0 {
-            state.cpu_first_ns.store(cpu_ns, Relaxed);
-        }
-        state.cpu_last_ns.store(cpu_ns, Relaxed);
-        state
-            .cpu_signals
-            .fetch_add(count, std::sync::atomic::Ordering::Release);
-    }
-    let timed = state.seen.load(Relaxed).is_multiple_of(TIME_EVERY);
-    let started = if timed { thread_cpu_ns() } else { 0 };
     let handle = state.target.0;
     // SAFETY: a live thread handle with suspend rights; it is resumed below on every path.
     if unsafe { SuspendThread(handle) } == u32::MAX {
@@ -299,10 +376,11 @@ fn visit(armed: &mut Armed) {
         ContextFlags: CONTEXT_CONTROL_AMD64 | CONTEXT_INTEGER_AMD64,
         ..CONTEXT::default()
     });
-    // GetThreadContext also waits until the suspension has taken effect.
+    let cpu_ns = cycles_to_ns(cycles);
+    // GetThreadContext also waits until the suspension has taken effect. A stop may also have run while this thread
+    // was suspended; its flag then keeps this sample out of the next capture.
     // SAFETY: the handle has get-context rights and the CONTEXT is 16-byte aligned.
-    let mut recorded = false;
-    if unsafe { GetThreadContext(handle, &mut context.0) } != 0 {
+    if unsafe { GetThreadContext(handle, &mut context.0) } != 0 && live.load(Acquire) {
         let c = &context.0;
         let regs = Regs {
             pc: c.Rip as usize,
@@ -312,15 +390,11 @@ fn visit(armed: &mut Armed) {
         };
         for _ in 0..count {
             // SAFETY: the thread is suspended and these are its registers, so its stack above sp stays put.
-            recorded |=
-                unsafe { super::record_sample(state, regs, armed.wall, cycles_to_ns(cycles)) };
+            super::record_sample(state, regs, wall, || cpu_ns);
         }
     }
     // SAFETY: suspended above.
     unsafe { ResumeThread(handle) };
-    if recorded && timed {
-        state.add_timed(thread_cpu_ns().saturating_sub(started));
-    }
 }
 
 /// The modules loaded in the process now, with their files' paths.

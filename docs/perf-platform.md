@@ -498,6 +498,11 @@ Notes on fields:
   `set` are relaxed atomics. Names are dotted. Labels are part of a counter's identity from day one (`CounterDef.labels`),
   so a Prometheus exporter is one small PR later: it would map `CounterDef` straight onto metric names and labels.
   Counters are the one place where ad-hoc instrumentation goes, instead of new log lines like the `s3:` lines.
+- **Section Hi-Z culling** counts completed compute readbacks in `hiz.readbacks`, including probes.
+  Divide the increase in `hiz.hidden_indices` by the increase in `hiz.readbacks` for the mean hidden
+  index count per result, or by the increase in `hiz.solid_indices` for the weighted hidden share.
+  Skip intervals with a zero denominator. Results can arrive several frames late. The separate GPU
+  culling path measures quads and does not contribute to these counters.
 - **Memory:** `horizon-ctl memory`'s reply (`game/memory.rs:153-170`), flattened to paths, at start, every 10 s and
   at stop. Spec D's `flatten`/`diff` logic becomes `horizon-perf query memory --diff`.
 
@@ -1111,7 +1116,7 @@ prints it, and adds a warning when a budget is exceeded.
 | Spans aggregate | during a capture; always on dedicated servers (it feeds the slow ring) | ≤ 1% of MSPT | "usually well under 1%" (`docs/hosting.md`), calibrated per machine (`report.rs:282-293`) |
 | CPU samples, 250 Hz | during a capture | < 1% of the sampled thread; writer < 0.5% of a core | ~0.05% + 0.13% of a core (measured during the sampler work) |
 | Wall samples | `--wall` | < 1% of the sampled thread | same handler |
-| Heap samples (`alloc`, `live`) | with the CPU samples, one session per process; every 512 KiB on average (`HORIZON_HEAP_SAMPLE_KIB`, 0 turns it off) | < 3% of MSPT; off: one relaxed load per alloc and per free | Linux: 200 walking bots use 1.2% of the tick thread's CPU, most of it `.eh_frame` unwinding (~40-70 µs a sample without frame pointers); captures +22-35%. Windows x86-64 captures allocation stacks with `RtlCaptureStackBackTrace`. Off: within the margin of error |
+| Heap samples (`alloc`, `live`) | with the CPU samples, one session per process; every 512 KiB on average (`HORIZON_HEAP_SAMPLE_KIB`, 0 turns it off); only where the global allocator is the sampling one (`system-allocator` archives record none and advertise no `alloc`/`live` kinds) | < 3% of MSPT; off: one relaxed load per alloc and per free | Linux: 200 walking bots use 1.2% of the tick thread's CPU, most of it `.eh_frame` unwinding (~40-70 µs a sample without frame pointers); captures +22-35%. Windows x86-64 builds whose allocator samples captures allocation stacks with `RtlCaptureStackBackTrace`; the shipped archives use the system heap, so they record none. Off: within the margin of error |
 | Context stores | always (plain stores) | < 2 ns each | within the margin of error |
 | Alloc counters | `alloc-count` builds | +1-2 ns per allocation | `docs/memory.md` on `perf/alloc-count` |
 | Counters | always | one relaxed atomic per `add` | |

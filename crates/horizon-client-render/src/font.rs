@@ -1698,6 +1698,22 @@ impl Font {
         self.pages.borrow().as_ref().is_some_and(|p| p.world_text)
     }
 
+    /// The texture page of the map in atlas slot `slot` while a pack's `core/text` draws world
+    /// text, which vanilla's maps in frames are (`RenderTypes.text`); `rgba` gives its 128×128
+    /// pixels the first time. `None` where text draws natively.
+    pub fn map_page(&self, slot: usize, rgba: impl FnOnce() -> Vec<u8>) -> Option<u32> {
+        let pages = self.pages.borrow();
+        let pages = pages.as_ref().filter(|p| p.world_text)?;
+        Some(pages.textures.map(slot, rgba))
+    }
+
+    /// The map in atlas slot `slot` shows new pixels: its page, where it has one, gets them.
+    pub fn map_changed(&self, slot: usize, rgba: &[u8]) {
+        if let Some(pages) = self.pages.borrow().as_ref() {
+            pages.textures.map_changed(slot, rgba);
+        }
+    }
+
     pub(crate) fn enable_pages(&self, gui_metrics: bool, world_text: bool) -> FontPages {
         let textures = FontPages::default();
         *self.pages.borrow_mut() = Some(Box::new(PageFonts {
@@ -2210,33 +2226,86 @@ impl Font {
     /// goes on in the style at the break. Lines keep their codes for drawing.
     pub fn split_formatted(&self, t: &Text, max_width: f32) -> Vec<Text> {
         let max_width = max_width.max(1.0);
-        let mut parts: Vec<(Vec<char>, Span)> = t
+        struct Part<'a> {
+            text: &'a str,
+            start: usize,
+            chars: usize,
+            span: Span,
+        }
+        let mut parts: Vec<Part> = t
             .spans
             .iter()
             .filter(|s| !s.text.is_empty())
-            .map(|s| (s.text.chars().collect(), s.with_text(String::new())))
+            .map(|s| Part {
+                text: &s.text,
+                start: 0,
+                chars: s.text.chars().count(),
+                span: s.with_text(String::new()),
+            })
             .collect();
-        let mut flat: Vec<char> = parts.iter().flat_map(|p| p.0.iter().copied()).collect();
+        let mut head = 0;
         let mut out = Vec::new();
         let mut force_new_line = false;
         // One LineBreakFinder per line, over the parts left.
         while let Some((at, split_style)) = Self::line_break(
-            parts.iter().map(|(cs, s)| (&s.style, cs.iter().copied())),
+            parts[head..]
+                .iter()
+                .map(|p| (&p.span.style, p.text[p.start..].chars())),
             max_width,
             |c, style| self.advance(c, style),
         ) {
-            let tail = flat[at];
+            // Consume the `at` characters before the break into this line.
+            let mut line = Vec::new();
+            let mut remaining = at;
+            let mut landed_at_boundary = false;
+            while remaining > 0 {
+                let part = &mut parts[head];
+                if remaining >= part.chars {
+                    line.push(part.span.with_text(&part.text[part.start..]));
+                    remaining -= part.chars;
+                    head += 1;
+                    landed_at_boundary = true;
+                } else {
+                    let prefix = part.text[part.start..]
+                        .char_indices()
+                        .nth(remaining)
+                        .map_or(part.text.len() - part.start, |(byte, _)| byte);
+                    line.push(
+                        part.span
+                            .with_text(&part.text[part.start..part.start + prefix]),
+                    );
+                    part.start += prefix;
+                    part.chars -= remaining;
+                    remaining = 0;
+                    landed_at_boundary = false;
+                }
+            }
+            let tail = parts[head].text[parts[head].start..]
+                .chars()
+                .next()
+                .expect("line break points at a character");
             let new_line = tail == '\n';
             let skip = usize::from(new_line || tail == ' ');
             force_new_line = new_line;
-            out.push(split_at(&mut parts, at, skip, &split_style));
-            flat.drain(..at + skip);
+            if skip == 1 {
+                let part = &mut parts[head];
+                part.start += tail.len_utf8();
+                part.chars -= 1;
+                if part.chars == 0 {
+                    head += 1;
+                } else {
+                    part.span.style = split_style;
+                }
+            } else if !landed_at_boundary {
+                parts[head].span.style = split_style;
+            }
+            out.push(Text::from_spans(line));
         }
-        if !parts.is_empty() {
+        if head < parts.len() {
             out.push(Text::from_spans(
-                parts
-                    .into_iter()
-                    .map(|(text, span)| span.with_text(text.into_iter().collect::<String>()))
+                parts[head..]
+                    .iter()
+                    .map(|p| p.span.with_text(&p.text[p.start..]))
                     .collect(),
             ));
         } else if force_new_line {
@@ -2463,46 +2532,6 @@ fn slice_range(
         spans.push(span.with_text(span.text[lo..hi].to_string()));
     }
     Text::from_spans(spans)
-}
-
-/// `StringSplitter.FlatComponents.splitAt`: the parts before `at` as a line,
-/// `skip` characters dropped, and the part it ends in restyled as `style`.
-fn split_at(parts: &mut Vec<(Vec<char>, Span)>, at: usize, skip: usize, style: &Style) -> Text {
-    let mut line = Vec::new();
-    let mut push = |text: &[char], span: &Span| {
-        line.push(span.with_text(text.iter().collect::<String>()));
-    };
-    // Each part done is removed, so the one at hand is always the first.
-    let (mut position, mut in_skip) = (at, false);
-    while let Some((text, part_style)) = parts.first() {
-        let size = text.len();
-        if !in_skip {
-            if position > size {
-                push(text, part_style);
-                parts.remove(0);
-                position -= size;
-                continue;
-            }
-            if position > 0 {
-                push(&text[..position], part_style);
-            }
-            position += skip;
-            in_skip = true;
-        }
-        if position <= size {
-            if position == size {
-                parts.remove(0);
-            } else {
-                let mut span = part_style.clone();
-                span.style = style.clone();
-                parts[0] = (text[position..].to_vec(), span);
-            }
-            break;
-        }
-        parts.remove(0);
-        position -= size;
-    }
-    Text::from_spans(line)
 }
 
 #[cfg(test)]

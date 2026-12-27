@@ -147,22 +147,43 @@ impl Game<'_> {
             return None;
         }
         self.close_for_open(conn, replace);
-        let host = self.lan.as_mut()?;
-        let window = if acting {
-            let index = host.hub.guests.connection_index(conn)?;
-            let mut swap = |guest: &mut horizon_client::lan::guest::Guest| {
-                std::mem::swap(&mut self.inventory, &mut guest.inventory);
-                std::mem::swap(&mut self.carried, &mut guest.carried);
-            };
-            host.hub.guests.update_nameless(index, &mut swap);
-            let result = open(host);
-            host.hub.guests.update_nameless(index, swap);
-            result?
-        } else {
-            open(host)?
-        };
+        let window = self.open_with_own_items(conn, open)?;
         self.player_menu_opening(conn);
         Some(window)
+    }
+
+    /// Runs `open`, which sends a menu's first contents, over the player's own items.
+    pub(in crate::game) fn open_with_own_items(
+        &mut self,
+        conn: u32,
+        open: impl FnOnce(&mut LanHost) -> Option<i32>,
+    ) -> Option<i32> {
+        let index = self.guest_index(conn)?;
+        self.with_own_items(index, open)?
+    }
+
+    /// Runs `f` with the items of the guest at `index` (inventory, armor, off hand and cursor)
+    /// in their record. In their own turn those are in the game's fields, and the record keeps
+    /// the outer player's. `f` has only the host, so no game callback runs while they are lent.
+    pub(in crate::game) fn with_own_items<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut LanHost) -> R,
+    ) -> Option<R> {
+        let host = self.lan.as_mut()?;
+        if self.lan_acting != Some(host.hub.guests.get(index)?.conn) {
+            return Some(f(host));
+        }
+        let mut swap = |guest: &mut horizon_client::lan::guest::Guest| {
+            std::mem::swap(&mut self.inventory, &mut guest.inventory);
+            std::mem::swap(&mut self.armor, &mut guest.armor);
+            std::mem::swap(&mut self.offhand, &mut guest.offhand);
+            std::mem::swap(&mut self.carried, &mut guest.carried);
+        };
+        host.hub.guests.update_nameless(index, &mut swap);
+        let result = f(host);
+        host.hub.guests.update_nameless(index, swap);
+        Some(result)
     }
     /// [`Self::open_menu`] for a hopper's menu (`minecraft:hopper`, 5 slots).
     pub(super) fn open_hopper_menu(

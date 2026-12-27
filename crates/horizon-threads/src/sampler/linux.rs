@@ -1,7 +1,10 @@
 //! Linux: a per-thread CPU-time POSIX timer signals SIGPROF to its own thread.
 
 use std::io;
+use std::sync::Arc;
 use std::sync::OnceLock;
+
+use super::ThreadState;
 
 #[derive(Default)]
 pub struct Target {
@@ -28,9 +31,9 @@ impl Target {
     }
 }
 
-pub fn arm(target: &Target, hz: u32) -> io::Result<Timer> {
+pub fn arm(state: &Arc<ThreadState>, hz: u32) -> io::Result<Timer> {
     rt_time_allows_cpu_timers()?;
-    arm_clock(target, hz, None)
+    arm_clock(&state.target, hz, None)
 }
 
 /// Whether a thread CPU-clock timer can fire without the kernel killing the process.
@@ -60,8 +63,8 @@ fn rt_time_allows_cpu_timers() -> io::Result<()> {
 }
 
 /// A timer on the monotonic clock, signalling SIGRTMIN: it queues, so it never merges with a CPU-time SIGPROF.
-pub fn arm_wall(target: &Target, hz: u32) -> io::Result<Timer> {
-    arm_clock(target, hz, Some(libc::CLOCK_MONOTONIC))
+pub fn arm_wall(state: &Arc<ThreadState>, hz: u32) -> io::Result<Timer> {
+    arm_clock(&state.target, hz, Some(libc::CLOCK_MONOTONIC))
 }
 
 fn arm_clock(target: &Target, hz: u32, wall: Option<libc::clockid_t>) -> io::Result<Timer> {
@@ -136,34 +139,12 @@ pub(super) fn tick_hz() -> io::Result<f64> {
     Ok(1e9 / ns)
 }
 
-#[cfg(target_arch = "x86_64")]
-fn registers(uc: &libc::ucontext_t) -> super::Regs {
-    let g = &uc.uc_mcontext.gregs;
-    super::Regs {
-        pc: g[libc::REG_RIP as usize] as usize,
-        fp: g[libc::REG_RBP as usize] as usize,
-        sp: g[libc::REG_RSP as usize] as usize,
-        lr: 0,
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn registers(uc: &libc::ucontext_t) -> super::Regs {
-    let m = &uc.uc_mcontext;
-    super::Regs {
-        pc: m.pc as usize,
-        fp: m.regs[29] as usize,
-        sp: m.sp as usize,
-        lr: m.regs[30] as usize,
-    }
-}
-
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 extern "C" fn handler(signal: libc::c_int, _: *mut libc::siginfo_t, uc: *mut libc::c_void) {
     // SAFETY: errno is thread-local; saving it keeps the interrupted code's value (async-signal-safe practice).
     let errno = unsafe { *libc::__errno_location() };
     // SAFETY: the kernel passes a valid ucontext_t to an SA_SIGINFO handler.
-    let regs = registers(unsafe { &*(uc as *const libc::ucontext_t) });
+    let regs = unsafe { super::Regs::interrupted(uc) };
     super::on_sample(regs, signal != libc::SIGPROF);
     // SAFETY: restores the value saved above.
     unsafe { *libc::__errno_location() = errno };

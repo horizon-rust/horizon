@@ -336,6 +336,9 @@ pub(super) fn build_pack_overlay(
 impl Game<'_> {
     /// The server's data-pack enchantments, or the local world's registry.
     pub(super) fn item_enchantments(&self) -> &Arc<horizon_client::enchant::Enchantments> {
+        self.enchant_registry()
+    }
+    fn enchant_registry(&self) -> &Arc<horizon_client::enchant::Enchantments> {
         match self.remote.as_ref().and_then(|r| r.enchantments.as_ref()) {
             Some(e) => e,
             None => &self.stations().enchantments,
@@ -768,6 +771,7 @@ impl Game<'_> {
             hidden: &filters,
         };
         let mut data_map_types: Vec<_> = transformables::map_type(&overlay).into_iter().collect();
+        data_map_types.extend(block_transform_appenders::map_type(&overlay));
         self.native_data_map_types(&mut data_map_types);
         let base = if reload {
             &self.health_resources
@@ -993,6 +997,9 @@ impl Game<'_> {
         let data_maps = native_data_maps::DataMaps::load(&data_map_types, &overlay, &registries)
             .with_builtins(builtin)
             .bind_transformables(self.pack.assets.registry, &bound.files, |sound| {
+                sounds.iter().any(|known| known == sound)
+            })
+            .bind_block_transform_appenders(self.pack.assets.registry, &bound.files, |sound| {
                 sounds.iter().any(|known| known == sound)
             })
             .prepare_sync()?
@@ -1310,10 +1317,7 @@ impl Game<'_> {
 
 impl Game<'_> {
     pub(super) fn active_enchantment_definitions(&self) -> &horizon_client::enchant::Enchantments {
-        match self.remote.as_ref().and_then(|r| r.enchantments.as_ref()) {
-            Some(e) => e,
-            None => &self.stations().enchantments,
-        }
+        self.enchant_registry()
     }
     /// The host's synchronized loom choices and textures, otherwise the local table.
     pub(super) fn active_banners(&self) -> &horizon_client::banner::Banners {
@@ -1367,6 +1371,7 @@ impl Game<'_> {
         if let Some(loot) = &loot {
             loot.warn_faulty_tables();
             self.sync_loot_enchantment_answers(loot);
+            self.items().set_loot_data(loot);
         }
         // The items roll block drops with their own copy of the modifiers, so they need the
         // bound conditions without a code mod too.

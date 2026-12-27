@@ -12,9 +12,7 @@ use addr2line::gimli::{self, EndianSlice, RunTimeEndian};
 #[cfg(target_os = "linux")]
 use object::{Object, ObjectSection, ObjectSymbol, SymbolKind};
 
-#[cfg(target_os = "linux")]
-use crate::sampler::Loaded;
-use crate::sampler::loaded_modules;
+use crate::eh::{Loaded, loaded_modules};
 
 #[cfg(windows)]
 mod pdb;

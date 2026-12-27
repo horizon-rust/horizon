@@ -103,7 +103,7 @@ impl wgpu::rwh::HasDisplayHandle for WindowDisplay {
 /// OpenGL. Each is tried when the one before has no surface, adapter or device. A native
 /// crash in the driver can't be caught in the game; the launcher switches the setting to
 /// DirectX 12 after one at the renderer's start on Vulkan (#746) or, on Windows, OpenGL
-/// (#18291). macOS has Metal only.
+/// (#18291). macOS and iOS have Metal only.
 pub(crate) fn backend_order(
     api: GraphicsApi,
     os: &str,
@@ -111,7 +111,7 @@ pub(crate) fn backend_order(
     wgpu_backend: bool,
 ) -> Vec<wgpu::Backends> {
     use wgpu::Backends;
-    if os == "macos" || wgpu_backend {
+    if os == "macos" || os == "ios" || wgpu_backend {
         return vec![Backends::default()];
     }
     let windows = os == "windows";
@@ -728,7 +728,7 @@ async fn open_backend(
 ) -> std::result::Result<Opened, NoDevice> {
     let window = target.for_attempt()?;
     let name = backends_name(backends);
-    let vulkan_req = (cfg!(not(target_os = "macos"))
+    let vulkan_req = (cfg!(not(target_vendor = "apple"))
         && backends.with_env().contains(wgpu::Backends::VULKAN))
     .then(crate::render_slots::vulkan_device::collect_once);
     let open = |dx12_compiler| {
@@ -761,6 +761,14 @@ async fn open_backend(
     // shortly after the first frame on some cards (#18073); skip it under Auto so
     // DirectX 12 runs on the same driver instead of the game dying uncatchably.
     let adapter_info = adapter.get_info();
+    // Defer this exact driver only on Auto's hardware pass. If every other backend
+    // fails, the last pass can still use it instead of leaving the game unstartable.
+    let defer = |info: &wgpu::AdapterInfo| {
+        !offscreen
+            && !allow_cpu
+            && policy_api == GraphicsApi::Auto
+            && super::safe_start::skip_after_loss(info)
+    };
     if skip_vulkan_for_old_nvidia(policy_api, std::env::consts::OS, &adapter_info) {
         log::warn!(
             "Horizon renderer: skipping {} on Vulkan: NVIDIA driver {} is older than 430 and \
@@ -817,7 +825,12 @@ async fn open_backend(
     let mut tried = Vec::new();
     let mut adapter = adapter;
     loop {
-        let failure =
+        let failure = if defer(&adapter.get_info()) {
+            AdapterFailure::Failed(format!(
+                "{name}: repeated device loss on {}",
+                adapter.get_info().name
+            ))
+        } else {
             match open_adapter(name, &target.current, surface.as_ref(), &adapter, needs).await {
                 Ok(adapted) => {
                     return Ok(Opened {
@@ -831,7 +844,8 @@ async fn open_backend(
                     });
                 }
                 Err(failure) => failure,
-            };
+            }
+        };
         target.failed(&failure);
         let gives_way = gives_way(&failure, allow_cpu);
         let failed_to_open = matches!(failure, AdapterFailure::Failed(_));
@@ -872,6 +886,7 @@ async fn open_backend(
                         .as_ref()
                         .is_none_or(|s| !s.get_capabilities(other).formats.is_empty()),
                     tried: tried.contains(&info)
+                        || defer(&info)
                         || skip_vulkan_for_old_nvidia(policy_api, std::env::consts::OS, &info),
                 }
             })
@@ -1003,9 +1018,9 @@ async fn open_dxc(
 const NO_GPU_DRIVER: &str = "No graphics driver with Vulkan, DirectX 12 or OpenGL found: Horizon needs \
      a GPU driver with one of them. Install the latest driver for your NVIDIA, AMD or Intel GPU and \
      start the game again";
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 const NO_GPU_DRIVER: &str = "No Metal graphics device found";
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_vendor = "apple")))]
 const NO_GPU_DRIVER: &str = "No Vulkan or OpenGL graphics driver found: Horizon needs the Vulkan loader \
      (libvulkan.so.1) and a Vulkan driver for your GPU (Mesa's, or NVIDIA's), or OpenGL through EGL";
 

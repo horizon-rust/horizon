@@ -1,5 +1,4 @@
-//! In-process stack sampling of named threads: per-thread rings filled by a signal handler (Linux) or by a sampler
-//! thread that suspends each one in turn (Windows), nothing running while off.
+//! In-process stack sampling of named threads: per-thread rings filled by a signal handler, nothing running while off.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::cell::{Cell, RefCell};
@@ -12,17 +11,16 @@ use std::sync::atomic::{Ordering::*, compiler_fence};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::unwind::{self, MAX_FRAMES, StackBounds};
+use crate::eh;
+use crate::unwind::{self, MAX_FRAMES, Regs, StackBounds};
 
-mod eh;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(test, feature = "sampling-test-support"))]
 pub mod test_support;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
-pub(crate) use eh::{Loaded, StackUnwinder, loaded_modules};
 #[cfg(target_os = "linux")]
 use linux as os;
 #[cfg(windows)]
@@ -78,19 +76,6 @@ struct Cells {
     dim: AtomicU8,
 }
 
-impl Cells {
-    fn get(&self) -> Context {
-        Context {
-            tick: self.tick.load(Relaxed),
-            span: self.span.load(Relaxed),
-            entity_type: self.entity.load(Relaxed),
-            chunk: (self.chunk.0.load(Relaxed), self.chunk.1.load(Relaxed)),
-            block: self.block.load(Relaxed),
-            dim: self.dim.load(Relaxed),
-        }
-    }
-}
-
 thread_local! {
     static CTX: Cells = const { Cells { tick: AtomicU64::new(0), span: AtomicU16::new(0), entity: AtomicU16::new(0),
         chunk: (AtomicI32::new(0), AtomicI32::new(0)), block: AtomicU16::new(0), dim: AtomicU8::new(0) } };
@@ -136,16 +121,6 @@ pub fn context() -> Context {
     })
 }
 
-/// The interrupted registers; `lr` is the link register on aarch64 and 0 elsewhere.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Regs {
-    pub(crate) pc: usize,
-    pub(crate) fp: usize,
-    pub(crate) sp: usize,
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub(crate) lr: usize,
-}
-
 const TAG_PAD: u8 = 0;
 const TAG_FRAMES: u8 = 1;
 const TAG_COPY: u8 = 2;
@@ -182,12 +157,12 @@ impl Slot {
         unsafe { self.header.cast::<u8>().add(HDR) }
     }
 
-    fn write(&self, tag: u8, payload: usize, value: u64, regs: Regs, ctx: Context) {
+    fn write(&self, tag: u8, payload: usize, value: u64, regs: Regs) {
         let header = Header {
             len: self.total as u32,
             tag,
             payload: payload as u32,
-            ctx,
+            ctx: context(),
             value,
             regs,
         };
@@ -303,8 +278,6 @@ struct ThreadState {
     name: &'static str,
     target: os::Target,
     bounds: StackBounds,
-    /// The thread's own `CTX`, for a sampler thread to read; its atomics outlive the registration.
-    cells: AtomicPtr<Cells>,
     /// The ring samples go to: the last of `rings`, null before the first session.
     ring: AtomicPtr<Ring>,
     /// Every ring this thread has had; a replaced one stays allocated, as a late signal's handler may still hold it.
@@ -313,7 +286,12 @@ struct ThreadState {
         reason = "`ring` points at a Ring, which must not move"
     )]
     rings: Mutex<Vec<Box<Ring>>>,
-    armed: AtomicBool,
+    /// A snapshot can outlive registration. Read and written under REGISTRY.
+    exited: AtomicBool,
+    /// Exclusive ring consumer, including setup and the final drain after disarming.
+    claimed: AtomicBool,
+    /// Low bit admits producers; each in-flight sample or tick holds two units.
+    producers: AtomicUsize,
     /// Bytes of stack each sample copies; 0 means the handler walks frame pointers instead.
     copy_bytes: AtomicUsize,
     busy: AtomicBool,
@@ -330,17 +308,15 @@ struct ThreadState {
     wall_cpu_ns: AtomicU64,
 }
 
+struct Producer<'a>(&'a AtomicUsize);
+
+impl Drop for Producer<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(2, Release);
+    }
+}
+
 impl ThreadState {
-    fn context(&self) -> Context {
-        // SAFETY: set at registration to the thread's CTX, which lives as long as the thread, past its registration.
-        unsafe { self.cells.load(Relaxed).as_ref() }.map_or_else(Context::default, Cells::get)
-    }
-
-    fn add_timed(&self, ns: u64) {
-        self.timed_ns.fetch_add(ns, Relaxed);
-        self.timed.fetch_add(1, Relaxed);
-    }
-
     fn ring(&self) -> Option<&Ring> {
         // SAFETY: a non-null pointer is a box in `rings`, which only grows while self lives.
         unsafe { self.ring.load(Acquire).as_ref() }
@@ -358,12 +334,24 @@ impl ThreadState {
         Ok(self.ring().unwrap())
     }
 
+    fn producer(&self) -> Option<Producer<'_>> {
+        self.producers
+            .try_update(Acquire, Relaxed, |v| (v & 1 != 0).then_some(v + 2))
+            .ok()
+            .map(|_| Producer(&self.producers))
+    }
+
     fn disarm(&self) {
-        self.armed.store(false, Release);
+        // Closing admission and counting producers share one modification order.
+        // A handler that entered before disarm must publish before the final drain.
+        self.producers.fetch_and(!1, Acquire);
         for slot in [&self.timer, &self.wall_timer] {
             if let Some(timer) = slot.lock().unwrap().take() {
                 os::disarm(timer);
             }
+        }
+        while self.producers.load(Acquire) != 0 {
+            std::thread::yield_now();
         }
     }
 }
@@ -376,6 +364,7 @@ impl Drop for Registered {
     fn drop(&mut self) {
         let mut registry = REGISTRY.lock().unwrap();
         registry.retain(|s| !Arc::ptr_eq(s, &self.0));
+        self.0.exited.store(true, Relaxed);
         self.0.disarm();
         LOCAL.with(|l| l.set(std::ptr::null()));
     }
@@ -395,7 +384,6 @@ pub fn sampled_thread(name: &'static str) -> bool {
             name,
             target,
             bounds,
-            cells: AtomicPtr::new(CTX.with(|c| std::ptr::from_ref(c).cast_mut())),
             ..Default::default()
         });
         REGISTRY.lock().unwrap().push(state.clone());
@@ -405,22 +393,27 @@ pub fn sampled_thread(name: &'static str) -> bool {
     })
 }
 
-/// Called from the signal handler on the sampled thread; `wall` is the wall-clock timer's signal.
+/// Called from the signal handler on the sampled thread with the interrupted registers; `wall` is the wall-clock timer's signal.
 #[cfg(target_os = "linux")]
 fn on_sample(regs: Regs, wall: bool) {
     // SAFETY: LOCAL points at the state this thread's GUARD keeps alive, and is cleared before the guard drops.
     let Some(state) = (unsafe { LOCAL.with(Cell::get).as_ref() }) else {
         return;
     };
-    if !state.armed.load(Acquire) {
+    record_sample(state, regs, wall, os::thread_cpu_ns);
+}
+
+/// Writes one sample of `state` taken with the registers `regs`; `wall` is the wall-clock timer's signal, and
+/// `cpu_ns` reads the sampled thread's CPU clock, where the sample needs it. Linux calls this from the thread's own
+/// signal handler, so the clock it reads is also the one a sample costs; Windows calls it from the sampler thread,
+/// with the cycle count it read while the thread is suspended, which that work is invisible to.
+fn record_sample(state: &ThreadState, regs: Regs, wall: bool, cpu_ns: impl Fn() -> u64) {
+    let Some(_producer) = state.producer() else {
         return;
-    }
-    let timed = state.seen.load(Relaxed).is_multiple_of(TIME_EVERY);
-    let started = if timed || !wall {
-        os::thread_cpu_ns()
-    } else {
-        0
     };
+    let Some(ring) = state.ring() else { return };
+    let timed = state.seen.fetch_add(1, Relaxed) % TIME_EVERY == 0;
+    let started = if timed || !wall { cpu_ns() } else { 0 };
     if !wall {
         if state.cpu_signals.load(Relaxed) == 0 {
             state.cpu_first_ns.store(started, Relaxed);
@@ -428,41 +421,15 @@ fn on_sample(regs: Regs, wall: bool) {
         state.cpu_last_ns.store(started, Relaxed);
         state.cpu_signals.fetch_add(1, Release);
     }
-    // SAFETY: the signal interrupted this thread, so its registers and stack are valid until the handler returns.
-    if unsafe {
-        record_sample(
-            state,
-            regs,
-            wall,
-            if wall { os::thread_cpu_ns() } else { 0 },
-        )
-    } && timed
-    {
-        state.add_timed(os::thread_cpu_ns().saturating_sub(started));
-    }
-}
-
-/// Writes one sample of `state`'s thread; false when it isn't armed or is writing a tick marker. `cpu_ns` is the
-/// thread's CPU clock now, used by wall samples only. Allocates nothing and takes no lock.
-///
-/// # Safety
-/// `regs` are the thread's registers while it is stopped (a signal handler on it, or suspended), so its stack from
-/// `regs.sp` up is mapped and unchanging until this returns.
-unsafe fn record_sample(state: &ThreadState, regs: Regs, wall: bool, cpu_ns: u64) -> bool {
-    let Some(ring) = state.ring() else {
-        return false;
-    };
-    if !state.armed.load(Acquire) {
-        return false;
-    }
-    state.seen.fetch_add(1, Relaxed);
+    // Count delivered CPU signals even when their records cannot be kept, not wall signals.
     if state.busy.load(Relaxed) {
         ring.dropped.fetch_add(1, Relaxed);
-        return false;
+        return;
     }
     // Running means most of the interval went to CPU time; the handlers' own few microseconds don't count.
     let tag = if wall {
-        let used = cpu_ns.saturating_sub(state.wall_cpu_ns.swap(cpu_ns, Relaxed));
+        let now = os::thread_cpu_ns();
+        let used = now.saturating_sub(state.wall_cpu_ns.swap(now, Relaxed));
         WALL | u64::from(used > state.wall_period_ns.load(Relaxed) / 2)
     } else {
         0
@@ -479,18 +446,22 @@ unsafe fn record_sample(state: &ThreadState, regs: Regs, wall: bool, cpu_ns: u64
             // SAFETY: the slot's payload holds MAX_FRAMES words, 8-aligned.
             let frames =
                 unsafe { std::slice::from_raw_parts_mut(slot.payload().cast(), MAX_FRAMES) };
-            // SAFETY: bounds are this thread's stack and the registers are its stopped ones (the caller's contract).
-            let depth = unsafe { unwind::walk(regs.pc, regs.fp, regs.sp, bounds, frames) };
-            slot.write(TAG_FRAMES, depth * 8, tag, regs, state.context());
+            let depth = unwind::walk_native(regs, bounds, frames);
+            slot.write(TAG_FRAMES, depth * 8, tag, regs);
         } else {
             // SAFETY: [sp, sp + copied) lies inside this thread's mapped stack and the slot's payload holds that many bytes.
             unsafe { std::ptr::copy_nonoverlapping(regs.sp as *const u8, slot.payload(), copied) };
-            slot.write(TAG_COPY, copied, tag, regs, state.context());
+            slot.write(TAG_COPY, copied, tag, regs);
         }
         ring.publish(&slot);
         state.samples.fetch_add(1, Relaxed);
     }
-    true
+    if timed {
+        state
+            .timed_ns
+            .fetch_add(cpu_ns().saturating_sub(started), Relaxed);
+        state.timed.fetch_add(1, Relaxed);
+    }
 }
 
 /// The calling thread's CPU clock in nanoseconds.
@@ -504,14 +475,15 @@ pub fn tick_end(duration_ns: u64) {
     let Some(state) = (unsafe { LOCAL.with(Cell::get).as_ref() }) else {
         return;
     };
-    let Some(ring) = state.ring().filter(|_| state.armed.load(Acquire)) else {
+    let Some(_producer) = state.producer() else {
         return;
     };
+    let Some(ring) = state.ring() else { return };
     // The handler drops its sample, rather than interleave with ours, while busy is set.
     state.busy.store(true, Relaxed);
     compiler_fence(SeqCst);
     if let Some(slot) = ring.reserve(0) {
-        slot.write(TAG_TICK, 0, duration_ns, Regs::default(), context());
+        slot.write(TAG_TICK, 0, duration_ns, Regs::default());
         ring.publish(&slot);
     }
     compiler_fence(SeqCst);
@@ -589,7 +561,7 @@ pub struct Session {
 pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Session> {
     os::install_handler()?;
     let copy = match config.unwind {
-        Unwind::FramePointer => 0,
+        Unwind::FramePointer if unwind::native_reader_available() => 0,
         Unwind::Auto if unwind::frame_pointers_present() => 0,
         _ => config.stack_copy_kib.max(1) * 1024,
     };
@@ -598,18 +570,24 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
         n => n,
     } * (1 + usize::from(config.wall));
     let ring_bytes = samples.max(2) * align8(HDR + copy.max(MAX_FRAMES * 8));
-    let registry = REGISTRY.lock().unwrap();
+    // Selectors may register threads, start another session, or panic. Never
+    // run them under the lock needed by registration and TLS destruction.
+    let mut threads = REGISTRY.lock().unwrap().clone();
+    threads.retain(|s| select(s.name));
+
+    // Keep the pthread alive through timer creation. A thread may have exited
+    // during selection, even if a replacement has the same name or tid.
+    let _registry = REGISTRY.lock().unwrap();
+    threads.retain(|s| !s.exited.load(Relaxed) && !s.claimed.swap(true, Acquire));
     let mut session = Session {
-        threads: Vec::new(),
+        threads,
         unwinder: None,
         unwound: 0,
         unwind_ns: 0,
         counted: false,
     };
-    for state in registry
-        .iter()
-        .filter(|s| select(s.name) && !s.armed.load(Acquire))
-    {
+    // Session owns every claim before the first fallible setup operation.
+    for state in &session.threads {
         state.ring_of(ring_bytes)?.clear();
         state.seen.store(0, Relaxed);
         for counter in [
@@ -623,14 +601,13 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
             counter.store(0, Relaxed);
         }
         state.copy_bytes.store(copy, Relaxed);
-        state.armed.store(true, Release);
-        session.threads.push(state.clone());
-        *state.timer.lock().unwrap() = Some(os::arm(&state.target, config.hz)?);
+        state.producers.store(1, Release);
+        *state.timer.lock().unwrap() = Some(os::arm(state, config.hz)?);
         if config.wall {
             let period = 1_000_000_000 / u64::from(config.hz.max(1));
             state.wall_period_ns.store(period, Relaxed);
             state.wall_cpu_ns.store(0, Relaxed);
-            *state.wall_timer.lock().unwrap() = Some(os::arm_wall(&state.target, config.hz)?);
+            *state.wall_timer.lock().unwrap() = Some(os::arm_wall(state, config.hz)?);
         }
     }
     if session.threads.is_empty() {
@@ -728,7 +705,10 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.threads.iter().for_each(|s| s.disarm());
+        for state in &self.threads {
+            state.disarm();
+            state.claimed.store(false, Release);
+        }
         if self.counted {
             SESSIONS.fetch_sub(1, Relaxed);
         }

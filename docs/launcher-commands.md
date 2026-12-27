@@ -74,6 +74,8 @@ Install a game program you have, such as a horizon-client built on your fork's A
 The program must match this computer's executable format and carry the exact `horizon-game-executable;`
 identity signature embedded by ordinary and launcher-generated games. It carries no mod API level or build id,
 and is not a signature of authenticity. Unmarked programs are refused.
+Linux imports must be 64-bit little-endian ELF builds for the launcher's architecture (x86_64 or aarch64);
+optional emulation of a different architecture is not detected.
 
 MCP: none: the player's switch.
 
@@ -210,19 +212,9 @@ Renew an account's session now, even when its access token is still fresh.
 
 MCP: `account_refresh`.
 
-## `horizon-launcher account session`
-
-Renew an account's session for a game already running: prints the read-once session file it hands over (`--json`: {"session_file"} or {"authentication"} when it can't).
-
-    horizon-launcher account session <WHO>
-
-- `WHO`
-
-MCP: none: the game's own session handoff.
-
 ## `horizon-launcher account sign-out`
 
-Sign out: the account's tokens leave the keychain (and the secrets file, where it kept them).
+Sign out and remove this account's tokens from the launcher's secrets file on macOS or its credential store on other systems.
 
     horizon-launcher account sign-out <WHO>
 
