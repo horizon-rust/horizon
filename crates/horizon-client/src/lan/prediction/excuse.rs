@@ -121,11 +121,75 @@ pub fn close(at: [f64; 3], slack: f64, p: [f64; 3]) -> bool {
         && (-3.0 - slack..=4.0 + slack).contains(&(p[1] - at[1]))
 }
 
+/// Whether a vanilla client's player can be moved by an entity of type `kind`: pushed (a living
+/// entity's `pushEntities`, a boat's tick), held up (`canBeCollidedWith`: boats, shulkers, happy
+/// ghasts) or pulled (a fishing hook); a firework boosts the glider it is attached to. A type not
+/// listed here (a mod's, or a new one) can.
+///
+/// The types listed can't. They keep `Entity`'s `isPushable` and `canBeCollidedWith` (both false)
+/// and no client code of theirs moves the player: what a hit or a blast does to it, the server
+/// sends and the replay plays (velocity, knockback, teleport, effects). Armor stands and bats
+/// override `doPush` to do nothing, and a minecart's `push` and `pushEntities` run on the server
+/// only. Parrots skip players in `doPush` too, but Horizon's client lets them push.
+pub fn can_move(kind: &str) -> bool {
+    let Some(name) = kind.strip_prefix("minecraft:") else {
+        return true;
+    };
+    !matches!(
+        name,
+        "item"
+            | "experience_orb"
+            | "painting"
+            | "item_frame"
+            | "glow_item_frame"
+            | "marker"
+            | "block_display"
+            | "item_display"
+            | "text_display"
+            | "interaction"
+            | "leash_knot"
+            | "cushion"
+            | "armor_stand"
+            | "bat"
+            | "arrow"
+            | "spectral_arrow"
+            | "trident"
+            | "snowball"
+            | "egg"
+            | "ice_ball"
+            | "ender_pearl"
+            | "eye_of_ender"
+            | "experience_bottle"
+            | "splash_potion"
+            | "lingering_potion"
+            | "fireball"
+            | "small_fireball"
+            | "dragon_fireball"
+            | "wither_skull"
+            | "wind_charge"
+            | "breeze_wind_charge"
+            | "shulker_bullet"
+            | "llama_spit"
+            | "area_effect_cloud"
+            | "lightning_bolt"
+            | "evoker_fangs"
+            | "falling_block"
+            | "tnt"
+            | "end_crystal"
+            | "ominous_item_spawner"
+            | "minecart"
+            | "chest_minecart"
+            | "furnace_minecart"
+            | "tnt_minecart"
+            | "hopper_minecart"
+            | "spawner_minecart"
+            | "command_block_minecart"
+    )
+}
+
 /// Whether entity `e`, other than the player's own (`own`), can move a player at `at`. The distance
-/// test runs first: most entities are far, and the kind is a string compare. Items and experience
-/// orbs neither push nor hold anyone up, and neither do the entities that keep `Entity`'s
-/// `isPushable` and `canBeCollidedWith` (both false) and move no one on the client: paintings, item
-/// frames, markers, displays, interactions and leash knots. A happy ghast is stood on from higher up.
+/// test runs first: most entities are far, and the kind ([`can_move`]) is a string compare. A happy
+/// ghast is stood on from higher up.
 pub fn entity_moves(e: &Near, own: i32, at: [f64; 3], slack: f64) -> bool {
     let near_box = if e.kind == "minecraft:happy_ghast" {
         let r = 3.0 + slack;
@@ -135,22 +199,7 @@ pub fn entity_moves(e: &Near, own: i32, at: [f64; 3], slack: f64) -> bool {
     } else {
         close(at, slack, e.at)
     };
-    near_box
-        && e.id != own
-        && !matches!(
-            e.kind,
-            "minecraft:item"
-                | "minecraft:experience_orb"
-                | "minecraft:painting"
-                | "minecraft:item_frame"
-                | "minecraft:glow_item_frame"
-                | "minecraft:marker"
-                | "minecraft:block_display"
-                | "minecraft:item_display"
-                | "minecraft:text_display"
-                | "minecraft:interaction"
-                | "minecraft:leash_knot"
-        )
+    near_box && e.id != own && can_move(e.kind)
 }
 
 /// Whether another player can move one at `at`. A spectator moves no one: it pushes no one

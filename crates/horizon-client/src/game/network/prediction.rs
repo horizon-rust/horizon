@@ -299,10 +299,11 @@ impl Game<'_> {
             .rockets
             .iter()
             .any(|r| r.attached && r.guest == Some(conn));
+        let shown = host.hub.excuse_states(host.states.as_slice());
         let live = Live {
             g,
             world: &self.world,
-            entities: host.states.as_slice(),
+            entities: &shown,
             guests: &host.hub.guests,
         };
         let (excused, seen) = excuse::judge(over.as_ref(), &live, firework, recording);
@@ -842,48 +843,92 @@ mod tests {
         assert!(!entity_near(&[item], 0, at, s));
     }
 
-    /// An entity a vanilla client can neither be pushed by (`isPushable`) nor stand on
-    /// (`canBeCollidedWith`) can't move the player: beside one, the moves count. One that can, and a
-    /// firework (it boosts its glider on the client), still excuses them.
+    /// An entity that can't push, hold up or pull a vanilla client's player excuses nothing: beside
+    /// one, the moves count. One that can (or whose kind isn't known) still excuses them, from
+    /// farther off while the player is fast, as the server's view of it lags.
     #[test]
     fn only_entities_that_can_move_a_player_excuse_its_moves() {
         let at = [0.0, 64.0, 0.0];
-        let near = |kind: &str| {
+        let near_at = |kind: &str, x: f64, slack: f64| {
             let e = EntityState {
                 id: 1,
                 kind: kind.to_string(),
-                position: [1.0, 64.0, 0.5],
+                position: [x, 64.0, 0.5],
                 ..Default::default()
             };
-            entity_near(&[e], 0, at, 0.0)
+            entity_near(&[e], 0, at, slack)
         };
+        let near = |kind: &str| near_at(kind, 1.0, 0.0);
         for inert in [
-            "minecraft:painting",
-            "minecraft:item_frame",
-            "minecraft:glow_item_frame",
-            "minecraft:marker",
-            "minecraft:block_display",
-            "minecraft:item_display",
-            "minecraft:text_display",
-            "minecraft:interaction",
-            "minecraft:leash_knot",
+            "painting",
+            "item_frame",
+            "glow_item_frame",
+            "marker",
+            "block_display",
+            "item_display",
+            "text_display",
+            "interaction",
+            "leash_knot",
+            "cushion",
+            "armor_stand",
+            "bat",
+            "arrow",
+            "spectral_arrow",
+            "trident",
+            "snowball",
+            "egg",
+            "ice_ball",
+            "ender_pearl",
+            "eye_of_ender",
+            "experience_bottle",
+            "splash_potion",
+            "lingering_potion",
+            "fireball",
+            "small_fireball",
+            "dragon_fireball",
+            "wither_skull",
+            "wind_charge",
+            "breeze_wind_charge",
+            "shulker_bullet",
+            "llama_spit",
+            "area_effect_cloud",
+            "lightning_bolt",
+            "evoker_fangs",
+            "falling_block",
+            "tnt",
+            "end_crystal",
+            "ominous_item_spawner",
+            "minecart",
+            "chest_minecart",
+            "furnace_minecart",
+            "tnt_minecart",
+            "hopper_minecart",
+            "spawner_minecart",
+            "command_block_minecart",
         ] {
-            assert!(!near(inert), "{inert} excused the moves beside it");
+            let kind = format!("minecraft:{inert}");
+            assert!(!near(&kind), "{kind} excused the moves beside it");
         }
         for moving in [
             "minecraft:cow",
-            "minecraft:armor_stand",
+            "minecraft:parrot",
+            "minecraft:player",
+            "minecraft:mannequin",
             "minecraft:oak_boat",
-            "minecraft:minecart",
+            "minecraft:bamboo_chest_raft",
             "minecraft:shulker",
             "minecraft:firework_rocket",
-            "minecraft:arrow",
+            "minecraft:fishing_bobber",
+            "example:drone",
         ] {
             assert!(
                 near(moving),
                 "{moving} no longer excuses the moves beside it"
             );
         }
+        // Sprint-jumping with a lag spike's distance to a mob or a boat.
+        assert!(near_at("minecraft:cow", 4.0, 1.2));
+        assert!(near_at("minecraft:oak_boat", 4.0, 1.2));
     }
 
     #[test]
