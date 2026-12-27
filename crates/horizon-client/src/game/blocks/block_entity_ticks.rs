@@ -468,7 +468,22 @@ impl Game<'_> {
         let mut last_chunk_ticking = false;
         let mut idx = 0usize;
         let mut last_order: Option<u64> = None;
+        // What ran in the visit before: nothing that can move a vehicle (`None`), a hopper alone,
+        // which writes only the items of the one it is at (`Some(true)`), or more.
+        let mut visited: Option<bool> = None;
         loop {
+            // A vehicle a spawner or a mod just put or moved over a sleeping hopper later in the
+            // list is seen this tick, also when a slot then skipped the block entity it was
+            // asked about.
+            if let Some(hopper_alone) = visited.take() {
+                let written = (this.carts.stamp(), this.boats.stamp());
+                if vehicles != written {
+                    vehicles = written;
+                    if !hopper_alone {
+                        this.wake_hoppers_near_vehicles();
+                    }
+                }
+            }
             let ticker = if let Some(all) = &all {
                 let Some(&ticker) = all.get(idx) else {
                     break;
@@ -552,6 +567,7 @@ impl Game<'_> {
             if rests {
                 continue;
             }
+            visited = Some(false);
             match slot.before(&mut BlockEntityTick {
                 game: this,
                 pos,
@@ -659,6 +675,9 @@ impl Game<'_> {
                 this.dim.id(),
                 chunk,
             );
+            visited = Some(
+                kind == TickedKind::Hopper && !S::RECHECK && !hopper_hooked && tick_post.is_none(),
+            );
             if let Some((block, state, entity)) = tick_post {
                 this.native_block_entity_tick_post(&block, state, entity);
             }
@@ -668,15 +687,6 @@ impl Game<'_> {
                 kind,
                 mod_type,
             });
-            // A vehicle a spawner or a mod just put or moved over a sleeping hopper later in the
-            // list is seen this tick. A hopper alone writes only the items of the one it is at.
-            let written = (this.carts.stamp(), this.boats.stamp());
-            if vehicles != written {
-                vehicles = written;
-                if kind != TickedKind::Hopper || S::RECHECK || hopper_hooked {
-                    this.wake_hoppers_near_vehicles();
-                }
-            }
         }
         horizon_threads::work::clear_work();
         // Items move between passes: the columns hold for this one only.

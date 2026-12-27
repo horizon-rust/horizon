@@ -1,6 +1,6 @@
 //! Block entities with nothing to do are left out of the pass or answered early: what they do
 //! must stay what a full tick of every one of them does.
-use super::{BlockEntityTick, BlockEntityTickSlot};
+use super::{BlockEntityTick, BlockEntityTickSlot, LoopFlow};
 use crate::game::Game;
 use crate::game::game_tests::tests::server_game;
 use crate::game::minecarts::{CartKind, Minecart};
@@ -14,14 +14,26 @@ const FIRST: Pos = (1, 64, 1);
 const HOPPER: Pos = (5, 64, 5);
 const LOCKED: Pos = (11, 64, 5);
 
-/// Moves the chest minecart over `HOPPER` right after `FIRST` ticked, at `at` of its calls.
+/// Moves the chest minecart over `HOPPER` at `at` of `FIRST`'s calls: right after it ticked, or
+/// with `skip` before, leaving its tick out.
 struct Arrive {
     at: usize,
     calls: usize,
+    skip: bool,
 }
 impl BlockEntityTickSlot for Arrive {
+    fn before(&mut self, tick: &mut BlockEntityTick<'_, '_>) -> LoopFlow {
+        if self.skip && tick.pos == FIRST {
+            self.calls += 1;
+            if self.calls == self.at {
+                put_cart(tick.game, Vec3::new(5.5, 65.1, 5.5));
+                return LoopFlow::Skip;
+            }
+        }
+        LoopFlow::Continue
+    }
     fn after(&mut self, tick: &mut BlockEntityTick<'_, '_>) {
-        if tick.pos == FIRST {
+        if !self.skip && tick.pos == FIRST {
             self.calls += 1;
             if self.calls == self.at {
                 put_cart(tick.game, Vec3::new(5.5, 65.1, 5.5));
@@ -46,7 +58,7 @@ fn items(game: &Game<'_>, pos: Pos) -> u32 {
 
 /// What the hoppers hold after each of 40 passes, with the cart arriving in the middle of one and
 /// leaving later. `full`: every hopper is woken before each pass, as when none ever slept.
-fn passes(full: bool, slept: &mut bool) -> Vec<(u32, u32)> {
+fn passes(full: bool, skip: bool, slept: &mut bool) -> Vec<(u32, u32)> {
     let mut resources = None;
     let mut game = server_game(&mut resources);
     let game = &mut game;
@@ -73,7 +85,11 @@ fn passes(full: bool, slept: &mut bool) -> Vec<(u32, u32)> {
     );
     cart.items = vec![Some(ItemStack::new("minecraft:stone", 64)); 27];
     game.carts.push(cart);
-    let mut slot = Arrive { at: 10, calls: 0 };
+    let mut slot = Arrive {
+        at: 10,
+        calls: 0,
+        skip,
+    };
     let mut held = Vec::new();
     for tick in 0..40 {
         game.world.game_time += 1;
@@ -97,12 +113,20 @@ fn passes(full: bool, slept: &mut bool) -> Vec<(u32, u32)> {
 #[test]
 #[ignore = "daily"]
 fn a_sleeping_hopper_takes_from_a_minecart_when_one_that_never_slept_does() {
-    let (mut slept, mut never) = (false, false);
-    let sleeping = passes(false, &mut slept);
-    let full = passes(true, &mut never);
-    assert!(slept, "an idle hopper sleeps while the minecart is elsewhere");
-    assert_eq!(sleeping, full);
-    assert_eq!(sleeping[8], (0, 0));
-    assert_eq!(sleeping[9].0, 1, "taken in the pass the minecart arrived in");
-    assert!(sleeping[39].0 > 1);
+    for skip in [false, true] {
+        let (mut slept, mut never) = (false, false);
+        let sleeping = passes(false, skip, &mut slept);
+        let full = passes(true, skip, &mut never);
+        assert!(
+            slept,
+            "an idle hopper sleeps while the minecart is elsewhere"
+        );
+        assert_eq!(sleeping, full, "skip: {skip}");
+        assert_eq!(sleeping[8], (0, 0));
+        assert_eq!(
+            sleeping[9].0, 1,
+            "taken in the pass the minecart arrived in, skip: {skip}"
+        );
+        assert!(sleeping[39].0 > 1);
+    }
 }
