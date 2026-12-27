@@ -164,16 +164,17 @@ def use_paths(values, prefix=()):
 
 
 def renamed_dependencies(manifest):
-    """The crate each renamed dependency of the source really is, by the name the source knows it by.
+    """The crates each renamed dependency of the source can be, by the name the source knows it by.
 
+    More than one when targets give a name to different crates: the source is checked as each of them.
     Only `[dependencies]`, a target's too: other tables, `[package.metadata]` among them, name nothing there.
     """
     crates = {}
     for table in (manifest, *manifest.get("target", {}).values()):
         for alias, spec in table.get("dependencies", {}).items():
-            if isinstance(spec, dict) and "package" in spec:
-                crates[alias.replace("-", "_")] = spec["package"].replace("-", "_")
-    return crates
+            package = spec.get("package", alias) if isinstance(spec, dict) else alias
+            crates.setdefault(alias.replace("-", "_"), set()).add(package.replace("-", "_"))
+    return {alias: sorted(packages) for alias, packages in crates.items() if packages != {alias}}
 
 
 def _is_test_cfg(attribute) -> bool:
@@ -340,23 +341,25 @@ def source_findings(path: Path, source: str, root_aliases=None, crates=None):
             if not parts:
                 continue
             # A lone name is a declaration (a field, a function), unless the item names crates.
+            names = [parts]
             if len(parts) > 1 or crate_name:
-                parts = (crates.get(parts[0], parts[0]), *parts[1:])
-            if parts[0] in ENGINE:
-                leaf = "::".join(parts[1:])
-                if parts[0] != "horizon_core" or leaf not in LEAVES:
-                    findings.append(Finding(str(path), token.line, "engine-type", "::".join(parts)))
-            if parts[0] == "serde_json":
-                allowed = path.name == "serde_json.rs" and path.parent.name == "exports"
-                allowed |= function in JSON_FUNCTIONS.get(path.name, set())
-                # Owner-approved: the recipe's data-pack file, read by a mod at reload.
-                # Name the exact field/constructor, never the whole crafting module.
-                if path.name == "crafting.rs" and owner == "Recipe":
-                    field = next((segment[k - 1].value for k in range(i - 1, 0, -1)
-                                  if segment[k].value == ":"), "")
-                    allowed |= function == "new" or (not function and field == "json")
-                if not allowed:
-                    findings.append(Finding(str(path), token.line, "json-signature", "::".join(parts)))
+                names = [(crate, *parts[1:]) for crate in crates.get(parts[0], parts[:1])]
+            for parts in names:
+                if parts[0] in ENGINE:
+                    leaf = "::".join(parts[1:])
+                    if parts[0] != "horizon_core" or leaf not in LEAVES:
+                        findings.append(Finding(str(path), token.line, "engine-type", "::".join(parts)))
+                if parts[0] == "serde_json":
+                    allowed = path.name == "serde_json.rs" and path.parent.name == "exports"
+                    allowed |= function in JSON_FUNCTIONS.get(path.name, set())
+                    # Owner-approved: the recipe's data-pack file, read by a mod at reload.
+                    # Name the exact field/constructor, never the whole crafting module.
+                    if path.name == "crafting.rs" and owner == "Recipe":
+                        field = next((segment[k - 1].value for k in range(i - 1, 0, -1)
+                                      if segment[k].value == ":"), "")
+                        allowed |= function == "new" or (not function and field == "json")
+                    if not allowed:
+                        findings.append(Finding(str(path), token.line, "json-signature", "::".join(parts)))
 
     def walk(start, end, trait=False, private=False, inherited=None, owner=""):
         aliases = dict(inherited or {})

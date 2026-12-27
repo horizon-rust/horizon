@@ -303,18 +303,24 @@ class ApiBoundaryCheckTests(unittest.TestCase):
                 "json": {"package": "serde_json", "version": "1"},
                 "serde": {"version": "1"},
             },
-            "target": {"cfg(unix)": {"dependencies": {"world": {"package": "horizon-world"}}}},
+            "target": {
+                "cfg(unix)": {"dependencies": {"world": {"package": "horizon-world"}, "data": {"package": "serde_json"}}},
+                "cfg(windows)": {"dependencies": {"data": {"package": "other"}}},
+            },
             # Not dependencies of the crate's own source.
             "dev-dependencies": {"world": {"package": "other"}},
             "package": {"metadata": {"dependencies": {"serde_json": {"package": "other"}}}},
         })
-        self.assertEqual(crates, {"core_two": "horizon_core", "json": "serde_json", "world": "horizon_world"})
+        self.assertEqual(crates, {"core_two": ["horizon_core"], "json": ["serde_json"], "world": ["horizon_world"],
+                                  "data": ["other", "serde_json"]})
         for source, rules in (
             ("pub fn f() -> core_two::chunk::Level {}", ["engine-type"]),
             ("pub fn f() -> ::core_two::chunk::Level {}", ["engine-type"]),
             ("use core_two::chunk as c; pub fn f() -> c::Level {}", ["engine-type"]),
             ("pub use world::fluid::FluidState;", ["engine-type"]),
             ("pub fn f() -> json::Value {}", ["json-signature"]),
+            # Another crate on another target.
+            ("pub fn f() -> data::Value {}", ["json-signature"]),
             # The allowed leaves stay allowed, and a crate's own module is not the dependency.
             ("pub fn f() -> core_two::position::BlockPos {}", []),
             ("pub fn f() -> crate::json::Value {}", []),
