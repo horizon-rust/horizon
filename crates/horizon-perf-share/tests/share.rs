@@ -92,9 +92,12 @@ fn sharing_retries_the_pin_without_reuploading_or_exposing_the_owner_token() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Answers one request per step with its status and JSON, checking each request line; returns the bearer tokens seen.
-fn serve(listener: TcpListener, steps: Vec<(String, u16, serde_json::Value)>) -> Vec<String> {
-    let mut tokens = Vec::new();
+/// Answers one request per step with its status and JSON, checking each request line; returns the bearer tokens seen and the bodies sent.
+fn serve(
+    listener: TcpListener,
+    steps: Vec<(String, u16, serde_json::Value)>,
+) -> (Vec<String>, Vec<Vec<u8>>) {
+    let (mut tokens, mut bodies) = (Vec::new(), Vec::new());
     for (expected, status, reply) in steps {
         let (mut socket, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(&mut socket);
@@ -118,10 +121,11 @@ fn serve(listener: TcpListener, steps: Vec<(String, u16, serde_json::Value)>) ->
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
         assert_eq!(request, format!("{expected} HTTP/1.1\r\n"));
+        bodies.push(body);
         let body = reply.to_string();
         write!(socket, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     }
-    tokens
+    (tokens, bodies)
 }
 
 #[test]
@@ -158,7 +162,7 @@ fn an_upload_the_server_no_longer_has_is_made_again_and_its_receipt_replaced() {
     let server = std::thread::spawn(move || serve(listener, steps));
     let reply = share_saved(&endpoint, &path).unwrap();
     assert_eq!(reply.url, link);
-    assert_eq!(server.join().unwrap(), ["old-secret", "new-secret"]);
+    assert_eq!(server.join().unwrap().0, ["old-secret", "new-secret"]);
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
     assert_eq!(saved["upload"]["id"], "newnewnewn");
@@ -213,7 +217,10 @@ fn a_capture_changed_since_its_upload_is_uploaded_again() {
     // Another capture of the same length under the same name.
     std::fs::write(&path, b"\x1f\x8berutpac").unwrap();
     assert_eq!(share_saved(&endpoint, &path).unwrap().id, "otherother");
-    server.join().unwrap();
+    let (_, bodies) = server.join().unwrap();
+    // The two uploads, each with the bytes the file had then.
+    assert_eq!(bodies[0], b"\x1f\x8bcapture");
+    assert_eq!(bodies[3], b"\x1f\x8berutpac");
     // A deleted one has nothing to share.
     std::fs::remove_file(&path).unwrap();
     assert!(share_saved(&endpoint, &path).is_err());
