@@ -264,6 +264,39 @@ fn sections_dropped_before_a_new_renderer_are_meshed_again() {
     });
 }
 
+thread_local! {
+    static REFUSE_LAST_UPLOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fail a GPU allocation on a worker after the replacement has built its last shaders.
+pub(super) fn last_upload(device: &wgpu::Device) {
+    if !REFUSE_LAST_UPLOAD.replace(false) {
+        return;
+    }
+    use horizon_client::mesher::packed;
+    packed::pack_quads(!packed::packing());
+    // The largest texture a device names, terabytes that none has.
+    let limits = device.limits();
+    let largest = wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: limits.max_texture_dimension_2d,
+            height: limits.max_texture_dimension_2d,
+            depth_or_array_layers: limits.max_texture_array_layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| device.create_texture(&largest));
+    });
+}
+
 /// Video memory has no room for the renderer made in the place of the one that draws, found on
 /// a thread that builds part of it (#29247): the game goes on with the one it has, its world
 /// and its mesh layout.
@@ -276,35 +309,16 @@ fn a_renderer_without_room_leaves_the_one_that_draws() {
         return;
     }
     with_client_game(|game| {
-        let (_event_loop, key) = scene(game);
+        let (event_loop, key) = scene(game);
         install_and_upload(game, key, true);
         let layout = packed::packing();
+        REFUSE_LAST_UPLOAD.set(true);
+        let refused = game.new_renderer(hidden_window(&event_loop));
+        assert!(
+            !REFUSE_LAST_UPLOAD.get(),
+            "the new renderer reached its last upload"
+        );
         let drawing = game.renderer.as_ref().unwrap();
-        let refused = drawing.replacement(|| {
-            packed::pack_quads(!layout);
-            // The largest texture a device names, terabytes that none has.
-            let limits = drawing.device.limits();
-            let largest = wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: limits.max_texture_dimension_2d,
-                    height: limits.max_texture_dimension_2d,
-                    depth_or_array_layers: limits.max_texture_array_layers,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            };
-            let device = &drawing.device;
-            std::thread::scope(|scope| {
-                scope.spawn(|| device.create_texture(&largest));
-            });
-            Ok(())
-        });
         let refused = refused.err().unwrap().to_string();
         assert_eq!(refused, "video memory is full");
         assert_eq!(packed::packing(), layout);
@@ -361,8 +375,9 @@ fn a_world_held_with_looks_draws_without_improved_transparency() {
     });
 }
 
-/// The game's renderer made again on the same device, taking the world (`rebuild_renderer`).
-fn make_again(game: &mut super::Game<'_>, event_loop: &winit::event_loop::EventLoop<()>) {
+fn hidden_window(
+    event_loop: &winit::event_loop::EventLoop<()>,
+) -> std::sync::Arc<winit::window::Window> {
     #[allow(deprecated)]
     let window = event_loop
         .create_window(
@@ -371,7 +386,12 @@ fn make_again(game: &mut super::Game<'_>, event_loop: &winit::event_loop::EventL
                 .with_inner_size(winit::dpi::PhysicalSize::new(320, 240)),
         )
         .unwrap();
-    let mut renderer = game.new_renderer(std::sync::Arc::new(window)).unwrap();
+    std::sync::Arc::new(window)
+}
+
+/// The game's renderer made again on the same device, taking the world (`rebuild_renderer`).
+fn make_again(game: &mut super::Game<'_>, event_loop: &winit::event_loop::EventLoop<()>) {
+    let mut renderer = game.new_renderer(hidden_window(event_loop)).unwrap();
     assert!(renderer.take_world(game.renderer.as_mut().unwrap()));
     game.renderer = Some(renderer);
 }

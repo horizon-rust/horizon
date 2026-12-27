@@ -133,6 +133,8 @@ pub(super) fn build_renderer(
                 ],
             )
         });
+        #[cfg(test)]
+        super::shader_pack_looks_tests::last_upload(&renderer.device);
         Ok((renderer, pipelines, sprites))
     };
     let (renderer, pipelines, sprites) = match previous {
