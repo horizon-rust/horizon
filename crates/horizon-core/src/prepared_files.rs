@@ -326,11 +326,12 @@ pub fn usable(root: &Path) -> bool {
 /// and nothing changes it in place. Before the rename, so that nothing reads, writes or adds to
 /// `root` meanwhile. Returns whether `root` will be able to use it; when it won't, `staged` is
 /// left without one. The file answers for the folders, so one that doesn't match them is refused:
-/// it has to list the files `staged` has at their sizes, and be no older than any of `from`'s.
+/// it has to hold exactly the files `staged` has, byte for byte, which `readers` threads compare.
 pub fn adopt(
     staged: &Path,
     root: &Path,
     from: &Path,
+    readers: usize,
     place: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<bool> {
     let (shared, file, adopted) = (
@@ -343,26 +344,21 @@ pub fn adopt(
     let Ok(Some(files)) = PreparedFiles::open(from) else {
         return Ok(false);
     };
-    let written = fs::metadata(&shared)?.modified()?;
-    let list = |root: &Path| -> io::Result<Vec<(String, PathBuf, u64)>> {
-        let mut files = Vec::new();
-        for folder in FOLDERS {
-            walk(&root.join(folder), folder, &mut files)?;
-        }
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(files)
-    };
+    let listed = listed(staged)?;
     let held = files.entries.iter().map(|e| (files.name(e), e.data.1));
-    if !list(staged)?
+    if !listed
         .iter()
         .map(|(name, _, len)| (name.as_str(), *len))
         .eq(held)
     {
         return Ok(false);
     }
-    for (_, path, _) in list(from)? {
-        if fs::metadata(path)?.modified()? > written {
-            return Ok(false);
+    // The file itself is read, not `from`'s folders: damage in it would reach every version.
+    for batch in listed.chunks(READ_BATCH) {
+        for ((name, ..), bytes) in batch.iter().zip(read_listed(batch, readers)?) {
+            if !matches!(files.read(name), Some(Ok(held)) if held == bytes) {
+                return Ok(false);
+            }
         }
     }
     let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
@@ -477,11 +473,7 @@ pub fn write_with_readers(root: &Path, readers: usize) -> io::Result<()> {
     let source = fs::read(root.join(SOURCE))?;
     let canonical = fs::canonicalize(root)?;
     let root_bytes = canonical.as_os_str().as_encoded_bytes();
-    let mut files = Vec::new();
-    for folder in FOLDERS {
-        walk(&root.join(folder), folder, &mut files)?;
-    }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let files = listed(root)?;
     let pool_len: usize = files.iter().map(|(n, _, _)| n.len()).sum();
     let data_start = HEADER as u64
         + pad(root_bytes.len() as u64)
@@ -540,7 +532,17 @@ pub fn write_with_readers(root: &Path, readers: usize) -> io::Result<()> {
     result
 }
 
-/// How many files [`write_with_readers`] holds in memory at once.
+/// The files of `root`'s [`FOLDERS`], in name order.
+fn listed(root: &Path) -> io::Result<Vec<(String, PathBuf, u64)>> {
+    let mut files = Vec::new();
+    for folder in FOLDERS {
+        walk(&root.join(folder), folder, &mut files)?;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+/// How many files [`write_with_readers`] and [`adopt`] hold in memory at once.
 const READ_BATCH: usize = 512;
 
 /// `files`' bytes in their order, read on `readers` threads.
@@ -698,7 +700,7 @@ mod tests {
         let adopt = |from: &Path| {
             let _ = fs::remove_dir_all(&staged);
             fs::rename(&second, &staged).unwrap();
-            let adopted = adopt(&staged, &second, from, link).unwrap();
+            let adopted = adopt(&staged, &second, from, 2, link).unwrap();
             assert_eq!(staged.join(FILE_NAME).exists(), adopted);
             assert_eq!(staged.join(ADOPTED).exists(), adopted);
             assert!(!usable(&staged), "it is for the folder it gets renamed to");
@@ -717,15 +719,13 @@ mod tests {
         fs::write(second.join(logs), "[1]").unwrap();
         assert!(!adopt(&first), "a file of another size");
         fs::write(second.join(logs), "[1,2,3]").unwrap();
-        // Replaced after the data file was written, at the same size.
-        let old = fs::metadata(first.join(logs)).unwrap().modified().unwrap();
-        let set_time = |time| {
-            let file = File::options().write(true).open(first.join(logs)).unwrap();
-            file.set_modified(time).unwrap();
-        };
-        set_time(std::time::SystemTime::now() + std::time::Duration::from_secs(60));
-        assert!(!adopt(&first), "a file newer than it");
-        set_time(old);
+        // One byte of the data file's last entry is wrong; its index and the folders are fine.
+        let mut damaged = fs::read(first.join(FILE_NAME)).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(first.join(FILE_NAME), &damaged).unwrap();
+        assert!(usable(&first), "nothing else notices");
+        assert!(!adopt(&first), "a file of another content");
+        write(&first).unwrap();
 
         assert!(adopt(&first));
         assert!(usable(&second));
@@ -747,7 +747,7 @@ mod tests {
         // Another preparation refuses it and keeps neither file.
         fs::remove_file(mirror.join(FILE_NAME)).unwrap();
         fs::write(mirror.join(SOURCE), "{\"client_sha256\":\"b\"}").unwrap();
-        assert!(!super::adopt(&mirror, &mirror, &first, link).unwrap());
+        assert!(!super::adopt(&mirror, &mirror, &first, 1, link).unwrap());
         assert!(!mirror.join(FILE_NAME).exists() && !mirror.join(ADOPTED).exists());
 
         // The first root can go while the second's file is open.

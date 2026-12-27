@@ -2123,7 +2123,7 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             // there (`complete_assets_in`). Without one, `write_data_file` writes it.
             if link && adopts_data_file(&target) {
                 let place = prepare::clone_link_or_copy;
-                if let Err(e) = prepared_files::adopt(&partial, &to, &from, place) {
+                if let Err(e) = prepared_files::adopt(&partial, &to, &from, readers(), place) {
                     eprintln!("{tag}: the data file of {other} was not shared: {e}");
                 }
             }
@@ -2243,8 +2243,12 @@ fn write_data_file(resources: &Path) -> std::io::Result<()> {
     if !prepared_at(resources) || resources.join(prepared_files::FILE_NAME).exists() {
         return Ok(());
     }
-    let readers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    prepared_files::write_with_readers(resources, readers)
+    prepared_files::write_with_readers(resources, readers())
+}
+
+/// How many threads read a version's prepared files, for its data file.
+fn readers() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
 
 /// Runs the game once without a window (`--warm-cache`) so the snapshots it keeps in the game
