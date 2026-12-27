@@ -10,11 +10,14 @@
    mobs, then flights and the many-entity scenes in the game, drawn offscreen.
 3. Builds the programs again with the counts. The settings are the release's own, so nothing else differs.
 
+Run it once at a time in a checkout, and not beside server_bench.py: they share folders.
+
 Needs the prepared game files (docs/parity-workflow.md) and time for two release builds. The counts name Horizon's
 functions and nothing of Minecraft's. A function that this play never reaches is compiled for size, not for speed:
 extend SERVER, FLIGHTS or SCENES when something that players do often is missing. What it gains: docs/tuned-build.md.
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -39,19 +42,19 @@ SECONDS = 6
 START_SECONDS = 300
 # No optimisation across crates in the programs that only count: with it, their build needed more than 16 GB. Compiler flags
 # and not cargo's setting, because cargo's settings are part of every function's name, by which the counts are found again.
-COUNTING = "-Clinker-plugin-lto=no -Clto=off"
+COUNTING = ("-Clinker-plugin-lto=no", "-Clto=off")
 # LLVM ran out of rustc's usual stack on horizon-mod-vocab while it added the counters.
 STACK = str(128 << 20)
 
 
-def build(target: Path, extra: str) -> Path:
+def build(target: Path, *extra: str) -> Path:
     """The release workflow's build with `extra` compiler flags; the folder the programs are in."""
-    if " " in str(target):
-        raise SystemExit(f"{target}: RUSTFLAGS can't hold a path with a space")
-    environment = {key: value for key, value in os.environ.items() if key != "CARGO_ENCODED_RUSTFLAGS"}
-    # The caller's own flags stay: Windows releases link the C runtime in.
-    flags = f"{environment.get('RUSTFLAGS', '')} {extra}".strip()
-    environment.update(CARGO_TARGET_DIR=str(target), RUSTFLAGS=flags, RUST_MIN_STACK=STACK)
+    # The caller's own flags stay: Windows releases link the C runtime in. Cargo prefers the encoded ones too, and only
+    # they can hold a path with a space.
+    encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
+    own = os.environ.get("RUSTFLAGS", "").split() if encoded is None else [flag for flag in encoded.split("\x1f") if flag]
+    environment = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_ENCODED_RUSTFLAGS": "\x1f".join([*own, *extra]),
+                   "RUST_MIN_STACK": STACK}
     # With a target named, the flags stay off build scripts and macros: they only run during the build.
     command = ["cargo", "build", "--release", "--locked", "--target", host()]
     for program in PROGRAMS:
@@ -73,19 +76,29 @@ def host() -> str:
 
 def profdata() -> Path:
     """llvm-profdata of the compiler in use: only a tool of the same LLVM reads its counts."""
-    tool = next(Path(rustc("--print", "sysroot")).glob("lib/rustlib/*/bin/llvm-profdata*"), None)
-    if not tool:
+    tool = lab.binary(Path(rustc("--print", "sysroot")) / "lib/rustlib" / host() / "bin", "llvm-profdata")
+    if not tool.is_file():
         raise SystemExit("llvm-profdata is missing: rustup component add llvm-tools")
     return tool
+
+
+def play_environment(**extra) -> dict[str, str]:
+    environment = lab.game_env(**extra)
+    # It would send the counts elsewhere than the build says.
+    environment.pop("LLVM_PROFILE_FILE", None)
+    return environment
 
 
 def play_server(programs: Path, bots: Path, out: Path) -> None:
     """Bots explore new land, build and walk among mobs on a dedicated server."""
     subprocess.run([sys.executable, lab.ROOT / "tools/server_bench.py", *SERVER, "--bots-bin", bots, "--out", out],
-                   cwd=lab.ROOT, env=lab.game_env(HORIZON_BENCH_BIN=programs), check=True)
-    # server_bench.py notes a server that failed in its report and ends well.
-    if '"error"' in out.read_text(encoding="utf-8"):
-        raise SystemExit(f"a server failed while it was recorded: {out}")
+                   cwd=lab.ROOT, env=play_environment(HORIZON_BENCH_BIN=programs), check=True)
+    # server_bench.py notes a run that failed in its report and ends well. A server that was killed wrote no counts.
+    for run in json.loads(out.read_text(encoding="utf-8"))["runs"]:
+        wrong = {key: run[key] for key in ("error", "problems", "killed", "bots_failed") if run.get(key)}
+        if wrong or run.get("bots_joined") != run["bots"]:
+            raise SystemExit(f"the server's recording is incomplete ({run['behaviour']}, {run.get('bots_joined')} of "
+                             f"{run['bots']} bots joined): {wrong}. Report: {out}")
 
 
 def play_game(programs: Path) -> None:
@@ -95,7 +108,7 @@ def play_game(programs: Path) -> None:
         folder = Path(scratch)
         (folder / "options.txt").write_text(graphics_bench.OPTIONS.format(distance=8), encoding="utf-8")
         socket = folder / "control.sock"
-        environment = lab.game_env()
+        environment = play_environment()
         game = graphics_bench.Game(lab.binary(programs, "horizon-ctl"), socket, environment, folder)
         # Started here and not by horizon-ctl: the counts are only complete once the process has ended.
         process = subprocess.Popen(
@@ -130,17 +143,18 @@ def record(folder: Path, merge: Path) -> Path:
     """Build the counting programs, play them, and merge what they counted into one recording."""
     raw = folder / "counts"
     # Counts of an earlier run belong to other code.
-    shutil.rmtree(raw, ignore_errors=True)
+    if raw.exists():
+        shutil.rmtree(raw)
     bots = folder / "bots"
-    subprocess.run(["cargo", "build", "--profile", "fast", "--locked", "-p", "horizon-bots"], cwd=lab.ROOT, check=True,
-                   env={**os.environ, "CARGO_TARGET_DIR": str(bots)})
-    built = build(folder / "recording", f"-Cprofile-generate={raw} {COUNTING}")
+    subprocess.run(["cargo", "build", "--profile", "fast", "--locked", "--target", host(), "-p", "horizon-bots"],
+                   cwd=lab.ROOT, check=True, env={**os.environ, "CARGO_TARGET_DIR": str(bots)})
+    built = build(folder / "recording", f"-Cprofile-generate={raw}", *COUNTING)
     # The server looks for the game files a few folders above itself, and the build's folder is too deep for that.
     programs = lab.ROOT / ".local/tuned-build"
     programs.mkdir(parents=True, exist_ok=True)
     for name in ("horizon-client", "horizon-ctl", "horizon-server"):
         shutil.copy2(lab.binary(built, name), programs)
-    play_server(programs, lab.binary(bots / "fast", "horizon-bots"), folder / "server.json")
+    play_server(programs, lab.binary(bots / host() / "fast", "horizon-bots"), folder / "server.json")
     play_game(programs)
     counts = sorted(raw.glob("*.profraw"))
     if not counts:
@@ -161,6 +175,8 @@ def main() -> int:
             parser.error(f"{recording}: no such recording")
     else:
         # Asked for now, not after half an hour of building.
+        if sys.platform == "win32":
+            parser.error("server_bench.py needs `ps`: make the recording on Linux or macOS")
         merge = profdata()
         if not lab.RESOURCES.is_dir():
             parser.error(f"{lab.RESOURCES}: the game files aren't prepared (docs/parity-workflow.md)")

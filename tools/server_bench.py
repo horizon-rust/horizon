@@ -334,6 +334,10 @@ def seconds_to_98pct_unique(samples, bots):
     return next((s['t'] - first for s in online if s['unique'] >= 0.98 * plateau), None)
 
 
+# What horizon-server logs before it kills a game that does not stop (crates/horizon-server/src/supervisor.rs).
+KILLED_GAME = 'The game did not stop within'
+
+
 class Server:
     """A server with its console on stdin and its output collected."""
 
@@ -391,14 +395,18 @@ class Server:
         self.process.stdin.flush()
 
     def stop(self):
+        """Stops the server; whether it, or the game it supervises, had to be killed for that."""
+        killed = False
         if self.process.poll() is None:
             try:
                 self.console('stop')
                 self.process.wait(timeout=180)
             except (BrokenPipeError, subprocess.TimeoutExpired):
+                killed = True
                 self.process.kill()
                 self.process.wait()
         self.log.close()
+        return killed or any(KILLED_GAME in line for line in self.since(0))
 
 
 # The line every server logs once it is up: vanilla, Fabric and Horizon `[time] [Server thread/INFO]: Done (`,
@@ -1430,7 +1438,8 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
     except Exception as e:  # a failed run is reported, and the next one still runs
         result['error'] = str(e)
     finally:
-        server.stop()
+        if server.stop():
+            result['killed'] = True
         if args.world:
             shutil.rmtree(directory / 'world', ignore_errors=True)
     return result

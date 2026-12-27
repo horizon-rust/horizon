@@ -9,8 +9,10 @@ rustup component add llvm-tools
 python3 tools/tuned_build.py
 ```
 
-On Linux without a screen, put `xvfb-run -a` in front. The programs are in `target/tuned/<platform>/release`. It needs
-the prepared game files ([parity workflow](parity-workflow.md)), as it plays the real game:
+On Linux without a screen, put `xvfb-run -a` in front. The programs are in `target/tuned/<platform>/release`, or in
+`$CARGO_TARGET_DIR/tuned/<platform>/release` when that is set. Run it once at a time in a checkout, and not beside
+`tools/server_bench.py`: they share folders. It needs the prepared game files ([parity workflow](parity-workflow.md)),
+as it plays the real game:
 
 1. It builds the programs with counters in them.
 2. It plays them: 10 bots explore, build and walk among mobs on a server, then the game flies over three landscapes and
@@ -19,9 +21,11 @@ the prepared game files ([parity workflow](parity-workflow.md)), as it plays the
 3. It builds the programs again with the recording. Only this step counts for players, and it is shorter than a normal
    release build, since code that never ran gets less work.
 
-`--recording target/tuned/play.profdata` skips the first two steps. A recording finds a function by its name, and Cargo
-changes the names in a crate when its version, features, dependencies or profile change, or the Rust version does. Those
-crates are then compiled as if there were no recording for them, without an error.
+A recording can be made on Linux and macOS, not on Windows: `server_bench.py` needs `ps`.
+
+`--recording target/tuned/play.profdata` (in the same `tuned` folder as above) skips the first two steps. A recording
+finds a function by its name, and Cargo changes the names in a crate when its version, features, dependencies or profile
+change, or the Rust version does. Those crates are then compiled as if there were no recording for them, without an error.
 
 ## What it gains
 
@@ -50,6 +54,7 @@ minutes.
 ## What it can cost
 
 - Code that the recording never reached is compiled for size. When players do something often that is missing there, add
-  it to `SERVER`, `FLIGHTS` or `SCENES` in the tool.
+  it in the tool: to `SERVER` (options of `server_bench.py`), to `FLIGHTS` (a flight in `SCENES` of
+  `graphics_bench.py`) or to `SCENES` (a scene in `STRESS` of `stress_scenes.py`).
 - Native mods run on the SDK's build of the game ([native mods](native-mods.md)), which this tool doesn't build.
 - Measured on Linux x64 only.
