@@ -284,6 +284,54 @@ impl Game<'_> {
             .is_some_and(|h| h.hub.guests.iter().any(|g| g.vehicle == Some(vehicle)))
     }
 
+    /// `ServerGamePacketListenerImpl.tickPlayer`: the vehicle's last good
+    /// position is where it is now, so a move the server made (a piston, a
+    /// push) is not held against the rider's next move, which would fail, be
+    /// sent back, and fail again on every answer. The first good position is
+    /// this tick's too, and only its controlling passenger's (`lastVehicle`).
+    fn take_vehicle_baseline(&mut self, conn: u32) {
+        let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) else {
+            return;
+        };
+        let vehicle = g.vehicle;
+        let at = vehicle.and_then(|v| {
+            let boat = self.boats.iter().find(|b| b.id == v);
+            boat.map(|b| b.position).or_else(|| {
+                self.mobs
+                    .iter()
+                    .find(|m| m.id == v && equine::moved_by_client(m))
+                    .map(|m| m.position)
+            })
+        });
+        let good = at.map(|p| [p.x, p.y, p.z]);
+        let first = vehicle
+            .filter(|&v| self.guest_controls_vehicle(conn, v))
+            .zip(good);
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.update_guest(conn, |g| {
+                g.vehicle_good = good.or(g.vehicle_good);
+                g.vehicle_first_good = first;
+            });
+        }
+    }
+
+    /// Vanilla's connections tick after the level's: what moved a ridden
+    /// vehicle since its rider's turn (a gateway arrival, a moving piston) is
+    /// in the position the next moves are measured from.
+    pub(in crate::game) fn take_vehicle_baselines(&mut self) {
+        let riders: Vec<u32> = self.lan.as_ref().map_or_else(Vec::new, |host| {
+            host.hub
+                .guests
+                .iter()
+                .filter(|g| g.vehicle.is_some() && host.hub.here(g))
+                .map(|g| g.conn)
+                .collect()
+        });
+        for conn in riders {
+            self.take_vehicle_baseline(conn);
+        }
+    }
+
     /// `Player.rideTick` for a server player, before its moves this tick:
     /// it stays in its seat, steers its minecart, or gets out.
     pub(super) fn guest_vehicle_tick(&mut self, conn: u32) {
@@ -332,26 +380,6 @@ impl Game<'_> {
             // the request; the common boat tick clears it once nobody rides.
             ejected = self.boats[i].eject_riders;
         }
-        // ServerGamePacketListenerImpl.tick: the vehicle's last good position
-        // is where it is now, so a move the server made (a piston, a push)
-        // is not held against the rider's next move, which would fail, be
-        // sent back, and fail again on every answer.
-        let at = boat.map(|i| self.boats[i].position).or_else(|| {
-            self.mobs
-                .iter()
-                .find(|m| m.id == vehicle && equine::moved_by_client(m))
-                .map(|m| m.position)
-        });
-        // `tickPlayer`: the first good position is this tick's, and only its
-        // controlling passenger's (`lastVehicle`).
-        let controls = boat_seat == 0;
-        let first = at.filter(|_| controls).map(|p| (vehicle, [p.x, p.y, p.z]));
-        host.hub.guests.update(gi, |guest| {
-            if let Some(p) = at {
-                guest.vehicle_good = Some([p.x, p.y, p.z]);
-            }
-            guest.vehicle_first_good = first;
-        });
         // Getting out goes through leave_guest, which tells the client and
         // teleports it (ServerPlayer.dismountTo).
         let seat = self.as_guest(conn, |game| {
@@ -414,6 +442,9 @@ impl Game<'_> {
                 }
             });
         }
+        // `tickPlayer` takes the positions after `doTick`, so after the ride
+        // tick that makes a new rider's client drive its mount.
+        self.take_vehicle_baseline(conn);
     }
 
     /// The maximum passenger capacity of `vehicle`.
@@ -2518,5 +2549,141 @@ mod controller_tests {
         game.guest_vehicle_tick(2);
         game.guest_move_vehicle(2, &request);
         assert_eq!(game.boats[0].position.x, start.x + 0.4);
+    }
+
+    /// Vanilla takes the tick's position after the level tick, so a boat that
+    /// comes out of an End gateway after its rider's turn is measured from the
+    /// exit.
+    #[test]
+    #[ignore = "daily"]
+    fn a_boat_out_of_a_gateway_is_measured_from_its_exit() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
+            std::env::temp_dir().join(format!("horizon-boat-gateway-unit-{}", std::process::id()))
+        );
+        game.build_registries();
+        game.set_allow_commands(true);
+        for x in [0, 6] {
+            game.world
+                .chunks
+                .insert((x, 0), Arc::new(Chunk::empty(x, 0)));
+            game.block_ticks
+                .add_empty_chunk(ChunkPos::new(x, 0))
+                .unwrap();
+        }
+        assert!(game.run_command("forceload add 0 0"));
+        assert!(game.run_command("forceload add 96 0"));
+        let start = Vec3::new(4.5, 200.0, 4.5);
+        game.boats
+            .push(crate::game::boats::Boat::new(7, "oak".into(), start, 0.0));
+        host_vehicle_game(&mut game, "boat-gateway-test", 2);
+        let mut driver = guest(2, 21);
+        (driver.vehicle, driver.vehicle_order) = (Some(7), 1);
+        game.lan.as_mut().unwrap().hub.guests.push(driver);
+        game.end
+            .arrivals
+            .push(crate::game::end::GatewayArrival::live_for_test(
+                7,
+                [100, 200, 4],
+            ));
+
+        game.tick_world(true).unwrap();
+        let exit = game.boats[0].position;
+        assert!(exit.x > 90.0, "the boat came out: {exit:?}");
+        // The rider's client accepts the teleport and drives on.
+        let host = game.lan.as_mut().unwrap();
+        host.hub
+            .update_guest(2, |g| g.awaiting_teleport = None)
+            .unwrap();
+        game.guest_move_vehicle(
+            2,
+            &play::MoveVehicleRequest {
+                position: [exit.x + 0.4, exit.y, exit.z],
+                yaw: 0.0,
+                pitch: 0.0,
+                on_ground: false,
+            },
+        );
+        assert_eq!(game.boats[0].position.x, exit.x + 0.4);
+    }
+
+    /// `getControllingPassenger`: only the rider that drives a mount takes a
+    /// position to move it from.
+    #[test]
+    #[ignore = "daily"]
+    fn a_second_rider_of_a_camel_takes_no_position_to_move_it_from() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
+            std::env::temp_dir().join(format!("horizon-camel-seat-unit-{}", std::process::id()))
+        );
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        game.block_ticks
+            .add_empty_chunk(ChunkPos::new(0, 0))
+            .unwrap();
+        assert!(game.run_command("forceload add 0 0"));
+        assert!(game.run_command("summon minecraft:camel 4.5 200 4.5 {NoAI:1b,Tame:1b}"));
+        let camel = game.mobs[0].id;
+        game.mobs[0].extra.set_saddled(true);
+        host_vehicle_game(&mut game, "camel-seat-test", 3);
+        for (conn, order) in [(2, 1), (3, 2)] {
+            let mut rider = guest(conn, 20 + u128::from(conn));
+            (rider.vehicle, rider.vehicle_order) = (Some(camel), order);
+            game.lan.as_mut().unwrap().hub.guests.push(rider);
+        }
+
+        game.guest_vehicle_tick(2);
+        game.guest_vehicle_tick(3);
+        let guests = &game.lan.as_ref().unwrap().hub.guests;
+        assert!(guests[0].vehicle_first_good.is_some(), "the driver");
+        assert_eq!(guests[1].vehicle_first_good, None, "the passenger");
+    }
+
+    /// The ride tick is what hands a new rider's client its mount, so the
+    /// position is taken after it: the moves after that first tick count.
+    #[test]
+    #[ignore = "daily"]
+    fn a_horses_moves_count_from_its_riders_first_tick() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
+            std::env::temp_dir().join(format!("horizon-horse-first-unit-{}", std::process::id()))
+        );
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        game.block_ticks
+            .add_empty_chunk(ChunkPos::new(0, 0))
+            .unwrap();
+        assert!(game.run_command("forceload add 0 0"));
+        assert!(game.run_command("summon minecraft:horse 4.5 200 4.5 {NoAI:1b,Tame:1b}"));
+        let horse = game.mobs[0].id;
+        game.mobs[0].extra.set_saddled(true);
+        host_vehicle_game(&mut game, "horse-first-test", 2);
+        let mut rider = guest(2, 21);
+        (rider.vehicle, rider.vehicle_order) = (Some(horse), 1);
+        game.lan.as_mut().unwrap().hub.guests.push(rider);
+
+        game.guest_vehicle_tick(2);
+        game.guest_move_vehicle(
+            2,
+            &play::MoveVehicleRequest {
+                position: [4.9, 200.0, 4.5],
+                yaw: 0.0,
+                pitch: 0.0,
+                on_ground: true,
+            },
+        );
+        assert_eq!(game.mobs[0].position.x, 4.9);
     }
 }
