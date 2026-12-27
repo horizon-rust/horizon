@@ -1490,23 +1490,22 @@ where
         let mut seen_spill = Vec::new();
         // Build the neighbours no other thread is building first, then wait
         // for the rest (each is built once, by whichever thread gets it).
-        let mut ready: [Option<Arc<BiomeChunk<BiomeId>>>; 9] = Default::default();
-        for (i, slot) in ready.iter_mut().enumerate() {
+        let alias = worker.alias.clone();
+        let around: [ChunkPos; 9] = std::array::from_fn(|i| {
             let dx = i as i32 % 3 - 1;
             let dz = i as i32 / 3 - 1;
-            let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
-            *slot = self.biome_chunk_or_busy(worker, ChunkPos::new(x, z), false)?;
+            let (x, z) = alias.logical_neighbor(pos.x, pos.z, dx, dz);
+            ChunkPos::new(x, z)
+        });
+        let mut ready: [Option<Arc<BiomeChunk<BiomeId>>>; 9] = Default::default();
+        for (i, slot) in ready.iter_mut().enumerate() {
+            *slot = self.biome_chunk_or_busy(worker, around[i], false)?;
         }
         let mut neighbors_opt: [Option<Arc<BiomeChunk<BiomeId>>>; 9] = Default::default();
         for (i, slot) in ready.iter_mut().enumerate() {
             let chunk = match slot.take() {
                 Some(chunk) => chunk,
-                None => {
-                    let dx = i as i32 % 3 - 1;
-                    let dz = i as i32 / 3 - 1;
-                    let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
-                    self.biome_chunk(worker, ChunkPos::new(x, z))?
-                }
+                None => self.biome_chunk(worker, around[i])?,
             };
             let mut last = None;
             for &id in chunk.distinct_sections().iter().flatten() {
@@ -1538,7 +1537,7 @@ where
         let center = Arc::clone(&neighbors[4]);
         let biomes = SurfaceBiomeRegion::new_with_positions(
             pos,
-            std::array::from_fn(|i| around(i as i32)),
+            around,
             neighbors,
             self.zoom,
         )

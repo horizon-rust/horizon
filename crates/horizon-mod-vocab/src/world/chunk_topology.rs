@@ -16,6 +16,7 @@ pub(crate) struct ChunkTopologyInfo {
 }
 
 /// The topology with `id`, if a native mod registered one.
+// hidden: the game-side level opener resolves topology registrations; mods register them through the registrar.
 #[doc(hidden)]
 pub fn chunk_topology(id: &str) -> Option<Arc<dyn ChunkTopology>> {
     crate::parts::installed_chunk_topology_list()
@@ -25,6 +26,7 @@ pub fn chunk_topology(id: &str) -> Option<Arc<dyn ChunkTopology>> {
 }
 
 /// The installed topology declarations, for the game-side level opener.
+// hidden: the game-side level opener consumes native topology registrations; mods declare them through the registrar.
 #[doc(hidden)]
 pub fn chunk_topology_declarations() -> Vec<(String, Arc<dyn ChunkTopology>)> {
     crate::parts::installed_chunk_topology_list()

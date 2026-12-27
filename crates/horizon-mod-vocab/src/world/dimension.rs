@@ -539,6 +539,7 @@ pub fn dimension_declarations() -> Vec<(String, DimensionSettings)> {
 }
 
 /// The topology bound to a registered dimension, if any.
+// hidden: the game's level opener reads topology bindings; mods set them through the registrar.
 #[doc(hidden)]
 pub fn dimension_topology(id: &str) -> Option<String> {
     crate::parts::installed_dimension_topology_list()
