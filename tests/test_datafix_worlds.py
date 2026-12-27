@@ -149,6 +149,52 @@ class SourcePublication(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(datafix_worlds, 'LOCAL', self.root))
 
+    def test_old_scene_and_spawn_decoder_changes_invalidate_saved_sources(self):
+        # A synthetic checkout lets the real recipe hash see changes to lazy imports.
+        tools = self.root / 'tools'
+        tools.mkdir()
+        for path in (ROOT / 'tools').glob('*.py'):
+            (tools / path.name).touch()
+        (self.root / 'research-lock.json').touch()
+        self.enterContext(mock.patch.object(datafix_worlds, 'ROOT', self.root))
+
+        def generate(name):
+            world = datafix_worlds.worlds_dir(name) / name
+            world.mkdir(parents=True)
+            (world / 'level.dat').write_text(revision)
+            (world / 'datafix-source.json').write_text('{}')
+
+        for revision in ('initial', 'datafix_scene_old.py', 'anvil_dump.py', 'modified_utf8.py'):
+            (tools / revision).write_text('updated')
+            with (mock.patch.object(datafix_worlds, 'build', generate), contextlib.redirect_stdout(io.StringIO()),
+                  datafix_worlds.source('1.11.2') as world):
+                self.assertEqual((world / 'level.dat').read_text(), revision)
+
+    def test_legacy_probes_do_not_move_or_filter_the_next_1_12_scene(self):
+        scene = datafix_worlds.scene12
+
+        class SceneReady(Exception):
+            pass
+
+        def check_scene(_, stacks):
+            self.assertIn('knowledge_book', [s.name for s in stacks.stacks])
+            self.assertEqual(scene.barrier()[0], f'fill {origin} 108 {origin} {origin + 31} 113 {origin + 31} minecraft:stone 0')
+            raise SceneReady
+
+        with (mock.patch.object(datafix_worlds, 'server_jar', return_value=('server.jar', 1343, 340)),
+              mock.patch.object(datafix_worlds, 'java', return_value='java'),
+              mock.patch.object(datafix_worlds.lab, 'free_port', return_value=12345),
+              mock.patch.object(datafix_worlds.subprocess, 'Popen'),
+              mock.patch.object(datafix_worlds.Server, 'wait'),
+              mock.patch.object(scene, 'time'), mock.patch.object(scene, 'batch'),
+              mock.patch.object(scene, 'make_player'), mock.patch.object(scene, 'build_blocks', check_scene)):
+            for name, origin in [('1.12.2', 144), ('1.12.2-flat', 16)]:
+                # The previous 1.11.2 server accepted no knowledge books and chose its own spawn.
+                scene.VALID_ITEMS = {'stick'}
+                scene.set_origin(-160, 32)
+                with self.assertRaises(SceneReady):
+                    datafix_worlds.build(name)
+
     def test_independent_saves_overlap_and_a_second_reader_waits_for_publication(self):
         writing, release = threading.Event(), threading.Event()
 

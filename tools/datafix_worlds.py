@@ -76,6 +76,7 @@ MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
 LOCK = json.loads((ROOT / 'research-lock.json').read_text())['java_runtimes']
 BOT = 'Upgrader'
 UUID_BASE = 0x6000
+LEGACY_ORIGIN = scene12.BX, scene12.BZ
 
 
 @contextmanager
@@ -450,6 +451,10 @@ def build_scene(server, run, Bot, port, protocol, props, era, data_version):
 
 
 def build(name):
+    # Older protocols probe the spawn and the available items into module
+    # globals. 1.12.2 relies on the defaults; build_flat sets its own origin.
+    scene12.VALID_ITEMS = None
+    scene12.set_origin(*LEGACY_ORIGIN)
     if name == '1.12.2-flat':
         return scene12.build_flat(sys.modules[__name__], force=True)
     version, props = VARIANTS.get(name, (name, None))
@@ -497,10 +502,12 @@ def build(name):
     return problems
 
 
-@cache
 def recipe():
-    # A change in the scenes, generator or pinned runtimes invalidates old saves.
-    inputs = (Path(__file__), Path(scene.__file__), Path(scene12.__file__), Path(lab.__file__), ROOT / 'research-lock.json')
+    # Include the lazy imports used only by older scenes and the spawn decoder.
+    inputs = [ROOT / 'tools' / name for name in (
+        'datafix_worlds.py', 'datafix_scene.py', 'datafix_scene_12.py', 'datafix_scene_old.py',
+        'anvil_dump.py', 'modified_utf8.py', 'lab.py', 'datafix_paths.py', 'file_lock.py')]
+    inputs.append(ROOT / 'research-lock.json')
     return hashlib.sha256(''.join(lab.digest(path, 'sha256') for path in inputs).encode()).hexdigest()
 
 

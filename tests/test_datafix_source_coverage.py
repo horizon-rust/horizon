@@ -125,6 +125,28 @@ class DatafixSourceCoverage(unittest.TestCase):
             self.harness.main()
         self.assertNotIn('datafix parity ok', log.getvalue())
 
+    def test_passing_shard_removes_only_its_disposable_probe_copy(self):
+        self.source(chunks=[(5136, dict.fromkeys(MAPS, [1]))])
+        run = self.private / 'run'
+        other = run / '26.3-horizon'
+        other.mkdir(parents=True)
+        (other / 'live').write_text('upgrading')
+
+        def write_result(out):
+            out.mkdir()
+            (out / 'result.json').write_text('{}')
+
+        with (mock.patch.object(sys, 'argv', ['datafix', '26.4', '--binary', 'unused']),
+              mock.patch.object(self.harness, 'java_classpath', return_value=''),
+              mock.patch.object(self.harness, 'run_vanilla', lambda _, pairs: write_result(pairs[0][1])),
+              mock.patch.object(self.harness, 'run_horizon', lambda _, world, out, band: write_result(out)),
+              contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as result):
+            self.harness.main()
+        self.assertEqual(result.exception.code, 0)
+        self.assertFalse((run / '26.4-horizon').exists())
+        self.assertTrue((run / '26.4-vanilla/result.json').is_file())
+        self.assertEqual((other / 'live').read_text(), 'upgrading')
+
     def test_empty_explicit_shard_is_not_success(self):
         with patched_environment(PARITY_SHARD='2/6'), mock.patch.object(sys, 'argv', ['datafix', '26.4']), \
                 mock.patch.object(self.generator, 'build', side_effect=AssertionError('unexpected generation')), \
