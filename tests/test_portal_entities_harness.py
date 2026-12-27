@@ -21,14 +21,22 @@ class PortalConsole(unittest.TestCase):
         # A duplicate in the same level, another in the next, a silent miss,
         # and a husk in the Nether. On the next tick only the first entity remains.
         world = self.world("""
+import re
 import sys
-replies = iter([[1, 2], [3], [], [], [], [9], [], [], [], [4], [], [], [], [], [], []])
+replies = {
+    ('minecraft:overworld', 't0'): [[1, 2], []],
+    ('minecraft:the_nether', 't0'): [[3], [4]],
+    ('minecraft:the_nether', 'h1'): [[9], []],
+}
 for command in sys.stdin:
     if command.startswith('say '):
         print('[Server]', command[4:].strip())
     elif command.startswith('execute '):
+        key = command.split()[2], re.search('tag=(..)', command)[1]
+        if key not in replies:
+            continue
         print('unrelated output')
-        for health in next(replies):
+        for health in replies[key].pop(0):
             print(f'Entity has the following entity data: {{Health: {health}.0f}}')
     else:
         break
