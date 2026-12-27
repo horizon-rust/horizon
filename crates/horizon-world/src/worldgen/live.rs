@@ -106,9 +106,9 @@ impl LiveFeatures {
             return Ok(None);
         };
         let registry = data.registry();
-        let feature_tags = resources.feature_tag_definitions()?;
+        let placed_tags = resources.placed_tag_definitions()?;
         let catalog =
-            FeatureCatalog::from_resources(&resources.features, &resources.placed, &feature_tags)?;
+            FeatureCatalog::from_resources(&resources.features, &resources.placed, &placed_tags)?;
         let biomes = Arc::new(BiomePredicateBindings::new(
             &data
                 .biome_names()
@@ -146,9 +146,10 @@ impl LiveFeatures {
                     )?,
                 )?;
         }
-        // Configured-feature tag membership (feature_tags names configured features),
-        // merging vanilla and data pack layers with replace/nested-tag semantics.
-        let mut configured_tags = feature_tags
+        // Configured-feature tag membership, merging vanilla and data pack layers with
+        // replace/nested-tag semantics.
+        let mut configured_tags = resources
+            .feature_tag_definitions()?
             .build(|name, _| {
                 resources
                     .features
@@ -173,7 +174,7 @@ impl LiveFeatures {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let placed_tags = feature_tags
+        let placed_tags = placed_tags
             .build(|name, _| resources.placed.contains_key(name).then(|| name.to_owned()))
             .map_err(|e| resource(format!("feature tags: {e:?}")))?
             .tags;

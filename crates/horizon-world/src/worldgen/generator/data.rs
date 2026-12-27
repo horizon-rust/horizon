@@ -7,6 +7,7 @@ pub(in crate::worldgen) struct FeatureResources {
     pub(in crate::worldgen) placed: BTreeMap<String, String>,
     pub(in crate::worldgen) feature_tags: BTreeMap<String, String>,
     /// Data pack tag files (`tags/worldgen/feature`) layered over `feature_tags` in pack order.
+    /// They tag configured features only: placed features have a registry, and tags, of their own.
     pub(in crate::worldgen) feature_tag_layers: Vec<(String, String, String)>,
     pub(in crate::worldgen) fluid_tags: BTreeMap<String, Vec<String>>,
     pub(in crate::worldgen) state_providers: BTreeMap<String, String>,
@@ -15,14 +16,23 @@ pub(in crate::worldgen) struct FeatureResources {
 }
 
 impl FeatureResources {
-    /// Prepared `feature_tags` with data pack `tags/worldgen/feature` layers applied in pack order.
-    pub(in crate::worldgen) fn feature_tag_definitions(
+    /// The tags placed features are looked up in: the prepared `feature_tags`, without the data
+    /// packs' configured feature tags.
+    pub(in crate::worldgen) fn placed_tag_definitions(
         &self,
     ) -> Result<TagDefinitions, DecodeError> {
         let mut definitions = TagDefinitions::default();
         for (name, json) in &self.feature_tags {
             definitions.apply_json(name, "vanilla", json)?;
         }
+        Ok(definitions)
+    }
+    /// The configured feature tags: the prepared `feature_tags` with data pack
+    /// `tags/worldgen/feature` layers applied in pack order.
+    pub(in crate::worldgen) fn feature_tag_definitions(
+        &self,
+    ) -> Result<TagDefinitions, DecodeError> {
+        let mut definitions = self.placed_tag_definitions()?;
         for (name, pack, json) in &self.feature_tag_layers {
             // A file that does not decode still leaves its tag there, empty, for the tags naming
             // it, as in `build_tags`; the load has already warned about it.
@@ -745,9 +755,6 @@ impl GeneratorData {
         let mut tags = TagDefinitions::default();
         for (name, json) in &resources.feature_tags {
             let _ = tags.apply_json(name, "vanilla", json);
-        }
-        for (name, pack, json) in &resources.feature_tag_layers {
-            let _ = tags.apply_json(name, pack, json);
         }
         let tags = tags
             .build(|name, _| resources.placed.contains_key(name).then(|| name.to_owned()))

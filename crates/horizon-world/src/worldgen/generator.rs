@@ -7950,6 +7950,77 @@ mod tests {
         assert_eq!(snow(serde_json::json!([["minecraft:ore_coal"]])), (0, dry));
     }
 
+    /// A pack's `tags/worldgen/feature` file tags configured features. A placed feature of the same
+    /// id is not in the tag, and a biome step can't name it.
+    #[test]
+    fn a_packs_feature_tag_is_not_a_placed_feature_tag() {
+        let mut fixture = build_synthetic_reuse_data();
+        let plains = fixture.data.biome_id("minecraft:plains").unwrap();
+        let data = Arc::get_mut(&mut fixture.data).unwrap();
+        let json = &mut data.biome_json[plains.0 as usize];
+        let mut biome: serde_json::Value = serde_json::from_str(json).unwrap();
+        biome["features"] = serde_json::json!(["#pack:frosts"]);
+        *json = biome.to_string();
+        let resources = data.feature_resources.as_mut().unwrap();
+        resources.features.insert(
+            "pack:frost".into(),
+            r#"{"type":"minecraft:freeze_top_layer"}"#.into(),
+        );
+        resources.placed.insert(
+            "pack:frost".into(),
+            r#"{"feature":"pack:frost","placement":[]}"#.into(),
+        );
+        for tag in ["pack:frosts", "minecraft:can_spawn_from_bone_meal"] {
+            resources.feature_tag_layers.push((
+                tag.into(),
+                "file/pack".into(),
+                r#"{"values":["pack:frost"]}"#.into(),
+            ));
+        }
+
+        let live = super::super::live::LiveFeatures::new(&fixture.data)
+            .unwrap()
+            .unwrap();
+        let (feature, placed) = (
+            "minecraft:worldgen/feature",
+            "minecraft:worldgen/placed_feature",
+        );
+        for (registry, tagged) in [(feature, true), (placed, false)] {
+            assert_eq!(live.registry_contains(registry, "pack:frost"), Some(true));
+            for tag in ["pack:frosts", "minecraft:can_spawn_from_bone_meal"] {
+                assert_eq!(
+                    live.registry_tag_contains(registry, "pack:frost", tag),
+                    Some(tagged),
+                    "{registry} {tag}"
+                );
+            }
+        }
+        assert_eq!(
+            live.registry_tag_members(feature, "pack:frosts"),
+            Some(&["pack:frost".to_owned()][..])
+        );
+        assert_eq!(live.registry_tag_members(placed, "pack:frosts"), None);
+        assert!(live.bone_meal_features(plains).is_empty());
+        drop(live);
+
+        assert!(!fixture.data.freezes_top(plains));
+        let error = OverworldGenerator::for_world(
+            Arc::clone(&fixture.data),
+            12345,
+            "minecraft:normal",
+            "minecraft:overworld",
+            false,
+        )
+        .err()
+        .expect("the biome step names no placed feature tag");
+        assert!(
+            error
+                .to_string()
+                .contains("unknown feature tag #pack:frosts"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn pack_feature_tags_merge_into_bone_meal_and_configured_tags() {
         let mut fixture = build_synthetic_reuse_data();

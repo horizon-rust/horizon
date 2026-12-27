@@ -180,7 +180,7 @@ impl Decoration {
             return Ok(None);
         };
         let registry = data.registry();
-        let feature_tags = resources.feature_tag_definitions()?;
+        let feature_tags = resources.placed_tag_definitions()?;
         let catalog =
             FeatureCatalog::from_resources(&resources.features, &resources.placed, &feature_tags)?;
         let biomes = Arc::new(BiomePredicateBindings::new(
