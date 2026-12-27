@@ -45,8 +45,9 @@ def run(state, text, login="kacpherek", *prs):
 class CommandTests(unittest.TestCase):
     """command(), as nightly-command.yml runs it: the comment in the environment, the answer posted back."""
 
-    def run_command(self, body, author=ns.OWNER, state=None, prs=(), builds=(), dispatch=None):
-        """`state` is what the branch holds, changed in place by a push."""
+    def run_command(self, body, author=ns.OWNER, state=None, prs=(), builds=(), dispatch=None, records=(),
+                    repo="horizon-rust/horizon", push=None):
+        """`state` is what the branch holds, changed in place by a push; `records` the requests in builds.jsonl."""
         answers = []
         state = {"prs": [], "blocked": []} if state is None else state
 
@@ -55,12 +56,16 @@ class CommandTests(unittest.TestCase):
             state.update(new)
             return "sha"
 
-        env = {"GITHUB_REPOSITORY": "horizon-rust/horizon", "ISSUE": "1", "AUTHOR": author,
+        self.runs = getattr(self, "runs", 0) + 1
+        lines = "".join(json.dumps({"request": request}) + "\n" for request in records)
+        env = {"GITHUB_REPOSITORY": repo, "GITHUB_RUN_ID": str(self.runs), "GITHUB_RUN_ATTEMPT": "1",
+               "ISSUE": "1", "AUTHOR": author,
                "AUTHOR_ID": str(IDS.get(author.lower(), 9999)), "BODY": body, "COMMENT_URL": "", "GH_TOKEN": "token"}
         with patched_environment(env), \
-                mock.patch.object(ns, "load_state", lambda *_: (json.loads(json.dumps(state)), "", None)), \
+                mock.patch.object(ns, "load_state", lambda *_: (json.loads(json.dumps(state)), lines, None)), \
                 mock.patch.object(ns, "write_state", write), \
-                mock.patch.object(ns, "push", return_value=True), \
+                mock.patch.object(ns, "push", push or (lambda *_: True)), \
+                mock.patch.object(ns.time, "sleep"), \
                 mock.patch.object(ns, "builds_today", return_value=list(builds)), \
                 mock.patch.object(ns, "dispatch", dispatch or (lambda *_: "https://run")), \
                 mock.patch.object(ns, "lookup", return_value=lookup(*prs)), \
@@ -80,17 +85,64 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(answers, ["The set is empty: the Nightly is main alone."])
 
     def test_dry_runs_count_toward_the_days_cap(self):
-        state = {"prs": [], "blocked": [], "dry_runs": ["2026-10-01T00:00:00+00:00"]}
+        state = {"prs": [], "blocked": [],
+                 "requests": [{"at": "2026-10-01T00:00:00+00:00", "request": "1-0-1", "dry_run": True}]}
         builds = [f"nightly/build-today-{n}" for n in range(10)]  # two short of the 12 a day takes
+        fork = {"state": state, "prs": [pr(1)], "builds": builds, "repo": "someone/horizon"}
         for _ in range(2):
-            self.assertIn("Building: ", self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)],
-                                                         builds=builds)[0])
-        self.assertEqual((state["prs"], len(state["dry_runs"])), ([], 2))  # the set stays, yesterday's are gone
+            self.assertIn("Building: ", self.run_command("/nightly dry-run 1", **fork)[0])
+        self.assertEqual((state["prs"], len(state["requests"])), ([], 2))  # the set stays, yesterday's are gone
         for text in ("/nightly dry-run 1", "/nightly add 1"):
-            answer, = self.run_command(text, state=state, prs=[pr(1)], builds=builds)
+            answer, = self.run_command(text, **fork)
             self.assertIn("12 Nightly builds today already", answer)
-        self.assertEqual((state["prs"], len(state["dry_runs"])), ([], 2))
+        self.assertEqual((state["prs"], len(state["requests"])), ([], 2))
         self.assertEqual(len(self.run_command("/nightly status", state=state, builds=builds)), 1)
+
+    def test_a_dry_run_that_can_not_build_takes_no_place(self):
+        state = {"prs": [], "blocked": []}
+        answer, = self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)],
+                                   dispatch=mock.Mock(side_effect=AssertionError("built")))
+        self.assertIn("can't be built", answer)
+        self.assertEqual(state, {"prs": [], "blocked": []})
+
+    def test_a_real_build_counts_until_its_branch_does(self):
+        state = {"prs": [], "blocked": []}
+        builds = [f"nightly/build-today-{n}" for n in range(11)]
+        self.assertIn("Building: ", self.run_command("/nightly 1", state=state, prs=[pr(1)], builds=builds)[0])
+        first = state["requests"][0]["request"]
+        self.assertIn("12 Nightly builds", self.run_command("/nightly 1", state=state, prs=[pr(1)], builds=builds)[0])
+        # Its branch is there and builds.jsonl names it: one place, not two.
+        self.assertIn("Building: ", self.run_command("/nightly 1", state=state, prs=[pr(1)], builds=builds,
+                                                     records=[first])[0])
+        self.assertEqual(len(state["requests"]), 1)
+        # One that never started lets its place go.
+        state["requests"][0]["at"] = "2026-10-01T00:00:00+00:00"
+        self.assertIn("Building: ", self.run_command("/nightly 1", state=state, prs=[pr(1)], builds=builds)[0])
+
+    def test_a_command_that_waited_past_midnight_keeps_the_new_days_requests(self):
+        def at(day, time):
+            return ns.dt.datetime.fromisoformat(f"2026-12-{day}T{time}+00:00")
+
+        state = {"prs": [], "blocked": []}
+        other = {"at": at(28, "00:00:00").isoformat(), "request": "1-other-1", "dry_run": True}
+        clock = mock.Mock(wraps=ns.dt.datetime)
+        clock.now.return_value = at(27, "23:59:59")
+
+        def push(*_):
+            if "requests" in state and other in state["requests"]:
+                return True
+            # Another command got there first, and it is the next day by then. write_state has already put this try's
+            # state in place, so put back what the branch holds.
+            state.clear()
+            state.update({"prs": [], "blocked": [], "requests": [other]})
+            clock.now.return_value = at(28, "00:00:02")
+            return False
+
+        with mock.patch.object(ns.dt, "datetime", clock):
+            answer, = self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)], push=push, repo="someone/horizon")
+        self.assertIn("Building: ", answer)
+        self.assertEqual([r["at"] for r in state["requests"]],
+                         [other["at"], at(28, "00:00:02").isoformat()])
 
     def test_a_build_that_does_not_start_is_answered_with_what_starts_it(self):
         def dispatch(*_):
@@ -105,10 +157,12 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(failed, "failed")  # and the workflow's run is red
         answer, _ = self.run_command("/nightly remove 2", state=state, dispatch=dispatch)
         self.assertIn("`/nightly clear` asks for the same set again.", answer)
-        answer, _ = self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)], dispatch=dispatch)
+        state = {"prs": [], "blocked": []}
+        answer, _ = self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)], dispatch=dispatch,
+                                     repo="someone/horizon")
         self.assertIn("It counts toward the day's 12 builds all the same", answer)
         self.assertIn("`/nightly dry-run 1` tries again", answer)
-        self.assertEqual(len(state["dry_runs"]), 1)
+        self.assertEqual(len(state["requests"]), 1)
 
     def test_past_the_days_builds_the_council_can_still_empty_the_set(self):
         held = {"prs": [ns.entry(pr(1), "kacpherek", NOW), ns.entry(pr(2), "kacpherek", NOW)], "blocked": []}
@@ -121,7 +175,8 @@ class CommandTests(unittest.TestCase):
                 saved = []
                 update.side_effect = lambda change, token: saved.append(change(held, "")[0])
                 answers = self.run_command(body, author, builds=["b"] * ns.MAX_BUILDS_PER_DAY,
-                                           dispatch=mock.Mock(side_effect=AssertionError("built")))
+                                           dispatch=mock.Mock(side_effect=AssertionError("built")),
+                                           repo="someone/horizon")
                 self.assertEqual([[e["number"] for e in state["prs"]] for state in saved], [] if left is None else [left])
                 self.assertEqual(len(answers), 1)
                 self.assertIn("12 Nightly builds today already", answers[0])
