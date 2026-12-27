@@ -1360,6 +1360,8 @@ pub struct Streaming {
     /// This streamer's place in the shared pool (`horizon_threads::jobs`);
     /// dropping it waits for its running jobs.
     jobs: Registration,
+    /// Declared after `jobs`, so dropped once those jobs gave their light scratch back.
+    _light_scratch: ReleaseLightScratch,
     /// The workers its in-flight work is sized for.
     workers: usize,
     /// When the last update scheduled jobs: the next one keeps as many
@@ -2133,11 +2135,7 @@ impl<G: ChunkGenerator> Jobs<G> {
                 Done::Lit(x, z, light_chunk(&borrow(&region), light, sky), seq)
             }
             Job::LightFour(columns, region, sky) => {
-                let scratch = light_scratch.get_or_insert_with(LightScratch::new);
-                Done::LitFour(
-                    columns,
-                    light_four::light_four(&region, light, sky, scratch),
-                )
+                Done::LitFour(columns, light_four::light_four(&region, light, sky))
             }
             Job::Mesh(x, sy, z, region, model_data, seq, settings) => {
                 let context = shared.context.read().unwrap().clone();
@@ -2324,6 +2322,7 @@ impl Streaming {
             forget_starts_of,
             forget_samples_of,
             jobs,
+            _light_scratch: ReleaseLightScratch,
             workers,
             scheduled_at: None,
             order: 0,
@@ -5737,10 +5736,15 @@ impl Drop for Streaming {
             }
         }
         // `jobs` leaves the pool after this, once its running jobs are
-        // done; the jobs still queued go with the queue. With the source
-        // gone nobody calls `all_idle` again, so the shared light scratch
-        // pool would keep its full height buffers into the title screen
-        // (#19332); free them here, the next world's jobs build them again.
+        // done; the jobs still queued go with the queue.
+    }
+}
+/// Frees the shared light scratch pool when a streamer is gone. Nobody calls
+/// `all_idle` for it again, so the pool would keep its full height buffers
+/// into the title screen (#19332); the next world's jobs build them again.
+struct ReleaseLightScratch;
+impl Drop for ReleaseLightScratch {
+    fn drop(&mut self) {
         crate::light::release_scratch();
     }
 }

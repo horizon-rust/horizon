@@ -532,7 +532,7 @@ fn scratch_pool() -> std::sync::MutexGuard<'static, ScratchPool> {
 }
 
 /// Runs `light` with a scratch from the pool, or a new one.
-fn with_scratch<T>(light: impl FnOnce(&mut LightScratch) -> T) -> T {
+pub(crate) fn with_scratch<T>(light: impl FnOnce(&mut LightScratch) -> T) -> T {
     let taken = scratch_pool().take();
     let mut scratch = taken.unwrap_or_else(LightScratch::new);
     let lit = light(&mut scratch);
