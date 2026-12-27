@@ -32,6 +32,9 @@ fn values(index: &Index) -> Vec<i32> {
 #[derive(Debug)]
 struct FlipY;
 impl horizon_core::chunk_topology::ChunkTopology for FlipY {
+    fn compatibility_key(&self) -> String {
+        "test:flip-y".to_owned()
+    }
     fn stored_chunk(&self, pos: horizon_core::position::ChunkPos) -> horizon_core::position::ChunkPos {
         pos
     }
