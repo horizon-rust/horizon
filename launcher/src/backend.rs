@@ -2119,20 +2119,19 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             if has_cut_off_report(&partial) {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
+            // Before the rename: Play may add to the new version's files as soon as they are
+            // there (`complete_assets_in`). Without one, `write_data_file` writes it.
+            if link && adopts_data_file(&target) {
+                let place = prepare::clone_link_or_copy;
+                if let Err(e) = prepared_files::adopt(&partial, &to, &from, place) {
+                    eprintln!("{tag}: the data file of {other} was not shared: {e}");
+                }
+            }
             let _ = fs::remove_dir_all(&to);
             fs::rename(&partial, &to).map(|_| true)
         });
         match copied {
-            Ok(true) => {
-                // Before anything is added to the new version's files, which removes the data
-                // file again (`complete_assets_in`). Without one, `write_data_file` writes it.
-                if link && adopts_data_file(&target) {
-                    if let Err(e) = prepared_files::adopt(&to, &from, prepare::clone_link_or_copy) {
-                        eprintln!("{tag}: the data file of {other} was not shared: {e}");
-                    }
-                }
-                return Some(other);
-            }
+            Ok(true) => return Some(other),
             Ok(false) => return None,
             Err(_) => {}
         }

@@ -205,6 +205,10 @@ impl PreparedFiles {
         (!names.is_empty()).then_some(names)
     }
     fn open(root: &Path) -> io::Result<Option<Self>> {
+        Self::open_as(root, fs::canonicalize(root)?.as_os_str().as_encoded_bytes())
+    }
+    /// [`PreparedFiles::open`] for a `root` whose canonical path is, or will be, `canonical`.
+    fn open_as(root: &Path, canonical: &[u8]) -> io::Result<Option<Self>> {
         let path = root.join(FILE_NAME);
         // A mirror's link to another root's file.
         if fs::symlink_metadata(&path)?.file_type().is_symlink() {
@@ -231,8 +235,6 @@ impl PreparedFiles {
         let (written_root, rest) = index.split_at(pad(root_len) as usize);
         let (source, rest) = rest.split_at(pad(source_len) as usize);
         let (raw_entries, pool) = rest.split_at(index_len as usize);
-        let canonical = fs::canonicalize(root)?;
-        let canonical = canonical.as_os_str().as_encoded_bytes();
         if (written_root[..root_len as usize] != *canonical
             && fs::read(root.join(ADOPTED)).ok().as_deref() != Some(canonical))
             || source[..source_len as usize] != *fs::read(root.join(SOURCE))?
@@ -319,25 +321,57 @@ pub fn usable(root: &Path) -> bool {
     matches!(PreparedFiles::open(root), Ok(Some(_)))
 }
 
-/// Gives `root` the file of `from`, a root with the same files under the folders it holds, by
-/// `place(from's file, root's file)`: a hard link costs no space, as [`write`] replaces the file
-/// and nothing changes it in place. Returns whether `root` can use it now; when it can't, `root`
-/// is left without one. Does nothing for a `root` that has a file already.
+/// Gives `staged`, a copy of the root `from` that will be renamed to `root`, the file of `from` by
+/// `place(from's file, staged's file)`: a hard link costs no space, as [`write`] replaces the file
+/// and nothing changes it in place. Before the rename, so that nothing reads, writes or adds to
+/// `root` meanwhile. Returns whether `root` will be able to use it; when it won't, `staged` is
+/// left without one. The file answers for the folders, so one that doesn't match them is refused:
+/// it has to list the files `staged` has at their sizes, and be no older than any of `from`'s.
 pub fn adopt(
+    staged: &Path,
     root: &Path,
     from: &Path,
     place: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<bool> {
-    let file = root.join(FILE_NAME);
-    if file.exists() || !usable(from) {
+    let (shared, file, adopted) = (
+        from.join(FILE_NAME),
+        staged.join(FILE_NAME),
+        staged.join(ADOPTED),
+    );
+    // `from`'s own, copied along when it adopted its file too.
+    let _ = fs::remove_file(&adopted);
+    let Ok(Some(files)) = PreparedFiles::open(from) else {
+        return Ok(false);
+    };
+    let written = fs::metadata(&shared)?.modified()?;
+    let list = |root: &Path| -> io::Result<Vec<(String, PathBuf, u64)>> {
+        let mut files = Vec::new();
+        for folder in FOLDERS {
+            walk(&root.join(folder), folder, &mut files)?;
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(files)
+    };
+    let held = files.entries.iter().map(|e| (files.name(e), e.data.1));
+    if !list(staged)?
+        .iter()
+        .map(|(name, _, len)| (name.as_str(), *len))
+        .eq(held)
+    {
         return Ok(false);
     }
-    // First, so that stopping between the two leaves no file `root` can't use.
-    let adopted = root.join(ADOPTED);
-    let canonical = fs::canonicalize(root)?;
-    let placed = fs::write(&adopted, canonical.as_os_str().as_encoded_bytes())
-        .and_then(|()| place(&from.join(FILE_NAME), &file));
-    if placed.is_ok() && usable(root) {
+    for (_, path, _) in list(from)? {
+        if fs::metadata(path)?.modified()? > written {
+            return Ok(false);
+        }
+    }
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
+        return Ok(false);
+    };
+    let canonical = fs::canonicalize(parent)?.join(name);
+    let canonical = canonical.as_os_str().as_encoded_bytes();
+    let placed = fs::write(&adopted, canonical).and_then(|()| place(&shared, &file));
+    if placed.is_ok() && matches!(PreparedFiles::open_as(staged, canonical), Ok(Some(_))) {
         return Ok(true);
     }
     let _ = fs::remove_file(&file);
@@ -659,9 +693,41 @@ mod tests {
         }
         copy(&first, &second);
         let link = |from: &Path, to: &Path| fs::hard_link(from, to);
-        assert!(!adopt(&second, &first, link).unwrap(), "nothing to share");
+        let staged = first.with_file_name(format!("hz-prepared-adopt-st-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&staged);
+        let adopt = |from: &Path| {
+            let _ = fs::remove_dir_all(&staged);
+            fs::rename(&second, &staged).unwrap();
+            let adopted = adopt(&staged, &second, from, link).unwrap();
+            assert_eq!(staged.join(FILE_NAME).exists(), adopted);
+            assert_eq!(staged.join(ADOPTED).exists(), adopted);
+            assert!(!usable(&staged), "it is for the folder it gets renamed to");
+            fs::rename(&staged, &second).unwrap();
+            adopted
+        };
+        assert!(!adopt(&first), "nothing to share");
         write(&first).unwrap();
-        assert!(adopt(&second, &first, link).unwrap());
+
+        // The folder got a file, or another version of one, that the data file doesn't have.
+        let added = second.join("data/minecraft/recipe/added.json");
+        fs::write(&added, "{}").unwrap();
+        assert!(!adopt(&first), "a file it lacks");
+        fs::remove_file(&added).unwrap();
+        let logs = "data/minecraft/tags/item/logs.json";
+        fs::write(second.join(logs), "[1]").unwrap();
+        assert!(!adopt(&first), "a file of another size");
+        fs::write(second.join(logs), "[1,2,3]").unwrap();
+        // Replaced after the data file was written, at the same size.
+        let old = fs::metadata(first.join(logs)).unwrap().modified().unwrap();
+        let set_time = |time| {
+            let file = File::options().write(true).open(first.join(logs)).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        set_time(std::time::SystemTime::now() + std::time::Duration::from_secs(60));
+        assert!(!adopt(&first), "a file newer than it");
+        set_time(old);
+
+        assert!(adopt(&first));
         assert!(usable(&second));
 
         // Read through the shared file: the folder's own copy is gone.
@@ -681,7 +747,7 @@ mod tests {
         // Another preparation refuses it and keeps neither file.
         fs::remove_file(mirror.join(FILE_NAME)).unwrap();
         fs::write(mirror.join(SOURCE), "{\"client_sha256\":\"b\"}").unwrap();
-        assert!(!adopt(&mirror, &first, link).unwrap());
+        assert!(!super::adopt(&mirror, &mirror, &first, link).unwrap());
         assert!(!mirror.join(FILE_NAME).exists() && !mirror.join(ADOPTED).exists());
 
         // The first root can go while the second's file is open.
