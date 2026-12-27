@@ -2488,12 +2488,31 @@ impl Game<'_> {
     /// `LightmapRenderStateExtractor`: (brightness taken off the gamma
     /// option, the pulsing light scale).
     pub(super) fn darkness_lighting(&self, partial: f32) -> (f32, f32) {
-        let scale = self.settings.file.double("darknessEffectScale") as f32;
+        let scale = self.darkness_scale(partial);
         let modifier = self.darkness_blend(partial) * scale;
         let pulse = ((self.visual_ticks() as f32 - partial) * std::f32::consts::PI * 0.025).cos()
             * 0.45
             * modifier;
         (modifier, pulse.max(0.0) * scale)
+    }
+
+    /// The Darkness Pulsing option, then `darkness_scale` listeners' answer while the player
+    /// has darkness.
+    fn darkness_scale(&self, partial: f32) -> f32 {
+        let option = self.settings.file.double("darknessEffectScale") as f32;
+        if !mod_api::__private::listened(mod_api::HookId::DarknessScale)
+            || self.potions.effects.get("darkness").is_none()
+        {
+            return option;
+        }
+        let mut scale = option;
+        self.native_darkness_scale(partial, &mut scale);
+        // NaN is in no range, so it is refused too.
+        if (0.0..=1.0).contains(&scale) {
+            scale
+        } else {
+            option
+        }
     }
 
     /// `GameRenderer.nightVisionScale` for a night vision effect of `duration`

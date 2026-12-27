@@ -1,0 +1,2 @@
+# Mod API darkness strength (the lightmap only).
+horizon-client game::native_hooks::darkness_scale::tests::darkness_scale_reaches_the_lightmap_only lib daily resources
