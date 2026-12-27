@@ -429,6 +429,26 @@ class ProcessTests(unittest.TestCase):
             ("if_scrutinee_uses_outer", "runs a Command"),
         ])
 
+    def test_alias_offsets_follow_real_bodies_after_attribute_tokens_and_const_signatures(self):
+        source = """\
+            use std::process::Command as C;
+            #[metadata([#[test] fn phantom() { C::new("not-run").status(); }])]
+            fn marker(_: [u8; { 1 << 2 }]) {}
+            fn make(_: [u8; { 1 << 2 }]) -> C { C::new("not-run") }
+            #[test] fn returned() { make([0; 4]).status(); }
+            #[test] fn borrowed_local() {
+                use std::process::Command as Local;
+                let mut builder = Local::new("not-run");
+                (&mut builder).status();
+            }
+            mod ui {
+                struct C;
+                impl C { fn new() -> Self { C } fn status(&self) {} }
+                #[test] fn unrelated() { C::new().status(); }
+            }
+            """
+        self.assertEqual(names(source), [("returned", "runs a Command"), ("borrowed_local", "runs a Command")])
+
     def test_the_committed_tree_has_no_process_starting_unit_test(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools/ci/check_process_tests.py")],
                                 capture_output=True, text=True)
