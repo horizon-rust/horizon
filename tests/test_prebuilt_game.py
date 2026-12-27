@@ -62,20 +62,12 @@ def write_build_data(root: Path, identity: dict | None = None, commit: str = COM
 
 class StageToolTests(unittest.TestCase):
     def test_native_toolchain_only_applies_to_the_requested_source_pass(self):
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch.object(prebuilt_game, "head", return_value=COMMIT), \
-                patch.object(prebuilt_game, "tracked_blobs", return_value=[("tracked.rs", b"")]), \
-                patch.object(prebuilt_game, "run", return_value="") as run:
-            root = Path(temporary)
-            with patch.dict(os.environ, HORIZON_SDK_STAGE_TOOLCHAIN="stable-aarch64-apple-darwin"):
-                prebuilt_game.stage(root)
-                self.assertEqual(run.call_args.args[0][:3], ["cargo", "+stable-aarch64-apple-darwin", "run"])
-                tool = root / "explicit"
-                prebuilt_game.stage(root, stage_tool=tool)
-                self.assertEqual(run.call_args.args[0][0], str(tool.resolve()))
-            with patch.dict(os.environ, HORIZON_SDK_STAGE_TOOLCHAIN=""):
-                prebuilt_game.stage(root)
-                self.assertEqual(run.call_args.args[0][:2], ["cargo", "run"])
+        tool = Path("explicit")
+        with sdk_environment(HORIZON_SDK_STAGE_TOOLCHAIN="stable-aarch64-apple-darwin"):
+            self.assertEqual(prebuilt_game.stage_command(None)[:3], ["cargo", "+stable-aarch64-apple-darwin", "run"])
+            self.assertEqual(prebuilt_game.stage_command(tool), [str(tool.resolve())])
+        with sdk_environment(HORIZON_SDK_STAGE_TOOLCHAIN=""):
+            self.assertEqual(prebuilt_game.stage_command(None)[:2], ["cargo", "run"])
 
     def test_tracked_blobs_drains_tar_padding_before_waiting_for_git(self):
         with tempfile.TemporaryDirectory() as temporary:
