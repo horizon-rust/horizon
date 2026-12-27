@@ -105,19 +105,27 @@ def digest(resources: Path) -> tuple[str, int]:
     if not (resources / MANIFEST).is_file():
         raise SystemExit(f'{resources} is not a preparation: no {MANIFEST}')
     entries = []
-    for dirpath, dirs, names in os.walk(resources):
-        dirs.sort()
-        for name in dirs + names:
-            path = Path(dirpath) / name
-            rel = path.relative_to(resources).as_posix()
-            if skipped(rel):
-                continue
+    # Children first: a folder is empty when nothing in it counts, whatever ignored files it holds.
+    filled = set()
+    for dirpath, dirs, names in os.walk(resources, topdown=False):
+        folder = Path(dirpath)
+        found = []
+        for name in names:
+            found.append((name, 'link' if (folder / name).is_symlink() else 'file'))
+        for name in dirs:
+            path = folder / name
             if path.is_symlink():
-                entries.append((rel, 'link'))
-            elif name in names:
-                entries.append((rel, 'file'))
-            elif rel not in COMPILED and not any(path.iterdir()):
-                entries.append((rel, 'folder'))
+                found.append((name, 'link'))
+            elif path in filled:
+                filled.add(folder)
+            else:
+                found.append((name, 'folder'))
+        for name, kind in found:
+            rel = (folder / name).relative_to(resources).as_posix()
+            if skipped(rel) or kind == 'folder' and rel.split('/')[0] in COMPILED:
+                continue
+            entries.append((rel, kind))
+            filled.add(folder)
     total = hashlib.sha256()
     for rel, kind in sorted(entries):
         if kind == 'file':
