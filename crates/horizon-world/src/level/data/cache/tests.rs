@@ -185,16 +185,16 @@ fn sources_are_hashed_once_until_a_file_changes() {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(stamps, _)| stamps[0].0.starts_with(&root.0))
+            .filter(|(stamps, ..)| stamps[0].0.starts_with(&root.0))
             .count()
     };
-    let first = sources_digest(&root.0).unwrap();
-    assert_eq!(sources_digest(&root.0).unwrap(), first);
+    let first = sources_digest(&root.0, KeyUse::Find).unwrap();
+    assert_eq!(sources_digest(&root.0, KeyUse::Find).unwrap(), first);
     assert_eq!(entries(), 1);
     let mut bytes = fs::read(&tags).unwrap();
     bytes[0] ^= 1;
     fs::write(&tags, bytes).unwrap();
-    assert_ne!(sources_digest(&root.0).unwrap(), first);
+    assert_ne!(sources_digest(&root.0, KeyUse::Find).unwrap(), first);
     assert_eq!(entries(), 2);
 }
 
@@ -212,11 +212,18 @@ fn a_later_start_reads_the_sources_only_once_they_change() {
         let file = fs::File::options().write(true).open(&tags).unwrap();
         file.set_modified(at).unwrap();
     };
-    let start = || {
+    // Nothing in `SOURCES`, as in a new process.
+    let forget = || {
         let mut known = SOURCES.lock().unwrap();
-        known.retain(|(stamps, _)| !stamps[0].0.starts_with(&root.0));
-        drop(known);
-        paths_digest_in(Some(&cache), &root.0, &paths).unwrap()
+        known.retain(|(stamps, ..)| !stamps[0].0.starts_with(&root.0));
+    };
+    let start = || {
+        forget();
+        paths_digest_in(Some(&cache), &root.0, &paths, KeyUse::Find).unwrap()
+    };
+    let hashed = || {
+        forget();
+        paths_digest_in(None, &root.0, &paths, KeyUse::Find).unwrap()
     };
     let day = std::time::Duration::from_secs(86_400);
     let (old, older) = (SystemTime::now() - day, SystemTime::now() - 2 * day);
@@ -228,17 +235,80 @@ fn a_later_start_reads_the_sources_only_once_they_change() {
     written(b"[2]", older);
     let second = start();
     assert_ne!(second, first);
-    assert_eq!(second, paths_digest_in(None, &root.0, &paths).unwrap());
+    assert_eq!(second, hashed());
 
     // A broken file of kept digests is as good as none.
     fs::write(cache.join(kept_digests::FILE_NAME), b"broken").unwrap();
     assert_eq!(start(), second);
-    // One hashed right after it was written could change under the same stamp.
-    let now = SystemTime::now();
-    written(b"[3]", now);
+    // One hashed before its time stamp is well past could change under it.
+    let ahead = SystemTime::now() + day;
+    written(b"[3]", ahead);
     let third = start();
-    written(b"[4]", now);
+    written(b"[4]", ahead);
     assert_ne!(start(), third);
+
+    // The key a snapshot is stored under is of the file as it is, though this
+    // process has already looked for one with the kept digest.
+    written(b"[5]", old);
+    let fifth = start();
+    written(b"[6]", old);
+    assert_eq!(start(), fifth);
+    let stored = paths_digest_in(Some(&cache), &root.0, &paths, KeyUse::Store).unwrap();
+    assert_ne!(stored, fifth);
+    assert_eq!(stored, hashed());
+    // With the first file back, nothing stored for the other one fits it.
+    written(b"[5]", old);
+    fs::remove_file(cache.join(kept_digests::FILE_NAME)).unwrap();
+    assert_eq!(start(), fifth);
+}
+
+/// `facts.json` replaced by one of the same length and time, its registry
+/// stored, and the first file put back: the first file's registry is not
+/// taken from the other one's snapshot.
+#[test]
+fn a_registry_rebuilt_from_a_swapped_file_never_serves_the_first_one() {
+    let root = synthetic_fixture("horizon-swapped-facts-test");
+    let cache = root.0.join("game/.horizon-cache");
+    let facts = root.0.join("facts.json");
+    let old = SystemTime::now() - std::time::Duration::from_secs(86_400);
+    let install = |block: &str| {
+        let row = |id: &str, air: bool| format!(r#"["{id}",{air},false,"","{id}"]"#);
+        let json = format!(
+            r#"{{"defaults":{{"minecraft:air":0,"{block}":1}},"states":[{},{}]}}"#,
+            row("minecraft:air", true),
+            row(block, false),
+        );
+        fs::write(&facts, json).unwrap();
+        let file = fs::File::options().write(true).open(&facts).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    // `load_registry_with_flags` as a new process runs it: the second block's
+    // name, and whether it came from a snapshot.
+    let start = || {
+        let mut known = SOURCES.lock().unwrap();
+        known.retain(|(stamps, ..)| !stamps[0].0.starts_with(&root.0));
+        drop(known);
+        let (loaded, kept) = match load_registry_from(&cache, &root.0) {
+            Some(loaded) => (loaded, true),
+            None => {
+                let loaded =
+                    BlockRegistry::from_facts_json_bytes(&fs::read(&facts).unwrap()).unwrap();
+                write_registry(&cache, &root.0, &loaded.0, &loaded.1).unwrap();
+                (loaded, false)
+            }
+        };
+        (loaded.0.state(BlockStateId(1)).unwrap().name.clone(), kept)
+    };
+    let of = |name: &str, kept: bool| (name.to_owned(), kept);
+    install("test:one");
+    assert_eq!(start(), of("test:one", false));
+    assert_eq!(start(), of("test:one", true));
+    fs::remove_file(cache.join(REGISTRY_FILE_NAME)).unwrap();
+    install("test:two");
+    assert_eq!(start(), of("test:two", false));
+    install("test:one");
+    fs::remove_file(cache.join(kept_digests::FILE_NAME)).unwrap();
+    assert_eq!(start(), of("test:one", false));
 }
 
 /// An item tag file is a resolved source: changing one (here at the same
@@ -256,11 +326,11 @@ fn an_item_tag_change_changes_the_sources_digest() {
         .unwrap()
         .set_modified(SystemTime::UNIX_EPOCH)
         .unwrap();
-    let first = sources_digest(&root.0).unwrap();
+    let first = sources_digest(&root.0, KeyUse::Find).unwrap();
     let mut bytes = fs::read(&axes).unwrap();
     bytes[0] ^= 1;
     fs::write(&axes, &bytes).unwrap();
-    assert_ne!(sources_digest(&root.0).unwrap(), first);
+    assert_ne!(sources_digest(&root.0, KeyUse::Find).unwrap(), first);
 }
 
 #[test]
@@ -353,18 +423,22 @@ fn snapshot_keys_track_resources_and_version_not_the_lockfile() {
     )
     .unwrap();
     fs::write(root.0.join("Cargo.lock"), "one\n").unwrap();
-    let key = fingerprint(&registry, &root.0).unwrap();
-    let registry_key = registry_fingerprint(&root.0).unwrap();
+    let key = fingerprint(&registry, &root.0, KeyUse::Find).unwrap();
+    let registry_key = registry_fingerprint(&root.0.join("cache"), &root.0, KeyUse::Find).unwrap();
 
     fs::write(root.0.join("Cargo.lock"), "two, an unrelated edit\n").unwrap();
-    assert_eq!(fingerprint(&registry, &root.0).unwrap(), key);
-    assert_eq!(registry_fingerprint(&root.0).unwrap(), registry_key);
+    assert_eq!(fingerprint(&registry, &root.0, KeyUse::Find).unwrap(), key);
+    assert_eq!(
+        registry_fingerprint(&root.0.join("cache"), &root.0, KeyUse::Find).unwrap(),
+        registry_key
+    );
     assert_ne!(
         keyed_fingerprint(
             b"horizon resolved behaviours 2",
             VERSION + 1,
             &registry,
-            &root.0
+            &root.0,
+            KeyUse::Find
         )
         .unwrap(),
         key
@@ -376,14 +450,17 @@ fn snapshot_keys_track_resources_and_version_not_the_lockfile() {
         .unwrap()
         .write_all(b"x")
         .unwrap();
-    assert_ne!(fingerprint(&registry, &root.0).unwrap(), key);
+    assert_ne!(fingerprint(&registry, &root.0, KeyUse::Find).unwrap(), key);
     fs::OpenOptions::new()
         .append(true)
         .open(root.0.join("facts.json"))
         .unwrap()
         .write_all(b"x")
         .unwrap();
-    assert_ne!(registry_fingerprint(&root.0).unwrap(), registry_key);
+    assert_ne!(
+        registry_fingerprint(&root.0.join("cache"), &root.0, KeyUse::Find).unwrap(),
+        registry_key
+    );
 }
 
 /// `facts.json` alone is a registry fixture's whole resource root.

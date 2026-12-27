@@ -12,7 +12,7 @@ use crate::{
     block_properties::{BlockDefinitionProperties, BlockPropertiesRegistry, BoundOcclusionFaces},
     block_support::{BlockSupportRegistry, CachedBlockSupportRegistry},
     collision::{CachedCollisionRegistry, share_shapes},
-    level::data::keyed_snapshots::{self, Shape, grid_key, shape_from_wire, shape_wire},
+    level::data::keyed_snapshots::{self, KeyUse, Shape, grid_key, shape_from_wire, shape_wire},
     registry::{BlockRegistry, BlockStateId},
 };
 use horizon_core::geometry::VoxelShape;
@@ -79,7 +79,7 @@ enum Entry {
 
 /// The key of the tables' snapshot: `None` when the bundle isn't under a
 /// resource root with the block sources (a test bundle), or a file is missing.
-fn key(dir: &Path, registry: &BlockRegistry) -> io::Result<[u8; 32]> {
+fn key(dir: &Path, registry: &BlockRegistry, key_use: KeyUse) -> io::Result<[u8; 32]> {
     let root = dir
         .parent()
         .and_then(Path::parent)
@@ -91,6 +91,7 @@ fn key(dir: &Path, registry: &BlockRegistry) -> io::Result<[u8; 32]> {
         registry,
         root,
         &files,
+        key_use,
     )
 }
 
@@ -101,7 +102,9 @@ pub(super) fn read(dir: &Path, registry: &'static BlockRegistry) -> Option<Table
 }
 
 fn read_from(cache: &Path, dir: &Path, registry: &'static BlockRegistry) -> Option<Tables> {
-    let bytes = keyed_snapshots::read(cache, FILE_NAME, MAGIC, VERSION, || key(dir, registry))?;
+    let bytes = keyed_snapshots::read(cache, FILE_NAME, MAGIC, VERSION, || {
+        key(dir, registry, KeyUse::Find)
+    })?;
     let snapshot: Snapshot = postcard::from_bytes(&bytes).ok()?;
     match snapshot.restore(registry) {
         Ok(tables) => Some(tables),
@@ -141,7 +144,7 @@ fn write_to(
     registry: &BlockRegistry,
     snapshot: &Snapshot,
 ) -> io::Result<()> {
-    let key = key(dir, registry)?;
+    let key = key(dir, registry, KeyUse::Store)?;
     let serialized = postcard::to_allocvec(snapshot).map_err(io::Error::other)?;
     keyed_snapshots::write(cache, FILE_NAME, MAGIC, VERSION, &key, &serialized)
 }

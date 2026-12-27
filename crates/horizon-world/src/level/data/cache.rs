@@ -153,8 +153,27 @@ struct Item {
     game_master: bool,
 }
 
-fn fingerprint(registry: &BlockRegistry, root: &Path) -> io::Result<[u8; 32]> {
-    keyed_fingerprint(b"horizon resolved behaviours 2", VERSION, registry, root)
+/// What a snapshot's key is computed for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeyUse {
+    /// To find a snapshot: the sources' digests may come from an earlier start
+    /// ([`kept_digests`]), told by the files' lengths and modification times.
+    Find,
+    /// To write one: this process must have hashed the sources itself. With a
+    /// kept digest, a file replaced under the same length and time would have
+    /// its tables stored under the key of the file it replaced, and be served
+    /// for that one once it is back.
+    Store,
+}
+
+fn fingerprint(registry: &BlockRegistry, root: &Path, key_use: KeyUse) -> io::Result<[u8; 32]> {
+    keyed_fingerprint(
+        b"horizon resolved behaviours 2",
+        VERSION,
+        registry,
+        root,
+        key_use,
+    )
 }
 
 /// A snapshot key over `label`, the snapshot format `version`, the block-table
@@ -166,11 +185,12 @@ fn keyed_fingerprint(
     version: u32,
     registry: &BlockRegistry,
     root: &Path,
+    key_use: KeyUse,
 ) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     hasher.update(label);
     hasher.update(version.to_le_bytes());
-    hasher.update(sources_digest(root)?);
+    hasher.update(sources_digest(root, key_use)?);
     // The registry argument may be modified independently of facts.json.
     hasher.update((registry.len() as u64).to_le_bytes());
     let mut seen = std::collections::HashSet::new();
@@ -201,16 +221,17 @@ fn keyed_fingerprint(
 /// that loads its tables from those sources can stamp them first and a
 /// background store can skip its write if they changed while it loaded.
 pub type SourceStamps = Vec<(PathBuf, u64, Option<SystemTime>)>;
-/// Source stamps and the hash of their contents.
-type Sources = (SourceStamps, [u8; 32]);
-/// Source hashes already computed by this process: the client's tables and
+/// Source stamps, the hash of their contents, and whether this process computed
+/// it (an earlier one did otherwise: [`kept_digests`]).
+type Sources = (SourceStamps, [u8; 32], bool);
+/// Source hashes this process already knows: the client's tables and
 /// the world generator's are loaded from the same folder, and hashing its
 /// 70 MB again took a third of a second on a 4-thread laptop. A file whose
 /// length or modification time changed is read again.
 static SOURCES: Mutex<Vec<Sources>> = Mutex::new(Vec::new());
 
-fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
-    paths_digest(root, &source_paths(root)?)
+fn sources_digest(root: &Path, key_use: KeyUse) -> io::Result<[u8; 32]> {
+    paths_digest(root, &source_paths(root)?, key_use)
 }
 
 /// The files [`sources_digest`] hashes: the block-table sources under `root`
@@ -264,24 +285,36 @@ fn path_stamps(paths: &[PathBuf]) -> io::Result<SourceStamps> {
 /// `paths` as the hash of their names (relative to `root`), lengths and
 /// contents. Digests already computed are kept by the files' lengths and
 /// modification times, by this process in [`SOURCES`] and by earlier ones in
-/// the cache folder ([`kept_digests`]): a file that changed is read again.
-fn paths_digest(root: &Path, paths: &[PathBuf]) -> io::Result<[u8; 32]> {
-    paths_digest_in(DIR.get().map(PathBuf::as_path), root, paths)
+/// the cache folder ([`kept_digests`], only for [`KeyUse::Find`]): a file that
+/// changed is read again.
+fn paths_digest(root: &Path, paths: &[PathBuf], key_use: KeyUse) -> io::Result<[u8; 32]> {
+    paths_digest_in(DIR.get().map(PathBuf::as_path), root, paths, key_use)
 }
 
-fn paths_digest_in(cache: Option<&Path>, root: &Path, paths: &[PathBuf]) -> io::Result<[u8; 32]> {
+fn paths_digest_in(
+    cache: Option<&Path>,
+    root: &Path,
+    paths: &[PathBuf],
+    key_use: KeyUse,
+) -> io::Result<[u8; 32]> {
     let started = SystemTime::now();
     let stamps = path_stamps(paths)?;
     let known = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, digest)) = known.iter().find(|(s, _)| *s == stamps) {
+    if let Some((_, digest, _)) = known
+        .iter()
+        .find(|(s, _, hashed_here)| *s == stamps && (*hashed_here || key_use == KeyUse::Find))
+    {
         return Ok(*digest);
     }
     drop(known);
     let kept = cache.and_then(|dir| Some((dir, kept_digests::sources(root, &stamps)?)));
-    let digest = match kept
-        .as_ref()
-        .and_then(|(dir, sources)| kept_digests::get(dir, sources))
-    {
+    let found = match key_use {
+        KeyUse::Find => kept
+            .as_ref()
+            .and_then(|(dir, sources)| kept_digests::get(dir, sources)),
+        KeyUse::Store => None,
+    };
+    let digest = match found {
         Some(digest) => digest,
         None => {
             let mut hasher = Sha256::new();
@@ -291,17 +324,18 @@ fn paths_digest_in(cache: Option<&Path>, root: &Path, paths: &[PathBuf]) -> io::
             let digest = hasher.finalize().into();
             if let Some((dir, sources)) = kept
                 && kept_digests::settled(&stamps, started)
-                && path_stamps(paths)? == stamps
+                && path_stamps(paths).is_ok_and(|now| now == stamps)
             {
                 let _ = kept_digests::put(dir, sources, digest);
             }
             digest
         }
     };
-    SOURCES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((stamps, digest));
+    let mut known = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    if found.is_none() {
+        known.retain(|(s, _, hashed_here)| *hashed_here || *s != stamps);
+    }
+    known.push((stamps, digest, found.is_none()));
     Ok(digest)
 }
 
@@ -372,6 +406,8 @@ mod kept_digests {
             .find_map(|(kept, digest)| (kept == *sources).then_some(digest))
     }
 
+    /// Keeps `digest`. Two processes doing so at once may lose one's answer:
+    /// those files are then hashed at one more start.
     pub(super) fn put(dir: &Path, sources: Sources, digest: [u8; 32]) -> io::Result<()> {
         let _file = FILE.lock().unwrap_or_else(|e| e.into_inner());
         let mut kept = read(dir);
@@ -1031,7 +1067,7 @@ fn write_snapshot(
 /// Every miss or error is `None` or a skipped write.
 pub(crate) mod keyed {
     use super::*;
-    pub(crate) use super::{Shape, shape_from_wire, shape_wire};
+    pub(crate) use super::{KeyUse, Shape, shape_from_wire, shape_wire};
 
     /// What tells two shapes' grids apart (coordinates, cells, bounds), not
     /// their identity.
@@ -1059,12 +1095,13 @@ pub(crate) mod keyed {
         registry: &BlockRegistry,
         root: &Path,
         files: &[PathBuf],
+        key_use: KeyUse,
     ) -> io::Result<[u8; 32]> {
         let mut hasher = Sha256::new();
         hash_str(&mut hasher, label);
         hasher.update(version.to_le_bytes());
-        hasher.update(fingerprint(registry, root)?);
-        hasher.update(paths_digest(root, files)?);
+        hasher.update(fingerprint(registry, root, key_use)?);
+        hasher.update(paths_digest(root, files, key_use)?);
         Ok(hasher.finalize().into())
     }
 
@@ -1101,7 +1138,7 @@ pub(super) fn load(registry: &BlockRegistry, root: &Path) -> Option<Behaviours> 
 
 fn load_from(dir: &Path, registry: &BlockRegistry, root: &Path) -> Option<Behaviours> {
     let bytes = fs::read(dir.join(FILE_NAME)).ok()?;
-    let fingerprint = fingerprint(registry, root).ok()?;
+    let fingerprint = fingerprint(registry, root, KeyUse::Find).ok()?;
     let expanded = decode_snapshot(&bytes, MAGIC, VERSION, &fingerprint)?;
     let snapshot: Snapshot = postcard::from_bytes(&expanded).ok()?;
     snapshot.restore(registry).ok()
@@ -1119,7 +1156,7 @@ fn write(
     root: &Path,
     behaviours: &Behaviours,
 ) -> io::Result<()> {
-    let fingerprint = fingerprint(registry, root)?;
+    let fingerprint = fingerprint(registry, root, KeyUse::Store)?;
     let snapshot = Snapshot::capture(behaviours);
     let serialized = postcard::to_allocvec(&snapshot).map_err(|e| invalid(e.to_string()))?;
     write_snapshot(dir, FILE_NAME, MAGIC, VERSION, &fingerprint, &serialized)
@@ -1127,11 +1164,16 @@ fn write(
 
 /// `facts.json` is the registry's only source: the key is the registry
 /// format version plus that file's digest.
-fn registry_fingerprint(root: &Path) -> io::Result<[u8; 32]> {
+fn registry_fingerprint(cache: &Path, root: &Path, key_use: KeyUse) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     hasher.update(b"horizon block registry 2");
     hasher.update(REGISTRY_VERSION.to_le_bytes());
-    hasher.update(paths_digest(root, &[root.join("facts.json")])?);
+    hasher.update(paths_digest_in(
+        Some(cache),
+        root,
+        &[root.join("facts.json")],
+        key_use,
+    )?);
     Ok(hasher.finalize().into())
 }
 
@@ -1144,7 +1186,7 @@ pub(super) fn load_registry(root: &Path) -> Option<RegistryLoad> {
 
 fn load_registry_from(dir: &Path, root: &Path) -> Option<RegistryLoad> {
     let bytes = fs::read(dir.join(REGISTRY_FILE_NAME)).ok()?;
-    let fingerprint = registry_fingerprint(root).ok()?;
+    let fingerprint = registry_fingerprint(dir, root, KeyUse::Find).ok()?;
     let expanded = decode_snapshot(&bytes, REGISTRY_MAGIC, REGISTRY_VERSION, &fingerprint)?;
     let snapshot: registry_snapshot::Snapshot = postcard::from_bytes(&expanded).ok()?;
     registry_snapshot::restore(snapshot).ok()
@@ -1165,7 +1207,7 @@ fn write_registry(
     if flags.len() != registry.len() {
         return Err(invalid("registry flags do not match its states"));
     }
-    let fingerprint = registry_fingerprint(root)?;
+    let fingerprint = registry_fingerprint(dir, root, KeyUse::Store)?;
     let snapshot = registry_snapshot::capture(registry, flags);
     let serialized = postcard::to_allocvec(&snapshot).map_err(|e| invalid(e.to_string()))?;
     write_snapshot(
@@ -1184,8 +1226,8 @@ fn write_registry(
 /// Every miss, mismatch or error is `None` (or a skipped write): the caller
 /// then uses its source loader.
 pub mod shared {
-    pub use super::SourceStamps;
     use super::*;
+    pub use super::{KeyUse, SourceStamps};
 
     /// The cache folder ([`super::set_dir`]), if one was set. Without it the
     /// caller uses its source loader and stores nothing.
@@ -1202,8 +1244,9 @@ pub mod shared {
         version: u32,
         registry: &BlockRegistry,
         root: &Path,
+        key_use: KeyUse,
     ) -> io::Result<[u8; 32]> {
-        keyed_fingerprint(label.as_bytes(), version, registry, root)
+        keyed_fingerprint(label.as_bytes(), version, registry, root, key_use)
     }
 
     /// The block sources under `root` as their paths, lengths and
