@@ -238,6 +238,13 @@ class ApiBoundaryCheckTests(unittest.TestCase):
             # The allowed leaves stay allowed, and a crate's own module is not the dependency.
             ("pub fn f() -> core_two::position::BlockPos {}", []),
             ("pub fn f() -> crate::json::Value {}", []),
+            # A declaration may share the dependency's name; its type still counts.
+            ("pub fn json() {}", []),
+            ("pub struct S { pub json: String }", []),
+            ("pub struct S { pub json: json::Value }", ["json-signature"]),
+            ("use json::Value as V; pub fn json() -> V {}", ["json-signature"]),
+            ("pub use json;", ["json-signature"]),
+            ("pub extern crate json;", ["json-signature"]),
         ):
             with self.subTest(source=source):
                 found = boundary.source_findings(Path("src/lib.rs"), source, crates)

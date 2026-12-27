@@ -209,7 +209,7 @@ def source_findings(path: Path, source: str, crates=None):
                 i >= 2 and segment[i - 2].value == "'")
         return True
 
-    def inspect(segment, aliases, function="", owner=""):
+    def inspect(segment, aliases, function="", owner="", crate_name=False):
         for i, token in enumerate(segment):
             if i and segment[i - 1].value == "::":
                 continue
@@ -226,7 +226,9 @@ def source_findings(path: Path, source: str, crates=None):
             parts = tuple(parts) if absolute else resolve(tuple(parts), aliases)
             if not parts:
                 continue
-            parts = (crates.get(parts[0], parts[0]), *parts[1:])
+            # A lone name is a declaration (a field, a function), unless the item names crates.
+            if len(parts) > 1 or crate_name:
+                parts = (crates.get(parts[0], parts[0]), *parts[1:])
             if parts[0] in ENGINE:
                 leaf = "::".join(parts[1:])
                 if parts[0] != "horizon_core" or leaf not in LEAVES:
@@ -285,9 +287,10 @@ def source_findings(path: Path, source: str, crates=None):
                     for imported, _ in use_paths([t.value for t in ts[i + 1:j]]):
                         if "__private" in resolve(imported, aliases):
                             findings.append(Finding(str(path), ts[i].line, "private-export", "::".join(imported)))
-                        inspect([Token(v, ts[i].line) for v in _join_path(imported)], aliases)
+                        inspect([Token(v, ts[i].line) for v in _join_path(imported)], aliases, crate_name=True)
                 elif public or kind == "type" or (kind == "fn" and path.parent.name == "hooks"):
-                    inspect(ts[i:j], aliases, name if kind == "fn" else "", owner=owner)
+                    inspect(ts[i:j], aliases, name if kind == "fn" else "", owner=owner,
+                            crate_name=kind == "extern" and name == "crate")
                     if kind in {"struct", "enum", "union"} and body_end > j:
                         # Includes public record fields and enum payloads. Conservative
                         # for private fields: an engine-backed API wrapper is forbidden.
