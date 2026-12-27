@@ -279,6 +279,20 @@ impl LiveFeatures {
             _ => return None,
         })
     }
+    /// The names in the feature registries, without decoding the entries.
+    pub fn feature_registries(&self) -> [(&'static str, Vec<String>); 2] {
+        let names = &self.catalog;
+        [
+            (
+                "minecraft:worldgen/feature",
+                names.feature_names().map(str::to_owned).collect(),
+            ),
+            (
+                "minecraft:worldgen/placed_feature",
+                names.placed_names().map(str::to_owned).collect(),
+            ),
+        ]
+    }
     pub fn registry_contains(&self, registry: &str, id: &str) -> Option<bool> {
         Some(self.registry_ids(registry)?.contains(id))
     }

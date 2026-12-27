@@ -1084,8 +1084,6 @@ impl Game<'_> {
         let (overrides, _) = horizon_client::datapack::worldgen_overrides(&enabled, |_| true);
         for (bundle, registry) in [
             ("biomes", "minecraft:worldgen/biome"),
-            ("features", "minecraft:worldgen/feature"),
-            ("placed_features", "minecraft:worldgen/placed_feature"),
             ("structures", "minecraft:worldgen/structure"),
             ("structure_sets", "minecraft:worldgen/structure_set"),
             ("template_pools", "minecraft:worldgen/template_pool"),
@@ -1104,16 +1102,6 @@ impl Game<'_> {
             .entry("minecraft:worldgen/biome".to_owned())
             .or_default();
         for (id, _, _) in overrides.tags("biome_tags") {
-            if !entry.tags.contains(&id.to_owned()) {
-                entry.tags.push(id.to_owned());
-            }
-        }
-        entry.tags.sort();
-        let entry = reg
-            .by_registry
-            .entry("minecraft:worldgen/feature".to_owned())
-            .or_default();
-        for (id, _, _) in overrides.tags("feature_tags") {
             if !entry.tags.contains(&id.to_owned()) {
                 entry.tags.push(id.to_owned());
             }
@@ -2468,6 +2456,64 @@ mod tests {
                     .iter()
                     .any(|(id, _)| id == "first_open:invalid")
             );
+        });
+    }
+
+    /// A world's commands and functions name its data packs' features from its first open, and
+    /// the next world's do not.
+    #[test]
+    #[ignore = "daily"]
+    fn commands_name_only_the_open_worlds_pack_features() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            for (folder, packed) in [("pack-feature", true), ("no-pack-feature", false)] {
+                let world = std::env::current_dir().unwrap().join("saves").join(folder);
+                if packed {
+                    let pack = world.join("datapacks/x");
+                    let features = pack.join("data/x/worldgen/feature");
+                    let functions = pack.join("data/x/function");
+                    std::fs::create_dir_all(&features).unwrap();
+                    std::fs::create_dir_all(&functions).unwrap();
+                    let f = horizon_core::version::DATA_PACK_FORMAT;
+                    std::fs::write(
+                        pack.join("pack.mcmeta"),
+                        serde_json::json!({"pack":{
+                            "description":"Pack feature", "pack_format":f.0,
+                            "min_format":[f.0,f.1], "max_format":[f.0,f.1]
+                        }})
+                        .to_string(),
+                    )
+                    .unwrap();
+                    std::fs::write(
+                        features.join("layer.json"),
+                        r#"{"type":"minecraft:fill_layer","height":0,"state":"minecraft:stone"}"#,
+                    )
+                    .unwrap();
+                    std::fs::write(
+                        functions.join("place.mcfunction"),
+                        "place feature x:layer 0 64 0\n",
+                    )
+                    .unwrap();
+                }
+                let request = crate::game::world_loading::WorldRequest::new(
+                    folder,
+                    None,
+                    Some(1),
+                    true,
+                    None,
+                    game.level.rule_registry.clone(),
+                )
+                .unwrap();
+                game.load_world(request).unwrap();
+                let ids = game.ui.registries.ids("minecraft:worldgen/feature");
+                assert!(ids.iter().any(|id| id == "minecraft:oak"), "{ids:?}");
+                assert_eq!(ids.iter().any(|id| id == "x:layer"), packed);
+                assert_eq!(
+                    game.fns.store.functions.contains_key("x:place"),
+                    packed,
+                    "{:?}",
+                    game.fns.store.errors
+                );
+            }
         });
     }
 
