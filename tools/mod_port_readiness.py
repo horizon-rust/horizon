@@ -57,9 +57,11 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import lzma
 import re
 import sys
 import zipfile
+import zlib
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -540,6 +542,8 @@ def _strip_prose(text: str, suffix: str = "") -> str:
 
 # How deep jars inside jars are read (`META-INF/jars`, `META-INF/jarjar`).
 _JAR_DEPTH = 4
+# The largest jar inside a jar that is read, unpacked: it is held in memory.
+_JAR_BYTES = 256 * 1024 * 1024
 
 
 def _jar_class(name: str) -> str:
@@ -578,15 +582,17 @@ def scan_jar(path: Path, skipped: list[str] | None = None) -> set[str]:
 
 def _scan_jar(source, label: str, depth: int, symbols: set[str], skipped: list[str]) -> None:
     with zipfile.ZipFile(source) as jar:
-        for name in jar.namelist():
+        for entry in jar.infolist():
+            name = entry.filename
             if name.endswith(".jar"):
                 inner = f"{label}!/{name}"
-                if depth >= _JAR_DEPTH:
+                if depth >= _JAR_DEPTH or entry.file_size > _JAR_BYTES:
                     skipped.append(inner)
                     continue
                 try:
-                    _scan_jar(io.BytesIO(jar.read(name)), inner, depth + 1, symbols, skipped)
-                except zipfile.BadZipFile:
+                    _scan_jar(io.BytesIO(jar.read(entry)), inner, depth + 1, symbols, skipped)
+                except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, OSError,
+                        RuntimeError):  # encrypted, or a compression Python doesn't know
                     skipped.append(inner)
                 continue
             if not name.endswith(".class"):

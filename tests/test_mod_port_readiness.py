@@ -4,6 +4,7 @@ import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from tools.mod_port_readiness import (
     PART_KINDS,
@@ -424,10 +425,18 @@ class ScanJar(unittest.TestCase):
             with zipfile.ZipFile(outer, "w") as jar:
                 jar.write(inner, "META-INF/jarjar/inner.jar")
                 jar.writestr("META-INF/jars/broken.jar", b"not a zip")
+                # Its class says it is compressed in a way Python doesn't know (method 99).
+                packed = bytearray(inner.read_bytes())
+                for header, method in ((b"PK\3\4", 8), (b"PK\1\2", 10)):
+                    packed[packed.index(header) + method] = 99
+                jar.writestr("META-INF/jars/packed.jar", bytes(packed))
+                jar.writestr("META-INF/jars/large.jar", inner.read_bytes() + bytes(5000))
             skipped = []
-            symbols = scan_jar(outer, skipped)
+            with patch("tools.mod_port_readiness._JAR_BYTES", 5000):
+                symbols = scan_jar(outer, skipped)
         self.assertEqual(symbols, {"AnimalTameEvent"})
-        self.assertEqual([path.rsplit("!/", 1)[1] for path in skipped], ["META-INF/jars/broken.jar"])
+        self.assertEqual([path.rsplit("!/", 1)[1] for path in skipped],
+                         [f"META-INF/jars/{name}.jar" for name in ("broken", "packed", "large")])
 
     def test_jar_ignores_method_names_ending_in_event(self):
         with TemporaryDirectory() as tmp:
