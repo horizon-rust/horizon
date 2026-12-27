@@ -129,8 +129,8 @@ use horizon_client::{
     audio::Audio,
     biome::Biomes,
     block_entity_render::{
-        self, BlockEntityRenderer, CacheOptions, Scene as BlockEntityScene, StaticCacheFrameStats,
-        StaticSectionSnapshot,
+        self, BlockEntityRenderer, CacheOptions, Scene as BlockEntityScene, SkullWorld,
+        StaticCacheFrameStats, StaticSectionSnapshot, StillSkullFrame,
     },
     blocks::{BlockFacts, Fluid},
     clock::FixedStep,
@@ -1557,6 +1557,13 @@ struct Game<'a> {
     /// The last frame `render_with` presented was the startup loading overlay shown while a
     /// shader pack compiles, not the world: it doesn't count as a world frame.
     shader_overlay_frame: bool,
+    /// Shared reload overlay used for standalone shader-pack compiles (`K` toggle or
+    /// world entry finishing before shader pipelines build).
+    shader_reload_overlay: Option<horizon_client::level_loading::ReloadOverlay>,
+    /// `K` toggled `settings.horizon.shader_pack`; defer `tick_shader_pack_loading()`
+    /// until `shader_reload_overlay` hides the world so shaders/meshes don't blip out
+    /// during `Enter`.
+    shader_toggle_pending: bool,
     fps: f32,
     fps_frames: u64,
     fps_at: Instant,
@@ -4489,6 +4496,15 @@ impl Game<'_> {
                         _ => {}
                     }
                 }
+                LevelEvent::OperatorSignText { pos } => {
+                    let key = (pos.x, pos.y, pos.z);
+                    // The sign stays in the world meanwhile: its own lines may read it.
+                    if let Some(mut entity) = self.world.block_entities.get(&key).cloned() {
+                        self.resolve_loaded_sign([pos.x, pos.y, pos.z], &mut entity);
+                        self.world.block_entities.insert(key, entity);
+                        self.world.mark_dirty((pos.x >> 4, pos.z >> 4));
+                    }
+                }
                 LevelEvent::ContainerLootTable { pos, tag } => {
                     let key = (pos.x, pos.y, pos.z);
                     if let Some(mut entity) = self.world.block_entities.remove(&key) {
@@ -5625,6 +5641,8 @@ impl Game<'_> {
         // ChunkMap still ticks while /tick freeze holds block/entity ticks.
         if !running {
             self.land_frozen_level();
+            // Retry any landed region save obligation or crossed-entity resave that failed earlier.
+            self.retry_pending_landed_saves();
             span("save_chunks_eagerly", || self.save_chunks_eagerly());
         }
         self.begin_ordered_ticks();
@@ -5982,12 +6000,14 @@ impl Game<'_> {
         Arc<[StaticSectionSnapshot]>,
         Vec<[i32; 3]>,
         StaticCacheFrameStats,
+        StillSkullFrame,
     ) {
         // Its steps as spans (HORIZON_SPIKES): each lap names the step that just ended.
         let mut laps = horizon_client::spans::laps();
         let mut static_block_entities = std::sync::Arc::from([]);
         let mut visible_static_block_entity_sections = Vec::new();
         let mut static_block_entity_stats = StaticCacheFrameStats::default();
+        let mut still_skulls = StillSkullFrame::default();
         self.clear_entity_marks();
         self.maps.slots.next_frame();
         // LevelExtractor.extract: the transient blocks queued since the last frame.
@@ -6276,8 +6296,61 @@ impl Game<'_> {
                             |_, _, _, _| {},
                         )
                 };
+            } else if self.instances_blocks() {
+                // Still skulls and heads are kept and drawn as instances; the rest goes on.
+                let renderer = self.res.block_entity_render();
+                let section_revision = |pos| r.block_entity_section_revision(pos);
+                let occludes = !self.occlusion.bypasses(self.entity_culling_mode());
+                let profile = |p: [i32; 3]| self.skull_profile_at(p);
+                let skull_world = SkullWorld {
+                    data_revision: self.world.block_entities.sign_revision(),
+                    live: &|pos, state| self.live_block_entity_render(pos, state),
+                    profile: &profile,
+                    profiles_every_frame: self.settings.improved_transparency,
+                };
+                let (visible, candidates, frame) = r.block_entities_around_still_skulls(
+                    self.settings.chunk_fade,
+                    camera,
+                    view,
+                    &reach,
+                    |pos, state| self.live_block_entity_render(pos, state),
+                    |[x, y, z]: [i32; 3]| {
+                        let [x, y, z] = [x, y, z].map(f64::from);
+                        let low = Vec3::new(x, y, z);
+                        let high = Vec3::new(x + 16.0, y + 16.0, z + 16.0);
+                        occludes && self.terrain_sections_occlude(Aabb::new(low, high))
+                    },
+                    |sections| renderer.still_skulls(&scene, &skull_world, sections.into_iter()),
+                );
+                still_skulls = frame;
+                let candidates = if block_entity_cache.any_model_cache() {
+                    candidates
+                } else {
+                    Vec::new()
+                };
+                (
+                    static_block_entities,
+                    visible_static_block_entity_sections,
+                    static_block_entity_stats,
+                ) = renderer.render_with_gpu_cache_options(
+                    &scene,
+                    visible
+                        .iter()
+                        .filter(|block| self.block_entity_section_reached(&reach, block)),
+                    candidates.iter(),
+                    block_entity_cache,
+                    r.block_entity_revision(),
+                    section_revision,
+                    &mut out,
+                );
+                static_block_entity_stats.static_entities_drawn += still_skulls
+                    .sections
+                    .iter()
+                    .map(|section| section.instances.len() as u64)
+                    .sum::<u64>();
             } else {
                 let renderer = self.res.block_entity_render();
+                renderer.forget_still_skulls();
                 let section_revision = |pos| r.block_entity_section_revision(pos);
                 (
                     static_block_entities,
@@ -6390,6 +6463,7 @@ impl Game<'_> {
             static_block_entities,
             visible_static_block_entity_sections,
             static_block_entity_stats,
+            still_skulls,
         )
     }
 
@@ -8912,7 +8986,7 @@ impl Game<'_> {
         // Begin compiling the selected shader pack while the world-opening screen is still
         // covering the frame. Otherwise the first gameplay frame can be shown without the pack
         // while its pipelines compile in the background.
-        if self.title.is_none() && self.player.is_some() {
+        if self.title.is_none() && self.player.is_some() && !self.shader_toggle_pending {
             self.tick_shader_pack_loading();
         }
         self.observe_screen();
@@ -9036,6 +9110,8 @@ impl Game<'_> {
         // during both transitions. Skip preparing the world only when fully covered.
         let reload_checkpoint = self.pack_reload.as_ref().map(packs::PackReload::checkpoint);
         let reload_frame = if let Some((line, progress, stage)) = reload_checkpoint {
+            self.shader_reload_overlay = None;
+            self.shader_toggle_pending = false;
             let mut canceled = false;
             let mut draw = None;
             if mod_api::__private::listened(mod_api::HookId::ReloadOverlay) {
@@ -9070,12 +9146,71 @@ impl Game<'_> {
                 );
                 (frame, style, logo)
             })
-        } else {
+        } else if self.title.is_some() || self.screen != Screen::Playing || self.player.is_none() {
+            // The title and disconnect screens never run the shader build, so drop any
+            // shader overlay rather than letting it stick.
+            self.shader_reload_overlay = None;
+            self.shader_toggle_pending = false;
             None
+        } else {
+            let shaders_loading = self.shader_toggle_pending
+                || self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|r| r.shader_pack_loading());
+            if shaders_loading
+                && self
+                    .shader_reload_overlay
+                    .as_ref()
+                    .is_none_or(|o| o.is_finished())
+            {
+                let spec = self.reload_transition_spec().for_shader_compile();
+                self.shader_reload_overlay = Some(
+                    horizon_client::level_loading::ReloadOverlay::with_spec(spec),
+                );
+            }
+            let now = Instant::now();
+            let mut active = None;
+            if let Some(overlay) = &mut self.shader_reload_overlay {
+                if !shaders_loading && !overlay.is_finished() && overlay.ready_to_finish(now) {
+                    overlay.finish(now);
+                }
+                if overlay.complete(now) {
+                    self.shader_reload_overlay = None;
+                } else {
+                    let actual = if shaders_loading { 0.75 } else { 1.0 };
+                    let frame = overlay.frame(now, actual, self.frame_ticks);
+                    self.shader_overlay_frame = shaders_loading;
+                    active = Some(frame);
+                }
+            }
+            active.map(|frame| {
+                let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
+                let (style, logo) = Self::native_loading_overlay_brand(
+                    self.settings.file.bool("darkMojangStudiosBackground"),
+                    gui.width,
+                    gui.height,
+                    mod_api::LoadingOverlayPhase::Startup,
+                    frame.progress,
+                );
+                (frame, style, logo)
+            })
         };
+        if self.shader_toggle_pending
+            && let Some((frame, style, _)) = &reload_frame
+            && (frame.is_opaque(style)
+                || !matches!(
+                    frame.phase,
+                    horizon_client::level_loading::OverlayPhase::Enter { .. }
+                ))
+        {
+            self.shader_toggle_pending = false;
+            if self.title.is_none() && self.player.is_some() {
+                self.tick_shader_pack_loading();
+            }
+        }
         if let Some((frame, style, logo)) = &reload_frame
-            && frame.background_alpha == 255
-            && style.background >> 24 == 255
+            && frame.is_opaque(style)
         {
             let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
             frame.draw(&mut hud, &self.gui.atlas, style, logo);
@@ -9653,6 +9788,7 @@ impl Game<'_> {
         let mut static_block_entities = std::sync::Arc::from([]);
         let mut visible_static_block_entity_sections = Vec::new();
         let mut static_block_entity_stats = StaticCacheFrameStats::default();
+        let mut still_skulls = StillSkullFrame::default();
         self.see_through_vertices.clear();
         self.glowing_vertices.get_mut().clear();
         self.shadow_only_vertices.get_mut().clear();
@@ -9667,14 +9803,21 @@ impl Game<'_> {
         if !title
             && self.screen == Screen::Playing
             && self.player.is_some()
-            && let Some(renderer) = &mut self.renderer
-            && renderer.shader_pack_loading()
+            && self.pack_reload.is_none()
+            && self.shader_reload_overlay.is_none()
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.shader_pack_loading())
         {
-            // The pack was started from the level-loading screen but the server may finish
-            // first. Keep showing a loading frame instead of presenting the world without its
-            // shader for one or more redraws. The title and disconnect screens never show it:
-            // their own frames leave the pack's build alone, so the overlay would never lift.
+            // Building `pack_inputs` above can kick off a shader-pack compile mid-frame.
+            // Show the covered opaque fallback immediately so no unshaded frame flashes,
+            // and arm the shared overlay for subsequent frames.
             self.shader_overlay_frame = true;
+            let spec = self.reload_transition_spec().for_shader_compile();
+            self.shader_reload_overlay = Some(
+                horizon_client::level_loading::ReloadOverlay::with_spec(spec),
+            );
             Self::draw_native_loading_overlay(
                 &mut hud,
                 &self.gui.atlas,
@@ -9685,7 +9828,7 @@ impl Game<'_> {
             );
             pr.lap("pr_loading");
             drop(prepare);
-            return renderer.render(&loading_frame(&hud));
+            return self.renderer.as_mut().unwrap().render(&loading_frame(&hud));
         }
         // Building the frame inputs can install a native pack on this frame.
         if !entity_targeted
@@ -9708,7 +9851,7 @@ impl Game<'_> {
         }
         let mut additive = self.particles.take_additive();
         if !title {
-            let (built, static_sections, visible_static_sections, static_stats) =
+            let (built, static_sections, visible_static_sections, static_stats, skulls) =
                 spans::time("entity_geometry", || {
                     self.entity_geometry(camera, alpha, billboard_frustum, entities, &mut additive)
                 });
@@ -9716,6 +9859,7 @@ impl Game<'_> {
             static_block_entities = static_sections;
             visible_static_block_entity_sections = visible_static_sections;
             static_block_entity_stats = static_stats;
+            still_skulls = skulls;
         } else {
             // No level behind the panorama, so no entity either: the GPU path's
             // draws are started by `begin_skinning`, which only `entity_geometry`
@@ -9954,6 +10098,7 @@ impl Game<'_> {
             static_block_entities: &static_block_entities,
             visible_static_block_entity_sections: &visible_static_block_entity_sections,
             static_block_entity_stats,
+            still_skulls: Some(&still_skulls),
             entity_motion: &entity_motion,
             entity_motion_posed: &entity_motion_posed,
             entity_spans: &entity_spans,
@@ -12302,6 +12447,8 @@ impl<'a> Game<'a> {
             item_level_cache: Default::default(),
             world_frames: 0,
             shader_overlay_frame: false,
+            shader_reload_overlay: None,
+            shader_toggle_pending: false,
             fps: 0.0,
             fps_frames: 0,
             fps_at: now,

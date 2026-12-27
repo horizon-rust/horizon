@@ -495,6 +495,9 @@ pub struct Ai {
     pub last_hurt_by_time: i32,
     /// The bare UUID of an unresolved `lastHurtByMob` (see `hurt_by`).
     pub last_hurt_by_ref: Option<[i32; 4]>,
+    /// Who a `last_hurt_by` of `Who::Player` is. Not `last_hurt_by_player_ref`,
+    /// the kill credit: a pet's hit or a save can name another player there.
+    pub last_hurt_by_uuid: Option<[i32; 4]>,
     /// `LivingEntity.lastHurtByPlayerMemoryTime`: ticks left during which
     /// kills count as player kills.
     pub last_hurt_by_player: i32,
@@ -1433,6 +1436,7 @@ fn ai_and_finish_tick(
                 // A fall's hurt (checkFallDamage) teleports at once.
                 hurt_teleports(m, w, events);
             }
+            super::equine::drop_ridden_input(m);
             m.apply_effects_from_blocks(w, events);
         } else if m.behaviour.navigation_ticks && m.alive() && !m.ai.ai_paused {
             no_ai_navigation_step(m, w, level, events);
@@ -1701,6 +1705,10 @@ pub(crate) fn effects_from_blocks(
     level: &mut DamageLevel<'_>,
     events: &mut Vec<MobEvent>,
 ) {
+    // Entity.isAffectedByBlocks: a mob with noPhysics (a mod's setter) takes none.
+    if m.no_physics {
+        return;
+    }
     // Entity.applyEffectsFromBlocks fixes the tick's movements before stepOn:
     // a hurt below that teleports an enderman or a shulker leaves the scan on
     // the path it had. A stepOn teleport (snapTo) has rewritten the mob's
@@ -1729,6 +1737,13 @@ pub(crate) fn effects_from_blocks(
             // Enderman.hurtServer finishes before stepOn returns; the scan
             // below still uses the movements captured before that hurt.
             hurt_teleports(m, w, events);
+        }
+        // SlimeBlock.stepOn: a slow walk on slime drags the horizontal speed.
+        if name == "minecraft:slime_block"
+            && let Some(scale) = crate::entities::slime_step_on_scale(m.velocity.y)
+        {
+            m.velocity.x *= scale;
+            m.velocity.z *= scale;
         }
         // BrittleIceBlock.shouldEntityIncreaseCracking for a mob: not one of
         // the tagged kinds, and only with mob griefing.
@@ -3177,6 +3192,7 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
         f64::from(m.ai.yya),
         f64::from(m.ai.zza),
     );
+    let ridden = m.alive() && !paused && super::equine::controlled(m);
     update_fall_flying(m, w, events);
     reset_effect_fall_distance(m);
     if super::equine::moved_by_client(m) {
@@ -3188,6 +3204,9 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
         m.travel(w, level, input, events);
         // A fall's hurt (checkFallDamage) teleports at once.
         hurt_teleports(m, w, events);
+    }
+    if ridden {
+        super::equine::drop_ridden_input(m);
     }
     // LivingEntity.aiStep: applyEffectsFromBlocks and freezing follow travel,
     // before pushEntities (cramming) and the water hurt.
@@ -6679,6 +6698,48 @@ mod ridden_tests {
         assert_eq!(held.yaw, 90.0, "tickRidden still turns it");
     }
 
+    /// #29170: a mount keeps none of its rider's input. A horse left while its rider pressed
+    /// sideways only coasts to a stop; it went on strafing with nobody on it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mount_left_while_strafing_only_coasts() {
+        for no_ai in [false, true] {
+            with_test_world(&[], |w, types| {
+                let kind = std::sync::Arc::new(types.types["minecraft:horse"].clone());
+                let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+                m.set_saddle(Some(crate::items::ItemStack::new("minecraft:saddle", 1)));
+                m.persistent = true;
+                m.no_ai = no_ai;
+                m.rider = Some(super::super::equine::Rider {
+                    strafe: 1.0,
+                    ..Default::default()
+                });
+                let (mut test_level, mut events) = (crate::health::TestLevel::new(0), Vec::new());
+                let level = &mut test_level.level();
+                for _ in 0..5 {
+                    tick(&mut m, w, level, &mut events);
+                }
+                let mut speed = m.velocity.x;
+                assert!(speed > 0.0, "the rider strafes it: {:?}", m.velocity);
+                m.rider = None;
+                for _ in 0..10 {
+                    tick(&mut m, w, level, &mut events);
+                    if no_ai {
+                        assert_eq!(m.ai.xxa, 0.0);
+                        continue;
+                    }
+                    // The air's drag alone, 0.91 a tick.
+                    assert!(
+                        m.velocity.x <= speed * 0.92,
+                        "{} after {speed}",
+                        m.velocity.x
+                    );
+                    speed = m.velocity.x;
+                }
+            });
+        }
+    }
+
     /// NoAI skips `serverAiStep`, but a saddled mount its rider controls
     /// still takes the ridden step and travels under its rider.
     #[test]
@@ -10072,6 +10133,10 @@ mod trader_llama_no_ai_tests {
 #[cfg(test)]
 #[path = "hurt_teleport_contact_tests.rs"]
 mod hurt_teleport_contact_tests;
+
+#[cfg(test)]
+#[path = "slime_step_tests.rs"]
+mod slime_step_tests;
 
 #[cfg(test)]
 #[path = "contact_scan_tests.rs"]

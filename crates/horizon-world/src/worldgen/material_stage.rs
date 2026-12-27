@@ -864,6 +864,34 @@ impl<B: TerrainBlockStates, F: FnMut([i32; 3]) -> bool> MaterialColumn
     }
 }
 
+/// How many values `values` begins with that are rock, compared 16 at a time.
+fn leading_rock(values: &[f32]) -> usize {
+    let (chunks, _) = values.as_chunks::<16>();
+    let whole = (chunks.iter())
+        .take_while(|chunk| chunk.iter().fold(true, |all, &value| all & (value > 0.0)))
+        .count()
+        * 16;
+    whole
+        + values[whole..]
+            .iter()
+            .take_while(|&&value| value > 0.0)
+            .count()
+}
+/// How many solid cells `cells` ends with, compared 16 at a time.
+fn trailing_solid(cells: &[NoiseCellView]) -> usize {
+    let solid = |cell: &NoiseCellView| matches!(cell, NoiseCellView::Solid);
+    let (_, chunks) = cells.as_rchunks::<16>();
+    let whole = (chunks.iter().rev())
+        .take_while(|chunk| chunk.iter().fold(true, |all, cell| all & solid(cell)))
+        .count()
+        * 16;
+    whole
+        + cells[..cells.len() - whole]
+            .iter()
+            .rev()
+            .take_while(|cell| solid(cell))
+            .count()
+}
 /// Vanilla 26.4 `NoiseBasedChunkGenerator.buildTerrain` with
 /// `ChunkTerrainBuilder.fillChunk`: final density is sampled in bulk, each
 /// column's top is found, and then columns are prepared (aquifer substances
@@ -958,6 +986,12 @@ where
                 &mut top_above,
             );
         }
+        // Rows of a column the aquifer already gave as air wherever there is no rock.
+        const NO_ROWS: [i32; 2] = [i32::MAX, i32::MIN];
+        let air_rows = |aquifer: &_, at| match air_above {
+            Some(_) => TerrainAquifer::air_rows(aquifer, at).unwrap_or(NO_ROWS),
+            None => NO_ROWS,
+        };
         for z in 0..sz {
             for x in 0..sx {
                 let col_idx = x + z * 16;
@@ -970,6 +1004,7 @@ where
                     if air_start < sy {
                         aquifer.note_skipped();
                     }
+                    let mut open = NO_ROWS;
                     for i in (0..air_start).rev() {
                         let y = by0.wrapping_add(i as i32);
                         let value = density[index(x, i, z)];
@@ -978,15 +1013,17 @@ where
                             top = i as i32;
                             break;
                         }
-                        let substance = aquifer.compute_substance(
-                            density_context,
-                            [bx0.wrapping_add(x as i32), y, bz0.wrapping_add(z as i32)],
-                            f64::from(value),
-                        )?;
+                        if y >= open[0] {
+                            continue;
+                        }
+                        let at = [bx0.wrapping_add(x as i32), y, bz0.wrapping_add(z as i32)];
+                        let substance =
+                            aquifer.compute_substance(density_context, at, f64::from(value))?;
                         if substance != Some(air) {
                             top = i as i32;
                             break;
                         }
+                        open = air_rows(aquifer, at);
                     }
                 }
                 column_tops[col_idx] = top;
@@ -1046,34 +1083,40 @@ where
                     // pending-update flag.
                     let filled = (col_top + 1) as usize;
                     let bottom = index(xi, 0, zi);
-                    for (i, (&value, cell)) in density[bottom..bottom + filled]
-                        .iter()
-                        .zip(&mut cells)
-                        .enumerate()
-                    {
-                        if value > 0.0 {
-                            *cell = NoiseCellView::Solid;
+                    let values = &density[bottom..bottom + filled];
+                    let mut open = NO_ROWS;
+                    let mut i = 0usize;
+                    while i < filled {
+                        // A run of rock is most of a column: one step for all of it.
+                        let rock = leading_rock(&values[i..]);
+                        if rock > 0 {
+                            cells[i..i + rock].fill(NoiseCellView::Solid);
                             aquifer.note_skipped();
+                            i += rock;
                             continue;
                         }
                         let y = by0.wrapping_add(i as i32);
-                        if air_above.is_some_and(|limit| y > limit) {
-                            *cell = NoiseCellView::Air;
+                        cells[i] = if air_above.is_some_and(|limit| y > limit) || y <= open[1] {
                             aquifer.note_skipped();
-                            continue;
-                        }
-                        *cell = match aquifer.compute_substance(
-                            worker.sampler_context_mut(),
-                            [bx, y, bz],
-                            f64::from(value),
-                        )? {
-                            None => NoiseCellView::Solid,
-                            Some(state) if state == air => NoiseCellView::Air,
-                            Some(state) => {
-                                fluid_updates[i] = aquifer.should_schedule_fluid_update();
-                                NoiseCellView::Fluid(state)
+                            NoiseCellView::Air
+                        } else {
+                            match aquifer.compute_substance(
+                                worker.sampler_context_mut(),
+                                [bx, y, bz],
+                                f64::from(values[i]),
+                            )? {
+                                None => NoiseCellView::Solid,
+                                Some(state) if state == air => {
+                                    open = air_rows(aquifer, [bx, y, bz]);
+                                    NoiseCellView::Air
+                                }
+                                Some(state) => {
+                                    fluid_updates[i] = aquifer.should_schedule_fluid_update();
+                                    NoiseCellView::Fluid(state)
+                                }
                             }
                         };
+                        i += 1;
                     }
                     if filled < air_from {
                         cells[filled..air_from].fill(NoiseCellView::Air);
@@ -1172,21 +1215,13 @@ where
                                 found_surface &= carved_at(y, &mut filter);
                             }
                             NoiseCellView::Solid => {
-                                // Kept scalar: `cells` is an L1-resident 8-byte enum slice
-                                // mutated per column (e.g. eroded badlands), and this ceiling
-                                // search runs only at solid-layer boundaries (~1–3 short scans
-                                // per column), where SIMD dispatch or parallel bitset maintenance
-                                // adds overhead on sparse columns.
                                 if i <= ceiling {
-                                    let mut below = i - 1;
-                                    ceiling = WAY_BELOW_MIN_Y;
-                                    while below >= 0 {
-                                        if cells[below as usize] != NoiseCellView::Solid {
-                                            ceiling = below + 1;
-                                            break;
-                                        }
-                                        below -= 1;
-                                    }
+                                    let rock = trailing_solid(&cells[..iu]);
+                                    ceiling = if rock == iu {
+                                        WAY_BELOW_MIN_Y
+                                    } else {
+                                        (iu - rock) as i32
+                                    };
                                 }
                                 above = above.wrapping_add(1);
                                 if !in_bounds {
@@ -1268,11 +1303,19 @@ where
                                     None => false,
                                 };
                                 if carved && !uncarvable {
-                                    let substance = aquifer.compute_substance(
-                                        worker.sampler_context_mut(),
-                                        [bx, y, bz],
-                                        0.0,
-                                    )?;
+                                    let known = y >= open[0] && y <= open[1];
+                                    let substance = if known {
+                                        Some(air)
+                                    } else {
+                                        aquifer.compute_substance(
+                                            worker.sampler_context_mut(),
+                                            [bx, y, bz],
+                                            0.0,
+                                        )?
+                                    };
+                                    if !known && substance == Some(air) {
+                                        open = air_rows(aquifer, [bx, y, bz]);
+                                    }
                                     match substance {
                                         Some(state) if state == air => {
                                             found_surface |= above == 1;
@@ -1603,9 +1646,9 @@ mod tests {
         }
     }
 
-    fn test_extensions(
-        root: <horizon_core::random::LegacyRandom as RandomSource>::Positional,
-    ) -> MaterialExtensions<<horizon_core::random::LegacyRandom as RandomSource>::Positional> {
+    type SurfaceSeed = <horizon_core::random::LegacyRandom as RandomSource>::Positional;
+
+    fn test_extensions(root: SurfaceSeed) -> MaterialExtensions<SurfaceSeed> {
         use crate::worldgen::material_extensions::{ExtensionBlocks, ExtensionNoises};
         let noise: Arc<dyn horizon_core::noise::Noise> = Arc::new(ConstNoise(0.5));
         MaterialExtensions::new(
@@ -1628,68 +1671,76 @@ mod tests {
         )
     }
 
+    fn compare_surface_hint<'a, S: MaterialSurfaceQueries>(
+        registry: &'a BlockRegistry,
+        root: SurfaceSeed,
+        extensions: &MaterialExtensions<SurfaceSeed>,
+        hinted: S,
+        full: S,
+    ) -> TerrainChunk<'a, Properties> {
+        use horizon_core::random::LegacyRandom;
+
+        let generation = WorldGenerationContext::new(-64, 128, 0);
+        let volume = DensityVolume::new([16, 128, 16], [0, -64, 0], [1, 1, 1]).unwrap();
+        let prelim: Arc<dyn DensitySampler> = Arc::new(ZeroDensity);
+        let rule = MaterialRule::Block(STONE);
+        let mut with_hint = chunk(registry, 10);
+        let mut full_scan = chunk(registry, 10);
+        let mut ctx_a = SamplerContext::default();
+        let mut ctx_b = SamplerContext::default();
+        let inputs = |surface, density_context| SurfaceInputs {
+            generation,
+            noise_volume: volume,
+            root,
+            surface,
+            preliminary_surface: Arc::clone(&prelim),
+            density_context,
+            write_min_y: -64,
+            write_max_y: 63,
+        };
+        let mut shared = None;
+        build_surface_shared::<LegacyRandom, _, _>(
+            &mut with_hint,
+            &rule,
+            &mut shared,
+            inputs(hinted, &mut ctx_a),
+            extensions,
+        )
+        .unwrap();
+        build_surface::<LegacyRandom, _, _>(
+            &mut full_scan,
+            rule,
+            inputs(full, &mut ctx_b),
+            extensions,
+        )
+        .unwrap();
+        assert_same(&with_hint, &full_scan);
+        with_hint
+    }
+
     #[test]
     fn check_extensions_matches_full_scan_and_handles_unnumbered_surface() {
         let registry = registry();
         let root = LegacyRandom::new(99).fork_positional();
         let extensions = test_extensions(root);
-        let generation = WorldGenerationContext::new(-64, 128, 0);
-        let volume = DensityVolume::new([16, 128, 16], [0, -64, 0], [1, 1, 1]).unwrap();
-        let prelim: Arc<dyn DensitySampler> = Arc::new(ZeroDensity);
-        let rule = MaterialRule::Block(STONE);
 
         for (biome, possible_ids, numbered, expect_pillar) in [
             ("minecraft:plains", Some(vec![1 << 0]), true, false),
             ("minecraft:eroded_badlands", Some(vec![1 << 1]), true, true),
             ("minecraft:eroded_badlands", Some(vec![]), false, true),
         ] {
-            let mut with_hint = chunk(&registry, 10);
-            let mut full_scan = chunk(&registry, 10);
-            let mut ctx_a = SamplerContext::default();
-            let mut ctx_b = SamplerContext::default();
-            let mut shared = None;
-            build_surface_shared::<LegacyRandom, _, _>(
-                &mut with_hint,
-                &rule,
-                &mut shared,
-                SurfaceInputs {
-                    generation,
-                    noise_volume: volume,
-                    root,
-                    surface: ExtensionSurface {
-                        biome,
-                        possible_ids,
-                        numbered,
-                    },
-                    preliminary_surface: Arc::clone(&prelim),
-                    density_context: &mut ctx_a,
-                    write_min_y: -64,
-                    write_max_y: 63,
-                },
+            let surface = |possible_ids| ExtensionSurface {
+                biome,
+                possible_ids,
+                numbered,
+            };
+            let with_hint = compare_surface_hint(
+                &registry,
+                root,
                 &extensions,
-            )
-            .unwrap();
-            build_surface::<LegacyRandom, _, _>(
-                &mut full_scan,
-                rule.clone(),
-                SurfaceInputs {
-                    generation,
-                    noise_volume: volume,
-                    root,
-                    surface: ExtensionSurface {
-                        biome,
-                        possible_ids: None,
-                        numbered,
-                    },
-                    preliminary_surface: Arc::clone(&prelim),
-                    density_context: &mut ctx_b,
-                    write_min_y: -64,
-                    write_max_y: 63,
-                },
-                &extensions,
-            )
-            .unwrap();
-            assert_same(&with_hint, &full_scan);
+                surface(possible_ids),
+                surface(None),
+            );
             let raised = (11..64).any(|y| with_hint.block(0, y, 0) == STONE);
             assert_eq!(raised, expect_pillar, "biome={biome}, numbered={numbered}");
         }
@@ -1748,10 +1799,6 @@ mod tests {
         let registry = registry();
         let root = LegacyRandom::new(99).fork_positional();
         let extensions = test_extensions(root);
-        let generation = WorldGenerationContext::new(-64, 128, 0);
-        let volume = DensityVolume::new([16, 128, 16], [0, -64, 0], [1, 1, 1]).unwrap();
-        let prelim: Arc<dyn DensitySampler> = Arc::new(ZeroDensity);
-        let rule = MaterialRule::Block(STONE);
 
         // Center chunk (0, 0) is entirely plains; surrounding neighbor chunks
         // hold either eroded_badlands (id 1) or desert (id 2). Voronoi biome
@@ -1770,51 +1817,17 @@ mod tests {
             }
             let region = BiomeRegion::new(chunks, obfuscate_seed(42)).unwrap();
 
-            let mut with_hint = chunk(&registry, 10);
-            let mut unconditional = chunk(&registry, 10);
-            let mut ctx_a = SamplerContext::default();
-            let mut ctx_b = SamplerContext::default();
-            let mut shared = None;
-            build_surface_shared::<LegacyRandom, _, _>(
-                &mut with_hint,
-                &rule,
-                &mut shared,
-                SurfaceInputs {
-                    generation,
-                    noise_volume: volume,
-                    root,
-                    surface: RegionSurface {
-                        region: &region,
-                        possible_ids: Some(vec![mask]),
-                    },
-                    preliminary_surface: Arc::clone(&prelim),
-                    density_context: &mut ctx_a,
-                    write_min_y: -64,
-                    write_max_y: 63,
-                },
+            let surface = |possible_ids| RegionSurface {
+                region: &region,
+                possible_ids,
+            };
+            let with_hint = compare_surface_hint(
+                &registry,
+                root,
                 &extensions,
-            )
-            .unwrap();
-            build_surface::<LegacyRandom, _, _>(
-                &mut unconditional,
-                rule.clone(),
-                SurfaceInputs {
-                    generation,
-                    noise_volume: volume,
-                    root,
-                    surface: RegionSurface {
-                        region: &region,
-                        possible_ids: None,
-                    },
-                    preliminary_surface: Arc::clone(&prelim),
-                    density_context: &mut ctx_b,
-                    write_min_y: -64,
-                    write_max_y: 63,
-                },
-                &extensions,
-            )
-            .unwrap();
-            assert_same(&with_hint, &unconditional);
+                surface(Some(vec![mask])),
+                surface(None),
+            );
 
             let mut saw_pillar = false;
             let mut saw_plain = false;
