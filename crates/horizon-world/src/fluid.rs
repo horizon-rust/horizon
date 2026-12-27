@@ -5,7 +5,10 @@ use crate::{
     compression::invalid,
     registry::{BlockRegistry, BlockStateId},
 };
-use std::{io, sync::RwLock};
+use std::{
+    io,
+    sync::{Arc, Mutex, PoisonError, RwLock, Weak},
+};
 
 /// What a mod's world fluid does when it flows, as `FlowingFluid`'s overridable getters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -538,14 +541,26 @@ pub trait FluidHeightWorld {
     fn fluid(&mut self, position: [i32; 3]) -> Result<FluidState, Self::Error>;
     fn sturdy_down(&mut self, position: [i32; 3]) -> Result<bool, Self::Error>;
 }
+/// The fluid of every block state.
 #[derive(Debug)]
-pub struct FluidStateTable(Vec<FluidState>);
+pub struct FluidStateTable(Arc<[FluidState]>);
 impl FluidStateTable {
+    /// Equal tables are one allocation: motion, block placement and each part of world generation
+    /// that reads fluids makes one, and each copy holds about 370 KiB.
     pub fn new(registry: &BlockRegistry) -> io::Result<Self> {
-        (0..registry.len())
+        static SHARED: Mutex<Weak<[FluidState]>> = Mutex::new(Weak::<[FluidState; 0]>::new());
+        let built = (0..registry.len())
             .map(|i| FluidState::from_block(registry.state(BlockStateId(i as u32)).unwrap()))
-            .collect::<io::Result<Vec<_>>>()
-            .map(Self)
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = shared.upgrade()
+            && *kept == *built
+        {
+            return Ok(Self(kept));
+        }
+        let built: Arc<[FluidState]> = built.into();
+        *shared = Arc::downgrade(&built);
+        Ok(Self(built))
     }
     pub fn get(&self, state: BlockStateId) -> Option<FluidState> {
         self.0.get(state.0 as usize).copied()
@@ -684,6 +699,30 @@ mod mod_fluid_tests {
         assert_eq!(table, snapshot);
         table.truncate(1);
         assert_eq!(register_in(&mut table, a.clone()), Ok(ModFluid(0)));
+    }
+
+    /// Equal tables share one allocation, and another registry's table is its own.
+    #[test]
+    fn equal_fluid_tables_are_shared() {
+        let registry = |level: &str| {
+            let water = serde_json::json!({
+                "id": "minecraft:water",
+                "properties": {"level": level}
+            });
+            let json = serde_json::json!({
+                "states": [["", false, false, "", water]],
+                "defaults": {"minecraft:water": 0}
+            });
+            BlockRegistry::from_facts_json(json.to_string().as_bytes()).unwrap()
+        };
+        let source = FluidStateTable::new(&registry("0")).unwrap();
+        assert!(Arc::ptr_eq(
+            &source.0,
+            &FluidStateTable::new(&registry("0")).unwrap().0
+        ));
+        let flowing = FluidStateTable::new(&registry("3")).unwrap();
+        assert_eq!(flowing.get(BlockStateId(0)).unwrap().amount, 5);
+        assert_eq!(source.get(BlockStateId(0)).unwrap().amount, 8);
     }
 
     #[test]
