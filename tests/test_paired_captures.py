@@ -106,8 +106,67 @@ except ValueError as error:
                 server = Server([sys.executable, '-c', program], directory, 'capture')
                 if 'before stop' in expected:
                     server.process.wait(timeout=5)
+                    # The pending write will fail on close. It must not hide the status.
+                    server.process.stdin.write('pending command')
                 with self.assertRaisesRegex(AssertionError, expected):
                     stop_server(server)
+
+    @unittest.skipUnless(os.name == 'posix', 'parallel captures and FIFOs')
+    def test_exit_interrupts_a_wait_for_a_different_process(self):
+        # A real pipe triggers the exit only after the other process got its command.
+        script = """
+import os, sys, threading
+from pathlib import Path
+sys.path.insert(0, 'tools')
+from test_hostile_sound_categories_parity import CaptureClient, Server, capture_all, dump, stop_server
+out, phase = Path(sys.argv[1]), sys.argv[2]
+fifo = out / 'exit'
+os.mkfifo(fifo)
+ready = threading.Event()
+blocked = [sys.executable, '-c', 'import sys; sys.stdin.read()']
+fail = [sys.executable, '-c', f"open({str(fifo)!r}).close(); print('failed'); raise SystemExit(23)"]
+stall = [sys.executable, '-c', f"import time; input(); open({str(fifo)!r}, 'w').close(); time.sleep(120)"]
+def capture(name, captures):
+    (out / name).mkdir()
+    command = blocked if name == 'partner' else (stall if phase == 'barrier' else fail)
+    server = Server(command, out / name, name)
+    captures.track(server.process, 'server', server.log_path)
+    try:
+        if name == 'partner':
+            ready.set()
+            server.wait_for('never')
+        assert ready.wait(5)
+        with (out / 'client.log').open('w') as log:
+            client = CaptureClient(captures, fail if phase == 'barrier' else stall, 0, out / 'wire', log)
+            try:
+                captures.client(client.process, 'Alice', log.name)
+                if phase == 'barrier':
+                    server.console('barrier')
+                    server.wait_for('never')
+                elif phase == 'sync':
+                    client.sync(['Alice'])
+                elif phase == 'dump':
+                    dump(client, 'step')
+                else:
+                    client.end()
+            finally:
+                client.close()
+    finally:
+        stop_server(server, captures)
+try:
+    capture_all(['partner', 'capture'], capture)
+except AssertionError as error:
+    print(error)
+"""
+        for phase in ['sync', 'dump', 'end', 'barrier']:
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
+                result = subprocess.run([sys.executable, '-c', script, folder, phase], timeout=10, capture_output=True,
+                                        cwd=Path(__file__).resolve().parents[1], text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                source, log = ('Alice client', 'client.log') if phase == 'barrier' else ('server', 'capture.log')
+                self.assertIn(f'{source} exited 23', result.stdout)
+                self.assertIn(log, result.stdout)
+                self.assertEqual((Path(folder) / log).read_text().strip(), 'failed')
 
     @unittest.skipUnless(os.name == 'posix', 'parallel captures')
     def test_early_join_failure_cancels_the_other_side_and_keeps_client_diagnostics(self):

@@ -63,7 +63,7 @@ def run(label, wet, command, client_command, build, world, captures):
     directory = build / label
     port = net.server_dir(directory, world)
     server = Server(command, directory, label)
-    captures.track(server.process)
+    captures.track(server.process, 'server', server.log_path)
     commands = sound.Commands(server, build / (label+'-commands.json'))
     capture = build / (label+'-packets.jsonl')
     client_log = (build / (label+'-client.log')).open('w')
@@ -174,7 +174,7 @@ def run(label, wet, command, client_command, build, world, captures):
                 client.finish()
         finally:
             try:
-                stop_server(server)
+                stop_server(server, captures)
             finally:
                 client_log.close();actor_log.close()
                 if stop:stop.set()

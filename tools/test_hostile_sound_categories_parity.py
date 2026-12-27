@@ -77,6 +77,7 @@ class CaptureClient(net.Client):
 
     def __init__(self, captures, command, port, path, log):
         super().__init__(command, port, path, log)
+        self.captures = captures
         captures.track(self.process)
         self.output = CaptureOutput(self.process, log, f'client (see {log.name})')
 
@@ -86,6 +87,7 @@ class CaptureClient(net.Client):
             raise AssertionError(f'{name} client exited {status} (see {self.log.name})')
 
     def join(self, server, name, lines, observer=None):
+        self.captures.client(self.process, name, self.log.name, ' before joining')
         deadline = time.monotonic() + 120
         for line in lines:
             self.tell(line)
@@ -100,10 +102,15 @@ class CaptureClient(net.Client):
             except subprocess.TimeoutExpired:
                 continue
             raise AssertionError(f'{name} client exited {status} before joining (see {self.log.name})')
+        self.captures.client(self.process, name, self.log.name)
 
     def close(self):
         failure = sys.exception()
+        self.captures.expect_exit(self.process)
         try:
+            early = self.process.poll()
+            if failure is not None and early is not None:
+                failure.add_note(f'Client exited {early} (see {self.log.name})')
             self.kill()
             self.process.wait()
             self.output.drain(2)
@@ -122,6 +129,7 @@ class CaptureClient(net.Client):
             self.output.expect(f'synced {name}', 120)
 
     def end(self):
+        self.captures.expect_exit(self.process)
         super().end()
         if self.process.returncode:
             raise AssertionError(f'client exited {self.process.returncode} (see {self.log.name})')
@@ -216,7 +224,7 @@ def run(label, command, client_command, build, world, spec, captures):
     directory = build / label
     port = net.server_dir(directory, world)
     server = Server(command, directory, label)
-    captures.track(server.process)
+    captures.track(server.process, 'server', server.log_path)
     commands = Commands(server, build / (label + '-commands.json'))
     path = build / (label + '-wire.txt')
     client_log = (build / (label + '-client.log')).open('w')
@@ -302,7 +310,7 @@ def run(label, command, client_command, build, world, spec, captures):
                 client.finish()
         finally:
             try:
-                stop_server(server)
+                stop_server(server, captures)
             finally:
                 client_log.close()
                 (build / (label + '-sounds.json')).write_text(json.dumps(raw_sounds(path), indent=2) + '\n')

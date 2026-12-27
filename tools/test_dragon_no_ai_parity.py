@@ -45,15 +45,20 @@ def pair_dragon(label, client_command, port, out, captures, summon):
                                    'entities'], cwd=lab.ROOT, stdout=log, stderr=subprocess.STDOUT)
         try:
             captures.track(client)
+            # The client can finish while the server is still acknowledging
+            # the summon. A nonzero exit must interrupt that barrier.
+            captures.client(client, label, log.name, allow_success=True)
             summon(client)
             status = client.wait(timeout=180)
             if status or not transcript.is_file():
                 raise AssertionError(f'{label}: client exited {status}, expected a fresh transcript (see {log.name})')
         except BaseException as error:
             error.add_note(f'{label}: see {log.name}')
+            captures.expect_exit(client)
             client.kill()
             client.wait()
             raise
+        captures.expect_exit(client)
     lines = [line for line in transcript.read_text().splitlines()
              if line.startswith('play-entities entity minecraft:ender_dragon ')]
     assert len(lines) == 1, (label, lines, log.name)
@@ -99,7 +104,7 @@ def run_side(label, command, client_command, out, captures):
     reads = {}
     server = Server(command, directory, label)
     try:
-        captures.track(server.process)
+        captures.track(server.process, 'server', server.log_path)
         server.wait_for(r'Done \(')
         reply(server, 'tick freeze')
         # Only accelerate the frozen, counted steps. Restart at the default rate for pairing.
@@ -119,9 +124,9 @@ def run_side(label, command, client_command, out, captures):
         reads['stepped'] = read(server)
         reply(server, 'save-all flush')
         first, server = server, None
-        stop_server(first)
+        stop_server(first, captures)
         server = Server(command, directory, f'{label}-restart')
-        captures.track(server.process)
+        captures.track(server.process, 'server', server.log_path)
         server.wait_for(r'Done \(')
         # A chunk's entities load a few ticks after it (PersistentEntitySectionManager).
         deadline = time.monotonic() + 60
@@ -148,7 +153,7 @@ def run_side(label, command, client_command, out, captures):
         reads['client_flags'] = pair_dragon(label, client_command, port, out, captures, summon)
     finally:
         if server is not None:
-            stop_server(server)
+            stop_server(server, captures)
     return reads
 
 
