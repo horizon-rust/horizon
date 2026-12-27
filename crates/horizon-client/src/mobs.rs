@@ -68,7 +68,7 @@ pub mod model_layers;
 pub mod monster_brain;
 pub mod nautilus;
 pub mod neutral_anger;
-pub use mob_slot::MobSlot;
+pub use mob_slot::{MobSlot, position_by_id};
 mod push;
 mod type_attributes;
 pub use neutral_anger::{
