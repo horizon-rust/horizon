@@ -48,6 +48,32 @@ const RECENT_KEEP: Duration = Duration::from_secs(60 * 60);
 /// At most this many flags are kept; the oldest go first.
 const RECENT_CAP: usize = 4096;
 
+/// What the log says of `blatant`'s gross ticks in `over`.
+fn blatant_detail(over: &super::prediction::Over, dimension: &str, using: &str) -> String {
+    let ticks = if over.gross == 1 { "tick" } else { "ticks" };
+    let worst = over.gross_worst.map_or(String::new(), |p| {
+        format!("; {}, dim {dimension}, using {using}", p.describe())
+    });
+    let kind = if over.gross_air {
+        "air flight exceeded replay"
+    } else {
+        "ground speed exceeded replay"
+    };
+    format!("{kind} ({} {ticks}{worst})", over.gross)
+}
+
+/// What the log says of `prediction`'s ticks in `over`.
+fn prediction_detail(over: &super::prediction::Over, dimension: &str, using: &str) -> String {
+    let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
+    let worst = over.at_worst.map_or(String::new(), |p| {
+        format!("; {}, dim {dimension}, using {using}", p.describe())
+    });
+    format!(
+        "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
+        over.worst, over.ticks
+    )
+}
+
 /// What `/anticheat` reads and sets, shared with the anticheats of the resident regions.
 #[derive(Default)]
 struct FlagBook {
@@ -1872,16 +1898,7 @@ impl Hub {
             return events;
         };
         if over.gross > 0 && runs_blatant {
-            let gticks = if over.gross == 1 { "tick" } else { "ticks" };
-            let gworst = over.gross_worst.map_or(String::new(), |p| {
-                format!("; {}, dim {dimension}, using {using}", p.describe())
-            });
-            let kind = if over.gross_air {
-                "air flight exceeded replay"
-            } else {
-                "ground speed exceeded replay"
-            };
-            let gdetail = format!("{kind} ({} {gticks}{gworst})", over.gross);
+            let gdetail = blatant_detail(over, dimension, using);
             let exp_speed = if eff_blatant_speed.is_finite() {
                 eff_blatant_speed
             } else {
@@ -1903,14 +1920,7 @@ impl Hub {
             self.blatant_shadow(i, over.gross, over.gross_weight);
         }
         if over.ticks > 0 && runs_prediction {
-            let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
-            let worst = over.at_worst.map_or(String::new(), |p| {
-                format!("; {}, dim {dimension}, using {using}", p.describe())
-            });
-            let detail = format!(
-                "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
-                over.worst, over.ticks
-            );
+            let detail = prediction_detail(over, dimension, using);
             let exp = if eff_tolerance.is_finite() {
                 eff_tolerance
             } else {
@@ -1931,6 +1941,51 @@ impl Hub {
             );
         }
         events
+    }
+
+    /// A glide's turn that landed off ([`excuse::glides`]): a log line and the recorder's window,
+    /// whatever the checks' modes. No violation level, case, alert, shadow score, restriction,
+    /// setback or kick.
+    ///
+    /// [`excuse::glides`]: super::prediction::excuse::glides
+    pub fn anticheat_glide(
+        &mut self,
+        conn: u32,
+        over: &super::prediction::Over,
+        dimension: &str,
+        using: &str,
+    ) {
+        let tick = self.ticks;
+        let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
+            return;
+        };
+        let Some(ac) = self.anticheat.as_deref_mut() else {
+            return;
+        };
+        let failed = [
+            (Check::Blatant, over.gross, over.gross as f32),
+            (Check::Prediction, over.ticks, over.weight),
+        ];
+        for (check, ticks, weight) in failed {
+            if ticks == 0 || !ac.config.runs(check) {
+                continue;
+            }
+            let detail = if check == Check::Blatant {
+                blatant_detail(over, dimension, using)
+            } else {
+                prediction_detail(over, dimension, using)
+            };
+            let guest = &self.guests[i];
+            ac.write_log(&format!(
+                "{} gliding, would fail {}: {detail}; log only {}",
+                guest.name,
+                check.name(),
+                client_context(guest)
+            ));
+            if let Some(recorder) = ac.recorder.as_deref_mut() {
+                recorder.flag(conn, check.name(), weight, 0.0, false, false, tick, false);
+            }
+        }
     }
 
     /// Blatant's shadow score ([`horizon_anticheat::shadow`]).

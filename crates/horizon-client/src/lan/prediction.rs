@@ -1057,6 +1057,14 @@ impl Replay {
         self.meeting = Some(Vec3::new(m.x * scale, m.y * scale, m.z * scale));
     }
 
+    /// The ticks just caught up are only logged ([`excuse::glides`]): they stand, and a later
+    /// setback sends the player back no farther than here.
+    pub fn settle(&mut self) {
+        self.agree();
+        self.gross_from = None;
+        self.gross_quiet = 0;
+    }
+
     /// Whether an excuse still covers the ticks.
     pub fn excused(&self) -> bool {
         self.drift > 0

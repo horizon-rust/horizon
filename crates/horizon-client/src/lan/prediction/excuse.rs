@@ -4,7 +4,7 @@
 //! read ([`Excuse`]), so a later build's rules run again on it.
 
 use super::window::Excuse;
-use super::{Over, Played, near, slack};
+use super::{AGREED, Over, Played, near, slack};
 use crate::fast_hash::FxHashSet;
 use crate::lan::entity::EntityState;
 use crate::lan::guest::Guest;
@@ -67,20 +67,36 @@ pub fn surroundings(s: &impl Surroundings) -> bool {
 
 /// Whether the game excuses a turn that made `over`: the client on its loading screen (where it
 /// doesn't move: the server stopped waiting for it after 60 ticks, and the replay falls or drifts
-/// where it stands; its first move counts as any other), a firework attached to it, a glide (the
-/// server's flag, or a replay that glided), or its `surroundings`, asked only when the rest don't.
+/// where it stands; its first move counts as any other), a firework attached to it, a riptide in a
+/// glide (the replay doesn't play that launch), or its `surroundings`, asked only when the rest
+/// don't. A glide alone excuses nothing: see [`glides`].
 pub fn excuses(
     over: &Over,
     loading: bool,
     firework: bool,
-    fall_flying: bool,
+    riptide_glide: bool,
     surroundings: impl FnOnce() -> bool,
 ) -> bool {
-    let glided = over.gross == 0
-        && over
-            .at_worst
-            .is_some_and(|p| p.state & Played::GLIDING != 0);
-    (loading && !over.moved) || firework || fall_flying || glided || surroundings()
+    (loading && !over.moved) || firework || riptide_glide || surroundings()
+}
+
+/// Whether a turn that made `over` is a glide's: the server counts it as gliding (`server`, see
+/// [`gliding`]), its worst tick glided, or one of the replay's last ticks (`played`, oldest first)
+/// did with no move agreeing exactly since. A glide's turn that isn't excused is only logged: it
+/// raises no level, restricts nothing and sends no one back.
+pub fn glides<'a>(
+    over: &Over,
+    server: bool,
+    played: impl DoubleEndedIterator<Item = &'a Played>,
+) -> bool {
+    let glided = |p: &Played| p.state & Played::GLIDING != 0;
+    server
+        || over.at_worst.as_ref().is_some_and(glided)
+        || over.gross_worst.as_ref().is_some_and(glided)
+        || played
+            .rev()
+            .take_while(|p| glided(p) || p.offset > AGREED)
+            .any(glided)
 }
 
 /// Whether guest `g` glides as the excuse counts it: the server's flag, or the window after a
@@ -90,20 +106,51 @@ fn gliding(g: &Guest) -> bool {
     g.fall_flying || g.glide_landing > 0
 }
 
+/// What the game does with a turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Judged {
+    /// Counts nothing.
+    Excused,
+    /// A glide's ([`glides`]): logged, and nothing else.
+    Glide,
+    #[default]
+    Counted,
+}
+
+/// The fireworks a turn's excuse knows of.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Firework {
+    /// One is attached to the player on the server.
+    pub attached: bool,
+    /// One was lately, and the client may not have heard it ended: it excuses a glide's turn.
+    pub lately: bool,
+}
+
 /// The game's judgement of guest `g`'s turn (`over`: None when no tick landed off), with
-/// `firework` as the game knows it: whether the turn is excused, and, when `record`, what the
-/// rules read for the anticheat's recorder.
+/// `firework` as the game knows it, and, when `record`, what the rules read for the anticheat's
+/// recorder.
 pub fn judge<'a>(
     over: Option<&Over>,
     live: &Live<'a>,
-    firework: bool,
+    firework: Firework,
     record: bool,
-) -> (bool, Option<Excuse<&'a str>>) {
+) -> (Judged, Option<Excuse<&'a str>>) {
     let g = live.g;
+    let glide = over.is_some_and(|o| {
+        let played = g.replay.as_deref().into_iter().flat_map(|r| &r.ticks);
+        glides(o, gliding(g), played)
+    });
+    let firework = firework.attached || firework.lately && glide;
+    let riptide_glide = glide && live.riptide() > 0;
+    let judged = |excused: bool| match (excused, glide) {
+        (true, _) => Judged::Excused,
+        (false, true) => Judged::Glide,
+        (false, false) => Judged::Counted,
+    };
     if !record {
         let excused = over
-            .is_some_and(|o| excuses(o, g.loading, firework, gliding(g), || surroundings(live)));
-        return (excused, None);
+            .is_some_and(|o| excuses(o, g.loading, firework, riptide_glide, || surroundings(live)));
+        return (judged(excused), None);
     }
     let mut seen = live.capture(firework);
     // What was captured holds everything the rules look at unless a list had to be cut: one scan
@@ -113,9 +160,9 @@ pub fn judge<'a>(
     } else {
         surroundings(&seen)
     };
-    let excused = over.is_some_and(|o| excuses(o, g.loading, firework, gliding(g), || around));
+    let excused = over.is_some_and(|o| excuses(o, g.loading, firework, riptide_glide, || around));
     (seen.surroundings, seen.excused) = (around, excused);
-    (excused, Some(seen))
+    (judged(excused), Some(seen))
 }
 
 /// Whether the box around `at` that a player's moves are excused for holds `p`.
@@ -328,7 +375,7 @@ impl<'a> Live<'a> {
             own: g.entity_id,
             loading: g.loading,
             firework,
-            fall_flying: g.fall_flying,
+            fall_flying: gliding(g),
             riptide: self.riptide(),
             chunks,
             unsent,
@@ -576,7 +623,7 @@ mod tests {
                 disguised: &Default::default(),
             };
             let said = surroundings(&live);
-            let (_, kept) = judge(None, &live, false, true);
+            let (_, kept) = judge(None, &live, Default::default(), true);
             let kept = kept.unwrap();
             assert!(!kept.cut);
             assert_eq!(kept.surroundings, said, "case {case}");
@@ -613,7 +660,7 @@ mod tests {
                 guests: &[],
                 disguised,
             };
-            let kept = judge(None, &live, false, true).1.unwrap();
+            let kept = judge(None, &live, Default::default(), true).1.unwrap();
             assert_eq!(surroundings(&kept), surroundings(&live), "a window agrees");
             surroundings(&live)
         };
@@ -643,7 +690,7 @@ mod tests {
             guests: &guests,
             disguised: &Default::default(),
         };
-        let kept = judge(None, &live, false, true).1.unwrap();
+        let kept = judge(None, &live, Default::default(), true).1.unwrap();
         assert!(kept.cut);
         assert_eq!(kept.entities.len(), KEPT);
         assert_eq!(kept.entities[0].0, 209, "the nearest first");
@@ -683,7 +730,7 @@ mod tests {
             guests: &guests,
             disguised: &Default::default(),
         };
-        let kept = judge(None, &live, false, true).1.unwrap();
+        let kept = judge(None, &live, Default::default(), true).1.unwrap();
         assert!(kept.cut && kept.surroundings);
         assert!(!kept.entities.iter().any(|e| e.0 == 5));
         assert!(!surroundings(&kept), "the rules can't see what decided");

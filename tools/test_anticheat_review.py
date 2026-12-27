@@ -26,10 +26,14 @@ class ReviewTests(unittest.TestCase):
             lines.append(f"[2026-12-19 00:00:{second:02d}] lag left the server's last 120 pings unanswered; log only\n")
             lines.append(flag(19, second, "fork", "+0.100").rstrip() + " brand=x version=y build=z\n")
             lines.append(flag(19, second, "peer0", "+0.100"))
+            # A glide's line (only logged) is counted apart and ranks no one.
+            lines.append(flag(19, second, "glider", "+0.100").replace("failed prediction (VL 5.0)",
+                                                                      "gliding, would fail prediction"))
         with TemporaryDirectory() as folder:
             path = Path(folder) / "log"
             path.write_text("".join(lines))
             counts, results = review([path], datetime.min, datetime(2026, 12, 19), datetime.max)
+        self.assertEqual(counts["glide lines"], 3)
         self.assertEqual(counts["mixed with pings"], 3)
         self.assertEqual(counts["too few peers"], 6)
         self.assertEqual([(row[0], row[2], row[3]) for row in results],

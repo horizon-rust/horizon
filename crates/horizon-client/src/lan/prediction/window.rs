@@ -354,8 +354,9 @@ pub struct Excuse<K = String> {
     pub previous: [f64; 3],
     /// The player's own entity.
     pub own: i32,
-    /// Still on its loading screen; a firework attached to it; the server's glide flag; its
-    /// riptide spin's ticks.
+    /// Still on its loading screen; a firework that excuses it ([`excuse::Firework`]); gliding as
+    /// the server counts it (its flag, or a landing the client may not know of yet); its riptide
+    /// spin's ticks.
     pub loading: bool,
     pub firework: bool,
     pub fall_flying: bool,
@@ -1421,16 +1422,18 @@ pub fn play(
             r.ticks.iter().rev().take(n).rev().copied().collect()
         });
         let live_excused = step.excuse.as_ref().is_some_and(|e| e.excused);
-        let now_excused = match (&now, &step.excuse) {
-            (Some(over), Some(e)) => {
-                let around = || verdict.surroundings(e);
-                excuse::excuses(over, e.loading, e.firework, e.fall_flying, around)
+        let mut now_excused = false;
+        // As the game does with a turn it excuses, or with a glide's.
+        if let (Some(over), Some(e), Some(replay)) = (&now, &step.excuse, replay.as_deref_mut()) {
+            let glide = excuse::glides(over, e.fall_flying, replay.ticks.iter());
+            let around = || verdict.surroundings(e);
+            let riptide_glide = glide && e.riptide > 0;
+            now_excused = excuse::excuses(over, e.loading, e.firework, riptide_glide, around);
+            if now_excused {
+                replay.excuse();
+            } else if glide {
+                replay.settle();
             }
-            _ => false,
-        };
-        // As the game does with a turn it excuses.
-        if now_excused && let Some(replay) = replay.as_deref_mut() {
-            replay.excuse();
         }
         again.push(Again {
             tick: step.tick,
