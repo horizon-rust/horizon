@@ -1,5 +1,9 @@
 use super::*;
-use std::{cell::Cell, sync::atomic::AtomicU32, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    sync::atomic::AtomicU32,
+    time::{Duration, Instant},
+};
 
 static NEXT_FIXTURE: AtomicU32 = AtomicU32::new(0);
 
@@ -199,13 +203,29 @@ fn sources_are_hashed_once_until_a_file_changes() {
 }
 
 thread_local! {
-    /// How far ahead of the real time this test's [`now`] is.
-    static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// This test's [`now`], the real time without one.
+    static CLOCK: Cell<Option<SystemTime>> = const { Cell::new(None) };
+    /// A folder and the one [`open_source`] finds in its place.
+    static LINK: RefCell<Option<(PathBuf, PathBuf)>> = const { RefCell::new(None) };
 }
-/// The time a digest's files are told settled by: ahead for a test that
-/// doesn't wait until its own files are.
+/// The time a digest's files are told settled by: set by a test that doesn't
+/// wait until its own files are.
 pub(super) fn now() -> SystemTime {
-    SystemTime::now() + AHEAD.get()
+    CLOCK.get().unwrap_or_else(SystemTime::now)
+}
+/// Long after every change a test makes.
+fn later() -> Option<SystemTime> {
+    Some(SystemTime::now() + Duration::from_secs(86_400))
+}
+/// The file a source's path leads to while it is hashed.
+pub(super) fn open_source(path: &Path) -> io::Result<fs::File> {
+    LINK.with_borrow(|link| match link {
+        Some((from, to)) => match path.strip_prefix(from) {
+            Ok(name) => fs::File::open(to.join(name)),
+            Err(_) => fs::File::open(path),
+        },
+        None => fs::File::open(path),
+    })
 }
 
 fn all_stamps(root: &Path) -> SourceStamps {
@@ -221,13 +241,26 @@ fn forget(root: &Path) {
     known.retain(|(stamps, ..)| !stamps[0].0.starts_with(root));
 }
 
-/// Put `text` in `path` under the modification time `at`, later than the file
-/// system's time step after what was there.
+fn change_of(path: &Path) -> Option<FileChange> {
+    file_change(&fs::File::open(path).ok()?)
+}
+
+/// Put `text` in `path` under the modification time `at`, and under another
+/// change time than what was there had, where the file system keeps one: some
+/// step by a second.
 fn put_back(path: &Path, text: &str, at: SystemTime) {
-    std::thread::sleep(Duration::from_millis(50));
-    fs::write(path, text).unwrap();
-    let file = fs::File::options().write(true).open(path).unwrap();
-    file.set_modified(at).unwrap();
+    let before = change_of(path);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        fs::write(path, text).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(at).unwrap();
+        if before.is_none() || change_of(path) != before {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the change time stands still");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// A later start takes the digest an earlier one kept without reading the
@@ -246,17 +279,19 @@ fn a_later_start_reads_the_sources_only_once_they_change() {
         digest(KeyUse::Find)
     };
     put_back(&tags, "[1]", old);
-    if file_change(&tags).is_none() {
+    let Some(change) = change_of(&tags) else {
         // Nothing to tell a change by: every start hashes.
-        AHEAD.set(Duration::from_secs(60));
+        CLOCK.set(later());
         start();
         assert!(!kept_file.exists());
         return;
-    }
-    // Changed only just now, whatever its modification time says.
+    };
+    // Changed only a second ago, whatever its modification time says.
+    let changed = SystemTime::UNIX_EPOCH + Duration::from_nanos(change.time as u64);
+    CLOCK.set(Some(changed + Duration::from_secs(1)));
     let first = start();
     assert!(!kept_file.exists());
-    AHEAD.set(Duration::from_secs(60));
+    CLOCK.set(later());
     assert_eq!(start(), first);
     assert!(kept_file.exists());
 
@@ -280,6 +315,47 @@ fn a_later_start_reads_the_sources_only_once_they_change() {
     assert_eq!(start(), first);
 }
 
+/// The sources' folder is a link that leads to another tree only while they are
+/// opened: that tree's digest is not kept for this one's files, in memory or in
+/// the cache folder, and no snapshot is stored under it.
+#[test]
+fn a_digest_is_kept_only_for_the_files_it_was_read_from() {
+    let root = synthetic_fixture("horizon-linked-digest-test");
+    let other = synthetic_fixture("horizon-linked-digest-other-test");
+    let cache = root.0.join("game/.horizon-cache");
+    let paths = [root.0.join("block-tags.json")];
+    fs::write(&paths[0], "[1]").unwrap();
+    fs::write(other.0.join("block-tags.json"), "[2]").unwrap();
+    CLOCK.set(later());
+    let digest = |key_use| paths_digest_in(Some(&cache), &root.0, &paths, key_use);
+    let own = digest(KeyUse::Store).unwrap();
+    forget(&root.0);
+    let _ = fs::remove_dir_all(&cache);
+
+    LINK.set(Some((root.0.clone(), other.0.clone())));
+    assert_ne!(digest(KeyUse::Find).unwrap(), own);
+    assert!(digest(KeyUse::Store).is_err());
+    LINK.set(None);
+    assert_eq!(digest(KeyUse::Find).unwrap(), own);
+    forget(&root.0);
+    assert_eq!(digest(KeyUse::Find).unwrap(), own);
+}
+
+/// Behaviours built from a file their caller parsed earlier are stored only
+/// while that file is still the one it parsed.
+#[test]
+fn a_source_changed_since_its_caller_read_it_stops_the_store() {
+    let root = synthetic_fixture("horizon-read-earlier-test");
+    let behaviours = root.0.join("block-behaviours.json");
+    let read = path_stamps(std::slice::from_ref(&behaviours)).unwrap();
+    assert_eq!(
+        stamps_still_as_read(&root.0, &read),
+        Some(all_stamps(&root.0))
+    );
+    fs::write(&behaviours, "another one").unwrap();
+    assert_eq!(stamps_still_as_read(&root.0, &read), None);
+}
+
 /// `facts.json` replaced by one of the same length and modification time and
 /// put back, over starts that keep both the digests and the registry's
 /// snapshot, and once more while a start reads it.
@@ -288,7 +364,7 @@ fn a_swapped_facts_file_never_serves_the_other_ones_registry() {
     let root = synthetic_fixture("horizon-swapped-facts-test");
     let cache = root.0.join("game/.horizon-cache");
     let facts = root.0.join("facts.json");
-    AHEAD.set(Duration::from_secs(60));
+    CLOCK.set(later());
     let old = SystemTime::now() - Duration::from_secs(86_400);
     let install = |block: &str| {
         let row = |id: &str, air: bool| format!(r#"["{id}",{air},false,"","{id}"]"#);
@@ -319,7 +395,7 @@ fn a_swapped_facts_file_never_serves_the_other_ones_registry() {
     };
     let of = |name: &str, kept: bool| (name.to_owned(), kept);
     install("test:one");
-    if file_change(&facts).is_none() {
+    if change_of(&facts).is_none() {
         return;
     }
     assert_eq!(start(&|| {}), of("test:one", false));
@@ -572,7 +648,7 @@ fn shared_collision_shapes_build_the_same_behaviours() {
     let shapes =
         crate::collision::CachedCollisionRegistry::from_table(file.table("collision").unwrap())
             .unwrap();
-    let shared = super::super::load_with_shapes(&registry, &root.0, &shapes).unwrap();
+    let shared = super::super::load_with_shapes(&registry, &root.0, &shapes, None).unwrap();
     let captured = |behaviours: &Behaviours| {
         let mut value = serde_json::to_value(Snapshot::capture(behaviours)).unwrap();
         // Item tags are sets, written in HashSet iteration order, which

@@ -219,17 +219,25 @@ pub(super) struct CoreTables {
     pub(super) environment: Environment,
     pub(super) collision: Arc<BlockCollisionRegistry<'static>>,
 }
-pub(super) type BehaviourSources = (
-    serde_json::Value,
-    Vec<horizon_client::blocks::GameplayProjection>,
-);
+/// What the core tables already read of the behaviours' sources, for
+/// `rest.behaviours`.
+pub(super) struct BehaviourSources {
+    /// The parsed `block-behaviours.json` and the gameplay projection, when the
+    /// block facts were decoded from the sources. `None` when they came from
+    /// the snapshot: the behaviours then load by themselves, from their own
+    /// snapshot or the sources.
+    pub(super) parsed: Option<(
+        serde_json::Value,
+        Vec<horizon_client::blocks::GameplayProjection>,
+    )>,
+    /// The stamps of the files read for `parsed` and for the collision table,
+    /// from before they were: the behaviours' snapshot is only stored if they
+    /// still hold. `None` when a file had none.
+    pub(super) read: Option<horizon_world::level::data::snapshots::SourceStamps>,
+}
 /// The block facts and the tables read from them.
 pub(super) struct GameplayTables {
-    /// The parsed `block-behaviours.json` and the gameplay projection, kept
-    /// for `rest.behaviours` when the block facts were decoded from the
-    /// sources. `None` when they came from the snapshot: the behaviours then
-    /// load by themselves, from their own snapshot or the sources.
-    pub(super) behaviour_sources: Option<BehaviourSources>,
+    pub(super) behaviour_sources: BehaviourSources,
     pub(super) facts: BlockFacts,
     pub(super) light: LightTables,
     pub(super) motion: MotionResources,
@@ -393,8 +401,11 @@ pub(super) fn load_core(
                     .map_err(|e| e.to_string())
             });
             let collision = Step::spawn(scope, parallel, "collision", || {
-                startup::time("core.collision", || collisions::load(root, registry))
-                    .map_err(|e| e.to_string())
+                startup::time("core.collision", || {
+                    let read = horizon_world::level::data::snapshots::collision_stamps(root).ok();
+                    collisions::load(root, registry).map(|table| (table, read))
+                })
+                .map_err(|e| e.to_string())
             });
             let gameplay = gameplay_tables(root, assets, parallel, progress, occlusion);
             (
@@ -412,7 +423,13 @@ pub(super) fn load_core(
         Ok(render) => render,
         Err(e) => return Ok(Err(e)),
     };
-    let gameplay = gameplay?;
+    let mut gameplay = gameplay?;
+    let (collision, collision_read) = collision?;
+    let read = &mut gameplay.behaviour_sources.read;
+    *read = read
+        .take()
+        .zip(collision_read)
+        .map(|(read, collision)| [read, collision].concat());
     progress.set(3);
     Ok(Ok(CoreTables {
         item_data,
@@ -423,7 +440,7 @@ pub(super) fn load_core(
         environment: environment?,
         visibility: visibility?,
         item_renderer: item_renderer?,
-        collision: Arc::new(collision?),
+        collision: Arc::new(collision),
         assets,
         render,
     }))
@@ -441,7 +458,10 @@ pub(super) fn gameplay_tables(
     // The game folder's snapshot when it matches this build and these
     // sources: parsing the two documents below is most of this step.
     let (facts, behaviour_sources) = match BlockFacts::load_snapshot(root, assets.registry) {
-        Some(facts) => (facts, None),
+        Some(facts) => {
+            let read = Some(Vec::new());
+            (facts, BehaviourSources { parsed: None, read })
+        }
         None => {
             // Stamps of the sources before they are read, so the background
             // snapshot store can skip its write if they change under the
@@ -460,7 +480,11 @@ pub(super) fn gameplay_tables(
             if let Some(stamps_before) = &stamps_before {
                 facts.store_snapshot(root, assets.registry, stamps_before);
             }
-            (facts, Some((behaviour_json, gameplay_projection)))
+            let sources = BehaviourSources {
+                parsed: Some((behaviour_json, gameplay_projection)),
+                read: stamps_before,
+            };
+            (facts, sources)
         }
     };
     drop(facts_step);
@@ -1042,7 +1066,7 @@ pub(super) fn load_resources_with_source(
                     conditions,
                     &resources,
                     &assets,
-                    behaviour_sources.as_ref(),
+                    &behaviour_sources,
                     entity_models.as_deref(),
                     item_defaults.as_ref(),
                     visibility,
@@ -1077,7 +1101,7 @@ pub(super) fn load_resources_with_source(
             conditions,
             &resources,
             &assets,
-            behaviour_sources.as_ref(),
+            &behaviour_sources,
             entity_models.as_deref(),
             item_defaults.as_ref(),
             visibility,

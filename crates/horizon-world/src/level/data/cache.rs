@@ -14,7 +14,7 @@
 //! them any more, and a forgotten bump would silently reuse a stale snapshot.
 use super::*;
 use crate::registry::snapshot as registry_snapshot;
-use horizon_threads::file_change::{FileChange, file_change};
+use horizon_threads::file_change::{self, FileChange, file_change};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -217,10 +217,11 @@ fn keyed_fingerprint(
 
 /// The source files a snapshot is resolved from, as their paths, lengths,
 /// modification times and, where the file system keeps them, their change
-/// times and numbers ([`file_change`]): cheap to take (metadata only, no hashing), so a caller
+/// times and numbers ([`file_change()`]): cheap to take (metadata only, no hashing), so a caller
 /// that loads its tables from those sources can stamp them first and a
 /// background store can skip its write if they changed while it loaded.
-pub type SourceStamps = Vec<(PathBuf, u64, Option<SystemTime>, Option<FileChange>)>;
+pub type SourceStamps = Vec<SourceStamp>;
+type SourceStamp = (PathBuf, u64, Option<SystemTime>, Option<FileChange>);
 /// Source stamps, the hash of their contents, and whether this process computed
 /// it (an earlier one did otherwise: [`kept_digests`]).
 type Sources = (SourceStamps, [u8; 32], bool);
@@ -275,23 +276,28 @@ pub(super) fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
 fn path_stamps(paths: &[PathBuf]) -> io::Result<SourceStamps> {
     paths
         .iter()
-        .map(|path| {
-            let meta = fs::metadata(path)?;
-            Ok((
-                path.clone(),
-                meta.len(),
-                meta.modified().ok(),
-                file_change(path),
-            ))
-        })
+        .map(|path| stamp(path, &file_change::open(path)?))
         .collect()
+}
+
+/// The stamp of `file`, opened from `path`.
+fn stamp(path: &Path, file: &fs::File) -> io::Result<SourceStamp> {
+    let meta = file.metadata()?;
+    Ok((
+        path.to_owned(),
+        meta.len(),
+        meta.modified().ok(),
+        file_change(file),
+    ))
 }
 
 /// `paths` as the hash of their names (relative to `root`), lengths and
 /// contents. Digests already computed are kept by the files'
 /// [`SourceStamps`], by this process in [`SOURCES`] and by earlier ones in
 /// the cache folder ([`kept_digests`], only for [`KeyUse::Find`]): a file that
-/// changed is read again.
+/// changed is read again. A digest is only kept under the stamps of the very
+/// files it was read from, and is an error for [`KeyUse::Store`] otherwise:
+/// a folder link may lead elsewhere while they are opened.
 fn paths_digest(root: &Path, paths: &[PathBuf], key_use: KeyUse) -> io::Result<[u8; 32]> {
     paths_digest_in(DIR.get().map(PathBuf::as_path), root, paths, key_use)
 }
@@ -323,13 +329,19 @@ fn paths_digest_in(
         Some(digest) => digest,
         None => {
             let mut hasher = Sha256::new();
-            for path in paths {
-                hash_file(&mut hasher, root, path)?;
+            let mut as_stamped = true;
+            for (path, stamp) in paths.iter().zip(&stamps) {
+                as_stamped &= hash_file(&mut hasher, root, path)? == *stamp;
             }
             let digest = hasher.finalize().into();
+            if !as_stamped {
+                return match key_use {
+                    KeyUse::Find => Ok(digest),
+                    KeyUse::Store => Err(invalid("sources changed while they were hashed")),
+                };
+            }
             if let Some((dir, sources)) = kept
                 && kept_digests::settled(&stamps, started)
-                && path_stamps(paths).is_ok_and(|now| now == stamps)
             {
                 let _ = kept_digests::put(dir, sources, digest);
             }
@@ -348,8 +360,12 @@ fn paths_digest_in(
 fn now() -> SystemTime {
     SystemTime::now()
 }
+#[cfg(not(test))]
+fn open_source(path: &Path) -> io::Result<fs::File> {
+    fs::File::open(path)
+}
 #[cfg(test)]
-use tests::now;
+use tests::{now, open_source};
 
 /// [`paths_digest`]'s answers from earlier starts, in the cache folder. Every
 /// start used to read and hash the 85 MB of block sources again only to learn
@@ -460,7 +476,8 @@ fn hash_str(hasher: &mut Sha256, text: &str) {
     hasher.update(text.as_bytes());
 }
 
-fn hash_file(hasher: &mut Sha256, root: &Path, path: &Path) -> io::Result<()> {
+/// The stamp of the file that was read, taken once it was.
+fn hash_file(hasher: &mut Sha256, root: &Path, path: &Path) -> io::Result<SourceStamp> {
     let relative = path
         .strip_prefix(root)
         .map_err(|e| invalid(e.to_string()))?;
@@ -472,10 +489,12 @@ fn hash_file(hasher: &mut Sha256, root: &Path, path: &Path) -> io::Result<()> {
             .collect::<Vec<_>>()
             .join("/"),
     );
-    let bytes = fs::read(path)?;
+    let mut file = open_source(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(hash_contents(&bytes));
-    Ok(())
+    stamp(path, &file)
 }
 
 /// A content hash's piece: files bigger than this hash piece by piece across
@@ -1180,11 +1199,19 @@ fn load_from(dir: &Path, registry: &BlockRegistry, root: &Path) -> Option<Behavi
     snapshot.restore(registry).ok()
 }
 
-/// The stamps of the sources of a load about to start, for [`store`]. `None`
-/// without a cache folder, where nothing is stored.
-pub(super) fn stamps_before_load(root: &Path) -> Option<SourceStamps> {
+/// The stamps of the sources of a load about to start, for [`store`], when
+/// those its caller has already `read` are still as they were stamped before
+/// that. `None` otherwise, and without a cache folder, where nothing is stored.
+pub(super) fn stamps_before_load(root: &Path, read: &SourceStamps) -> Option<SourceStamps> {
     DIR.get()?;
-    path_stamps(&source_paths(root).ok()?).ok()
+    stamps_still_as_read(root, read)
+}
+
+fn stamps_still_as_read(root: &Path, read: &SourceStamps) -> Option<SourceStamps> {
+    let stamps = path_stamps(&source_paths(root).ok()?).ok()?;
+    read.iter()
+        .all(|one| stamps.contains(one))
+        .then_some(stamps)
 }
 
 /// Keep `behaviours`, unless a source changed since `before`, taken before
@@ -1333,6 +1360,11 @@ pub mod shared {
     /// key would describe sources other than the ones its facts came from.
     pub fn source_stamps(root: &Path) -> io::Result<SourceStamps> {
         path_stamps(&source_paths(root)?)
+    }
+
+    /// The one of [`source_stamps`] a collision table is read from.
+    pub fn collision_stamps(root: &Path) -> io::Result<SourceStamps> {
+        path_stamps(&[root.join("cached-collision.nbt")])
     }
 
     /// The decompressed payload of `dir/file_name` when it is a
