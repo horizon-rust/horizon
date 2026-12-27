@@ -94,6 +94,9 @@ pub fn upgrade_pack_with_config(
     }
 
     let (mut out, mut report) = upgrade_pack_level(&root, config);
+    for issue in overlay_format_issues(files) {
+        report.unknown(issue);
+    }
     for (directory, files) in overlays {
         let (upgraded, nested) = upgrade_pack_with_config(&files, config);
         merge_report(&mut report, &directory, nested);
@@ -202,6 +205,74 @@ fn overlay_directories(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
         .filter(|directory| is_inside(Path::new(directory)))
         .map(str::to_owned)
         .collect()
+}
+
+fn overlay_format_issues(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    let Some(meta) = files
+        .get("pack.mcmeta")
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let Some(entries) = meta
+        .get("overlays")
+        .and_then(|section| section.get("entries"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let target = (PACK_FORMAT as i64, 0);
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let directory = entry.get("directory")?.as_str()?;
+            match overlay_format_range(entry) {
+                Some((min, max)) if min <= target && target <= max => None,
+                Some(_) => Some(format!(
+                    "format overlay {directory:?} does not include target data pack format {PACK_FORMAT}"
+                )),
+                None => Some(format!(
+                    "format overlay {directory:?} has no readable range for target data pack format {PACK_FORMAT}"
+                )),
+            }
+        })
+        .collect()
+}
+
+fn overlay_format_range(entry: &Value) -> Option<((i64, i64), (i64, i64))> {
+    match (entry.get("min_format"), entry.get("max_format")) {
+        (Some(min), Some(max)) => Some((overlay_format(min)?, overlay_format(max)?)),
+        (Some(_), None) | (None, Some(_)) => None,
+        (None, None) => legacy_overlay_format_range(entry.get("formats")?),
+    }
+}
+
+fn overlay_format(value: &Value) -> Option<(i64, i64)> {
+    if let Some(major) = value.as_i64() {
+        return Some((major, 0));
+    }
+    let parts = value.as_array()?;
+    Some((
+        parts.first()?.as_i64()?,
+        parts.get(1).and_then(Value::as_i64).unwrap_or(0),
+    ))
+}
+
+fn legacy_overlay_format_range(value: &Value) -> Option<((i64, i64), (i64, i64))> {
+    let (min, max) = if let Some(format) = value.as_i64() {
+        (format, format)
+    } else if let Some(range) = value.as_array() {
+        let min = range.first()?.as_i64()?;
+        let max = range.get(1).and_then(Value::as_i64).unwrap_or(min);
+        (min, max)
+    } else {
+        let range = value.as_object()?;
+        (
+            range.get("min_inclusive")?.as_i64()?,
+            range.get("max_inclusive")?.as_i64()?,
+        )
+    };
+    Some(((min, 0), (max, 0)))
 }
 
 fn merge_report(report: &mut Report, prefix: &str, nested: Report) {
@@ -1069,6 +1140,39 @@ mod tests {
             "max": {"type": "minecraft:reciprocal", "input": -96}})
         );
         assert!(report.unknown.is_empty(), "{:?}", report.unknown);
+    }
+
+    #[test]
+    fn reports_overlay_whose_format_range_excludes_upgrade_target() {
+        let files = BTreeMap::from([
+            (
+                "pack.mcmeta".to_owned(),
+                br#"{"pack":{"pack_format":48},"overlays":{"entries":[{"directory":"legacy","formats":[48,48]}]}}"#.to_vec(),
+            ),
+            (
+                "legacy/pack.mcmeta".to_owned(),
+                br#"{"pack":{"pack_format":48}}"#.to_vec(),
+            ),
+            (
+                "legacy/data/tectonic/worldgen/density_function/configured.json".to_owned(),
+                serde_json::to_vec(&json!({"type": "tectonic:config_constant", "key": "min_y"}))
+                    .unwrap(),
+            ),
+        ]);
+        let (out, report) = upgrade_pack_with_config(&files, None);
+        let meta: Value = serde_json::from_slice(&out["pack.mcmeta"]).unwrap();
+        assert_eq!(meta["overlays"]["entries"][0]["formats"], json!([48, 48]));
+        assert_eq!(
+            report
+                .unknown
+                .get("format overlay \"legacy\" does not include target data pack format 121"),
+            Some(&1)
+        );
+        let density: Value = serde_json::from_slice(
+            &out["legacy/data/tectonic/worldgen/density_function/configured.json"],
+        )
+        .unwrap();
+        assert_eq!(density, json!(-64));
     }
 
     #[test]
