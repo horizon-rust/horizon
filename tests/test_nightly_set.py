@@ -45,15 +45,31 @@ def run(state, text, login="kacpherek", *prs):
 class CommandTests(unittest.TestCase):
     """command(), as nightly-command.yml runs it: the comment in the environment, the answer posted back."""
 
-    def run_command(self, body, author=ns.OWNER):
+    def run_command(self, body, author=ns.OWNER, state=None, prs=(), builds=(), dispatch=None):
+        """`state` is what the branch holds, changed in place by a push."""
         answers = []
+        state = {"prs": [], "blocked": []} if state is None else state
+
+        def write(new, *_):
+            state.clear()
+            state.update(new)
+            return "sha"
+
         env = {"GITHUB_REPOSITORY": "horizon-rust/horizon", "ISSUE": "1", "AUTHOR": author,
                "AUTHOR_ID": str(IDS.get(author.lower(), 9999)), "BODY": body, "COMMENT_URL": "", "GH_TOKEN": "token"}
         with patched_environment(env), \
-                mock.patch.object(ns, "load_state", return_value=({"prs": [], "blocked": []}, "", None)), \
-                mock.patch.object(ns, "lookup", return_value=lookup()), \
+                mock.patch.object(ns, "load_state", lambda *_: (json.loads(json.dumps(state)), "", None)), \
+                mock.patch.object(ns, "write_state", write), \
+                mock.patch.object(ns, "push", return_value=True), \
+                mock.patch.object(ns, "builds_today", return_value=list(builds)), \
+                mock.patch.object(ns, "dispatch", dispatch or (lambda *_: "https://run")), \
+                mock.patch.object(ns, "lookup", return_value=lookup(*prs)), \
                 mock.patch.object(ns, "answer", lambda repo, issue, text: answers.append(text)):
-            ns.command()
+            try:
+                ns.command()
+            except SystemExit as stopped:
+                self.assertEqual(stopped.code, 1)
+                answers.append("failed")
         return answers
 
     def test_status_reaches_an_answer(self):
@@ -62,6 +78,35 @@ class CommandTests(unittest.TestCase):
         answers = self.run_command("/nightly status")
         self.assertEqual(len(answers), 1)
         self.assertEqual(answers, ["The set is empty: the Nightly is main alone."])
+
+    def test_dry_runs_count_toward_the_days_cap(self):
+        state = {"prs": [], "blocked": [], "dry_runs": ["2026-10-01T00:00:00+00:00"]}
+        builds = [f"nightly/build-today-{n}" for n in range(ns.MAX_BUILDS_PER_DAY - 2)]
+        for _ in range(2):
+            self.assertIn("Building: ", self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)],
+                                                         builds=builds)[0])
+        self.assertEqual((state["prs"], len(state["dry_runs"])), ([], 2))  # the set stays, yesterday's are gone
+        for text in ("/nightly dry-run 1", "/nightly add 1"):
+            answer, = self.run_command(text, state=state, prs=[pr(1)], builds=builds)
+            self.assertIn(f"{ns.MAX_BUILDS_PER_DAY} Nightly builds today already", answer)
+        self.assertEqual((state["prs"], len(state["dry_runs"])), ([], 2))
+        self.assertEqual(len(self.run_command("/nightly status", state=state, builds=builds)), 1)
+
+    def test_a_build_that_does_not_start_is_answered_with_what_starts_it(self):
+        def dispatch(*_):
+            raise RuntimeError("gh workflow run: HTTP 502 @everyone")
+
+        state = {"prs": [ns.entry(pr(1), "a", NOW), ns.entry(pr(2), "a", NOW)], "blocked": []}
+        answer, failed = self.run_command("/nightly remove 1", state=state, dispatch=dispatch)
+        self.assertEqual([e["number"] for e in state["prs"]], [2])
+        self.assertIn("The build didn't start", answer)
+        self.assertIn("`/nightly 2` starts its build", answer)
+        self.assertNotIn("@everyone", answer)
+        self.assertEqual(failed, "failed")  # and the workflow's run is red
+        answer, _ = self.run_command("/nightly remove 2", state=state, dispatch=dispatch)
+        self.assertIn("`/nightly clear` starts its build", answer)
+        answer, _ = self.run_command("/nightly dry-run 1", state=state, prs=[pr(1)], dispatch=dispatch)
+        self.assertIn("`/nightly dry-run 1` tries again", answer)
 
 
 class NoReviewNeededTests(unittest.TestCase):

@@ -365,6 +365,13 @@ def apply(state: dict, cmd: Command, actor: Actor, now: str, lookup: Callable[[i
     return Result(st, describe(st["prs"]), True)
 
 
+def count_dry_run(state: dict, now: str) -> dict:
+    """`state` with one more dry run today. A dry run's branch is deleted when it ends, so only this counts it."""
+    st = copy.deepcopy(state)
+    st["dry_runs"] = [at for at in st.get("dry_runs", []) if at[:10] == now[:10]] + [now]
+    return st
+
+
 def log_command(state: dict, cmd: Command, login: str, now: str, issue: str, url: str) -> dict:
     st = copy.deepcopy(state)
     st["log"] = (st.get("log", []) + [{"at": now, "by": login, "command": cmd.text(), "issue": issue,
@@ -652,17 +659,21 @@ def command() -> None:
         authorize(actor, reviewers)
         patterns = guarded_patterns(Path(CODEOWNERS).read_text() if Path(CODEOWNERS).exists() else "")
         if cmd.verb != "status":
-            today = now[:10]
-            done = builds_today(today)
-            if len(done) >= MAX_BUILDS_PER_DAY:
-                raise Refused(f"{len(done)} Nightly builds today already, the most a day takes: the next scheduled "
-                              "one (20:17 UTC) builds the set.")
+            done = len(builds_today(now[:10]))
         results: list[Result] = []
 
         def change(state: dict, builds: str):
+            if cmd.verb != "status":
+                # Counted on the state being changed, so two dry runs asked for at once both count.
+                total = done + sum(at[:10] == now[:10] for at in state.get("dry_runs", []))
+                if total >= MAX_BUILDS_PER_DAY:
+                    raise Refused(f"{total} Nightly builds today already, dry runs included, the most a day takes: "
+                                  "the next scheduled one (20:17 UTC) builds the set.")
             result = apply(state, cmd, actor, now, lookup(repo), patterns)
             results.append(result)
-            if result.state is state:  # status, dry run: nothing to save
+            if result.dry_run is not None:  # the set stays, the run counts
+                return count_dry_run(state, now), builds, f"{cmd.text()} by {login}"
+            if result.state is state:  # status: nothing to save
                 return None
             return log_command(result.state, cmd, login, now, issue, url), builds, f"{cmd.text()} by {login}"
 
@@ -673,7 +684,16 @@ def command() -> None:
         return
     text = result.answer
     if result.build:
-        run = dispatch(repo, issue, f"{issue}-{int(time.time())}", result.dry_run)
+        try:
+            run = dispatch(repo, issue, f"{issue}-{int(time.time())}", result.dry_run)
+        except RuntimeError as e:
+            # The set is saved already, so asking for the same change again can be refused: say what starts it.
+            numbers = " ".join(str(entry["number"]) for entry in result.state.get("prs", []))
+            retry = (f"`{cmd.text()}` tries again." if result.dry_run is not None else
+                     f"The set is saved: `/nightly {numbers or 'clear'}` starts its build, or the next scheduled "
+                     "one (20:17 UTC) does.")
+            answer(repo, issue, f"{text}\n\nThe build didn't start ({plain(str(e))}). {retry}")
+            raise SystemExit(1) from e
         text += f"\n\nBuilding: {run}. I'll answer here when it's {'done' if result.dry_run else 'published'}."
     answer(repo, issue, text)
 
