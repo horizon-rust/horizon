@@ -1,0 +1,4 @@
+horizon-client game::autosave::tests::blocked_mod_attachments_still_save_parked_levels_players_and_metadata lib daily resources
+horizon-client game::autosave::tests::failed_mod_attachments_do_not_announce_a_saved_level lib daily resources
+horizon-client game::autosave::tests::pending_save_retries_mod_attachments_after_storage_recovers lib daily resources
+horizon-client game::levels::tests::failed_mod_attachments_keep_an_idle_level_open_for_retry lib daily resources

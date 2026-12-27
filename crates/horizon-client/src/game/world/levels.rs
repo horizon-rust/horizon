@@ -3779,6 +3779,24 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn failed_mod_attachments_keep_an_idle_level_open_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::game::visibility_unwind_tests::with_save_game(dir.path(), |game| {
+            game.enter_level(Dim::Nether).unwrap();
+            let path = game.save.root.join("data/horizon/attachments.dat");
+            std::fs::create_dir_all(&path).unwrap();
+            game.enter_level(Dim::Overworld).unwrap();
+            game.begin_closing_parked_level(Dim::Nether).unwrap();
+            assert_eq!(game.dim, Dim::Overworld);
+            assert!(!game.levels.parked[&Dim::Nether].closing);
+            std::fs::remove_dir(&path).unwrap();
+            game.begin_closing_parked_level(Dim::Nether).unwrap();
+            assert!(game.levels.parked[&Dim::Nether].closing);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn rejected_terrain_keeps_the_level_parked_until_repaired() {
         use horizon_core::nbt::Tag;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());

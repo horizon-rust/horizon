@@ -586,6 +586,90 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn pending_save_retries_mod_attachments_after_storage_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        visibility_unwind_tests::with_save_game(dir.path(), |game| {
+            let path = game.save.root.join("data/horizon/attachments.dat");
+            let blocker = path.with_extension("dat_new");
+            std::fs::create_dir_all(&blocker).unwrap();
+            std::fs::write(&path, b"old").unwrap();
+            let (reply, _rx) = std::sync::mpsc::channel();
+            game.begin_control_save(false, reply).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while game.poll_closing_save().is_ok() {
+                assert!(game.pending_save.is_some() && Instant::now() < deadline);
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), b"old");
+            assert!(game.pending_save.is_some());
+            std::fs::remove_dir(blocker).unwrap();
+            while game.pending_save.is_some() {
+                assert!(Instant::now() < deadline);
+                game.poll_closing_save().unwrap();
+            }
+            assert!(horizon_client::save::read_saved_dat(&path).is_some());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn blocked_mod_attachments_still_save_parked_levels_players_and_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        visibility_unwind_tests::with_save_game(root, |game| {
+            let path = game.save.root.join("data/horizon/attachments.dat");
+            std::fs::create_dir_all(&path).unwrap();
+            game.world.attachments = game.save.load_attachments();
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::write(&path, b"unreadable").unwrap();
+
+            game.enter_level(Dim::Nether).unwrap();
+            let parked = game.save.root.join("data/horizon/attachments.dat");
+            std::fs::create_dir_all(parked.parent().unwrap()).unwrap();
+            std::fs::write(&parked, b"old").unwrap();
+            game.enter_level(Dim::Overworld).unwrap();
+            game.level.name = "partial save".into();
+            let error = game
+                .save_game_for_shutdown_if_storage_healthy()
+                .unwrap_err();
+            assert!(error.to_string().contains("attachments"), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"unreadable");
+            assert!(horizon_client::save::read_saved_dat(&parked).is_some());
+            assert!(horizon_client::lan::playerdata::path(root, 12).is_file());
+            assert_eq!(
+                horizon_client::save::Level::read(root).unwrap().name,
+                "partial save"
+            );
+            assert!(!game.save_game_if_storage_healthy(true).unwrap());
+            assert_eq!(std::fs::read(&path).unwrap(), b"unreadable");
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn failed_mod_attachments_do_not_announce_a_saved_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        visibility_unwind_tests::with_save_game(dir.path(), |game| {
+            let path = game.save.root.join("data/horizon/attachments.dat");
+            std::fs::create_dir_all(&path).unwrap();
+            let mods: Mods = vec![ModEntry::new(
+                "save-order-probe",
+                Box::new(SaveOrderProbe {
+                    events: events.clone(),
+                    marker_path: dir.path().join("mod_before_save.txt"),
+                }),
+            )]
+            .into();
+            mod_platform::testing::with_mods(mods, || {
+                mod_api::__private::mark_game_thread();
+                game.save_game().unwrap_err();
+                assert_eq!(*events.lock().unwrap(), ["world_save_start:true"]);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn world_save_start_precedes_level_save_and_world_saved() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
