@@ -18,8 +18,9 @@ const MAP_HEADER: usize = 8 + 4 + 8 + 4;
 /// Maximum serialized byte length accepted for a persisted registry map file.
 pub const MAX_MAP_BYTES: usize = 64 * 1024 * 1024;
 /// Most entries a persisted map may declare. A byte of the file can stand for an entry that takes 16 in memory, so
-/// the file's size alone does not bound them. Biome IDs are 16-bit; the block limits are over a hundred times vanilla's.
-const MAX_NAMES: usize = 1 << 16;
+/// the file's size alone does not bound them. The block limits are over a hundred times vanilla's. Names are vanilla's
+/// fluids with a source and a flowing one for each 16-bit `ModFluid` ID, or biomes, whose IDs are 16-bit.
+const MAX_NAMES: usize = FluidKind::ALL.len() + 2 * (1 << 16);
 const MAX_BLOCK_STRINGS: usize = 1 << 20;
 const MAX_BLOCK_STATES: usize = 1 << 22;
 const MAX_BLOCK_PROPERTIES: usize = 1 << 24;
@@ -241,24 +242,21 @@ impl BlockMap {
 }
 
 /// The memory `strings` take, slots and text.
-fn strings_bytes(strings: &[Box<str>]) -> usize {
-    strings
-        .iter()
-        .map(|text| size_of::<Box<str>>() + text.len())
-        .sum()
+#[expect(clippy::ptr_arg, reason = "its spare room counts")]
+fn strings_bytes(strings: &Vec<Box<str>>) -> usize {
+    let text: usize = strings.iter().map(|text| text.len()).sum();
+    strings.capacity() * size_of::<Box<str>>() + text
 }
 
 impl BlockRemap {
     /// About how much memory this takes.
     pub(crate) fn bytes(&self) -> usize {
         let source = &self.source;
-        size_of_val(&*self.states)
-            + size_of_val(&*self.blocks)
-            + size_of_val(&*source.names)
-            + size_of_val(&*source.starts)
-            // These two grew as they were read: their spare room counts too.
+        // A vector's spare room counts too.
+        (self.states.capacity() + self.blocks.capacity()) * size_of::<Option<u32>>()
+            + (source.names.capacity() + source.starts.capacity() + source.block_names.capacity())
+                * size_of::<u32>()
             + source.properties.capacity() * size_of::<(u32, u32)>()
-            + source.block_names.capacity() * size_of::<u32>()
             + strings_bytes(&source.strings)
     }
 
@@ -386,7 +384,7 @@ impl NameMap {
 impl NameRemap {
     /// About how much memory this takes.
     pub(crate) fn bytes(&self) -> usize {
-        size_of_val(&*self.ids) + strings_bytes(&self.source.names)
+        self.ids.capacity() * size_of::<Option<u32>>() + strings_bytes(&self.source.names)
     }
 
     pub(crate) fn old_count(&self) -> usize {
@@ -759,6 +757,31 @@ mod tests {
         rows.resize(2 + 2 * count, 0);
         let states = map(BLOCK_MAP_MAGIC, &[count as u32, 1], &rows);
         refused(BlockMap::decode(&states).map(drop), "state count");
+    }
+
+    #[test]
+    fn a_fluid_table_past_65536_names_is_read_back() {
+        let rules = ModFluidRules {
+            tick_delay: 5,
+            drop_off: 1,
+            slope_find_distance: 4,
+            converts_to_source: false,
+        };
+        let fluids: Vec<&'static ModFluidType> = (0..1 << 15)
+            .map(|i| {
+                &*Box::leak(Box::new(ModFluidType {
+                    id: format!("test:f{i}"),
+                    flowing_id: format!("test:flowing_f{i}"),
+                    bucket: None,
+                    rules,
+                }))
+            })
+            .collect();
+        let names: Vec<_> = fluid_names(&fluids).collect();
+        assert!(names.len() > 1 << 16);
+        let body = encode_name_body(&names);
+        let read = NameMap::decode(&wrap_map(NAME_MAP_MAGIC, xxh3_64(&body), &body)).unwrap();
+        assert!(read.names().iter().map(|name| &**name).eq(names));
     }
 
     #[test]

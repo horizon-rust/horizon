@@ -110,15 +110,17 @@ impl RegistryStore {
         prefix: &str,
         hash: u64,
         bytes: &[u8],
-        verify_existing: impl FnOnce(&[u8]) -> io::Result<()>,
+        verify: impl FnOnce(&[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         let name = map_file_name(prefix, hash);
         let target = self.root.join(&name);
         if let Some(existing) = self.read_file(&target)? {
-            verify_existing(&existing)?;
+            verify(&existing)?;
             self.vfs.sync_existing_file_names(&self.root)?;
             return Ok(());
         }
+        // A map the reader refuses would leave every chunk saved with it unreadable.
+        verify(bytes)?;
         self.vfs.create_dir_all_durable(&self.root)?;
         let temporary = self.root.join(format!(".{name}.tmp"));
         match self.vfs.remove(&temporary) {
@@ -212,4 +214,26 @@ fn check_hash(actual: u64, expected: u64, what: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_chunk_store::vfs::{RealVfs, SyncMode};
+
+    #[test]
+    fn a_map_its_reader_refuses_is_not_written() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RegistryStore::new(Arc::new(RealVfs::new(SyncMode::Full)), root.path(), false);
+        let refuse = |_: &[u8]| Err(io::Error::other("too many entries"));
+        let error = store.persist_map(FLUIDS_PREFIX, 1, b"map", refuse);
+        assert_eq!(error.unwrap_err().to_string(), "too many entries");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        let same = |bytes: &[u8]| {
+            assert_eq!(bytes, b"map");
+            Ok(())
+        };
+        store.persist_map(FLUIDS_PREFIX, 1, b"map", same).unwrap();
+        assert!(store.map_path(FLUIDS_PREFIX, 1).exists());
+    }
 }
