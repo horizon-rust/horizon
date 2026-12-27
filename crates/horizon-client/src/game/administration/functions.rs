@@ -1084,6 +1084,8 @@ impl Game<'_> {
         let (overrides, _) = horizon_client::datapack::worldgen_overrides(&enabled, |_| true);
         for (bundle, registry) in [
             ("biomes", "minecraft:worldgen/biome"),
+            ("features", "minecraft:worldgen/feature"),
+            ("placed_features", "minecraft:worldgen/placed_feature"),
             ("structures", "minecraft:worldgen/structure"),
             ("structure_sets", "minecraft:worldgen/structure_set"),
             ("template_pools", "minecraft:worldgen/template_pool"),
@@ -1102,6 +1104,16 @@ impl Game<'_> {
             .entry("minecraft:worldgen/biome".to_owned())
             .or_default();
         for (id, _, _) in overrides.tags("biome_tags") {
+            if !entry.tags.contains(&id.to_owned()) {
+                entry.tags.push(id.to_owned());
+            }
+        }
+        entry.tags.sort();
+        let entry = reg
+            .by_registry
+            .entry("minecraft:worldgen/feature".to_owned())
+            .or_default();
+        for (id, _, _) in overrides.tags("feature_tags") {
             if !entry.tags.contains(&id.to_owned()) {
                 entry.tags.push(id.to_owned());
             }
