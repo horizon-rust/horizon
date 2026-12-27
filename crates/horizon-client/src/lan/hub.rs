@@ -524,6 +524,9 @@ pub struct Hub {
     refreshing: Vec<(u128, u64)>,
     /// The type every client is shown an entity as (`entity_set_disguise`), by the entity's UUID.
     disguises: crate::fast_hash::FxHashMap<u128, Arc<str>>,
+    /// Every entity a mod has disguised, cleared since or not: the movement excuse can't tell
+    /// what each client has of one.
+    pub was_disguised: crate::fast_hash::FxHashSet<u128>,
     /// Entities whose disguise changed: their clients are sent them again.
     disguise_dirty: Vec<(u128, u64)>,
     pub lan: Lan,
@@ -1500,6 +1503,7 @@ impl Hub {
             node_hidden: std::collections::HashMap::new(),
             refreshing: Vec::new(),
             disguises: Default::default(),
+            was_disguised: Default::default(),
             disguise_dirty: Vec::new(),
             teams: Vec::new(),
             nicknames: std::collections::HashMap::new(),

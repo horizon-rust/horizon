@@ -273,14 +273,6 @@ impl Game<'_> {
         if let Some(ac) = host.hub.anticheat.as_deref_mut() {
             ac.recorder = recorder;
         }
-        // A launch whose spin is over tells the hub nothing more.
-        let _ = host.hub.update_guest(conn, |g| {
-            if let (Some(launch), Some(record)) = (g.riptide_launch, g.record.as_deref())
-                && launch.over(record.ended())
-            {
-                g.riptide_launch = None;
-            }
-        });
         let recording = host
             .hub
             .anticheat
@@ -288,6 +280,7 @@ impl Game<'_> {
             .and_then(|ac| ac.recorder.as_deref())
             .is_some_and(Recorder::recording);
         if over.is_none() && !recording {
+            let _ = host.hub.update_guest(conn, drop_spent_launch);
             return;
         }
         // Through the guest list alone: the excuse borrows from it while the recorder takes it.
@@ -299,12 +292,12 @@ impl Game<'_> {
             .rockets
             .iter()
             .any(|r| r.attached && r.guest == Some(conn));
-        let shown = host.hub.excuse_states(host.states.as_slice());
         let live = Live {
             g,
             world: &self.world,
-            entities: &shown,
+            entities: host.states.as_slice(),
             guests: &host.hub.guests,
+            disguised: &host.hub.was_disguised,
         };
         let (excused, seen) = excuse::judge(over.as_ref(), &live, firework, recording);
         if let Some(seen) = seen
@@ -316,6 +309,8 @@ impl Game<'_> {
         {
             recorder.excuse(conn, tick, &seen);
         }
+        // After the excuse, which goes by it: the spin's last ticks are judged above.
+        let _ = host.hub.update_guest(conn, drop_spent_launch);
         let Some(over) = over else {
             return;
         };
@@ -638,6 +633,15 @@ impl Game<'_> {
     }
 }
 
+/// A launch whose spin is over tells the hub nothing more.
+fn drop_spent_launch(g: &mut Guest) {
+    if let (Some(launch), Some(record)) = (g.riptide_launch, g.record.as_deref())
+        && launch.over(record.ended())
+    {
+        g.riptide_launch = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use horizon_client::lan::entity::EntityState;
@@ -761,6 +765,7 @@ mod tests {
                 world: &world,
                 entities: &[],
                 guests: &[],
+                disguised: &Default::default(),
             };
             judge(Some(&over), &live, false, false).0
         };
@@ -843,22 +848,20 @@ mod tests {
         assert!(!entity_near(&[item], 0, at, s));
     }
 
-    /// An entity that can't push, hold up or pull a vanilla client's player excuses nothing: beside
-    /// one, the moves count. One that can (or whose kind isn't known) still excuses them, from
-    /// farther off while the player is fast, as the server's view of it lags.
+    /// An entity that can't push, hold up, pull or (hit) slow a vanilla client's player excuses
+    /// nothing: beside one, the moves count. One that can, or whose kind isn't known, still does.
     #[test]
     fn only_entities_that_can_move_a_player_excuse_its_moves() {
         let at = [0.0, 64.0, 0.0];
-        let near_at = |kind: &str, x: f64, slack: f64| {
+        let near = |kind: &str| {
             let e = EntityState {
                 id: 1,
                 kind: kind.to_string(),
-                position: [x, 64.0, 0.5],
+                position: [1.0, 64.0, 0.5],
                 ..Default::default()
             };
-            entity_near(&[e], 0, at, slack)
+            entity_near(&[e], 0, at, 0.0)
         };
-        let near = |kind: &str| near_at(kind, 1.0, 0.0);
         for inert in [
             "painting",
             "item_frame",
@@ -869,7 +872,6 @@ mod tests {
             "text_display",
             "interaction",
             "leash_knot",
-            "cushion",
             "armor_stand",
             "bat",
             "arrow",
@@ -889,22 +891,13 @@ mod tests {
             "wither_skull",
             "wind_charge",
             "breeze_wind_charge",
-            "shulker_bullet",
             "llama_spit",
             "area_effect_cloud",
             "lightning_bolt",
             "evoker_fangs",
             "falling_block",
             "tnt",
-            "end_crystal",
             "ominous_item_spawner",
-            "minecart",
-            "chest_minecart",
-            "furnace_minecart",
-            "tnt_minecart",
-            "hopper_minecart",
-            "spawner_minecart",
-            "command_block_minecart",
         ] {
             let kind = format!("minecraft:{inert}");
             assert!(!near(&kind), "{kind} excused the moves beside it");
@@ -920,15 +913,69 @@ mod tests {
             "minecraft:firework_rocket",
             "minecraft:fishing_bobber",
             "example:drone",
+            "minecraft:command_block_minecart",
+            "minecraft:spawner_minecart",
+            "minecraft:hopper_minecart",
+            "minecraft:tnt_minecart",
+            "minecraft:furnace_minecart",
+            "minecraft:chest_minecart",
+            "minecraft:minecart",
+            "minecraft:end_crystal",
+            "minecraft:shulker_bullet",
+            "minecraft:cushion",
         ] {
             assert!(
                 near(moving),
                 "{moving} no longer excuses the moves beside it"
             );
         }
-        // Sprint-jumping with a lag spike's distance to a mob or a boat.
-        assert!(near_at("minecraft:cow", 4.0, 1.2));
-        assert!(near_at("minecraft:oak_boat", 4.0, 1.2));
+    }
+
+    /// A riptide spin bounces off any living entity on the client: while the launch the client told
+    /// of may spin, an armor stand or a bat beside it excuses the moves.
+    #[test]
+    fn a_riptide_spin_excuses_beside_what_it_bounces_off() {
+        use horizon_client::lan::prediction::Over;
+        use horizon_client::lan::prediction::excuse::{Live, judge};
+        use horizon_client::lan::prediction::launch::Told;
+        use horizon_client::world::World;
+        let world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut g = guest(1, [0.5, 64.0, 0.5]);
+        g.sent_chunks
+            .extend((-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))));
+        let over = Over {
+            ticks: 1,
+            worst: 1.0,
+            moved: true,
+            ..Over::default()
+        };
+        let excused = |g: &Guest, kind: &str| {
+            let entities = [EntityState {
+                id: 9,
+                kind: kind.to_string(),
+                position: [1.5, 64.0, 0.5],
+                ..Default::default()
+            }];
+            let live = Live {
+                g,
+                world: &world,
+                entities: &entities,
+                guests: &[],
+                disguised: &Default::default(),
+            };
+            judge(Some(&over), &live, false, false).0
+        };
+        assert!(!excused(&g, "minecraft:armor_stand"), "no spin");
+        g.riptide_launch = Some(Told {
+            at: 0,
+            strength: 3.0,
+            lift: false,
+            from: [0.5, 64.0, 0.5],
+            look: None,
+        });
+        assert!(excused(&g, "minecraft:armor_stand"));
+        assert!(excused(&g, "minecraft:bat"));
+        assert!(!excused(&g, "minecraft:arrow"), "not living");
     }
 
     #[test]

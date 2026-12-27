@@ -3,8 +3,6 @@
 //! the changes that follow all agree.
 use super::Hub;
 use crate::lan::entity::EntityState;
-use crate::lan::prediction::excuse::can_move;
-use std::borrow::Cow;
 use std::sync::Arc;
 
 /// How many entity data entries every type shares (`Entity`'s own: flags, air, custom name and
@@ -60,6 +58,7 @@ impl Hub {
                     return false;
                 }
                 self.disguises.insert(uuid, Arc::from(kind));
+                self.was_disguised.insert(uuid);
                 true
             }
             None => self.disguises.remove(&uuid).is_some(),
@@ -96,19 +95,6 @@ impl Hub {
         states
             .filter_map(|e| Some(as_kind(e, self.disguises.get(&e.uuid)?)))
             .collect()
-    }
-
-    /// `states` as the movement excuse reads them: an entity that can't move a player
-    /// ([`can_move`]) goes by the type a mod shows it as, which is what the client has.
-    pub fn excuse_states<'a>(&self, states: &'a [EntityState]) -> Cow<'a, [EntityState]> {
-        if self.disguises.is_empty() {
-            return Cow::Borrowed(states);
-        }
-        let shown = states.iter().map(|e| match self.disguises.get(&e.uuid) {
-            Some(kind) if !can_move(&e.kind) => as_kind(e, kind),
-            _ => e.clone(),
-        });
-        Cow::Owned(shown.collect())
     }
 
     /// `states` with the disguises applied, for those a mod disguised.

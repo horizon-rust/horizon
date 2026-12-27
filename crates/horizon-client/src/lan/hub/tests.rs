@@ -5151,22 +5151,8 @@ fn a_disguise_is_marked_when_it_changes() {
     assert!(!hub.set_disguise(7, None));
     assert_eq!(hub.disguise_of(7), None);
     assert!(hub.disguised_states([&e].into_iter()).is_empty());
-}
-
-/// The movement excuse goes by what the client has: a stand shown as a shulker can hold a player
-/// up. A mob shown as something that can't still goes by its own type.
-#[test]
-fn a_disguise_never_takes_an_excuse_away() {
-    use crate::lan::entity::EntityState;
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut states = [EntityState::default(), EntityState::default()];
-    states[0].reset(1, 7, "minecraft:armor_stand");
-    states[1].reset(2, 8, "minecraft:zombie");
-    assert!(hub.set_disguise(7, Some("minecraft:shulker")));
-    assert!(hub.set_disguise(8, Some("minecraft:arrow")));
-    let shown = hub.excuse_states(&states);
-    assert_eq!(shown[0].kind, "minecraft:shulker");
-    assert_eq!(shown[1].kind, "minecraft:zombie");
+    // A client may not have seen it cleared: the movement excuse still counts the entity.
+    assert!(hub.was_disguised.contains(&7));
 }
 
 /// A mark whose entity is not in this dimension's pass stays for the dimension that has it.
