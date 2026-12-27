@@ -351,8 +351,13 @@ fn try_pool() -> Option<&'static rayon::ThreadPool> {
                     horizon_threads::behind_server();
                     // Windows runs a thread below normal only when none at normal wants the
                     // core, and a frame that shares a crowd ([`share_crowd`]) waits for its
-                    // helpers: there they stand level with the render thread.
-                    if cfg!(windows) && frame_threads() == CROWD_THREADS {
+                    // helpers: there they stand level with the render thread. A run that turns
+                    // the sharing off for a comparison keeps them as they were.
+                    if cfg!(windows)
+                        && frame_threads() == CROWD_THREADS
+                        && !crate::par::serial_frame()
+                        && forced().is_none()
+                    {
                         horizon_threads::unfavour_current();
                     }
                     horizon_threads::release_if_asked();
