@@ -17,15 +17,16 @@ harness's (vanilla's second push here is 0.01 higher than Horizon's, by the cobw
 """
 import re
 import sys
+import time
 
 try:
     from . import test_locator_bar_parity as locator
-    from .frozen_server_steps import force_load, step
-    from .test_dedicated_server_parity import Server, game_time
+    from .frozen_server_steps import step
+    from .test_dedicated_server_parity import Server
 except ImportError:
     import test_locator_bar_parity as locator
-    from frozen_server_steps import force_load, step
-    from test_dedicated_server_parity import Server, game_time
+    from frozen_server_steps import step
+    from test_dedicated_server_parity import Server
 
 NAME = 'projectile-piston-cobweb-parity'
 TICKS = 6
@@ -56,10 +57,13 @@ def run(label, command, world, build):
     try:
         server.wait_for(r'Done \(', timeout=600)
         server.console('tick freeze')
-        force_load(server, 31, 31)
+        server.console('forceload add 0 0 31 31')
+        server.console('say READY')
+        server.wait_for(r'READY', timeout=120)
+        time.sleep(3)
         for command_line in SETUP:
             server.console(command_line)
-        game_time(server, timeout=120)  # Drain the console queue while frozen.
+        time.sleep(1)
         for command_line in POWER:
             server.console(command_line)
         for tick in range(TICKS + 1):

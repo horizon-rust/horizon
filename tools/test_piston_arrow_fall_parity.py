@@ -15,15 +15,16 @@ must show the arrow out of the ground on the tick of the push that carried it of
 """
 import re
 import sys
+import time
 
 try:
     from . import test_locator_bar_parity as locator
-    from .frozen_server_steps import force_load, step
-    from .test_dedicated_server_parity import Server, game_time
+    from .frozen_server_steps import step
+    from .test_dedicated_server_parity import Server
 except ImportError:
     import test_locator_bar_parity as locator
-    from frozen_server_steps import force_load, step
-    from test_dedicated_server_parity import Server, game_time
+    from frozen_server_steps import step
+    from test_dedicated_server_parity import Server
 
 NAME = 'piston-arrow-fall-parity'
 LAND = 2
@@ -46,12 +47,16 @@ def run(label, command, world, build):
     try:
         server.wait_for(r'Done \(', timeout=600)
         server.console('tick freeze')
-        force_load(server, 31, 31)
+        server.console('forceload add 0 0 31 31')
+        server.console('say READY')
+        server.wait_for(r'READY', timeout=120)
+        time.sleep(3)
         for command_line in SETUP:
             server.console(command_line)
-        game_time(server, timeout=120)  # Drain the console queue while frozen.
+        time.sleep(1)
         for _ in range(LAND):
-            step(server)
+            server.console('tick step 1')
+            time.sleep(1.0)
         for command_line in POWER:
             server.console(command_line)
         for tick in range(TICKS + 1):
