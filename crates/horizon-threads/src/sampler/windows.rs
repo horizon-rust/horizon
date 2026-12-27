@@ -6,7 +6,7 @@ use std::io;
 use std::mem::size_of;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Release};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
@@ -281,6 +281,16 @@ fn next_deadline(sampler: &Sampler, fallback: Instant) -> Instant {
     earliest_deadline(sampler.armed.iter().map(|a| a.due)).unwrap_or(fallback)
 }
 
+fn fallback_wait<'a>(
+    sampler: MutexGuard<'a, Sampler>,
+    armed: &Condvar,
+    fallback: Instant,
+) -> MutexGuard<'a, Sampler> {
+    let next = next_deadline(&sampler, fallback);
+    let still = next.saturating_duration_since(Instant::now());
+    armed.wait_timeout(sampler, still).unwrap().0
+}
+
 /// Wakes a sampler waiting for its next deadline, so it recomputes the earliest one: a timer that was just armed may
 /// be due first, and one that was just stopped may have been the only one.
 fn wake_sampler() {
@@ -360,9 +370,7 @@ fn run() {
             if waiter().is_none() {
                 // Recompute after reacquiring the lock: a schedule change can happen while visits run and before this
                 // fallback wait begins.
-                let next = next_deadline(&sampler, Instant::now());
-                let still = next.saturating_duration_since(Instant::now());
-                sampler = ARMED.wait_timeout(sampler, still).unwrap().0;
+                sampler = fallback_wait(sampler, &ARMED, Instant::now());
             }
         }
     }
@@ -449,17 +457,19 @@ pub(crate) fn loaded_modules() -> Vec<Loaded> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Armed, Sampler, next_deadline};
-    use std::sync::Arc;
+    use super::{Armed, Sampler, fallback_wait, next_deadline};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     #[test]
     fn fallback_wait_rechecks_a_schedule_changed_before_wait() {
         let old = Instant::now() + Duration::from_secs(60);
-        let mut sampler = Sampler {
+        let sampler = Mutex::new(Sampler {
             armed: Vec::new(),
             next_id: 0,
-        };
+        });
+        let armed = Condvar::new();
+        let mut sampler = sampler.lock().unwrap();
         let before = next_deadline(&sampler, old);
         sampler.armed.push(Armed {
             id: 0,
@@ -473,5 +483,9 @@ mod tests {
         });
         let after_reacquiring_the_lock = next_deadline(&sampler, old);
         assert!(after_reacquiring_the_lock < before);
+        let started = Instant::now();
+        let sampler = fallback_wait(sampler, &armed, old);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(next_deadline(&sampler, old), after_reacquiring_the_lock);
     }
 }

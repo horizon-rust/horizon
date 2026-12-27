@@ -88,6 +88,20 @@ impl Cells {
             dim: self.dim.load(Relaxed),
         }
     }
+
+    fn from_context(context: Context) -> Self {
+        Self {
+            tick: AtomicU64::new(context.tick),
+            span: AtomicU16::new(context.span),
+            entity: AtomicU16::new(context.entity_type),
+            chunk: (
+                AtomicI32::new(context.chunk.0),
+                AtomicI32::new(context.chunk.1),
+            ),
+            block: AtomicU16::new(context.block),
+            dim: AtomicU8::new(context.dim),
+        }
+    }
 }
 
 thread_local! {
@@ -401,10 +415,12 @@ pub fn sampled_thread(name: &'static str) -> bool {
         let (Some(bounds), Some(target)) = (StackBounds::current(), os::Target::current()) else {
             return false;
         };
+        let context = CTX.with(Cells::snapshot);
         let state = Arc::new(ThreadState {
             name,
             target,
             bounds,
+            context: Cells::from_context(context),
             ..Default::default()
         });
         REGISTRY.lock().unwrap().push(state.clone());

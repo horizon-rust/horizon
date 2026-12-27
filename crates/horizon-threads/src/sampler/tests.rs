@@ -390,6 +390,37 @@ fn check_restart(name: &'static str) {
 }
 
 #[test]
+fn context_set_before_registration_is_kept_in_samples() {
+    const NAME: &str = "t-context-before-registration";
+    thread::spawn(|| {
+        set_tick(42);
+        set_span(7);
+        set_entity_type(3);
+        set_chunk(-4, 5);
+        set_block(6);
+        set_dim(8);
+        assert!(sampled_thread(NAME));
+        let state = REGISTRY
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.name == NAME)
+            .cloned()
+            .unwrap();
+        assert_eq!(state.context(), Context {
+            tick: 42,
+            span: 7,
+            entity_type: 3,
+            chunk: (-4, 5),
+            block: 6,
+            dim: 8,
+        });
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn final_drain_includes_a_producer_admitted_before_disarm() {
     const NAME: &str = "t-late-publish";
     on_registered_thread(NAME, || {
