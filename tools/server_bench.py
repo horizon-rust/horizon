@@ -353,7 +353,8 @@ class Server:
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                         encoding='utf-8', errors='replace',
                                         env=lab.game_env(env))
-        threading.Thread(target=self._read, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
 
     def _read(self):
         for line in self.process.stdout:
@@ -395,7 +396,8 @@ class Server:
         self.process.stdin.flush()
 
     def stop(self):
-        """Stops the server; whether it, or the game it supervises, had to be killed for that."""
+        """Stops the server; whether it, or the game it supervises, had to be killed for that (or still holds the
+        output, so nobody can tell)."""
         killed = False
         if self.process.poll() is None:
             try:
@@ -405,8 +407,11 @@ class Server:
                 killed = True
                 self.process.kill()
                 self.process.wait()
+        # The last lines can still be on their way after the process has ended.
+        self.reader.join(timeout=10)
+        unread = self.reader.is_alive()
         self.log.close()
-        return killed or any(KILLED_GAME in line for line in self.since(0))
+        return killed or unread or any(KILLED_GAME in line for line in self.since(0))
 
 
 # The line every server logs once it is up: vanilla, Fabric and Horizon `[time] [Server thread/INFO]: Done (`,

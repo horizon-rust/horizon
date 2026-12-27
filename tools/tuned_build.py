@@ -50,7 +50,8 @@ STACK = str(128 << 20)
 def build(target: Path, *extra: str) -> Path:
     """The release workflow's build with `extra` compiler flags; the folder the programs are in."""
     # The caller's own flags stay: Windows releases link the C runtime in. Cargo prefers the encoded ones too, and only
-    # they can hold a path with a space.
+    # they can hold a path with a space. Flags of a cargo config are replaced, as in the other release builds
+    # (.cargo/config.toml).
     encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
     own = os.environ.get("RUSTFLAGS", "").split() if encoded is None else [flag for flag in encoded.split("\x1f") if flag]
     environment = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_ENCODED_RUSTFLAGS": "\x1f".join([*own, *extra]),
