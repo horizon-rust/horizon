@@ -21,6 +21,9 @@ pub trait ForceloadHost: CommandHost {
     fn column_arg(&self, ctx: &Context, name: &str) -> R<[i32; 2]>;
     /// Drops every command-forced column.
     fn clear_forced(&mut self);
+    /// The most columns that may be forced at once (`server.toml` `[tick_guards] max_forced_chunks`);
+    /// none in vanilla.
+    fn max_forced(&self) -> Option<usize>;
     /// Forces or releases chunk `(x, z)`, loading it when forced. True when it changed.
     fn set_forced_loaded(&mut self, x: i32, z: i32, forced: bool) -> bool;
 }
@@ -112,6 +115,16 @@ pub fn forceload(host: &mut dyn ForceloadHost, id: &str, ctx: &Context) -> R<i32
             let count = i64::from(cx1 - cx0 + 1) * i64::from(cz1 - cz0 + 1);
             if count > 256 {
                 return Err(host.error("commands.forceload.toobig", &[&256, &count]));
+            }
+            if add && let Some(max) = host.max_forced() {
+                let free = max.saturating_sub(host.commanded_chunks().len());
+                let new = (cx0..=cx1)
+                    .flat_map(|x| (cz0..=cz1).map(move |z| (x, z)))
+                    .filter(|&key| !host.is_commanded(key))
+                    .count();
+                if new > free {
+                    return Err(host.error("commands.forceload.toobig", &[&free, &new]));
+                }
             }
             let mut tracker = Tracker::default();
             for x in cx0..=cx1 {

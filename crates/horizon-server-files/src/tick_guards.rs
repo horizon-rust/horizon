@@ -47,6 +47,8 @@ tick_guards! {
     /// Scheduled block ticks, and as many fluid ticks, a level runs in one tick (`ServerLevel`'s
     /// `MAX_SCHEDULED_TICKS_PER_TICK`, 65,536). The rest stay due for the next tick.
     scheduled_ticks_per_tick: 1024..=65536;
+    /// Chunks of one level `/forceload` may hold loaded at once.
+    max_forced_chunks: 1..=1_000_000;
 }
 
 impl TickGuards {

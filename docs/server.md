@@ -750,6 +750,10 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
   - `scheduled_ticks_per_tick` (`1024` to `65536`): the most scheduled block ticks, and as many fluid ticks, a
     level runs in one tick. Vanilla's own limit is 65,536. Ticks past it run in the next ones, oldest first, so
     below the limit nothing changes, and a machine above it runs slower than in vanilla.
+  - `max_forced_chunks` (`1` to `1000000`): the most chunks of one level `/forceload` may hold loaded at once.
+    Vanilla limits one command to 256 chunks, and not their total. A command that would go past the limit is
+    refused as a whole, with the number of chunks still free as its maximum. Chunks forced before the limit was
+    set stay forced, and `/forceload remove` always works.
 
   ```toml
   [tick_guards]
