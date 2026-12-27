@@ -1062,7 +1062,7 @@ pub struct Reason {
     pub text: String,
     pub key: Option<String>,
     /// The server's disconnect component as JSON, when it sent one that reads as text.
-    pub component: Option<String>,
+    pub server_component: Option<String>,
     /// The exception that ended the connection (`Connection.exceptionCaught`), when one did:
     /// the game writes a disconnect report for it (`storeDisconnectionReport`). None for a
     /// kick, a timeout, a closed stream or a refusal.
@@ -1073,7 +1073,7 @@ impl Reason {
         Self {
             text: text.into(),
             key: None,
-            component: None,
+            server_component: None,
             exception: None,
         }
     }
@@ -1090,7 +1090,7 @@ impl Reason {
         Self {
             text: tr(lang, key),
             key: Some(key.to_owned()),
-            component: None,
+            server_component: None,
             exception: None,
         }
     }
@@ -1121,7 +1121,7 @@ impl Reason {
         Self {
             text: plain(&translatable(wrapper, &[&reason]), lang),
             key: Some(key.to_owned()),
-            component: None,
+            server_component: None,
             exception: None,
         }
     }
@@ -1134,7 +1134,7 @@ impl Reason {
                 let text = json_text(&v, lang);
                 let root = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
                 Self {
-                    component: (!text.is_empty()).then(|| reason_json.to_owned()),
+                    server_component: (!text.is_empty()).then(|| reason_json.to_owned()),
                     text: if text.is_empty()
                         && !is_json_component(&v, 0)
                         && !reason_json.trim().is_empty()
@@ -1168,7 +1168,7 @@ impl Reason {
         Self {
             text: plain(tag, lang),
             key,
-            component: Some(crate::scoreboard::tag_to_json(tag).to_string()),
+            server_component: Some(crate::scoreboard::tag_to_json(tag).to_string()),
             exception: None,
         }
     }
@@ -1236,7 +1236,7 @@ fn connect_failed(e: &horizon_protocol::Error, lang: &Language) -> Reason {
         Reason {
             text: plain(&translatable("disconnect.genericReason", &[&unknown]), lang),
             key: Some("disconnect.unknownHost".to_owned()),
-            component: None,
+            server_component: None,
             exception: None,
         }
     } else {
@@ -2571,7 +2571,7 @@ fn receive_play(
                     events.push(Event::Disconnected {
                         reason: reason.text.clone(),
                         key: reason.key.clone(),
-                        component: reason.component.clone(),
+                        component: reason.server_component.clone(),
                         from_server: true,
                         exception: None,
                     });
@@ -2716,7 +2716,7 @@ fn publish_disconnect(send: &ingress::Producer<Event>, why: Reason, from_server:
     let _ = send.send_over_budget(Event::Disconnected {
         reason: why.text,
         key: why.key,
-        component: why.component,
+        component: why.server_component,
         from_server,
         exception: why.exception,
     });
@@ -3141,7 +3141,7 @@ fn negotiation_refused(
         });
     match text {
         Some(text) => Reason {
-            component: None,
+            server_component: None,
             text: text.plain(),
             key: Some(crate::build_mismatch::KEY.to_owned()),
             exception: None,
