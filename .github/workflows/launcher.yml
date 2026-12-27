@@ -467,7 +467,9 @@ jobs:
           export HORIZON_LAUNCHER_CLIPBOARD="$scratch/clipboard"
           export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
           export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
-          cargo test --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} ${LAUNCHER_FEATURES:+--features "$LAUNCHER_FEATURES"}
+          # Four at a time, as tools/pr_ready.py: the download tests time their retries, and a dozen at once made them late.
+          cargo test --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} ${LAUNCHER_FEATURES:+--features "$LAUNCHER_FEATURES"} \
+            -- --test-threads=4
       - name: Windows ARM64 passed
         if: matrix.name == 'windows-arm64'
         run: echo passed > tests-passed
