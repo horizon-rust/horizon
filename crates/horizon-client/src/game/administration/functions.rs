@@ -1148,12 +1148,19 @@ impl Game<'_> {
         if !self.fns.loaded || self.remote.is_some() {
             return;
         }
-        if self.fns.schedule.is_empty() && !self.schedule_path().exists() {
-            return;
+        let path = self.schedule_path();
+        if let Err(error) = self.fns.schedule.save(&path) {
+            log::warn!("{}: cannot save scheduled events: {error}", path.display());
+        }
+    }
+}
+
+impl TimerQueue {
+    fn save(&self, path: &std::path::Path) -> horizon_client::Result<()> {
+        if self.is_empty() && !path.try_exists()? {
+            return Ok(());
         }
         let list = self
-            .fns
-            .schedule
             .iter()
             .map(|(id, time, _)| {
                 let (kind, name) = match id.strip_prefix('#') {
@@ -1173,15 +1180,17 @@ impl Game<'_> {
                 ])
             })
             .collect();
-        let _ = save::write_dat(
-            &self.schedule_path(),
+        save::write_dat(
+            path,
             Tag::compound([
                 ("data", Tag::compound([("events", Tag::List(list))])),
                 ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
             ]),
-        );
+        )
     }
+}
 
+impl Game<'_> {
     // ---- ticking -----------------------------------------------------------------
 
     /// `ServerFunctionManager.tick`: the `#minecraft:load` functions after a
@@ -2447,6 +2456,81 @@ mod tests {
                     .iter()
                     .any(|(id, _)| id == "first_open:invalid")
             );
+        });
+    }
+
+    /// A world's commands and functions name its data packs' features from its first open, except
+    /// those that do not decode, and the next world's do not.
+    #[test]
+    #[ignore = "daily"]
+    fn commands_name_only_the_open_worlds_pack_features() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            for (folder, packed) in [("pack-feature", true), ("no-pack-feature", false)] {
+                let world = std::env::current_dir().unwrap().join("saves").join(folder);
+                if packed {
+                    let pack = world.join("datapacks/x");
+                    let features = pack.join("data/x/worldgen/feature");
+                    let functions = pack.join("data/x/function");
+                    std::fs::create_dir_all(&features).unwrap();
+                    std::fs::create_dir_all(&functions).unwrap();
+                    let f = horizon_core::version::DATA_PACK_FORMAT;
+                    std::fs::write(
+                        pack.join("pack.mcmeta"),
+                        serde_json::json!({"pack":{
+                            "description":"Pack feature", "pack_format":f.0,
+                            "min_format":[f.0,f.1], "max_format":[f.0,f.1]
+                        }})
+                        .to_string(),
+                    )
+                    .unwrap();
+                    std::fs::write(
+                        features.join("layer.json"),
+                        r#"{"type":"minecraft:fill_layer","height":0,"state":"minecraft:stone"}"#,
+                    )
+                    .unwrap();
+                    std::fs::write(features.join("bad.json"), "{}").unwrap();
+                    let placed = pack.join("data/x/worldgen/placed_feature");
+                    std::fs::create_dir_all(&placed).unwrap();
+                    std::fs::write(
+                        placed.join("layer.json"),
+                        r#"{"feature":"x:layer","placement":[]}"#,
+                    )
+                    .unwrap();
+                    std::fs::write(placed.join("bad.json"), "{}").unwrap();
+                    for (function, feature) in [("place", "x:layer"), ("place_bad", "x:bad")] {
+                        std::fs::write(
+                            functions.join(format!("{function}.mcfunction")),
+                            format!("place feature {feature} 0 64 0\n"),
+                        )
+                        .unwrap();
+                    }
+                }
+                let request = crate::game::world_loading::WorldRequest::new(
+                    folder,
+                    None,
+                    Some(1),
+                    true,
+                    None,
+                    game.level.rule_registry.clone(),
+                )
+                .unwrap();
+                game.load_world(request).unwrap();
+                let ids = game.ui.registries.ids("minecraft:worldgen/feature");
+                assert!(ids.iter().any(|id| id == "minecraft:oak"), "{ids:?}");
+                for registry in ["minecraft:worldgen/feature", "minecraft:worldgen/placed_feature"]
+                {
+                    let ids = game.ui.registries.ids(registry);
+                    assert_eq!(ids.iter().any(|id| id == "x:layer"), packed, "{registry}");
+                    assert!(!ids.iter().any(|id| id == "x:bad"), "{registry}");
+                }
+                assert!(!game.fns.store.functions.contains_key("x:place_bad"));
+                assert_eq!(
+                    game.fns.store.functions.contains_key("x:place"),
+                    packed,
+                    "{:?}",
+                    game.fns.store.errors
+                );
+            }
         });
     }
 

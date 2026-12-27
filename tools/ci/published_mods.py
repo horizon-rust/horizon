@@ -29,7 +29,7 @@ SDK_PATH = re.compile(r"""(["'])[^"'\n]*?crates/(horizon-[a-z0-9-]+)/?\1""")
 SHOWN = 12
 
 
-def download(mod: dict, packages: Path) -> Path | None:
+def download(mod: dict, packages: Path, *, limit: int | None = None) -> Path | None:
     """The mod's package, from `packages` or its URL, or None when it can't be had. A file of another hash is refused."""
     path = packages / f"{mod['sha256']}.hmod"
     if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == mod["sha256"]:
@@ -37,7 +37,9 @@ def download(mod: dict, packages: Path) -> Path | None:
     for _ in range(3):
         try:
             with urllib.request.urlopen(mod["url"], timeout=60) as answer:
-                data = answer.read()
+                data = answer.read(limit + 1) if limit else answer.read()
+                if limit and len(data) > limit:
+                    return None
         except OSError:
             continue
         if hashlib.sha256(data).hexdigest() != mod["sha256"]:
@@ -64,39 +66,31 @@ def package_name(manifest: Path) -> str:
     return tomllib.loads(manifest.read_text(encoding="utf-8-sig"))["package"]["name"]
 
 
-def without_workspace_tables(text: str) -> str:
-    """Remove a mod's nested workspace tables before joining the CI workspace."""
-    if "workspace" not in tomllib.loads(text):
-        return text
-
-    parts = []
-    previous = 0
-    in_workspace = False
-    for header in re.finditer(r"(?m)^[ \t]*\[[^\r\n]*", text):
-        try:
-            table = tomllib.loads(header[0])
-            # A header-shaped line inside a multiline value leaves an unfinished prefix.
-            tomllib.loads(text[:header.start()])
-        except tomllib.TOMLDecodeError:
-            continue
-        if not in_workspace:
-            parts.append(text[previous:header.start()])
-        previous = header.start()
-        in_workspace = "workspace" in table
-    if not in_workspace:
-        parts.append(text[previous:])
-    return "".join(parts)
+def toml_value(value: object) -> str:
+    """A value `tomllib` read, as TOML; a table becomes an inline one, which Cargo reads the same."""
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{toml_value(key)} = {toml_value(item)}" for key, item in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(toml_value, value)) + "]"
+    if isinstance(value, str):
+        # JSON's escapes are TOML's too, but TOML wants DEL escaped as well.
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+    if isinstance(value, bool):
+        return str(value).lower()
+    return str(value)
 
 
 def prepare(manifest: Path, crates: Path, needs: list[str]) -> None:
-    """Point the mod's Cargo.toml at `crates`, and at the mods it needs, as the launcher does."""
+    """Point the mod's Cargo.toml at `crates`, and at the mods it needs, as the launcher does, and take it out of a
+    workspace of its own. It is edited as data: a mod may spell its tables in any way TOML has."""
     text = SDK_PATH.sub(lambda found: json.dumps(f"{crates}/{found[2]}"), manifest.read_text(encoding="utf-8-sig"))
-    text = without_workspace_tables(text)
+    cargo = tomllib.loads(text)
+    cargo.pop("workspace", None)
     for mod in needs:
         name = package_name(manifest.parent.parent / mod / "Cargo.toml")
-        text = re.sub(r"(?m)^\[dependencies\][^\S\n]*(#.*)?$",
-                      f"[dependencies]\n{mod} = {{ path = \"../{mod}\", package = \"{name}\" }}", text, count=1)
-    manifest.write_text(text, encoding="utf-8")
+        cargo.setdefault("dependencies", {})[mod] = {"path": f"../{mod}", "package": name}
+    manifest.write_text("".join(f"{toml_value(key)} = {toml_value(value)}\n" for key, value in cargo.items()),
+                        encoding="utf-8")
 
 
 def lay_out(sources: Path, workspace: Path, tree: Path, mods: list[str]) -> dict[str, str]:

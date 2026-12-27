@@ -140,6 +140,25 @@ def cpu_seconds(text):
 
 def tree_usage(root):
     """RSS (bytes) and CPU seconds of a process and all its descendants."""
+    if os.name == 'nt':
+        ps_cmd = (
+            f"$root = {root}; "
+            "$procs = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime; "
+            "$byId = @{}; foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }; "
+            "$tree = New-Object 'System.Collections.Generic.HashSet[int]'; [void]$tree.Add($root); "
+            "$q = New-Object 'System.Collections.Generic.Queue[int]'; $q.Enqueue($root); "
+            "while ($q.Count -gt 0) { $cur = $q.Dequeue(); foreach ($p in $procs) { "
+            "if ([int]$p.ParentProcessId -eq $cur -and $tree.Add([int]$p.ProcessId)) { $q.Enqueue([int]$p.ProcessId) } } }; "
+            "$rss = [double]0; $cpu = [double]0; "
+            "foreach ($id in $tree) { if ($byId.ContainsKey($id)) { $p = $byId[$id]; "
+            "$rss += [double]$p.WorkingSetSize; $cpu += ([double]$p.KernelModeTime + [double]$p.UserModeTime) / 1e7 } }; "
+            "Write-Output \"$rss $cpu\""
+        )
+        out = subprocess.run(['powershell', '-NoProfile', '-Command', ps_cmd], capture_output=True, text=True).stdout.strip()
+        parts = out.split()
+        if len(parts) == 2:
+            return int(float(parts[0])), float(parts[1])
+        return 0, 0.0
     out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,rss=,time='], capture_output=True, text=True).stdout
     rows = {}
     for line in out.splitlines():
@@ -334,6 +353,10 @@ def seconds_to_98pct_unique(samples, bots):
     return next((s['t'] - first for s in online if s['unique'] >= 0.98 * plateau), None)
 
 
+# What horizon-server logs before it kills a game that does not stop (crates/horizon-server/src/supervisor.rs).
+KILLED_GAME = 'The game did not stop within'
+
+
 class Server:
     """A server with its console on stdin and its output collected."""
 
@@ -349,7 +372,8 @@ class Server:
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                         encoding='utf-8', errors='replace',
                                         env=lab.game_env(env))
-        threading.Thread(target=self._read, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
 
     def _read(self):
         for line in self.process.stdout:
@@ -391,14 +415,22 @@ class Server:
         self.process.stdin.flush()
 
     def stop(self):
+        """Stops the server; whether it, or the game it supervises, had to be killed for that (or still holds the
+        output, so nobody can tell)."""
+        killed = False
         if self.process.poll() is None:
             try:
                 self.console('stop')
                 self.process.wait(timeout=180)
             except (BrokenPipeError, subprocess.TimeoutExpired):
+                killed = True
                 self.process.kill()
                 self.process.wait()
+        # The last lines can still be on their way after the process has ended.
+        self.reader.join(timeout=10)
+        unread = self.reader.is_alive()
         self.log.close()
+        return killed or unread or any(KILLED_GAME in line for line in self.since(0))
 
 
 # The line every server logs once it is up: vanilla, Fabric and Horizon `[time] [Server thread/INFO]: Done (`,
@@ -1430,7 +1462,8 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
     except Exception as e:  # a failed run is reported, and the next one still runs
         result['error'] = str(e)
     finally:
-        server.stop()
+        if server.stop():
+            result['killed'] = True
         if args.world:
             shutil.rmtree(directory / 'world', ignore_errors=True)
     return result

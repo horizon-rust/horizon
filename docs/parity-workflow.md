@@ -52,6 +52,8 @@ python3 tools/parity.py --changed origin/main      # those a branch's changes ca
 python3 tools/parity.py --changed-files paths.txt  # the same for listed paths, in a copy without Git (tools/pr_ready.py)
 ```
 
+`text_display` is an alias for `text_display_transform`. Naming either or both runs the 513 metadata cases once before the 108 transform cases. Excluding either skips the combined driver. See `.local/text-display-transform-parity/metadata/report.json` and `.local/text-display-transform-parity/report.json` for the separate results. Running `tools/test_text_display_parity.py` directly still checks metadata alone in its own folder.
+
 On CI, a pull request runs the parity job only when it changes a harness, an oracle, a probe or the runner; everything else is checked on main by hosted parity, which Nightlies wait for, and by `parity-main` every night; the merge that broke a harness is found by hand with `tools/parity_main.py bisect` ([release-flow.md](release-flow.md#parity-on-main)). Game releases wait for it.
 
 Each harness runs unmodified under a tracer that records the files it depended on: its Python modules, its Java oracle and the oracle sources javac pulled in, other repository files it read, and the Rust sources of the probes it ran (from Cargo's `.d` dep-info files). A pass stands until one of those files, the pinned vanilla artifacts, `Cargo.lock` or the Rust/Java toolchains change. State and logs are in `.local/parity-runner/`; each harness's own outputs stay in its `.local/<name>/` directory.
@@ -194,6 +196,10 @@ A new `command_exec` group goes into a file of its own under `tools/command_exec
 with `GROUP` (its name) and `cases(cmd, setup)` (its ops). The corpus finds it by file name, so two
 pull requests that each add a group don't touch the same lines (#16833). Most existing groups are
 still functions in `tools/command_exec_corpus.py`.
+
+A group with two survival players near one mob starts with `{'op': 'second_join'}`: Second joins the harness's
+Player on both sides. `tools/command_exec_groups/_two_players.py` has the shared scene and operations (hits,
+steps, `mob_target`), and `two_players_warden.py` is an example.
 
 ### Randoms that repeat
 

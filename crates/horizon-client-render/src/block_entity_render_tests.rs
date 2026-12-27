@@ -1,7 +1,7 @@
 use crate::{
     block_entity_render::{
         AnimKind, BlockAnim, BlockEntityRenderer, BlockEntityShapes, CacheOptions, ChestPart,
-        FlagQuads, Kind, ModelPart, Paint, SHULKER_FACINGS, SIGN_TEXT_KEEP, Scene,
+        FlagQuads, Kind, ModelPart, Paint, SHULKER_FACINGS, SIGN_TEXT_KEEP, Scene, SceneDefaults,
         StaticSectionRevision, classify, collect_part_quads, diffuse_lights, draw_part,
         emit_flag_layer, is_baked_lights, vertex_light,
     },
@@ -12,50 +12,13 @@ use crate::{
     signs::{SignData, SignText},
     world::World,
 };
-use glam::{DVec3, Mat4, Quat, Vec3};
+use glam::{DVec3, Mat4, Vec3};
 use horizon_world::registry::BlockStateId;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-
-#[derive(Default)]
-struct SceneDefaults {
-    emissive: horizon_optifine::emissive::Emissive,
-    translucent_sprites: HashSet<String>,
-}
-
-impl SceneDefaults {
-    fn scene<'a>(&'a self, world: &'a World, sprites: &'a HashMap<String, Rect>) -> Scene<'a> {
-        Scene {
-            camera: DVec3::new(2.25, 64.5, -3.75),
-            spyglass_outline: false,
-            orientation: Quat::IDENTITY,
-            anim: &|_, _| BlockAnim::default(),
-            texts: None,
-            partial: 1.0,
-            game_time: 0,
-            max_y: 320,
-            world,
-            sprites,
-            emissive: &self.emissive,
-            translucent_sprites: &self.translucent_sprites,
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            sign_revision: None,
-            banner: &|_, _| {},
-            skull: &|_| None,
-            glyph: &|_| Glyph::default(),
-            glyphs: (0, 0),
-            font: None,
-            dynamic_visible: None,
-            simple_from: 0,
-        }
-    }
-}
 
 fn unit_pose() -> [f32; 9] {
     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
@@ -2215,31 +2178,15 @@ fn sign_text_revision_skips_recomparison_and_invalidates_on_edit_and_pack_reload
     // and bumping `rev` or passing `None` immediately re-compares.
     let pos = [10, 64, 10];
     let (a_fn, b_fn) = (|_: [i32; 3]| Some(&sign_a), |_: [i32; 3]| Some(&sign_b));
+    let scene_defaults = SceneDefaults::default();
     let mut direct_scene = Scene {
         camera: DVec3::new(10.5, 64.5, 13.0),
-        spyglass_outline: false,
-        orientation: Quat::IDENTITY,
-        anim: &|_, _| BlockAnim::default(),
-        texts: None,
         partial: 0.0,
         game_time: 10,
-        max_y: 320,
-        world: &world,
-        sprites: &sprites,
-        emissive: &Default::default(),
-        translucent_sprites: &HashSet::new(),
-        atlas_revision: 1,
-        nether: false,
-        lid: &|_| 0.0,
         sign: &a_fn,
         sign_revision: Some(777),
-        banner: &|_, _| {},
-        skull: &|_| None,
         glyph: &glyph,
-        glyphs: (0, 0),
-        font: None,
-        dynamic_visible: None,
-        simple_from: 0,
+        ..scene_defaults.scene(&world, &sprites)
     };
     let mut out_a = Vec::new();
     renderer.render(&direct_scene, [(pos, 0u32)].iter(), &mut out_a);
@@ -2463,4 +2410,177 @@ fn a_sign_past_the_simple_distance_draws_no_text() {
     assert_eq!(text(&scene), 0);
     scene.simple_from = 32;
     assert_eq!(text(&scene), near);
+}
+
+/// Heads kept for instanced drawing are built again when their section, their skin or their
+/// profile data changes, and a head that moves is not kept.
+#[test]
+fn kept_heads_follow_blocks_and_skins() {
+    use crate::block_entity_render::{SkullCandidates, SkullType, SkullWorld, StillSkullFrame};
+    let head = |kind, powered| Kind::Skull {
+        kind,
+        wall: None,
+        segment: 0,
+        powered,
+    };
+    let renderer = renderer_with_shapes(
+        HashMap::from([("player_head", part(0.0)), ("dragon_skull", part(0.0))]),
+        vec![
+            head(SkullType::Player, false),
+            head(SkullType::Dragon, true),
+        ],
+        HashMap::new(),
+    );
+    let mut sprites = sprites("entity/player/slim/steve");
+    sprites.extend(
+        [("skins/a", 0.25), ("entity/enderdragon/dragon", 0.5)].map(|(name, u0)| {
+            (
+                name.to_owned(),
+                Rect {
+                    u0,
+                    v0: 0.0,
+                    u1: u0 + 0.25,
+                    v1: 0.25,
+                    w: 64,
+                    h: 64,
+                },
+            )
+        }),
+    );
+    let world = World::new(BlockStateId(0), 1);
+    let defaults = SceneDefaults::default();
+    let skin = Cell::new("entity/player/slim/steve");
+    let skull = |_| Some(skin.get().to_owned());
+    let scene = Scene {
+        skull: &skull,
+        ..defaults.scene(&world, &sprites)
+    };
+    let kept = |blocks: &[([i32; 3], u32)], revision: u64| {
+        let skull_world = SkullWorld {
+            data_revision: 0,
+            live: &|_, _| true,
+            profile: &|_| Some(1),
+            profiles_every_frame: false,
+        };
+        let candidates = SkullCandidates {
+            section: [0, 4, 0],
+            blocks,
+            revision: StaticSectionRevision {
+                mesh: revision,
+                block_entities: 0,
+            },
+            in_view: true,
+        };
+        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, [candidates].into_iter());
+        (rest[0].to_vec(), frame)
+    };
+    let uv = |frame: &StillSkullFrame| {
+        let instance = frame.sections[0].instances[0];
+        f32::from_bits(frame.corners[instance.mesh as usize][3])
+    };
+    let one = [([1, 64, 2], 0), ([3, 64, 2], 1)];
+    let (rest, first) = kept(&one, 1);
+    assert_eq!(rest, [([3, 64, 2], 1)]);
+    assert_eq!(first.sections[0].instances.len(), 1);
+    assert_eq!(first.sections[0].instances[0].block, [1, 64, 2]);
+    let (_, unchanged) = kept(&one, 1);
+    assert_eq!(unchanged.sections[0].revision, first.sections[0].revision);
+    skin.set("skins/a");
+    let (_, skinned) = kept(&one, 1);
+    assert_ne!(skinned.sections[0].revision, first.sections[0].revision);
+    assert_ne!(uv(&skinned), uv(&first));
+    let two = [([1, 64, 2], 0), ([2, 64, 2], 0)];
+    let (rest, placed) = kept(&two, 2);
+    assert!(rest.is_empty());
+    assert_eq!(placed.sections[0].instances.len(), 2);
+}
+
+/// A mesh no head uses any more is dropped, so walking past ever new player heads does not
+/// fill the mesh texture for good; and a head that is gone stops being drawn before its
+/// section is meshed again.
+#[test]
+fn kept_heads_drop_unused_meshes_and_removed_heads() {
+    use crate::block_entity_render::{SkullCandidates, SkullType, SkullWorld};
+    let renderer = renderer_with_shapes(
+        HashMap::from([("player_head", part(0.0))]),
+        vec![Kind::Skull {
+            kind: SkullType::Player,
+            wall: None,
+            segment: 0,
+            powered: false,
+        }],
+        HashMap::new(),
+    );
+    // More skins than the mesh texture has room for.
+    const SKINS: usize = 40_000;
+    let mut sprites = sprites("entity/player/slim/steve");
+    let rect = sprites["entity/player/slim/steve"];
+    sprites.extend((0..SKINS).map(|skin| (format!("skins/{skin}"), rect)));
+    let world = World::new(BlockStateId(0), 1);
+    let defaults = SceneDefaults::default();
+    // One head, showing a skin no earlier frame had.
+    let skin = Cell::new(0);
+    let skull = |_| Some(format!("skins/{}", skin.get()));
+    let scene = Scene {
+        skull: &skull,
+        ..defaults.scene(&world, &sprites)
+    };
+    let kept = |data_revision: u64, there: bool| {
+        let live = move |_, _| there;
+        let skull_world = SkullWorld {
+            data_revision,
+            live: &live,
+            profile: &|_| Some(1),
+            profiles_every_frame: false,
+        };
+        let candidates = SkullCandidates {
+            section: [0, 4, 0],
+            blocks: &[([1, 64, 2], 0)],
+            revision: StaticSectionRevision::default(),
+            in_view: true,
+        };
+        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, [candidates].into_iter());
+        (rest[0].len(), frame)
+    };
+    let (_, first) = kept(0, true);
+    let one = first.corners.len();
+    assert!(SKINS * one > 1 << 17);
+    for next in 1..SKINS {
+        skin.set(next);
+        kept(0, true);
+    }
+    let (rest, last) = kept(0, true);
+    assert_eq!((rest, last.sections.len()), (0, 1));
+    assert!(last.corners.len() < 1 << 17);
+
+    // A blank head is kept without a profile and picks one up when its data changes; turning
+    // per-frame profile heads on and off moves it between the two paths.
+    let profile = Cell::new(None);
+    let ask = |data_revision: u64, every_frame: bool| {
+        let get = |_| profile.get();
+        let skull_world = SkullWorld {
+            data_revision,
+            live: &|_, _| true,
+            profile: &get,
+            profiles_every_frame: every_frame,
+        };
+        let candidates = SkullCandidates {
+            section: [0, 4, 0],
+            blocks: &[([1, 64, 2], 0)],
+            revision: StaticSectionRevision::default(),
+            in_view: true,
+        };
+        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, [candidates].into_iter());
+        (rest[0].len(), frame.sections.len())
+    };
+    assert_eq!(ask(1, true), (0, 1));
+    profile.set(Some(7));
+    assert_eq!(ask(2, true), (1, 0));
+    assert_eq!(ask(2, false), (0, 1));
+    assert_eq!(ask(2, true), (1, 0));
+    assert_eq!(ask(2, false), (0, 1));
+
+    let (_, gone) = kept(3, false);
+    assert!(gone.sections.is_empty());
+    assert!(gone.corners.is_empty());
 }

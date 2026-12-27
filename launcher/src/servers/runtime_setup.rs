@@ -160,6 +160,16 @@ fn validate_host_source(versions: &Path, tag: &str) -> Result<(PathBuf, String),
     }
     let source = resolve_resource_source(versions, tag).map_err(Problem::plain)?;
     let game_version = hosting_game_version(&version, &source).map_err(Problem::plain)?;
+    let source_tag = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            Problem::plain(trf(
+                "{tag}: the prepared resource source has no version name",
+                &[("tag", tag)],
+            ))
+        })?;
+    backend::complete_reports_in(versions, source_tag);
     if !backend::prepared_at(&source.join(".local/horizon-client").join(&game_version)) {
         return Err(Problem::prepare(trf(
             "Horizon {tag} isn't prepared yet: press Prepare on the Play page (it uses your own Minecraft {version})",
