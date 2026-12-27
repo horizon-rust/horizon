@@ -1168,9 +1168,38 @@ impl Reason {
         Self {
             text: plain(tag, lang),
             key,
-            server_component: Some(crate::scoreboard::tag_to_json(tag).to_string()),
+            server_component: Some(component_json(tag).to_string()),
             exception: None,
         }
+    }
+}
+
+/// A component's NBT as the JSON `Text` reads: `NbtOps`' `{"": value}` wrappers from mixed
+/// lists unwrapped, and bytes booleans only as style flags (else a number argument).
+fn component_json(tag: &Tag) -> serde_json::Value {
+    use serde_json::Value;
+    match tag {
+        Tag::Byte(b) => Value::from(*b),
+        Tag::List(items) => Value::Array(items.iter().map(component_json).collect()),
+        Tag::Compound(map) => {
+            if let (1, Some(wrapped)) = (map.len(), map.get(&JavaString::from(""))) {
+                return component_json(wrapped);
+            }
+            let object = map.iter().map(|(key, value)| {
+                let key = key.to_string_lossy();
+                let flag = matches!(
+                    key.as_str(),
+                    "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated"
+                );
+                let value = match value {
+                    Tag::Byte(b) if flag => Value::Bool(*b != 0),
+                    value => component_json(value),
+                };
+                (key, value)
+            });
+            Value::Object(object.collect())
+        }
+        other => crate::scoreboard::tag_to_json(other),
     }
 }
 
@@ -5127,6 +5156,28 @@ mod tests {
             Err("Timed out".to_owned())
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The screen's styled component reads as the logged reason does: a number argument
+    /// stays a number, and a mixed list's wrapped string is not dropped.
+    #[test]
+    fn a_styled_disconnect_reason_reads_as_the_plain_one() {
+        let text = |s: &str| Tag::String(s.into());
+        let tag = Tag::compound([
+            ("translate", text("test.wait")),
+            ("fallback", text("Wait %s seconds")),
+            ("with", Tag::List(vec![Tag::Byte(5)])),
+            (
+                "extra",
+                Tag::List(vec![Tag::compound([("", text(", Alex"))])]),
+            ),
+        ]);
+        let reason = Reason::tag(&tag, &Language::default());
+        let json = reason.server_component.unwrap();
+        let shown =
+            crate::text::Text::from(serde_json::from_str::<serde_json::Value>(&json).unwrap());
+        assert_eq!(shown.plain(), "Wait 5 seconds, Alex");
+        assert_eq!(reason.text, shown.plain());
     }
 
     #[test]
