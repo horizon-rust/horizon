@@ -277,8 +277,50 @@ pub fn vanilla_sea_level(level: LevelKey) -> i32 {
 static SEA_LEVELS: std::sync::LazyLock<RwLock<HashMap<LevelKey, i32>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// Tectonic's snow-start offset for each loaded level. A missing entry keeps
+/// vanilla's `sea_level + 17` rule.
+static TECTONIC_SNOW_START_OFFSETS: std::sync::LazyLock<RwLock<HashMap<LevelKey, i32>>> =
+    std::sync::LazyLock::new(Default::default);
+
 fn sea_levels_mut() -> std::sync::RwLockWriteGuard<'static, HashMap<LevelKey, i32>> {
     SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn tectonic_snow_start_offsets_mut() -> std::sync::RwLockWriteGuard<'static, HashMap<LevelKey, i32>>
+{
+    TECTONIC_SNOW_START_OFFSETS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Replaces every registered Tectonic snow-start offset as a world opens.
+pub fn set_tectonic_snow_start_offsets(levels: Vec<(LevelKey, i32)>) {
+    *tectonic_snow_start_offsets_mut() = levels.into_iter().collect();
+}
+
+/// Registers a loaded level's Tectonic snow-start offset, or clears it when
+/// the level has no converted Tectonic setting.
+pub fn register_tectonic_snow_start_offset(level: LevelKey, offset: Option<i32>) {
+    let mut levels = tectonic_snow_start_offsets_mut();
+    if let Some(offset) = offset {
+        levels.insert(level, offset);
+    } else {
+        levels.remove(&level);
+    }
+}
+
+/// Removes a level's Tectonic snow-start offset when the level is unpublished.
+pub fn remove_tectonic_snow_start_offset(level: LevelKey) {
+    tectonic_snow_start_offsets_mut().remove(&level);
+}
+
+/// The loaded level's Tectonic snow-start offset, if one is configured.
+pub fn tectonic_snow_start_offset_of(level: LevelKey) -> Option<i32> {
+    TECTONIC_SNOW_START_OFFSETS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&level)
+        .copied()
 }
 
 /// Replaces every registered sea level, as a world opens.
@@ -1094,6 +1136,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     /// else the built-in level's.
     fn sea_level(&self) -> i32 {
         sea_level_of(self.level_key())
+    }
+    /// The loaded level's converted Tectonic snow-start offset, if present.
+    fn tectonic_snow_start_offset(&self) -> Option<i32> {
+        tectonic_snow_start_offset_of(self.level_key())
     }
     /// `DimensionType.infiniburn` resolved once for this level; None lets the fire tick resolve the tag from the bundle.
     fn infiniburn(&self) -> Option<&data::BlockSet> {

@@ -1636,13 +1636,20 @@ impl PlacementContext for World<'_> {
             .weather
             .as_ref()
             .ok_or(PlacementQueryError::Unavailable)?;
-        let settings = self.temperatures[biome.0 as usize].settings();
-        if cannot_freeze_fast(settings, position[1], self.sea_level()?) {
+        let temperature = &self.temperatures[biome.0 as usize];
+        let settings = temperature.settings();
+        let snow_start_offset = temperature.snow_start_offset();
+        if cannot_freeze_fast_with_snow_start_offset(
+            settings,
+            position[1],
+            self.sea_level()?,
+            snow_start_offset,
+        ) {
             return Ok(false);
         }
         let mut temperature = std::mem::replace(
             &mut self.temperatures[biome.0 as usize],
-            BiomeTemperature::new(settings),
+            BiomeTemperature::with_snow_start_offset(settings, snow_start_offset),
         );
         let result = weather.should_freeze(self, &mut temperature, position, require_edge);
         self.temperatures[biome.0 as usize] = temperature;
@@ -1658,13 +1665,20 @@ impl PlacementContext for World<'_> {
             .weather
             .as_ref()
             .ok_or(PlacementQueryError::Unavailable)?;
-        let settings = self.temperatures[biome.0 as usize].settings();
-        if cannot_snow_fast(settings, position[1], self.sea_level()?) {
+        let temperature = &self.temperatures[biome.0 as usize];
+        let settings = temperature.settings();
+        let snow_start_offset = temperature.snow_start_offset();
+        if cannot_snow_fast_with_snow_start_offset(
+            settings,
+            position[1],
+            self.sea_level()?,
+            snow_start_offset,
+        ) {
             return Ok(false);
         }
         let mut temperature = std::mem::replace(
             &mut self.temperatures[biome.0 as usize],
-            BiomeTemperature::new(settings),
+            BiomeTemperature::with_snow_start_offset(settings, snow_start_offset),
         );
         let result = weather.should_snow(self, &mut temperature, position);
         self.temperatures[biome.0 as usize] = temperature;
@@ -1874,9 +1888,19 @@ pub(crate) fn cannot_freeze_fast(
     y: i32,
     sea_level: i32,
 ) -> bool {
+    cannot_freeze_fast_with_snow_start_offset(settings, y, sea_level, None)
+}
+
+#[inline]
+fn cannot_freeze_fast_with_snow_start_offset(
+    settings: BiomeTemperatureSettings,
+    y: i32,
+    sea_level: i32,
+    snow_start_offset: Option<i32>,
+) -> bool {
     settings.modifier == TemperatureModifier::None
         && settings.base_temperature >= 0.15_f32
-        && y <= super::snow_line::height_cooling_start(sea_level)
+        && y <= super::snow_line::height_cooling_start_with_offset(sea_level, snow_start_offset)
 }
 
 /// Vanilla 26.3 `Biome.shouldSnow` checks
@@ -1885,7 +1909,18 @@ pub(crate) fn cannot_freeze_fast(
 /// `warmEnoughToRain` fast check.
 #[inline]
 pub(crate) fn cannot_snow_fast(settings: BiomeTemperatureSettings, y: i32, sea_level: i32) -> bool {
-    !settings.has_precipitation || cannot_freeze_fast(settings, y, sea_level)
+    cannot_snow_fast_with_snow_start_offset(settings, y, sea_level, None)
+}
+
+#[inline]
+fn cannot_snow_fast_with_snow_start_offset(
+    settings: BiomeTemperatureSettings,
+    y: i32,
+    sea_level: i32,
+    snow_start_offset: Option<i32>,
+) -> bool {
+    !settings.has_precipitation
+        || cannot_freeze_fast_with_snow_start_offset(settings, y, sea_level, snow_start_offset)
 }
 
 #[cfg(test)]
