@@ -58,12 +58,8 @@ def changes(base, head):
 
 
 def relevant(entry, reason):
-    reasons = set(reason.split("; "))
-    if "fields changed" in reasons:
-        return entry.get("built") == "full"
-    if "no longer constructible" in reasons:
-        return entry.get("built") in ("full", "base")
-    return True
+    built = {"fields changed": ("full",), "no longer constructible": ("full", "base")}
+    return any(one not in built or entry.get("built") in built[one] for one in reason.split("; "))
 
 
 DELIMITERS = re.compile(r"[{(\[}\])]|\.\.")
@@ -93,7 +89,7 @@ def source_matches(source, changed):
         if leaf not in names:
             continue
         reasons = set(reason.split("; "))
-        if "fields changed" in reasons or "no longer constructible" in reasons:
+        if reasons <= {"fields changed", "no longer constructible"}:
             literals = re.finditer(r"\b" + re.escape(leaf) + r"\s*\{", text)
             tuple_constructor = re.search(r"\b" + re.escape(leaf) + r"\s*\(", text)
             constructor_value = re.search(r"(?:\(|,)\s*" + re.escape(leaf) + r"\s*(?=[,)])", text)

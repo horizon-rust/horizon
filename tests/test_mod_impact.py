@@ -34,6 +34,15 @@ class ModImpactTests(unittest.TestCase):
         self.assertEqual(changed, {"trait:Host": "supertrait changed"})
         self.assertEqual(impact.matches(data, changed), {"trait:Host"})
 
+    def test_a_second_reason_is_not_hidden_by_a_field_change(self):
+        reader = '{"schema":1,"entries":[{"id":"type:Screen","built":"none"}]}'
+        data = package("fn draw(screen: &Screen) {}")
+        changed = {"type:Screen": "fields changed; lost path or implementation"}
+        self.assertEqual(impact.matches(data, changed), {"type:Screen"})
+        with zipfile.ZipFile(data, "a") as archive:
+            archive.writestr("uses.json", reader)
+        self.assertEqual(impact.matches(data, changed), {"type:Screen"})
+
     def test_source_fallback_matches_tuple_constructors_and_values(self):
         changed = {"type:BlockStateId": "no longer constructible"}
         self.assertEqual(list(impact.source_matches("let x = BlockStateId(7);", changed)), ["type:BlockStateId"])
