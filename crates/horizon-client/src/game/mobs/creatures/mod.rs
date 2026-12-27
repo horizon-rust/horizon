@@ -5579,6 +5579,7 @@ impl Game<'_> {
                 i += 1;
             });
         }
+        let flight_life = self.tick_guards.arrow_flight_life_ticks;
         let mut projectiles = self.creatures.projectiles.lift();
         // A mod may keep a projectile from a portal: it is asked with the projectile where its
         // flight ended, which then ticks again from before that flight, by the answer.
@@ -5831,6 +5832,7 @@ impl Game<'_> {
                         // The pickable projectiles come after the entities.
                         near.extend_from_slice(&winds);
                     }
+                    let was_in_ground = p.arrow.as_ref().is_some_and(|a| a.in_ground);
                     let (mut keep, mut hit) = if p.arrow.is_some() {
                         // The owner's root-vehicle tree: until the arrow has
                         // left it none of it can be hit, and the tree is only
@@ -5851,6 +5853,13 @@ impl Game<'_> {
                             border,
                         })
                     };
+                    if let Some(most) = flight_life
+                        && keep
+                        && hit == Hit::None
+                        && horizon_client::arrows::flown_out(p, was_in_ground, most)
+                    {
+                        keep = false;
+                    }
                     if has_portals && p.arrow.is_none() && hit != Hit::None {
                         let hit_at = p.position;
                         if matches!(p.kind, ProjectileKind::ShulkerBullet { .. }) {

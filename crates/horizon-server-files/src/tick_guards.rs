@@ -49,6 +49,8 @@ tick_guards! {
     scheduled_ticks_per_tick: 1024..=65536;
     /// Chunks of one level `/forceload` may hold loaded at once.
     max_forced_chunks: 1..=1_000_000;
+    /// Ticks an arrow may stay in flight before it is removed. Vanilla only counts the ones it is stuck.
+    arrow_flight_life_ticks: 1200..=72000;
 }
 
 impl TickGuards {

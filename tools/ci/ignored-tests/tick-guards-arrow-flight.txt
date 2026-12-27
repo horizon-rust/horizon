@@ -1,0 +1,1 @@
+horizon-client game::creatures::hurting_projectile_discard_tests::an_arrow_in_flight_is_removed_only_with_the_guard lib daily resources

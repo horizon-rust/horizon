@@ -828,6 +828,26 @@ pub fn tick_tree(
     horizon_threads::work::set_entity(horizon_threads::work::entity_id(p.entity_type()));
     tick_with(p, scene, targets, owner_who, owner_boxes, true, false)
 }
+/// `[tick_guards] arrow_flight_life_ticks`, after an arrow's tick: counts one that is still in flight in
+/// `AbstractArrow.life`, which vanilla only counts on the ground. Whether it has flown for `most` ticks.
+/// One that landed starts over, so its time on the ground is vanilla's.
+pub fn flown_out(p: &mut Projectile, was_in_ground: bool, most: i32) -> bool {
+    let Some(state) = p
+        .arrow
+        .as_mut()
+        .filter(|_| matches!(p.kind, ProjectileKind::Arrow { .. }))
+    else {
+        return false;
+    };
+    if state.in_ground {
+        if !was_in_ground {
+            state.life = 0;
+        }
+        return false;
+    }
+    state.life += 1;
+    state.life >= most
+}
 /// One arrow tick whose hit is canceled (`ProjectileImpactEvent`): the arrow
 /// flies through its full movement: not stuck, nothing hurt, no hit.
 pub fn tick_through(
