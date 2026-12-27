@@ -984,25 +984,25 @@ impl Launcher {
                 return disabled(item);
             }
             item.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let uuid = uuid.clone();
+                if matches!(this.storage_note, Some((_, None))) {
+                    return;
+                }
+                let Some(generation) = this.begin_auth_job(&uuid) else {
+                    return;
+                };
                 this.storage_note = Some((uuid.clone(), None));
-                let task = cx.background_executor().spawn(async move {
-                    let result = account::store().keep_for_game_mode(&uuid, keep);
-                    (uuid, result)
+                let (tx, uuid) = (this.tx.clone(), uuid.clone());
+                std::thread::spawn(move || {
+                    let store = account::store();
+                    let message = match store.keep_for_game_mode(&uuid, keep) {
+                        Err(error) => error,
+                        Ok(()) if keep => tr("Saved for Game Mode.").into(),
+                        Ok(()) => tr("Using the default keyring policy.").into(),
+                    };
+                    // A wallet deletion warning can also mean the file was saved.
+                    let status = account::session::status(store, &uuid);
+                    let _ = tx.send(Msg::AccountStorage(uuid, generation, message, status));
                 });
-                cx.spawn(async move |this, cx| {
-                    let (uuid, result) = task.await;
-                    let _ = this.update(cx, |this, cx| {
-                        let message = match result {
-                            Err(error) => error,
-                            Ok(()) if keep => tr("Saved for Game Mode.").into(),
-                            Ok(()) => tr("Using the default keyring policy.").into(),
-                        };
-                        this.storage_note = Some((uuid, Some(message)));
-                        cx.notify();
-                    });
-                })
-                .detach();
                 cx.notify();
             }))
         };
@@ -1016,7 +1016,7 @@ impl Launcher {
         if let Some((_, note)) = self
             .storage_note
             .as_ref()
-            .filter(|(id, _)| id == &player.uuid)
+            .filter(|(id, note)| id == &player.uuid || note.is_none())
         {
             row = row.child(
                 text(theme::CAPTION)
