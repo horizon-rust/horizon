@@ -48,6 +48,17 @@ def program():
                 sound_emission_time=None)
 
 
+def wait_for_movement(movement_count, initial_moves, tick, deadline, server, client, actor):
+    while movement_count() < initial_moves + tick:
+        actor.check_alive(ACTOR)
+        client.check_alive(PLAYER)
+        status = server.process.poll()
+        if status is not None:
+            raise AssertionError(f'{server.log_path}: server exited {status} during movement')
+        assert time.monotonic() < deadline, ('no actual movement input', tick)
+        time.sleep(.02)
+
+
 def run(label, wet, command, client_command, build, world, captures):
     directory = build / label
     port = net.server_dir(directory, world)
@@ -75,7 +86,7 @@ def run(label, wet, command, client_command, build, world, captures):
         commands.passed('execute if entity @a[name=Alice,type=player,nbt={UUID:[I;'+sound.uuid_words(PLAYER)+'],Health:20f,Pos:[2.5d,100d,2.5d],playerGameType:1}]')
         commands.reply('data get entity Alice')
         actor=sound.CaptureClient(captures, client_command,listen,build/(label+'-actor-wire.txt'),actor_log)
-        actor.join(server, ACTOR, ['chat on','join Bob','fly Bob on'])
+        actor.join(server, ACTOR, ['chat on','join Bob','fly Bob on'], observer=client)
         actor.sync([ACTOR])
         commands.reply('tick freeze')
         commands.reply('tp Bob 8.5 100.5 1.9 0 0')
@@ -111,16 +122,14 @@ def run(label, wet, command, client_command, build, world, captures):
                 actor.tell('arc Bob -1')
                 for tick in range(1,13):
                     deadline=time.monotonic()+45
-                    while movement_count()<initial_moves+tick:
-                        if captures.cancelled:
-                            raise InterruptedError(label)
-                        assert time.monotonic()<deadline,('no actual movement input',tick)
-                        time.sleep(.02)
+                    wait_for_movement(movement_count, initial_moves, tick, deadline, server, client, actor)
                     # Observe real input and pass a server receipt barrier while
                     # frozen, then advance exactly one measured world tick.
                     commands.reply('time query gametime')
                     commands.reply('tick step 1')
                     while game_time(server)<start+tick:
+                        actor.check_alive(ACTOR)
+                        client.check_alive(PLAYER)
                         assert time.monotonic()<deadline,('step stalled',tick)
                         time.sleep(.02)
                     clock('jump-'+str(tick),tick)
@@ -138,6 +147,8 @@ def run(label, wet, command, client_command, build, world, captures):
                 assert f'{key} has 1 [h065]' in text,text
             deadline=time.monotonic()+30
             while True:
+                actor.check_alive(ACTOR)
+                client.check_alive(PLAYER)
                 client.sync([PLAYER]);sound.dump(client,phase)
                 found=[r for r in sound.raw_sounds(build/(label+'-wire.txt')) if r['stage']==phase and r['event']==CONTROL]
                 if found:break
@@ -151,14 +162,14 @@ def run(label, wet, command, client_command, build, world, captures):
         commands.reply('data get entity Bob')
         commands.passed('execute if entity @a[name=Alice,type=player,nbt={UUID:[I;'+sound.uuid_words(PLAYER)+'],Health:20f,Pos:[2.5d,100d,2.5d],playerGameType:1}]')
         commands.reply('data get entity Alice')
-        actor.sync([ACTOR]);sound.dump(actor,'actor-final');actor.end();actor.kill();actor=None
+        actor.sync([ACTOR]);sound.dump(actor,'actor-final');actor.end();actor.close();actor=None
         client.sync([PLAYER]);sound.dump(client,'final')
         commands.reply('scoreboard objectives remove h065')
         commands.reply('tick unfreeze')
     finally:
         (build/(label+'-clocks.json')).write_text(json.dumps(clocks,indent=2))
         try:
-            if actor:actor.kill()
+            if actor:actor.close()
             if client:
                 client.finish()
         finally:

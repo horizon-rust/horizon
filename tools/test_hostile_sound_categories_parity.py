@@ -59,38 +59,61 @@ def program():
                 scope='Positional sound category and admitted live actor/action; no exact random pitch/seed/trajectory or packet-family claim')
 
 
+class CaptureOutput(net.ClientOutput):
+    """Remember EOF so cleanup can drain diagnostics even after an interrupted sync."""
+
+    eof = False
+
+    def _next(self, deadline, what):
+        if self.eof:
+            return None
+        line = super()._next(deadline, what)
+        self.eof = line is None
+        return line
+
+
 class CaptureClient(net.Client):
     """Keep the live sound clients' syncs and diagnostic dumps bounded."""
 
     def __init__(self, captures, command, port, path, log):
         super().__init__(command, port, path, log)
         captures.track(self.process)
-        self.output = net.ClientOutput(self.process, log, f'client (see {log.name})')
+        self.output = CaptureOutput(self.process, log, f'client (see {log.name})')
 
-    def join(self, server, name, lines):
+    def check_alive(self, name):
+        status = self.process.poll()
+        if status is not None:
+            raise AssertionError(f'{name} client exited {status} (see {self.log.name})')
+
+    def join(self, server, name, lines, observer=None):
         deadline = time.monotonic() + 120
+        for line in lines:
+            self.tell(line)
+        while not any(f'{name} joined the game' in line for line in server.lines):
+            if observer:
+                observer.check_alive(PLAYER)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or server.process.poll() is not None:
+                raise AssertionError(f'{name} did not join (see {server.log_path} and {self.log.name})')
+            try:
+                status = self.process.wait(timeout=min(.1, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+            raise AssertionError(f'{name} client exited {status} before joining (see {self.log.name})')
+
+    def close(self):
+        failure = sys.exception()
         try:
-            for line in lines:
-                self.tell(line)
-            while not any(f'{name} joined the game' in line for line in server.lines):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or server.process.poll() is not None:
-                    raise AssertionError(f'{name} did not join (see {server.log_path} and {self.log.name})')
-                try:
-                    status = self.process.wait(timeout=min(.1, remaining))
-                except subprocess.TimeoutExpired:
-                    continue
-                raise AssertionError(f'{name} client exited {status} before joining (see {self.log.name})')
-        except BaseException as error:
-            # Even a client that died before its first sync may have useful diagnostics.
             self.kill()
             self.process.wait()
-            try:
-                self.output.drain(2)
-                self.log.flush()
-            except Exception as cleanup:
-                error.add_note(f'Join diagnostics: {cleanup}')
-            raise
+            self.output.drain(2)
+            self.log.flush()
+            self.process.stdout.close()
+            self.process.stdin.close()
+        except Exception as error:
+            if failure is None:
+                raise
+            failure.add_note(f'Client cleanup (see {self.log.name}): {error}')
 
     def sync(self, names):
         for name in names:
@@ -114,8 +137,7 @@ class CaptureClient(net.Client):
                 raise
             failure.add_note(f'Final capture failed: {error}')
         finally:
-            self.kill()
-            self.process.wait()
+            self.close()
 
 
 def dump(client, label, timeout=60):
@@ -246,6 +268,7 @@ def run(label, command, client_command, build, world, spec, captures):
                 elapsed += 1
                 deadline = time.monotonic() + 60
                 while game_time(server) < start + elapsed:
+                    client.check_alive(PLAYER)
                     assert time.monotonic() < deadline, 'world step stalled'
                     time.sleep(.01)
                 assert game_time(server) == start + elapsed
@@ -255,6 +278,7 @@ def run(label, command, client_command, build, world, spec, captures):
             # Wait for receipt only: never retry damage or add a world tick.
             deadline = time.monotonic() + 30
             while True:
+                client.check_alive(PLAYER)
                 client.sync([PLAYER]); dump(client, stage)
                 matches = [r for r in raw_sounds(path) if r['stage'] == stage and r['event'] == event]
                 if matches:

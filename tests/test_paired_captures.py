@@ -149,3 +149,49 @@ except AssertionError as error:
             self.assertIn('Bob client exited 23 before joining', result.stdout)
             self.assertIn('actor.log', result.stdout)
             self.assertEqual((Path(folder) / 'actor.log').read_text().strip(), 'join failed')
+
+    @unittest.skipUnless(os.name == 'posix', 'parallel captures')
+    def test_exit_during_movement_cancels_partner_and_logs_queued_output(self):
+        script = """
+import sys, threading, time
+from pathlib import Path
+sys.path.insert(0, 'tools')
+from test_shrieker_local_capture_parity import wait_for_movement, Server, capture_all, stop_server
+from test_hostile_sound_categories_parity import CaptureClient
+out, failing = Path(sys.argv[1]), sys.argv[2]
+ready = threading.Event()
+blocked = [sys.executable, '-c', 'import sys; sys.stdin.read()']
+failure = [sys.executable, '-c', "assert input() == 'arc Bob -1'; print('arc failed'); raise SystemExit(23)"]
+def capture(label, captures):
+    (out / label).mkdir()
+    server = Server(blocked, out / label, label)
+    captures.track(server.process)
+    try:
+        if label == 'dry':
+            ready.set()
+            server.wait_for('never')
+        assert ready.wait(5)
+        with (out / 'Alice.log').open('w') as observer, (out / 'Bob.log').open('w') as actor:
+            clients = {name: CaptureClient(captures, failure if name == failing else blocked,
+                                           0, out / name, log) for name, log in [('Alice', observer), ('Bob', actor)]}
+            try:
+                clients[failing].tell('arc Bob -1')
+                wait_for_movement(lambda: 0, 0, 1, time.monotonic() + 45, server, clients['Alice'], clients['Bob'])
+            finally:
+                for client in clients.values():
+                    client.close()
+    finally:
+        stop_server(server)
+try:
+    capture_all(['dry', 'wet'], capture)
+except AssertionError as error:
+    print(error)
+"""
+        for name in ['Bob', 'Alice']:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                result = subprocess.run([sys.executable, '-c', script, folder, name], timeout=15, capture_output=True,
+                                        cwd=Path(__file__).resolve().parents[1], text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'{name} client exited 23', result.stdout)
+                self.assertIn(f'{name}.log', result.stdout)
+                self.assertEqual((Path(folder) / f'{name}.log').read_text().strip(), 'arc failed')
