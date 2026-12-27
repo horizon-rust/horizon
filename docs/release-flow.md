@@ -895,8 +895,14 @@ reach public dependency hosts and has no checkout, GitHub token, release keys or
 The report is a triage aid because package code can influence logs and results in its own build container.
 Publication waits for the baseline snapshot attempt and the existing release prerequisites. The advisory
 worker's 100-minute timeout includes setup and starts after the signed list is ready.
-The first attempt captures the baseline. Retry the compatibility job to reuse that snapshot. A live comparison
-requires a baseline with a different SDK commit from the candidate.
+
+Only the first attempt saves the baseline. A live comparison requires a baseline with a different SDK
+commit from the candidate. While the original artifacts are available (three days), retry the compatibility
+job to reuse the snapshot. If the wait expired, retry **Wait for the signed Nightly and SDK** instead
+so it checks the list again and starts the comparison when ready. Check the wait logs for verification
+errors first. During a role rotation the list can move to a newer epoch before the checkout includes
+its signed roles file. A retry of that checkout cannot verify the newer epoch. The comparison stays
+skipped until a build with the updated roles can verify the list.
 
 ### Trusted reviewers
 

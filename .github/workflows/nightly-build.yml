@@ -309,6 +309,9 @@ jobs:
           path: ${{ runner.temp }}/mod-baseline
           if-no-files-found: error
           retention-days: 3
+      - name: Explain a missing baseline
+        if: failure()
+        run: echo 'Published native mod compatibility skipped because the previous Nightly index could not be saved.' >> "$GITHUB_STEP_SUMMARY"
 
   # Only the advisory comparison waits for distribution. Publication never waits for this job.
   mod-list:
@@ -340,6 +343,9 @@ jobs:
           CANDIDATE: nightly-${{ needs.pick.outputs.date }}-${{ needs.pick.outputs.short }}
           SHA: ${{ needs.pick.outputs.sha }}
         run: python3 tools/ci/nightly_mod_list.py "$CANDIDATE" "$SHA" sdk-index/sdk.json
+      - name: Explain a failed readiness check
+        if: failure()
+        run: echo 'Published native mod compatibility skipped because the signed list check could not run to completion. See the failed step above.' >> "$GITHUB_STEP_SUMMARY"
 
   mod-compatibility:
     name: Published native mod compatibility (advisory)
