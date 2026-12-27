@@ -129,3 +129,24 @@ fn a_texture_that_does_not_fit_leaves_the_others_alone() {
         HashMap::from([("item/huge".to_owned(), (2048, 2048))])
     );
 }
+
+/// Row 617 of 4864 comes back from its UV as 616.99994: cut off, the scan would start a row
+/// too high and miss a glyph's last row, here the only one with its rightmost texel.
+#[test]
+fn rune_letter_widths_survive_a_row_the_uv_cannot_hold() {
+    let (width, height, row) = (128u32, 4864u32, 617u32);
+    let sheet = Rect {
+        u0: 0.0,
+        v0: row as f32 / height as f32,
+        u1: 1.0,
+        v1: (row + 128) as f32 / height as f32,
+        w: 128,
+        h: 128,
+    };
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    // `A` (0x41) is the second cell of the fifth row of 8x8 cells.
+    let (x, y) = (8 + 6, row + 4 * 8 + 7);
+    pixels[((y * width + x) * 4 + 3) as usize] = 255;
+    let sprites = HashMap::from([("font/ascii_sga".to_owned(), sheet)]);
+    assert_eq!(galactic_widths(&sprites, &pixels, width, height)[0x41], 7);
+}

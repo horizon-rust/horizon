@@ -1032,8 +1032,8 @@ fn galactic_widths(
     };
     let cell = sheet.texels((width, height)).0 / 16;
     let (px, py) = (
-        (sheet.u0 * width as f32) as u32,
-        (sheet.v0 * height as f32) as u32,
+        (sheet.u0 * width as f32).round() as u32,
+        (sheet.v0 * height as f32).round() as u32,
     );
     for code in (0x41..=0x5Au32).chain(0x61..=0x7A) {
         let (cx, cy) = (px + code % 16 * cell, py + code / 16 * cell);
