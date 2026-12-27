@@ -41,9 +41,15 @@ impl Protos {
         }
         self.chunks.remove(&key).map(|kept| kept.chunk)
     }
-    /// Keeps a copy of `chunk`, just generated for one batch, if another one needs it.
+    /// Keeps a copy of `chunk`, just generated for one batch, if another one needs it: fewer as
+    /// memory gets short, and none at all when it is critical.
     pub(super) fn keep(&mut self, chunk: &ProtoChunk) {
-        self.keep_up_to(chunk, horizon_threads::memory_budget::scaled(LIMIT, 0));
+        use horizon_threads::memory_budget::{Pressure, pressure, scaled};
+        let limit = match pressure() {
+            Pressure::Critical => 0,
+            _ => scaled(LIMIT, 0),
+        };
+        self.keep_up_to(chunk, limit);
     }
     fn keep_up_to(&mut self, chunk: &ProtoChunk, limit: usize) {
         let pos = chunk.position();
