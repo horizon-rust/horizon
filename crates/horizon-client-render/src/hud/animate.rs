@@ -28,6 +28,7 @@ pub(crate) struct AnimateScratch {
     current: Vec<u8>,
     next: Vec<u8>,
     blended: Vec<u8>,
+    padded: Vec<u8>,
 }
 
 struct GpuSprite {
@@ -392,7 +393,7 @@ fn upload_cpu_sprite(
     uploads: &mut crate::gfx::upload::Uploads,
     encoder: &mut wgpu::CommandEncoder,
     texture: &wgpu::Texture,
-    rect: super::Rect,
+    (rect, padding): (super::Rect, u32),
     animation: &SpriteAnimation,
     blend: crate::sprites::FrameBlend,
     scratch: &mut AnimateScratch,
@@ -406,20 +407,40 @@ fn upload_cpu_sprite(
         blend_into(current, next, blend.millis, &mut scratch.blended);
         &scratch.blended
     };
+    let (x, y) = (
+        (rect.u0 * texture.width() as f32).round() as u32,
+        (rect.v0 * texture.height() as f32).round() as u32,
+    );
+    let (width, height) = (w + 2 * padding, h + 2 * padding);
+    let pixels = if padding == 0 {
+        pixels
+    } else {
+        let stride = w as usize * 4;
+        scratch.padded.resize((width * height * 4) as usize, 0);
+        for (row, dst) in scratch
+            .padded
+            .chunks_exact_mut(width as usize * 4)
+            .enumerate()
+        {
+            let src = row.saturating_sub(padding as usize).min(h as usize - 1) * stride;
+            super::pack_sprites::pad_row(&pixels[src..src + stride], dst);
+        }
+        &scratch.padded
+    };
     uploads.texture(
         encoder,
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
             origin: wgpu::Origin3d {
-                x: (rect.u0 * texture.width() as f32).round() as u32,
-                y: (rect.v0 * texture.height() as f32).round() as u32,
+                x: x - padding,
+                y: y - padding,
                 z: 0,
             },
             aspect: wgpu::TextureAspect::All,
         },
-        w,
-        h,
+        width,
+        height,
         pixels,
     );
 }
@@ -435,6 +456,26 @@ impl super::HudRenderer {
     ) {
         let inputs = animator.mode_inputs();
         let inputs = Some(&inputs);
+        if let Some(gui) = &mut self.pack_sprite_animation
+            && let Some(picture) = self.pictures.get(&gui.picture_id)
+        {
+            for sprite in &mut gui.sprites {
+                let blend = sprite.animation.blend_with(tick, inputs);
+                let state = Some((blend.frame, blend.next, blend.millis));
+                if sprite.previous != state {
+                    upload_cpu_sprite(
+                        uploads,
+                        encoder,
+                        &picture.texture,
+                        (sprite.rect, super::pack_sprites::PADDING),
+                        &sprite.animation,
+                        blend,
+                        &mut self.animate_scratch,
+                    );
+                    sprite.previous = state;
+                }
+            }
+        }
         let Some(texture) = &self.atlas_texture else {
             return;
         };
@@ -452,7 +493,7 @@ impl super::HudRenderer {
                     uploads,
                     encoder,
                     texture,
-                    *rect,
+                    (*rect, 0),
                     animation,
                     blend,
                     &mut self.animate_scratch,
@@ -473,7 +514,7 @@ impl super::HudRenderer {
                     uploads,
                     encoder,
                     texture,
-                    *rect,
+                    (*rect, 0),
                     animation,
                     blend,
                     &mut self.animate_scratch,
@@ -838,7 +879,7 @@ mod tests {
                     &mut uploads,
                     &mut encoder,
                     &cpu_atlas,
-                    *rect,
+                    (*rect, 0),
                     anim,
                     blend,
                     &mut scratch,

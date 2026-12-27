@@ -14,6 +14,12 @@ pub struct Picture {
     pub(super) flags: TextureFlags,
 }
 
+pub(super) struct GpuPicture {
+    picture: Arc<Picture>,
+    group: wgpu::BindGroup,
+    pub(super) texture: wgpu::Texture,
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     roots: Vec<crate::resource_source::ResourceSource>,
@@ -25,7 +31,7 @@ pub(super) struct Cache {
     missing: Option<Arc<Picture>>,
 }
 
-fn next_picture_id() -> u64 {
+pub(super) fn next_picture_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -267,16 +273,35 @@ impl HudBatch {
         let Some(picture) = atlas.pictures.lock().unwrap().get(texture) else {
             return;
         };
+        self.record_pack_quad(
+            &picture,
+            start,
+            [x, y, w, h],
+            Rect {
+                u0: u / tw,
+                v0: v / th,
+                u1: (u + sw) / tw,
+                v1: (v + sh) / th,
+                w: picture.width,
+                h: picture.height,
+            },
+            color,
+        );
+    }
+
+    pub(super) fn record_pack_quad(
+        &mut self,
+        picture: &Arc<Picture>,
+        start: usize,
+        [x, y, w, h]: [f32; 4],
+        Rect { u0, v0, u1, v1, .. }: Rect,
+        color: u32,
+    ) {
         self.blend_since(start, Blend::PackBlitNative(picture.id));
         let start = self.vertices.len();
         self.core_quad(
             [[x, y], [x, y + h], [x + w, y + h], [x + w, y]],
-            [
-                [u / tw, v / th],
-                [u / tw, (v + sh) / th],
-                [(u + sw) / tw, (v + sh) / th],
-                [(u + sw) / tw, v / th],
-            ],
+            [[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
             [color; 4],
         );
         self.blend_since(start, Blend::PackBlit(picture.id));
@@ -356,8 +381,8 @@ impl HudRenderer {
         range: std::ops::Range<u32>,
         coverage: bool,
     ) {
-        if let Some((_, group)) = self.pictures.get(&id) {
-            pass.set_bind_group(0, group, &[]);
+        if let Some(picture) = self.pictures.get(&id) {
+            pass.set_bind_group(0, &picture.group, &[]);
             pass.set_pipeline(self.picture_pipeline.get(coverage));
             pass.draw(range, 0..1);
             pass.set_bind_group(0, &self.group, &[]);
@@ -479,8 +504,8 @@ impl HudRenderer {
         encoder: &mut wgpu::CommandEncoder,
         batch: &HudBatch,
     ) {
-        self.pictures.retain(|id, (picture, _)| {
-            batch.pictures.iter().any(|p| p.id == *id) || Arc::strong_count(picture) > 1
+        self.pictures.retain(|id, entry| {
+            batch.pictures.iter().any(|p| p.id == *id) || Arc::strong_count(&entry.picture) > 1
         });
         self.pack_blit_groups
             .retain(|id, _| self.pictures.contains_key(id));
@@ -553,7 +578,11 @@ impl HudRenderer {
                         },
                     ],
                 });
-                (picture.clone(), group)
+                GpuPicture {
+                    picture: picture.clone(),
+                    group,
+                    texture,
+                }
             });
         }
     }

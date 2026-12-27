@@ -1420,6 +1420,7 @@ fn gui_atlas_sprite_runs_the_pack_shader_with_stitched_uvs_and_corner_texels() {
              ivec2 size = textureSize(Sampler0, 0);\n\
              vec4 marker = texelFetch(Sampler0, ivec2(UV0 * vec2(size) - 0.25 * corner), 0);\n\
              vec4 expected = vec4(1, id >= 2 ? 1 : 0, 0, 1);\n\
+             if (Color.r < 0.5 && id >= 2) { expected = vec4(0, 1, 0, 1); }\n\
              vec2 p = Position.xy * 2.0;\n\
              if (size != ivec2(32) || marker != expected) { p.x += 16.0; }\n\
              uv = UV0; gl_Position = ProjMat * ModelViewMat * vec4(p, 0.0, 1.0);\n\
@@ -1439,26 +1440,43 @@ fn gui_atlas_sprite_runs_the_pack_shader_with_stitched_uvs_and_corner_texels() {
     };
     gpu.hud.install_atlas(&gpu.device, &atlas);
     assert!(gpu.hud.pack_blit.is_some());
-    let mut batch = HudBatch::scratch([4, 2]);
-    crate::hud_layout::paint(
-        &mut batch,
-        &atlas,
-        &[crate::hud_layout::GuiDraw::Sprite {
-            sprite: "hud/hotbar".into(),
-            x: 0,
-            y: 0,
-            w: 2,
-            h: 1,
-            region: None,
-            color: u32::MAX,
-            blend: crate::hud_layout::Blend::Textured,
-        }],
-    );
-    gpu.prepare(&batch);
+    let batch = |region, color| {
+        let mut batch = HudBatch::scratch([4, 2]);
+        crate::hud_layout::paint(
+            &mut batch,
+            &atlas,
+            &[crate::hud_layout::GuiDraw::Sprite {
+                sprite: "hud/hotbar".into(),
+                x: 0,
+                y: 0,
+                w: 2,
+                h: 1,
+                region,
+                color,
+                blend: crate::hud_layout::Blend::Textured,
+            }],
+        );
+        batch
+    };
+    let full = batch(None, u32::MAX);
+    gpu.prepare(&full);
     assert_eq!(
-        gpu.draw(&batch, 0.0, 0.0, true),
+        gpu.draw(&full, 0.0, 0.0, true),
         ([red, green, blue, yellow].repeat(2).concat(), vec![255; 8]),
     );
+    let partial = batch(Some([4, 1, 0, 0]), 0xff00_ffff);
+    gpu.prepare(&partial);
+    assert_eq!(
+        gpu.draw(&partial, 0.0, 0.0, true),
+        ([red, red, green, green].repeat(2).concat(), vec![255; 8]),
+    );
+
+    // The same extracted batch must still draw if compiling/installing the GPU program fails.
+    gpu.hud.set_blit_shader(&gpu.device, None);
+    gpu.prepare(&full);
+    let (rgba, mask) = gpu.draw(&full, 0.0, 0.0, true);
+    assert_eq!(mask, [255, 255, 0, 0, 0, 0, 0, 0]);
+    assert!(rgba[..8].iter().any(|&component| component != 0));
 }
 
 /// Installing a `HudAtlas` wires its pack core GUI shaders (`position_tex_color`, `gui`, `text`)

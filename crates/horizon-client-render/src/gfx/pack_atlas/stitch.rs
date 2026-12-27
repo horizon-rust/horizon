@@ -4,7 +4,7 @@
 
 /// The atlas a set of sprites stitches into.
 #[derive(Debug, PartialEq)]
-pub(super) struct Stitched {
+pub(crate) struct Stitched {
     pub width: u32,
     pub height: u32,
     /// Each sprite's padded holder: its top left corner. The sprite itself starts `padding` in.
@@ -90,15 +90,30 @@ pub(super) fn stitch(
     anisotropy_bit: u32,
     max: u32,
 ) -> Option<Stitched> {
+    let sizes: Vec<_> = sides.iter().map(|&side| [side; 2]).collect();
+    stitch_rectangles(&sizes, mip_level, anisotropy_bit, max)
+}
+
+/// Input order breaks size ties (vanilla sorts those by Identifier).
+pub(crate) fn stitch_rectangles(
+    sizes: &[[u32; 2]],
+    mip_level: u32,
+    anisotropy_bit: u32,
+    max: u32,
+) -> Option<Stitched> {
     let padding = (1 << mip_level) << anisotropy_bit.saturating_sub(1).min(4);
-    let mut order: Vec<usize> = (0..sides.len()).collect();
-    let holder = |i: usize| fit(sides[i] + padding * 2, mip_level);
-    order.sort_by_key(|&i| (std::cmp::Reverse(holder(i)), i));
+    let holder = |i: usize| sizes[i].map(|s| fit(s + padding * 2, mip_level));
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    use std::cmp::Reverse;
+    order.sort_by_key(|&i| {
+        let [w, h] = holder(i);
+        (Reverse(h), Reverse(w), i)
+    });
     let (mut storage_x, mut storage_y) = (0u32, 0u32);
     let mut storage: Vec<Region> = Vec::new();
-    let mut holders = vec![[0, 0]; sides.len()];
+    let mut holders = vec![[0, 0]; sizes.len()];
     for i in order {
-        let size = [holder(i); 2];
+        let size = holder(i);
         if let Some(at) = storage.iter_mut().find_map(|r| r.add(size)) {
             holders[i] = at;
             continue;

@@ -33,6 +33,8 @@ pub use gui_sprite::gui_id;
 mod material_name_tests;
 mod menu_pictures;
 mod model_reducing;
+mod pack_sprites;
+pub(crate) use pack_sprites::GuiQuad;
 mod pack_text;
 pub mod pictures;
 pub(crate) mod sprite_modifiers;
@@ -115,6 +117,7 @@ pub(crate) fn missing_image() -> Vec<u8> {
 }
 pub struct HudAtlas {
     pictures: std::sync::Mutex<pictures::Cache>,
+    pack_sprite_atlas: Option<pack_sprites::PackSpriteAtlas>,
     /// Identity of this packed atlas, used to invalidate cached model UV data
     /// even when a resource reload places sprites at the same coordinates.
     /// Client mods' dynamic textures (`dynamic_textures`) add and remove
@@ -1245,6 +1248,9 @@ impl HudAtlas {
             None,
         )?;
         pack_text::load_shaders(&mut atlas, root, defaults);
+        if atlas.blit_shader.is_some() && !atlas.gui_sprites.is_empty() {
+            atlas.pack_sprite_atlas = pack_sprites::PackSpriteAtlas::new(&atlas);
+        }
         atlas.model_shaders = crate::gfx::core_models::ModelShaders::load(root, defaults);
         atlas.sprite_modifiers = std::sync::Arc::new(sprite_modifiers::SpriteModifiers::read(
             root,
@@ -1323,6 +1329,7 @@ impl HudAtlas {
             height: 1,
             sprites: HashMap::new(),
             gui_sprites: HashMap::new(),
+            pack_sprite_atlas: None,
             at_scale_one: HashMap::new(),
             object_skins: HashMap::new(),
             object_skins_revision: Self::next_revision(),
@@ -1403,6 +1410,7 @@ impl HudAtlas {
             height,
             sprites,
             gui_sprites: HashMap::new(),
+            pack_sprite_atlas: None,
             at_scale_one: HashMap::new(),
             translucent: HashSet::new(),
             flags: HashMap::new(),
@@ -2277,6 +2285,7 @@ impl HudAtlas {
             height,
             sprites,
             gui_sprites,
+            pack_sprite_atlas: None,
             at_scale_one,
             object_skins: HashMap::new(),
             object_skins_revision: Self::next_revision(),
@@ -4392,7 +4401,8 @@ const GUI_ADDITIVE: wgpu::BlendState = wgpu::BlendState {
 };
 
 pub struct HudRenderer {
-    pictures: HashMap<u64, (Arc<pictures::Picture>, wgpu::BindGroup)>,
+    pictures: HashMap<u64, pictures::GpuPicture>,
+    pack_sprite_animation: Option<pack_sprites::Animation>,
     dynamic_groups: HashMap<u32, (u64, wgpu::BindGroup)>,
     dynamic_missing_group: Option<wgpu::BindGroup>,
     pub sprite_animations: Vec<(Rect, crate::sprites::SpriteAnimation, (usize, usize, u32))>,
@@ -4720,6 +4730,7 @@ impl HudRenderer {
         });
         Ok(Self {
             pictures: HashMap::new(),
+            pack_sprite_animation: None,
             dynamic_groups: HashMap::new(),
             dynamic_missing_group: None,
             atlas_texture: None,
@@ -4857,6 +4868,7 @@ impl HudRenderer {
         // The pictures are made again with the new shader's bind groups.
         self.pictures.clear();
         self.pack_blit_groups.clear();
+        self.pack_sprite_animation = None;
         self.pack_blit = shader.and_then(|shader| {
             pack_text::PackText::new(
                 device,
@@ -4876,6 +4888,11 @@ impl HudRenderer {
         // The discarded encoder also contained any sprite animation updates.
         for (_, _, previous) in &mut self.sprite_animations {
             *previous = (usize::MAX, 0, 0);
+        }
+        if let Some(animation) = &mut self.pack_sprite_animation {
+            for sprite in &mut animation.sprites {
+                sprite.previous = None;
+            }
         }
     }
     /// Stage `patches` into the shared atlas texture.
