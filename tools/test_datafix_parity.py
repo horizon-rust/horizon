@@ -134,7 +134,9 @@ def run_vanilla(classpath, worlds, target=None):
         log = out.with_name(out.name + '.log')
     else:
         args = ['--batch', *(str(path) for pair in worlds for path in pair)]
-        log = RUN / f'vanilla-{parity_shard.label()}.log'
+        # Two manual batches can share a shard label but have disjoint output paths.
+        first = worlds[0][1]
+        log = first.with_name(first.name + '.batch.log')
     with log.open('w') as f:
         result = subprocess.run(['java', '-Xmx3g', '-Djava.awt.headless=true', '-cp', classpath,
                                  'dev.horizonlab.parity.VanillaDataFixOracle', *args],
