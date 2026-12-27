@@ -8,6 +8,15 @@ use std::{fs, sync::Arc};
 
 /// What `item` becomes under `modifier`, and the random after the roll. `None` when nothing is left.
 fn rolled(name: &str, item: &str, modifier: Value) -> (Option<ItemStack>, LegacyRandom) {
+    let (items, _loot) = loaded(name, item, modifier);
+    let mut random = LegacyRandom::new(1);
+    let mut drops = items.loot_table("minecraft:test", false, None, &mut random);
+    assert!(drops.len() < 2);
+    (drops.pop(), random)
+}
+
+/// The items with a world's loot data, which must outlive them, and a table that rolls `item`.
+fn loaded(name: &str, item: &str, modifier: Value) -> (Items, Arc<LootData>) {
     let root = std::env::temp_dir().join(format!("items-loot-fn-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let four = json!({"type": "minecraft:set_count", "count": 4});
@@ -53,10 +62,7 @@ fn rolled(name: &str, item: &str, modifier: Value) -> (Option<ItemStack>, Legacy
     // A copy made before the world loads its loot data reads it too.
     let copy = items.clone();
     items.set_loot_data(&loot);
-    let mut random = LegacyRandom::new(1);
-    let mut drops = copy.loot_table("minecraft:test", false, None, &mut random);
-    assert!(drops.len() < 2);
-    (drops.pop(), random)
+    (copy, loot)
 }
 
 fn stack(value: Value) -> Option<ItemStack> {
@@ -167,6 +173,53 @@ fn book_functions_keep_filtered_text_and_reopen_resolution() {
     );
 }
 
+/// What vanilla 26.4.1's `/item modify` gives with them (`item_modify_functions.py`). The command
+/// has tested the `condition`, so it isn't tested again.
+#[test]
+fn a_function_runs_on_a_stack_without_a_table() {
+    let (items, _loot) = loaded("modifier", "beef", json!([]));
+    for (function, want) in [
+        (
+            json!({"type": "furnace_smelt"}),
+            json!({"id": "cooked_beef", "count": 5}),
+        ),
+        (
+            json!({"type": "minecraft:set_item", "item": "minecraft:diamond",
+                "condition": {"type": "minecraft:random_chance", "chance": 0}}),
+            json!({"id": "diamond", "count": 5}),
+        ),
+    ] {
+        let mut beef = ItemStack::new("minecraft:beef", 5);
+        items.run_modifier_function(&function, &mut beef, &mut LegacyRandom::new(1), &|_| false);
+        assert_eq!(Some(beef), stack(want), "{function}");
+    }
+}
+
+/// The command answers the conditions of a function inside another, and one that needs a tool
+/// does nothing there either.
+#[test]
+fn a_function_inside_a_commands_function_asks_the_command() {
+    let (items, _loot) = loaded("nested-modifier", "beef", json!([]));
+    let bonus = json!({"function": "minecraft:apply_bonus", "enchantment": "minecraft:fortune",
+        "formula": "minecraft:binomial_with_bonus_count",
+        "parameters": {"extra": 3, "probability": 1.0}});
+    let four = json!({"type": "minecraft:set_count", "count": 4,
+        "condition": {"type": "minecraft:entity_properties", "entity": "this"}});
+    for (modifier, holds, want) in [(&four, true, 4), (&four, false, 9), (&bonus, true, 9)] {
+        let mut bundle = ItemStack::new("minecraft:bundle", 1);
+        bundle.data_mut().bundle_contents = vec![ItemStack::new("minecraft:stone", 9)];
+        items.run_modifier_function(
+            &json!({"type": "minecraft:modify_contents",
+                "component": "minecraft:bundle_contents", "modifier": modifier}),
+            &mut bundle,
+            &mut LegacyRandom::new(1),
+            &|_| holds,
+        );
+        let count = bundle.data().unwrap().bundle_contents[0].count;
+        assert_eq!(count, want, "{modifier} {holds}");
+    }
+}
+
 /// Vanilla refuses a pack with such a modifier.
 #[test]
 fn a_modifier_that_names_itself_runs_once() {
@@ -244,4 +297,54 @@ fn a_map_search_waits_for_the_game() {
     assert!(!has_pending_map(&removed.unwrap()));
     let (other, _) = rolled("map-item", "map", json!([map, stick]));
     assert!(has_pending_map(&other.unwrap()));
+}
+
+/// `match_tool` reads every component predicate, by a bare id too (#29030).
+#[test]
+fn match_tool_tests_each_component_predicate() {
+    let (items, _loot) = loaded("match-tool", "diamond", json!([]));
+    let tool =
+        |id: &str, components: Value| stack(json!({"id": id, "components": components})).unwrap();
+    let worn = json!({"max_damage": 250, "damage": 220});
+    let durability = |max: i32| json!({"minecraft:damage": {"durability": {"max": max}}});
+    let healing = json!({"potion_contents": {"potions": "minecraft:healing"}});
+    let stored = json!({"minecraft:stored_enchantments": [{}]});
+    let trim = json!({"trim": {"material": "minecraft:gold"}});
+    let trimmed = |material: &str| {
+        let trim = json!({"trim": {"material": material, "pattern": "minecraft:coast"}});
+        tool("iron_chestplate", trim)
+    };
+    for (predicates, tool, holds) in [
+        (durability(50), tool("iron_axe", worn.clone()), true),
+        (durability(20), tool("iron_axe", worn), false),
+        (durability(50), tool("stick", json!({})), false),
+        (
+            healing.clone(),
+            tool("potion", json!({"potion_contents": "healing"})),
+            true,
+        ),
+        (
+            healing,
+            tool("potion", json!({"potion_contents": "swiftness"})),
+            false,
+        ),
+        (
+            stored.clone(),
+            tool(
+                "enchanted_book",
+                json!({"stored_enchantments": {"mending": 1}}),
+            ),
+            true,
+        ),
+        (stored, tool("stick", json!({})), false),
+        (trim.clone(), trimmed("minecraft:gold"), true),
+        (trim, trimmed("minecraft:iron"), false),
+    ] {
+        let table = json!({"pools": [{"rolls": 1,
+            "condition": {"type": "minecraft:match_tool", "predicate": {"predicates": predicates}},
+            "entries": [{"type": "minecraft:item", "name": "minecraft:diamond"}]}]});
+        let drops =
+            items.inline_loot_table_with_tool(&table, Some(&tool), &mut LegacyRandom::new(1));
+        assert_eq!(!drops.is_empty(), holds, "{predicates} {tool:?}");
+    }
 }

@@ -1,6 +1,6 @@
 //! `/item` (ItemCommands) and `if items`/`if slots`: addressing the item
 //! slots of the player, mobs, armor stands, item frames and containers.
-use super::{Arg, Context, Game, R, Target, err};
+use super::{Arg, Context, Game, R, Target, compute::ComputeContext, err};
 use crate::game::mount_menu;
 use horizon_client::{
     command::{
@@ -45,6 +45,13 @@ pub(in crate::game) enum Slot {
     /// The ender dragon's equipment (`EquipmentSlot` ordinal).
     Dragon(u32, usize),
     Frame(u32),
+    /// An item display's item: `ItemDisplay.getSlot(0)`.
+    Display(u32),
+    /// The item an arrow is picked up as or a fireball is drawn as:
+    /// `AbstractArrow.getSlot(0)`, `Fireball.getSlot(0)`.
+    Projectile(u32),
+    /// A thrown trident's stack, `AbstractArrow.getSlot(0)` too.
+    Trident(u32),
     /// A dropped item's stack: `ItemEntity.getSlot(0)`, the `contents` slot.
     Item(u32),
     /// A chest or hopper minecart's slot (`ContainerEntity.getChestVehicleSlot`).
@@ -330,6 +337,29 @@ impl Game<'_> {
                     add(Slot::Frame(*id));
                 }
             }
+            // `ItemDisplay.getSlot(0)`.
+            Owner::Entity(Target::Other(id)) => {
+                let mut others = self.others.iter();
+                if others.any(|o| o.id == *id && o.kind == "minecraft:item_display")
+                    && container_slots(name, 1).next().is_some()
+                {
+                    add(Slot::Display(*id));
+                }
+            }
+            // `AbstractArrow.getSlot(0)` and `Fireball.getSlot(0)`; no other projectile has a slot.
+            Owner::Entity(Target::Projectile(id)) => {
+                let mut projectiles = self.creatures.projectiles.iter();
+                if projectiles.any(|p| p.id == *id && p.slot_item().is_some())
+                    && container_slots(name, 1).next().is_some()
+                {
+                    add(Slot::Projectile(*id));
+                }
+            }
+            Owner::Entity(Target::Trident(id)) => {
+                if container_slots(name, 1).next().is_some() {
+                    add(Slot::Trident(*id));
+                }
+            }
             // `ItemEntity.getSlot(0)`: `contents`, `container.0` and `hotbar.0`
             // are all slot 0 (`SlotRanges`), and it holds the stack.
             Owner::Entity(Target::Item(id)) => {
@@ -585,6 +615,20 @@ impl Game<'_> {
                 .filter(|s| &*s.item != "minecraft:air" && s.count > 0),
             Slot::Dragon(id, i) => self.dragon.get(*id)?.equipment.get(*i).cloned(),
             Slot::Frame(id) => self.item_frames.iter().find(|f| f.id == *id)?.item.clone(),
+            Slot::Display(id) => {
+                let item = self.persist.raw.get(id)?.get("item")?;
+                horizon_client::lan::provenance::maybe_disk_codec(self.provenance_on(), || {
+                    horizon_client::save::item_from_nbt(item)
+                })
+            }
+            Slot::Projectile(id) => {
+                let mut projectiles = self.creatures.projectiles.iter();
+                projectiles.find(|p| p.id == *id)?.slot_item().cloned()
+            }
+            Slot::Trident(id) => {
+                let trident = self.tridents.iter().find(|t| t.id == *id)?;
+                Some(trident.stack.clone())
+            }
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| slots.get(*i).cloned().flatten())
                 .flatten(),
@@ -866,6 +910,12 @@ impl Game<'_> {
                 return self.slot_set_by_command(slot, stack);
             }
             self.limit_block_stack(pos, item);
+        }
+        // `Fireball.setItem` keeps one of the stack.
+        if let (Slot::Projectile(id), Some(item)) = (slot, &mut stack)
+            && (self.creatures.projectiles.iter()).any(|p| p.id == *id && p.kind.is_item_fireball())
+        {
+            item.count = item.count.min(1);
         }
         let event = stack
             .as_mut()
@@ -1153,6 +1203,46 @@ impl Game<'_> {
                 }
                 None => false,
             },
+            // `ItemDisplay.setItemStack`: the display is kept as the compound it saves.
+            Slot::Display(id) => {
+                let tag = self.persist.raw.entry(*id);
+                let Tag::Compound(saved) = tag.or_insert_with(|| Tag::Compound(Default::default()))
+                else {
+                    return false;
+                };
+                match stack {
+                    Some(stack) => {
+                        // The stack keeps its id here; `write_display_nbt` leaves it out of `/data get`.
+                        let item = horizon_client::lan::provenance::maybe_disk_codec(
+                            stack.stack_id.is_tracked(),
+                            || horizon_client::save::item_to_nbt(&stack),
+                        );
+                        saved.insert("item".into(), item);
+                    }
+                    None => {
+                        saved.remove(&"item".into());
+                    }
+                }
+                true
+            }
+            Slot::Projectile(id) => {
+                let projectiles = &mut self.creatures.projectiles;
+                let Some(i) = projectiles.iter().position(|p| p.id == *id) else {
+                    return false;
+                };
+                projectiles.update(i, |p| {
+                    p.set_slot_item(stack, crate::game::dispenser::tipped_effect)
+                })
+            }
+            // `AbstractArrow.setPickupItemStack`: empty puts `ThrownTrident.getDefaultPickupItem`
+            // back. The synced loyalty is not read again.
+            Slot::Trident(id) => match self.tridents.iter_mut().find(|t| t.id == *id) {
+                Some(trident) => {
+                    trident.stack = stack.unwrap_or_else(|| ItemStack::new("minecraft:trident", 1));
+                    true
+                }
+                None => false,
+            },
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| match slots.get_mut(*i) {
                     Some(slot) => {
@@ -1383,7 +1473,7 @@ impl Game<'_> {
             Value::Array(_) => modifier.elements().fold(stack, |s, f| {
                 self.apply_item_modifier(f, s, rng, this, origin, depth + 1)
             }),
-            Value::String(id) => match self.fns.store.item_modifiers.get(id).cloned() {
+            Value::String(id) => match self.fns.store.item_modifiers.get(&*full(id)).cloned() {
                 Some(f) => self.apply_item_modifier(
                     ItemModifier {
                         json: &f,
@@ -1445,14 +1535,25 @@ impl Game<'_> {
                         stack.count = (base + n).clamp(0, max as i32) as u32;
                     }
                     "minecraft:limit_count" => {
-                        let min = m["limit"]["min"].as_i64().or(m["limit"].as_i64());
-                        let max = m["limit"]["max"].as_i64().or(m["limit"].as_i64());
-                        if let Some(min) = min {
-                            stack.count = stack.count.max(min as u32);
+                        let mut known = true;
+                        let count = horizon_world::loot::limited_count(
+                            &m["limit"],
+                            stack.count as i32,
+                            |bound| {
+                                horizon_items::items::int_provider_with(bound, rng, |condition| {
+                                    self.conditions_hold(condition, this, origin)
+                                })
+                                .unwrap_or_else(|| {
+                                    known = false;
+                                    0
+                                })
+                            },
+                        );
+                        // As for `set_count`, a provider Horizon can't evaluate keeps the stack.
+                        if !known {
+                            return Some(stack);
                         }
-                        if let Some(max) = max {
-                            stack.count = stack.count.min(max as u32);
-                        }
+                        stack.count = count.max(0) as u32;
                     }
                     "minecraft:set_damage" => {
                         let max = self
@@ -1461,13 +1562,20 @@ impl Game<'_> {
                             .get(&stack.item)
                             .map_or(0, |i| i.max_damage);
                         if max > 0 {
-                            let f = match m["damage"].as_f64() {
-                                Some(f) => f as f32,
-                                None => {
-                                    let lo = m["damage"]["min"].as_f64().unwrap_or(0.) as f32;
-                                    let hi = m["damage"]["max"].as_f64().unwrap_or(0.) as f32;
-                                    lo + rng.next_float() * (hi - lo)
-                                }
+                            let damage = &m["damage"];
+                            let f = if let Some(f) = damage.as_f64() {
+                                f as f32
+                            } else if let (Some(lo), Some(hi)) =
+                                (damage["min"].as_f64(), damage["max"].as_f64())
+                            {
+                                lo as f32 + rng.next_float() * (hi as f32 - lo as f32)
+                            } else {
+                                // ContextFloatProvider.getFloat: an ArithmeticException or a
+                                // non-finite value reads as 0.
+                                self.provider_float(damage, &ComputeContext::default(), 0)
+                                    .ok()
+                                    .filter(|f| f.is_finite())
+                                    .unwrap_or(0.)
                             };
                             let base = if m["add"].as_bool() == Some(true) {
                                 1. - stack.damage as f32 / max as f32
@@ -1555,7 +1663,7 @@ impl Game<'_> {
                             std::sync::Arc::make_mut(
                                 stack.extra.get_or_insert_with(Default::default),
                             )
-                            .potion = Some(p.into());
+                            .potion = Some(full(p).into());
                         }
                     }
                     "minecraft:set_lore" => {
@@ -1669,6 +1777,18 @@ impl Game<'_> {
                         );
                     }
                     "minecraft:discard" => stack.count = 0,
+                    // Every other function is the one a loot table runs.
+                    _ if stack.count > 0 => {
+                        self.items()
+                            .run_modifier_function(m, &mut stack, rng, &|condition| {
+                                self.conditions_hold(condition, this, origin)
+                            });
+                        // A failed search keeps the input here too.
+                        let before = stack.clone();
+                        if !self.search_loot_maps(&mut stack, Some(origin)) {
+                            stack = before;
+                        }
+                    }
                     _ => {}
                 }
                 (stack.count > 0).then_some(stack)
@@ -1711,11 +1831,7 @@ impl Game<'_> {
                 .map_err(|e| err("argument.nbt.invalid", &[&e]))?;
             return Ok((horizon_client::scoreboard::tag_to_json(&tag), Some(tag)));
         }
-        let id = if raw.contains(':') {
-            raw
-        } else {
-            format!("minecraft:{raw}")
-        };
+        let id = horizon_core::identifier::full(&raw).into_owned();
         self.fns
             .store
             .item_modifiers
@@ -1741,7 +1857,7 @@ impl Game<'_> {
             snbt: snbt.as_ref(),
         };
         let source = self.command_source.unwrap_or_else(|| self.player_source());
-        let view = source.entity.map(|t| self.entity_view_asked(t, &json));
+        let view = source.entity.map(|t| self.command_entity_view(t, &json));
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as i64);
@@ -1920,7 +2036,7 @@ impl Game<'_> {
                     snbt: snbt.as_ref(),
                 };
                 let source = self.command_source.unwrap_or_else(|| self.player_source());
-                let view = source.entity.map(|t| self.entity_view_asked(t, &json));
+                let view = source.entity.map(|t| self.command_entity_view(t, &json));
                 let mut rng = horizon_core::random::LegacyRandom::new(0);
                 found = found
                     .into_iter()
@@ -2387,6 +2503,28 @@ mod ender_mint_tests {
             ));
             assert_eq!(*mints.lock().unwrap(), vec![("minecraft:dirt".into(), 64)]);
             assert_eq!(game.slot_get(&slot).unwrap().count, 64);
+        });
+    }
+
+    /// `Fireball.setItem` keeps one of the stack, so one is what was made.
+    #[test]
+    #[ignore = "daily"]
+    fn a_command_mint_for_a_fireball_records_the_one_it_keeps() {
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
+        with_guests(|game| {
+            let mints = Arc::new(Mutex::new(Vec::new()));
+            let sink: Arc<Mints> = Arc::new(Mints(mints.clone()));
+            game.lan.as_mut().unwrap().hub.set_provenance(Some(sink));
+            let at = horizon_core::geometry::Vec3::new(4.5, 70.0, 4.5);
+            let mut fireball = Projectile::new(ProjectileKind::SmallFireball, at, None);
+            fireball.id = 900;
+            game.creatures.projectiles.push(fireball);
+            assert!(game.slot_set_minted_by_command(
+                &Slot::Projectile(900),
+                Some(ItemStack::new("minecraft:dirt", 3)),
+                None,
+            ));
+            assert_eq!(*mints.lock().unwrap(), vec![("minecraft:dirt".into(), 1)]);
         });
     }
 
@@ -4005,7 +4143,11 @@ mod set_custom_data_tests {
 }
 
 #[cfg(test)]
+mod item_display_tests;
+#[cfg(test)]
 mod item_entity_contents_tests;
+#[cfg(test)]
+mod modifier_function_tests;
 
 #[cfg(test)]
 mod container_slots_tests {
@@ -4031,6 +4173,9 @@ mod container_slots_tests {
 
 #[cfg(test)]
 mod mount_chest_tests;
+
+#[cfg(test)]
+mod projectile_slot_tests;
 
 #[cfg(test)]
 mod set_enchantments_tests;

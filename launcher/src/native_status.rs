@@ -205,18 +205,15 @@ pub fn migrate_native_consents(settings: &mut backend::Settings) -> bool {
     if settings.native_consents_migrated {
         return false;
     }
-    let mut homes: Vec<PathBuf> = crate::instances::list_with_removed()
+    let instances = crate::instances::list_with_removed()
         .into_iter()
-        .map(|instance| instance.home)
-        .collect();
-    homes.extend(
-        crate::browser::horizon::pack::list()
-            .into_iter()
-            .map(|installed| crate::browser::horizon::pack::home(&installed.work)),
-    );
-    let mods: Vec<(String, String)> = homes
-        .iter()
-        .flat_map(|home| enabled_consents(home))
+        .map(|i| i.home);
+    let packs = crate::browser::horizon::pack::list()
+        .into_iter()
+        .map(|p| crate::browser::horizon::pack::home(&p.work));
+    let mods: Vec<_> = instances
+        .chain(packs)
+        .flat_map(|home| enabled_consents(&home))
         .filter_map(|(id, digest)| digest.map(|digest| (id, digest)))
         .collect();
     settings.grandfather_native_mods(&mods);
@@ -1123,7 +1120,7 @@ mod tests {
     /// for the old one, on any thread.
     #[test]
     fn a_mod_turned_on_and_off_again_is_off_on_every_thread() {
-        use std::time::{Duration, SystemTime};
+        use std::time::SystemTime;
         let scratch = tempfile::tempdir().unwrap();
         let home = scratch.path().to_path_buf();
         fs::create_dir_all(home.join(native_mods::INSTALLED)).unwrap();
@@ -1148,7 +1145,7 @@ mod tests {
 
     #[test]
     fn enabled_reads_again_whatever_changed_since() {
-        use std::time::{Duration, SystemTime};
+        use std::time::SystemTime;
         let home = std::env::temp_dir().join(format!("native-memo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(home.join(native_mods::INSTALLED)).unwrap();

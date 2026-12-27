@@ -1347,18 +1347,13 @@ impl Game<'_> {
         state.cooldown = 0;
         // Most ticks only advance the cooldown: the block is checked when the
         // hopper is about to move, not on every tick it waits.
-        let hopper = horizon_client::block_entity_types::factory_block(
-            &self
-                .res
-                .facts()
-                .get(self.world.block(pos.0, pos.1, pos.2))
-                .name,
-        ) == "minecraft:hopper";
-        if !hopper {
+        let state = self.world.block(pos.0, pos.1, pos.2);
+        if horizon_client::block_entity_types::factory_block(&self.res.facts().get(state).name)
+            != "minecraft:hopper"
+        {
             self.hoppers.remove(&self.world.block_entities.stored(pos));
             return;
         }
-        let state = self.world.block(pos.0, pos.1, pos.2);
         self.hopper_try_move_items_with_state(pos, state);
         self.sleep_idle_hopper(pos, state);
     }
@@ -4172,8 +4167,6 @@ mod hopper_cart_transfer_tests {
 mod pot_hopper_insertion_tests {
     use super::*;
     use crate::game::{game_tests::tests::server_game, spill};
-    use horizon_client::save;
-    use horizon_core::nbt::Tag;
 
     fn count(game: &Game<'_>, pos: Pos, slot: usize) -> u32 {
         let Some(BlockEntity::Chest(slots)) = game.world.block_entities.get(&pos) else {
@@ -5055,12 +5048,11 @@ mod stack_size_tests {
             return;
         }
         use crate::game::api_values::install_parts;
-        use horizon_client::containers::{ModBlockEntity, ModContainer};
+        use horizon_client::containers::ModBlockEntity;
         use mod_api::{
             BlockEntityPart, BlockPart, CanPlaceItemEvent, Hooks, ItemKey, ModEntry, Mods,
             Registrar, RegistrationContext,
         };
-        use std::sync::Arc;
 
         struct SmelterFilter(ItemKey);
         #[mod_api::horizon_part]
@@ -5166,14 +5158,13 @@ mod stack_size_tests {
             return;
         }
         use crate::game::api_values::{TryIntoEngine, install_parts};
-        use horizon_client::containers::{ModBlockEntity, ModContainer};
-        use horizon_world::registry::BlockStateId;
+        use horizon_client::containers::ModBlockEntity;
         use mod_api::BlockState as ApiBlockState;
         use mod_api::{
             BlockEntityPart, BlockKey, BlockPart, BlockPos as ApiBlockPos, CanPlaceItemEvent,
             Hooks, ItemKey, ModEntry, Mods, Registrar, RegistrationContext,
         };
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
 
         struct StateAwareFilter {
             stone_block: BlockKey,

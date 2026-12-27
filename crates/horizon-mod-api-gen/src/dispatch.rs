@@ -2278,10 +2278,11 @@ fn main() {{ generated::dispatch_setting_changed(&mut (), "a", "toggle"); assert
 #![allow(dead_code)]
 mod mod_api {{
     #[derive(Clone, Copy, Debug, PartialEq)] pub enum SettingValue {{ Toggle(bool), Choice(usize), Range(f64), Color(u32) }}
-    pub struct Spec;
+    pub enum SettingKind {{ Toggle, TextLine {{}}, TextList {{}} }}
+    pub struct Spec {{ pub kind: SettingKind }}
     impl Spec {{ pub fn store(&self, value: SettingValue) -> Option<String> {{ match value {{ SettingValue::Toggle(v) => Some(v.to_string()), _ => None }} }} pub fn read(&self, raw: Option<&str>) -> SettingValue {{ SettingValue::Toggle(raw == Some("true")) }} pub fn read_text(&self, _: Option<&str>) -> Option<String> {{ None }} pub fn read_text_list(&self, _: Option<&str>) -> Option<Vec<String>> {{ None }} pub fn store_texts(&self, _: &[String]) -> Option<String> {{ None }} }}
     pub mod content {{ pub mod crash {{ pub fn current_native_mod() -> Option<&'static str> {{ Some("a") }} }} }}
-    pub mod __private {{ pub fn setting(owner: &str, key: &str) -> Option<super::Spec> {{ (owner == "a" && key == "toggle").then_some(super::Spec) }} }}
+    pub mod __private {{ pub fn setting(owner: &str, key: &str) -> Option<super::Spec> {{ (owner == "a" && key == "toggle").then_some(super::Spec {{ kind: super::SettingKind::Toggle }}) }} }}
 }}
 mod horizon_world {{ pub mod native_load_context {{ pub fn read_setting(dir: &std::path::Path, key: &str) -> Option<String> {{ std::fs::read_to_string(dir.join(key)).ok() }} }} }}
 mod game {{
@@ -2304,6 +2305,7 @@ struct Settings {{ mods: Mods }}
 struct Game {{ settings: Settings, notifications: usize, loop_context: Context, setting_overrides: RefCell<BTreeMap<(String, String), String>>, root: PathBuf }}
 impl Game {{
     fn native_setting_changed(&mut self, _: &str, _: &str) {{ self.notifications += 1; }}
+    fn native_settings_refresh(&mut self, _: usize) {{}}
     fn native_data_dir(&self, id: &str) -> PathBuf {{ self.root.join(id) }}
     {methods}
 }}

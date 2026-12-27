@@ -103,7 +103,7 @@ impl wgpu::rwh::HasDisplayHandle for WindowDisplay {
 /// OpenGL. Each is tried when the one before has no surface, adapter or device. A native
 /// crash in the driver can't be caught in the game; the launcher switches the setting to
 /// DirectX 12 after one at the renderer's start on Vulkan (#746) or, on Windows, OpenGL
-/// (#18291). macOS has Metal only.
+/// (#18291). macOS and iOS have Metal only.
 pub(crate) fn backend_order(
     api: GraphicsApi,
     os: &str,
@@ -111,7 +111,7 @@ pub(crate) fn backend_order(
     wgpu_backend: bool,
 ) -> Vec<wgpu::Backends> {
     use wgpu::Backends;
-    if os == "macos" || wgpu_backend {
+    if os == "macos" || os == "ios" || wgpu_backend {
         return vec![Backends::default()];
     }
     let windows = os == "windows";
@@ -728,7 +728,7 @@ async fn open_backend(
 ) -> std::result::Result<Opened, NoDevice> {
     let window = target.for_attempt()?;
     let name = backends_name(backends);
-    let vulkan_req = (cfg!(not(target_os = "macos"))
+    let vulkan_req = (cfg!(not(target_vendor = "apple"))
         && backends.with_env().contains(wgpu::Backends::VULKAN))
     .then(crate::render_slots::vulkan_device::collect_once);
     let open = |dx12_compiler| {
@@ -1018,9 +1018,9 @@ async fn open_dxc(
 const NO_GPU_DRIVER: &str = "No graphics driver with Vulkan, DirectX 12 or OpenGL found: Horizon needs \
      a GPU driver with one of them. Install the latest driver for your NVIDIA, AMD or Intel GPU and \
      start the game again";
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 const NO_GPU_DRIVER: &str = "No Metal graphics device found";
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_vendor = "apple")))]
 const NO_GPU_DRIVER: &str = "No Vulkan or OpenGL graphics driver found: Horizon needs the Vulkan loader \
      (libvulkan.so.1) and a Vulkan driver for your GPU (Mesa's, or NVIDIA's), or OpenGL through EGL";
 

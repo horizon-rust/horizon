@@ -16,8 +16,8 @@ use horizon_core::{
     position::BlockPos,
 };
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod part_color;
 mod store;
@@ -816,7 +816,7 @@ pub(super) struct Maps {
     lent_base: i32,
     /// The atlas slots holding map textures.
     pub slots: super::atlas_slots::AtlasSlots<i32>,
-    missing: HashSet<i32>,
+    pub(in crate::game) missing: HashSet<i32>,
     /// Block names already warned for an out-of-range `BlockPart::map_color` answer.
     bad_color_warned: HashSet<Arc<str>>,
 }
@@ -842,6 +842,9 @@ impl Maps {
         self.slots.forget();
     }
 }
+/// The maps a server can make the client keep, 16 KiB of colours each.
+const MOST_REMOTE_MAPS: usize = 4096;
+
 /// `MapColor.getColorFromPackedId` as RGBA bytes (NONE is transparent).
 fn packed_rgba(packed: u8) -> [u8; 4] {
     horizon_client::blocks::map_color_rgba(packed)
@@ -1052,7 +1055,8 @@ impl Game<'_> {
         map_read(
             self.maps.data.get(id).as_deref(),
             || {
-                if self.maps.missing.contains(&id) {
+                // A server's ids name its maps, not the ones saved here.
+                if self.remote.is_some() || self.maps.missing.contains(&id) {
                     return None;
                 }
                 horizon_client::save::read_saved_dat(&self.map_path(&format!("{id}.dat")))
@@ -1063,7 +1067,10 @@ impl Game<'_> {
     }
     /// The map's data, loaded from `data/minecraft/maps/<id>.dat` on first use.
     pub(super) fn map(&mut self, id: i32) -> Option<std::sync::MutexGuard<'_, MapData>> {
-        if !self.maps.missing.contains(&id) && !self.maps.data.contains_key(id) {
+        if self.remote.is_none()
+            && !self.maps.missing.contains(&id)
+            && !self.maps.data.contains_key(id)
+        {
             let loaded = horizon_client::save::read_saved_dat(&self.map_path(&format!("{id}.dat")))
                 .and_then(|t| MapData::from_nbt(&t));
             match loaded {
@@ -1103,6 +1110,9 @@ impl Game<'_> {
         });
         let dimension = self.dimension_id();
         if !self.maps.data.contains_key(p.map_id) {
+            if self.maps.data.len() >= MOST_REMOTE_MAPS {
+                return;
+            }
             let fresh = MapData::fresh(0.0, 0.0, p.scale.max(0) as u8, dimension);
             self.maps.data.insert(p.map_id, fresh);
         }
@@ -1138,6 +1148,9 @@ impl Game<'_> {
         };
         let dimension = self.dimension_id();
         if !self.maps.data.contains_key(payload.map_id) {
+            if self.maps.data.len() >= MOST_REMOTE_MAPS {
+                return;
+            }
             self.maps
                 .data
                 .insert(payload.map_id, MapData::fresh(0.0, 0.0, 0, dimension));
@@ -2321,6 +2334,7 @@ mod save_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::native_entity_refs::tests::with_client_game;
 
     #[test]
     fn painting_a_map_marks_only_what_changed_and_refuses_another_size() {
@@ -2374,7 +2388,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn map_revision_tracks_created_and_patched_client_maps() {
-        use crate::game::native_entity_refs::tests::with_client_game;
         use horizon_protocol::packets::play::{MapItemData, MapPatch};
         use mod_api::prelude::ClientViewClientHost;
         with_client_game(|game| {
@@ -2434,6 +2447,24 @@ mod tests {
                 Some(unlocked),
                 "the same flag does not change the revision"
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_server_cannot_make_maps_without_end() {
+        use horizon_protocol::packets::play::MapItemData;
+        with_client_game(|game| {
+            for map_id in 0..=super::MOST_REMOTE_MAPS as i32 {
+                game.remote_map_item_data(&MapItemData {
+                    map_id,
+                    scale: 0,
+                    locked: false,
+                    decorations: None,
+                    patch: None,
+                });
+            }
+            assert_eq!(game.maps.data.len(), super::MOST_REMOTE_MAPS);
         });
     }
 
@@ -2548,7 +2579,6 @@ mod tests {
     #[ignore = "daily"]
     fn map_on_banner_in_adventure_mode_honours_can_place_on() {
         use horizon_client::{chunk::Chunk, command::args::GameMode};
-        use std::sync::Arc;
 
         let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
             return;
@@ -2660,7 +2690,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_new_session_leaves_no_previous_servers_map_mod_data() {
-        use crate::game::native_entity_refs::tests::with_client_game;
         with_client_game(|game| {
             let mut store = horizon_core::nbt::Compound::new();
             store.insert(JavaString::from("gate"), Tag::Byte(1));

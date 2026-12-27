@@ -90,7 +90,7 @@ const PLAYER_CHUNKS: usize = 49;
 
 /// What the window tells its server thread.
 #[derive(Default)]
-struct Flags {
+pub(in crate::game) struct Flags {
     #[cfg(test)]
     fail_tick: AtomicBool,
     /// `Minecraft.pause`: a single-player pause screen is open.
@@ -145,6 +145,43 @@ struct Flags {
 }
 
 impl Flags {
+    /// Whether splitscreen players are joined: a terrain swap would reach one window only.
+    pub(in crate::game) fn has_split_players(&self) -> bool {
+        self.split_players
+            .lock()
+            .map(|players| !players.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Asks for the debug entries' server lines at `at`, clearing an old response when the
+    /// request changes (so a response for another place cannot be shown meanwhile).
+    fn request_debug(&self, at: Option<(Dim, [i32; 3])>, load_map: bool) {
+        if let Ok(mut want) = self.debug_at.lock() {
+            let next = at.map(|(dim, feet)| (dim, feet, load_map));
+            if *want != next {
+                *want = next;
+                if let Ok(mut debug) = self.debug.lock() {
+                    *debug = Default::default();
+                }
+            }
+        }
+    }
+
+    /// The debug entries' server lines, only when they answer the current request.
+    fn debug_flags(&self) -> super::debug_lines::ServerDebug {
+        let wanted = self
+            .debug_at
+            .lock()
+            .ok()
+            .and_then(|want| want.map(|(dim, feet, _)| (dim, feet)));
+        let lines = self.debug.lock().map(|debug| debug.clone()).unwrap_or_default();
+        if lines.at == wanted {
+            lines
+        } else {
+            Default::default()
+        }
+    }
+
     fn run_tick(&self, tick: impl FnOnce() -> Result<()>) -> std::result::Result<(), String> {
         let message = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(tick)) {
             Ok(Ok(())) => return Ok(()),
@@ -386,17 +423,11 @@ impl Integrated {
     /// Asks for the debug entries' server lines at `at`, or stops asking; `load_map` for the
     /// chunk statuses around it too.
     pub(super) fn request_debug(&self, at: Option<(Dim, [i32; 3])>, load_map: bool) {
-        if let Ok(mut want) = self.flags.debug_at.lock() {
-            *want = at.map(|(dim, feet)| (dim, feet, load_map));
-        }
+        self.flags.request_debug(at, load_map);
     }
-    /// The debug entries' server lines of the last tick.
+    /// The debug entries' server lines of the last tick, when they answer the current request.
     pub(super) fn debug(&self) -> super::debug_lines::ServerDebug {
-        self.flags
-            .debug
-            .lock()
-            .map(|d| d.clone())
-            .unwrap_or_default()
+        self.flags.debug_flags()
     }
     /// `MinecraftServer.isCurrentlySaving`.
     pub fn is_saving(&self) -> bool {
@@ -593,6 +624,11 @@ struct LoadPhase {
     done: bool,
 }
 impl Serving {
+    /// The window's shared flags, for a region game to publish the F3 server values it holds.
+    pub(in crate::game) fn debug_flags(&self) -> Arc<Flags> {
+        Arc::clone(&self.flags)
+    }
+
     /// The window reads this as `MinecraftServer.isCurrentlySaving`.
     pub(super) fn set_saving(&self, saving: bool) {
         self.flags.saving.store(saving, Ordering::Relaxed);
@@ -1288,17 +1324,57 @@ impl Game<'_> {
     /// After the level of `dim` ticked: the window's debug entries' server
     /// lines, when they want them from this level.
     pub(super) fn publish_server_debug(&self, dim: Dim) {
-        let Some(serving) = &self.serving else {
+        let flags = self
+            .serving
+            .as_ref()
+            .map(Serving::debug_flags)
+            .or_else(|| self.serving_flags.clone());
+        let Some(flags) = flags else {
             return;
         };
-        let want = serving.flags.debug_at.lock().ok().and_then(|w| *w);
-        if let Some((at, feet, load_map)) = want
-            && at == dim
-        {
-            let lines = self.server_debug_lines(feet, load_map);
-            if let Ok(mut debug) = serving.flags.debug.lock() {
-                *debug = lines;
+        let want = flags.debug_at.lock().ok().and_then(|w| *w);
+        let Some((at, feet, load_map)) = want else {
+            return;
+        };
+        if at != dim {
+            return;
+        }
+        let key = (feet[0] >> 4, feet[2] >> 4);
+        let holds = self.world.chunks.contains_key(&key);
+        if !holds {
+            let owner = self
+                .regions
+                .link
+                .as_ref()
+                .and_then(|link| link.shared.map.owner_of_chunk(key).map(|o| (o.id, link.id)));
+            if self.regions.worker {
+                // An owning region publishes the unloaded fallback for its own unloaded chunk;
+                // any other worker leaves the response to the game that owns it.
+                if !owner.is_some_and(|(owner, mine)| owner == mine) {
+                    return;
+                }
+            } else if owner.is_some()
+                || self
+                    .regions
+                    .resident
+                    .get(&dim)
+                    .is_some_and(|set| set.shared.map.owner_of_chunk(key).is_some())
+            {
+                // A resident region owns this chunk: it publishes loaded or unloaded values.
+                return;
             }
+        }
+        let lines = self.server_debug_lines(feet, load_map);
+        let current = flags
+            .debug_at
+            .lock()
+            .ok()
+            .and_then(|want| want.map(|(dim, feet, _)| (dim, feet)));
+        if current != Some((dim, feet)) {
+            return;
+        }
+        if let Ok(mut debug) = flags.debug.lock() {
+            *debug = lines;
         }
     }
 
@@ -2038,6 +2114,48 @@ impl Game<'_> {
         }
         std::process::exit(101);
     }
+}
+
+#[cfg(test)]
+impl Game<'_> {
+    /// Shares a debug request's flags with a region game for a tick test, without the window handle.
+    pub(in crate::game) fn share_debug_request_for_test(&mut self, feet: [i32; 3], load_map: bool) {
+        let flags = Arc::new(Flags::default());
+        flags.request_debug(Some((self.dim, feet)), load_map);
+        self.serving_flags = Some(flags);
+    }
+
+    /// Changes the shared debug request as the window would when its camera moves.
+    pub(in crate::game) fn change_shared_debug_request_for_test(
+        &mut self,
+        feet: Option<[i32; 3]>,
+        load_map: bool,
+    ) {
+        if let Some(flags) = &self.serving_flags {
+            flags.request_debug(feet.map(|feet| (self.dim, feet)), load_map);
+        }
+    }
+
+    /// Shares another game's debug flags, as a worker region inherited them from the server.
+    pub(in crate::game) fn copy_shared_debug_flags_for_test(&mut self, other: &Game<'_>) {
+        self.serving_flags = other
+            .serving_flags
+            .clone()
+            .or_else(|| other.serving.as_ref().map(Serving::debug_flags));
+    }
+
+    /// Runs the debug publication of this game's dimension outside its tick.
+    pub(in crate::game) fn publish_server_debug_for_test(&self) {
+        self.publish_server_debug(self.dim);
+    }
+
+    /// Whether the shared flags received server heightmaps from a tick.
+    pub(in crate::game) fn shared_debug_has_heights_for_test(&self) -> bool {
+        self.serving_flags
+            .as_ref()
+            .is_some_and(|flags| flags.debug.lock().is_ok_and(|d| d.heights.is_some()))
+    }
+
 }
 
 #[cfg(test)]

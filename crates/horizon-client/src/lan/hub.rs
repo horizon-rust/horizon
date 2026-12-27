@@ -1340,6 +1340,7 @@ impl Hub {
         for (k, v) in peer.item_ids.drain() {
             self.item_ids.entry(k).or_insert(v);
         }
+        self.pending_kicks.append(&mut peer.pending_kicks);
         self.restore_guest_order();
     }
 
@@ -1370,6 +1371,7 @@ impl Hub {
         for (k, v) in region.item_ids.drain() {
             self.item_ids.entry(k).or_insert(v);
         }
+        self.pending_kicks.append(&mut region.pending_kicks);
     }
 
     pub fn new(
@@ -1686,6 +1688,7 @@ impl Hub {
             info: self.player_info(g.uuid, &g.name, g.game_mode, 0),
             latency: g.latency.clone(),
             permission: g.permission,
+            debug_subscriptions: g.debug_subscriptions.clone(),
             chat_visibility: g.info.chat_visibility,
             scoreboard: None,
             place: Some(super::RosterPlace {
@@ -3553,39 +3556,47 @@ impl Hub {
             }
             self.handle_net_event(event, credit, ctx, &mut events, &mut credits);
         }
-        // keepConnectionAlive's timeout: close a kicked client still unread a second later.
-        // The singleplayer owner answers no keep-alives, so it reads its kick reason instead.
-        if self.ticks.is_multiple_of(20) {
-            for g in &self.guests {
-                if g.participates_online()
-                    && !g.left_reason.is_empty()
-                    && self.singleplayer_owner != Some(g.uuid)
-                    && g.sender.timed_out()
-                {
-                    g.sender.close();
-                }
-            }
-            let silent: Vec<u32> = self
-                .guests
-                .iter()
-                // keepConnectionAlive never times out the singleplayer owner (`!isSingleplayerOwner()`).
-                .filter(|g| {
-                    g.participates_online()
-                        && g.left_reason.is_empty()
-                        && self.singleplayer_owner != Some(g.uuid)
-                        && g.sender.timed_out()
-                })
-                .map(|g| g.conn)
-                .collect();
-            for conn in silent {
-                self.kick(conn, translatable("disconnect.timeout", &[]));
-            }
-        }
+        self.keep_connections_alive();
         // The event only releases the credits: with none to release there is nothing to send.
         if !credits.is_empty() {
             events.push(HostEvent::InputCredits(credits));
         }
         events
+    }
+
+    /// keepConnectionAlive's timeout: close a kicked client still unread a second later,
+    /// and kick a silent connection. The singleplayer owner answers no keep-alives, so
+    /// it reads its kick reason instead. Shared by the server's hub and a region's.
+    fn keep_connections_alive(&mut self) {
+        // A region's poll runs once per own tick; its `ticks` can jump with the server's copy,
+        // so it checks every poll instead of gating on a coordinator counter it does not advance.
+        if !self.region_shell && !self.ticks.is_multiple_of(20) {
+            return;
+        }
+        for g in &self.guests {
+            if g.participates_online()
+                && !g.left_reason.is_empty()
+                && self.singleplayer_owner != Some(g.uuid)
+                && g.sender.timed_out()
+            {
+                g.sender.close();
+            }
+        }
+        let silent: Vec<u32> = self
+            .guests
+            .iter()
+            // keepConnectionAlive never times out the singleplayer owner (`!isSingleplayerOwner()`).
+            .filter(|g| {
+                g.participates_online()
+                    && g.left_reason.is_empty()
+                    && self.singleplayer_owner != Some(g.uuid)
+                    && g.sender.timed_out()
+            })
+            .map(|g| g.conn)
+            .collect();
+        for conn in silent {
+            self.kick(conn, translatable("disconnect.timeout", &[]));
+        }
     }
 
     /// One network event for a player of this hub (or a join): the body of [`Hub::poll`], shared with the hub of a
@@ -4015,6 +4026,7 @@ impl Hub {
         // The connection's debug subscriptions die with it, as
         // `ServerDebugSubscribers.tick` prunes a gone player's entries.
         g.debug_subscriptions.clear();
+        self.lan.shared.roster_set_debug_subscriptions(g.conn, &[]);
         self.lan.shared.terrain.remove_player(g.conn);
         super::chunk_watch::unwatch_all(&mut self.chunk_watches, &mut g);
         if let Some(m) = g
@@ -4323,6 +4335,7 @@ impl Hub {
         for (event, credit) in std::mem::take(&mut self.replay) {
             self.handle_net_event(event, credit, ctx, &mut events, &mut credits);
         }
+        self.keep_connections_alive();
         // The event only releases the credits: with none to release there is nothing to send.
         if !credits.is_empty() {
             events.push(HostEvent::InputCredits(credits));
@@ -5468,6 +5481,7 @@ impl Hub {
     /// assignments.
     pub fn reset_region_shell(&mut self) {
         self.ticks = 0;
+        self.pending_kicks.clear();
         self.encoder.forget_cache();
         self.clear_terrain_cache();
         self.entities.clear();
@@ -6306,7 +6320,9 @@ impl Hub {
         // client tick, so insta-mined drops fell further and further behind (#28642).
         // Only one START a turn, and no ABORT or STOP after it: the game breaks a one-hit
         // block in the player tick, from its one dig slot, so a second START or a stale
-        // ABORT handled before then would take the break away.
+        // ABORT handled before then would take the break away. And the other uses of a click
+        // (Minecraft.startUseItem tries one hand, then the other), unless a START comes before
+        // them: they need the block gone (#29184).
         loop {
             // What came with the player from another game is done first (`Guest::unhandled`): what is read
             // meanwhile would pile up behind it with its credit given back.
@@ -6335,7 +6351,10 @@ impl Hub {
                     && matches!(
                         self.guests[i].inbox.front(),
                         Some(InboxItem::Packet(
-                            S::PlayerAction(play::PlayerAction { action: 0, .. }),
+                            S::PlayerAction(play::PlayerAction { action: 0, .. })
+                                | S::UseItemOn(_)
+                                | S::UseItem(_)
+                                | S::Interact(_),
                             _
                         ))
                     ))
@@ -6861,7 +6880,7 @@ impl Hub {
                             record.used(sequence);
                         }
                     });
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // handleSetCarriedItem is the game's. For the prediction's record: a main-hand use
                 // stops on the client where the new slot holds another item, in the tick being
@@ -6900,13 +6919,13 @@ impl Hub {
                         }
                     });
                     events.push(HostEvent::Packet(conn, Box::new(S::UseItemOn(p))));
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // handleInteract is the game's too, like handleAttack above: a move queued
                 // behind it waits for the next tick.
                 S::Interact(p) => {
                     events.push(HostEvent::Packet(conn, Box::new(S::Interact(p))));
-                    *held = self.move_queued(i);
+                    *held = *held || self.move_queued(i);
                 }
                 // ContainerInput's codec (ByIdMap, OutOfBoundsStrategy.ZERO) reads an
                 // unknown click type as PICKUP.
@@ -9419,6 +9438,40 @@ mod guest_lookup_and_tab_list_tests {
         )
     }
 
+    #[test]
+    fn dropped_stack_follows_component_edits_and_replacement_in_the_same_slot() {
+        use crate::lan::entity::States;
+        use horizon_protocol::entity_data::{Value, serializer};
+        use horizon_protocol::item::{Component, component};
+
+        let mut hub = test_hub();
+        let mut states = States::default();
+        let mut check = |source: &ItemStack, count, map| {
+            states.reuse_drop_stacks(1);
+            states.clear();
+            let (e, stack) = states.add_drop(5, 7, Some(source), &mut hub);
+            let stack = stack.unwrap();
+            assert_eq!(stack.count, count);
+            assert_eq!(
+                stack.component(component::MAP_ID),
+                Some(&Component::Int(map))
+            );
+            e.meta
+                .push((8, serializer::ITEM_STACK, Value::Item(Some(stack))));
+        };
+        let mut first = ItemStack::new("minecraft:filled_map", 2);
+        first.data_mut().map_id = Some(42);
+        check(&first, 2, 42);
+        check(&first, 2, 42);
+        first.data_mut().map_id = Some(43);
+        check(&first, 2, 43);
+        first.count = 1;
+        check(&first, 1, 43);
+        let mut replacement = ItemStack::new("minecraft:filled_map", 1);
+        replacement.data_mut().map_id = Some(44);
+        check(&replacement, 1, 44);
+    }
+
     fn hub_with_named_clocks(names: &[&str]) -> Hub {
         let mut sync = data::SyncData::empty();
         sync.dynamic.registries.insert(
@@ -10055,6 +10108,7 @@ mod guest_lookup_and_tab_list_tests {
                 },
                 latency: Arc::new(std::sync::atomic::AtomicI32::new(10)),
                 permission: 0,
+                debug_subscriptions: Vec::new(),
                 chat_visibility: 0,
                 scoreboard: None,
                 place: None,

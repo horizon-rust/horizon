@@ -528,7 +528,7 @@ enum ChestPart {
     Right,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SkullType {
+pub(crate) enum SkullType {
     Skeleton,
     WitherSkeleton,
     Zombie,
@@ -609,6 +609,7 @@ enum Kind {
         kind: SkullType,
         wall: Option<&'static str>,
         segment: u8,
+        powered: bool,
     },
     Bell,
     DecoratedPot {
@@ -802,6 +803,7 @@ fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
             };
         }
     }
+    let powered = || prop("powered").is_some_and(|p| p == "true");
     let skull = |base: &str| -> Option<SkullType> {
         Some(match base {
             "skeleton_skull" => SkullType::Skeleton,
@@ -820,6 +822,7 @@ fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
             kind,
             wall: None,
             segment,
+            powered: powered(),
         };
     }
     if name.contains("_wall_")
@@ -829,6 +832,7 @@ fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
             kind,
             wall: Some(facing()),
             segment: 0,
+            powered: powered(),
         };
     }
     if let Some((dye, rest)) = dye_prefix(name) {
@@ -1334,7 +1338,7 @@ pub struct Scene<'a> {
     /// Changes on every atlas/resource reload, even if sprite rectangles do not.
     pub atlas_revision: u64,
     pub nether: bool,
-    /// Chest lid openness (`ChestLidController.getOpenNess`) at a position.
+    /// Stored chest lid openness (`ChestLidController.getOpenNess`) at a position.
     pub lid: &'a dyn Fn([i32; 3]) -> f32,
     /// Sign block-entity data at a position.
     pub sign: &'a dyn Fn([i32; 3]) -> Option<&'a SignData>,
@@ -1379,6 +1383,8 @@ pub struct BlockEntityRenderer {
     sign_texts: Mutex<SignTexts>,
     /// Stable model geometry, relative to its block, for cacheable entities.
     static_geometry: Mutex<StaticGeometry>,
+    /// Still skulls and heads, drawn as instances.
+    still: Mutex<StillSkulls>,
     sign_cache_enabled: AtomicBool,
     static_cache_has_data: AtomicBool,
     empty_snapshot_revision: AtomicU64,
@@ -1930,6 +1936,12 @@ const VIEW_DISTANCE: f64 = 64.0;
 /// special model without a block entity in the world.
 const STANDALONE_POS: [i32; 3] = [i32::MAX; 3];
 
+mod still_skulls;
+use still_skulls::StillSkulls;
+pub use still_skulls::{
+    Rest, SkullCandidates, SkullCorner, SkullInstance, SkullRun, SkullSection, SkullWorld,
+    StillSkullFrame,
+};
 #[path = "decorated_pot_patterns.rs"]
 mod pot_patterns;
 
@@ -2003,6 +2015,7 @@ impl BlockEntityRenderer {
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
+            still: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
             static_cache_has_data: AtomicBool::new(false),
             empty_snapshot_revision: AtomicU64::new(0),
@@ -2111,21 +2124,9 @@ impl BlockEntityRenderer {
                     hi.x += f64::from(offset[0].max(0));
                     hi.z += f64::from(offset[2].max(0));
                 }
-                let is_open = chest_openness.map_or_else(
-                    || {
-                        (scene.lid)(pos) != 0.0
-                            || double_with.is_some_and(|offset| {
-                                let other = [
-                                    pos[0].saturating_add(offset[0]),
-                                    pos[1].saturating_add(offset[1]),
-                                    pos[2].saturating_add(offset[2]),
-                                ];
-                                (scene.lid)(other) != 0.0
-                            })
-                    },
-                    |(open, _)| open != 0.0,
-                );
-                if is_open {
+                let (open, _) =
+                    chest_openness.unwrap_or_else(|| self.drawn_chest_openness(scene, pos, kind));
+                if open != 0.0 {
                     // The lid pivots up from the rear edge. Its longest corner
                     // rises by less than one block in the fully open pose.
                     hi.y += 0.8;
@@ -2275,14 +2276,8 @@ impl BlockEntityRenderer {
         }
         match kind {
             Kind::Chest { .. } => {
-                let (open, other) = chest_openness.unwrap_or_else(|| {
-                    self.chest_openness(
-                        pos,
-                        kind,
-                        &|p| scene.world.block(p[0], p[1], p[2]).0,
-                        scene.lid,
-                    )
-                });
+                let (open, other) =
+                    chest_openness.unwrap_or_else(|| self.drawn_chest_openness(scene, pos, kind));
                 if open != 0.0 {
                     return false;
                 }
@@ -2771,15 +2766,8 @@ impl BlockEntityRenderer {
                     break 'draw;
                 }
                 let current_section_revision = active_section_revision.unwrap_or_default();
-                let chest_openness =
-                    (options.chests && matches!(kind, Kind::Chest { .. })).then(|| {
-                        self.chest_openness(
-                            pos,
-                            kind,
-                            &|p| scene.world.block(p[0], p[1], p[2]).0,
-                            scene.lid,
-                        )
-                    });
+                let chest_openness = (options.chests && matches!(kind, Kind::Chest { .. }))
+                    .then(|| self.drawn_chest_openness(scene, pos, kind));
                 if cache_only && section_revision.is_some() && active_section_revision.is_none() {
                     break 'draw;
                 }
@@ -3180,14 +3168,8 @@ impl BlockEntityRenderer {
                 part,
                 ..
             } if options.chests => {
-                let (open, other) = chest_openness.unwrap_or_else(|| {
-                    self.chest_openness(
-                        pos,
-                        kind,
-                        &|p| scene.world.block(p[0], p[1], p[2]).0,
-                        scene.lid,
-                    )
-                });
+                let (open, other) =
+                    chest_openness.unwrap_or_else(|| self.drawn_chest_openness(scene, pos, kind));
                 if open != 0.0 {
                     return None;
                 }
@@ -3482,6 +3464,21 @@ impl BlockEntityRenderer {
     ) -> (f32, Option<[i32; 3]>) {
         self.chest_openness(pos, self.kind(state), block_at, lid)
     }
+    fn drawn_chest_openness(
+        &self,
+        scene: &Scene,
+        pos: [i32; 3],
+        kind: &Kind,
+    ) -> (f32, Option<[i32; 3]>) {
+        // A ghost lid is closed. A real half still uses its server pair's events, even if
+        // a ghost covers the half that received the event.
+        let lid = if scene.world.ghost_at(pos).is_some() {
+            &|_| 0.0
+        } else {
+            scene.lid
+        };
+        self.chest_openness(pos, kind, &|p| scene.world.block(p[0], p[1], p[2]).0, lid)
+    }
     fn chest_openness(
         &self,
         pos: [i32; 3],
@@ -3711,12 +3708,7 @@ impl BlockEntityRenderer {
                 let Some(model) = shapes.models.get(key) else {
                     return;
                 };
-                let (open, other) = self.chest_openness(
-                    pos,
-                    kind,
-                    &|p| scene.world.block(p[0], p[1], p[2]).0,
-                    scene.lid,
-                );
+                let (open, other) = self.drawn_chest_openness(scene, pos, kind);
                 // BrightnessCombiner: the brighter of both halves, per channel.
                 let mut packed = packed;
                 if let Some(other) = other {
@@ -3844,6 +3836,7 @@ impl BlockEntityRenderer {
                 kind,
                 wall,
                 segment,
+                ..
             } => {
                 let (model, texture) = match kind {
                     SkullType::Skeleton => ("skeleton_skull", "entity/skeleton/skeleton"),
@@ -4595,6 +4588,7 @@ fn portal_cube(m: Mat4, faces: &[Direction], layer: u32, out: &mut Vec<Vertex>) 
 mod tests {
     use super::*;
     use crate::assets::Assets;
+    use crate::block_entity_cem::tests::chest;
     use horizon_core::nbt::Tag;
 
     /// The scene a sign-text test renders with: no camera rotation, no ticked
@@ -4633,10 +4627,7 @@ mod tests {
     #[ignore = "daily"]
     fn entity_block_particles_and_breaking_use_exported_models() -> Result<()> {
         use crate::{models::catalog::StateModels, sprites::Sprites};
-        use {
-            horizon_core::nbt::Tag,
-            horizon_world::{DATA_VERSION, chunk::BlockState},
-        };
+        use horizon_world::{DATA_VERSION, chunk::BlockState};
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
         );
@@ -4745,7 +4736,7 @@ mod tests {
             translucent_sprites: &HashSet::new(),
             atlas_revision: 1,
             nether: false,
-            lid: &|_| 0.0,
+            lid: &cache_lid,
             sign: &|_| None,
             sign_revision: None,
             banner: &|_, _| {},
@@ -4758,7 +4749,6 @@ mod tests {
         };
         // Compare the cached world path with the original model renderer,
         // including atlas replacement, current light and animated fallback.
-        scene.lid = &cache_lid;
         for nether in [false, true] {
             scene.nether = nether;
             for part in [ChestPart::Single, ChestPart::Left, ChestPart::Right] {
@@ -4871,7 +4861,8 @@ mod tests {
             Kind::Skull {
                 kind: SkullType::Piglin,
                 wall: None,
-                segment: 4
+                segment: 4,
+                ..
             }
         ));
         let k = classify(
@@ -5524,6 +5515,7 @@ mod tests {
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
+            still: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
             static_cache_has_data: AtomicBool::new(false),
             empty_snapshot_revision: AtomicU64::new(0),
@@ -5819,7 +5811,7 @@ mod tests {
 
     #[test]
     fn a_chest_jem_reshapes_the_closed_chest_and_paints_its_texture() {
-        use crate::block_entity_cem::tests::{BOX, chest, pack};
+        use crate::block_entity_cem::tests::{BOX, pack};
         let vanilla = Arc::new(BlockEntityShapes::new(
             HashMap::from([("chest", chest())]),
             HashMap::new(),
@@ -5832,6 +5824,7 @@ mod tests {
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
+            still: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
             static_cache_has_data: AtomicBool::new(false),
             empty_snapshot_revision: AtomicU64::new(0),
@@ -5953,6 +5946,7 @@ mod tests {
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
+            still: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
             static_cache_has_data: AtomicBool::new(false),
             empty_snapshot_revision: AtomicU64::new(0),
@@ -5974,7 +5968,7 @@ mod tests {
     /// full brightness, as the atlas pairs the overlay beside the CEM texture.
     #[test]
     fn a_chest_cem_texture_glows_with_its_overlay() {
-        use crate::block_entity_cem::tests::{BOX, chest, pack};
+        use crate::block_entity_cem::tests::{BOX, pack};
         let root = pack(
             "render-chest-glow",
             &[
@@ -6017,6 +6011,7 @@ mod tests {
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
+            still: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
             static_cache_has_data: AtomicBool::new(false),
             empty_snapshot_revision: AtomicU64::new(0),
@@ -6101,7 +6096,6 @@ mod tests {
 
     #[test]
     fn render_state_draws_standalone_special_blocks_without_block_entities() {
-        use crate::block_entity_cem::tests::chest;
         let flag_part = ModelPart::parse(&serde_json::json!({
             "texture": [64, 64],
             "root": {
@@ -6156,6 +6150,7 @@ mod tests {
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
+            still: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
             static_cache_has_data: AtomicBool::new(false),
             empty_snapshot_revision: AtomicU64::new(0),

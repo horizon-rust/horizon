@@ -37,6 +37,7 @@ pub mod dolphin;
 pub mod doors;
 pub mod drops;
 pub mod enderman;
+pub mod entity_components;
 pub mod entity_sounds;
 pub mod equine;
 pub mod equip;
@@ -144,8 +145,10 @@ pub mod wolf;
 mod effect_tick_tests;
 #[cfg(test)]
 mod invisible_follow_tests;
+mod stored_effect;
 #[cfg(test)]
 mod vanish_target_tests;
+pub(crate) use stored_effect::store_effect_details;
 mod world;
 pub use world::{TargetInfo, VisualShape, single_player_pos, visual_clip, visual_shape};
 pub mod dragon_contacts;
@@ -3357,6 +3360,26 @@ impl Mob {
     pub fn is_on_fire(&self) -> bool {
         !self.kind.flags.fire_immune && self.fire_ticks > 0
     }
+    /// `Entity.isOnFire` as the type answers it: a charged blaze is on fire too, though it is
+    /// fire-immune and no fire timer runs (`Blaze.isOnFire`).
+    pub fn is_on_fire_by_type(&self) -> bool {
+        self.is_on_fire() || self.species() == Species::Blaze && self.extra.flag
+    }
+    /// `Entity.isCrouching`: the crouching pose, and for a fox its own flag (`Fox.isCrouching`),
+    /// which leaves the pose alone.
+    pub fn is_crouching(&self) -> bool {
+        match self.species() {
+            Species::Fox => fox::flag(self, fox::CROUCHING),
+            _ => sync::pose_id(self) == sync::CROUCHING,
+        }
+    }
+    /// `Mob.isAggressive`: the mob flag, and for a panda its gene ([`panda::is_aggressive`]).
+    pub fn is_aggressive(&self) -> bool {
+        match self.species() {
+            Species::Panda => panda::is_aggressive(self),
+            _ => self.ai.aggressive,
+        }
+    }
     pub fn ignite_for_ticks(&mut self, ticks: i32) {
         self.fire_ticks = self
             .fire_ticks
@@ -5044,12 +5067,20 @@ impl Mob {
         let after_effects = amount;
         // ... then, with damage left and outside `#bypasses_enchantments` (a
         // warden's sonic boom), CombatRules.getDamageAfterMagicAbsorb's
-        // enchantment protection (#11308).
-        let enchanted = amount > 0.0 && !source.kind.bypasses_enchantments();
+        // enchantment protection (#11308), which `#bypasses_effects` skips too.
+        let enchanted =
+            amount > 0.0 && !source.kind.bypasses_enchantments() && !source.kind.bypasses_effects();
         if enchanted {
-            let epf = gear::protection(self, source.kind);
+            let epf = match level.tags() {
+                Some(items) => {
+                    let attack = level.attack();
+                    self.enchantment_protection(items, &source, attack, level.random())
+                }
+                // A level without the enchantment registry knows the vanilla protections.
+                None => gear::protection(self, source.kind),
+            };
             if epf > 0.0 {
-                amount *= 1.0 - epf / 25.0;
+                amount *= 1.0 - epf.min(20.0) / 25.0;
             }
         }
         amount = container.reduce(
@@ -5526,59 +5557,32 @@ impl Mob {
         // including a weaker incoming instance saved behind the active effect.
         incoming.id = effect;
         let index = self.extra.effects.iter().position(|e| e.id == effect);
-        let mut active = if let Some(i) = index {
-            let stored = &self.extra.effects[i];
-            let mut active = crate::effects::EffectInstance {
-                id: stored.id,
-                registry_index: stored.registry_index,
-                duration: stored.duration,
-                amplifier: stored.amplifier,
-                ambient: false,
-                visible: true,
-                show_icon: stored.show_icon,
-                client_blend: (false, false),
-                hidden: None,
-            };
-            active.ambient = self.extra.ambient_effects.contains(&effect);
-            active.visible = !self.extra.hidden_effects.contains(&effect);
-            if let Some(i) = self.extra.effect_chains.iter().position(|e| e.id == effect) {
-                active.hidden = Some(Box::new(self.extra.effect_chains.remove(i)));
-            }
-            active
-        } else {
-            incoming.clone()
-        };
-        let changed = index.is_none() || active.update(&incoming);
-        if let Some(hidden) = active.hidden.take() {
-            self.extra.effect_chains.push(*hidden);
-        }
+        let amplifier = incoming.amplifier;
+        let (stored, changed) = StoredEffect::merge(
+            index.map(|i| &self.extra.effects[i]),
+            incoming,
+            &mut self.extra.ambient_effects,
+            &mut self.extra.hidden_effects,
+            &mut self.extra.effect_chains,
+        );
         if let Some(i) = index {
-            let pass_slot = self.extra.effects[i].pass_slot;
-            self.extra.effects[i] = StoredEffect::from_instance(effect, &active);
-            self.extra.effects[i].pass_slot = pass_slot;
+            self.extra.effects[i] = StoredEffect {
+                pass_slot: self.extra.effects[i].pass_slot,
+                ..stored
+            };
         } else {
-            self.extra
-                .effects
-                .push(StoredEffect::from_instance(effect, &active));
+            self.extra.effects.push(stored);
             self.bump_effects_revision();
-        }
-        self.extra.ambient_effects.retain(|h| *h != effect);
-        if active.ambient {
-            self.extra.ambient_effects.push(effect);
-        }
-        self.extra.hidden_effects.retain(|h| *h != effect);
-        if !active.visible {
-            self.extra.hidden_effects.push(effect);
         }
         if effect == "minecraft:absorption" {
             self.absorption = self
                 .absorption
-                .max(4.0 * (incoming.amplifier + 1) as f32)
+                .max(4.0 * (amplifier + 1) as f32)
                 .clamp(0.0, armor::max_absorption(self));
         }
         if changed {
             // LivingEntity.onEffectAdded, onEffectUpdated.
-            finalize::add_effect_modifiers(self, effect, active.amplifier);
+            finalize::add_effect_modifiers(self, effect, stored.amplifier);
         }
         if changed && effect == "minecraft:health_boost" {
             finalize::health_boost_changed(self);
@@ -5914,14 +5918,8 @@ impl Mob {
             if let Some(e) = self.extra.effects.iter_mut().find(|e| e.id == effect) {
                 e.show_icon = show_icon;
             }
-            self.extra.ambient_effects.retain(|id| *id != effect);
-            if ambient {
-                self.extra.ambient_effects.push(effect);
-            }
-            self.extra.hidden_effects.retain(|id| *id != effect);
-            if hidden {
-                self.extra.hidden_effects.push(effect);
-            }
+            stored_effect::set_effect_flag(&mut self.extra.ambient_effects, effect, ambient);
+            stored_effect::set_effect_flag(&mut self.extra.hidden_effects, effect, hidden);
         }
     }
     pub fn speed_bonus(&self) -> f64 {
@@ -6311,7 +6309,6 @@ mod elytra_tests {
 mod spear_knockback_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// `spear` is in `#no_knockback`: the stab's hurt deals no default
     /// knockback (the spear pushes with `causeExtraKnockback` itself).
@@ -6415,7 +6412,6 @@ mod teams_tests {
 #[cfg(test)]
 pub(crate) mod sensor_scan_tests {
     use super::*;
-    use horizon_core::geometry::Vec3;
     use serde_json::json;
 
     pub(crate) fn kind() -> Arc<MobType> {
@@ -6674,7 +6670,6 @@ pub(crate) mod sensor_scan_tests {
 mod push_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// The pending pushes as one list, scanned for each mob, as before.
     fn take_old(events: &mut Vec<MobEvent>, from: usize, pending: &mut Vec<(u32, Vec3)>) {
@@ -7064,7 +7059,6 @@ mod fire_resistance_damage_tests {
 mod magic_absorb_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     fn witch() -> Mob {
         let mut kind = kind();

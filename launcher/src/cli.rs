@@ -133,9 +133,6 @@ enum AccountCmd {
     },
     /// Renew an account's session now, even when its access token is still fresh
     Refresh { who: String },
-    /// Renew an account's session for a game already running: prints the read-once session file
-    /// it hands over (`--json`: {"session_file"} or {"authentication"} when it can't)
-    Session { who: String },
     /// Sign out: the account's tokens leave the keychain (and the secrets file, where it kept them)
     SignOut {
         /// Its name or UUID
@@ -2284,19 +2281,6 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 println!("{}: {}", status.label(), status.message);
             }
         }
-        AccountCmd::Session { who } => {
-            let dir = backend::game_home().join("sessions");
-            let renewed = account::session::renew_for_game(&dir, &who);
-            if let Some(said) = account::take_unsaved() {
-                eprintln!("{said}");
-            }
-            match (renewed, as_json) {
-                (Ok(file), true) => json(serde_json::json!({ "session_file": file })),
-                (Ok(file), false) => println!("{}", file.display()),
-                (Err(status), true) => json(serde_json::json!({ "authentication": status })),
-                (Err(status), false) => return Err(status.message),
-            }
-        }
         AccountCmd::SignIn { target: Some(who) } => {
             let a = find(&accounts, &who)?;
             let sign_in = account::SignIn::start_for(a.clone());
@@ -4037,7 +4021,6 @@ mod storage_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
 
     #[test]
     fn direct_pack_plays_inherit_the_launchers_no_ai_choice() {
@@ -4329,7 +4312,6 @@ mod tests {
                 "--nocapture",
             ])
             .env("HORIZON_CLI_STATUS_ROLE", "child");
-        use std::io::IsTerminal;
         command.env(
             "HORIZON_CLI_STDIO_SHAPE",
             format!(
@@ -4529,6 +4511,26 @@ mod tests {
             .command
             .unwrap();
         assert!(execute(command, false).unwrap_err().contains(id));
+    }
+
+    #[test]
+    fn account_refresh_is_available_without_a_session_export() {
+        for extra in [None, Some("--json")] {
+            let parse = |action| {
+                Cli::try_parse_from(
+                    ["horizon-launcher", "account", action, "Alex"]
+                        .into_iter()
+                        .chain(extra),
+                )
+            };
+            assert!(parse("session").is_err());
+            let cli = parse("refresh").unwrap();
+            assert_eq!(cli.json, extra.is_some());
+            assert!(matches!(
+                cli.command,
+                Some(Cmd::Account { action: Some(AccountCmd::Refresh { who }) }) if who == "Alex"
+            ));
+        }
     }
 
     #[test]

@@ -189,6 +189,7 @@ impl Game<'_> {
         keep_world: bool,
         reason: horizon_client::level_loading::Reason,
     ) {
+        self.world.end_all_ghosts();
         // Every level has the sea level its server says (`CommonPlayerSpawnInfo.seaLevel`): the
         // table may still hold a local world's (a superflat Overworld's).
         if let Ok(key) = horizon_core::LevelKey::parse(&spawn.dimension) {

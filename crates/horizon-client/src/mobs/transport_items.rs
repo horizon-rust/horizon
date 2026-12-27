@@ -1011,6 +1011,9 @@ mod tests {
             registry: &horizon_world::registry::BlockRegistry,
         ) {
             let chest = registry.default_state("minecraft:chest").unwrap();
+            world
+                .chunks
+                .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
             world.set(0, 64, 0, chest).unwrap();
         }
         let mut sitting = None;

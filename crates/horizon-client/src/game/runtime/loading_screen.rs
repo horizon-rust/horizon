@@ -419,7 +419,10 @@ impl Loading {
             .options
             .as_ref()
             .map_or_else(Vec::new, |options| pack_finders::data_packs(&options.mods));
-        super::startup_menu::list_menu_mods(&mut self.settings.mods);
+        if let Some(options) = &self.options {
+            let (dir, native) = (Game::game_dir(), &options.mods.native);
+            super::startup_menu::list_menu_mods(&mut self.settings.mods, &dir, native);
+        }
         self.menu.set_root(
             root,
             source,

@@ -1136,7 +1136,9 @@ mod tests {
     };
     use crate::mobs::MobEvent;
     use crate::mobs::Species;
+    use crate::mobs::world::with_test_world;
     use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
 
     fn spear_zombie() -> Mob {
         let mut m = Mob::new(1, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
@@ -1186,10 +1188,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stabs_knockback_counts_the_attack_knockback_attribute() {
-        use super::stab_attack;
-        use crate::mobs::{MobEvent, Who, gear, world::with_test_world};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
+        use crate::mobs::{Who, gear};
         let mut powers: Vec<f64> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
             let mut m = Mob::new(
@@ -1233,11 +1232,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_reads_the_stacks_damage_type_component() {
-        use super::stab_attack;
-        use crate::mobs::{DamageKind, MobEvent, Who, world::with_test_world};
-        use horizon_core::geometry::Vec3;
+        use crate::mobs::{DamageKind, Who};
         use horizon_core::nbt::Tag;
-        use std::sync::Arc;
         let mut out: Vec<String> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
             let mut spear = crate::items::ItemStack::new("minecraft:iron_spear", 1);
@@ -1312,10 +1308,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_of_the_player_ignites_only_if_the_hit_lands() {
-        use super::stab_attack;
-        use crate::mobs::{MobEvent, Who, gear, world::with_test_world};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
+        use crate::mobs::{Who, gear};
         let mut ignites: Vec<String> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
             let mut m = Mob::new(
@@ -1361,10 +1354,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_plays_the_attackers_attack_sound() {
-        use super::stab_attack;
-        use crate::mobs::{MobEvent, Who, world::with_test_world};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
+        use crate::mobs::Who;
         let mut heard: Vec<Vec<&'static str>> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
             for (kind, silent, who, deals_damage) in [
@@ -1425,6 +1415,13 @@ mod tests {
         );
     }
 
+    fn candidate_ids(attacker: &Mob, world: &crate::mobs::MobWorld<'_>) -> Vec<Who> {
+        candidates(attacker, world)
+            .into_iter()
+            .map(|c| c.who)
+            .collect()
+    }
+
     /// The spear reads of a rider come from its root vehicle, not the mount
     /// it sits on: a zombie on a cow on a zombie horse charges at the horse's
     /// 1.4 with the horse's motion, and no mob on its stack is a stab
@@ -1436,7 +1433,7 @@ mod tests {
         let at = |id: u32, species: Species, pos: Vec3| {
             let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
             kind.species = species;
-            Mob::new(id, std::sync::Arc::new(kind), pos, 0.0)
+            Mob::new(id, Arc::new(kind), pos, 0.0)
         };
         let mut rider = at(1, Species::Zombie, Vec3::ZERO);
         rider.extra.mount = Some(2);
@@ -1462,7 +1459,7 @@ mod tests {
                 Vec3::new(10.0, 0.0, 0.0),
                 "the root vehicle's known speed per second"
             );
-            let whos: Vec<Who> = candidates(&rider, w).into_iter().map(|c| c.who).collect();
+            let whos = candidate_ids(&rider, w);
             assert_eq!(
                 whos,
                 [Who::Mob(4)],
@@ -1476,18 +1473,12 @@ mod tests {
             p.passenger = true;
             p.riding_vehicle = Some(2);
             on_stack.player = Some(p.clone());
-            let whos: Vec<Who> = candidates(&rider, &on_stack)
-                .into_iter()
-                .map(|c| c.who)
-                .collect();
+            let whos = candidate_ids(&rider, &on_stack);
             assert_eq!(whos, [Who::Mob(4)], "a co-rider player is skipped");
             let mut off_stack = w.clone();
             p.riding_vehicle = Some(4);
             off_stack.player = Some(p);
-            let whos: Vec<Who> = candidates(&rider, &off_stack)
-                .into_iter()
-                .map(|c| c.who)
-                .collect();
+            let whos = candidate_ids(&rider, &off_stack);
             assert_eq!(
                 whos,
                 [Who::Player, Who::Mob(4)],
@@ -1502,18 +1493,12 @@ mod tests {
             unmounted_player.player_identity = Some(([0; 4], 99));
             let mut on_player = at(8, Species::Zombie, Vec3::ZERO);
             on_player.extra.mount = Some(99);
-            let whos: Vec<Who> = candidates(&on_player, &unmounted_player)
-                .into_iter()
-                .map(|c| c.who)
-                .collect();
+            let whos = candidate_ids(&on_player, &unmounted_player);
             assert!(
                 !whos.contains(&Who::Player),
                 "a mob on the player cannot stab it"
             );
-            let whos: Vec<Who> = candidates(&rider, &unmounted_player)
-                .into_iter()
-                .map(|c| c.who)
-                .collect();
+            let whos = candidate_ids(&rider, &unmounted_player);
             assert!(
                 whos.contains(&Who::Player),
                 "an unmounted player is a candidate for other mobs"
@@ -1582,7 +1567,7 @@ mod tests {
         let target = |immune: bool| {
             let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
             kind.flags.cannot_be_dismounted_by_item_usage = immune;
-            let mut m = Mob::new(2, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
+            let mut m = Mob::new(2, Arc::new(kind), Vec3::ZERO, 0.0);
             m.extra.mount = Some(99);
             m.seen(None, &items)
         };
@@ -1667,12 +1652,7 @@ mod tests {
             bystander.seen(None, &items),
         ];
         let attacker = spear_zombie();
-        let whos = |w: &crate::mobs::MobWorld<'_>| {
-            candidates(&attacker, w)
-                .into_iter()
-                .map(|c| c.who)
-                .collect::<Vec<Who>>()
-        };
+        let whos = |w: &crate::mobs::MobWorld<'_>| candidate_ids(&attacker, w);
         assert!(crate::mobs::world::with_test_world(&others, |w, _types| {
             assert_eq!(whos(w), [Who::Mob(3)], "the flagged mob is no candidate");
             let mut player = crate::mobs::world::test_player(Vec3::ZERO);

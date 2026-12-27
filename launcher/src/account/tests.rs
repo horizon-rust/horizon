@@ -496,6 +496,50 @@ fn unsaved_notices_accumulate_until_taken() {
     assert_eq!(take_unsaved(), None);
 }
 
+/// What `file` holds once the launcher has started `game`, if it is there.
+fn started_with(game: &mut std::process::Command, file: &Path) -> Option<String> {
+    crate::backend::starting(game, |_| Ok(std::fs::read_to_string(file).ok())).unwrap()
+}
+
+/// #29064: preparing a game can take longer than its session file lasts, so the file is written
+/// as the game it was made for starts.
+#[test]
+fn a_session_file_is_written_as_its_game_starts() {
+    let home = tempfile::tempdir().unwrap();
+    let pass = Launch {
+        session: Some((notch(), secrets("mc-token", true))),
+        ..Launch::default()
+    };
+    let file = session_file(home.path(), pass, Vec::new()).file.unwrap();
+    let mut another = std::process::Command::new("game");
+    assert_eq!(started_with(&mut another, &file), None);
+    let mut game = std::process::Command::new("game");
+    game.arg("--session-file").arg(&file);
+    assert!(started_with(&mut game, &file).unwrap().contains("mc-token"));
+}
+
+/// The disk can fill up, or the folder go, while the game is prepared.
+#[test]
+fn a_game_whose_session_file_cannot_be_written_does_not_start() {
+    let home = tempfile::tempdir().unwrap();
+    let pass = Launch {
+        session: Some((notch(), secrets("mc-token", true))),
+        ..Launch::default()
+    };
+    let file = session_file(home.path(), pass, Vec::new()).file.unwrap();
+    std::fs::remove_dir_all(home.path().join("sessions")).unwrap();
+    let mut game = std::process::Command::new("game");
+    game.arg("--session-file").arg(&file);
+    let mut started = false;
+    let result = crate::backend::starting(&mut game, |_| {
+        started = true;
+        Ok(())
+    });
+    assert!(!started);
+    let error = result.unwrap_err();
+    assert!(error.contains(&*file.to_string_lossy()), "{error}");
+}
+
 #[test]
 fn splitscreen_gets_the_other_accounts_that_still_hold() {
     let store = MemoryStore::default();
@@ -536,7 +580,7 @@ fn splitscreen_gets_the_other_accounts_that_still_hold() {
     assert!(list[2]["skipped"].as_str().unwrap().contains("ownership"));
     assert!(!json.contains("access_token") && !json.contains("dan-token"));
     let path = PathBuf::from(list[0]["file"].as_str().unwrap());
-    let file = std::fs::read_to_string(&path).unwrap();
+    let file = started_with(std::process::Command::new("game").env(key, json), &path).unwrap();
     assert!(file.contains("bea-token") && !file.contains("mc-token"));
     // Only the Minecraft token goes: the refresh token stays in the keychain.
     assert!(!file.contains("ms-refresh-1"));
@@ -3133,35 +3177,6 @@ fn a_refresh_that_cannot_save_its_profile_does_not_report_a_change() {
         "a failed save leaves the profile as it was"
     );
     assert_eq!(Accounts::load_from(&file), saved);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_running_game_gets_a_renewed_session_only_when_ready() {
-    let store = MemoryStore::default();
-    signed_in(&store, &secrets("old-minecraft", true));
-    let (_, ep) = mock(|_| {});
-    let dir = std::env::temp_dir().join(format!("horizon-launcher-renew-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let file =
-        session::renew_for_game_with(&ep, Some("test-client"), &store, &notch(), &nowhere(), &dir)
-            .unwrap();
-    let handed: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(handed["uuid"], UUID);
-    assert_eq!(handed["access_token"], "mc-token");
-    // A refused refresh hands over nothing and says to sign in again.
-    signed_in(
-        &store,
-        &Secrets {
-            refresh_token: "revoked".into(),
-            ..secrets("old-minecraft", true)
-        },
-    );
-    let refused =
-        session::renew_for_game_with(&ep, Some("test-client"), &store, &notch(), &nowhere(), &dir)
-            .unwrap_err();
-    assert_eq!(refused.state, session::State::SignInRequired);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

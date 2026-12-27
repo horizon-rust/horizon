@@ -6,7 +6,10 @@ version of to the world's. Each case is one loot table with one entry and a list
 functions, on a random sequence of its own. `/loot replace block` rolls it into a chest
 and `data get` reports the whole block entity. The block cases replace a wool's own
 table, break it and read the dropped item. The tool cases mine one wool with each tool:
-its table has a pool per `match_tool` predicate, so the chest shows which ones hold. Every record is compared whole, with no
+its table has a pool per `match_tool` predicate, so the chest shows which ones hold. A black
+wool does the same for the component predicates, each of which vanilla must pass and fail. The mob
+cases roll `/loot ... kill` for a mob whose table copies its components, and an explosion breaks
+armor stands with such a table. Every record is compared whole, with no
 masks. `test_loot_functions_parity` holds the same functions in the world's engine.
 """
 import sys
@@ -134,7 +137,7 @@ PREDICATES = {
     'gravel': {'items': ['minecraft:shears']},
     'clay': {'items': '#minecraft:axes'},
     'coal': {'count': 1},
-    'flint': {'count': {'min': 2}},
+    'flint': {'count': {'min': 2.0}},
     'stick': enchanted(),
     'bone': enchanted(levels={'min': 3}),
     'string': enchanted(levels=2),
@@ -145,12 +148,90 @@ PREDICATES = {
     'sugar': {'components': {'custom_name': 'Other'}},
     'wheat': {'components': {'minecraft:max_damage': 250}},
     'egg': {'components': {'minecraft:lore': ['x']}},
+    # An optional field written as `null` is absent.
+    'potato': {'count': {'min': 2, 'max': None}},
+    'beef': enchanted(levels={'min': 3, 'max': None}),
     'slime_ball': {'items': 'minecraft:iron_axe', **enchanted(enchantments='minecraft:sharpness')},
 }
 TOOLS = ['stick', 'shears', 'iron_axe', 'iron_axe[custom_name="Keep"]', 'iron_axe[custom_name="Other"]',
          'iron_axe[enchantments={sharpness:3}]', 'iron_axe[enchantments={smite:2}]',
          'iron_axe[enchantments={unbreaking:2,sharpness:1},custom_name="Keep"]', 'iron_axe[lore=["x"]]',
-         'enchanted_book[stored_enchantments={sharpness:3}]']
+         'enchanted_book[stored_enchantments={sharpness:3}]', 'mainhand']
+
+
+def has_stick(count):
+    return {'items': {'contains': [{'items': 'minecraft:stick', 'count': count}]}}
+
+
+# The other `predicates` of `match_tool` (#29030), and the item each one's pool drops.
+COMPONENT_PREDICATES = {
+    'stone': {'damage': {'durability': {'max': 50}}},
+    'dirt': {'damage': {'damage': {'min': 100}}},
+    'sand': {'damage': {}},
+    'gravel': {'stored_enchantments': [{}]},
+    'clay': {'stored_enchantments': [{'enchantments': '#minecraft:exclusive_set/damage', 'levels': {'min': 3}}]},
+    'coal': {'potion_contents': {'potions': 'minecraft:healing'}},
+    'flint': {'potion_contents': {'effects': {'contains': [{'minecraft:speed': {'amplifier': 1}}]}}},
+    'stick': {'trim': {}},
+    'bone': {'trim': {'material': '#parity:lf_metal', 'pattern': 'coast'}},
+    'string': {'container': has_stick(2)},
+    'feather': {'bundle_contents': has_stick(2)},
+    'leather': {'firework_explosion': {'shape': 'star', 'has_trail': True}},
+    'paper': {'fireworks': {'flight_duration': {'min': 3}}},
+    'brick': {'writable_book_content': {'pages': {'contains': ['one']}}},
+    'sugar': {'written_book_content': {'author': 'Ada', 'generation': 1}},
+    'wheat': {'attribute_modifiers': {'modifiers': {'contains': [{'attribute': '#parity:lf_attack'}]}}},
+    'egg': {'jukebox_playable': {'song': '#parity:lf_songs'}},
+    'slime_ball': {'villager/variant': 'minecraft:desert'},
+    # A component without a predicate of its own: the stack has it.
+    'emerald': {'max_damage': {}},
+    'quartz': {'unbreakable': {}},
+    'diamond': {'custom_data': '{a:1}', 'damage': {'damage': 100}},
+    'apple': {'enchantments': [{'enchantments': 'minecraft:sharpness', 'levels': {'min': 3.0}}]},
+    'bread': {'enchantments': []},
+    # A nested number keeps the smallest type that holds it.
+    'melon_slice': {'container': {'items': {'contains': [{'predicates': {'minecraft:custom_data': {'h': 1}}}]}}},
+    'cod': {'damage': {'durability': {'max': 50}, 'damage': None}},
+    'carrot': {'bundle_contents': {'items': {'contains': [{'count': 3.0}]}}},
+}
+COMPONENT_TOOLS = [
+    'stick', 'iron_axe', 'iron_axe[damage=100]', 'iron_axe[damage=220]', 'iron_axe[!damage]',
+    'iron_axe[damage=100,custom_data={a:1}]', 'iron_axe[custom_data={a:1}]', 'iron_axe[enchantments={sharpness:3}]',
+    'enchanted_book', 'enchanted_book[stored_enchantments={sharpness:3}]',
+    'enchanted_book[stored_enchantments={mending:1}]', 'enchanted_book[enchantments={sharpness:3}]',
+    'potion[potion_contents="healing"]', 'potion[potion_contents="strong_swiftness"]',
+    'potion[potion_contents={custom_effects:[{id:"speed",amplifier:1,duration:20}]}]',
+    'iron_chestplate[trim={material:"gold",pattern:"coast"}]', 'iron_chestplate[trim={material:"iron",pattern:"coast"}]',
+    'chest[container=[{slot:3,item:{id:"stick",count:2}}]]', 'chest[container=[{slot:3,item:{id:"stick",count:3}}]]',
+    'bundle[bundle_contents=[{id:"stick",count:2}]]', 'bundle[bundle_contents=[{id:"stick",count:3}]]',
+    'firework_star[firework_explosion={shape:"star",has_trail:true}]', 'firework_star[firework_explosion={shape:"star"}]',
+    'firework_rocket', 'firework_rocket[fireworks={flight_duration:3}]', 'firework_rocket[fireworks={flight_duration:200}]',
+    'writable_book[writable_book_content={pages:["one"]}]', 'writable_book[writable_book_content={pages:["two"]}]',
+    'written_book[written_book_content={title:"T",author:"Ada",generation:1}]',
+    'written_book[written_book_content={title:"T",author:"Ada"}]',
+    'music_disc_13', 'music_disc_cat', 'villager_spawn_egg[villager/variant="desert"]',
+    'villager_spawn_egg[villager/variant="plains"]', 'iron_axe[unbreakable={}]',
+    'iron_axe[enchantments={sharpness:2}]', 'iron_axe[!enchantments]',
+    'chest[container=[{slot:0,item:{id:"stick",components:{custom_data:{h:1b}}}}]]',
+    'chest[container=[{slot:0,item:{id:"stick",components:{custom_data:{h:1}}}}]]']
+# What a killed mob drops, and which of the mob's components `copy_components` puts on it.
+MOB_DROPS = {
+    'chicken': ('egg', {'include': ['chicken/variant', 'minecraft:custom_data']}),
+    'sheep': ('stick', {'include': ['sheep/color']}),
+    'frog': ('stick', {'include': ['frog/variant']}),
+    'villager': ('stick', {'include': ['villager/variant']}),
+    'zombie': ('stick', {'exclude': ['custom_data']}),
+    'armor_stand': ('stick', {}),
+}
+MOBS = [
+    ('chicken', 'variant:"minecraft:cold",data:{boss:1}'),
+    # An egg has this variant already, and this chicken has no data.
+    ('chicken', 'variant:"minecraft:temperate"'),
+    ('sheep', 'Color:14b'),
+    ('frog', 'variant:"minecraft:warm"'),
+    ('villager', 'VillagerData:{type:"minecraft:desert",profession:"minecraft:none",level:1}'),
+    ('zombie', 'CustomName:"Bob"'),
+]
 PACK_FILES = {
     **shared.PACK_FILES,
     'item_modifier/lf_drop.json': DISCARD,
@@ -169,10 +250,19 @@ def loot_tables():
               for i, (_, name, functions) in enumerate(CASES)}
     for color, name, functions in BLOCKS:
         tables[f'minecraft:blocks/{color}_wool'] = table('block', name, functions, f'parity:{color}')
+    for mob, (name, listed) in MOB_DROPS.items():
+        tables[f'minecraft:entities/{mob}'] = table(
+            'entity', name, fn('copy_components', source='this', **listed), f'parity:{mob}')
     tables['minecraft:blocks/brown_wool'] = {'type': 'minecraft:block', 'pools': [
         {'rolls': 1, 'condition': {'type': 'minecraft:match_tool', 'predicate': predicate},
          'entries': [{'type': 'minecraft:item', 'name': f'minecraft:{drop}'}]}
         for drop, predicate in PREDICATES.items()]}
+    # Half of them with bare ids, which name the same predicates.
+    tables['minecraft:blocks/black_wool'] = {'type': 'minecraft:block', 'pools': [
+        {'rolls': 1, 'condition': {'type': 'minecraft:match_tool', 'predicate': {'predicates': {
+            (key if i % 2 else f'minecraft:{key}'): value for key, value in predicates.items()}}},
+         'entries': [{'type': 'minecraft:item', 'name': f'minecraft:{drop}'}]}
+        for i, (drop, predicates) in enumerate(COMPONENT_PREDICATES.items())]}
     return tables
 
 
@@ -208,12 +298,35 @@ def program():
         cmd(f'/setblock {at} air destroy', f'{color}: break', 1)
         cmd(f'/data get entity {drops} Item', f'{color}: drop', admission=False)
         cmd(f'/kill {drops}', f'{color}: clear', admission=False)
+    # The tool `mainhand` names: a stack, for `count`.
+    cmd('/item replace entity @s weapon.mainhand with stick 3', 'tools: hold', 1)
     cmd('/setblock 14 207 14 brown_wool', 'tools: place', 1)
     for i, tool in enumerate(TOOLS):
         at = f'{1 + 2 * (i % 7)} 207 {9 + 2 * (i // 7)}'
         cmd(f'/setblock {at} chest', f'{tool}: place', 1)
         cmd(f'/loot replace block {at} container.0 27 mine 14 207 14 {tool}', f'{tool}: roll', admission=False)
-        cmd(f'/data get block {at}', f'{tool}: chest', admission=False)
+        cmd(f'/data get block {at}', f'{tool}: tool', admission=False)
+    cmd('/setblock 14 211 30 black_wool', 'components: place', 1)
+    for i, tool in enumerate(COMPONENT_TOOLS):
+        at = f'{1 + 2 * (i % 7)} 211 {1 + 2 * (i // 7)}'
+        cmd(f'/setblock {at} chest', f'{tool}: place', 1)
+        cmd(f'/loot replace block {at} container.0 27 mine 14 211 30 {tool}', f'{tool}: roll', admission=False)
+        cmd(f'/data get block {at}', f'{tool}: components', admission=False)
+    for i, (mob, nbt) in enumerate(MOBS):
+        at = f'{1 + 2 * i} 215 1'
+        label = f'{i} {mob}'
+        cmd(f'/summon {mob} {1 + 2 * i}.5 215 5.5 {{NoAI:1b,NoGravity:1b,Tags:["lf_mob_{i}"],{nbt}}}',
+            f'{label}: summon', 1)
+        cmd(f'/setblock {at} chest', f'{label}: place', 1)
+        cmd(f'/loot replace block {at} container.0 kill @e[tag=lf_mob_{i},limit=1]', f'{label}: roll', admission=False)
+        cmd(f'/data get block {at}', f'{label}: chest', admission=False)
+    drops = '@e[type=item,x=1,y=219,z=1,distance=..3,limit=1]'
+    for i, nbt in enumerate(['CustomName:"Bob",data:{boss:1}', '']):
+        label = f'{i} armor stand'
+        cmd(f'/summon armor_stand 1.5 219 1.5 {{NoGravity:1b,Tags:["lf_stand"],{nbt}}}', f'{label}: summon', 1)
+        cmd('/damage @e[tag=lf_stand,limit=1] 1 explosion', f'{label}: break', admission=False)
+        cmd(f'/data get entity {drops} Item', f'{label}: drop', admission=False)
+        cmd(f'/kill {drops}', f'{label}: clear', admission=False)
     cmd('/forceload remove 0 0 15 31', 'cleanup-force', 2)
     return ops
 
@@ -227,7 +340,20 @@ def main():
     shared.install_pack_files(PACK_FILES)
     sys.argv.append('--allow-gaps')
     driver.main()
-    shared.compare(build, recorded)
+    chests = {'tool': (PREDICATES, TOOLS, []), 'components': (COMPONENT_PREDICATES, COMPONENT_TOOLS, [])}
+
+    def dropped(side, op, text):
+        tool, _, kind = op['label'].rpartition(': ')
+        if side == 'Java' and kind in chests and tool in chests[kind][1]:
+            predicates, _, drops = chests[kind]
+            drops.append({drop for drop in predicates if f'"minecraft:{drop}"' in text.replace('\\', '')})
+    shared.compare(build, recorded, dropped)
+    for predicates, tools, drops in chests.values():
+        assert len(drops) == len(tools)
+        for drop, predicate in predicates.items():
+            held = sum(drop in found for found in drops)
+            # An empty predicate holds for every tool.
+            assert 0 < held < len(tools) or not predicate, ('vanilla must pass and fail it', predicate, held)
 
 
 if __name__ == '__main__':
