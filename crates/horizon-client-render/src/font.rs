@@ -13,6 +13,7 @@ use crate::{
     zip::Zip,
 };
 use ab_glyph::{Font as _, ScaleFont as _};
+use freetype::face::LoadFlag;
 use std::{
     borrow::Cow,
     cell::RefCell,
@@ -406,6 +407,9 @@ struct TrueType {
     oversample: f32,
     /// FT_Set_Transform's delta, in oversampled pixels (y down).
     shift: (f32, f32),
+    /// FreeType's hinted advance in GUI pixels by glyph ID; `NaN` where
+    /// FreeType could not load that glyph (the unhinted advance is used).
+    hinted_advances: Box<[f32]>,
 }
 enum Provider {
     Space(Filter, HashMap<char, f32>),
@@ -1081,7 +1085,7 @@ fn load_true_type(source: &ResourceSource, p: &serde_json::Value) -> Option<True
         log::warn!("font file {file} is not in TTF format");
         return None;
     }
-    let font = ab_glyph::FontVec::try_from_vec(data)
+    let font = ab_glyph::FontVec::try_from_vec(data.clone())
         .map_err(|e| log::warn!("font file {file}: {e}"))
         .ok()?;
     let size = p["size"].as_f64().unwrap_or(11.0) as f32;
@@ -1136,6 +1140,8 @@ fn load_true_type(source: &ResourceSource, p: &serde_json::Value) -> Option<True
     // ab_glyph scales by the font's height; FreeType by its em.
     let units = font.units_per_em().unwrap_or(1000.0);
     let scale = ab_glyph::PxScale::from(pixels_per_em * font.height_unscaled() / units);
+    let hinted_advances =
+        load_hinted_advances(&data, font.glyph_count(), pixels_per_em, oversample);
     Some(TrueType {
         font,
         canonical: canonical.into_boxed_slice(),
@@ -1143,7 +1149,84 @@ fn load_true_type(source: &ResourceSource, p: &serde_json::Value) -> Option<True
         scale,
         oversample,
         shift: (shift.0 * oversample, shift.1 * oversample),
+        hinted_advances,
     })
+}
+/// The table's length from an SFNT table directory, if present.
+fn sfnt_table_len(data: &[u8], tag: &[u8; 4]) -> Option<u32> {
+    if data.len() < 12 || !(data.starts_with(&[0, 1, 0, 0]) || data.starts_with(b"true")) {
+        return None;
+    }
+    let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    for i in 0..count {
+        let record = data.get(12 + i * 16..12 + (i + 1) * 16)?;
+        if &record[..4] == tag {
+            return Some(u32::from_be_bytes([
+                record[12], record[13], record[14], record[15],
+            ]));
+        }
+    }
+    None
+}
+
+/// The flags Vanilla's TrueTypeGlyphProvider uses to load a glyph for layout:
+/// no embedded bitmaps, and only their metrics if present. FreeType 2.15 also
+/// chooses the auto-hinter for a TrueType font with no `fpgm` table and a
+/// `prep` table of at most 7 bytes; bundled FreeType 2.13 only does so when
+/// the font has no bytecode at all, so select its auto-hinter explicitly.
+fn true_type_load_flags(data: &[u8]) -> LoadFlag {
+    // FT_LOAD_BITMAP_METRICS_ONLY = 1 << 22 (freetype-rs 0.39 has no flag for it).
+    let mut flags = LoadFlag::NO_BITMAP | LoadFlag::from_bits_retain(1 << 22);
+    let fpgm = sfnt_table_len(data, b"fpgm").unwrap_or(0);
+    let prep = sfnt_table_len(data, b"prep").unwrap_or(0);
+    if fpgm == 0 && prep <= 7 {
+        flags |= LoadFlag::FORCE_AUTOHINT;
+    }
+    flags
+}
+
+/// Every glyph's hinted FreeType advance in GUI pixels at `pixels_per_em`.
+/// Entries are `NaN` when FreeType cannot load the face at this size or a
+/// glyph; `TrueType::advance` falls back to the unhinted advance for them.
+fn load_hinted_advances(
+    data: &[u8],
+    glyph_count: usize,
+    pixels_per_em: f32,
+    oversample: f32,
+) -> Box<[f32]> {
+    let mut advances = vec![f32::NAN; glyph_count].into_boxed_slice();
+    if !pixels_per_em.is_finite()
+        || pixels_per_em <= 0.0
+        || !oversample.is_finite()
+        || oversample <= 0.0
+        || pixels_per_em > u32::MAX as f32
+    {
+        return advances;
+    }
+    let Ok(library) = freetype::Library::init() else {
+        return advances;
+    };
+    let Ok(face) = library.new_memory_face(data.to_vec(), 0) else {
+        return advances;
+    };
+    let ppem = pixels_per_em as u32;
+    if face.set_pixel_sizes(ppem, ppem).is_err() {
+        return advances;
+    }
+    let flags = true_type_load_flags(data);
+    for (id, advance) in advances.iter_mut().enumerate() {
+        let Ok(glyph) = u32::try_from(id) else {
+            continue;
+        };
+        if face.load_glyph(glyph, flags).is_err() {
+            continue;
+        }
+        let hinted = face.glyph().advance().x as f32 / 64.0 / oversample;
+        if hinted.is_finite() {
+            *advance = hinted;
+        }
+    }
+    advances
 }
 /// Result of checking a TrueType glyph's scaled outline against the atlas bounds.
 enum TrueTypeOutline {
@@ -1166,9 +1249,15 @@ impl TrueType {
         (id.0 != 0 && self.canonical.get(usize::from(id.0)).copied().flatten() == Some(c))
             .then_some(id)
     }
-    /// The advance in GUI pixels: hinted FreeType advances are whole
-    /// oversampled pixels.
+    /// The advance in GUI pixels: the hinted FreeType advance when FreeType
+    /// loaded the face at this size, else the unhinted outline scaled and
+    /// rounded to a whole oversampled pixel.
     fn advance(&self, id: ab_glyph::GlyphId) -> f32 {
+        if let Some(&advance) = self.hinted_advances.get(usize::from(id.0))
+            && advance.is_finite()
+        {
+            return advance;
+        }
         self.font.as_scaled(self.scale).h_advance(id).round() / self.oversample
     }
     /// Checks whether `id`'s scaled outline fits within `max` atlas pixels without

@@ -519,6 +519,52 @@ fn true_type_glyphs_are_rasterized_at_the_provider_size() {
     assert!(texels.iter().any(|t| t[0] == 255));
 }
 
+#[test]
+fn true_type_advances_match_hinted_free_type() {
+    let bytes = horizon_theme::fonts::BRICOLAGE_REGULAR;
+    if bytes.is_empty() {
+        eprintln!("skipping hinted advance test: no hintable font");
+        return;
+    }
+    let def = serde_json::json!({"type":"ttf","file":"minecraft:font.ttf","size":9,"oversample":2});
+    let root = root(
+        "ttf-hinted-advance",
+        &[("assets/minecraft/font/font.ttf", bytes)],
+    );
+    let ttf = load_true_type(&ResourceSource::directory(root.clone()), &def).expect("TTF loads");
+    let _ = std::fs::remove_dir_all(&root);
+    let Ok(library) = freetype::Library::init() else {
+        eprintln!("skipping hinted advance test: FreeType library unavailable");
+        return;
+    };
+    let Ok(face) = library.new_memory_face(bytes.to_vec(), 0) else {
+        eprintln!("skipping hinted advance test: FreeType cannot load the font");
+        return;
+    };
+    if face.set_pixel_sizes(18, 18).is_err() {
+        eprintln!("skipping hinted advance test: FreeType cannot set the size");
+        return;
+    }
+    let flags = true_type_load_flags(bytes);
+    let mut compared = 0;
+    for c in ['f', 'g'] {
+        let Some(id) = ttf.glyph_id(c) else { continue };
+        if face.load_glyph(u32::from(id.0), flags).is_err() {
+            continue;
+        }
+        let hinted = face.glyph().advance().x as f32 / 64.0 / ttf.oversample;
+        let unhinted = ttf.font.as_scaled(ttf.scale).h_advance(id).round() / ttf.oversample;
+        if (hinted - unhinted).abs() < 0.01 {
+            continue;
+        }
+        assert_eq!(ttf.advance(id), hinted, "U+{:04X} hinted advance", c as u32);
+        compared += 1;
+    }
+    if compared < 2 {
+        eprintln!("skipping hinted advance test: font has no hinting difference");
+    }
+}
+
 /// A pack's `size` and `oversample` are unbounded: a glyph larger than the atlas can hold is
 /// refused before its bitmap is allocated, and falls to the missing glyph.
 #[test]
