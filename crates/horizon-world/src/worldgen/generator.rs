@@ -351,7 +351,7 @@ impl ProtoChunk {
         for entity in &mut self.entities {
             let pos = entity.get(&"Pos".into()).and_then(|tag| match tag {
                 horizon_core::nbt::Tag::List(values) => Some([
-                    values.get(0).and_then(|tag| match tag {
+                    values.first().and_then(|tag| match tag {
                         horizon_core::nbt::Tag::Double(bits) => Some(f64::from_bits(*bits)),
                         _ => None,
                     })?,
@@ -895,6 +895,7 @@ pub(super) struct SurfaceBiomeRegion {
     zoom: BiomeZoom,
 }
 impl SurfaceBiomeRegion {
+    #[cfg(test)]
     pub(super) fn new(
         center: ChunkPos,
         chunks: [Arc<BiomeChunk<BiomeId>>; 9],
@@ -1535,13 +1536,8 @@ where
         };
         let neighbors = neighbors_opt.map(Option::unwrap);
         let center = Arc::clone(&neighbors[4]);
-        let biomes = SurfaceBiomeRegion::new_with_positions(
-            pos,
-            around,
-            neighbors,
-            self.zoom,
-        )
-        .map_err(stage("biomes"))?;
+        let biomes = SurfaceBiomeRegion::new_with_positions(pos, around, neighbors, self.zoom)
+            .map_err(stage("biomes"))?;
         let baked_biomes = bake_biome_columns(
             pos,
             self.settings.level_min_y,
