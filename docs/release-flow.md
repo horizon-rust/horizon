@@ -425,7 +425,9 @@ commits) since the commit the published Nightly was built on:
   builds a UTC day (the reviewers' `/nightly` builds count): past that the train waits for the next day, except for
   `release-now` and `force=true`.
 - A run takes main's newest commit where `checks` and hosted parity's full run passed (a later failed run doesn't
-  change it).
+  change it). On a live run with an explicit `base`, `pick` checks both results on that commit before pushing the
+  build branch, even with `force`. A run requested while those checks are still pending must be started again once
+  they pass. SDK publication still checks the commit again.
 
 ### Nightly only
 
