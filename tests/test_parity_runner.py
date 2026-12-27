@@ -572,7 +572,8 @@ class ParityRunnerTests(unittest.TestCase):
 
         (built, _), runs, *_ = self.prebuild_with_fake_cargo(
             ["jobs-fast", "jobs-test", "jobs-dev"], switch=False,
-            patches=[self.lanes_of([1], [2, 3]), mock.patch.object(parity.threading, "Thread", OrderedThread)])
+            patches=[mock.patch.object(parity.compile_lock, "active", return_value=False),
+                     self.lanes_of([1], [2, 3]), mock.patch.object(parity.threading, "Thread", OrderedThread)])
         self.assertTrue(built)
         self.assertEqual(runs, [["jobs-fast", "1"], ["jobs-test", "2"], ["jobs-dev", "2"]])
 
