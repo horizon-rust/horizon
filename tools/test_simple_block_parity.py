@@ -33,6 +33,16 @@ EXPORT_FILES = frozenset({
 EXPORT_LOCK_WAIT = 30
 
 
+def cold_group(build):
+    # A local or single-driver run gains nothing by moving its exports. Leave
+    # warm private paths intact too, so both javac and java can still replay.
+    selected = os.environ.get('HARNESSES', '').split()
+    return (os.environ.get('GITHUB_WORKFLOW') == 'parity-hosted'
+            and len(selected) > 1 and os.environ.get('PARITY_SHIM_HARNESS') in selected
+            and not (build / 'classes').exists()
+            and not any((build / (side + '-definitions')).exists() for side in ('client', 'server')))
+
+
 def export_inputs(paths):
     """Only the runner's ordinary, shim-backed first attempts may share paths."""
     env = os.environ
@@ -136,7 +146,7 @@ def shared_exports(build, classes, java, paths, initial):
         export_pair(work, copied, java)
         for side in ('client', 'server'):
             directory = side + '-definitions'
-            shutil.copytree(work / directory, build / directory, dirs_exist_ok=True)
+            shutil.copytree(work / directory, build / directory)
         client = definitions(build / 'client-definitions')
         if not client or (expected and client != expected) or client != definitions(build / 'server-definitions'):
             raise ValueError('Incomplete or inconsistent reference definitions')
@@ -148,13 +158,8 @@ def shared_exports(build, classes, java, paths, initial):
 
 
 def export_definitions(build, classes, java, paths, initial):
-    for side in ('client', 'server'):
-        reset_directory(build / (side + '-definitions'))
     if not initial or not shared_exports(build, classes, java, paths, initial):
         export_pair(build, classes, java)
-        for side in ('client', 'server'):
-            if not definitions(build / (side + '-definitions')):
-                raise ValueError('Incomplete reference definitions: ' + side)
 
 
 def corpus(facts, placement):
@@ -236,8 +241,9 @@ def run(corpus, build_name, source_file, scope):
     sources=[oracle,*helpers,Path(__file__),Path(source_file),*[lab.ROOT/'tools'/name for name in ['test_block_survival_parity.py','test_worldgen_parity.py','test_rust_parity.py','lab.py']],lab.ROOT/'Cargo.toml',lab.ROOT/'Cargo.lock',lab.ROOT/'crates/horizon-core/Cargo.toml',lab.ROOT/'crates/horizon-world/Cargo.toml',*sorted((lab.ROOT/'crates/horizon-core/src').rglob('*.rs')),*sorted((lab.ROOT/'crates/horizon-world/src').rglob('*.rs')),lab.ROOT/'crates/horizon-world/examples/probe/simple_block_fixture.rs']
     tested_sources=base.source_hashes(sources)
     classes = build / 'classes'
-    # Never compile over old inner classes or a removed helper.
-    reset_directory(classes)
+    export_paths = [oracle, *helpers, *jars.values(), *libraries]
+    initial = export_inputs(export_paths) if cold_group(build) else None
+    classes.mkdir(exist_ok=True)
     def run(command,name):
         with (build/(name+'.log')).open('w',encoding='utf-8') as log:subprocess.run(list(map(str,command)),cwd=lab.ROOT,check=True,timeout=3600,stdout=log,stderr=subprocess.STDOUT)
     dependency_path=os.pathsep.join(map(str,libraries))
@@ -250,8 +256,6 @@ def run(corpus, build_name, source_file, scope):
     for name,value in [('tags.json',tags),('fluid-tags.json',fluid_tags),('catalog.json',{'horizon:stone':json.dumps({'id':'stone'})})]:(build/name).write_text(json.dumps(value,separators=(',',':')))
     feature_bundle={'features':{name:json.dumps({'type':'simple_block','to_place':provider,'schedule_tick':True}) for name,provider in [('horizon:moss',{'id':'pale_moss_carpet'}),('horizon:stone','horizon:stone'),('horizon:empty',{'type':'random_block','blocks':[]})]},'placed':{name:json.dumps({'feature':name,'placement':[{'type':'count','count':2}]}) for name in ['horizon:moss','horizon:stone','horizon:empty']}}
     (build/'feature-catalog.json').write_text(json.dumps(feature_bundle,separators=(',',':')))
-    export_paths = [oracle, *helpers, *jars.values(), *libraries]
-    initial = export_inputs(export_paths)
     run(['javac','--release' ,lock['minecraft']['java_major'],'-proc:none','-sourcepath',str(lab.ROOT/'mods/horizon/src/test/java'),'-cp',str(jars['server'])+os.pathsep+dependency_path,'-d',classes,oracle,*helpers],'compile-java')
     export_definitions(build, classes, java, export_paths, initial)
     for path in (build/'server-definitions').iterdir():

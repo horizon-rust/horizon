@@ -43,6 +43,7 @@ for name in ['facts.json', 'data.nbt']:
         self.decisions = self.root / "decisions"
         self.enterContext(patched_environment(
             clear=True, PATH=str(self.root / "shim"), PARITY_SHIM_REAL_PATH=str(self.root / "bin"),
+            GITHUB_WORKFLOW="parity-hosted", HARNESSES="a b",
             PARITY_SHIM_HARNESS="a", PARITY_SHIM_RUN="first", PARITY_SHIM_CACHE=str(self.root / "cache"),
             PARITY_SHIM_DECISIONS=str(self.decisions)))
         self.enterContext(patch.object(blocks, "EXPORT_FILES", {"facts.json", "data.nbt"}))
@@ -53,14 +54,23 @@ for name in ['facts.json', 'data.nbt']:
 
     def export(self, driver, compiled="a", java=None):
         build = self.root / driver
+        initial = blocks.export_inputs(self.paths) if blocks.cold_group(build) else None
         classes = build / "classes"
         classes.mkdir(parents=True, exist_ok=True)
         (classes / "Oracle.class").write_text(compiled)
-        blocks.export_definitions(build, classes, java or self.java, self.paths, blocks.export_inputs(self.paths))
+        blocks.export_definitions(build, classes, java or self.java, self.paths, initial)
         return (build / "server-definitions/facts.json").read_text()
 
     def hits(self):
         return [json.loads(line)["reason"] == "hit" for line in self.decisions.read_text().splitlines()]
+
+    def test_standalone_and_local_calls_keep_private_replays_in_a_later_group(self):
+        for driver, env in [("a", {"HARNESSES": "a"}), ("b", {"GITHUB_WORKFLOW": ""})]:
+            with patched_environment(env):
+                self.assertEqual(self.export(driver), "a11")
+            self.assertEqual(self.export(driver), "a11")
+        self.assertEqual(self.hits(), [False, False, True, True] * 2)
+        self.assertFalse((self.root / ".simple-block-exports").exists())
 
     def test_simultaneous_drivers_replay_both_sides_and_keep_private_files(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -78,7 +88,7 @@ for name in ['facts.json', 'data.nbt']:
             stamp = path.stat().st_mtime_ns
             path.write_text("2")
             os.utime(path, ns=(stamp, stamp))
-            self.assertEqual(self.export("c", "b"), want)
+            self.assertEqual(self.export(path.name + "-case", "b"), want)
         os.environ["PARITY_SHIM_RUN"] = "second"
         self.assertEqual(self.export("d", "b"), "b22")
         self.assertFalse(any(self.hits()))
@@ -96,8 +106,9 @@ for name in ['facts.json', 'data.nbt']:
                     stamp = path.stat().st_mtime_ns
                     path.write_text("bad")
                     os.utime(path, ns=(stamp, stamp))
-            self.export("b")
-            self.assertEqual((self.root / "b/client-definitions/data.nbt").read_text(), "a11")
+            driver = "b" if partial else "c"
+            self.export(driver)
+            self.assertEqual((self.root / driver / "client-definitions/data.nbt").read_text(), "a11")
             self.assertEqual(self.hits()[-2:], [False, False])
 
     def test_interrupted_pair_is_never_replayed(self):
@@ -131,7 +142,7 @@ for name in ['facts.json', 'data.nbt']:
                     else:
                         file.write_text("bad")
             with self.assertRaises(ValueError):
-                self.export("a", java=disagree)
+                self.export("a" if partial else "b", java=disagree)
 
     def test_contention_falls_back_to_private_exports(self):
         self.export("a")
