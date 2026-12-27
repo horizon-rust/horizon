@@ -184,20 +184,20 @@ pub(super) fn with_min(coords: u32, [block, sky]: [u8; 2]) -> u32 {
 /// `LightCoordsUtil.smoothBlend`'s first half, on a face's eight samples at once
 /// (each corner's blend takes three of them): unless the centre is dark, zero
 /// samples take the centre and samples without sky light borrow the centre's sky.
-/// Coords hold 4-bit levels in bits 4..8 and 20..24 only.
+/// Coords hold the sky level in bits 20..24 and the block level from bit 4 on, past
+/// bit 8 where a mod's emission is above 15 (`packed_coords`).
 #[inline]
 fn lift_dark(samples: [u32; 8], center: u32) -> [u32; 8] {
     if center >> 20 & 15 <= 2 && center >> 4 & 15 <= 2 {
         return samples;
     }
     samples.map(|n| {
-        let block = if n == 0 { center & 0xFF } else { 0 };
-        let sky = if n >> 16 == 0 {
+        let sky = if n >> 20 & 15 == 0 {
             center & 0x00FF_0000
         } else {
             0
         };
-        n | block | sky
+        if n == 0 { center } else { n | sky }
     })
 }
 /// `LightCoordsUtil.smoothBlend`'s second half: the mean of three lifted samples
@@ -842,9 +842,13 @@ mod tests {
     }
     #[test]
     fn smooth_blend_matches_vanilla_for_every_sample_and_centre() {
-        let levels = |i: u32| packed(i & 15, i >> 4 & 15);
-        for center in (0..256).map(levels) {
-            for i in 0..256 {
+        // Block levels above 15 come from emissions outside the compact table.
+        const BLOCK: [u32; 20] = [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 100, 255,
+        ];
+        let levels = |i: u32| packed(BLOCK[(i / 16 % 20) as usize], i % 16);
+        for center in (0..320).map(levels) {
+            for i in 0..320 {
                 // Every sample in each place, beside two others that vary with it.
                 let (n, m, o) = (levels(i), levels(i * 37 + 11), levels(i * 91 + 5));
                 for [a, b, c] in [[n, m, o], [o, n, m], [m, o, n], [n, 0, n]] {
