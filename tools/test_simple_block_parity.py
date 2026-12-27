@@ -33,22 +33,14 @@ EXPORT_FILES = frozenset({
 EXPORT_LOCK_WAIT = 30
 
 
-def cold_group(build):
-    # A local or single-driver run gains nothing by moving its exports. Leave
-    # warm private paths intact too, so both javac and java can still replay.
-    selected = os.environ.get('HARNESSES', '').split()
-    return (os.environ.get('GITHUB_WORKFLOW') == 'parity-hosted'
-            and len(selected) > 1 and os.environ.get('PARITY_SHIM_HARNESS') in selected
-            and not (build / 'classes').exists()
-            and not any((build / (side + '-definitions')).exists() for side in ('client', 'server')))
-
-
 def export_inputs(paths):
     """Only the runner's ordinary, shim-backed first attempts may share paths."""
     env = os.environ
     label = env.get('PARITY_SHIM_HARNESS')
     real_path = env.get('PARITY_SHIM_REAL_PATH')
-    if (not label or '~' in label or not real_path or not env.get('PARITY_SHIM_CACHE')
+    selected = env.get('HARNESSES', '').split()
+    if (env.get('GITHUB_WORKFLOW') != 'parity-hosted' or len(selected) < 2 or label not in selected
+            or '~' in label or not real_path or not env.get('PARITY_SHIM_CACHE')
             or not env.get('PARITY_SHIM_RUN') or env.get('PARITY_JAVA_CACHE') == '0'
             or any(env.get(key) for key in parity_shim.UNKEYED)):
         return None
@@ -63,7 +55,7 @@ def export_inputs(paths):
         return None
     # Hash in classpath order, independently of the shim's size/mtime memo.
     contents = [(str(path), lab.digest(path, 'sha256')) for path in paths]
-    return parity_shim.digest([env['PARITY_SHIM_RUN'], runtime, environment, contents])
+    return parity_shim.digest([runtime, environment, contents])
 
 
 def reset_directory(path):
@@ -96,7 +88,7 @@ def class_hashes(classes):
             for p in classes.rglob('*') if p.is_file()}
 
 
-def shared_exports(build, classes, java, paths, initial):
+def shared_exports(build, classes, java, paths, initial, cold):
     """Give the shim stable arguments. It alone decides whether to run each JVM.
 
     The shim checks output sizes and mtimes. Also check bytes before offering
@@ -105,6 +97,8 @@ def shared_exports(build, classes, java, paths, initial):
     """
     root = lab.LOCAL / '.simple-block-exports'
     if root.is_symlink():
+        return False
+    if not cold and not root.is_dir():
         return False
     root.mkdir(exist_ok=True)
     with (root / 'export.lock').open('a+b') as handle:
@@ -129,6 +123,11 @@ def shared_exports(build, classes, java, paths, initial):
                 stamp = parity_shim.digest([recipe, candidate.name, client])
                 if ready.is_file() and ready.read_bytes() == stamp.encode():
                     work, expected = candidate, client
+        # Only a clean compilation may seed the workspace. A warm driver
+        # can use it only if its class tree matches that compilation byte
+        # for byte. Otherwise keep its private javac and export records.
+        if work is None and not cold:
+            return False
         ready.unlink(missing_ok=True)
         if work is None:
             for path in previous:
@@ -146,7 +145,8 @@ def shared_exports(build, classes, java, paths, initial):
         export_pair(work, copied, java)
         for side in ('client', 'server'):
             directory = side + '-definitions'
-            shutil.copytree(work / directory, build / directory)
+            reset_directory(build / directory)
+            shutil.copytree(work / directory, build / directory, dirs_exist_ok=True)
         client = definitions(build / 'client-definitions')
         if not client or (expected and client != expected) or client != definitions(build / 'server-definitions'):
             raise ValueError('Incomplete or inconsistent reference definitions')
@@ -157,8 +157,8 @@ def shared_exports(build, classes, java, paths, initial):
         return True
 
 
-def export_definitions(build, classes, java, paths, initial):
-    if not initial or not shared_exports(build, classes, java, paths, initial):
+def export_definitions(build, classes, java, paths, initial, cold):
+    if not initial or not shared_exports(build, classes, java, paths, initial, cold):
         export_pair(build, classes, java)
 
 
@@ -242,8 +242,12 @@ def run(corpus, build_name, source_file, scope):
     tested_sources=base.source_hashes(sources)
     classes = build / 'classes'
     export_paths = [oracle, *helpers, *jars.values(), *libraries]
-    initial = export_inputs(export_paths) if cold_group(build) else None
-    classes.mkdir(exist_ok=True)
+    initial = export_inputs(export_paths)
+    try:
+        classes.mkdir()
+        cold = True
+    except FileExistsError:
+        cold = False
     def run(command,name):
         with (build/(name+'.log')).open('w',encoding='utf-8') as log:subprocess.run(list(map(str,command)),cwd=lab.ROOT,check=True,timeout=3600,stdout=log,stderr=subprocess.STDOUT)
     dependency_path=os.pathsep.join(map(str,libraries))
@@ -257,7 +261,7 @@ def run(corpus, build_name, source_file, scope):
     feature_bundle={'features':{name:json.dumps({'type':'simple_block','to_place':provider,'schedule_tick':True}) for name,provider in [('horizon:moss',{'id':'pale_moss_carpet'}),('horizon:stone','horizon:stone'),('horizon:empty',{'type':'random_block','blocks':[]})]},'placed':{name:json.dumps({'feature':name,'placement':[{'type':'count','count':2}]}) for name in ['horizon:moss','horizon:stone','horizon:empty']}}
     (build/'feature-catalog.json').write_text(json.dumps(feature_bundle,separators=(',',':')))
     run(['javac','--release' ,lock['minecraft']['java_major'],'-proc:none','-sourcepath',str(lab.ROOT/'mods/horizon/src/test/java'),'-cp',str(jars['server'])+os.pathsep+dependency_path,'-d',classes,oracle,*helpers],'compile-java')
-    export_definitions(build, classes, java, export_paths, initial)
+    export_definitions(build, classes, java, export_paths, initial, cold)
     for path in (build/'server-definitions').iterdir():
         if path.read_bytes()!=(build/'client-definitions'/path.name).read_bytes():raise ValueError('reference definitions differ: '+path.name)
         (build/path.name).write_bytes(path.read_bytes())

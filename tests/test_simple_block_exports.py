@@ -54,11 +54,12 @@ for name in ['facts.json', 'data.nbt']:
 
     def export(self, driver, compiled="a", java=None):
         build = self.root / driver
-        initial = blocks.export_inputs(self.paths) if blocks.cold_group(build) else None
+        initial = blocks.export_inputs(self.paths)
         classes = build / "classes"
+        cold = not classes.exists()
         classes.mkdir(parents=True, exist_ok=True)
         (classes / "Oracle.class").write_text(compiled)
-        blocks.export_definitions(build, classes, java or self.java, self.paths, initial)
+        blocks.export_definitions(build, classes, java or self.java, self.paths, initial, cold)
         return (build / "server-definitions/facts.json").read_text()
 
     def hits(self):
@@ -81,7 +82,7 @@ for name in ['facts.json', 'data.nbt']:
         self.assertEqual(self.export("c"), "a11")
         self.assertEqual(self.hits()[-2:], [True, True])
 
-    def test_class_source_library_runtime_and_run_changes_invalidate(self):
+    def test_class_source_library_and_runtime_changes_invalidate(self):
         self.export("a")
         self.assertEqual(self.export("b", "b"), "b11")
         for path, want in [(self.paths[0], "b11"), (self.paths[1], "b21"), (self.root / "lib/modules", "b22")]:
@@ -89,12 +90,18 @@ for name in ['facts.json', 'data.nbt']:
             path.write_text("2")
             os.utime(path, ns=(stamp, stamp))
             self.assertEqual(self.export(path.name + "-case", "b"), want)
-        os.environ["PARITY_SHIM_RUN"] = "second"
-        self.assertEqual(self.export("d", "b"), "b22")
         self.assertFalse(any(self.hits()))
         self.paths[0].unlink()
         with self.assertRaises(FileNotFoundError):
             self.export("e")
+
+    def test_only_matching_warm_classes_can_replay_and_never_seed_another_driver(self):
+        self.export("a")
+        os.environ["PARITY_SHIM_RUN"] = "second"
+        self.assertEqual(self.export("a"), "a11")
+        self.assertEqual(self.export("a", "b"), "b11")
+        self.assertEqual(self.export("b"), "a11")
+        self.assertEqual(self.hits(), [False, False, True, True, False, False, True, True])
 
     def test_missing_and_same_stamp_corruption_of_both_sides_are_repaired(self):
         self.export("a")
