@@ -36,7 +36,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -161,10 +160,16 @@ def status(port):
     def packet(body):
         return lab.varint(len(body)) + body
 
+    def receive(s, size):
+        part = s.recv(size)
+        if not part:
+            raise ConnectionError('server closed during status response')
+        return part
+
     def read_varint(s):
         value = 0
         for i in range(5):
-            b = s.recv(1)[0]
+            b = receive(s, 1)[0]
             value |= (b & 0x7F) << (7 * i)
             if not b & 0x80:
                 return value
@@ -175,7 +180,7 @@ def status(port):
         length = read_varint(s)
         data = b''
         while len(data) < length:
-            data += s.recv(length - len(data))
+            data += receive(s, length - len(data))
     text = data[1:]
     n, shift, i = 0, 0, 0
     while True:
@@ -231,36 +236,48 @@ def install_chat_types(directory):
             'narration': {'translation_key': 'chat.type.text.narrate', 'parameters': ['sender', 'content']}}))
 
 
-def play_pair(play, sides):
-    """Stop the other server and client on an error, even if they are still starting."""
-    lock = threading.Lock()
-    children = []
-    stopping = False
+class CapturePair:
+    """Remember the first failure before killing either side or waiting for cleanup."""
 
-    def track(process):
-        with lock:
-            if stopping:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.children = []
+        self.stopped = threading.Event()
+        self.failure = None
+
+    def track(self, process):
+        with self.lock:
+            if self.stopped.is_set():
                 process.kill()
             else:
-                children.append(process)
+                self.children.append(process)
 
+    def cancel(self, error):
+        with self.lock:
+            if self.stopped.is_set():
+                return
+            self.failure = error
+            self.stopped.set()
+            for process in self.children:
+                if process.poll() is None:
+                    process.kill()
+
+
+def play_pair(play, sides):
+    pair = CapturePair()
     # On Windows free_port cannot hold a claim between picking the port and binding it.
     if os.name == 'nt':
-        return {key: play(*key, track) for key in sides}
+        return {key: play(*key, pair) for key in sides}
     with ThreadPoolExecutor(max_workers=2) as pool:
         try:
-            tasks = {pool.submit(play, *key, track): key for key in sides}
+            tasks = {pool.submit(play, *key, pair): key for key in sides}
             return {tasks[task]: task.result() for task in as_completed(tasks)}
-        except BaseException:
-            with lock:
-                stopping = True
-                for process in children:
-                    if process.poll() is None:
-                        process.kill()
-            raise
+        except BaseException as error:
+            pair.cancel(error)
+            raise pair.failure from None
 
 
-def run_side(label, scenario, command, directory, client, track):
+def run_side(label, scenario, command, directory, client, pair):
     port = lab.free_port()
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
@@ -280,7 +297,7 @@ def run_side(label, scenario, command, directory, client, track):
         install_chat_types(directory)
     server = Server(command, directory, f'{label}-{scenario}')
     try:
-        track(server.process)
+        pair.track(server.process)
         server.wait_for(r'Done \(', timeout=600)
         if scenario == 'offline':
             server.console('team add red')
@@ -293,14 +310,16 @@ def run_side(label, scenario, command, directory, client, track):
                 enforces = status(port).get('enforcesSecureChat', False)
                 break
             except (OSError, IndexError):
-                if attempt == 4:
+                if attempt == 4 or pair.stopped.wait(2):
                     raise
-                time.sleep(2)
         out = directory.parent / f'{label}-{scenario}.txt'
-        client(port, scenario, out, track)
+        client(port, scenario, out, pair)
         # Carol leaves last: stopping before the server saw her go would log another reason.
         server.wait_for(r'Carol lost connection', timeout=30)
         transcript = [f'status enforcesSecureChat {enforces}'] + out.read_text(encoding='utf-8').splitlines()
+    except BaseException as error:
+        pair.cancel(error)
+        raise
     finally:
         server.stop()
     # A player the server disconnects (the transcript has the reason it sent, compared there) is logged as
@@ -313,7 +332,6 @@ def run_side(label, scenario, command, directory, client, track):
 
 
 def main():
-    lock, jars, libraries = base.verify_artifacts()
     build = lab.LOCAL / NAME
     build.mkdir(parents=True, exist_ok=True)
     report = build / 'report.json'
@@ -321,6 +339,7 @@ def main():
     for scenario in SCENARIOS:
         for label in ('vanilla', 'horizon'):
             (build / f'{label}-{scenario}-all.txt').unlink(missing_ok=True)
+    lock, jars, libraries = base.verify_artifacts()
     classes = build / 'classes'
     shutil.rmtree(classes, ignore_errors=True)
     classes.mkdir()
@@ -346,21 +365,23 @@ def main():
         'horizon': [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui'],
     }
 
-    def client(port, scenario, out, track):
+    def client(port, scenario, out, pair):
         command = list(map(str, [*java, '127.0.0.1', port, build / 'services-private.der', out, scenario, services.url]))
+        # A live client must run directly. Killing a recording shim would orphan its JVM.
+        env = dict(os.environ, PARITY_JAVA_CACHE='0')
         with (build / f'{out.stem}-client.log').open('w') as log, subprocess.Popen(
-                command, cwd=lab.ROOT, stdout=log, stderr=subprocess.STDOUT) as process:
-            track(process)
+                command, cwd=lab.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT) as process:
+            pair.track(process)
             try:
                 code = process.wait(timeout=300)
-            except BaseException:
-                process.kill()
+            except BaseException as error:
+                pair.cancel(error)
                 raise
             if code:
                 raise subprocess.CalledProcessError(code, command)
 
-    def play(label, scenario, track):
-        return run_side(label, scenario, servers[label], build / f'{label}-{scenario}', client, track)
+    def play(label, scenario, pair):
+        return run_side(label, scenario, servers[label], build / f'{label}-{scenario}', client, pair)
 
     differences = []
     try:
