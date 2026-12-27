@@ -25,7 +25,7 @@ Two servers, each run on vanilla then on Horizon:
 Compared: every player's transcript, the status' `enforcesSecureChat`, and
 the servers' log lines about chat.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
@@ -231,7 +231,36 @@ def install_chat_types(directory):
             'narration': {'translation_key': 'chat.type.text.narrate', 'parameters': ['sender', 'content']}}))
 
 
-def run_side(label, scenario, command, directory, client):
+def play_pair(play, sides):
+    """Stop the other server and client on an error, even if they are still starting."""
+    lock = threading.Lock()
+    children = []
+    stopping = False
+
+    def track(process):
+        with lock:
+            if stopping:
+                process.kill()
+            else:
+                children.append(process)
+
+    # On Windows free_port cannot hold a claim between picking the port and binding it.
+    if os.name == 'nt':
+        return {key: play(*key, track) for key in sides}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            tasks = {pool.submit(play, *key, track): key for key in sides}
+            return {tasks[task]: task.result() for task in as_completed(tasks)}
+        except BaseException:
+            with lock:
+                stopping = True
+                for process in children:
+                    if process.poll() is None:
+                        process.kill()
+            raise
+
+
+def run_side(label, scenario, command, directory, client, track):
     port = lab.free_port()
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
@@ -251,6 +280,7 @@ def run_side(label, scenario, command, directory, client):
         install_chat_types(directory)
     server = Server(command, directory, f'{label}-{scenario}')
     try:
+        track(server.process)
         server.wait_for(r'Done \(', timeout=600)
         if scenario == 'offline':
             server.console('team add red')
@@ -267,7 +297,7 @@ def run_side(label, scenario, command, directory, client):
                     raise
                 time.sleep(2)
         out = directory.parent / f'{label}-{scenario}.txt'
-        client(port, scenario, out)
+        client(port, scenario, out, track)
         # Carol leaves last: stopping before the server saw her go would log another reason.
         server.wait_for(r'Carol lost connection', timeout=30)
         transcript = [f'status enforcesSecureChat {enforces}'] + out.read_text(encoding='utf-8').splitlines()
@@ -313,24 +343,29 @@ def main():
         'horizon': [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui'],
     }
 
-    def client(port, scenario, out):
-        oh.run_logged([*java, '127.0.0.1', port, build / 'services-private.der', out, scenario, services.url],
-                      build, out.stem + '-client', timeout=300)
+    def client(port, scenario, out, track):
+        command = list(map(str, [*java, '127.0.0.1', port, build / 'services-private.der', out, scenario, services.url]))
+        with (build / f'{out.stem}-client.log').open('w') as log, subprocess.Popen(
+                command, cwd=lab.ROOT, stdout=log, stderr=subprocess.STDOUT) as process:
+            track(process)
+            try:
+                code = process.wait(timeout=300)
+            except BaseException:
+                process.kill()
+                raise
+            if code:
+                raise subprocess.CalledProcessError(code, command)
 
-    def play(label, scenario):
-        return run_side(label, scenario, servers[label], build / f'{label}-{scenario}', client)
+    def play(label, scenario, track):
+        return run_side(label, scenario, servers[label], build / f'{label}-{scenario}', client, track)
 
     differences = []
     try:
         # Only one online server may use the mock's join records at a time. Pair it
         # with the other engine's offline run, keeping one server per engine.
         runs = {}
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            for vanilla, horizon in [('offline', 'online'), ('online', 'offline')]:
-                first = pool.submit(play, 'vanilla', vanilla)
-                second = pool.submit(play, 'horizon', horizon)
-                runs['vanilla', vanilla] = first.result()
-                runs['horizon', horizon] = second.result()
+        for vanilla, horizon in [('offline', 'online'), ('online', 'offline')]:
+            runs.update(play_pair(play, [('vanilla', vanilla), ('horizon', horizon)]))
         for scenario in SCENARIOS:
             results = {}
             for label in servers:
