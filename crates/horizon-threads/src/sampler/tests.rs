@@ -407,14 +407,17 @@ fn context_set_before_registration_is_kept_in_samples() {
             .find(|s| s.name == NAME)
             .cloned()
             .unwrap();
-        assert_eq!(state.context(), Context {
-            tick: 42,
-            span: 7,
-            entity_type: 3,
-            chunk: (-4, 5),
-            block: 6,
-            dim: 8,
-        });
+        assert_eq!(
+            state.context(),
+            Context {
+                tick: 42,
+                span: 7,
+                entity_type: 3,
+                chunk: (-4, 5),
+                block: 6,
+                dim: 8,
+            }
+        );
     })
     .join()
     .unwrap();
