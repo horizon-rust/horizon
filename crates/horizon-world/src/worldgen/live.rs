@@ -106,10 +106,7 @@ impl LiveFeatures {
             return Ok(None);
         };
         let registry = data.registry();
-        let mut feature_tags = TagDefinitions::default();
-        for (name, json) in &resources.feature_tags {
-            feature_tags.apply_json(name, "vanilla", json)?;
-        }
+        let feature_tags = resources.feature_tag_definitions()?;
         let catalog =
             FeatureCatalog::from_resources(&resources.features, &resources.placed, &feature_tags)?;
         let biomes = Arc::new(BiomePredicateBindings::new(
@@ -149,19 +146,21 @@ impl LiveFeatures {
                     )?,
                 )?;
         }
-        // Configured-feature tag membership (feature_tags names configured features).
-        let mut bone_meal_tag = BTreeSet::new();
-        if let Some(json) = resources
-            .feature_tags
-            .get("minecraft:can_spawn_from_bone_meal")
-        {
-            let value: Value = serde_json::from_str(json)?;
-            for entry in value["values"].as_array().into_iter().flatten() {
-                if let Some(name) = entry.as_str() {
-                    bone_meal_tag.insert(super::tags::identifier(name)?);
-                }
-            }
-        }
+        // Configured-feature tag membership (feature_tags names configured features),
+        // merging vanilla and data pack layers with replace/nested-tag semantics.
+        let bone_meal_tag: BTreeSet<String> = feature_tags
+            .build(|name, _| {
+                resources
+                    .features
+                    .contains_key(name)
+                    .then(|| name.to_owned())
+            })
+            .map_err(|e| resource(format!("feature tags: {e:?}")))?
+            .tags
+            .remove("minecraft:can_spawn_from_bone_meal")
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         let placed_tags = feature_tags
             .build(|name, _| resources.placed.contains_key(name).then(|| name.to_owned()))
             .map_err(|e| resource(format!("feature tags: {e:?}")))?
@@ -288,6 +287,9 @@ impl LiveFeatures {
             if let Some(resources) = &self.data.feature_resources {
                 for (name, json) in &resources.feature_tags {
                     let _ = definitions.apply_json(name, "live features", json);
+                }
+                for (name, pack, json) in &resources.feature_tag_layers {
+                    let _ = definitions.apply_json(name, pack, json);
                 }
             }
             definitions

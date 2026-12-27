@@ -83,11 +83,12 @@ const KINDS: [(&str, &str); 19] = [
     (WORLD_PRESET_FOLDER, WORLD_PRESETS),
 ];
 /// Tag folders the chunk generator reads, and the tag bundle each joins.
-const TAG_KINDS: [(&str, &str); 6] = [
+const TAG_KINDS: [(&str, &str); 7] = [
     ("tags/block", "block_tags"),
     ("tags/fluid", "fluid_tags"),
     ("tags/worldgen/biome", "biome_tags"),
     ("tags/worldgen/carver", "carver_tags"),
+    ("tags/worldgen/feature", "feature_tags"),
     ("tags/worldgen/world_preset", WORLD_PRESET_TAGS),
     (
         "tags/worldgen/flat_level_generator_preset",
@@ -1394,6 +1395,47 @@ mod level_facts_tests {
         assert_eq!(
             o.tags("biome_tags").collect::<Vec<_>>(),
             [("test:kept", "file/a", "{}")]
+        );
+    }
+
+    #[test]
+    fn feature_tags_are_loaded_and_filtered_from_data_packs() {
+        let mut o = WorldgenOverrides::default();
+        assert_eq!(
+            o.add_file(
+                "file/a",
+                "data/minecraft/tags/worldgen/feature/can_spawn_from_bone_meal.json",
+                || Some(r#"{"replace":false,"values":["demo:wildflower"]}"#.into()),
+            ),
+            PackFile::Read
+        );
+        assert_eq!(
+            o.add_file(
+                "file/a",
+                "data/demo/tags/worldgen/feature/hidden.json",
+                || Some(r#"{"values":["demo:wildflower"]}"#.into()),
+            ),
+            PackFile::Read
+        );
+        let filter = crate::pack_filter::PackFilter::from_meta(
+            "file/b",
+            &serde_json::json!({
+                "filter": {
+                    "block": [
+                        {"namespace": "^demo$", "path": "^tags/worldgen/feature/hidden\\.json$"}
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        o.hide_lower(&filter);
+        assert_eq!(
+            o.tags("feature_tags").collect::<Vec<_>>(),
+            [(
+                "minecraft:can_spawn_from_bone_meal",
+                "file/a",
+                r#"{"replace":false,"values":["demo:wildflower"]}"#,
+            )]
         );
     }
 }

@@ -7951,6 +7951,75 @@ mod tests {
     }
 
     #[test]
+    fn pack_feature_tags_merge_into_bone_meal_and_configured_tags() {
+        let mut fixture = build_synthetic_reuse_data();
+        let plains = fixture.data.biome_id("minecraft:plains").unwrap();
+        let data = Arc::get_mut(&mut fixture.data).unwrap();
+        let json = &mut data.biome_json[plains.0 as usize];
+        let mut biome: serde_json::Value = serde_json::from_str(json).unwrap();
+        biome["features"] = serde_json::json!([["pack:base_flower", "pack:extra_flower"]]);
+        *json = biome.to_string();
+        let resources = data.feature_resources.as_mut().unwrap();
+        let flower = r#"{"type":"minecraft:no_op"}"#;
+        resources
+            .features
+            .insert("pack:base_flower".into(), flower.into());
+        resources
+            .features
+            .insert("pack:extra_flower".into(), flower.into());
+        resources.placed.insert(
+            "pack:base_flower".into(),
+            r#"{"feature":"pack:base_flower","placement":[]}"#.into(),
+        );
+        resources.placed.insert(
+            "pack:extra_flower".into(),
+            r#"{"feature":"pack:extra_flower","placement":[]}"#.into(),
+        );
+        resources.feature_tags.insert(
+            "minecraft:can_spawn_from_bone_meal".into(),
+            r#"{"values":["pack:base_flower"]}"#.into(),
+        );
+        resources.feature_tag_layers.push((
+            "minecraft:can_spawn_from_bone_meal".into(),
+            "file/meadow".into(),
+            r#"{"replace":false,"values":["pack:extra_flower"]}"#.into(),
+        ));
+
+        let live = super::super::live::LiveFeatures::new(&fixture.data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            live.bone_meal_features(plains),
+            &["pack:base_flower", "pack:extra_flower"]
+        );
+        assert_eq!(
+            live.registry_tag_contains(
+                "minecraft:worldgen/feature",
+                "pack:extra_flower",
+                "minecraft:can_spawn_from_bone_meal",
+            ),
+            Some(true)
+        );
+        drop(live);
+
+        // A higher pack with replace:true drops earlier entries.
+        let data = Arc::get_mut(&mut fixture.data).unwrap();
+        data.feature_resources
+            .as_mut()
+            .unwrap()
+            .feature_tag_layers
+            .push((
+                "minecraft:can_spawn_from_bone_meal".into(),
+                "file/override".into(),
+                r#"{"replace":true,"values":["pack:extra_flower"]}"#.into(),
+            ));
+        let replaced = super::super::live::LiveFeatures::new(&fixture.data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(replaced.bone_meal_features(plains), &["pack:extra_flower"]);
+    }
+
+    #[test]
     fn decoration_error_preserves_caller_chunks_and_standin_pool() {
         let fixture = build_synthetic_reuse_data();
         let generator = OverworldGenerator::for_world(
