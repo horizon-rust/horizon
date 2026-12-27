@@ -71,6 +71,9 @@ def stop_server(server):
         if failure is not None and early is None:
             server.process.kill()
         server.stop()
+        server.process.stdin.close()
+        if not server.reader.is_alive():
+            server.process.stdout.close()
         if early is not None:
             raise AssertionError(f'{server.log_path}: server exited before stop ({early})')
         if server.process.returncode != 0:
