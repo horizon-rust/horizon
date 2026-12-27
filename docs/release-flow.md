@@ -893,9 +893,8 @@ toolchain. The SDK mirror and staged packages are mounted read only. Each attemp
 launcher home and compiler caches, including when the smoke test uses the same SDK twice. The worker can
 reach public dependency hosts and has no checkout, GitHub token, release keys or writable host mounts.
 The report is a triage aid because package code can influence logs and results in its own build container.
-Publication waits for the baseline snapshot attempt and the existing release prerequisites. It can proceed
-while the advisory builds run, and the report may arrive after the release. The advisory job has a 100-minute
-timeout including setup once the job starts. The publishing job uses only its existing release inputs.
+Publication waits for the baseline snapshot attempt and the existing release prerequisites. The advisory
+worker's 100-minute timeout includes setup and starts after the signed list is ready.
 The first attempt captures the baseline. Retry the compatibility job to reuse that snapshot. A live comparison
 requires a baseline with a different SDK commit from the candidate.
 
