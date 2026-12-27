@@ -575,6 +575,9 @@ pub struct Title {
     pub last_server: String,
     /// `skipMultiplayerWarning`, synchronized with `options.txt` the same way.
     pub skip_multiplayer_warning: bool,
+    /// The saved servers' latest pings, from the title screen or the last server list.
+    /// None until either has asked.
+    known_pings: Option<crate::multiplayer::Pings>,
     pub saves: PathBuf,
     /// The prepared resource root: the flat preset list and block registry.
     resources: PathBuf,
@@ -1165,6 +1168,14 @@ impl Title {
             }
             self.clear_removed_children();
         }
+        if let Mode::Multiplayer(screen) = &mode {
+            // A list replacing a list is Refresh: it shows its pings from the start.
+            let refresh = matches!(
+                self.mode,
+                Mode::Multiplayer(crate::multiplayer::Screen::List { .. })
+            );
+            screen.keep_pings(&mut self.known_pings, !refresh);
+        }
         self.mode = mode;
     }
     /// The child id of the main title screen's bottom notice (`PlainTextButton`).
@@ -1315,6 +1326,7 @@ impl Title {
             pending_realms_create: None,
             last_server: String::new(),
             skip_multiplayer_warning: false,
+            known_pings: None,
             saves,
             resources: resources.to_owned(),
             additional_data_packs: std::sync::Arc::from([]),
@@ -2132,6 +2144,14 @@ impl Title {
         match &self.mode {
             Mode::Multiplayer(screen) => screen.lan_found_narrations(size),
             _ => Vec::new(),
+        }
+    }
+    /// Asks the saved servers for their status once the main screen shows, ahead of
+    /// Multiplayer.
+    fn prefetch_server_pings(&mut self) {
+        if self.known_pings.is_none() && self.allows_multiplayer && matches!(self.mode, Mode::Main)
+        {
+            self.known_pings = Some(crate::multiplayer::prefetch_pings(&self.saves));
         }
     }
     /// Whether the system toast holds the `ToastManager`'s first slot.
