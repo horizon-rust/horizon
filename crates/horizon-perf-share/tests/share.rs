@@ -173,3 +173,49 @@ fn an_upload_the_server_no_longer_has_is_made_again_and_its_receipt_replaced() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_capture_changed_since_its_upload_is_uploaded_again() {
+    let dir =
+        std::env::temp_dir().join(format!("horizon-perf-share-changed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("capture.hzperf");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let endpoint = format!("{origin}/api/perf/captures");
+    let link = |id: &str| format!("{origin}/perf/c/{id}");
+    let upload = |id: &str| {
+        (
+            "POST /api/perf/captures".to_owned(),
+            201,
+            serde_json::json!({"id":id,"url":link(id),"delete_token":format!("{id}-secret"),"shared":false,"expires_utc":"temporary","bytes":9,"summary":{"kind":"client","seconds":1.0,"version":"test"}}),
+        )
+    };
+    let pin = |id: &str| {
+        (
+            format!("POST /api/perf/captures/{id}/share"),
+            200,
+            serde_json::json!({"id":id,"url":link(id),"shared":true,"expires_utc":"pinned"}),
+        )
+    };
+    let steps = vec![
+        upload("firstfirst"),
+        pin("firstfirst"),
+        pin("firstfirst"),
+        upload("otherother"),
+        pin("otherother"),
+    ];
+    let server = std::thread::spawn(move || serve(listener, steps));
+    std::fs::write(&path, b"\x1f\x8bcapture").unwrap();
+    assert_eq!(share_saved(&endpoint, &path).unwrap().id, "firstfirst");
+    // Unchanged: the same upload.
+    assert_eq!(share_saved(&endpoint, &path).unwrap().id, "firstfirst");
+    // Another capture of the same length under the same name.
+    std::fs::write(&path, b"\x1f\x8berutpac").unwrap();
+    assert_eq!(share_saved(&endpoint, &path).unwrap().id, "otherother");
+    server.join().unwrap();
+    // A deleted one has nothing to share.
+    std::fs::remove_file(&path).unwrap();
+    assert!(share_saved(&endpoint, &path).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
