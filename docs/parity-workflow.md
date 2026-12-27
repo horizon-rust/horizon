@@ -52,7 +52,7 @@ python3 tools/parity.py --changed origin/main      # those a branch's changes ca
 python3 tools/parity.py --changed-files paths.txt  # the same for listed paths, in a copy without Git (tools/pr_ready.py)
 ```
 
-`text_display` is an alias for `text_display_transform`. Naming either or both runs the 513 metadata cases once before the 108 transform cases. See `.local/text-display-transform-parity/metadata/report.json` and `.local/text-display-transform-parity/report.json` for the separate results. Running `tools/test_text_display_parity.py` directly still checks metadata alone in its own folder.
+`text_display` is an alias for `text_display_transform`. Naming either or both runs the 513 metadata cases once before the 108 transform cases. Excluding either skips the combined driver. See `.local/text-display-transform-parity/metadata/report.json` and `.local/text-display-transform-parity/report.json` for the separate results. Running `tools/test_text_display_parity.py` directly still checks metadata alone in its own folder.
 
 On CI, a pull request runs the parity job only when it changes a harness, an oracle, a probe or the runner; everything else is checked on main by hosted parity, which Nightlies wait for, and by `parity-main` every night; the merge that broke a harness is found by hand with `tools/parity_main.py bisect` ([release-flow.md](release-flow.md#parity-on-main)). Game releases wait for it.
 

@@ -2298,6 +2298,10 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
                 record["flaky"] = [run["status"] for run in runs]
                 print(f"FLAKY {name}: {', '.join(record['flaky'])} in {len(runs)} runs", flush=True)
             records[name] = record
+            # A completed run supersedes any standalone failure from before the alias existed.
+            for alias, target in ALIASES.items():
+                if target == name:
+                    records.pop(alias, None)
             results[name] = record
             save_state(state)
             publish(name, record)
@@ -2963,6 +2967,7 @@ def main():
     environment = environment_key(hasher)
     records = state["harnesses"]
     args.names = list(dict.fromkeys(ALIASES.get(name, name) for name in args.names))
+    args.exclude = {ALIASES.get(name, name) for name in args.exclude}
     # A sharded harness's name stands for all its shards.
     args.names = [entry for name in args.names for entry in ([name] if name in found else
                   [shard for shard in found if base_name(shard) == name] or [name])]
@@ -2991,7 +2996,8 @@ def main():
     elif args.all:
         chosen = list(found)
     elif args.failed:
-        chosen = [name for name in found if records.get(name, {}).get("status") == "fail"]
+        failed = {ALIASES.get(name, name) for name, record in records.items() if record.get("status") == "fail"}
+        chosen = [name for name in found if name in failed]
     elif args.changed or args.changed_files:
         if args.changed_files:
             try:

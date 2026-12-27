@@ -22,6 +22,7 @@ class AliasTests(unittest.TestCase):
             (root / "tools/test_unrelated_parity.py").touch()
             state = root / "state.json"
             state.write_text(json.dumps({"harnesses": {
+                "metadata": {"status": "fail"},
                 "matrices": {"dependencies": ["mods/horizon/src/test/Metadata.java"]},
                 "unrelated": {"dependencies": []}}, "hashes": {}}))
             changed = root / "changed"
@@ -35,12 +36,14 @@ class AliasTests(unittest.TestCase):
             with mock.patch.multiple(parity, ROOT=root, STATE_DIR=root, STATE=state, ALIASES={},
                                      SHARED=root / "shared", environment_key=lambda _: "fixture",
                                      exit_on_termination=lambda: None, changed_files=lambda _: {phase}):
-                for args in [("metadata",), ("matrices", "metadata"), ("--changed-files", str(changed)), ("--all",)]:
+                for args in [("metadata",), ("matrices", "metadata"), ("--changed-files", str(changed)),
+                             ("--failed",), ("--all",)]:
                     with self.subTest(args=args):
                         lines = listed(*args)
                         self.assertEqual(lines.count("matrices"), 1)
                         self.assertNotIn("metadata", lines)
                         self.assertEqual("unrelated" in lines, "--all" in args)
+                self.assertNotIn("matrices", listed("--all", "--exclude", "metadata"))
                 lines = listed("--flake-check", "base", "--flake-rounds", "4")
                 self.assertIn("Flake check: matrices must pass 4 times.", lines)
 

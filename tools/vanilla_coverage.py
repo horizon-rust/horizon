@@ -262,6 +262,7 @@ def select(names, nightly_all, exclude):
     refused, platform skips dropped, and nightly-only harnesses kept only when
     named or --all/--nightly is given."""
     found = parity_tool.harnesses()
+    exclude = {parity_tool.ALIASES.get(name, name) for name in exclude}
     config = parity_tool.host_config()
     if names:
         expanded = []
