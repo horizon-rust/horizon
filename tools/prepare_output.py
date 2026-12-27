@@ -49,6 +49,8 @@ LOCK = '.horizon-prepare.lock'
 DATA_FILE = 'horizon-data.bin'
 LAUNCHER_FILES = ('assets/minecraft/sounds.json', 'assets/pack.mcmeta', 'asset-index.json')
 FROM_ELSEWHERE = ('horizon-sprites.cache', DATA_FILE, STAMP, LOCK)
+# What the exporters are compiled into: emptied or not, nothing of it is a resource.
+COMPILED = ('classes', 'client-classes')
 LAMBDA = re.compile(r'\$\$Lambda/0x[0-9a-fA-F]+')
 CONSTANT = re.compile(r'^pub const OUTPUT_VERSION: u32 = (\d+);', re.M)
 
@@ -97,23 +99,35 @@ def skipped(rel: str) -> bool:
 
 
 def digest(resources: Path) -> tuple[str, int]:
-    """The digest of a preparation, and how many files it covers."""
+    """The digest of a preparation, and how many files (links and empty folders included) it covers.
+
+    A link counts as its name and target, an empty folder as its name; neither is followed or read."""
     if not (resources / MANIFEST).is_file():
         raise SystemExit(f'{resources} is not a preparation: no {MANIFEST}')
-    files = []
+    entries = []
     for dirpath, dirs, names in os.walk(resources):
         dirs.sort()
-        for name in names:
+        for name in dirs + names:
             path = Path(dirpath) / name
             rel = path.relative_to(resources).as_posix()
-            if path.is_symlink() or skipped(rel):
+            if skipped(rel):
                 continue
-            files.append(rel)
+            if path.is_symlink():
+                entries.append((rel, 'link'))
+            elif name in names:
+                entries.append((rel, 'file'))
+            elif rel not in COMPILED and not any(path.iterdir()):
+                entries.append((rel, 'folder'))
     total = hashlib.sha256()
-    for rel in sorted(files):
-        data = hashlib.sha256(canonical(rel, (resources / rel).read_bytes())).hexdigest()
+    for rel, kind in sorted(entries):
+        if kind == 'file':
+            data = hashlib.sha256(canonical(rel, (resources / rel).read_bytes())).hexdigest()
+        elif kind == 'link':
+            data = f'link {os.readlink(resources / rel)}'
+        else:
+            data = kind
         total.update(f'{rel}\0{data}\n'.encode())
-    return total.hexdigest(), len(files)
+    return total.hexdigest(), len(entries)
 
 
 def parse_versions(text: str) -> list[tuple[int, str]]:
