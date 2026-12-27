@@ -139,7 +139,21 @@ def use_paths(values, prefix=()):
             yield path, alias
 
 
-def source_findings(path: Path, source: str):
+def renamed_dependencies(manifest):
+    """The crate each renamed dependency really is, by the name the source knows it by."""
+    crates = {}
+    for section, value in manifest.items():
+        if section in {"dependencies", "dev-dependencies", "build-dependencies"}:
+            for alias, spec in value.items():
+                if isinstance(spec, dict) and "package" in spec:
+                    crates[alias.replace("-", "_")] = spec["package"].replace("-", "_")
+        elif isinstance(value, dict):
+            crates.update(renamed_dependencies(value))
+    return crates
+
+
+def source_findings(path: Path, source: str, crates=None):
+    crates = crates or {}
     ts = tokens(source)
     ps = pairs(ts)
     def imports(start, end):
@@ -212,6 +226,7 @@ def source_findings(path: Path, source: str):
             parts = tuple(parts) if absolute else resolve(tuple(parts), aliases)
             if not parts:
                 continue
+            parts = (crates.get(parts[0], parts[0]), *parts[1:])
             if parts[0] in ENGINE:
                 leaf = "::".join(parts[1:])
                 if parts[0] != "horizon_core" or leaf not in LEAVES:
@@ -312,9 +327,10 @@ def check(crate: Path):
                 dependencies(value)
 
     dependencies(manifest)
+    crates = renamed_dependencies(manifest)
     for path in sorted((crate / "src").rglob("*.rs")):
         if not path.name.endswith("_tests.rs"):
-            findings.extend(source_findings(path, path.read_text()))
+            findings.extend(source_findings(path, path.read_text(), crates))
     return findings
 
 
@@ -348,6 +364,8 @@ pub use horizon_gameplay::combat::Damage;
 pub fn client_hook() -> horizon_client_gameplay::hud::State { todo!() }
 pub fn stack() -> Borrowed { todo!() }
 pub fn json() -> serde_json::Value { todo!() }
+pub fn renamed_core() -> core2::chunk::Level { todo!() }
+pub fn renamed_json() -> json2::Value { todo!() }
 pub mod __private { pub use horizon_world::fluid::FluidState; }
 pub use crate::__private::FluidState as Public;
 '''
@@ -361,6 +379,8 @@ def negative_control():
         (crate / "Cargo.toml").write_text(
             '[dependencies]\n'
             'renamed = { package = "horizon-world", version = "1" }\n'
+            'core2 = { package = "horizon-core", version = "1" }\n'
+            'json2 = { package = "serde_json", version = "1" }\n'
             '[dev-dependencies]\n'
             'horizon-gameplay = "1"\n'
             '[build-dependencies]\n'
@@ -372,7 +392,8 @@ def negative_control():
         return (
             required <= {f.rule for f in found}
             and sum(f.rule == "engine-dependency" for f in found) == 3
-            and sum(f.rule == "engine-type" for f in found) == 5
+            and sum(f.rule == "engine-type" for f in found) == 6
+            and sum(f.rule == "json-signature" for f in found) == 2
         )
 
 

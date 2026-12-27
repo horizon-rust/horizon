@@ -219,6 +219,30 @@ class ApiBoundaryCheckTests(unittest.TestCase):
             self.assertEqual([(f.rule, f.detail) for f in missing],
                              [("missing-generated", "mod_api_generated_host.rs")])
 
+    def test_a_renamed_dependency_is_its_real_crate(self):
+        crates = boundary.renamed_dependencies({
+            "dependencies": {
+                "core-two": {"package": "horizon-core", "path": "../horizon-core"},
+                "json": {"package": "serde_json", "version": "1"},
+                "serde": {"version": "1"},
+            },
+            "target": {"cfg(unix)": {"dependencies": {"world": {"package": "horizon-world"}}}},
+        })
+        self.assertEqual(crates, {"core_two": "horizon_core", "json": "serde_json", "world": "horizon_world"})
+        for source, rules in (
+            ("pub fn f() -> core_two::chunk::Level {}", ["engine-type"]),
+            ("pub fn f() -> ::core_two::chunk::Level {}", ["engine-type"]),
+            ("use core_two::chunk as c; pub fn f() -> c::Level {}", ["engine-type"]),
+            ("pub use world::fluid::FluidState;", ["engine-type"]),
+            ("pub fn f() -> json::Value {}", ["json-signature"]),
+            # The allowed leaves stay allowed, and a crate's own module is not the dependency.
+            ("pub fn f() -> core_two::position::BlockPos {}", []),
+            ("pub fn f() -> crate::json::Value {}", []),
+        ):
+            with self.subTest(source=source):
+                found = boundary.source_findings(Path("src/lib.rs"), source, crates)
+                self.assertEqual([f.rule for f in found], rules)
+
     def test_dependency_aliases_and_target_tables(self):
         with tempfile.TemporaryDirectory() as directory:
             crate = Path(directory)
