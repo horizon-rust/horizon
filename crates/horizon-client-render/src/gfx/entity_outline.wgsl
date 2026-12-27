@@ -41,15 +41,18 @@ fn tap(uv: vec2<f32>) -> vec4<f32> {
 
 // entity_outline_box_blur.fsh: bilinear taps two texels apart from 0.5 - Radius up to
 // Radius and half a tap at Radius; the colour averaged, the alpha summed. At vanilla's
-// Radius 2 the taps are at -1.5 and 0.5, half a tap at 2.
+// Radius 2 the taps are at -1.5 and 0.5, half a tap at 2. The average is over the taps
+// taken: vanilla divides by Radius + 0.5, which is their weight only at a whole Radius.
 fn blur(uv: vec2<f32>, step: vec2<f32>) -> vec4<f32> {
     let radius = blur_config.x;
     var blurred = vec4<f32>(0.0);
+    var weight = 0.5;
     for (var a = -radius + 0.5; a <= radius; a += 2.0) {
         blurred += tap(uv + step * a);
+        weight += 1.0;
     }
     blurred += tap(uv + step * radius) / 2.0;
-    return vec4(blurred.rgb / (radius + 0.5), blurred.a);
+    return vec4(blurred.rgb / weight, blurred.a);
 }
 
 // BlurDir (1, 0).

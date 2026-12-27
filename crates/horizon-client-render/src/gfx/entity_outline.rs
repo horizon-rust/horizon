@@ -713,6 +713,63 @@ fn blur(uv: vec2<f32>, step: vec2<f32>) -> vec4<f32> {
         assert_eq!(looped, fixed);
     }
 
+    /// A flat colour stays itself through both blur passes at any `Radius`, fractional ones
+    /// included. The frame is all silhouette and the blit unblended, so it shows their output.
+    #[test]
+    fn the_blur_keeps_the_colour_at_any_radius() {
+        let Some(mut gpu) = gpu() else {
+            return;
+        };
+        let source = include_str!("entity_outline.wgsl");
+        let shader = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        let layout = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&gpu.outline.layout)],
+                ..Default::default()
+            });
+        gpu.outline.passes[3] =
+            gpu.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("unblended blit"),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_quad"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_blit"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
+        let size = [128, 128];
+        let all = quad(size, [0.0, 0.0], [128.0, 128.0], 1.0);
+        for radius in [0.0, 0.25, 0.5, 1.5, 2.0, 3.5, 7.9, 8.0] {
+            gpu.outline.radius = radius;
+            let pixels = draw(&mut gpu, &all, size);
+            let middle = &pixels[(64 * 128 + 64) * 4..][..3];
+            // The silhouette's colour: `fract(1 * (0.37, 0.61, 0.83))`.
+            for (got, want) in middle.iter().zip([94_u8, 156, 212]) {
+                assert!(got.abs_diff(want) <= 1, "radius {radius}: {middle:?}");
+            }
+        }
+    }
+
     /// The radius is how far the edge spreads: across one side of a square, the two pixels of
     /// `entity_sobel`'s edge and `Radius` more on each side.
     #[test]
