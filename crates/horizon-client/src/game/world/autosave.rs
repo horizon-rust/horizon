@@ -586,6 +586,34 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn pending_save_retries_mod_attachments_after_storage_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        visibility_unwind_tests::with_save_game(dir.path(), |game| {
+            use horizon_core::nbt::{Compound, Tag};
+            game.world.attachments = horizon_mod_runtime::attachments::Attachments::from_nbt(
+                Compound::from_iter([("example:count".into(), Tag::Int(7))]),
+            );
+            let expected = game.world.attachments.to_nbt();
+            let (reply, _rx) = std::sync::mpsc::channel();
+            game.begin_control_save(false, reply).unwrap();
+            let blocker = game.save.root.join("data/horizon/attachments.dat_new");
+            std::fs::create_dir_all(&blocker).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while game.poll_closing_save().is_ok() {
+                assert!(game.pending_save.is_some() && Instant::now() < deadline);
+            }
+            assert!(game.pending_save.is_some());
+            std::fs::remove_dir_all(&blocker).unwrap();
+            while game.pending_save.is_some() {
+                assert!(Instant::now() < deadline);
+                game.poll_closing_save().unwrap();
+            }
+            assert_eq!(game.save.load_attachments().to_nbt(), expected);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn world_save_start_precedes_level_save_and_world_saved() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
