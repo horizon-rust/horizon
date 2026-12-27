@@ -495,7 +495,8 @@ takes the same data the same way. Both follow [hosted parity's rules](ci-runners
 
 The musl archive is an optional manual download for musl-based Linux desktops; see
 [installation and updates](native-client.md#musl-linux-manual-installation). The launcher still selects the
-standard glibc archive. The musl client and tools keep audio and controllers enabled and link musl dynamically
+standard glibc archive. Inside Alpine, Cargo's compiler wrapper loads jemalloc to speed up compilation.
+The packaged programs and their startup checks run with the normal system libraries. The musl client and tools keep audio and controllers enabled and link musl dynamically
 (`-C target-feature=-crt-static`) to load graphics and window libraries at runtime. A failed musl build does
 not block other platforms: signing and publication omit the missing archive with a warning. The dedicated
 server archive remains glibc; the bundled musl `horizon-server` refuses automatic updates to glibc archives.
