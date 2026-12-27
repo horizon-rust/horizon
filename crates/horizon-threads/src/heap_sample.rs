@@ -20,10 +20,17 @@ use crate::unwind::{self, MAX_FRAMES, Regs, StackBounds};
 
 /// Bytes between samples on average when `HORIZON_HEAP_SAMPLE_KIB` is unset.
 pub const DEFAULT_INTERVAL: usize = 512 * 1024;
-/// Whether this build's global allocator is [`SamplingAllocator`]. False with the `system-allocator` feature, whose
-/// archives bind every library to std's own allocator: no allocation passes through here, so a session would record
-/// nothing while a capture still advertised `alloc` and `live` sample kinds.
-pub const SAMPLING: bool = !cfg!(feature = "system-allocator");
+/// Whether this build's global allocator is [`SamplingAllocator`]. Allocator features that select a different
+/// `GameAllocator` bypass this sampler even when `system-allocator` is off.
+pub const SAMPLING: bool = cfg!(all(
+    not(any(
+        feature = "system-allocator",
+        feature = "alloc-count",
+        feature = "alloc-census",
+        feature = "heap-owner"
+    )),
+    not(feature = "test-allocation-count")
+));
 const BUCKET_BITS: u32 = 20;
 const SATURATED: u8 = u8::MAX;
 const TIME_EVERY: u64 = 16;

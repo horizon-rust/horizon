@@ -157,7 +157,7 @@ struct Names {
 fn with_pdb<R>(path: &str, f: impl FnOnce(Option<&Context>, &Names) -> R) -> R {
     // Runs on the draining thread (or `symbol_quality`'s caller), never while a thread is suspended, so a slow file
     // here costs the capture its symbols, not a tick.
-    let mut found = pdb_for(path, true);
+    let mut found = pdb_for(path, false);
     let names = found
         .as_mut()
         .map_or_else(Names::default, |(pdb, functions)| Names {
