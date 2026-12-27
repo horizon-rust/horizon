@@ -1883,11 +1883,8 @@ fn set_feature_bit(bits: &mut Vec<u64>, feature: FeatureIdentity) {
 /// (`>= 0.15_f32` is `false` for `< 0.15_f32` or `NaN`). Note `shouldFreeze`
 /// intentionally ignores `has_precipitation`.
 #[inline]
-pub(crate) fn cannot_freeze_fast(
-    settings: BiomeTemperatureSettings,
-    y: i32,
-    sea_level: i32,
-) -> bool {
+#[cfg(test)]
+fn cannot_freeze_fast(settings: BiomeTemperatureSettings, y: i32, sea_level: i32) -> bool {
     cannot_freeze_fast_with_snow_start_offset(settings, y, sea_level, None)
 }
 
@@ -1908,7 +1905,8 @@ pub(crate) fn cannot_freeze_fast_with_snow_start_offset(
 /// false when `!has_precipitation` at every height in addition to the
 /// `warmEnoughToRain` fast check.
 #[inline]
-pub(crate) fn cannot_snow_fast(settings: BiomeTemperatureSettings, y: i32, sea_level: i32) -> bool {
+#[cfg(test)]
+fn cannot_snow_fast(settings: BiomeTemperatureSettings, y: i32, sea_level: i32) -> bool {
     cannot_snow_fast_with_snow_start_offset(settings, y, sea_level, None)
 }
 
