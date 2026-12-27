@@ -4,9 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
+use horizon_shader_api::bundled::{BUNDLED, Bundled};
 use horizon_shader_api::{OptionKind, OptionPage, PackOption};
 
 pub const DIR: &str = "shaderpacks";
+/// Where the built-in packs are written, under `shaderpacks`: a hidden folder, so not listed
+/// itself.
+const BUILT_IN: &str = ".built-in";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -82,17 +86,65 @@ impl Entry {
     }
 }
 
+/// The packs the Shader Packs page lists: those in `dir` ([`scan`]) and the built-in ones, but
+/// for one whose id an installed pack has.
+pub fn list(dir: &Path) -> Vec<Entry> {
+    let built_in = BUNDLED.iter().filter_map(|pack| place(dir, pack));
+    listed(dir, built_in.collect())
+}
+
+/// Writes the built-in `pack` where the loader reads it: a file, as every pack is, so its
+/// options, checks and errors work the same. `None` where the folder can't be written.
+fn place(dir: &Path, pack: &Bundled) -> Option<PathBuf> {
+    use std::sync::{Mutex, PoisonError};
+    // The pick is resolved often: compared with this build's bytes once a run.
+    static PLACED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let folder = dir.join(BUILT_IN);
+    let path = folder.join(format!("{}.{}", pack.id, horizon_shader_api::EXTENSION));
+    let mut placed = PLACED.lock().unwrap_or_else(PoisonError::into_inner);
+    if placed.contains(&path) && path.is_file() {
+        return Some(path);
+    }
+    let written = pack.pack().and_then(|p| p.package()).and_then(|bytes| {
+        if std::fs::read(&path).is_ok_and(|there| there == bytes) {
+            return Ok(());
+        }
+        let partial = folder.join(format!("{}.{}.tmp", pack.id, std::process::id()));
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(&partial, bytes))
+            .and_then(|()| std::fs::rename(&partial, &path))
+            .map_err(|e| e.to_string())
+    });
+    if let Err(e) = written {
+        log::warn!("built-in shader pack {}: {e}", pack.id);
+        return None;
+    }
+    placed.push(path.clone());
+    Some(path)
+}
+
 /// The packs in `dir`, Horizon's first, each kind by title. A missing folder has none.
 pub fn scan(dir: &Path) -> Vec<Entry> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
+    listed(dir, Vec::new())
+}
+
+fn listed(dir: &Path, built_in: Vec<PathBuf>) -> Vec<Entry> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten();
     let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
+    let built_in_from = paths.len();
+    paths.extend(built_in);
     let mut keys = std::collections::HashSet::new();
     let mut packs: Vec<Entry> = paths
         .iter()
-        .filter_map(|p| entry(p))
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let mut entry = entry(p)?;
+            if i >= built_in_from {
+                entry.file = format!("{BUILT_IN}/{}", entry.file);
+            }
+            Some(entry)
+        })
         .filter(|e| keys.insert(e.key.clone()))
         .collect();
     for pack in &mut packs {
@@ -224,6 +276,10 @@ pub fn resolve(dir: &Path, picked: &str) -> (String, PathBuf) {
         };
         if let Some(file) = files.iter().find(declares) {
             return (picked.to_owned(), dir.join(file));
+        }
+        let built_in = BUNDLED.iter().find(|pack| pack.id == id);
+        if let Some(path) = built_in.and_then(|pack| place(dir, pack)) {
+            return (picked.to_owned(), path);
         }
     }
     (picked.to_owned(), dir.join(picked))
@@ -586,6 +642,40 @@ mod tests {
         // A classic folder named like a native ID keeps its filename identity.
         std::fs::create_dir_all(dir.join("warm/shaders")).unwrap();
         assert_eq!(resolve(&dir, "warm"), ("warm".into(), dir.join("warm")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_built_in_pack_is_listed_picked_and_keeps_its_options() {
+        let dir = std::env::temp_dir().join(format!("horizon-built-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // No shaderpacks folder yet, as in a new game folder.
+        let mut packs = list(&dir);
+        assert_eq!(packs.len(), BUNDLED.len());
+        let i = packs
+            .iter()
+            .position(|p| p.key == "horizon:clear_view")
+            .unwrap();
+        assert_eq!(packs[i].title, "Clear View");
+        let (key, path) = resolve(&dir, "horizon:clear_view");
+        assert_eq!(key, "horizon:clear_view");
+        assert_eq!(path, dir.join(&packs[i].file));
+        horizon_shader_api::check(&horizon_shader_api::Pack::read(&path).unwrap()).unwrap();
+        // The loader reads the values the page saves.
+        packs[i].values[0] = 0.5;
+        packs[i].save_values(&dir);
+        assert_eq!(list(&dir)[i].values[0], 0.5);
+        let values = native_values_pack(&path, "clear_view");
+        assert_eq!(load_values(&values, &packs[i].options)[0], 0.5);
+        // The installed packs alone don't include it, and deleting it brings it back.
+        assert!(scan(&dir).is_empty());
+        std::fs::remove_file(&path).unwrap();
+        assert!(resolve(&dir, "horizon:clear_view").1.is_file());
+        // An installed pack with its id replaces it.
+        let own = dir.join("mine.hshader");
+        std::fs::copy(&path, &own).unwrap();
+        assert_eq!(resolve(&dir, "horizon:clear_view").1, own);
+        assert_eq!(list(&dir).len(), BUNDLED.len());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
