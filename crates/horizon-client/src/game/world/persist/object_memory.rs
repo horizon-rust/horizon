@@ -1,5 +1,21 @@
 //! Object-owned passenger memory and typed transfer loading.
-use super::{loaded_pass::decode_disk_entity, *};
+use super::{loaded_pass::{decode_disk_entity, disk_entity_load_active}, *};
+
+fn repair_legacy_villager_pickup(mob: &mut Mob, tag: &Tag) {
+    if !disk_entity_load_active()
+        || mob.species() != horizon_client::mobs::Species::Villager
+        || mob.extra.pick_up_loot
+        || tag.get("horizon:pickup_off").is_some()
+        || !horizon_client::mobs::villager::ext(mob).is_some_and(|e| {
+            e.gossips.entries().any(|(_, kind, value)| {
+                kind == horizon_client::gossip::GossipType::MajorPositive && value > 0
+            })
+        })
+    {
+        return;
+    }
+    mob.extra.pick_up_loot = true;
+}
 
 fn decode_saved_mob(
     tag: &Tag,
@@ -11,6 +27,7 @@ fn decode_saved_mob(
 ) -> Option<Mob> {
     decode_disk_entity(|| {
         let mut mob = entity_nbt::mob_from_nbt_with_random(tag, types, id, registry, random)?;
+        repair_legacy_villager_pickup(&mut mob, tag);
         mob.clean_saved_stacks(tag, prototypes);
         Some(mob)
     })

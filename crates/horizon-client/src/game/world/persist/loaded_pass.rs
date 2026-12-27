@@ -27,6 +27,10 @@ pub(super) fn decode_disk_entity<R>(decode: impl FnOnce() -> R) -> R {
     horizon_client::lan::provenance::maybe_disk_codec(DISK_ENTITY_LOAD.get(), decode)
 }
 
+pub(super) fn disk_entity_load_active() -> bool {
+    DISK_ENTITY_LOAD.get()
+}
+
 pub(super) struct VehicleRestore<'a> {
     pub(super) batch: usize,
     pub(super) player: u128,
