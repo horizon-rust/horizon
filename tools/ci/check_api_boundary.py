@@ -323,9 +323,14 @@ def source_findings(path: Path, source: str, root_aliases=None, crates=None):
                 i >= 2 and segment[i - 2].value == "'")
         return True
 
-    def inspect(segment, aliases, function="", owner="", crate_name=False):
+    def inspect(segment, aliases, function="", owner="", crate_name=False, fields=False):
         for i, token in enumerate(segment):
             if i and segment[i - 1].value == "::":
+                continue
+            # Skip the declaration before resolving imports. A type alias may share its name.
+            if i == 1 and segment[0].value == "fn":
+                continue
+            if fields and i + 1 < len(segment) and segment[i + 1].value == ":":
                 continue
             absolute = token.value == "::"
             if absolute and (i + 1 == len(segment) or not starts_extern_path(segment, i)):
@@ -410,7 +415,7 @@ def source_findings(path: Path, source: str, root_aliases=None, crates=None):
                     if kind in {"struct", "enum", "union"} and body_end > j:
                         # Includes public record fields and enum payloads. Conservative
                         # for private fields: an engine-backed API wrapper is forbidden.
-                        inspect(ts[j + 1:body_end], aliases, owner=name)
+                        inspect(ts[j + 1:body_end], aliases, owner=name, fields=True)
                 if body_end > j and (kind in {"mod", "impl", "trait"} or path.parent.name == "hooks"):
                     walk(j + 1, body_end, trait=kind == "trait", private=in_private,
                          inherited=aliases, owner=name if kind == "impl" else owner)

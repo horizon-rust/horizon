@@ -329,6 +329,9 @@ class ApiBoundaryCheckTests(unittest.TestCase):
             ("pub struct S { pub json: String }", []),
             ("pub struct S { pub json: json::Value }", ["json-signature"]),
             ("use json::Value as V; pub fn json() -> V {}", ["json-signature"]),
+            ("use json::Value as json; pub struct S { pub json: String }", []),
+            ("use json::Value as json; pub fn json() {}", []),
+            ("use json::Value as json; pub struct S { pub json: json }", ["json-signature"]),
             ("pub use json;", ["json-signature"]),
             ("pub extern crate json;", ["json-signature"]),
         ):
