@@ -8019,6 +8019,45 @@ mod tests {
         assert_eq!(replaced.bone_meal_features(plains), &["pack:extra_flower"]);
         drop(replaced);
 
+        // A higher pack that filters the tag file hides the game's flowers, so only the flower of
+        // its own file, which does not replace, remains.
+        let tag = "minecraft:can_spawn_from_bone_meal";
+        let filter = crate::pack_filter::PackFilter::from_meta(
+            "file/filter",
+            &serde_json::json!({"filter": {"block": [{
+                "namespace": "^minecraft$",
+                "path": "^tags/worldgen/feature/can_spawn_from_bone_meal\\.json$"
+            }]}}),
+        )
+        .unwrap();
+        let data = Arc::get_mut(&mut fixture.data).unwrap();
+        let resources = data.feature_resources.as_mut().unwrap();
+        let (prepared, layers) = (
+            resources.feature_tags.clone(),
+            resources.feature_tag_layers.clone(),
+        );
+        let mut packs = super::super::overrides::WorldgenOverrides::default();
+        packs.hide_mod_terrain(&filter, "feature_tags", prepared.keys());
+        packs.add_tag(
+            "feature_tags",
+            tag,
+            "file/filter",
+            r#"{"values":["pack:extra_flower"]}"#.into(),
+        );
+        resources.feature_tags = packs.apply("feature_tags", prepared.clone());
+        resources.feature_tag_layers = packs
+            .tags("feature_tags")
+            .map(|(id, pack, json)| (id.to_owned(), pack.to_owned(), json.to_owned()))
+            .collect();
+        let filtered = super::super::live::LiveFeatures::new(&fixture.data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(filtered.bone_meal_features(plains), &["pack:extra_flower"]);
+        drop(filtered);
+        let data = Arc::get_mut(&mut fixture.data).unwrap();
+        let resources = data.feature_resources.as_mut().unwrap();
+        (resources.feature_tags, resources.feature_tag_layers) = (prepared, layers);
+
         // A file the codec rejects changes no entries, but its tag exists, empty, for the tags
         // that name it.
         let data = Arc::get_mut(&mut fixture.data).unwrap();

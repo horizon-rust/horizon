@@ -45,6 +45,10 @@ pub const MOD_TERRAIN: [&str; 5] = [
     "block_tags",
 ];
 
+/// The prepared bundle of `tags/worldgen/feature`. A pack's filter hides the game's own tags in it
+/// too, as `FallbackResourceManager.listResourceStacks` leaves out the filtered lower layers.
+pub const FEATURE_TAGS: &str = "feature_tags";
+
 /// The content root's file for what the content mods give `bundle`, one of
 /// those no prepared bundle holds (`DIMENSIONS`, `DIMENSION_TYPES`,
 /// `MULTI_NOISE_PARAMETER_LISTS`).
@@ -88,7 +92,7 @@ const TAG_KINDS: [(&str, &str); 7] = [
     ("tags/fluid", "fluid_tags"),
     ("tags/worldgen/biome", "biome_tags"),
     ("tags/worldgen/carver", "carver_tags"),
-    ("tags/worldgen/feature", "feature_tags"),
+    ("tags/worldgen/feature", FEATURE_TAGS),
     ("tags/worldgen/world_preset", WORLD_PRESET_TAGS),
     (
         "tags/worldgen/flat_level_generator_preset",
@@ -358,7 +362,8 @@ impl WorldgenOverrides {
         }
     }
     /// Hides what `filter` blocks of the terrain content mods added to the
-    /// prepared `bundle` (one of `MOD_TERRAIN`), whose entries are `ids`.
+    /// prepared `bundle` (one of `MOD_TERRAIN`), whose entries are `ids`. Of
+    /// `FEATURE_TAGS` it hides the game's own entries too.
     pub fn hide_mod_terrain<'a>(
         &mut self,
         filter: &crate::pack_filter::PackFilter,
@@ -370,7 +375,10 @@ impl WorldgenOverrides {
             return;
         };
         let hidden: Vec<String> = ids
-            .filter(|id| !id.starts_with("minecraft:") && filter.hides_resource(kind, id, ".json"))
+            .filter(|id| {
+                (bundle == FEATURE_TAGS || !id.starts_with("minecraft:"))
+                    && filter.hides_resource(kind, id, ".json")
+            })
             .cloned()
             .collect();
         if !hidden.is_empty() {
