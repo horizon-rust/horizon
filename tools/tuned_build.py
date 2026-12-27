@@ -10,7 +10,7 @@
    mobs, then flights and the many-entity scenes in the game, drawn offscreen.
 3. Builds the programs again with the counts. The settings are the release's own, so nothing else differs.
 
-Run it once at a time in a checkout, and not beside server_bench.py: they share folders.
+Run it once at a time in a checkout and target folder, and not beside server_bench.py: they share folders.
 
 Needs the prepared game files (docs/parity-workflow.md) and time for two release builds. The counts name Horizon's
 functions and nothing of Minecraft's. A function that this play never reaches is compiled for size, not for speed:
@@ -187,9 +187,6 @@ def named(recording: Path, folder: Path) -> Path:
     if not copy.exists():
         # Under its name only when it is whole.
         os.replace(shutil.copy2(recording, folder / "copying"), copy)
-    for old in folder.glob("*.profdata"):
-        if old != copy:
-            old.unlink()
     return copy
 
 
@@ -210,7 +207,13 @@ def main() -> int:
         if not lab.RESOURCES.is_dir():
             parser.error(f"{lab.RESOURCES}: the game files aren't prepared (docs/parity-workflow.md)")
         recording = record(folder, merge)
-    print(build(folder, f"-Cprofile-use={named(recording, folder / 'used')}"))
+    used = named(recording, folder / "used")
+    programs = build(folder, f"-Cprofile-use={used}")
+    # Only now: had the build failed, the recording of the last good one would be gone.
+    for old in used.parent.glob("*.profdata"):
+        if old != used:
+            old.unlink()
+    print(programs)
     return 0
 
 

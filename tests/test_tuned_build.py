@@ -28,7 +28,7 @@ class TunedBuildTests(unittest.TestCase):
                 programs = target / "fixture-host/release"
                 programs.mkdir(parents=True, exist_ok=True)
                 for name in ("horizon-official", "horizon-ctl", "horizon-server"):
-                    (programs / name).write_text(name)
+                    tuned_build.lab.binary(programs, name).write_text(name)
             elif command[1:2] == ["merge"]:
                 Path(command[3]).write_bytes(recordings.pop(0))
             return subprocess.CompletedProcess(command, 0, "", "")
@@ -54,8 +54,10 @@ class TunedBuildTests(unittest.TestCase):
         # Another recording is another flag, or Cargo could take the first build for up to date.
         self.assertNotEqual(final[2], second[2])
         self.assertEqual(Path(second[2][1].split("=", 1)[1]).read_bytes(), b"second recording")
+        self.assertEqual(len(list((tuned / "used").glob("*.profdata"))), 1)
         self.assertNotEqual(counting[3], final[3])
-        self.assertEqual((tuned / "fixture-host/release/horizon-client").read_text(), "horizon-official")
+        client = tuned_build.lab.binary(tuned / "fixture-host/release", "horizon-client")
+        self.assertEqual(client.read_text(), "horizon-official")
 
     def test_only_a_complete_server_run_is_a_recording(self):
         report, raw = self.folder / "server.json", self.folder / "counts"

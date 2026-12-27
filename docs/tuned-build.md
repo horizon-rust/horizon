@@ -10,9 +10,9 @@ python3 tools/tuned_build.py
 ```
 
 On Linux without a screen, put `xvfb-run -a` in front. The programs are in `target/tuned/<platform>/release`, or in
-`$CARGO_TARGET_DIR/tuned/<platform>/release` when that is set. Run it once at a time in a checkout, and not beside
-`tools/server_bench.py`: they share folders. It needs the prepared game files ([parity workflow](parity-workflow.md)),
-as it plays the real game:
+`$CARGO_TARGET_DIR/tuned/<platform>/release` when that is set. Run it once at a time in a checkout and target
+folder, and not beside `tools/server_bench.py`: they share folders. It needs the prepared game files
+([parity workflow](parity-workflow.md)), as it plays the real game:
 
 1. It builds the programs with counters in them.
 2. It plays them: 10 bots explore, build and walk among mobs on a server, then the game flies over three landscapes and
