@@ -109,8 +109,10 @@ impl Changes {
 #[derive(Default)]
 struct Frames {
     last: Snapshot,
-    /// The poll in flight and when it was asked for. Its reply says when it was read.
-    pending: Option<(Instant, mpsc::Receiver<(Instant, Snapshot)>)>,
+    /// When `last` was read.
+    read: Option<Instant>,
+    /// The poll in flight. Its reply says when it was read.
+    pending: Option<mpsc::Receiver<(Instant, Snapshot)>>,
     changes: Changes,
 }
 
@@ -154,29 +156,28 @@ impl Frames {
                 return;
             }
             self.changes = Changes::default();
-            self.pending = Some((Instant::now(), rx));
+            self.pending = Some(rx);
             wait = WAIT;
         }
         // Never start the next pump (which clears SDL's history) before
         // consuming the previous reply, even if it missed its frame.
-        let (asked, reply) = self.pending.as_ref().unwrap();
-        match reply.recv_timeout(wait) {
-            // The game itself was held up, and the buttons may have been let go since.
-            Ok((read, _)) if read.elapsed() >= STALE => {
-                self.last = Snapshot::default();
-                self.pending = None;
-            }
-            Ok((_, mut snapshot)) => {
+        match self.pending.as_ref().unwrap().recv_timeout(wait) {
+            Ok((read, mut snapshot)) => {
                 self.changes.invalidate(&mut snapshot);
                 self.last = snapshot;
+                self.read = Some(read);
                 self.pending = None;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => *self = Self::default(),
-            // With no state of SDL's left, gilrs reads the pad again.
-            Err(mpsc::RecvTimeoutError::Timeout) if asked.elapsed() >= STALE => {
-                self.last = Snapshot::default();
-            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+
+    /// Lets go of buttons read too long ago, whatever holds up the next read.
+    /// With no state of SDL's left, gilrs reads the pad again.
+    fn expire(&mut self) {
+        if self.read.is_some_and(|read| read.elapsed() >= STALE) {
+            self.last = Snapshot::default();
         }
     }
 }
@@ -213,7 +214,10 @@ impl SteamSdl {
 }
 
 pub(in super::super) fn pump(gilrs: Option<&gilrs::Gilrs>) {
-    FRAMES.with_borrow_mut(|frames| frames.poll(gilrs));
+    FRAMES.with_borrow_mut(|frames| {
+        frames.poll(gilrs);
+        frames.expire();
+    });
 }
 
 pub(in super::super) fn forget(id: GamepadId) {
@@ -305,7 +309,7 @@ fn late_steam_tap_replays_once_while_the_next_poll_stalls() {
     let mut taps = Taps::default();
     taps.read(&Seen::default(), &neutral, 0.5);
     let (tx, rx) = mpsc::channel();
-    FRAMES.with_borrow_mut(|frames| frames.pending = Some((Instant::now(), rx)));
+    FRAMES.with_borrow_mut(|frames| frames.pending = Some(rx));
     pump(None);
     let late = Snapshot {
         solo: Some((neutral, vec![down, neutral], "Steam".into(), 0x28de, 0x1302)),
@@ -320,7 +324,7 @@ fn late_steam_tap_replays_once_while_the_next_poll_stalls() {
     };
     assert_eq!(read(&mut taps), down);
     let (_tx, rx) = mpsc::channel();
-    FRAMES.with_borrow_mut(|frames| frames.pending = Some((Instant::now(), rx)));
+    FRAMES.with_borrow_mut(|frames| frames.pending = Some(rx));
     // Taps forces a release on the first read after a tap. Another
     // stalled frame would press it again if we reused the samples.
     for _ in 0..2 {
@@ -340,12 +344,13 @@ fn a_held_button_is_let_go_when_its_state_is_too_old() {
     };
     let live = || state_any(&mut Seen::default(), &mut [[0.0; 2]; 2]).map(|(live, ..)| live);
     let long_ago = Instant::now().checked_sub(STALE).unwrap();
-    // Leaves `down` held, with a poll asked for at `asked`.
-    let stall = |asked| {
+    // Leaves `down` held since `read`, with a poll in flight.
+    let stall = |read| {
         let (tx, rx) = mpsc::channel();
         FRAMES.with_borrow_mut(|frames| {
             frames.last = held();
-            frames.pending = Some((asked, rx));
+            frames.read = Some(read);
+            frames.pending = Some(rx);
         });
         tx
     };
@@ -360,7 +365,7 @@ fn a_held_button_is_let_go_when_its_state_is_too_old() {
     pump(None);
     assert_eq!(live(), Some(down));
     // The game was held up, and this was read long before it could look.
-    let tx = stall(long_ago);
+    let tx = stall(Instant::now());
     tx.send((long_ago, held())).unwrap();
     pump(None);
     assert_eq!(live(), None, "an old reply");
