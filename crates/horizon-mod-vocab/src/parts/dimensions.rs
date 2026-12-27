@@ -192,6 +192,8 @@ pub trait DimensionsRegistrar {
     }
     /// Register a native topology with `name`; mods reach it through
     /// `register_chunk_topology`.
+    ///
+    /// Not on wasm: chunk topologies are native callbacks on game and worldgen worker threads.
     #[cfg(not(target_arch = "wasm32"))]
     fn add_chunk_topology(&mut self, name: &str, topology: Arc<dyn crate::ChunkTopology>) {
         let _ = topology;

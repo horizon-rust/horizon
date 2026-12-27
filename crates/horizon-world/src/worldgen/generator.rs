@@ -914,6 +914,9 @@ impl SurfaceBiomeRegion {
         chunks: [Arc<BiomeChunk<BiomeId>>; 9],
         zoom: BiomeZoom,
     ) -> Result<Self, BiomeRegionError> {
+        if positions[4] != center {
+            return Err(BiomeRegionError::InvalidChunks);
+        }
         let min_y = chunks[4].min_y();
         let height = chunks[4].height();
         for (i, chunk) in chunks.iter().enumerate() {
@@ -1487,21 +1490,23 @@ where
         let mut seen_spill = Vec::new();
         // Build the neighbours no other thread is building first, then wait
         // for the rest (each is built once, by whichever thread gets it).
-        let around = |i: i32| {
-            let dx = i % 3 - 1;
-            let dz = i / 3 - 1;
-            let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
-            ChunkPos::new(x, z)
-        };
         let mut ready: [Option<Arc<BiomeChunk<BiomeId>>>; 9] = Default::default();
         for (i, slot) in ready.iter_mut().enumerate() {
-            *slot = self.biome_chunk_or_busy(worker, around(i as i32), false)?;
+            let dx = i as i32 % 3 - 1;
+            let dz = i as i32 / 3 - 1;
+            let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
+            *slot = self.biome_chunk_or_busy(worker, ChunkPos::new(x, z), false)?;
         }
         let mut neighbors_opt: [Option<Arc<BiomeChunk<BiomeId>>>; 9] = Default::default();
         for (i, slot) in ready.iter_mut().enumerate() {
             let chunk = match slot.take() {
                 Some(chunk) => chunk,
-                None => self.biome_chunk(worker, around(i as i32))?,
+                None => {
+                    let dx = i as i32 % 3 - 1;
+                    let dz = i as i32 / 3 - 1;
+                    let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
+                    self.biome_chunk(worker, ChunkPos::new(x, z))?
+                }
             };
             let mut last = None;
             for &id in chunk.distinct_sections().iter().flatten() {
@@ -4470,11 +4475,11 @@ impl GeneratorWorker {
             return self.pipeline.decorate(&mut self.state, region);
         }
         let topology = alias.topology().clone();
-        let stored_positions = std::array::from_fn(|i| region[i].position());
+        let stored_positions: [ChunkPos; 9] = std::array::from_fn(|i| region[i].position());
         let center = stored_positions[4];
         let (x, z) = alias.logical_chunk(center.x, center.z);
         let logical_center = ChunkPos::new(x, z);
-        let logical_positions = std::array::from_fn(|i| {
+        let logical_positions: [ChunkPos; 9] = std::array::from_fn(|i| {
             let dx = i as i32 % 3 - 1;
             let dz = i as i32 / 3 - 1;
             let (x, z) = alias.logical_neighbor(logical_center.x, logical_center.z, dx, dz);
