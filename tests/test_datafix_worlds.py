@@ -3,6 +3,7 @@
 No server, network, JVM or Mojang data is needed: packet buffers and a
 byte-recording socket stand-in exercise the actual Bot methods.
 """
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import importlib
 import io
@@ -10,6 +11,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -142,6 +144,70 @@ class BotConfiguration(unittest.TestCase):
         self.assertEqual(sent, [b'\x02\x07\x00', b'\x01\x03'])
 
 
+class SourcePublication(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(datafix_worlds, 'LOCAL', self.root))
+
+    def test_independent_saves_overlap_and_a_second_reader_waits_for_publication(self):
+        writing, release = threading.Event(), threading.Event()
+
+        def generate(name):
+            target = datafix_worlds.worlds_dir(name) / name
+            partial = target.with_name(name + '.partial')
+            partial.mkdir(parents=True)
+            (partial / 'level.dat').write_text('unfinished')
+            if name == '1.12.2':
+                writing.set()
+                self.assertTrue(release.wait(10))
+            (partial / 'level.dat').write_text(name)
+            (partial / 'datafix-source.json').write_text('{}')
+            partial.rename(target)
+
+        def read(name):
+            with datafix_worlds.source(name) as world:
+                return (world / 'level.dat').read_text()
+
+        with mock.patch.object(datafix_worlds, 'build', generate), ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(read, '1.12.2')
+            try:
+                self.assertTrue(writing.wait(5))
+                second = pool.submit(read, '1.12.2')
+                self.assertEqual(pool.submit(read, '1.12.2-flat').result(5), '1.12.2-flat')
+                self.assertFalse(second.done())
+            finally:
+                release.set()
+            self.assertEqual([first.result(), second.result()], ['1.12.2', '1.12.2'])
+
+    def test_unverified_or_stale_saves_are_never_upgraded(self):
+        world = self.root / 'worlds/26.3'
+        world.mkdir(parents=True)
+        (world / 'level.dat').write_text('unverified')
+        (world / 'datafix-source.json').write_text('{}')
+        for revision in ('first', 'second'):
+            def generate(name):
+                world.mkdir()
+                (world / 'level.dat').write_text(revision)
+                (world / 'datafix-source.json').write_text('{}')
+
+            with (mock.patch.object(datafix_worlds, 'recipe', return_value=revision),
+                  mock.patch.object(datafix_worlds, 'build', generate),
+                  contextlib.redirect_stdout(io.StringIO()), datafix_worlds.source('26.3') as source):
+                self.assertEqual((source / 'level.dat').read_text(), revision)
+
+    def test_cached_download_is_checked_and_an_interrupted_replacement_never_publishes(self):
+        jar = self.root / 'servers/1.14.4/server.jar'
+        jar.parent.mkdir(parents=True)
+        jar.write_bytes(b'old')
+        entry = {'url': 'https://invalid.test/jar', 'sha1': 'a9993e364706816aba3e25717850c26c9cd0d89d'}
+        with mock.patch.object(datafix_worlds.urllib.request, 'urlopen', side_effect=[io.BytesIO(b'ab'), io.BytesIO(b'abc')]):
+            with self.assertRaisesRegex(SystemExit, 'checksum mismatch'):
+                datafix_worlds.download(jar, entry)
+            self.assertEqual(jar.read_bytes(), b'old')
+            datafix_worlds.download(jar, entry)
+            self.assertEqual(jar.read_bytes(), b'abc')
+
+
 class Shards(unittest.TestCase):
     def test_disjoint_batches_keep_their_own_failure_output(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -168,17 +234,21 @@ class Shards(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
                 root, made, mine = Path(folder), [], []
 
-                def generate(command, **_):
-                    made.extend(command[2:])
-                    for name in command[2:]:
-                        for world in (name, *(also for also, by in datafix_worlds.MADE_WITH.items() if by == name)):
-                            directory = datafix_worlds.worlds_dir(world) / world
-                            directory.mkdir(parents=True)
-                            (directory / 'level.dat').touch()
-                            (directory / 'datafix-source.json').write_text(json.dumps({'data_version': 1}))
+                partial = root / 'worlds/26.4.partial'
+                partial.mkdir(parents=True)
+                (partial / 'datafix-source.json').write_text('{}')
+                (partial / 'level.dat').touch()
+
+                def generate(name):
+                    made.append(name)
+                    directory = datafix_worlds.worlds_dir(name) / name
+                    directory.mkdir(parents=True)
+                    (directory / 'level.dat').touch()
+                    (directory / 'datafix-source.json').write_text(json.dumps({'data_version': 1}))
+
                 for patch in (mock.patch.object(harness, 'LOCAL', root), mock.patch.object(harness, 'WORLDS', root / 'worlds'),
                               mock.patch.object(harness, 'RUN', root / 'run'), mock.patch.object(datafix_worlds, 'LOCAL', root),
-                              mock.patch.object(harness.subprocess, 'run', generate),
+                              mock.patch.object(datafix_worlds, 'build', generate),
                               mock.patch.object(harness, 'coverage_26_4', return_value={}),
                               mock.patch.object(harness, 'java_classpath', lambda: ''),
                               mock.patch.object(harness, 'run_vanilla',
@@ -188,7 +258,7 @@ class Shards(unittest.TestCase):
                               contextlib.redirect_stdout(io.StringIO())):
                     stack.enter_context(patch)
                 harness.main()
-                self.assertEqual(set(made), {datafix_worlds.MADE_WITH.get(world, world) for world in mine})
+                self.assertCountEqual(made, mine)
                 checked += mine
         self.assertEqual(sorted(checked), sorted([*datafix_worlds.VERSIONS, *datafix_worlds.VARIANTS, '1.12.2-flat']))
 
