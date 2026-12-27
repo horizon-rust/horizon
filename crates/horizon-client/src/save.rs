@@ -2932,6 +2932,9 @@ struct RegionFiles {
     closed_at: u64,
     /// Each region's write stamp (`far_regions::writing`).
     written: HashMap<(i32, i32), u64>,
+    /// The regions written without waiting for the disk (`syncChunkWrites` off), open or not,
+    /// until [`sync_behind`].
+    behind: HashSet<(i32, i32)>,
     /// The second a test has the writer stamp records with.
     #[cfg(test)]
     second: Option<u32>,
@@ -3299,10 +3302,45 @@ fn write_region_batch(
         let staged = changed || locked.has_staged_changes();
         // Chunks of this region load and generate while the disk works.
         drop(locked);
-        if staged && let Err(e) = RegionFile::sync_shared(&region) {
+        let durable = horizon_world::region::sync_chunk_writes();
+        if staged && let Err(e) = RegionFile::sync_shared(&region, durable) {
             failures.fail(keys(), format!("{folder} region {rx},{rz}: {e}"));
         }
+        if staged && !durable {
+            let mut cache = cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.behind.insert((rx, rz));
+        }
     }
+}
+
+/// Put on the disk what `folder`'s region files were given without waiting for it, as
+/// `RegionFileStorage.flush` does with `syncChunkWrites` off. A file that fails stays for the next
+/// call.
+fn sync_behind(root: &Path, cache: &RegionCache, folder: &str) -> Result<()> {
+    let lock = || {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let behind = std::mem::take(&mut lock().behind);
+    let mut result = Ok(());
+    for (rx, rz) in behind {
+        let path = region_path(root, folder, rx, rz);
+        let synced = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.sync_data());
+        match synced {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                lock().behind.insert((rx, rz));
+                result = Err(format!("{folder} region {rx},{rz}: {e}").into());
+            }
+            _ => {}
+        }
+    }
+    result
 }
 
 /// `job(i)` for every `i` below `count`, in order, shared between this thread
@@ -4750,16 +4788,20 @@ impl SaveDir {
             .is_ok_and(|pending| !pending.contains_key(&(Folder::Region, x, z)));
         let mut root = None;
         if written && self.backend.is_none() {
-            root = read_region_file(&self.root, &self.regions, "region", x, z, |record| {
+            let read = read_region_file(&self.root, &self.regions, "region", x, z, |record| {
                 record.nbt_entries(Limits::saved(), &["DataVersion", "structures"])
-            })
-            .ok()
-            .flatten()
-            // An older record's fixes read the whole of it.
-            .filter(|root| {
-                number(root.tag.get("DataVersion"))
-                    .is_some_and(|version| version >= i64::from(WORLD_DATA_VERSION))
             });
+            root = match read {
+                // Not saved: nothing for `raw_chunk` to look up again.
+                Ok(None) => return None,
+                // An older record's fixes read the whole of it.
+                Ok(root) => root.filter(|root| {
+                    number(root.tag.get("DataVersion"))
+                        .is_some_and(|version| version >= i64::from(WORLD_DATA_VERSION))
+                }),
+                // `raw_chunk` reads it again and reports the failure.
+                Err(_) => None,
+            };
         }
         let mut root = root.or_else(|| self.raw_chunk(x, z))?;
         match root.tag.get_mut("structures")?.get_mut("starts")? {
