@@ -125,6 +125,8 @@ pub(crate) struct TestLevel {
     pub disable_carpet_duplication: bool,
     /// `server.toml` `[exploits] disable_tnt_duplication`.
     pub disable_tnt_duplication: bool,
+    /// `server.toml` `[tick_guards] scheduled_ticks_per_tick`.
+    pub scheduled_ticks_per_tick: i32,
 }
 impl TestLevel {
     pub(super) fn new(b: &Behaviours) -> Self {
@@ -188,6 +190,7 @@ impl TestLevel {
             disable_rail_duplication: false,
             disable_carpet_duplication: false,
             disable_tnt_duplication: false,
+            scheduled_ticks_per_tick: 65536,
         }
     }
 }
@@ -204,6 +207,9 @@ impl LevelAccess for TestLevel {
     }
     fn disable_tnt_duplication(&self) -> bool {
         self.disable_tnt_duplication
+    }
+    fn scheduled_ticks_per_tick(&self) -> i32 {
+        self.scheduled_ticks_per_tick
     }
     fn cake_can_eat(&self, vanilla: bool) -> bool {
         self.cake_asks.set(self.cake_asks.get() + 1);
@@ -601,6 +607,35 @@ macro_rules! forward_level_access {
             self.inner.game_time()
         }
     };
+}
+
+#[test]
+fn scheduled_ticks_past_the_limit_run_in_the_next_ticks() {
+    // Fifty blocks and fifty fluids fall due at once; how many are left after each tick.
+    let left = |limit: i32| {
+        let mut w = world!();
+        w.level.scheduled_ticks_per_tick = limit;
+        let time = w.level.time;
+        let (stone, water) = (
+            w.f.behaviours
+                .block(w.f.registry.default_state("minecraft:stone").unwrap()),
+            crate::fluid::FluidKind::Water,
+        );
+        for i in 0..50 {
+            let pos = BlockPos::new(i % 16, 1 + i / 16, 1);
+            w.ticks
+                .schedule_block(time, pos, stone, 1, TickPriority::Normal);
+            w.ticks.schedule_fluid(time, pos, water, 1);
+        }
+        let mut left = Vec::new();
+        for _ in 0..4 {
+            w.tick();
+            left.push((w.ticks.blocks.count(), w.ticks.fluids.count()));
+        }
+        left
+    };
+    assert_eq!(left(65536), [(0, 0); 4]);
+    assert_eq!(left(20), [(30, 30), (10, 10), (0, 0), (0, 0)]);
 }
 
 #[test]

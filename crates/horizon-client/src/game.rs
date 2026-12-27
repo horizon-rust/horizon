@@ -437,6 +437,8 @@ struct GameLevel<'w> {
     command_block_transition: Option<command_blocks::CommandBlockTransition>,
     redstone_experiments: bool,
     exploits: horizon_server_files::exploits::Exploits,
+    /// `[tick_guards] scheduled_ticks_per_tick`, else vanilla's 65,536.
+    scheduled_ticks_per_tick: i32,
     facts: &'w BlockFacts,
     collision: &'w BlockCollisionRegistry<'w>,
     events: &'w mut Vec<LevelEvent>,
@@ -3690,6 +3692,7 @@ impl Game<'_> {
                 .iter()
                 .any(|feature| feature == "minecraft:redstone_experiments"),
             exploits: self.exploits,
+            scheduled_ticks_per_tick: self.tick_guards.scheduled_ticks_per_tick.unwrap_or(65536),
             cart_boxes: snapshots.cart_boxes,
             item_frames: &self.item_frames,
             carts: &mut self.carts,

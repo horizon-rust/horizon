@@ -169,6 +169,7 @@ enabled = true               # false pauses it and keeps the webhook
 # Limits on what lag machines may cost a tick (docs/server.md). Vanilla has none, so every key is unset.
 # [tick_guards]
 # hopper_miss_cooldown_ticks = 8  # ticks a hopper waits after a try that moved nothing (1 to 8)
+# scheduled_ticks_per_tick = 8192 # most block ticks, and fluid ticks, a level runs in a tick (1024 to 65536)
 
 # Players in separate areas of a level are ticked in parallel, each area (a region) on a thread of its own
 # (docs/hosting.md). Not vanilla's serial tick, so off. To turn it on:

@@ -2028,7 +2028,8 @@ pub struct Precipitation {
 
 impl Behaviours {
     /// Run due scheduled ticks for the level's current game time, in vanilla
-    /// order: block ticks then fluid ticks (65536 each at most). The caller
+    /// order: block ticks then fluid ticks (each at most
+    /// [`LevelAccess::scheduled_ticks_per_tick`]). The caller
     /// runs them inside the level tick's `handlingTick`
     /// ([`Ticks::begin_handling_tick`]).
     pub fn tick_scheduled<L: LevelAccess + ?Sized>(&self, level: &mut L, ticks: &mut Ticks) {
@@ -2078,7 +2079,9 @@ impl Behaviours {
             &mut ticks.blocks
         };
         queue
-            .begin_tick(time, 65536, |chunk: ChunkPos| level.is_ticking_chunk(chunk))
+            .begin_tick(time, level.scheduled_ticks_per_tick(), |chunk: ChunkPos| {
+                level.is_ticking_chunk(chunk)
+            })
             .is_ok()
     }
     /// Run the next due tick; false when none is left.

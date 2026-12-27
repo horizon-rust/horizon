@@ -704,6 +704,11 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn disable_tnt_duplication(&self) -> bool {
         false
     }
+    /// The most scheduled ticks each queue runs in one tick: `ServerLevel.MAX_SCHEDULED_TICKS_PER_TICK`
+    /// unless `server.toml` `[tick_guards] scheduled_ticks_per_tick` sets less.
+    fn scheduled_ticks_per_tick(&self) -> i32 {
+        65536
+    }
     /// Observe the piston at `piston` having pushed the blocks `push` one step
     /// `direction` and destroyed `destroy`, at the end of
     /// `PistonBaseBlock.moveBlocks`, after the neighbour updates. The default

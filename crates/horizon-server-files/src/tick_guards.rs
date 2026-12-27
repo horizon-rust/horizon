@@ -44,6 +44,9 @@ tick_guards! {
     /// Ticks an awake hopper waits after a try that moved nothing, where vanilla tries again the next
     /// tick: up to the eight it waits after a move.
     hopper_miss_cooldown_ticks: 1..=8;
+    /// Scheduled block ticks, and as many fluid ticks, a level runs in one tick (`ServerLevel`'s
+    /// `MAX_SCHEDULED_TICKS_PER_TICK`, 65,536). The rest stay due for the next tick.
+    scheduled_ticks_per_tick: 1024..=65536;
 }
 
 impl TickGuards {

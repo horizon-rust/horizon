@@ -45,6 +45,9 @@ impl LevelAccess for GameLevel<'_> {
     fn disable_tnt_duplication(&self) -> bool {
         self.exploits.disable_tnt_duplication
     }
+    fn scheduled_ticks_per_tick(&self) -> i32 {
+        self.scheduled_ticks_per_tick
+    }
     fn place_sound_type(
         &self,
         pos: BlockPos,
