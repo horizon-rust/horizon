@@ -43,14 +43,14 @@ thread_local! {
 }
 
 /// Whether `sync_data()` calls are skipped in `RegionFile::sync()`.
-/// Set once at server startup from `ServerProperties.sync_chunk_writes`.
+/// Set from `ServerProperties.sync_chunk_writes` as a dedicated server starts, and from the
+/// player's `syncChunkWrites` option as a single-player world opens.
 /// When false, `sync_data()` is skipped: writes occur in order but without
 /// durability guarantees (crash may lose recent chunks without header
 /// corruption). When true or unset, keep current two-sync behaviour.
 static SYNC_CHUNK_WRITES: AtomicBool = AtomicBool::new(true);
 
-/// Set the `sync_chunk_writes` value from server properties.
-/// Must be called once before any `RegionFile::sync()` calls.
+/// Set whether region files are synced to the disk; before a world's first `RegionFile::sync()`.
 pub fn set_sync_chunk_writes(writes: bool) {
     SYNC_CHUNK_WRITES.store(writes, Ordering::SeqCst);
 }
