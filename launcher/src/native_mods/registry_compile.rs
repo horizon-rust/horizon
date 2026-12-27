@@ -194,7 +194,7 @@ pub(super) struct Options<'a> {
     pub on_units: &'a dyn Fn(usize, usize),
     /// Told the steps of copying and patching the game's functions.
     pub on_step: &'a dyn Fn(super::Step),
-    /// Gets the mods that take the game's versions of crates they locked at others.
+    /// Gets the mods that took other versions than the ones they locked.
     pub moved: &'a std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
@@ -622,6 +622,10 @@ pub(super) fn compile(
     let mut lock = super::read_lock(out)?;
     let resolved = super::registry_lock::RegistryLock::parse(&lock)?;
     plan.check(&resolved)?;
+    for (id, note) in plan.private_changes(&resolved)? {
+        options.moved.borrow_mut().insert(id);
+        super::append_log(&note)?;
+    }
     let mut game_names = plan.game.game_package_names();
     for registry in patches.values() {
         for name in registry.as_table().expect("validated SDK patches").keys() {
