@@ -22,14 +22,12 @@ use crate::unwind::{self, MAX_FRAMES, Regs, StackBounds};
 pub const DEFAULT_INTERVAL: usize = 512 * 1024;
 /// Whether this build's global allocator is [`SamplingAllocator`]. Allocator features that select a different
 /// `GameAllocator` bypass this sampler even when `system-allocator` is off.
-pub const SAMPLING: bool = cfg!(all(
-    not(any(
-        feature = "system-allocator",
-        feature = "alloc-count",
-        feature = "alloc-census",
-        feature = "heap-owner"
-    ))
-));
+pub const SAMPLING: bool = cfg!(all(not(any(
+    feature = "system-allocator",
+    feature = "alloc-count",
+    feature = "alloc-census",
+    feature = "heap-owner"
+))));
 const BUCKET_BITS: u32 = 20;
 const SATURATED: u8 = u8::MAX;
 const TIME_EVERY: u64 = 16;
