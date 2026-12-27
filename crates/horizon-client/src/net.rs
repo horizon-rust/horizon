@@ -2853,7 +2853,12 @@ fn configure(
     // or by identifying itself as Horizon via minecraft:brand) so vanilla servers receive
     // no unsolicited extension traffic.
     loop {
-        let (id, payload) = reader.recv().map_err(|e| connection_lost(e, lang))?;
+        let (mut id, mut payload) = reader.recv().map_err(|e| connection_lost(e, lang))?;
+        // nlogin's cookie request arrives without its packet id, so the key length reads as the id
+        if id == 21 && payload == b"nlogin:session_cookie" {
+            id = horizon_protocol::ids::configuration::clientbound::COOKIE_REQUEST;
+            payload.insert(0, 21);
+        }
         match cfg::Clientbound::decode_with_payload_codecs(id, &payload, &payloads.local.codecs)
             .map_err(|e| connection_lost(e, lang))?
         {
