@@ -485,7 +485,7 @@ Rosetta so its compiler host and its target match. No build saves a Cargo cache 
 the builds: the Linux archive draws a new world offscreen for 1500 frames (about 12 s on a GPU; 300 frames end before
 the world has loaded) on hosted `ubuntu-24.04`, on the CPU (Xvfb and Mesa's lavapipe), with resources its own
 `horizon-prepare` makes from the vanilla data (`tools/ci/game_smoke.sh`: frames drawn, chunks generated and meshed, a
-player, no error). The Mac builds no longer draw a world before they ship, as the Mac mini's did: GitHub's Macs have
+player, no error). The Mac builds no longer draw a world before they ship, as the Mac mini's did: the hosted Macs have
 no game files of their own, and the data's secret steps run on Linux only. `exporters`, which every leg packages,
 takes the same data the same way. Both follow [hosted parity's rules](ci-runners.md#hosted-parity).
 

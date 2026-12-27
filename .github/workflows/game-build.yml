@@ -635,7 +635,7 @@ jobs:
   # The release smoke test (smoke-test.json, which the callers' publish job checks before it publishes anything): the
   # Linux build draws a new world offscreen for 1500 frames on the CPU (Xvfb and Mesa's software Vulkan), with
   # resources its own preparer makes from the vanilla data, taken as in `exporters`. No Cargo runs here, and only
-  # the smoke report leaves the runner. The Mac builds no longer draw a world: GitHub's runners have no data of
+  # the smoke report leaves the runner. The Mac builds no longer draw a world: the hosted Macs have no data of
   # their own, and the data's secret steps run on Linux only.
   # On 4 cores the world took 105 s to draw 1500 frames (Detroit, 2026-12-10); game_smoke.sh allows 600.
   smoke:
