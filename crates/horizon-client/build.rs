@@ -26,7 +26,10 @@ fn link_apple_runtime() {
         .args(["clang", "--print-runtime-dir"])
         .output()
         .expect("running xcrun clang");
-    assert!(clang.status.success(), "xcrun clang --print-runtime-dir failed");
+    assert!(
+        clang.status.success(),
+        "xcrun clang --print-runtime-dir failed"
+    );
     let dir = String::from_utf8(clang.stdout).expect("clang's runtime folder is UTF-8");
     println!("cargo:rustc-link-search=native={}", dir.trim());
     // A universal archive, which rustc can't bundle into an rlib.
