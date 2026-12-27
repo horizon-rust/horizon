@@ -410,7 +410,7 @@ fn final_drain_includes_a_producer_admitted_before_disarm() {
         }
         let ring = state.ring().unwrap();
         let slot = ring.reserve(0).unwrap();
-        slot.write(TAG_TICK, 0, 17, Regs::default());
+        slot.write(TAG_TICK, 0, 17, Regs::default(), Context::default());
         ring.publish(&slot);
         drop(producer);
         assert_eq!(stop.join().unwrap(), [17]);
