@@ -162,7 +162,8 @@ class Shards(unittest.TestCase):
                               mock.patch.object(harness.subprocess, 'run', generate),
                               mock.patch.object(harness, 'coverage_26_4', return_value={}),
                               mock.patch.object(harness, 'java_classpath', lambda: ''),
-                              mock.patch.object(harness, 'run_vanilla', lambda path, world, *_: mine.append(world.name)),
+                              mock.patch.object(harness, 'run_vanilla',
+                                                lambda path, pairs: mine.extend(world.name for world, _ in pairs)),
                               mock.patch.object(sys, 'argv', ['datafix', '--vanilla-only']),
                               patched_environment(PARITY_SHARD=f'{index}/{harness.PARITY_SHARDS}'),
                               contextlib.redirect_stdout(io.StringIO())):
