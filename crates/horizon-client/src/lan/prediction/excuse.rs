@@ -4,7 +4,7 @@
 //! read ([`Excuse`]), so a later build's rules run again on it.
 
 use super::window::Excuse;
-use super::{Over, near, slack};
+use super::{Over, Played, near, slack};
 use crate::fast_hash::FxHashSet;
 use crate::lan::entity::EntityState;
 use crate::lan::guest::Guest;
@@ -80,6 +80,16 @@ pub fn excuses(
     (loading && !over.moved) || firework || riptide_glide || surroundings()
 }
 
+/// Whether a turn that made `over` is a glide's: the server has the player gliding (`server`), or
+/// the replay glided on the farthest of its ticks and none was gross.
+pub fn glide(over: &Over, server: bool) -> bool {
+    let glided = over.gross == 0
+        && over
+            .at_worst
+            .is_some_and(|p| p.state & Played::GLIDING != 0);
+    server || glided
+}
+
 /// Whether guest `g` glides as the excuse counts it: the server's flag, or the window after a
 /// glide's landing the server saw (`glide_landing`), while a vanilla client glides on until the
 /// server's flag reaches it.
@@ -117,7 +127,7 @@ pub fn judge<'a>(
     record: bool,
 ) -> (Judged, Option<Excuse<&'a str>>) {
     let g = live.g;
-    let glide = over.is_some() && gliding(g);
+    let glide = over.is_some_and(|o| glide(o, gliding(g)));
     let firework = firework.attached || firework.lately && glide;
     let riptide_glide = glide && live.riptide() > 0;
     let judged = |excused: bool| match (excused, glide) {

@@ -1426,11 +1426,13 @@ pub fn play(
         let live_excused = step
             .excuse
             .as_ref()
-            .is_some_and(|e| e.excused || e.fall_flying && step.over.is_some());
+            .zip(step.over.as_ref())
+            .is_some_and(|(e, over)| e.excused || excuse::glide(over, e.fall_flying));
         let now_excused = match (&now, &step.excuse) {
             (Some(over), Some(e)) => {
                 let around = || verdict.surroundings(e);
-                e.fall_flying || excuse::excuses(over, e.loading, e.firework, false, around)
+                excuse::glide(over, e.fall_flying)
+                    || excuse::excuses(over, e.loading, e.firework, false, around)
             }
             _ => false,
         };

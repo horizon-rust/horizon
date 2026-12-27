@@ -7,8 +7,8 @@ use super::prediction::{self, LagCredit};
 use crate::collisions::SceneCollisions;
 use horizon_anticheat::{
     AlertDecision, CaseStore, Check, CheckEvidence, CircuitBreaker, Config, EnglishCatalog,
-    ExportEvent, Exporter, FlagContext, FlagReport, GraceReason, MessageCatalog, MessageKey,
-    RuledOutFactors, SkipMetrics,
+    ExportEvent, Exporter, FlagContext, FlagReport, GlideLog, GraceReason, MessageCatalog,
+    MessageKey, RuledOutFactors, SkipMetrics,
 };
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
@@ -1946,9 +1946,9 @@ impl Hub {
     }
 
     /// A glide's turn that landed off ([`Judged::Glide`]): a log line and a flag in the
-    /// recorder's window (`glide_prediction`, `glide_blatant`), whatever the checks' modes, at
-    /// most once in [`GLIDE_LOG_GAP`]. No violation level, case, alert, shadow score,
-    /// restriction, setback or kick.
+    /// recorder's window (`glide_prediction`, `glide_blatant`), whatever the checks' modes, each
+    /// check at most once in [`GLIDE_LOG_GAP`]: its next line tells of the turns held back. No
+    /// violation level, case, alert, shadow score, restriction, setback or kick.
     ///
     /// [`Judged::Glide`]: super::prediction::excuse::Judged::Glide
     pub fn anticheat_glide(
@@ -1965,12 +1965,7 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref_mut() else {
             return;
         };
-        if !self.guests[i].left_reason.is_empty()
-            || self.guests[i]
-                .anticheat
-                .glide_logged
-                .is_some_and(|at| tick.saturating_sub(at) < GLIDE_LOG_GAP)
-        {
+        if !self.guests[i].left_reason.is_empty() {
             return;
         }
         let now = ac.now_ms(tick);
@@ -1980,19 +1975,39 @@ impl Hub {
                 "glide_blatant",
                 over.gross,
                 over.gross as f32,
+                over.gross_worst.map_or(0.0, |p| p.offset),
             ),
             (
                 Check::Prediction,
                 "glide_prediction",
                 over.ticks,
                 over.weight,
+                over.worst,
             ),
         ];
-        for (check, flag, ticks, weight) in failed {
+        for (n, (check, flag, ticks, weight, worst)) in failed.into_iter().enumerate() {
             let grace = &self.guests[i].anticheat.grace;
             if ticks == 0 || !ac.config.runs(check) || grace.active_for(check, now).is_some() {
                 continue;
             }
+            let mut log = self.guests[i].anticheat.glides[n];
+            if log
+                .at
+                .is_some_and(|at| tick.saturating_sub(at) < GLIDE_LOG_GAP)
+            {
+                log.held = log.held.saturating_add(1);
+                log.worst = log.worst.max(worst);
+                self.guests.update(i, |g| g.anticheat.glides[n] = log);
+                continue;
+            }
+            let held = if log.held > 0 {
+                format!(
+                    " {} more turns not logged, up to {:.3} blocks off;",
+                    log.held, log.worst
+                )
+            } else {
+                String::new()
+            };
             let detail = if check == Check::Blatant {
                 blatant_detail(over, dimension, using)
             } else {
@@ -2000,7 +2015,7 @@ impl Hub {
             };
             let guest = &self.guests[i];
             ac.write_log(&format!(
-                "{} gliding, would fail {}: {detail}; log only {}",
+                "{} gliding, would fail {}: {detail};{held} log only {}",
                 guest.name,
                 check.name(),
                 client_context(guest)
@@ -2008,8 +2023,12 @@ impl Hub {
             if let Some(recorder) = ac.recorder.as_deref_mut() {
                 recorder.flag(conn, flag, weight, 0.0, false, false, tick, false);
             }
-            self.guests
-                .update(i, |g| g.anticheat.glide_logged = Some(tick));
+            self.guests.update(i, |g| {
+                g.anticheat.glides[n] = GlideLog {
+                    at: Some(tick),
+                    ..GlideLog::default()
+                };
+            });
         }
     }
 

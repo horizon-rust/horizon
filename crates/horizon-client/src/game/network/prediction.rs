@@ -832,6 +832,17 @@ mod tests {
         };
         let plain = |g: &Guest| judged(g, false, false);
         assert_eq!(plain(&g), Judged::Counted, "no glide");
+        // With no gross tick, a replay that glided is a glide's turn whatever the server says.
+        let live = Live {
+            g: &g,
+            world: &world,
+            entities: &[],
+            guests: &[],
+            disguised: &Default::default(),
+        };
+        let slight = Over { gross: 0, ..over };
+        let judged_slight = judge(Some(&slight), &live, Default::default(), false).0;
+        assert_eq!(judged_slight, Judged::Glide, "the replay alone glided");
         assert_eq!(judged(&g, true, false), Judged::Excused, "a firework");
         assert_eq!(
             judged(&g, false, true),
