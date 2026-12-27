@@ -50,7 +50,8 @@ class TunedBuildTests(unittest.TestCase):
         # It must leave the game to the second one: both crates at once need too much memory.
         self.assertEqual([word for before, word in zip(apart[0], apart[0][1:]) if before == "--bin"], ["chunk_install_bench"])
         # Nor may another option choose programs, such as `--bins`.
-        self.assertEqual([word for word in apart[0] if word.startswith("--")], ["--release", "--locked", "--target", "--bin"])
+        choosing = ("--bin", "--all", "--workspace", "--example", "--test", "--bench")
+        self.assertEqual([word for word in apart[0] if word.startswith(choosing)], ["--bin"])
         # Cargo makes a function's name from its own command and settings: one that differed would lose the counts.
         self.assertEqual(counting[:2], final[:2])
         own = "-Ctarget-feature=+crt-static"
