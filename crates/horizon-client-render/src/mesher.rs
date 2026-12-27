@@ -2452,7 +2452,7 @@ impl Padded {
             for (rz, zs) in SPANS.into_iter().enumerate() {
                 for (rx, (x0, width)) in SPANS.into_iter().enumerate() {
                     let source = match region[rz][rx] {
-                        None => Source::Missing(center),
+                        None => Source::Missing,
                         Some(c) => match c.section_at(wy) {
                             Ok(section) => Source::Section(section),
                             Err(light) => Source::Outside(light),
@@ -2460,9 +2460,9 @@ impl Padded {
                     };
                     let own = (rx == 1 && rz == 1 && ys.0 == 0).then_some(&*own);
                     if width == 16 {
-                        self.fill_box::<16>(&source, own, x0, ys, zs, base_y);
+                        self.fill_box::<16>(&source, own, x0, ys, zs, (center, base_y));
                     } else {
-                        self.fill_box::<{ B as usize }>(&source, own, x0, ys, zs, base_y);
+                        self.fill_box::<{ B as usize }>(&source, own, x0, ys, zs, (center, base_y));
                     }
                 }
             }
@@ -2477,60 +2477,40 @@ impl Padded {
         x0: i32,
         ys: (i32, usize),
         (z0, rows): (i32, usize),
-        base_y: i32,
+        (center, base_y): (Option<&Chunk>, i32),
     ) {
         for y in ys.0..ys.0 + ys.1 as i32 {
             let wy = base_y + y;
             let row = pi(x0, y, z0);
             let blocks = &mut self.blocks[row..][..(rows - 1) * P + W];
             let light = &mut self.light[row..][..(rows - 1) * P + W];
-            match source {
-                Source::Section(section) => {
-                    let at = crate::chunk::index(x0, wy, z0);
-                    match own {
-                        Some(own) => {
-                            let own = own[at..][..256].as_chunks::<16>().0;
-                            for (row, own) in blocks.chunks_mut(P).zip(own) {
-                                row[..W].copy_from_slice(&own[..W]);
-                            }
-                        }
-                        None => section.blocks.get_rows::<W>(at, rows, blocks, P),
-                    }
-                    section.light.copy_rows::<W>(at, rows, light, P);
+            let at = crate::chunk::index(x0, wy, z0);
+            let Source::Section(section) = source else {
+                let runs = blocks.chunks_mut(P).zip(light.chunks_mut(P));
+                for (z, (blocks, light)) in (z0..).zip(runs) {
+                    let edge = (center, wy, z);
+                    fill_run(
+                        &mut blocks[..W],
+                        &mut light[..W],
+                        source,
+                        None,
+                        at,
+                        x0,
+                        edge,
+                    );
                 }
-                Source::Outside(v) => {
-                    for row in blocks.chunks_mut(P) {
-                        row[..W].fill(0);
-                    }
-                    for row in light.chunks_mut(P) {
-                        row[..W].fill(*v);
-                    }
-                }
-                // A neighbour not loaded continues this chunk's edge column. As lit
-                // air, the outermost chunks' water drew a wall toward it (fluids show
-                // both sides), a light sheet in the water where far terrain carries
-                // on. Vanilla draws no chunk without its neighbours.
-                Source::Missing(Some(c)) => {
-                    let rows = blocks.chunks_mut(P).zip(light.chunks_mut(P));
-                    for (z, (blocks, light)) in (z0..).zip(rows) {
-                        let ez = z.clamp(0, 15);
-                        let cells = blocks[..W].iter_mut().zip(&mut light[..W]);
-                        for (x, (block, light)) in (x0..).zip(cells) {
-                            let ex = x.clamp(0, 15);
-                            *block = c.get(ex, wy, ez);
-                            *light = c.light(ex, wy, ez);
-                        }
+                continue;
+            };
+            match own {
+                Some(own) => {
+                    let own = own[at..][..256].as_chunks::<16>().0;
+                    for (row, own) in blocks.chunks_mut(P).zip(own) {
+                        row[..W].copy_from_slice(&own[..W]);
                     }
                 }
-                Source::Missing(None) => {
-                    for row in blocks.chunks_mut(P) {
-                        row[..W].fill(0);
-                    }
-                    for row in light.chunks_mut(P) {
-                        row[..W].fill(0xF0);
-                    }
-                }
+                None => section.blocks.get_rows::<W>(at, rows, blocks, P),
             }
+            section.light.copy_rows::<W>(at, rows, light, P);
         }
     }
 }
@@ -2538,11 +2518,55 @@ impl Padded {
 const SPANS: [(i32, usize); 3] = [(-B, B as usize), (0, 16), (16, B as usize)];
 /// Where the cells of one chunk column at one height come from (`Padded::fill`).
 enum Source<'a> {
-    /// A neighbour not loaded; the centre chunk.
-    Missing(Option<&'a Chunk>),
+    /// A neighbour not loaded.
+    Missing,
     /// Above or below the column's sections: air with this light.
     Outside(u8),
     Section(&'a crate::chunk::Section),
+}
+/// Fills one run of a padded row, `blocks.len()` cells from x = `x0`, starting
+/// at section index `at`; `own` is the centre section's row, already unpacked.
+#[inline(always)]
+fn fill_run(
+    blocks: &mut [u32],
+    light: &mut [u8],
+    source: &Source,
+    own: Option<&[u32]>,
+    at: usize,
+    x0: i32,
+    (center, wy, z): (Option<&Chunk>, i32, i32),
+) {
+    match source {
+        Source::Section(section) => {
+            match own {
+                Some(own) => blocks.copy_from_slice(own),
+                None => section.blocks.get_run(at, blocks),
+            }
+            section.light.copy_run(at, light);
+        }
+        Source::Outside(v) => {
+            blocks.fill(0);
+            light.fill(*v);
+        }
+        // A neighbour not loaded continues this chunk's edge column. As lit
+        // air, the outermost chunks' water drew a wall toward it (fluids show
+        // both sides), a light sheet in the water where far terrain carries
+        // on. Vanilla draws no chunk without its neighbours.
+        Source::Missing => match center {
+            Some(c) => {
+                let ez = z.clamp(0, 15);
+                for (k, (block, light)) in blocks.iter_mut().zip(light.iter_mut()).enumerate() {
+                    let ex = (x0 + k as i32).clamp(0, 15);
+                    *block = c.get(ex, wy, ez);
+                    *light = c.light(ex, wy, ez);
+                }
+            }
+            None => {
+                blocks.fill(0);
+                light.fill(0xF0);
+            }
+        },
+    }
 }
 // Direction order is the same as Direction::ALL; all values are evaluated at compile time.
 const DIRECTIONS: [(Direction, [i32; 3], u8); 6] = [
