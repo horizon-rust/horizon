@@ -15,15 +15,14 @@ must match vanilla's (the oracle) line for line, and vanilla's two-charge TNT mu
 """
 import re
 import sys
-import time
 
 try:
     from . import test_locator_bar_parity as locator
-    from .frozen_server_steps import step
+    from .frozen_server_steps import step, wait_for_chunk_border
     from .test_dedicated_server_parity import Server, game_time
 except ImportError:
     import test_locator_bar_parity as locator
-    from frozen_server_steps import step
+    from frozen_server_steps import step, wait_for_chunk_border
     from test_dedicated_server_parity import Server, game_time
 
 NAME = 'wind-bursts-all-push-parity'
@@ -53,7 +52,7 @@ def run(label, command, world, build):
         server.console(FORCELOAD)
         server.console('say READY')
         server.wait_for(r'READY', timeout=120)
-        time.sleep(3)
+        wait_for_chunk_border(server, ticking=(160, 0), neighbor=(176, 0))
         for command_line in BLOCKS:
             server.console(command_line)
         game_time(server, timeout=120)  # Drain the console queue while frozen.
