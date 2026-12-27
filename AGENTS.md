@@ -44,7 +44,7 @@ Crates, file map, `Game` layout, and server-thread details: [docs/architecture.m
 - Put new `#[ignore = "daily"]` tests in a focused `tools/ci/ignored-tests/<area>.txt`, not the giant shared lists.
 - Avoid pinning implementation details; speed up slow tests without dropping cases or weakening coverage.
 - In review, ask for a test only to catch a real regression, and flag tests breaking these rules.
-- Never delete parity harnesses or tests that pin vanilla behavior.
+- Parity harnesses are the spec. Merge or retire one only when another harness compares the same vanilla behavior, or Horizon no longer has that behavior. Prove it: break the behavior on purpose and show the remaining harness fails. Never remove one for being slow, flaky or failing; fix it.
 
 ## Build and test
 
