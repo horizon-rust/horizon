@@ -64,7 +64,7 @@ class SecureChatPair(unittest.TestCase):
             directory = Path(tmp) / 'server'
             directory.mkdir()
             server = Server([sys.executable, '-c', 'input(); raise SystemExit(23)'], directory, 'chat')
-            with self.assertRaisesRegex(AssertionError, r'chat.log: server shutdown failed .*23'):
+            with server.process, self.assertRaisesRegex(AssertionError, r'chat.log: server shutdown failed .*23'):
                 stop_server(server)
 
     def test_status_rejects_truncated_packet(self):
