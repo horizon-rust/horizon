@@ -2157,7 +2157,7 @@ where
             return id;
         }
         let id = self.noise_biomes(&[quart])[0];
-        if self.worker.structure_biomes.len() >= 1 << 16 {
+        if self.worker.structure_biomes.len() >= 1 << 13 {
             self.worker.structure_biomes.clear();
         }
         self.worker.structure_biomes.insert(quart, id);

@@ -3051,6 +3051,42 @@ fn region_files_kept_open_stay_under_vanillas_cache_size() {
 }
 
 #[test]
+fn pregen_closes_the_region_files_it_is_past() {
+    let dir = std::env::temp_dir().join(format!("horizon-save-past-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let save = super::SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
+    let entity = |z: i32| Tag::compound([("z", Tag::Int(z))]);
+    save.save_entities_later((0..4).map(|r| ((0, r * 32), vec![entity(r)])).collect())
+        .unwrap();
+    save.flush().unwrap();
+    let open = || {
+        let cache = save.entity_regions.lock().unwrap();
+        let mut open: Vec<_> = (0..4)
+            .filter(|&z| cache.regions.contains_key(&(0, z)))
+            .collect();
+        open.sort_unstable();
+        open
+    };
+    // The sweep is past the first three regions, in a strip that ends inside them.
+    let past = |x: i32, z: i32| z < 96 && x < 5;
+    let held = save.entity_regions.lock().unwrap().regions[&(0, 1)]
+        .0
+        .clone();
+    save.close_unused_regions(&past);
+    assert_eq!(open(), [0, 1, 2, 3], "all were used since the level opened");
+    assert_eq!(save.load_entities(0, 64), vec![entity(2)]);
+    save.close_unused_regions(&past);
+    assert_eq!(open(), [1, 2, 3], "one is held and one was just read");
+    drop(held);
+    save.close_unused_regions(&past);
+    assert_eq!(open(), [3], "the sweep is not past the last");
+    for r in 0..4 {
+        assert_eq!(save.load_entities(0, r * 32), vec![entity(r)]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_late_border_proto_cannot_replace_a_finished_chunk_until_deleted() {
     let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES").map(PathBuf::from) else {
         return;
