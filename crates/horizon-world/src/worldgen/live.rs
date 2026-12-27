@@ -148,16 +148,28 @@ impl LiveFeatures {
         }
         // Configured-feature tag membership (feature_tags names configured features),
         // merging vanilla and data pack layers with replace/nested-tag semantics.
-        let bone_meal_tag: BTreeSet<String> = feature_tags
+        let mut configured_tags = feature_tags
             .build(|name, _| {
                 resources
                     .features
                     .contains_key(name)
                     .then(|| name.to_owned())
             })
-            .map_err(|e| resource(format!("feature tags: {e:?}")))?
+            .map_err(|e| resource(format!("feature tags: {e:?}")))?;
+        const BONE_MEAL: &str = "minecraft:can_spawn_from_bone_meal";
+        if let Some(missing) = configured_tags.missing.get(BONE_MEAL) {
+            let missing: Vec<_> = missing
+                .iter()
+                .map(|entry| format!("{} ({})", entry.entry.display(), entry.source))
+                .collect();
+            log::error!(
+                "Couldn't load tag {BONE_MEAL} as it is missing following references: {}",
+                missing.join(", ")
+            );
+        }
+        let bone_meal_tag: BTreeSet<String> = configured_tags
             .tags
-            .remove("minecraft:can_spawn_from_bone_meal")
+            .remove(BONE_MEAL)
             .unwrap_or_default()
             .into_iter()
             .collect();

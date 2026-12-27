@@ -24,7 +24,9 @@ impl FeatureResources {
             definitions.apply_json(name, "vanilla", json)?;
         }
         for (name, pack, json) in &self.feature_tag_layers {
-            definitions.apply_json(name, pack, json)?;
+            // A file that does not decode still leaves its tag there, empty, for the tags naming
+            // it, as in `build_tags`; the load has already warned about it.
+            let _ = definitions.apply_json(name, pack, json);
         }
         Ok(definitions)
     }
@@ -436,20 +438,10 @@ impl GeneratorData {
             (Some(features), Some(placed)) => {
                 let mut feature_tag_layers = Vec::new();
                 for (id, pack, json) in ov.tags("feature_tags") {
-                    // Validate each pack layer up front, skipping malformed files into `warnings`
-                    // just like `build_tags` does for the other worldgen tag bundles.
-                    let mut check = TagDefinitions::default();
-                    match check.apply_json(id, pack, json) {
-                        Ok(()) => {
-                            feature_tag_layers.push((
-                                id.to_owned(),
-                                pack.to_owned(),
-                                json.to_owned(),
-                            ));
-                        }
-                        Err(e) => warnings
-                            .push(format!("feature_tags: pack {pack} tag {id} skipped: {e}")),
+                    if let Err(e) = TagDefinitions::default().apply_json(id, pack, json) {
+                        warnings.push(format!("feature_tags: pack {pack} tag {id} skipped: {e}"));
                     }
+                    feature_tag_layers.push((id.to_owned(), pack.to_owned(), json.to_owned()));
                 }
                 Some(FeatureResources {
                     features,

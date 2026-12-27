@@ -8017,6 +8017,29 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(replaced.bone_meal_features(plains), &["pack:extra_flower"]);
+        drop(replaced);
+
+        // A file the codec rejects changes no entries, but its tag exists, empty, for the tags
+        // that name it.
+        let data = Arc::get_mut(&mut fixture.data).unwrap();
+        let layers = &mut data.feature_resources.as_mut().unwrap().feature_tag_layers;
+        for (tag, json) in [
+            ("demo:bad", r#"{"values":[false]}"#),
+            (
+                "minecraft:can_spawn_from_bone_meal",
+                r##"{"values":["#demo:bad"]}"##,
+            ),
+            (
+                "minecraft:can_spawn_from_bone_meal",
+                r#"{"replace":true,"values":[false]}"#,
+            ),
+        ] {
+            layers.push((tag.into(), "file/rejected".into(), json.into()));
+        }
+        let rejected = super::super::live::LiveFeatures::new(&fixture.data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rejected.bone_meal_features(plains), &["pack:extra_flower"]);
     }
 
     #[test]
