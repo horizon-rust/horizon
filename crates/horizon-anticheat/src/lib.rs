@@ -680,6 +680,8 @@ pub struct Player {
     pub packets: packets::Packets,
     /// Blatant's shadow score.
     pub shadow: shadow::Shadow,
+    /// The server tick a glide's turn was last logged: it isn't again for a while.
+    pub glide_logged: Option<u64>,
 }
 
 impl Default for Player {
@@ -699,6 +701,7 @@ impl Default for Player {
             attacks: combat::Attacks::default(),
             packets: packets::Packets::default(),
             shadow: shadow::Shadow::default(),
+            glide_logged: None,
             history: HistoryRing::default(),
             target_history: combat::TargetHistory::default(),
             rotation: rotation::RotationTracker::default(),

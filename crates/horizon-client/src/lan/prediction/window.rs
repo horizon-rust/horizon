@@ -1299,7 +1299,8 @@ pub struct Again {
     pub now_turned: Turned,
     pub live_played: Vec<Played>,
     pub now_played: Vec<Played>,
-    /// Whether the game excused it live, and whether it does now (from what it read live).
+    /// Whether it counted against no one (excused, or a glide's), live and now (from what the
+    /// game read live).
     pub live_excused: bool,
     pub now_excused: bool,
     /// Its excuse's lists were cut: the surroundings' verdict now is the one given live.
@@ -1421,19 +1422,21 @@ pub fn play(
         let now_played = replay.as_deref().map_or(Vec::new(), |r| {
             r.ticks.iter().rev().take(n).rev().copied().collect()
         });
-        let live_excused = step.excuse.as_ref().is_some_and(|e| e.excused);
-        let mut now_excused = false;
-        // As the game does with a turn it excuses, or with a glide's.
-        if let (Some(over), Some(e), Some(replay)) = (&now, &step.excuse, replay.as_deref_mut()) {
-            let glide = excuse::glides(over, e.fall_flying, replay.ticks.iter());
-            let around = || verdict.surroundings(e);
-            let riptide_glide = glide && e.riptide > 0;
-            now_excused = excuse::excuses(over, e.loading, e.firework, riptide_glide, around);
-            if now_excused {
-                replay.excuse();
-            } else if glide {
-                replay.settle();
+        // A glide's turn counts against no one, as an excused one ([`excuse::Judged`]).
+        let live_excused = step
+            .excuse
+            .as_ref()
+            .is_some_and(|e| e.excused || e.fall_flying && step.over.is_some());
+        let now_excused = match (&now, &step.excuse) {
+            (Some(over), Some(e)) => {
+                let around = || verdict.surroundings(e);
+                e.fall_flying || excuse::excuses(over, e.loading, e.firework, false, around)
             }
+            _ => false,
+        };
+        // As the game does.
+        if now_excused && let Some(replay) = replay.as_deref_mut() {
+            replay.excuse();
         }
         again.push(Again {
             tick: step.tick,

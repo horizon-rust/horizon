@@ -41,7 +41,8 @@ def incidents(paths, gap, counts, since, split, until):
                 ping = "pings unanswered" in detail
                 if detail.startswith("gliding, would fail "):
                     # Glides are only logged, and not ranked: they are counted apart.
-                    if split <= datetime.fromisoformat(stamp) < until:
+                    if split <= datetime.fromisoformat(stamp) < until and line not in seen:
+                        seen.add(line)
                         counts["glide lines"] += 1
                     continue
                 if not ping and not detail.startswith("failed prediction "):

@@ -147,9 +147,12 @@ Turning the export off leaves its files: delete them by hand.
 
 ## Elytra glides
 
-The movement replay plays plain glides, so `prediction` and `blatant` judge them, but only into the log: a glide's turn
-that lands off writes `<name> gliding, would fail <check>: ...; log only` and, with the recorder on, opens a window. It
-raises no level, case, alert or shadow score and never restricts, sends back or kicks, whatever the check's mode.
+The movement replay plays plain glides, so `prediction` and `blatant` judge them, but only into the log: while the
+server has the player gliding (or just landed), a turn that lands off writes `<name> gliding, would fail <check>: ...;
+log only`, at most once in two seconds a player. It raises no level, case, alert or shadow score and never restricts,
+sends back or kicks, whatever the check's mode, and the turns after it are judged as after an excused one. A player in
+a grace window writes nothing. With the recorder on, the flag is `glide_prediction` or `glide_blatant` in the player's
+window; with `alerts_only = true` it opens no window, and is kept only in one already open.
 `tools/anticheat_review.py` counts these lines apart. Excused, as other turns are: a firework attached to the player
 (and, in a glide, for a short while after, until the client can have heard it ended) and a riptide in a glide.
 

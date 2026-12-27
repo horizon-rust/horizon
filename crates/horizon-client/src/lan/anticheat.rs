@@ -34,6 +34,8 @@ const LAG_MSPT_THRESHOLD_MS: f64 = 40.0;
 const MSPT_WINDOW: usize = 20;
 /// Bounded capacity for the async flag-log channel.
 const LOG_CHANNEL_CAP: usize = 4096;
+/// The server ticks between one player's glide lines.
+const GLIDE_LOG_GAP: u64 = 40;
 
 /// Whether a flag may issue a teleport setback to the player.
 enum Setback {
@@ -1943,11 +1945,12 @@ impl Hub {
         events
     }
 
-    /// A glide's turn that landed off ([`excuse::glides`]): a log line and the recorder's window,
-    /// whatever the checks' modes. No violation level, case, alert, shadow score, restriction,
-    /// setback or kick.
+    /// A glide's turn that landed off ([`Judged::Glide`]): a log line and a flag in the
+    /// recorder's window (`glide_prediction`, `glide_blatant`), whatever the checks' modes, at
+    /// most once in [`GLIDE_LOG_GAP`]. No violation level, case, alert, shadow score,
+    /// restriction, setback or kick.
     ///
-    /// [`excuse::glides`]: super::prediction::excuse::glides
+    /// [`Judged::Glide`]: super::prediction::excuse::Judged::Glide
     pub fn anticheat_glide(
         &mut self,
         conn: u32,
@@ -1962,12 +1965,32 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref_mut() else {
             return;
         };
+        if !self.guests[i].left_reason.is_empty()
+            || self.guests[i]
+                .anticheat
+                .glide_logged
+                .is_some_and(|at| tick.saturating_sub(at) < GLIDE_LOG_GAP)
+        {
+            return;
+        }
+        let now = ac.now_ms(tick);
         let failed = [
-            (Check::Blatant, over.gross, over.gross as f32),
-            (Check::Prediction, over.ticks, over.weight),
+            (
+                Check::Blatant,
+                "glide_blatant",
+                over.gross,
+                over.gross as f32,
+            ),
+            (
+                Check::Prediction,
+                "glide_prediction",
+                over.ticks,
+                over.weight,
+            ),
         ];
-        for (check, ticks, weight) in failed {
-            if ticks == 0 || !ac.config.runs(check) {
+        for (check, flag, ticks, weight) in failed {
+            let grace = &self.guests[i].anticheat.grace;
+            if ticks == 0 || !ac.config.runs(check) || grace.active_for(check, now).is_some() {
                 continue;
             }
             let detail = if check == Check::Blatant {
@@ -1983,8 +2006,10 @@ impl Hub {
                 client_context(guest)
             ));
             if let Some(recorder) = ac.recorder.as_deref_mut() {
-                recorder.flag(conn, check.name(), weight, 0.0, false, false, tick, false);
+                recorder.flag(conn, flag, weight, 0.0, false, false, tick, false);
             }
+            self.guests
+                .update(i, |g| g.anticheat.glide_logged = Some(tick));
         }
     }
 

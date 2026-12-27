@@ -27,8 +27,10 @@ class ReviewTests(unittest.TestCase):
             lines.append(flag(19, second, "fork", "+0.100").rstrip() + " brand=x version=y build=z\n")
             lines.append(flag(19, second, "peer0", "+0.100"))
             # A glide's line (only logged) is counted apart and ranks no one.
-            lines.append(flag(19, second, "glider", "+0.100").replace("failed prediction (VL 5.0)",
-                                                                      "gliding, would fail prediction"))
+            glide = flag(19, second, "glider", "+0.100").replace("failed prediction (VL 5.0)",
+                                                                  "gliding, would fail prediction")
+            # Twice, as overlapping logs hold it.
+            lines += [glide, glide]
         with TemporaryDirectory() as folder:
             path = Path(folder) / "log"
             path.write_text("".join(lines))

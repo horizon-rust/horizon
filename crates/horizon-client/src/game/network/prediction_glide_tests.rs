@@ -135,10 +135,8 @@ fn heard(i: usize, bursts: bool) -> bool {
 /// the walk after it, into water, into lava, into a wall, and with the elytra taken off on the way.
 /// None leaves a line of any check in the log, though every check restricts from its first flag.
 #[test]
+#[ignore = "daily"]
 fn an_honest_glide_is_not_flagged() {
-    if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
-        return;
-    }
     let mut flagged = Vec::new();
     for (lag, bursts) in [(0, false), (4, false), (15, false), (3, true)] {
         let flight = || Flight {
@@ -189,10 +187,8 @@ fn an_honest_glide_is_not_flagged() {
 /// Honest rocket boosts: the client flies on with a rocket the server has already ended for as
 /// long as its latency, longer than the rocket lasts at the worst.
 #[test]
+#[ignore = "daily"]
 fn an_honest_boosted_glide_is_not_flagged() {
-    if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
-        return;
-    }
     let mut flagged = Vec::new();
     for (lag, bursts) in [(0, false), (6, false), (20, false), (50, false), (3, true)] {
         let flight = Flight {
@@ -227,10 +223,8 @@ fn an_honest_boosted_glide_is_not_flagged() {
 /// Speed a glide doesn't give is logged, under lag too, and nothing else happens though every
 /// check restricts from its first flag: no level, no setback.
 #[test]
+#[ignore = "daily"]
 fn a_glide_the_replay_does_not_give_is_logged_only() {
-    if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
-        return;
-    }
     for lag in [0, 8] {
         let flight = Flight {
             ticks: 120,
@@ -247,8 +241,34 @@ fn a_glide_the_replay_does_not_give_is_logged_only() {
             .iter()
             .filter(|l| l.contains(" gliding, would fail prediction: "))
             .count();
-        assert!(glide >= 3, "lag {lag}: {:#?}", flown.lines);
-        assert_eq!(glide, flown.lines.len(), "lag {lag}: {:#?}", flown.lines);
+        assert!(glide >= 2, "lag {lag}: {:#?}", flown.lines);
+        let glides = flown
+            .lines
+            .iter()
+            .all(|l| l.contains(" gliding, would fail "));
+        assert!(glides, "lag {lag}: {:#?}", flown.lines);
         assert_eq!((flown.levels, flown.teleports), (0, 0), "lag {lag}");
     }
+}
+
+/// One push the replay doesn't have is one line of each check: the replay takes the client's
+/// speed, and doesn't write the same push again on the turns after it.
+#[test]
+#[ignore = "daily"]
+fn one_push_in_a_glide_is_one_line() {
+    let flight = Flight {
+        ticks: 120,
+        lag: 0,
+        strict: true,
+    };
+    let flown = fly(sky, flight, None, |i| {
+        let lie = (i == 30).then_some(Lie::Launch(46, [0.0, 0.6, 0.0]));
+        (FORWARD, circling(i), 0.0, None, lie, true)
+    });
+    let lines = |check: &str| {
+        let line = format!(" gliding, would fail {check}: ");
+        flown.lines.iter().filter(|l| l.contains(&line)).count()
+    };
+    assert_eq!(lines("prediction"), 1, "{:#?}", flown.lines);
+    assert!(lines("blatant") <= 1, "{:#?}", flown.lines);
 }

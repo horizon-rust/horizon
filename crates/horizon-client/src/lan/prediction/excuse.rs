@@ -4,7 +4,7 @@
 //! read ([`Excuse`]), so a later build's rules run again on it.
 
 use super::window::Excuse;
-use super::{AGREED, Over, Played, near, slack};
+use super::{Over, near, slack};
 use crate::fast_hash::FxHashSet;
 use crate::lan::entity::EntityState;
 use crate::lan::guest::Guest;
@@ -69,7 +69,7 @@ pub fn surroundings(s: &impl Surroundings) -> bool {
 /// doesn't move: the server stopped waiting for it after 60 ticks, and the replay falls or drifts
 /// where it stands; its first move counts as any other), a firework attached to it, a riptide in a
 /// glide (the replay doesn't play that launch), or its `surroundings`, asked only when the rest
-/// don't. A glide alone excuses nothing: see [`glides`].
+/// don't. A glide alone excuses nothing here: it is [`Judged::Glide`].
 pub fn excuses(
     over: &Over,
     loading: bool,
@@ -78,25 +78,6 @@ pub fn excuses(
     surroundings: impl FnOnce() -> bool,
 ) -> bool {
     (loading && !over.moved) || firework || riptide_glide || surroundings()
-}
-
-/// Whether a turn that made `over` is a glide's: the server counts it as gliding (`server`, see
-/// [`gliding`]), its worst tick glided, or one of the replay's last ticks (`played`, oldest first)
-/// did with no move agreeing exactly since. A glide's turn that isn't excused is only logged: it
-/// raises no level, restricts nothing and sends no one back.
-pub fn glides<'a>(
-    over: &Over,
-    server: bool,
-    played: impl DoubleEndedIterator<Item = &'a Played>,
-) -> bool {
-    let glided = |p: &Played| p.state & Played::GLIDING != 0;
-    server
-        || over.at_worst.as_ref().is_some_and(glided)
-        || over.gross_worst.as_ref().is_some_and(glided)
-        || played
-            .rev()
-            .take_while(|p| glided(p) || p.offset > AGREED)
-            .any(glided)
 }
 
 /// Whether guest `g` glides as the excuse counts it: the server's flag, or the window after a
@@ -111,7 +92,7 @@ fn gliding(g: &Guest) -> bool {
 pub enum Judged {
     /// Counts nothing.
     Excused,
-    /// A glide's ([`glides`]): logged, and nothing else.
+    /// A glide's and nothing more: excused as to the checks, and logged.
     Glide,
     #[default]
     Counted,
@@ -136,10 +117,7 @@ pub fn judge<'a>(
     record: bool,
 ) -> (Judged, Option<Excuse<&'a str>>) {
     let g = live.g;
-    let glide = over.is_some_and(|o| {
-        let played = g.replay.as_deref().into_iter().flat_map(|r| &r.ticks);
-        glides(o, gliding(g), played)
-    });
+    let glide = over.is_some() && gliding(g);
     let firework = firework.attached || firework.lately && glide;
     let riptide_glide = glide && live.riptide() > 0;
     let judged = |excused: bool| match (excused, glide) {

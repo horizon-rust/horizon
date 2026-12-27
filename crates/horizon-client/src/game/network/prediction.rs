@@ -114,6 +114,15 @@ impl Game<'_> {
         if !host.hub.recording() {
             return;
         }
+        // Every turn, clean ones and ones over budget too: a rocket the client hasn't heard of
+        // yet moves nothing off, and may be gone when the ticks it boosted are judged.
+        let attached = self
+            .rockets
+            .iter()
+            .any(|r| r.attached && r.guest == Some(conn));
+        if attached {
+            host.play.entry(conn).or_default().boosted = Some(host.hub.ticks);
+        }
         if !host.hub.anticheat_has_budget() {
             host.hub.anticheat_note_budget_skip();
             return;
@@ -281,21 +290,12 @@ impl Game<'_> {
             .as_deref()
             .and_then(|ac| ac.recorder.as_deref())
             .is_some_and(Recorder::recording);
-        // Every turn, clean ones too: a rocket the client hasn't heard of yet moves nothing off.
-        let attached = self
-            .rockets
-            .iter()
-            .any(|r| r.attached && r.guest == Some(conn));
         let play = host.play.entry(conn).or_default();
-        if attached {
-            play.boosted = Some(tick);
-        }
         // What the client had answered at the turn before: the ticks judged now, late ones too,
         // had seen at least that.
         let answered = std::mem::replace(
             &mut play.answered,
-            host
-                .hub
+            host.hub
                 .guest(conn)
                 .and_then(|g| g.record.as_deref())
                 .and_then(Record::seen),
@@ -340,12 +340,15 @@ impl Game<'_> {
             return;
         };
         host.hub.anticheat_record_replay_ticks(over.ticks.max(1));
-        if judged == Judged::Excused {
+        // A glide's turn too: what follows it is judged as if it had been excused.
+        if judged != Judged::Counted {
             let _ = host.hub.update_guest(conn, |g| {
                 if let Some(replay) = g.replay.as_deref_mut() {
                     replay.excuse();
                 }
             });
+        }
+        if judged == Judged::Excused {
             return;
         }
         let g = host.hub.guest(conn).expect("found above");
@@ -372,11 +375,6 @@ impl Game<'_> {
         }
         .unwrap_or_else(|| "none".to_owned());
         if judged == Judged::Glide {
-            let _ = host.hub.update_guest(conn, |g| {
-                if let Some(replay) = g.replay.as_deref_mut() {
-                    replay.settle();
-                }
-            });
             host.hub.anticheat_glide(conn, &over, dim, &using);
             return;
         }
@@ -792,18 +790,33 @@ mod tests {
     /// so does a riptide in a glide.
     #[test]
     fn a_glide_alone_is_logged_not_excused() {
-        use horizon_client::lan::prediction::Over;
         use horizon_client::lan::prediction::excuse::{Firework, Judged, Live, judge};
         use horizon_client::lan::prediction::launch::Told;
+        use horizon_client::lan::prediction::{Over, Played};
         use horizon_client::world::World;
         let world = World::new(horizon_world::registry::BlockStateId(0), 0);
         let mut g = guest(1, [0.5, 64.0, 0.5]);
         g.sent_chunks
             .extend((-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))));
+        // The replay glided, which alone makes no glide of a turn.
+        let glided = Played {
+            offset: 1.0,
+            candidate: 0,
+            ground: false,
+            off: [0.0, 1.0, 0.0],
+            moved: 1.0,
+            client: [0.0, 1.0, 0.0],
+            state: Played::GLIDING,
+            input: 0,
+            at: [0.5, 65.0, 0.5],
+            velocity: [0.0; 3],
+        };
         let over = Over {
             ticks: 1,
             worst: 1.0,
+            at_worst: Some(glided),
             moved: true,
+            gross: 1,
             ..Over::default()
         };
         let judged = |g: &Guest, attached, lately| {

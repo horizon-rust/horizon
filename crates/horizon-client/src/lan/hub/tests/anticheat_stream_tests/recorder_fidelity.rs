@@ -115,18 +115,15 @@ fn turn(bench: &mut Bench) -> Option<Over> {
         r.excuse(conn, tick, &seen);
     }
     if let Some(over) = over {
-        if judged == excuse::Judged::Excused {
+        if judged != excuse::Judged::Counted {
             bench
                 .hub
                 .guests
                 .update(0, |g| g.replay.as_deref_mut().unwrap().excuse());
-        } else if judged == excuse::Judged::Glide {
-            bench
-                .hub
-                .guests
-                .update(0, |g| g.replay.as_deref_mut().unwrap().settle());
+        }
+        if judged == excuse::Judged::Glide {
             bench.hub.anticheat_glide(conn, &over, LEVEL.get(), "none");
-        } else {
+        } else if judged == excuse::Judged::Counted {
             let replay = bench.hub.guests[0].replay.as_deref().unwrap();
             let (agreed, boundary) = (replay.agreed(), replay.blatant_boundary());
             let _ =
