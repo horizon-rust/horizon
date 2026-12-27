@@ -34,13 +34,13 @@ import time
 
 try:
     from . import fast_bins, file_lock, lab, test_rust_parity as base
-    from .test_dedicated_server_parity import Server, free_port, wait_ticks
+    from .test_dedicated_server_parity import Server, free_port, game_time, wait_ticks
 except ImportError:
     import fast_bins
     import file_lock
     import lab
     import test_rust_parity as base
-    from test_dedicated_server_parity import Server, free_port, wait_ticks
+    from test_dedicated_server_parity import Server, free_port, game_time, wait_ticks
 
 NAME = 'locator-bar-parity'
 PROPERTIES = {
@@ -293,6 +293,30 @@ class Client:
         server.wait_for(rf'{name} joined the game', timeout=120)
         self.wait(server, [name], 2)
 
+    def act(self, server, joined, action):
+        self.tell(action)
+        verb, *rest = action.split()
+        if verb == 'join':
+            self.wait_join(server, rest[0])
+            joined.append(rest[0])
+        elif verb == 'quit':
+            joined.remove(rest[0])
+
+    def frozen_step(self, server, names, before, ticks):
+        """Run exactly ticks after the actions. Stay frozen for the next step's reads."""
+        self.sync(names)
+        if game_time(server) != before:
+            raise AssertionError(f'{server.log_path.name}: clock advanced during frozen actions at {before}')
+        server.console(f'tick step {ticks}')
+        target = before + ticks
+        deadline = time.monotonic() + 60
+        while (now := game_time(server, max(1, deadline - time.monotonic()))) != target:
+            if now > target or time.monotonic() >= deadline:
+                raise AssertionError(f'{server.log_path.name}: expected tick {target}, got {now}')
+            time.sleep(0.01)
+        self.sync(names)
+        return target
+
     def dump(self, timeout):
         """Has the client write its transcript so far, within `timeout` s."""
         if self.output is None:
@@ -398,13 +422,7 @@ def run_side(label, server_command, client_command, build, world):
                     for command in console:
                         server.console(command)
                     for action in actions:
-                        client.tell(action)
-                        verb, *rest = action.split()
-                        if verb == 'join':
-                            client.wait_join(server, rest[0])
-                            joined.append(rest[0])
-                        elif verb == 'quit':
-                            joined.remove(rest[0])
+                        client.act(server, joined, action)
                     client.wait(server, joined, STEP_TICKS)
                 client.end()
             finally:
@@ -447,10 +465,11 @@ def sides(name, binary=None):
 VANILLA_ATTEMPTS = 5
 
 
-def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, *, fast=False):
+def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, *, fast=False, exact_steps=()):
     """A harness of one player, Alice: on each server she joins, then runs `script`, a list of (step, client
     actions) that each last `step_seconds` at the default 20 ticks a second. With fast=True, scripts independent of wall
     time share the flat template and run those same ticks at 80 ticks a second.
+    Consecutive `exact_steps` run frozen with exactly that many ticks between actions.
     The lines `shown(transcript)` keeps must match vanilla's exactly, and
     `check(vanilla's shown lines, vanilla's transcript)` returns why vanilla's run is no proof (the script did
     not run), or None. `facts(server)`, if given, gathers diagnostics from the console while Alice is still there,
@@ -486,12 +505,25 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
                     for line in ['players on', 'state on', 'step joins', 'join Alice']:
                         session.tell(line)
                     server.wait_for(r'Alice joined the game', timeout=120)
-                    session.wait(server, ['Alice'], ticks, rate=rate)
+                    joined = ['Alice']
+                    session.wait(server, joined, ticks, rate=rate)
+                    frozen_at = None
                     for step, actions in script:
+                        if step in exact_steps and frozen_at is None:
+                            server.console('tick freeze')
+                            frozen_at = game_time(server)
+                        elif step not in exact_steps and frozen_at is not None:
+                            server.console('tick unfreeze')
+                            frozen_at = None
                         session.tell(f'step {step}')
                         for action in actions:
-                            session.tell(action)
-                        session.wait(server, ['Alice'], ticks, rate=rate)
+                            session.act(server, joined, action)
+                        if frozen_at is None:
+                            session.wait(server, joined, ticks, rate=rate)
+                        else:
+                            frozen_at = session.frozen_step(server, joined, frozen_at, ticks)
+                    if frozen_at is not None:
+                        server.console('tick unfreeze')
                     if facts:
                         # What is compared is this snapshot, taken before the diagnostics: they can't change it.
                         try:

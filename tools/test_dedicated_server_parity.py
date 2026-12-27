@@ -235,8 +235,8 @@ def wait_ticks(server, count, timeout=300, *, rate=None):
     while (now := game_time(server, max(1.0, deadline - time.time()))) < until:
         if time.time() > deadline:
             raise AssertionError(f'{server.log_path.name}: the game clock did not advance {count} ticks in {timeout} s')
-        # A full poll interval is 16 ticks at 80 TPS, longer than the 12-tick
-        # rocket pulse step. Use the rate only to schedule the next clock query.
+        # A full poll interval is 16 ticks at 80 TPS, longer than some steps.
+        # Use the rate only to schedule the next clock query.
         time.sleep(min(0.2, (until - now) / rate) if rate else 0.2)
 
 
