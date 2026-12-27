@@ -34,6 +34,9 @@ pub(super) fn equipment_inventory_tick(
     dim: &str,
     equipment: &mut Equipment,
 ) {
+    if equipment.is_empty() {
+        return;
+    }
     for slot in 0..horizon_items::equipment::SLOT_NAMES.len() {
         if let Some(stack) = &mut equipment[slot] {
             compass_inventory_tick(world, facts, dim, stack);

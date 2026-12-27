@@ -1814,13 +1814,13 @@ fn provenance_holder(
     frames: &mut horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>,
 ) {
     if let Some(stand) = stands.iter_mut().find(|stand| stand.id == id) {
-        for (slot, stack) in stand.equipment.iter_mut().enumerate() {
+        for slot in 0..horizon_items::equipment::SLOT_NAMES.len() {
             view.slot(
                 Location::Entity {
                     uuid,
                     slot: slot as u16,
                 },
-                stack,
+                &mut stand.equipment[slot],
             );
         }
     }
