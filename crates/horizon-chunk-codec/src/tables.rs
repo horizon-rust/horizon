@@ -256,8 +256,9 @@ impl BlockRemap {
             + size_of_val(&*self.blocks)
             + size_of_val(&*source.names)
             + size_of_val(&*source.starts)
-            + size_of_val(&*source.properties)
-            + size_of_val(&*source.block_names)
+            // These two grew as they were read: their spare room counts too.
+            + source.properties.capacity() * size_of::<(u32, u32)>()
+            + source.block_names.capacity() * size_of::<u32>()
             + strings_bytes(&source.strings)
     }
 
