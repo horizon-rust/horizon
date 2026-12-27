@@ -584,29 +584,40 @@ mod tests {
         }
     }
 
+    fn set_attachment(game: &mut Game<'_>) {
+        use horizon_core::nbt::{Compound, Tag};
+        game.world.attachments = horizon_mod_runtime::attachments::Attachments::from_nbt(
+            Compound::from_iter([("example:count".into(), Tag::Int(7))]),
+        );
+    }
+
+    fn block_attachment_write(game: &mut Game<'_>) -> PathBuf {
+        set_attachment(game);
+        let blocker = game.save.root.join("data/horizon/attachments.dat_new");
+        std::fs::create_dir_all(&blocker).unwrap();
+        blocker
+    }
+
     #[test]
     #[ignore = "daily"]
     fn pending_save_retries_mod_attachments_after_storage_recovers() {
         let dir = tempfile::tempdir().unwrap();
         visibility_unwind_tests::with_save_game(dir.path(), |game| {
-            let path = game.save.root.join("data/horizon/attachments.dat");
-            let blocker = path.with_extension("dat_new");
-            std::fs::create_dir_all(&blocker).unwrap();
-            std::fs::write(&path, b"old").unwrap();
+            let blocker = block_attachment_write(game);
+            let expected = game.world.attachments.to_nbt();
             let (reply, _rx) = std::sync::mpsc::channel();
             game.begin_control_save(false, reply).unwrap();
             let deadline = Instant::now() + Duration::from_secs(30);
             while game.poll_closing_save().is_ok() {
                 assert!(game.pending_save.is_some() && Instant::now() < deadline);
             }
-            assert_eq!(std::fs::read(&path).unwrap(), b"old");
             assert!(game.pending_save.is_some());
             std::fs::remove_dir(blocker).unwrap();
             while game.pending_save.is_some() {
                 assert!(Instant::now() < deadline);
                 game.poll_closing_save().unwrap();
             }
-            assert!(horizon_client::save::read_saved_dat(&path).is_some());
+            assert_eq!(game.save.load_attachments().to_nbt(), expected);
         });
     }
 
@@ -623,9 +634,9 @@ mod tests {
             std::fs::write(&path, b"unreadable").unwrap();
 
             game.enter_level(Dim::Nether).unwrap();
-            let parked = game.save.root.join("data/horizon/attachments.dat");
-            std::fs::create_dir_all(parked.parent().unwrap()).unwrap();
-            std::fs::write(&parked, b"old").unwrap();
+            let parked = game.save.clone();
+            set_attachment(game);
+            let expected = game.world.attachments.to_nbt();
             game.enter_level(Dim::Overworld).unwrap();
             game.level.name = "partial save".into();
             let error = game
@@ -633,7 +644,7 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("attachments"), "{error}");
             assert_eq!(std::fs::read(&path).unwrap(), b"unreadable");
-            assert!(horizon_client::save::read_saved_dat(&parked).is_some());
+            assert_eq!(parked.load_attachments().to_nbt(), expected);
             assert!(horizon_client::lan::playerdata::path(root, 12).is_file());
             assert_eq!(
                 horizon_client::save::Level::read(root).unwrap().name,
@@ -650,8 +661,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
         visibility_unwind_tests::with_save_game(dir.path(), |game| {
-            let path = game.save.root.join("data/horizon/attachments.dat");
-            std::fs::create_dir_all(&path).unwrap();
+            block_attachment_write(game);
             let mods: Mods = vec![ModEntry::new(
                 "save-order-probe",
                 Box::new(SaveOrderProbe {

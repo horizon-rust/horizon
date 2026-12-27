@@ -3784,12 +3784,14 @@ mod tests {
         crate::game::visibility_unwind_tests::with_save_game(dir.path(), |game| {
             game.enter_level(Dim::Nether).unwrap();
             let path = game.save.root.join("data/horizon/attachments.dat");
-            std::fs::create_dir_all(&path).unwrap();
+            let blocker = path.with_extension("dat_new");
+            std::fs::create_dir_all(&blocker).unwrap();
+            std::fs::write(&path, b"old").unwrap();
             game.enter_level(Dim::Overworld).unwrap();
             game.begin_closing_parked_level(Dim::Nether).unwrap();
             assert_eq!(game.dim, Dim::Overworld);
             assert!(!game.levels.parked[&Dim::Nether].closing);
-            std::fs::remove_dir(&path).unwrap();
+            std::fs::remove_dir(blocker).unwrap();
             game.begin_closing_parked_level(Dim::Nether).unwrap();
             assert!(game.levels.parked[&Dim::Nether].closing);
         });
