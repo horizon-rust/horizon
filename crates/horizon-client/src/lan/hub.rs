@@ -186,7 +186,7 @@ pub struct HubConfig {
     /// The shapes of the world's levels (their dimension types).
     pub levels: crate::chunk::LevelShapes,
     /// The own seeds of the runtime levels a mod opened with one, by id; the world's seed for
-    /// the others. Kept here, not in `levels`, whose tables are leaked.
+    /// the others. Reopening with a new seed can reuse the same level shapes.
     pub level_seeds: std::collections::BTreeMap<String, i64>,
 }
 

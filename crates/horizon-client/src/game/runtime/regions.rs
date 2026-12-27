@@ -1375,7 +1375,7 @@ impl Game<'_> {
     /// (copied again when they change: `/gamerule`, `/difficulty`, `/reload`).
     pub(super) fn copy_world_settings_from(&mut self, from: &Game<'_>) {
         self.level.clone_from(&from.level);
-        self.level_shapes = from.level_shapes;
+        self.level_shapes.clone_from(&from.level_shapes);
         self.world_root.clone_from(&from.world_root);
         // The level's save folder: the region saves the chunks and entities it unloads itself.
         self.save = Arc::clone(&from.save);

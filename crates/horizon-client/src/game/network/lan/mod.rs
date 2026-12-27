@@ -3738,7 +3738,7 @@ impl Game<'_> {
             game_mode::forced_game_type(&host.hub.config, published, self.level.hardcore).is_some();
         let spares_operators = host.hub.config.integrated;
         let root = self.world_root.clone();
-        let levels = host.hub.config.levels;
+        let levels = host.hub.config.levels.clone();
         let owner = host.owner.as_mut();
         let tick = host.hub.ticks;
         let (guests, provenance) = host.hub.provenance_parts();
@@ -5869,7 +5869,7 @@ mod tests {
                     seed: 0,
                     max_players: 3,
                     integrated: true,
-                    levels: game.level_shapes,
+                    levels: game.level_shapes.clone(),
                     level_seeds: game.levels.runtime.seeds(),
                 };
                 game.lan_host(settings, net, config).unwrap();
@@ -6671,7 +6671,7 @@ mod tests {
                 seed: 0,
                 max_players: 2,
                 integrated: true,
-                levels: game.level_shapes,
+                levels: game.level_shapes.clone(),
                 level_seeds: game.levels.runtime.seeds(),
             };
             game.lan_host(settings, net, config).unwrap();
