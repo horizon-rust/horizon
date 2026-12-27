@@ -39,6 +39,8 @@ pub(super) struct Context<'a> {
     pub(super) rules: BTreeMap<String, Value>,
     /// The biomes the pack defines, by id.
     pub(super) biomes: BTreeSet<String>,
+    /// The noise parameters the pack defines, by id.
+    noises: BTreeSet<String>,
     /// Optional Tectonic config (`config/tectonic.json`).
     config: Option<&'a Value>,
 }
@@ -48,6 +50,7 @@ impl<'a> Context<'a> {
         let mut functions = BTreeMap::new();
         let mut settings = Vec::new();
         let mut biomes = BTreeSet::new();
+        let mut noises = BTreeSet::new();
         for (path, v) in files {
             let Some(f) = PackFile::parse(path) else {
                 continue;
@@ -60,6 +63,9 @@ impl<'a> Context<'a> {
                 "worldgen/biome" => {
                     biomes.insert(f.id());
                 }
+                "worldgen/noise" => {
+                    noises.insert(f.id());
+                }
                 _ => {}
             }
         }
@@ -71,6 +77,7 @@ impl<'a> Context<'a> {
             generated: BTreeMap::new(),
             rules: BTreeMap::new(),
             biomes,
+            noises,
             config,
         };
         for s in settings {
@@ -214,11 +221,11 @@ impl<'a> Context<'a> {
             "tectonic:config_constant" => {
                 let key = arg("key");
                 let Some(key) = key.as_str() else {
-                    report.unknown("Tectonic config constant without a key");
+                    report.tectonic_config_unsupported("Tectonic config constant without a key");
                     return v.clone();
                 };
                 let Some(value) = self.config_value(key) else {
-                    report.unknown(format!(
+                    report.tectonic_config_unsupported(format!(
                         "Tectonic config constant key {key:?} is unsupported"
                     ));
                     return v.clone();
@@ -230,7 +237,7 @@ impl<'a> Context<'a> {
                     Value::Bool(value) => json!(u8::from(value)),
                     Value::Number(_) => value,
                     _ => {
-                        report.unknown(format!(
+                        report.tectonic_config_unsupported(format!(
                             "Tectonic config constant {key:?} is not numeric or boolean"
                         ));
                         v.clone()
@@ -240,11 +247,13 @@ impl<'a> Context<'a> {
             "tectonic:config_noise" => {
                 let key = arg("key");
                 let Some(key) = key.as_str() else {
-                    report.unknown("Tectonic config noise without a key");
+                    report.tectonic_config_unsupported("Tectonic config noise without a key");
                     return v.clone();
                 };
                 let Some(scale) = self.config_noise_scale(key) else {
-                    report.unknown(format!("Tectonic config noise key {key:?} is unsupported"));
+                    report.tectonic_config_unsupported(format!(
+                        "Tectonic config noise key {key:?} is unsupported"
+                    ));
                     return v.clone();
                 };
                 json!({"type": "minecraft:noise", "noise": self.remap_noise_holder(&arg("noise"), report),
@@ -350,9 +359,14 @@ impl<'a> Context<'a> {
         let Some(id) = holder.as_str() else {
             return holder;
         };
-        id.strip_prefix("tectonic:parameter/")
-            .map(|path| Value::String(format!("minecraft:{path}")))
-            .unwrap_or(holder)
+        let Some(path) = id.strip_prefix("tectonic:parameter/") else {
+            return holder;
+        };
+        if self.noises.contains(id) {
+            holder
+        } else {
+            Value::String(format!("minecraft:{path}"))
+        }
     }
 
     /// A cubic spline: a number, or a coordinate and points whose values are
