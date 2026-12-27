@@ -957,14 +957,17 @@ impl Game<'_> {
                 break;
             }
         }
-        // The features the open world loaded, its data packs' and mods' among them. Like
+        // The features the open world can place, its data packs' and mods' among them. Like
         // vanilla's worldgen registries they change with the world, not with `/reload`.
         if self.remote.is_none()
             && let Some(features) = self.res.behaviours().live_features()
         {
             let registries = &mut self.ui.registries.by_registry;
-            for (registry, ids) in features.feature_registries() {
-                registries.entry(registry.to_owned()).or_default().ids = ids;
+            for registry in ["minecraft:worldgen/feature", "minecraft:worldgen/placed_feature"] {
+                if let Some(ids) = features.registry_ids(registry) {
+                    registries.entry(registry.to_owned()).or_default().ids =
+                        ids.iter().cloned().collect();
+                }
             }
         }
         // After the export: its damage type entry brings vanilla's tags, which the ids join.

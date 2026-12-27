@@ -2459,8 +2459,8 @@ mod tests {
         });
     }
 
-    /// A world's commands and functions name its data packs' features from its first open, and
-    /// the next world's do not.
+    /// A world's commands and functions name its data packs' features from its first open, except
+    /// those that do not decode, and the next world's do not.
     #[test]
     #[ignore = "daily"]
     fn commands_name_only_the_open_worlds_pack_features() {
@@ -2488,11 +2488,22 @@ mod tests {
                         r#"{"type":"minecraft:fill_layer","height":0,"state":"minecraft:stone"}"#,
                     )
                     .unwrap();
+                    std::fs::write(features.join("bad.json"), "{}").unwrap();
+                    let placed = pack.join("data/x/worldgen/placed_feature");
+                    std::fs::create_dir_all(&placed).unwrap();
                     std::fs::write(
-                        functions.join("place.mcfunction"),
-                        "place feature x:layer 0 64 0\n",
+                        placed.join("layer.json"),
+                        r#"{"feature":"x:layer","placement":[]}"#,
                     )
                     .unwrap();
+                    std::fs::write(placed.join("bad.json"), "{}").unwrap();
+                    for (function, feature) in [("place", "x:layer"), ("place_bad", "x:bad")] {
+                        std::fs::write(
+                            functions.join(format!("{function}.mcfunction")),
+                            format!("place feature {feature} 0 64 0\n"),
+                        )
+                        .unwrap();
+                    }
                 }
                 let request = crate::game::world_loading::WorldRequest::new(
                     folder,
@@ -2506,7 +2517,13 @@ mod tests {
                 game.load_world(request).unwrap();
                 let ids = game.ui.registries.ids("minecraft:worldgen/feature");
                 assert!(ids.iter().any(|id| id == "minecraft:oak"), "{ids:?}");
-                assert_eq!(ids.iter().any(|id| id == "x:layer"), packed);
+                for registry in ["minecraft:worldgen/feature", "minecraft:worldgen/placed_feature"]
+                {
+                    let ids = game.ui.registries.ids(registry);
+                    assert_eq!(ids.iter().any(|id| id == "x:layer"), packed, "{registry}");
+                    assert!(!ids.iter().any(|id| id == "x:bad"), "{registry}");
+                }
+                assert!(!game.fns.store.functions.contains_key("x:place_bad"));
                 assert_eq!(
                     game.fns.store.functions.contains_key("x:place"),
                     packed,
