@@ -840,11 +840,12 @@ class SdkPairTests(unittest.TestCase):
                 echo "rebuilt head" > "$4/head-layouts.json"
               fi
             }
-            cargo() {
-              while [[ $# -gt 0 && "$1" != --layouts ]]; do shift; done
-              [[ $# -ge 3 ]] || return 1
-              cat "$2" "$3" > surface-diff.json
-            }
+            cat > "$RUNNER_TEMP/inputs/horizon-stage" <<'EOF'
+#!/usr/bin/env bash
+while [[ $# -gt 0 && "$1" != --layouts ]]; do shift; done
+[[ $# -ge 3 ]] || exit 1
+cat "$2" "$3" > surface-diff.json
+EOF
         '''
         old, new = "a" * 40, "b" * 40
         for previous, complete in [(old, True), (new, True), (old, False)]:
@@ -1522,7 +1523,7 @@ class PrebuiltGameCacheTests(unittest.TestCase):
                     self.assertNotIn("secrets.", str(job))
                 elif name == "sdk-publish.yml":
                     if job_name == "index":
-                        self.assertEqual(runs_on, "blacksmith-32vcpu-ubuntu-2404")
+                        self.assertEqual(runs_on, "blacksmith-16vcpu-ubuntu-2404")
                         self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "issues": "read"})
                         self.assertNotIn("secrets.", str(job))
                     else:

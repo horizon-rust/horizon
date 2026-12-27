@@ -58,9 +58,9 @@ maintainers' vanilla data.
   executes the Blacksmith-built Linux archive against the private resources, so Blacksmith is trusted for the
   archive's contents, not only for producing the release bytes.
 
-- **SDK index**: Alongside the platform builds, `prebuilt-game-build.yml` generates the API archive and compiles
-  the wire layouts on `blacksmith-8vcpu-ubuntu-2404`. After the builds, `sdk-publish.yml` compares the layouts
-  and checks the archives on `blacksmith-32vcpu-ubuntu-2404`. Both jobs have read-only tokens, no signing
+- **SDK index**: Alongside the platform builds, `prebuilt-game-build.yml` generates the API archive and builds
+  the comparison tool and wire layouts on `blacksmith-8vcpu-ubuntu-2404`. After the builds, `sdk-publish.yml` compares the layouts
+  and checks the archives on `blacksmith-16vcpu-ubuntu-2404`. Both jobs have read-only tokens, no signing
   credentials and no shared build cache. They produce the SDK release candidate, so they are trusted for the contents just as
   the platform builders are. Signing, verification and publication stay on GitHub's runners.
 

@@ -25,10 +25,10 @@ env:
   TAG: sdk-${{ inputs.commit }}
   COMMIT: ${{ inputs.commit }}
 jobs:
-  # This read-only job builds the surface tool and xtask. No shared cache.
+  # This read-only job runs the prepared surface tool and builds xtask. No shared cache.
   # Signing, verification and publication stay on GitHub's runners.
   index:
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 60
     permissions:
       contents: read
@@ -98,7 +98,8 @@ jobs:
             if [[ -f "$work/base-layouts.json" ]]; then
               layouts=(--layouts "$work/base-layouts.json" "$work/head-layouts.json")
             fi
-            cargo run --locked --release -q -p horizon-stage --bin horizon-stage -- surface-diff \
+            chmod +x "$RUNNER_TEMP/inputs/horizon-stage"
+            "$RUNNER_TEMP/inputs/horizon-stage" surface-diff \
               previous-surface.json dist/surface.json --calls previous-calls.json dist/calls.json \
               "${layouts[@]}" --notes crates/horizon-mod-vocab/changes \
               --base-notes base/crates/horizon-mod-vocab/changes --since-sdk --json surface-diff.json | tee -a "$GITHUB_STEP_SUMMARY"

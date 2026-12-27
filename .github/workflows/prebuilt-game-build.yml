@@ -89,6 +89,10 @@ jobs:
           echo "phase api-source-build end, api-source-archive start $(date -u +%T)"
           python3 tools/sdk_api_source.py archive "$RUNNER_TEMP/api-source" "$RUNNER_TEMP/inputs/api-source.tar.xz"
           echo "phase api-source-archive end $(date -u +%T)"
+      - name: Build the surface comparison tool
+        run: |
+          cargo build --locked --release -q -p horizon-stage --bin horizon-stage
+          cp target/release/horizon-stage "$RUNNER_TEMP/inputs/"
       - name: Compile wire layouts for the current SDK pair
         env:
           GH_TOKEN: ${{ github.token }}
