@@ -1038,9 +1038,7 @@ impl DecorationWait<'_> {
         self.wants(x, z)
             && (-1..=1).all(|dz| {
                 (-1..=1).all(|dx| {
-                    let n = self.ranges
-                        .alias
-                        .stored_neighbor_from_stored(x, z, dx, dz);
+                    let n = self.ranges.alias.stored_neighbor_from_stored(x, z, dx, dz);
                     if self.world.chunks.contains_key(&n) {
                         self.saves_beside_final
                     } else {
@@ -3095,12 +3093,7 @@ impl Streaming {
         let alias = world.chunks.alias().clone();
         for dz in 0..N {
             for dx in 0..N {
-                let n = alias.stored_neighbor_from_stored(
-                    x,
-                    z,
-                    dx as i32 - 1,
-                    dz as i32 - 1,
-                );
+                let n = alias.stored_neighbor_from_stored(x, z, dx as i32 - 1, dz as i32 - 1);
                 region[dz][dx] = match world.chunks.get(&n) {
                     Some(chunk) => Some(chunk.clone()),
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
@@ -3168,12 +3161,7 @@ impl Streaming {
         let alias = world.chunks.alias().clone();
         for dz in 0..3 {
             for dx in 0..3 {
-                let n = alias.stored_neighbor_from_stored(
-                    x,
-                    z,
-                    dx as i32 - 1,
-                    dz as i32 - 1,
-                );
+                let n = alias.stored_neighbor_from_stored(x, z, dx as i32 - 1, dz as i32 - 1);
                 region[dz][dx] = Some(world.chunks.get(&n)?.clone());
             }
         }
@@ -5901,9 +5889,9 @@ fn take_resent_column(
         let alias = world.chunks.alias().clone();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                world.dirty_light.insert(
-                    alias.stored_neighbor_from_stored(key.0, key.1, dx, dz),
-                );
+                world
+                    .dirty_light
+                    .insert(alias.stored_neighbor_from_stored(key.0, key.1, dx, dz));
             }
         }
     }

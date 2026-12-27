@@ -1471,9 +1471,7 @@ impl StructureState {
         for sx in chunk.x - 8..=chunk.x + 8 {
             for sz in chunk.z - 8..=chunk.z + 8 {
                 let at = ChunkPos::new(sx, sz);
-                if empty[idx]
-                    || (alias.has_legacy_alias() && alias.chunk(sx, sz) != (sx, sz))
-                {
+                if empty[idx] || (alias.has_legacy_alias() && alias.chunk(sx, sz) != (sx, sz)) {
                     idx += 1;
                     continue;
                 }

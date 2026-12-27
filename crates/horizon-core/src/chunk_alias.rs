@@ -245,7 +245,7 @@ impl LevelAlias {
     /// The stored block column (`x`, `z`) names, retaining the old alias API.
     #[inline(always)]
     pub fn block(&self, x: i32, z: i32) -> (i32, i32) {
-        let [x, _, z] = self.block3(x, 0, z);
+        let (x, _, z) = self.block3(x, 0, z);
         (x, z)
     }
 }

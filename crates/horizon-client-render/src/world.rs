@@ -984,7 +984,8 @@ impl World {
                         continue;
                     }
                     let mask = SectionMask::below(chunk.sections.len());
-                    self.dirty_sections.insert_column_mask((x >> 4, z >> 4), mask);
+                    self.dirty_sections
+                        .insert_column_mask((x >> 4, z >> 4), mask);
                     if record_immediate {
                         self.immediate_sections
                             .insert_column_mask((x >> 4, z >> 4), mask);
@@ -1049,7 +1050,11 @@ impl World {
                 mark(x + dx, y, z + dz);
             }
             if (x & 15 == 0 || x & 15 == 15) && (z & 15 == 0 || z & 15 == 15) {
-                mark(x + if x & 15 == 0 { -1 } else { 1 }, y, z + if z & 15 == 0 { -1 } else { 1 });
+                mark(
+                    x + if x & 15 == 0 { -1 } else { 1 },
+                    y,
+                    z + if z & 15 == 0 { -1 } else { 1 },
+                );
             }
             return;
         }

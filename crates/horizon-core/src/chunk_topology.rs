@@ -109,12 +109,7 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
     /// Other logical chunk positions that name `stored` within `reach` chunks.
     /// This is used to keep seam images near a player. Topologies without
     /// duplicate images can leave the default empty.
-    fn aliases_near(
-        &self,
-        stored: ChunkPos,
-        reach: i32,
-        out: &mut dyn FnMut(ChunkPos),
-    ) {
+    fn aliases_near(&self, stored: ChunkPos, reach: i32, out: &mut dyn FnMut(ChunkPos)) {
         let _ = (stored, reach, out);
     }
 
@@ -193,13 +188,7 @@ impl LevelTopology {
 
     /// The stored chunk reached by moving a logical chunk step from `stored`.
     #[inline(always)]
-    pub fn stored_neighbor_from_stored(
-        &self,
-        cx: i32,
-        cz: i32,
-        dx: i32,
-        dz: i32,
-    ) -> (i32, i32) {
+    pub fn stored_neighbor_from_stored(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
         let logical = self.logical_chunk(cx, cz);
         self.stored_neighbor(logical.0, logical.1, dx, dz)
     }
@@ -260,11 +249,7 @@ impl LevelTopology {
     #[inline]
     pub fn aliases_near(&self, cx: i32, cz: i32, reach: i32, mut out: impl FnMut((i32, i32))) {
         if let Some(topology) = &self.0 {
-            topology.aliases_near(
-                ChunkPos::new(cx, cz),
-                reach,
-                &mut |pos| out((pos.x, pos.z)),
-            );
+            topology.aliases_near(ChunkPos::new(cx, cz), reach, &mut |pos| out((pos.x, pos.z)));
         }
     }
 

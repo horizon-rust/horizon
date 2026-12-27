@@ -360,11 +360,8 @@ impl<T: Clone + PartialEq> BiomeChunk<T> {
                             continue;
                         }
                         let section = ((target.y - self.min_y) >> 4) as usize;
-                        let index = index(
-                            target.x >> 2,
-                            (target.y - self.min_y) >> 2,
-                            target.z >> 2,
-                        );
+                        let index =
+                            index(target.x >> 2, (target.y - self.min_y) >> 2, target.z >> 2);
                         sections[section][index] = self
                             .noise_biome([source.x >> 2, source.y >> 2, source.z >> 2])
                             .clone();
@@ -412,9 +409,8 @@ impl<T: Clone + PartialEq> BlockBiomeChunk<T> {
                             continue;
                         }
                         let section = ((target.y - self.min_y) >> 4) as usize;
-                        values[section][index_block(target.x, target.y, target.z)] = self
-                            .biome([source.x, source.y, source.z])
-                            .clone();
+                        values[section][index_block(target.x, target.y, target.z)] =
+                            self.biome([source.x, source.y, source.z]).clone();
                     }
                 }
             }
