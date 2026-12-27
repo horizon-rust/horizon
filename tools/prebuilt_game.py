@@ -592,7 +592,7 @@ def build(out: Path, server: bool) -> None:
     environment = {key: value for key, value in os.environ.items() if key != "CARGO_ENCODED_RUSTFLAGS"}
     # --timings writes target/prebuilt/cargo-timings/, outside the package; the workflow uploads it on its own.
     common = [*(["--timings"] if os.environ.get(TIMINGS) else []), "--target", host, "--profile", PROFILE,
-              "--message-format", "json-render-diagnostics", *one_unit((ROOT / "Cargo.toml").read_text(encoding="utf-8"))]
+              "--message-format", "json-render-diagnostics", *one_unit((staged / "Cargo.toml").read_text(encoding="utf-8"))]
     flags = " ".join([rustflags, *rpath])
     if server:
         # The dedicated server's game is horizon-client's, with no Horizon part (docs/layers.md, "What players get").
