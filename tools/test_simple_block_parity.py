@@ -33,7 +33,7 @@ EXPORT_FILES = frozenset({
 EXPORT_LOCK_WAIT = 30
 
 
-def export_run():
+def export_inputs(paths):
     """Only the runner's ordinary, shim-backed first attempts may share paths."""
     env = os.environ
     label = env.get('PARITY_SHIM_HARNESS')
@@ -51,7 +51,9 @@ def export_run():
         environment = parity_shim.environment_digests(env)
     except (OSError, parity_shim.Unkeyed):
         return None
-    return parity_shim.digest([env['PARITY_SHIM_RUN'], runtime, environment])
+    # Hash in classpath order, independently of the shim's size/mtime memo.
+    contents = [(str(path), lab.digest(path, 'sha256')) for path in paths]
+    return parity_shim.digest([env['PARITY_SHIM_RUN'], runtime, environment, contents])
 
 
 def reset_directory(path):
@@ -84,7 +86,7 @@ def class_hashes(classes):
             for p in classes.rglob('*') if p.is_file()}
 
 
-def shared_exports(build, classes, java, inputs, initial):
+def shared_exports(build, classes, java, paths, initial):
     """Give the shim stable arguments. It alone decides whether to run each JVM.
 
     The shim checks output sizes and mtimes. Also check bytes before offering
@@ -103,19 +105,20 @@ def shared_exports(build, classes, java, inputs, initial):
             time.sleep(0.05)
 
         compiled = class_hashes(classes)
-        if not compiled or initial != inputs():
+        if not compiled or initial != export_inputs(paths):
             raise RuntimeError('Oracle inputs changed during compilation')
         recipe = parity_shim.digest([initial, compiled])
         ready = root / 'ready'
         previous = list(root.glob('work-*'))
         work = None
+        expected = None
         if len(previous) == 1 and not previous[0].is_symlink() and previous[0].is_dir():
             candidate = previous[0]
             client = definitions(candidate / 'client-definitions')
             if client and client == definitions(candidate / 'server-definitions'):
                 stamp = parity_shim.digest([recipe, candidate.name, client])
                 if ready.is_file() and ready.read_bytes() == stamp.encode():
-                    work = candidate
+                    work, expected = candidate, client
         ready.unlink(missing_ok=True)
         if work is None:
             for path in previous:
@@ -135,12 +138,23 @@ def shared_exports(build, classes, java, inputs, initial):
             directory = side + '-definitions'
             shutil.copytree(work / directory, build / directory, dirs_exist_ok=True)
         client = definitions(build / 'client-definitions')
-        if not client or client != definitions(build / 'server-definitions'):
+        if not client or (expected and client != expected) or client != definitions(build / 'server-definitions'):
             raise ValueError('Incomplete or inconsistent reference definitions')
-        if initial != inputs() or compiled != class_hashes(copied) or compiled != class_hashes(classes):
+        if (initial != export_inputs(paths) or compiled != class_hashes(copied)
+                or compiled != class_hashes(classes)):
             raise RuntimeError('Oracle inputs changed during export')
         ready.write_text(parity_shim.digest([recipe, work.name, client]))
         return True
+
+
+def export_definitions(build, classes, java, paths, initial):
+    for side in ('client', 'server'):
+        reset_directory(build / (side + '-definitions'))
+    if not initial or not shared_exports(build, classes, java, paths, initial):
+        export_pair(build, classes, java)
+        for side in ('client', 'server'):
+            if not definitions(build / (side + '-definitions')):
+                raise ValueError('Incomplete reference definitions: ' + side)
 
 
 def corpus(facts, placement):
@@ -224,27 +238,22 @@ def run(corpus, build_name, source_file, scope):
     classes = build / 'classes'
     # Never compile over old inner classes or a removed helper.
     reset_directory(classes)
-    for side in jars:
-        reset_directory(build / (side + '-definitions'))
     def run(command,name):
         with (build/(name+'.log')).open('w',encoding='utf-8') as log:subprocess.run(list(map(str,command)),cwd=lab.ROOT,check=True,timeout=3600,stdout=log,stderr=subprocess.STDOUT)
     dependency_path=os.pathsep.join(map(str,libraries))
-    def java(side,mode,path,classpath=classes):run(['java','-Xmx512M','-cp',os.pathsep.join([str(classpath),str(jars[side]),dependency_path]),'dev.horizonlab.parity.VanillaSimpleBlockOracle',mode,path],side+'-'+mode)
+    def java(side, mode, path, class_dir=classes):
+        classpath = os.pathsep.join([str(class_dir), str(jars[side]), dependency_path])
+        run(['java', '-Xmx512M', '-cp', classpath, 'dev.horizonlab.parity.VanillaSimpleBlockOracle',
+             mode, path], side + '-' + mode)
     tags=worldgen.tag_resources(jars['server']);fluid_tags=survival.fluid_tag_resources(jars['server'])
     if tags!=worldgen.tag_resources(jars['client']) or fluid_tags!=survival.fluid_tag_resources(jars['client']):raise ValueError('reference tags differ')
     for name,value in [('tags.json',tags),('fluid-tags.json',fluid_tags),('catalog.json',{'horizon:stone':json.dumps({'id':'stone'})})]:(build/name).write_text(json.dumps(value,separators=(',',':')))
     feature_bundle={'features':{name:json.dumps({'type':'simple_block','to_place':provider,'schedule_tick':True}) for name,provider in [('horizon:moss',{'id':'pale_moss_carpet'}),('horizon:stone','horizon:stone'),('horizon:empty',{'type':'random_block','blocks':[]})]},'placed':{name:json.dumps({'feature':name,'placement':[{'type':'count','count':2}]}) for name in ['horizon:moss','horizon:stone','horizon:empty']}}
     (build/'feature-catalog.json').write_text(json.dumps(feature_bundle,separators=(',',':')))
-    def inputs():
-        run_key = export_run()
-        return run_key and (run_key, base.source_hashes([oracle, *helpers, *jars.values(), *libraries]))
-    initial = inputs()
+    export_paths = [oracle, *helpers, *jars.values(), *libraries]
+    initial = export_inputs(export_paths)
     run(['javac','--release' ,lock['minecraft']['java_major'],'-proc:none','-sourcepath',str(lab.ROOT/'mods/horizon/src/test/java'),'-cp',str(jars['server'])+os.pathsep+dependency_path,'-d',classes,oracle,*helpers],'compile-java')
-    if not initial or not shared_exports(build, classes, java, inputs, initial):
-        export_pair(build, classes, java)
-    for side in jars:
-        if {p.name for p in (build / (side + '-definitions')).iterdir()} != EXPORT_FILES:
-            raise ValueError('Incomplete reference definitions: ' + side)
+    export_definitions(build, classes, java, export_paths, initial)
     for path in (build/'server-definitions').iterdir():
         if path.read_bytes()!=(build/'client-definitions'/path.name).read_bytes():raise ValueError('reference definitions differ: '+path.name)
         (build/path.name).write_bytes(path.read_bytes())
