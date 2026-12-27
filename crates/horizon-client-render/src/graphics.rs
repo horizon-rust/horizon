@@ -1297,6 +1297,7 @@ impl Graphics {
     }
     pub fn parse(text: &str) -> Self {
         let mut g = Self::default();
+        let mut settings_version = 0u32;
         // UI Brightness: `hdrUiNits`, else an older file's share of Paper White.
         let (mut ui_nits, mut ui_share) = (None, None);
         // The look: `hdrLook`, else an older file's `hdrLighting`, whose off was Vanilla.
@@ -1313,6 +1314,7 @@ impl Graphics {
             };
             let number = |d: u32| value.parse().unwrap_or(d);
             match key.trim() {
+                "settingsVersion" => settings_version = number(0),
                 "preset" => g.preset = Preset::parse(value),
                 "lodDistance" => {
                     g.lod_distance = number(g.lod_distance).min(crate::lod::MAX_CHUNKS)
@@ -1445,6 +1447,18 @@ impl Graphics {
                 _ => {}
             }
         }
+        // Before the block entity caches were on by default, a saved file wrote each cache's
+        // off value. A file without the version marker is migrated once; files saved since then
+        // keep an explicit off.
+        if settings_version < 1 {
+            g.cache_shulker_boxes = true;
+            g.cache_signs = true;
+            g.cache_decorated_pots = true;
+            g.cache_bells = true;
+            g.cache_chests = true;
+            g.cache_banners = true;
+            g.cache_copper_golem_statues = true;
+        }
         // The share was 25 to 100% of Paper White. 100% is Auto, and so is any share of an
         // Auto Paper White, whose nits the file doesn't hold; another share of a Paper White set
         // by hand is its nits, to the nearest step.
@@ -1472,7 +1486,7 @@ impl Graphics {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantDecorations:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "settingsVersion:1\npreset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantDecorations:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -2128,6 +2142,25 @@ mod tests {
             ),
             Graphics::default()
         );
+        // An old file saved the block entity caches as off before they became on by default:
+        // it loads as the current default and the next save marks the migration done. A file
+        // saved after the migration keeps an explicit off.
+        let old = Graphics::parse(
+            "blockEntityCache:false\nblockEntityCacheShulkerBoxes:false\nblockEntityCacheChests:false\n",
+        );
+        assert!(old.cache_shulker_boxes);
+        assert!(old.cache_chests);
+        assert!(old.cache_signs && old.cache_bells && old.cache_banners);
+        assert!(old.cache_decorated_pots && old.cache_copper_golem_statues);
+        let saved = old.serialize();
+        assert!(saved.contains("settingsVersion:1"));
+        assert_eq!(Graphics::parse(&saved), old);
+        let current = Graphics::parse(&saved.replace(
+            "blockEntityCacheChests:true",
+            "blockEntityCacheChests:false",
+        ));
+        assert!(!current.cache_chests);
+        assert!(current.cache_signs);
     }
 
     #[test]
