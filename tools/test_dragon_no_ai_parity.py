@@ -11,6 +11,7 @@ Mob.DATA_MOB_FLAGS_ID (15) sent to the client (EnderDragon.aiStep on the client 
 """
 import argparse
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,8 @@ def run_side(label, command, client_command, out):
     try:
         server.wait_for(r'Done \(')
         reply(server, 'tick freeze')
+        # Only accelerate the frozen, counted steps. Restart at the default rate for pairing.
+        reply(server, 'tick rate 80')
         reply(server, 'gamerule minecraft:spawn_mobs false')
         reply(server, 'forceload add 0 0 15 15')
         deadline = time.monotonic() + 180
@@ -150,7 +153,10 @@ def main():
                     '-sourcepath', source, '-cp', cp, '-d', classes,
                     source / 'dev/horizonlab/parity/VanillaProtocolClient.java'], check=True)
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + cp, 'dev.horizonlab.parity.VanillaProtocolClient']
-    results = {label: run_side(label, command, client, out) for label, command in commands.items()}
+    # Each engine owns its world and client, including across its save and restart.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = {label: pool.submit(run_side, label, command, client, out) for label, command in commands.items()}
+        results = {label: run.result() for label, run in runs.items()}
     lab.write_json(out / 'records.json', results)
     for label, result in results.items():
         print(f'{label}: {result}', flush=True)

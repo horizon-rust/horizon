@@ -5,6 +5,7 @@ Only the shriek's shared-packet absence, admitted level event and explicit share
 controls form the contract. Seeds, random pitch/order and unrelated counts stay raw.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -222,11 +223,16 @@ def main():
     subprocess.run(['javac','--release',str(lock['minecraft']['java_major']),'-proc:none','-cp',str(build/'classes')+os.pathsep+cp,'-d',build/'classes',oracle],check=True,capture_output=True)
     codec=['java','-cp',str(build/'classes')+os.pathsep+cp,'dev.horizonlab.parity.VanillaPacketCodecOracle']
     def side(prefix,command,world):
-        out=[]
-        for name,wet in CASES:
-            label=prefix+'-'+name;out.append(run(label,wet,command,client,build,world))
+        def capture(case):
+            name,wet=case
+            label=prefix+'-'+name
+            result=run(label,wet,command,client,build,world)
             subprocess.run([*codec,build/(label+'-codec-input.jsonl'),build/(label+'-codec.txt'),'--verbose'],check=True)
-        return out
+            return result
+        # Separate world copies and proxies. Keep observer then actor within each
+        # capture, and the declared case order in the reference and report.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return list(pool.map(capture, CASES))
     reference=args.reference_dir.resolve() if args.reference_dir else build
     if not args.reference_dir:
         world=sound.generate(java,build)

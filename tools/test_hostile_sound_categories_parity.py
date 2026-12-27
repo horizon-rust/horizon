@@ -5,6 +5,7 @@ Seeds, pitch, payloads, packet order, chat, bodies and real clocks stay raw.
 Only the predeclared event/category/position contract is compared across sides.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import hashlib
 import json
@@ -240,17 +241,23 @@ def main():
     name = str(build.relative_to(net.lab.LOCAL.resolve()))
     _, _, java, native, client = net.sides(name, args.binary.resolve() if args.binary else None)
     reference = args.reference_dir.resolve() if args.reference_dir else build
-    if not args.reference_dir:
-        world = generate(java, build)
-        data = run('java', java, client, build, world, spec)
-        assert data['contract'] == spec['expected'], data
-        (build / 'reference.json').write_text(json.dumps(data, indent=2) + '\n')
-    if args.reference_only:
-        return
-    expected_bytes = (reference / 'reference.json').read_bytes()
-    expected = json.loads(expected_bytes)
-    assert expected['contract'] == spec['expected']
-    actual = run('native', native, client, build, reference / 'generate/world', spec)
+    # Both servers copy the finished world. Neither needs the other's captures
+    # until comparison. A supplied reference must still be checked before use.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = None
+        if not args.reference_dir:
+            world = generate(java, build)
+            if not args.reference_only:
+                pending = pool.submit(run, 'native', native, client, build, world, spec)
+            data = run('java', java, client, build, world, spec)
+            assert data['contract'] == spec['expected'], data
+            (build / 'reference.json').write_text(json.dumps(data, indent=2) + '\n')
+        if args.reference_only:
+            return
+        expected_bytes = (reference / 'reference.json').read_bytes()
+        expected = json.loads(expected_bytes)
+        assert expected['contract'] == spec['expected']
+        actual = pending.result() if pending else run('native', native, client, build, reference / 'generate/world', spec)
     assert expected_bytes == (reference / 'reference.json').read_bytes()
     report = dict(expected=expected, actual=actual, pass_=expected['contract'] == actual['contract'],
                   reference_sha256=hashlib.sha256(expected_bytes).hexdigest())
