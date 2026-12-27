@@ -8,11 +8,12 @@ description = "HDR metadata for the swapchain, and the other Vulkan and Metal ca
 
 [dependencies]
 log = "0.4"
-wgpu = { version = "31.0.1", default-features = false, features = ["vulkan"] }
+wgpu = { version = "31.0.1", default-features = false }
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
 # The version wgpu-hal already uses.
 ash = { version = "0.38", default-features = false }
+wgpu = { version = "31.0.1", default-features = false, features = ["vulkan"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The versions wgpu-hal already uses.

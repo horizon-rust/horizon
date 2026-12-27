@@ -9,9 +9,16 @@ use sdl3::gamepad::{Axis, Button as SdlButton, Gamepad};
 use sdl3::joystick::{Joystick, JoystickId};
 pub(super) mod rumble;
 use std::{
-    cell::RefCell,
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
+};
+#[cfg(not(target_os = "macos"))]
+use std::cell::RefCell;
+#[cfg(target_os = "macos")]
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
 };
 
 struct SteamSdl {
@@ -89,7 +96,7 @@ impl SteamSdl {
 
     fn find_pad(
         &mut self,
-        gilrs: &gilrs::Gilrs,
+        gilrs: &GilrsInfo,
         id: gilrs::GamepadId,
         vendor: Option<u16>,
         product: Option<u16>,
@@ -101,9 +108,7 @@ impl SteamSdl {
         let candidates = self.gamepad.gamepads().unwrap_or_default();
         let matched = unique_match(
             target,
-            gilrs
-                .gamepads()
-                .map(|(_, p)| (p.vendor_id(), p.product_id())),
+            gilrs.models.iter().copied(),
             candidates.iter().copied().map(|key| {
                 (
                     key,
@@ -118,9 +123,7 @@ impl SteamSdl {
         // exact path preserves SDL-only paddles even with duplicate models.
         #[cfg(target_os = "linux")]
         let matched = matched.or_else(|| {
-            use gilrs::LinuxGamepadExt as _;
-            let pad = gilrs.connected_gamepad(id)?;
-            let path = pad.devpath().to_str()?;
+            let path = gilrs.devpath.as_deref()?;
             matching_path(
                 path,
                 candidates.into_iter().filter_map(|key| {
@@ -227,7 +230,7 @@ impl SteamSdl {
     /// The final sample for the pad matching the gilrs device.
     fn state_for(
         &mut self,
-        gilrs: &gilrs::Gilrs,
+        gilrs: &GilrsInfo,
         id: gilrs::GamepadId,
         vendor: Option<u16>,
         product: Option<u16>,
@@ -309,11 +312,7 @@ impl SteamSdl {
         }
     }
 
-    fn state_any(
-        &mut self,
-        seen: &mut Seen,
-        peaks: &mut [[f32; 2]; 2],
-    ) -> Option<(PadState, String, u16, u16)> {
+    fn state_any(&mut self) -> Option<(PadState, Vec<PadState>, String, u16, u16)> {
         self.scan_solo();
         // Retry bookkeeping can expire before every peer is probed again.
         // Derive exclusions from all unresolved IDs, not the last lookup.
@@ -339,9 +338,9 @@ impl SteamSdl {
             .chain(self.pads.values())
             .find(|(id, _, _)| *id == key)?;
         let history = self.histories.get(&key)?;
-        history.replay(seen, peaks, None);
         Some((
             history.live,
+            history.samples.clone(),
             pad.name().unwrap_or_else(|| "Steam Controller".into()),
             pad.vendor_id()?,
             pad.product_id()?,
@@ -350,6 +349,31 @@ impl SteamSdl {
 }
 
 type Model = (Option<u16>, Option<u16>);
+
+struct GilrsInfo {
+    models: Vec<Model>,
+    #[cfg(target_os = "linux")]
+    devpath: Option<String>,
+}
+
+impl GilrsInfo {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    fn new(gilrs: &gilrs::Gilrs, id: gilrs::GamepadId) -> Self {
+        Self {
+            models: gilrs
+                .gamepads()
+                .map(|(_, p)| (p.vendor_id(), p.product_id()))
+                .collect(),
+            #[cfg(target_os = "linux")]
+            devpath: {
+                use gilrs::LinuxGamepadExt as _;
+                gilrs
+                    .connected_gamepad(id)
+                    .and_then(|pad| pad.devpath().to_str().map(str::to_owned))
+            },
+        }
+    }
+}
 
 // Only unidentified instances are ambiguous. A verified path on another
 // controller of the same model is still safe to read.
@@ -517,14 +541,24 @@ impl History {
         ];
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn replay(&self, seen: &mut Seen, peaks: &mut [[f32; 2]; 2], common: Option<PadState>) {
-        for state in &self.samples {
-            if let Some(common) = common {
-                seen.see(&with_extras(common, *state));
-            } else {
-                seen.see(state);
-                super::keep_peaks(peaks, [state.left, state.right]);
-            }
+        replay_samples(&self.samples, seen, peaks, common);
+    }
+}
+
+fn replay_samples(
+    samples: &[PadState],
+    seen: &mut Seen,
+    peaks: &mut [[f32; 2]; 2],
+    common: Option<PadState>,
+) {
+    for state in samples {
+        if let Some(common) = common {
+            seen.see(&with_extras(common, *state));
+        } else {
+            seen.see(state);
+            super::keep_peaks(peaks, [state.left, state.right]);
         }
     }
 }
@@ -589,24 +623,109 @@ fn record_event(histories: &mut HashMap<JoystickId, History>, event: Event) {
     history.samples.push(history.live);
 }
 
+#[cfg(not(target_os = "macos"))]
 thread_local! {
     static READER: RefCell<(Option<SteamSdl>, Option<Instant>)> =
         const { RefCell::new((None, None)) };
 }
 
+#[cfg(not(target_os = "macos"))]
+fn with_sdl<R>(
+    f: impl FnOnce(&mut Option<SteamSdl>, &mut Option<Instant>) -> R,
+) -> R {
+    READER.with(|reader| {
+        let (sdl, failed_at) = &mut *reader.borrow_mut();
+        f(sdl, failed_at)
+    })
+}
+
+// On macOS, SDL's `hid_enumerate` runs the calling thread's CFRunLoop in
+// `kCFRunLoopDefaultMode`, which re-enters winit's event handler and panics
+// if called on the main thread. Keep all SDL state on one dedicated thread.
+#[cfg(target_os = "macos")]
+static ANY_MAPPED: AtomicBool = AtomicBool::new(false);
+
+/// Whether SDL may be reading a gilrs pad. Most pads are none of its business, and
+/// each of their events would otherwise cost a round trip to the worker.
+#[cfg(target_os = "macos")]
+fn any_mapped() -> bool {
+    ANY_MAPPED.load(Ordering::Relaxed)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn any_mapped() -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
+type Job = Box<dyn FnOnce(&mut Option<SteamSdl>, &mut Option<Instant>) + Send>;
+
+#[cfg(target_os = "macos")]
+static WORKER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn with_sdl<R: Send + 'static>(
+    f: impl FnOnce(&mut Option<SteamSdl>, &mut Option<Instant>) -> R + Send + 'static,
+) -> R {
+    let tx = WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("steam-sdl".into())
+            .spawn(move || {
+                let mut reader: Option<SteamSdl> = None;
+                let mut failed_at: Option<Instant> = None;
+                while let Ok(job) = rx.recv() {
+                    job(&mut reader, &mut failed_at);
+                }
+            })
+            .expect("spawn steam-sdl thread");
+        tx
+    });
+    let (res_tx, res_rx) = mpsc::sync_channel(1);
+    let _ = tx.send(Box::new(move |reader, failed_at| {
+        let answer = f(reader, failed_at);
+        // Stored before the answer, so the caller sees what its own job did.
+        let mapped = reader.as_ref().is_some_and(|sdl| !sdl.pads.is_empty());
+        ANY_MAPPED.store(mapped, Ordering::Relaxed);
+        let _ = res_tx.send(answer);
+    }));
+    res_rx.recv().expect("steam-sdl thread exited")
+}
+
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
+/// Closes SDL when the game quits, which hands a Steam controller back to the
+/// mouse and keyboard mode it had. Elsewhere the thread-local reader is dropped
+/// on exit; the macOS worker thread would only be killed.
+#[cfg(target_os = "macos")]
+pub(super) fn close() {
+    // Only a worker already running can hold SDL. The save on exit comes next,
+    // so neither a dead worker nor a stuck one may stop the quit.
+    let Some(jobs) = WORKER.get() else {
+        return;
+    };
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    let job: Job = Box::new(move |sdl, _| {
+        *sdl = None;
+        ANY_MAPPED.store(false, Ordering::Relaxed);
+        let _ = done_tx.send(());
+    });
+    if jobs.send(job).is_err() || done_rx.recv_timeout(Duration::from_secs(1)).is_err() {
+        log::warn!("SDL did not close; quitting without it");
+    }
+}
+
 pub(super) fn pump() {
-    READER.with(|reader| {
-        if let Some(sdl) = reader.borrow_mut().0.as_mut() {
+    with_sdl(|sdl, _| {
+        if let Some(sdl) = sdl.as_mut() {
             sdl.pump();
         }
     });
 }
 
 pub(super) fn forget(id: gilrs::GamepadId) {
-    READER.with(|reader| {
-        if let Some(sdl) = reader.borrow_mut().0.as_mut() {
+    with_sdl(move |sdl, _| {
+        if let Some(sdl) = sdl.as_mut() {
             sdl.topology_changed();
             sdl.pads.remove(&id);
             sdl.targets.remove(&id);
@@ -616,10 +735,13 @@ pub(super) fn forget(id: gilrs::GamepadId) {
 }
 
 pub(super) fn connected(id: gilrs::GamepadId, pad: &gilrs::Gamepad) {
-    forget(id);
     let model = (pad.vendor_id(), pad.product_id());
-    READER.with(|reader| {
-        if let Some(sdl) = reader.borrow_mut().0.as_mut() {
+    with_sdl(move |sdl, _| {
+        if let Some(sdl) = sdl.as_mut() {
+            sdl.topology_changed();
+            sdl.pads.remove(&id);
+            sdl.targets.remove(&id);
+            sdl.reported.remove(&id);
             sdl.pads.retain(|_, (key, mapped, _)| {
                 keep_mapping(*key, (mapped.vendor_id(), mapped.product_id()), model, None)
             });
@@ -628,13 +750,14 @@ pub(super) fn connected(id: gilrs::GamepadId, pad: &gilrs::Gamepad) {
 }
 
 pub(super) fn mapped(id: gilrs::GamepadId) -> bool {
-    READER.with(|reader| {
-        reader.borrow().0.as_ref().is_some_and(|sdl| {
-            sdl.pads
-                .get(&id)
-                .is_some_and(|(key, _, _)| sdl.histories.contains_key(key))
+    any_mapped()
+        && with_sdl(move |sdl, _| {
+            sdl.as_ref().is_some_and(|sdl| {
+                sdl.pads
+                    .get(&id)
+                    .is_some_and(|(key, _, _)| sdl.histories.contains_key(key))
+            })
         })
-    })
 }
 
 pub(super) fn replay(
@@ -643,15 +766,17 @@ pub(super) fn replay(
     peaks: &mut [[f32; 2]; 2],
     common: Option<PadState>,
 ) {
-    READER.with(|reader| {
-        let reader = reader.borrow();
-        if let Some(sdl) = &reader.0
-            && let Some((key, _, _)) = sdl.pads.get(&id)
-            && let Some(history) = sdl.histories.get(key)
-        {
-            history.replay(seen, peaks, common);
-        }
+    if !any_mapped() {
+        return;
+    }
+    let samples = with_sdl(move |sdl, _| {
+        let sdl = sdl.as_ref()?;
+        let (key, _, _) = sdl.pads.get(&id)?;
+        Some(sdl.histories.get(key)?.samples.clone())
     });
+    if let Some(samples) = samples {
+        replay_samples(&samples, seen, peaks, common);
+    }
 }
 
 pub(super) fn state_for(
@@ -660,8 +785,8 @@ pub(super) fn state_for(
     vendor: Option<u16>,
     product: Option<u16>,
 ) -> Option<PadState> {
-    READER.with(|reader| {
-        let (reader, failed_at) = &mut *reader.borrow_mut();
+    let gilrs = GilrsInfo::new(gilrs, id);
+    with_sdl(move |reader, failed_at| {
         if reader.is_none() && (is_steam_physical(vendor, product) || is_switch_2(vendor, product))
         {
             if failed_at.is_some_and(|at| at.elapsed() < RETRY_DELAY) {
@@ -672,7 +797,7 @@ pub(super) fn state_for(
         }
         reader
             .as_mut()
-            .and_then(|reader| reader.state_for(gilrs, id, vendor, product))
+            .and_then(|reader| reader.state_for(&gilrs, id, vendor, product))
     })
 }
 
@@ -680,8 +805,7 @@ pub(super) fn state_any(
     seen: &mut Seen,
     peaks: &mut [[f32; 2]; 2],
 ) -> Option<(PadState, String, u16, u16)> {
-    READER.with(|reader| {
-        let (reader, failed_at) = &mut *reader.borrow_mut();
+    let (live, samples, name, vendor, product) = with_sdl(|reader, failed_at| {
         if reader.is_none() {
             if failed_at.is_some_and(|at| at.elapsed() < RETRY_DELAY) {
                 return None;
@@ -689,8 +813,10 @@ pub(super) fn state_any(
             *reader = SteamSdl::open();
             *failed_at = reader.is_none().then(Instant::now);
         }
-        reader.as_mut().and_then(|sdl| sdl.state_any(seen, peaks))
-    })
+        reader.as_mut().and_then(SteamSdl::state_any)
+    })?;
+    replay_samples(&samples, seen, peaks, None);
+    Some((live, name, vendor, product))
 }
 
 fn stick(pad: &Gamepad, x: Axis, y: Axis) -> [f32; 2] {

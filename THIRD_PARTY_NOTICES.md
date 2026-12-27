@@ -96,7 +96,8 @@ world wrong. Its GL backend copies depth and stencil textures with a framebuffer
 `glCopyTexSubImage` read only colour and left the copy empty. Its DirectX 12 backend leaves out
 an adapter that offers neither `IDXGIAdapter4` nor `IDXGIAdapter3`, where an `unwrap` ended the
 program. Its Metal backend offers mesh shaders only with Metal 3 (macOS 13 / iOS 16) on physical
-devices, where older systems lack the mesh encoder selectors (#26623). Its Vulkan backend answers
+devices, where older systems lack the mesh encoder selectors (#26623). It also skips the indirect
+command buffer probe in the iOS Simulator, whose driver aborts on it. Its Vulkan backend answers
 a device poll on a lost device with unfinished work, where
 wgpu panicked on the error. It also lets Horizon try another adapter when Vulkan refuses a
 device feature or extension at startup (#28521). On its Metal backend `HORIZON_METAL_LEGACY_INTEL=0` or `=1` turns the
@@ -179,6 +180,12 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## winit
+
+`ios/rust/winit` is [winit](https://github.com/rust-windowing/winit) 0.30.13 by the winit contributors,
+licensed under the Apache License 2.0 (`ios/rust/winit/LICENSE`), with changes for iOS.
+`ios/THIRD_PARTY_NOTICES.md` lists them, and what else the iOS port adds.
 
 ## DirectX Shader Compiler
 

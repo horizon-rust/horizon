@@ -238,6 +238,11 @@ pub(super) async fn open_adapter(
         | oit::features(adapter)
         | super::rt::query::features(adapter, needs.rays, needs.rays_forced)
         | mesh_shader::features_for(adapter, needs.mesh_pipeline)
+        // A mod's frame generator writes the window's frames, blue first, from compute.
+        | match crate::render_slots::frame_generation::is_installed() {
+            true => adapter.features() & wgpu::Features::BGRA8UNORM_STORAGE,
+            false => wgpu::Features::empty(),
+        }
         | (adapter.features()
             & (wgpu::Features::INDIRECT_FIRST_INSTANCE
                 | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
@@ -272,7 +277,7 @@ pub(super) async fn open_adapter(
         experimental_features: mesh_shader::experimental(features),
         ..Default::default()
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     let opened = match info.backend {
         wgpu::Backend::Vulkan => {
             let extra = crate::render_slots::vulkan_device::collect_once().device_extensions();
@@ -280,7 +285,7 @@ pub(super) async fn open_adapter(
         }
         _ => None,
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let opened = None;
     let opened = match opened {
         Some(opened) => opened,
