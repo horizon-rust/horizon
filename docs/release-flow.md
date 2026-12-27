@@ -853,9 +853,15 @@ commit's source to build them ([modding/src/how-to/native-mods.md](modding/src/h
 
 ### Published native mod compatibility
 
-Before publication, a read-only job saves the previous Nightly's name and signed SDK index. After signing,
-the advisory job uses that snapshot to compare the previous Nightly's SDK with the candidate's Linux x86-64
-client SDK. It takes one snapshot of the launcher-verified registry. For each listed native mod it uses the
+Before publication, a read-only job saves the previous Nightly's name and signed SDK index. After a live
+publish, a two-core Blacksmith job checks the signed releases list about every five minutes for up to an
+hour. The Nightly tag and the SDK tag for its full commit must both pin this run's `sdk.json`. Until then
+the launcher may be unable to check the mods. If the list never catches up, the summary says
+`skipped: not in the signed list yet` and the comparison job is skipped. Publication does not wait.
+The release train still waits for the workflow to finish. Dry runs and standalone smoke checks skip the wait.
+
+The advisory job uses the original snapshot to compare the previous Nightly's SDK with the candidate's
+Linux x86-64 client SDK. It takes one snapshot of the launcher-verified registry. For each listed native mod it uses the
 launcher's normal install and dependency selection on the baseline. It copies that installation before
 building, so both builds see the same package version and dependencies. Each installed package must match
 a version and checksum from the starting snapshot. The launcher's installer filters packages by its compiled
