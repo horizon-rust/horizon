@@ -649,6 +649,8 @@ fn blur(uv: vec2<f32>, step: vec2<f32>) -> vec4<f32> {
     /// byte for byte.
     #[test]
     fn the_loop_at_radius_2_draws_what_the_fixed_taps_drew() {
+        // Held until the GPU objects below have dropped.
+        let _lock = crate::gfx::test_gpu::lock();
         let Some(mut gpu) = gpu() else {
             return;
         };
@@ -717,6 +719,8 @@ fn blur(uv: vec2<f32>, step: vec2<f32>) -> vec4<f32> {
     /// included. The frame is all silhouette and the blit unblended, so it shows their output.
     #[test]
     fn the_blur_keeps_the_colour_at_any_radius() {
+        // Held until the GPU objects below have dropped.
+        let _lock = crate::gfx::test_gpu::lock();
         let Some(mut gpu) = gpu() else {
             return;
         };
@@ -774,6 +778,8 @@ fn blur(uv: vec2<f32>, step: vec2<f32>) -> vec4<f32> {
     /// `entity_sobel`'s edge and `Radius` more on each side.
     #[test]
     fn the_radius_sets_the_outlines_width() {
+        // Held until the GPU objects below have dropped.
+        let _lock = crate::gfx::test_gpu::lock();
         let Some(mut gpu) = gpu() else {
             return;
         };
