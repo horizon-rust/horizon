@@ -1,6 +1,7 @@
 // The whole look in one pass that reads nothing but the pixel it draws. Light above white passes
 // through untouched, so Horizon's own curve still maps it to an HDR display.
 override strength: f32 = 1.0;
+override tone: f32 = 1.0;
 override contrast: f32 = 0.1;
 override vibrance: f32 = 0.25;
 override warmth: f32 = 0.3;
@@ -16,7 +17,7 @@ fn post(input: PostInput) -> vec4<f32> {
     // Display values: contrast and saturation are judged by eye, not by light.
     var g = pow(min(light, vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
     // Tone: a shoulder that lifts the middle and eases into white (0 and 1 stay), then contrast.
-    g = g * 1.15 / (1.0 + 0.15 * g);
+    g = mix(g, g * 1.15 / (1.0 + 0.15 * g), tone);
     g = mix(g, g * g * (3.0 - 2.0 * g), contrast);
     let y = luminance(g);
     // Pale colours gain the most.

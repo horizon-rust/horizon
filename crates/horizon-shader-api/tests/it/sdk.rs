@@ -39,6 +39,7 @@ fn the_built_in_packs_pass() {
             assert_eq!(&std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
         }
         check(&pack).unwrap();
+        assert!(pack.manifest.engine_antialiasing, "keeps the player's TAA");
     }
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/packs/clear_view");
     let report = check(&Pack::read(Path::new(dir)).unwrap()).unwrap();

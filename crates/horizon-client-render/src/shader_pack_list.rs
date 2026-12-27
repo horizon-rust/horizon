@@ -89,7 +89,19 @@ impl Entry {
 /// The packs the Shader Packs page lists: those in `dir` ([`scan`]) and the built-in ones, but
 /// for one whose id an installed pack has.
 pub fn list(dir: &Path) -> Vec<Entry> {
-    let built_in = BUNDLED.iter().filter_map(|pack| place(dir, pack));
+    // Declared: a pack this build refuses has its id too, and `resolve` gives it that pack.
+    let installed: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter(|e| horizon_shader_api::package::is_pack(&e.path()))
+        .filter_map(|e| horizon_shader_api::Pack::declared_id(&e.path()))
+        .collect();
+    let built_in = BUNDLED
+        .iter()
+        .filter(|pack| !installed.iter().any(|id| id == pack.id))
+        .filter_map(|pack| place(dir, pack));
     listed(dir, built_in.collect())
 }
 
@@ -97,15 +109,18 @@ pub fn list(dir: &Path) -> Vec<Entry> {
 /// options, checks and errors work the same. `None` where the folder can't be written.
 fn place(dir: &Path, pack: &Bundled) -> Option<PathBuf> {
     use std::sync::{Mutex, PoisonError};
-    // The pick is resolved often: compared with this build's bytes once a run.
-    static PLACED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    // Packed once a run, compared every time: another build of the game may have written its own.
+    static PACKED: Mutex<Vec<(&str, Vec<u8>)>> = Mutex::new(Vec::new());
     let folder = dir.join(BUILT_IN);
     let path = folder.join(format!("{}.{}", pack.id, horizon_shader_api::EXTENSION));
-    let mut placed = PLACED.lock().unwrap_or_else(PoisonError::into_inner);
-    if placed.contains(&path) && path.is_file() {
-        return Some(path);
-    }
-    let written = pack.pack().and_then(|p| p.package()).and_then(|bytes| {
+    let mut packed = PACKED.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes = match packed.iter().find(|(id, _)| *id == pack.id) {
+        Some((_, bytes)) => Ok(bytes.clone()),
+        None => pack.pack().and_then(|p| p.package()).inspect(|bytes| {
+            packed.push((pack.id, bytes.clone()));
+        }),
+    };
+    let written = bytes.and_then(|bytes| {
         if std::fs::read(&path).is_ok_and(|there| there == bytes) {
             return Ok(());
         }
@@ -119,7 +134,6 @@ fn place(dir: &Path, pack: &Bundled) -> Option<PathBuf> {
         log::warn!("built-in shader pack {}: {e}", pack.id);
         return None;
     }
-    placed.push(path.clone());
     Some(path)
 }
 
@@ -289,10 +303,13 @@ fn values_pack(pack: &Path, key: &str) -> PathBuf {
     key.strip_prefix("horizon:").map_or_else(
         || pack.to_path_buf(),
         |id| {
-            pack.parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(".horizon-options")
-                .join(id)
+            let folder = pack.parent().unwrap_or_else(|| Path::new("."));
+            // A built-in pack's beside the installed packs', so one that replaces it keeps them.
+            let folder = match folder.parent() {
+                Some(dir) if folder.ends_with(BUILT_IN) => dir,
+                _ => folder,
+            };
+            folder.join(".horizon-options").join(id)
         },
     )
 }
@@ -675,7 +692,25 @@ mod tests {
         let own = dir.join("mine.hshader");
         std::fs::copy(&path, &own).unwrap();
         assert_eq!(resolve(&dir, "horizon:clear_view").1, own);
-        assert_eq!(list(&dir).len(), BUNDLED.len());
+        let packs = list(&dir);
+        assert_eq!(packs.len(), BUNDLED.len());
+        assert_eq!(packs[i].values[0], 0.5, "with the options set before");
+        std::fs::remove_file(&own).unwrap();
+        assert_eq!(list(&dir)[i].values[0], 0.5);
+        // Another build's file is replaced by this one's.
+        std::fs::write(&path, "another build's").unwrap();
+        resolve(&dir, "horizon:clear_view");
+        horizon_shader_api::Pack::read(&path).unwrap();
+        // One this build refuses is what its id gives, so the built-in row isn't offered.
+        let newer = dir.join("newer");
+        std::fs::create_dir_all(&newer).unwrap();
+        std::fs::write(
+            newer.join(horizon_shader_api::MANIFEST),
+            "schema = 1\nid = \"clear_view\"\nname = \"N\"\nversion = \"9\"\napi = \"9.0\"\n",
+        )
+        .unwrap();
+        assert_eq!(resolve(&dir, "horizon:clear_view").1, newer);
+        assert!(list(&dir).iter().all(|p| p.key != "horizon:clear_view"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
