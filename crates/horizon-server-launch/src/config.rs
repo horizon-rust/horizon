@@ -173,6 +173,7 @@ enabled = true               # false pauses it and keeps the webhook
 # max_forced_chunks = 1024        # most chunks of a level /forceload may hold loaded
 # arrow_flight_life_ticks = 1200  # ticks an arrow may stay in flight (1200 to 72000)
 # trident_orphan_timeout_ticks = 72000 # ticks a Loyalty trident waits for an absent owner (1200 to 1728000)
+# item_age_floor = -6000          # lowest Age of a dropped item, so that none lasts forever (-32767 to 0)
 
 # Players in separate areas of a level are ticked in parallel, each area (a region) on a thread of its own
 # (docs/hosting.md). Not vanilla's serial tick, so off. To turn it on:

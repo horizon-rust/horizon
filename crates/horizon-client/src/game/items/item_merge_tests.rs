@@ -21,6 +21,33 @@ fn stone(size: Option<i32>, count: u32) -> ItemStack {
     stack
 }
 
+/// `[tick_guards] item_age_floor`: an item that never ages (`Age` -32768) does so only when it is set.
+#[test]
+#[ignore = "daily"]
+fn an_unaging_item_ages_only_with_the_guard() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    let mut ages = |guard: Option<i32>, age: i32| {
+        game.tick_guards.item_age_floor = guard;
+        game.dropped.clear();
+        game.spawn_item(
+            ItemStack::new("minecraft:stone", 1),
+            [0.5, 70.0, 0.5],
+            [0.0; 3],
+            0,
+        );
+        game.dropped.last_mut().unwrap().age = age;
+        game.ticked_entities_through = game.next_entity;
+        [(); 2].map(|()| {
+            game.tick_items();
+            game.dropped.last().map(|item| item.age)
+        })
+    };
+    assert_eq!(ages(None, -32768), [Some(-32768); 2]);
+    assert_eq!(ages(Some(-6000), -32768), [Some(-6000), Some(-5999)]);
+    assert_eq!(ages(Some(-6000), 10), [Some(11), Some(12)]);
+}
+
 /// `ItemEntity.areMergable` and `merge`: two stacks that do not fit one stack
 /// of their own size stay apart, and the rest merge.
 #[test]

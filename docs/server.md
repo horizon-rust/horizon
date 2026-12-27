@@ -760,6 +760,9 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
   - `trident_orphan_timeout_ticks` (`1200` to `1728000`): how long a Loyalty trident stuck in a block waits for an
     owner who isn't there (offline, dead or in another dimension) before it drops as an item, which then lasts
     five minutes as any other. In vanilla such a trident stays for good. Only ticks in a loaded chunk count.
+  - `item_age_floor` (`-32767` to `0`): the lowest `Age` a dropped item keeps. Vanilla never ages an item whose
+    `Age` is -32768, so it stays for good. With `-6000` every dropped item is gone after ten minutes in a loaded
+    chunk. Don't set it on a map that shows such items as decoration.
 
   ```toml
   [tick_guards]

@@ -677,6 +677,9 @@ impl Game<'_> {
                     continue;
                 }
             }
+            if merging && let Some(floor) = self.tick_guards.item_age_floor {
+                item.age = item.age.max(floor);
+            }
             // ItemEntity.tick: merge every 2 ticks while moving between
             // blocks, every 40 otherwise, before the lifetime check.
             let block = |v: Vec3| (v.x.floor(), v.y.floor(), v.z.floor());

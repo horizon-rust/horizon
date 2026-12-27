@@ -53,6 +53,8 @@ tick_guards! {
     arrow_flight_life_ticks: 1200..=72000;
     /// Ticks a Loyalty trident stuck in a block waits for an owner who isn't there before it drops as an item.
     trident_orphan_timeout_ticks: 1200..=1_728_000;
+    /// The lowest `Age` a dropped item keeps: an item that never ages (-32,768) is raised to it.
+    item_age_floor: -32767..=0;
 }
 
 impl TickGuards {
