@@ -495,26 +495,11 @@ pub fn folder_stamp(dir: &Path) -> Vec<(String, Option<std::time::SystemTime>)> 
     stamp
 }
 /// Create World's packs into the new world before it opens
-/// (`copyTempDataPackDirToNewWorld`): every pack of `dir` goes to
+/// (`CreateWorldScreen.createNewWorldDirectory`): everything in `dir` goes to
 /// `<world>/datapacks`. Which of them are on is the world's level.dat
 /// `DataPacks` (`WorldDataConfiguration.dataPacks`), written with the level.
 pub fn install(dir: &Path, world: &Path) -> Result<(), String> {
-    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let target = world.join("datapacks");
-    std::fs::create_dir_all(&target).map_err(|e| err(&target, e))?;
-    for pack in crate::packs::folder(dir, horizon_core::version::DATA_PACK_FORMAT) {
-        let from = match &pack.source {
-            crate::packs::Source::Dir(from) | crate::packs::Source::Zip(from) => from,
-            crate::packs::Source::Opened(_) => {
-                return Err(format!(
-                    "{}: an open resource layer cannot be installed as a file pack",
-                    pack.id
-                ));
-            }
-        };
-        copy(from, &target.join(pack.id.trim_start_matches("file/")))?;
-    }
-    Ok(())
+    copy(dir, &world.join("datapacks"))
 }
 /// A world's data pack selection, `DataPackConfig`: the enabled pack ids,
 /// lowest priority first, and the disabled ones.
@@ -607,7 +592,8 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         return std::fs::copy(from, to).map(drop).map_err(err);
     }
     std::fs::create_dir_all(to).map_err(err)?;
-    for e in std::fs::read_dir(from).map_err(err)?.flatten() {
+    for e in std::fs::read_dir(from).map_err(err)? {
+        let e = e.map_err(err)?;
         copy(&e.path(), &to.join(e.file_name()))?;
     }
     Ok(())
