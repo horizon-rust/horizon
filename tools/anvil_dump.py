@@ -79,12 +79,14 @@ def read_string(f, *, schematic=False):
     """A TAG_String payload: two-byte length, then modified UTF-8 bytes."""
     n = struct.unpack('>H', _take(f, 2))[0]
     raw = _take(f, n)
+    return decode_schematic_string(raw) if schematic else modified_utf8.decode_mutf8(raw)
+
+
+def decode_schematic_string(raw):
+    """Older schematic writers (e.g. WorldEdit's JNBT) used ordinary UTF-8."""
     try:
         return modified_utf8.decode_mutf8(raw)
     except ValueError:
-        # Older schematic writers (e.g. WorldEdit's JNBT) used ordinary UTF-8.
-        if not schematic:
-            raise
         return raw.decode('utf-8')
 
 

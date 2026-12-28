@@ -36,8 +36,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 try:
-    from . import lab, lra_schem, world_compare
+    from . import anvil_dump, lab, lra_schem, world_compare
 except ImportError:  # running as a script
+    import anvil_dump
     import lab
     import lra_schem
     import world_compare
@@ -333,6 +334,13 @@ class TypedNbt(world_compare.Nbt):
         return (t, super().payload(t))
 
 
+class TypedSchematic(TypedNbt):
+    """Use the same string decoding as the first pass over the validated schematic."""
+
+    def string(self):
+        return anvil_dump.decode_schematic_string(self.take(self.unpack('>H')))
+
+
 def plain(node):
     t, v = node
     if t == 9:
@@ -382,8 +390,8 @@ def check_version(path, version):
               'since then will not place, and the run stops if one does not', file=sys.stderr)
 
 
-def tagged_root(data):
-    r = TypedNbt(data)
+def tagged_root(data, reader=TypedNbt):
+    r = reader(data)
     tag = r.unpack('>B')
     r.string()
     return r.payload(tag)[1]
@@ -392,7 +400,7 @@ def tagged_root(data):
 def schem_block_entities(data):
     """A .schem's block entities with their tags, {(x, y, z): compound}: lra_schem reads plain values, and SNBT
     written from those would make a byte an int and an int array a list."""
-    root = tagged_root(data)
+    root = tagged_root(data, TypedSchematic)
     if 'Schematic' in root and root['Schematic'][0] == 10:
         root = root['Schematic'][1]
     newer = 'Version' in root and root['Version'][1] >= 3
@@ -408,13 +416,14 @@ def structure_cells(path):
         try:
             raw = lra_schem.read_bytes(path)
             schem = lra_schem.parse(raw)
+            block_entities = schem_block_entities(raw)
         except ValueError as exc:
             raise SystemExit(f'build: {path}: {exc}') from exc
         check_version(path, schem['data_version'])
         if schem['entities']:
             print(f'build: {path.name} has {len(schem["entities"])} entities; they are not placed', file=sys.stderr)
         cells = {(x, y, z): (state, '') for x, y, z, state in schem['cells'] if state not in SKIP}
-        for pos, entity in schem_block_entities(raw).items():
+        for pos, entity in block_entities.items():
             data = {k: v for k, v in entity.items() if k not in ('Id', 'id', 'Pos', 'x', 'y', 'z')}
             if pos in cells and data:
                 cells[pos] = (cells[pos][0], snbt_of((10, data)))
