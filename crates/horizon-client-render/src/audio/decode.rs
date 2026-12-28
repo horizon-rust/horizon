@@ -2,7 +2,7 @@
 use super::{
     ChannelId, DecodeLimits, DecodedPcm, Mixer, PcmSamples, ResourceSource, State, attach_at,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -19,6 +19,9 @@ pub(super) struct SoundCache {
     pub(super) entries: HashMap<String, (Samples, u64)>,
     pub(super) bytes: usize,
     clock: u64,
+    /// The files a warning has named, and whether as a stream: one line in the log however often
+    /// a sound is asked for, and a new one after a reload, which starts a new cache.
+    pub(super) refused: BTreeSet<(String, bool)>,
 }
 
 pub(super) const CACHE_BYTES: usize = 64 << 20;
@@ -148,17 +151,69 @@ pub(super) fn interleave(buffer: &AudioBuffer<f32>, out: &mut Vec<f32>) {
     }
 }
 
+/// Say once why a file does not play. Vanilla has no such limits, so a pack or mod that sounds
+/// right there would otherwise fall silent here with nothing to go by.
+fn warn_refused(cache: &Mutex<SoundCache>, path: &str, streamed: bool, why: &str) {
+    if cache
+        .lock()
+        .is_ok_and(|mut c| c.refused.insert((path.to_owned(), streamed)))
+    {
+        log::warn!("Horizon: the sound {path} does not play: {why}");
+    }
+}
+
+/// What the log says of a file that could not be read. Nothing for a missing one: that is the
+/// sound list's to report.
+pub(super) fn unread(e: &std::io::Error, encoded_bytes: u64, advice: &str) -> Option<String> {
+    use std::io::ErrorKind;
+    let why = e.to_string();
+    match e.kind() {
+        ErrorKind::NotFound => None,
+        ErrorKind::InvalidData if why.contains("exceeds the size limit") => {
+            let most = encoded_bytes >> 20;
+            Some(format!("its file is over {most} MiB{advice}"))
+        }
+        _ => Some(why),
+    }
+}
+
+pub(super) const STATIC_ADVICE: &str =
+    "; mark it `\"stream\": true` in sounds.json, which allows larger and longer sounds";
+
 /// A whole file decoded at once (a static sound).
 pub(super) fn decode(
     source: &ResourceSource,
     path: &str,
     limits: DecodeLimits,
+    cache: &Mutex<SoundCache>,
 ) -> Option<(Vec<f32>, u32, u16)> {
-    let file = source.read_limited(path, limits.encoded_bytes).ok()?;
+    let file = match source.read_limited(path, limits.encoded_bytes) {
+        Ok(file) => file,
+        Err(e) => {
+            if let Some(why) = unread(&e, limits.encoded_bytes, STATIC_ADVICE) {
+                warn_refused(cache, path, false, &why);
+            }
+            return None;
+        }
+    };
     let mut track = Track::open(file.into())?;
     let mut pcm = DecodedPcm::new(track.rate, track.source_channels, limits)?;
-    while let Some(appended) = track.packet(|buffer| pcm.append(buffer)) {
+    let mut over = None;
+    while let Some(appended) = track.packet(|buffer| match pcm.over_limit(buffer.frames()) {
+        Some(why) => {
+            over = Some(why);
+            None
+        }
+        None => pcm.append(buffer),
+    }) {
+        if over.is_some() {
+            break;
+        }
         appended?;
+    }
+    if let Some(why) = over {
+        warn_refused(cache, path, false, &format!("{why}{STATIC_ADVICE}"));
+        return None;
     }
     if pcm.samples.is_empty() {
         return None;
@@ -168,7 +223,7 @@ pub(super) fn decode(
 }
 
 /// Largest streamed file, encoded: longer pack music than any prepared track (~11 MiB).
-const STREAM_ENCODED_BYTES: u64 = 24 << 20;
+pub(super) const STREAM_ENCODED_BYTES: u64 = 24 << 20;
 /// Highest streamed sample rate: it sizes the window, and a pack's header can claim any.
 const STREAM_MAX_RATE: u32 = 192_000;
 /// Seconds a stream's window holds (vanilla queues four one-second buffers).
@@ -261,6 +316,7 @@ pub(super) struct StreamDecode {
     pub(super) source: ResourceSource,
     pub(super) path: String,
     pub(super) looping: bool,
+    cache: Arc<Mutex<SoundCache>>,
     reader: Option<Reader>,
     attached: bool,
 }
@@ -274,6 +330,7 @@ impl StreamDecode {
         source: ResourceSource,
         path: String,
         looping: bool,
+        cache: Arc<Mutex<SoundCache>>,
     ) -> Self {
         Self {
             workers,
@@ -283,9 +340,15 @@ impl StreamDecode {
             source,
             path,
             looping,
+            cache,
             reader: None,
             attached: false,
         }
+    }
+
+    /// Names the file as refused, once per file and way of playing (see `SoundCache::refused`).
+    fn refuse(&self, why: &str) {
+        warn_refused(&self.cache, &self.path, true, why);
     }
 
     pub(super) fn run(mut self) {
@@ -316,18 +379,23 @@ impl StreamDecode {
 
     /// Fill the first window and attach it.
     fn begin(&mut self) -> Step {
-        let Ok(file) = self
-            .source
-            .read_limited(&self.path, STREAM_ENCODED_BYTES)
-            .map(Arc::<[u8]>::from)
-        else {
-            return Step::Exit;
+        let file = match self.source.read_limited(&self.path, STREAM_ENCODED_BYTES) {
+            Ok(file) => Arc::<[u8]>::from(file),
+            Err(e) => {
+                if let Some(why) = unread(&e, STREAM_ENCODED_BYTES, "") {
+                    self.refuse(&why);
+                }
+                return Step::Exit;
+            }
         };
         let Some(track) = Track::open(file.clone()) else {
             return Step::Exit;
         };
         let rate = track.rate;
         if rate > STREAM_MAX_RATE {
+            self.refuse(&format!(
+                "its sample rate is {rate} Hz, over the {STREAM_MAX_RATE} Hz most for a stream"
+            ));
             return Step::Exit;
         }
         let channels = track.source_channels.min(2);

@@ -781,6 +781,22 @@ impl DecodedPcm {
         })
     }
 
+    /// Why the next packet, of `frames` frames, does not fit, when it is the file that is too long.
+    fn over_limit(&self, frames: usize) -> Option<String> {
+        let channels = self.source_channels.min(2);
+        let required = frames
+            .saturating_mul(channels)
+            .saturating_add(self.samples.len());
+        (required > self.limit).then(|| {
+            let seconds = self.limit / channels / self.rate as usize;
+            let kind = if channels == 1 { "mono" } else { "stereo" };
+            format!(
+                "it is longer than {seconds} seconds, the most for {kind} at {} Hz",
+                self.rate
+            )
+        })
+    }
+
     fn append(&mut self, buffer: &symphonia::core::audio::AudioBuffer<f32>) -> Option<()> {
         use symphonia::core::audio::Signal;
 
@@ -914,6 +930,7 @@ impl MixerBackend {
             self.root.clone(),
             path,
             looping,
+            self.cache.clone(),
         ))
     }
 }
@@ -1120,8 +1137,9 @@ impl Backend for MixerBackend {
                         // Queued twice before the first decode finished.
                         let cached = cache.lock().ok().and_then(|mut c| c.get(&job.key));
                         let samples = cached.unwrap_or_else(|| {
-                            let samples = decode(&job.source, &job.path, DecodeLimits::STATIC)
-                                .map(|(s, r, c)| (Arc::new(s), r, c));
+                            let samples =
+                                decode(&job.source, &job.path, DecodeLimits::STATIC, &cache)
+                                    .map(|(s, r, c)| (Arc::new(s), r, c));
                             if let Ok(mut c) = cache.lock() {
                                 c.insert(job.key, samples.clone());
                             }
@@ -2090,7 +2108,9 @@ pub fn play_once(
     }
     std::thread::spawn(move || {
         let source = ResourceSource::directory(root);
-        let Some((samples, rate, channels)) = decode(&source, path, DecodeLimits::STATIC) else {
+        let Some((samples, rate, channels)) =
+            decode(&source, path, DecodeLimits::STATIC, &Mutex::default())
+        else {
             log::info!("Horizon: boot sound skipped, {path} is not prepared yet");
             return;
         };
