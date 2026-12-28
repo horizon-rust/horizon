@@ -1136,7 +1136,9 @@ class VerifyGateTests(unittest.TestCase):
         self.assertEqual(self.android_workflow["permissions"], {"contents": "read"})
         job = self.android_workflow["jobs"]["compile"]
         self.assertEqual(job["runs-on"], "ubuntu-24.04")
-        checkout, version, toolchain, _, cache, restore, check, bound = job["steps"]
+        checkout, version, toolchain, cache_env, _, cache, restore, check, bound = job["steps"]
+        self.assertEqual(cache_env["name"], "Select the pinned Android cache environment")
+        self.assertNotIn("if", cache_env)
         self.assertIn("tools/ci/rust-version", version["run"])
         self.assertEqual(toolchain["if"], "steps.rust.outputs.ready != 'true'")
         self.assertEqual(toolchain["with"]["toolchain"], "${{ steps.rust.outputs.version }}")

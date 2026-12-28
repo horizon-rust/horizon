@@ -379,7 +379,8 @@ jobs:
         run: echo "save=$([ "$(date -u +%H)" = 04 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: native-clippy
+          # A new layout needs a new Windows key; an exact old hit cannot be saved again.
+          shared-key: ${{ runner.os == 'Windows' && 'native-clippy-workspace-v1' || 'native-clippy' }}
           cache-workspace-crates: ${{ runner.os == 'Windows' }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true' }}
       - name: Restore unchanged Windows sources alongside their build
