@@ -87,12 +87,17 @@ impl Game<'_> {
 
     /// Notify a removed general vehicle's riders once, in boarding order across
     /// all passenger types. Mark it before callbacks can reenter the sweep.
-    /// A vetoed local player keeps the row queued and retries on a later sweep.
+    /// Retry only the player edges still waiting for a dismount, including
+    /// guests whose state is outside the acting player's slot.
     fn dismount_general_riders(&mut self, vehicle: u32) {
         if self.persist.notified_vehicle_removals.insert(vehicle) {
             self.dismount_removed_passengers(vehicle, None);
-        } else if self.riding == Some(vehicle) {
-            self.stop_riding();
+        } else if self.riding == Some(vehicle) || self.ridden_by_guest(vehicle) {
+            for (_, rider, player) in self.seated_passengers(vehicle) {
+                if player {
+                    self.dismount_destroyed_vehicle_players(vehicle, rider);
+                }
+            }
         }
     }
 
@@ -278,7 +283,7 @@ impl Game<'_> {
                         self.persist.removals.push(t);
                     } else {
                         self.dismount_general_riders(id);
-                        if self.riding == Some(id) {
+                        if self.riding == Some(id) || self.ridden_by_guest(id) {
                             // Do not delete the vehicle under a player whose
                             // dismount was vetoed. The next sweep tries again.
                             self.persist.removals.push(t);

@@ -341,14 +341,69 @@ fn a_veto_or_discard_during_dismount_stops_the_teleport() {
             let ghost = spawn(game, "mymod:ghost", 2.5);
             assert!(rider.start_riding(game, vehicle, true));
             assert!(ghost.start_riding(game, vehicle, true));
+            assert!(game.entity_set_custom_name(rider, Some(Text::literal("Sitting"))));
             assert!(rider.set_velocity(game, [0.25, -0.5, 0.75]));
             assert!(!rider.teleport_to(game, [7.0; 3], Some([90.0, 30.0])));
+            // Both TeleportCommand forms track the selected entity even when
+            // teleportTo refuses. Only a successful placement lands the rider.
+            assert_eq!(command(game, "tp @e[name=Sitting] 8 70 3"), 1);
+            assert_eq!(
+                command(game, "tp @e[name=Sitting] @e[type=mymod:ghost,limit=1]"),
+                1
+            );
             assert_eq!(rider.vehicle(game), Some(vehicle));
             assert_eq!(rider.position(game), Some([1.5, 64.0, 0.5]));
             assert_eq!(rider.velocity(game), Some([0.25, -0.5, 0.75]));
+            assert_eq!(rider.on_ground(game), Some(false));
             assert!(!ghost.teleport_to(game, [7.0; 3], None));
             assert_eq!(ghost.position(game), None);
             assert_eq!(vehicle.passengers(game).unwrap(), [rider]);
         },
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn killed_general_vehicle_waits_for_a_guests_vetoed_dismount() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Veto(Arc<AtomicBool>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Veto {
+        fn entity_mount(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut mod_api::EntityMountEvent<'_>,
+        ) -> Flow {
+            if !event.mounting && event.kind == "minecraft:player" && self.0.load(Ordering::Relaxed)
+            {
+                return Flow::Cancel;
+            }
+            Flow::Continue
+        }
+    }
+    let veto = Arc::new(AtomicBool::new(true));
+    let listener = mod_api::ModEntry::new("veto", Box::new(Veto(veto.clone())));
+    with_rows(vec![listener], |game| {
+        crate::game::native_player_death::tests::add_guest(game);
+        let vehicle = spawn(game, "mymod:robot", 0.5);
+        let id = vehicle.id();
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |guest| guest.vehicle = Some(id));
+        assert_eq!(command(game, "kill @e[type=mymod:robot]"), 1);
+        game.native_removals_flush();
+        assert!(game.entity(id).is_none());
+        assert_eq!(game.guest_current_vehicle(1), Some(id));
+        game.guest_vehicle_tick(1);
+        assert_eq!(game.guest_current_vehicle(1), Some(id));
+        assert!(saved_chunk(game, (0, 0)).is_empty());
+
+        veto.store(false, Ordering::Relaxed);
+        game.native_removals_flush();
+        assert_eq!(game.guest_current_vehicle(1), None);
+        assert!(game.general_row(id).is_none());
+    });
 }

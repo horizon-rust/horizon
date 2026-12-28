@@ -443,12 +443,15 @@ vehicles, attached and unsimulated entities cannot.
 For a declared general entity, `kind(host)` is its registered type, also used by `@e[type=…]`.
 `set_rotation` and `/rotate` turn it without leaving its seat. A same-level `teleport_to` or
 `/tp` moves the vehicle with its passengers. Targeting a rider directly first requests a
-dismount. A canceled dismount leaves the rider in place. Use `move_by` on the root to shift
-a tree by whole blocks without losing the root's velocity.
+dismount. A canceled dismount leaves the rider in place. Both forms of `/tp` still count
+the selected targets in feedback and `execute store result`, as vanilla does. Use `move_by`
+on the root to shift a tree by whole blocks without losing the root's velocity.
 
 A part can do this during `general_entity_tick`. A pending `discard` or `/kill` makes the row
 unavailable to handles and selectors immediately. Passengers leave at removal, subject to the
-mount hook. A general tree cannot change levels during the general entity tick walk.
+mount hook. If the hook vetoes a player's dismount, the server retains the removed
+vehicle until the player can leave, including for LAN guests. A general tree cannot
+change levels during the general entity tick walk.
 
 ## Player rules and sleep
 

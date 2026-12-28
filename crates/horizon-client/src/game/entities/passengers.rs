@@ -714,7 +714,6 @@ impl Game<'_> {
     /// its mob. A server's client places them itself too, as the server sends
     /// no passenger's position.
     pub(super) fn position_riders(&mut self) {
-        self.position_remote_general_riders();
         let blocked = self.mobs_below_off_level();
         // Passengers of a lazy vehicle are not seated until it ticks again
         // (`ServerLevel.tickPassenger`): a piston-displaced rider keeps its
@@ -743,13 +742,17 @@ impl Game<'_> {
             .enumerate()
             .map(|(i, m)| (m.id, i))
             .collect();
-        // Riders of riders settle over a few passes.
-        for _ in 0..3 {
-            for i in 0..self.mobs.len() {
-                if blocked.contains(&self.mobs[i].id) || lazy.contains(&self.mobs[i].id) {
-                    continue;
+        // A declared passenger can sit anywhere in a client's mob chains.
+        // Its vehicle must already have this tick's position when it sits.
+        if !self.position_remote_general_riders(&index) {
+            // Riders of riders settle over a few passes.
+            for _ in 0..3 {
+                for i in 0..self.mobs.len() {
+                    if blocked.contains(&self.mobs[i].id) || lazy.contains(&self.mobs[i].id) {
+                        continue;
+                    }
+                    self.position_mob_rider(i, &index);
                 }
-                self.position_mob_rider(i, &index);
             }
         }
         // Displays and interaction boxes riding anything the client tracks,

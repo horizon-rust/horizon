@@ -1,2 +1,3 @@
 horizon-client game::remote::general::tests::add_entity_replaces_a_general_row_and_routes_motion_to_the_new_eye lib daily resources
 horizon-client game::remote::general::tests::tracked_general_chain_uses_the_moving_boats_second_seat lib daily resources
+horizon-client game::remote::general::tests::observing_client_seats_mixed_mob_and_general_chains_on_the_same_tick lib daily resources

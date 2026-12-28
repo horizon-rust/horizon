@@ -26,5 +26,6 @@ horizon-client game::general::action_tests::host_moves_honor_bounds_collision_an
 horizon-client game::general::action_tests::vehicle_transition_carries_riders_but_direct_teleport_dismounts lib daily resources
 horizon-client game::general::action_tests::canceled_command_still_counts_its_row_but_only_the_redirected_row_lands lib daily resources
 horizon-client game::general::action_tests::a_veto_or_discard_during_dismount_stops_the_teleport lib daily resources
+horizon-client game::general::action_tests::killed_general_vehicle_waits_for_a_guests_vetoed_dismount lib daily resources
 horizon-client game::general::tick_tests::a_part_can_move_a_tree_and_discard_a_later_row_without_skipping_its_neighbors lib daily resources
 horizon-client game::general::tick_tests::a_part_command_kills_a_not_yet_ticked_row_and_hides_it_before_commit lib daily resources

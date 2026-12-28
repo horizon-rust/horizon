@@ -202,69 +202,93 @@ impl Game<'_> {
         Some((row.position.components(), row.effective_dimensions().1))
     }
 
-    fn remote_general_rider_position(&self, mut link: PassengerSeat) -> Option<[f64; 3]> {
-        let links = &self.remote.as_ref()?.passenger_vehicles;
-        let mut lift = 0.0;
-        // SetPassengers rejects cycles. Resolve the chain bottom-up without
-        // relying on the iteration order of the passenger map.
-        while let Some((mut position, height)) = self.remote_general_pose(link.vehicle) {
-            lift += height;
-            let Some(parent) = links.get(&link.vehicle) else {
-                position[1] += lift;
-                return Some(position);
-            };
-            link = *parent;
+    fn remote_general_rider_position(
+        &self,
+        vehicle: u32,
+        index: usize,
+        count: usize,
+    ) -> Option<[f64; 3]> {
+        if let Some((mut position, height)) = self.remote_general_pose(vehicle) {
+            position[1] += height;
+            return Some(position);
         }
-        let mut index = 0;
-        let mut count = 0;
-        for seat in links.values().filter(|s| s.vehicle == link.vehicle) {
-            index += usize::from(seat.index < link.index);
-            count += 1;
-        }
-        let mut at = self.general_passenger_seat(link.vehicle, index, count)?;
-        at.y += lift;
-        Some(at.components())
+        Some(
+            self.general_passenger_seat(vehicle, index, count)?
+                .components(),
+        )
     }
 
-    pub(in crate::game) fn position_remote_general_riders(&mut self) {
+    /// Seat the client's mixed passenger graph from its roots out, after
+    /// specialized vehicle passes (boat rotation deltas apply only once).
+    /// Returns false when the ordinary mob-only walk should run instead.
+    pub(in crate::game) fn position_remote_general_riders(
+        &mut self,
+        mobs: &HashMap<u32, usize>,
+    ) -> bool {
         let Some(remote) = self.remote.as_ref() else {
-            return;
+            return false;
         };
-        if remote.passenger_vehicles.is_empty()
-            || (remote.general_entities.rows.is_empty()
-                && self.resident_entities.general.rows.is_empty())
+        let links = &remote.passenger_vehicles;
+        if (remote.general_entities.rows.is_empty()
+            && self.resident_entities.general.rows.is_empty())
+            || !links
+                .keys()
+                .any(|&id| self.remote_general_pose(id).is_some())
         {
-            return;
+            return false;
         }
-        // Snapshot the edges to update, not every tracked entity. Resolve all
-        // seats before writing any so nested chains never lag a frame.
-        let mut moved = Vec::new();
-        for (&id, &link) in &remote.passenger_vehicles {
-            if self.remote_general_pose(id).is_some()
-                && let Some(at) = self.remote_general_rider_position(link)
-            {
-                moved.push((id, at));
+        // SetPassengers rejects cycles. Rebuild dense seat indices from
+        // packet order in case a sibling was removed or boarded elsewhere.
+        let mut children = FxHashMap::<u32, Vec<(usize, u32)>>::default();
+        for (&id, seat) in links {
+            children
+                .entry(seat.vehicle)
+                .or_default()
+                .push((seat.index, id));
+        }
+        let mut vehicles: Vec<u32> = children
+            .keys()
+            .filter(|v| !links.contains_key(*v))
+            .copied()
+            .collect();
+        while let Some(vehicle) = vehicles.pop() {
+            let mut seats = children.remove(&vehicle).unwrap();
+            seats.sort_unstable();
+            let count = seats.len();
+            for (index, (_, id)) in seats.into_iter().enumerate() {
+                if let Some(&j) = mobs.get(&id) {
+                    self.position_mob_rider(j, mobs);
+                } else if self.remote_general_pose(id).is_some()
+                    && let Some(at) = self.remote_general_rider_position(vehicle, index, count)
+                {
+                    self.place_remote_general_rider(id, at);
+                }
+                if children.contains_key(&id) {
+                    vehicles.push(id);
+                }
             }
         }
+        true
+    }
+
+    fn place_remote_general_rider(&mut self, id: u32, at: [f64; 3]) {
         let remote = self.remote.as_mut().unwrap();
-        for (id, at) in moved {
-            if let Some(row) = remote.general_entities.rows.get_mut(&(id as i32)) {
-                row.position = at;
-                row.velocity = [0.0; 3];
-            } else if let Some(row) = self
-                .resident_entities
-                .general
-                .rows
-                .iter_mut()
-                .find(|r| r.id == id)
-            {
-                row.position = Vec3::new(at[0], at[1], at[2]);
-                row.velocity = Vec3::ZERO;
-            }
-            // Preserve codec_base for future relative packets.
-            if let Some(tracked) = remote.entities.get_mut(&(id as i32)) {
-                tracked.position = at;
-            }
+        if let Some(row) = remote.general_entities.rows.get_mut(&(id as i32)) {
+            row.position = at;
+            row.velocity = [0.0; 3];
+        } else if let Some(row) = self
+            .resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|r| r.id == id)
+        {
+            row.position = Vec3::new(at[0], at[1], at[2]);
+            row.velocity = Vec3::ZERO;
+        }
+        // Preserve codec_base for future relative packets.
+        if let Some(tracked) = remote.entities.get_mut(&(id as i32)) {
+            tracked.position = at;
         }
     }
 
@@ -408,9 +432,7 @@ mod tests {
         });
     }
 
-    #[test]
-    #[ignore = "daily"]
-    fn tracked_general_chain_uses_the_moving_boats_second_seat() {
+    fn with_boat_and_widgets(test: impl FnOnce(&mut Game<'_>)) {
         use horizon_protocol::packets::play::{self, Clientbound as C};
         with_declared_type("widget", || {
             crate::game::native_entity_refs::tests::with_client_game(|game| {
@@ -446,27 +468,111 @@ mod tests {
                         .general_entities
                         .note_attachment_snapshot(id);
                 }
-                for (vehicle, passengers) in [(7, vec![9]), (44, vec![8, 7])] {
-                    game.handle_packet(C::SetPassengers(play::SetPassengers {
-                        vehicle,
-                        passengers,
-                    }))
-                    .unwrap();
-                }
-                for x in [6.5, 8.5] {
-                    game.boats.update(0, |boat| boat.position.x = x);
-                    game.position_riders();
-                    let rows = &game.remote.as_ref().unwrap().general_entities;
-                    // A zero-yaw oak boat seats at +0.2 and -0.6 along Z,
-                    // 3/16 of a block up. The top widget adds its parent's 1.2.
-                    for (id, y, z) in [(8, 65.1875, 3.7), (7, 65.1875, 2.9), (9, 66.3875, 2.9)] {
-                        let at = rows.shown(id).unwrap().position;
-                        assert_eq!(at[0], x);
-                        assert!((at[1] - y).abs() < 1e-6, "rider {id}: {at:?}");
-                        assert!((at[2] - z).abs() < 1e-6, "rider {id}: {at:?}");
-                    }
-                }
+                test(game);
             });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn tracked_general_chain_uses_the_moving_boats_second_seat() {
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+        with_boat_and_widgets(|game| {
+            for (vehicle, passengers) in [(7, vec![9]), (44, vec![8, 7])] {
+                game.handle_packet(C::SetPassengers(play::SetPassengers {
+                    vehicle,
+                    passengers,
+                }))
+                .unwrap();
+            }
+            for x in [6.5, 8.5] {
+                game.boats.update(0, |boat| boat.position.x = x);
+                game.position_riders();
+                let rows = &game.remote.as_ref().unwrap().general_entities;
+                // A zero-yaw oak boat seats at +0.2 and -0.6 along Z,
+                // 3/16 of a block up. The top widget adds its parent's 1.2.
+                for (id, y, z) in [(8, 65.1875, 3.7), (7, 65.1875, 2.9), (9, 66.3875, 2.9)] {
+                    let at = rows.shown(id).unwrap().position;
+                    assert_eq!(at[0], x);
+                    assert!((at[1] - y).abs() < 1e-6, "rider {id}: {at:?}");
+                    assert!((at[2] - z).abs() < 1e-6, "rider {id}: {at:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn observing_client_seats_mixed_mob_and_general_chains_on_the_same_tick() {
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+        with_boat_and_widgets(|game| {
+            let kind = game
+                .remote
+                .as_ref()
+                .unwrap()
+                .builtin
+                .get("minecraft:entity_type")
+                .unwrap()
+                .id("minecraft:pig")
+                .unwrap();
+            for id in [38, 37, 36] {
+                game.handle_packet(C::AddEntity(play::AddEntity {
+                    id,
+                    uuid: id as u128,
+                    kind,
+                    position: [1.0, 62.0, 1.0],
+                    velocity: [0.0; 3],
+                    pitch: 0,
+                    yaw: 0,
+                    head_yaw: 0,
+                    data: 0,
+                }))
+                .unwrap();
+            }
+            // Both directions on one boat, with the leaves paired first.
+            // Front seat: widget 7, pig 37, widget 8. Rear: pig 36, widget 9, pig 38.
+            for (vehicle, passengers) in [
+                (9, vec![38]),
+                (37, vec![8]),
+                (7, vec![37]),
+                (36, vec![9]),
+                (44, vec![7, 36]),
+            ] {
+                game.handle_packet(C::SetPassengers(play::SetPassengers {
+                    vehicle,
+                    passengers,
+                }))
+                .unwrap();
+            }
+            for x in [6.5, 8.5] {
+                game.boats.update(0, |boat| boat.position.x = x);
+                game.position_riders();
+                // The pig's attachment is 0.86875 up, the widget's is 1.2.
+                // An animal's rear seat is 0.2 forward of the normal seat.
+                for (id, y, z) in [
+                    (7, 65.1875, 3.7),
+                    (37, 66.3875, 3.7),
+                    (8, 67.25625, 3.7),
+                    (36, 65.1875, 3.1),
+                    (9, 66.05625, 3.1),
+                    (38, 67.25625, 3.1),
+                ] {
+                    let at = if let Some(mob) = game.mob_object(id) {
+                        mob.position.components()
+                    } else {
+                        game.remote
+                            .as_ref()
+                            .unwrap()
+                            .general_entities
+                            .shown(id as i32)
+                            .unwrap()
+                            .position
+                    };
+                    assert_eq!(at[0], x, "rider {id}: {at:?}");
+                    assert!((at[1] - y).abs() < 1e-6, "rider {id}: {at:?}");
+                    assert!((at[2] - z).abs() < 1e-6, "rider {id}: {at:?}");
+                }
+            }
         });
     }
 
