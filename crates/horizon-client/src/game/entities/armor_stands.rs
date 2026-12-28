@@ -749,12 +749,8 @@ impl Game<'_> {
             binding: self.collision,
             subject: None,
         };
-        if !scene.unobstructed(bounds).unwrap_or(false)
-            || self
-                .armor_stands
-                .iter()
-                .any(|o| overlaps(o.bounds(), bounds))
-        {
+        // `level.getEntities(null, box).isEmpty()`: no entity in it, the player included.
+        if !scene.unobstructed(bounds).unwrap_or(false) || self.entity_in(b) {
             return None;
         }
         Some((pos, stand))
@@ -1695,8 +1691,7 @@ impl Game<'_> {
                 .get_or_insert_with(|| !self.stand_obstacles_exist());
             self.stand_rest_key(i, free)
         };
-        if !riding && rest_key.is_some() && rest_key == self.armor_stands[i].rest
-        {
+        if !riding && rest_key.is_some() && rest_key == self.armor_stands[i].rest {
             {
                 let a = &self.armor_stands[i];
                 if a.previous != a.position || a.previous_yaw != a.yaw || !a.speed_instance {
@@ -2912,7 +2907,16 @@ impl Game<'_> {
             ) else {
                 return;
             };
-            let culling = self.sighted_decision(sight, || self.entity_cull_decision(a, alpha));
+            // Asked before the cull: a mod may light a stand that terrain hides. None for a
+            // stand only the ray scene reaches, which has no outline on screen.
+            let outline = self.stand_outline(a.id).filter(|_| sight.camera);
+            let culling = self.sighted_decision(sight, || {
+                if outline.is_some() {
+                    super::entity_culling::EntityCullDecision::Bypass
+                } else {
+                    self.entity_cull_decision(a, alpha)
+                }
+            });
             if culling.hides_entity() {
                 return;
             }
@@ -2962,6 +2966,9 @@ impl Game<'_> {
             let hidden = hidden
                 .as_ref()
                 .filter(|hidden| hidden.is_empty() || self.stand_has_parts(a, hidden));
+            // Where the body model starts and ends, among the vertices and the posed jobs.
+            let body_start = out.len();
+            let mut body_end = (body_start, 0);
             let skinned = if let Some(hidden) = hidden
                 && let Some(epoch) = &epoch
             {
@@ -2969,11 +2976,21 @@ impl Game<'_> {
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                self.kept_armor_stand(a, (at, local), packed, far, hidden, epoch, &mut skin, out);
+                body_end = self.kept_armor_stand(
+                    a,
+                    (at, local),
+                    packed,
+                    far,
+                    hidden,
+                    epoch,
+                    &mut skin,
+                    out,
+                );
                 Some((mark, skin.bounds))
             } else {
                 if let Some(hidden) = hidden {
-                    self.armor_stand_vertices(a, frame.model, packed, far, hidden, None, out);
+                    body_end =
+                        self.armor_stand_vertices(a, frame.model, packed, far, hidden, None, out);
                 }
                 None
             };
@@ -2984,17 +3001,99 @@ impl Game<'_> {
                     .flatten();
                 self.mod_stand_post(&hooks, a, parts, frame, out);
             }
+            if let Some(rgb) = outline {
+                let drawn = StandOutline {
+                    entity_start,
+                    body_start,
+                    body_end,
+                    first_job: skinned.map(|((first, _, _), _)| first),
+                };
+                self.mark_stand_outline(a, rgb, drawn, out);
+                // LivingEntityRenderer.getRenderType: an invisible glowing body still draws
+                // its outline, never its picture.
+                if a.invisible
+                    && !a.marker
+                    && let Some(hidden) = hidden
+                {
+                    let mut silhouette = Vec::new();
+                    self.armor_stand_silhouette(a, frame.model, packed, hidden, &mut silhouette);
+                    self.mark_outline(&silhouette, rgb);
+                }
+            }
             if culling.rays_only() {
                 self.ray_only(out, entity_start);
-            } else if !self.tracked_entity_glowing(a.id) {
+            } else if outline.is_none() {
                 self.culled_for_rays(|| self.cull_skinned(out, entity_start, skinned));
             }
         }
     }
+    /// The colour the stand's glowing outline is drawn in (`Entity.isCurrentlyGlowing`, its
+    /// team's colour), then what mods made of it.
+    fn stand_outline(&self, id: u32) -> Option<u32> {
+        let vanilla = self
+            .tracked_entity_glowing(id)
+            .then(|| super::glowing::team_color(self.stand_team(id)));
+        self.entity_outline(id, TYPE_ID, vanilla)
+    }
+
+    /// Copies what stand `a` drew into the outline pass: the vertices in `out` and the
+    /// posed jobs. ArmorStandRenderer.getRenderType: a marker's body model affects no outline,
+    /// its layers do.
+    fn mark_stand_outline(&self, a: &ArmorStand, rgb: u32, drawn: StandOutline, out: &[Vertex]) {
+        let StandOutline {
+            entity_start,
+            body_start,
+            body_end,
+            first_job,
+        } = drawn;
+        if a.marker {
+            self.mark_outline(&out[entity_start..body_start], rgb);
+            self.mark_outline(&out[body_end.0..], rgb);
+        } else {
+            self.mark_outline(&out[entity_start..], rgb);
+        }
+        if let Some(first) = first_job {
+            let first = if a.marker { body_end.1 } else { first };
+            let color = horizon_client::mobs::render::abgr(rgb);
+            self.skin_frame.borrow_mut().outline_since(first, color);
+        }
+    }
+
+    /// The body model of an invisible stand, for its outline.
+    fn armor_stand_silhouette(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        packed: u32,
+        hidden: &HiddenParts,
+        out: &mut Vec<Vertex>,
+    ) {
+        let (Some(model), Some(wood)) = (
+            self.stand_model(a),
+            self.gui.atlas.sprites.get("entity/armorstand/armorstand"),
+        ) else {
+            return;
+        };
+        let (_, drawn) = stand_poses(a, model, hidden);
+        horizon_client::mobs::render::put(
+            &mut None,
+            model,
+            base,
+            &drawn,
+            [wood.u0, wood.v0, wood.u1, wood.v1],
+            0.0,
+            0xFFFF_FFFF,
+            packed,
+            0,
+            out,
+        );
+    }
+
     /// `ArmorStandRenderer.submit` for stand `a` under `base` (its
     /// `setupRotations`): the body, the hand and head items, the armour and
     /// the wings, at packed light `packed`. With `skin`, the stand's own models
     /// (body and armour) are posed on the GPU; items and wings stay here.
+    /// Returns where the body model ends: among `out`'s vertices and `skin`'s jobs.
     fn armor_stand_vertices(
         &self,
         a: &ArmorStand,
@@ -3006,24 +3105,33 @@ impl Game<'_> {
         hidden: &HiddenParts,
         mut skin: Option<&mut horizon_client::mobs::skin::Skin>,
         out: &mut Vec<Vertex>,
-    ) {
+    ) -> (usize, usize) {
         use horizon_client::mobs::render::part_matrix;
         let Some(model) = self.stand_model(a) else {
-            return;
+            return (
+                out.len(),
+                skin.as_ref().map_or(0, |skin| skin.frame.jobs.len()),
+            );
         };
         let (poses, drawn) = stand_poses(a, model, hidden);
         self.armor_stand_body(a, base, &drawn, packed, &mut skin, out);
+        let body_end = (
+            out.len(),
+            skin.as_ref().map_or(0, |skin| skin.frame.jobs.len()),
+        );
         if stand_holds_items(a) {
             self.armor_stand_items(
                 a,
                 &|name| part_matrix(model, base, &poses, name, 0.0),
-                packed, far,
+                packed,
+                far,
                 skin.as_deref_mut(),
                 out,
             );
         }
         self.armor_stand_armor(a, base, packed, &mut skin, out);
         self.armor_stand_wings(a, base, packed, out);
+        body_end
     }
 
     /// The stand's body model, when it and its texture are there to draw.
@@ -3072,6 +3180,7 @@ impl Game<'_> {
     /// `armor_stand_vertices` on the GPU path: the body and the armour are
     /// posed once and pushed again until something they are drawn from changes.
     /// Held and head items, and the wings, are drawn each frame.
+    /// Returns where the body model ends, as `armor_stand_vertices` does.
     fn kept_armor_stand(
         &self,
         a: &ArmorStand,
@@ -3083,10 +3192,10 @@ impl Game<'_> {
         epoch: &StandEpoch,
         skin: &mut horizon_client::mobs::skin::Skin,
         out: &mut Vec<Vertex>,
-    ) {
+    ) -> (usize, usize) {
         let base = glam::Mat4::from_translation(at) * local;
         let Some(model) = self.stand_model(a) else {
-            return;
+            return (out.len(), skin.frame.jobs.len());
         };
         let mut draws = self.stand_draws.borrow_mut();
         let kept = match draws.entry(a.id) {
@@ -3100,10 +3209,10 @@ impl Game<'_> {
         };
         // A model the GPU path cannot take draws into `out`, so is drawn anew each frame.
         let Some((body, armor)) = &kept.draws else {
-            self.armor_stand_vertices(a, base, packed, far, hidden, Some(skin), out);
-            return;
+            return self.armor_stand_vertices(a, base, packed, far, hidden, Some(skin), out);
         };
         skin.replay(body, at);
+        let body_end = (out.len(), skin.frame.jobs.len());
         if stand_holds_items(a) {
             let place = glam::Mat4::from_translation(at);
             let anchor = |name: &str| {
@@ -3116,6 +3225,7 @@ impl Game<'_> {
         if kept.wings {
             self.armor_stand_wings(a, base, packed, out);
         }
+        body_end
     }
 
     fn keep_armor_stand(
@@ -3451,6 +3561,17 @@ impl Game<'_> {
         super::perspective::emit_preview(batch, quads, glints, [x0, y0, x1, y1]);
     }
 }
+/// What one stand drew this frame (`Game::mark_stand_outline`).
+struct StandOutline {
+    /// Its first vertex, its body model's first, and where the body ends: among the vertices
+    /// and the posed jobs.
+    entity_start: usize,
+    body_start: usize,
+    body_end: (usize, usize),
+    /// Its first posed job, on the GPU path.
+    first_job: Option<usize>,
+}
+
 /// A stand's posed body and armour (`Game::kept_armor_stand`).
 pub(in crate::game) struct StandDraw {
     key: StandKey,
@@ -3622,15 +3743,6 @@ fn apply_pose(poses: &mut Poses, pose: &[[f32; 3]; 6]) {
             }
         }
     }
-}
-fn overlaps(a: Aabb, b: Aabb) -> bool {
-    let (a0, a1, b0, b1) = (
-        a.min_position(),
-        a.max_position(),
-        b.min_position(),
-        b.max_position(),
-    );
-    a0.x < b1.x && b0.x < a1.x && a0.y < b1.y && b0.y < a1.y && a0.z < b1.z && b0.z < a1.z
 }
 /// What `Equippable.swapWithEquipmentSlot` leaves once it has passed its
 /// checks: the piece worn in the slot, the hand, and the old piece bound for
@@ -5880,3 +5992,7 @@ mod dismount_tests;
 #[cfg(test)]
 #[path = "armor_stands/riding_tests.rs"]
 mod riding_tests;
+
+#[cfg(test)]
+#[path = "armor_stands/glow_tests.rs"]
+mod glow_tests;

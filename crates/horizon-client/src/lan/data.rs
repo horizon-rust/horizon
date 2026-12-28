@@ -982,9 +982,8 @@ impl SyncData {
         use crate::spans::startup;
         let registries_step = startup::step("sync.registries");
         let builtin = with_custom_stats(
-            Builtin::find(resources)
-                .and_then(|p| Builtin::load(&p).ok())
-                .ok_or("registries.json not found next to the resources")?,
+            Builtin::load(&Builtin::require(resources).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?,
         );
         let root: PathBuf = resources.join("data/minecraft");
         let mut registries = Vec::new();
@@ -1067,12 +1066,11 @@ impl SyncData {
                 // without the gameplay-only exported damage catalog.
                 let mut files = horizon_world::damage_source::resource_files(resources, path)
                     .map_err(|e| e.to_string())?;
-                let packed: HashSet<_> = overlay.kind(path).map(|(id, _)| id).collect();
+                let mut packed = HashSet::new();
                 for (id, versions) in overlay.kind(path) {
-                    files.insert(
-                        id.into(),
-                        horizon_world::loot::PackOverlay::top(versions).to_vec(),
-                    );
+                    packed.insert(id);
+                    let top = horizon_world::loot::PackOverlay::top(versions);
+                    files.insert(id.into(), top.to_vec());
                 }
                 let mut decoded = Vec::new();
                 for (id, bytes) in files {
@@ -2748,6 +2746,54 @@ mod tests {
             changed_dimension_type("minecraft:overworld_caves", &vanilla, &levels, None),
             None
         );
+    }
+
+    /// Runtime levels use existing dimension types. Neither a retained login snapshot nor
+    /// the next login after a close and reopen should send the level as a new type.
+    #[test]
+    fn reopening_a_level_keeps_dimension_registry_packets_in_type_order() {
+        use crate::chunk::{ExtraLevel, LevelShape};
+
+        let mut sync = SyncData::empty();
+        let small = json_to_nbt(&serde_json::json!({"height": 256}));
+        let caves = json_to_nbt(&serde_json::json!({"height": 384}));
+        sync.registries.push((
+            "minecraft:dimension_type".into(),
+            Entries {
+                names: vec!["test:small".into(), "minecraft:overworld_caves".into()],
+                data: vec![small.clone(), caves.clone()],
+                from_pack: vec![true, false],
+            },
+        ));
+        let mut levels = LevelShapes::VANILLA;
+        levels.push_extra(ExtraLevel {
+            id: "test:arena",
+            dimension_type: "test:small",
+            shape: LevelShape::END,
+        });
+        let login = levels.clone();
+        levels.remove_extra("test:arena");
+        levels.push_extra(ExtraLevel {
+            id: "test:arena",
+            dimension_type: "minecraft:overworld_caves",
+            shape: LevelShape::OVERWORLD.with_ceiling(true),
+        });
+        assert_eq!(login.dimension_type("test:arena"), "test:small");
+        assert_eq!(
+            levels.dimension_type("test:arena"),
+            "minecraft:overworld_caves"
+        );
+        for snapshot in [&login, &levels] {
+            for known_pack in [true, false] {
+                let packets = sync.registry_packets(known_pack, snapshot);
+                let entries = &packets[0].entries;
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0].id, "test:small");
+                assert_eq!(entries[0].data.as_ref(), Some(&small));
+                assert_eq!(entries[1].id, "minecraft:overworld_caves");
+                assert_eq!(entries[1].data.as_ref(), (!known_pack).then_some(&caves));
+            }
+        }
     }
 
     /// A built-in level whose stem writes its type out: the client gets that type's attributes under

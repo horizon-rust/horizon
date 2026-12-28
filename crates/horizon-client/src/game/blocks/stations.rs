@@ -720,6 +720,16 @@ impl Game<'_> {
         }
         s.result = result;
     }
+    /// The server's tags changed under an open anvil (`/reload`): its preview
+    /// follows the received tags at once, not on the next input change. The
+    /// cached `AnvilUpdateEvent` answer was computed under the old tags, so
+    /// forget it or unchanged inputs would restore the stale result.
+    pub(super) fn refresh_open_anvil(&mut self) {
+        if let Some(s) = self.station.as_mut().filter(|s| s.kind == Kind::Anvil) {
+            s.anvil_answer = None;
+            self.station_changed();
+        }
+    }
     /// `slotsChanged` / `createResult` for the open station.
     pub(super) fn station_changed(&mut self) {
         let Some(mut s) = self.station.take() else {
@@ -758,9 +768,12 @@ impl Game<'_> {
                     .as_ref()
                     .map(|i| self.stack_hover_name(i))
                     .unwrap_or_default();
+                // The preview is the server's answer shown early: read the
+                // authoritative item tags, not the owner's prepared table.
+                let preview_items = self.anvil_preview_items();
                 s.anvil = stations::anvil_result(
                     &enchantments,
-                    items,
+                    &preview_items,
                     s.inputs[0].as_ref(),
                     s.inputs[1].as_ref(),
                     Some(&name),
@@ -1648,8 +1661,8 @@ impl Game<'_> {
         };
         let cell = sheet.texels((atlas.width, atlas.height)).0 / 16;
         let (px, py) = (
-            (sheet.u0 * atlas.width as f32) as u32,
-            (sheet.v0 * atlas.height as f32) as u32,
+            (sheet.u0 * atlas.width as f32).round() as u32,
+            (sheet.v0 * atlas.height as f32).round() as u32,
         );
         let mut cursor = x;
         for ch in text.chars() {
@@ -2222,7 +2235,7 @@ impl Game<'_> {
             // would answer for the types it knows.
             match block_entity_item::spawner_entity(stack, |id| {
                 !self.entity_types_loaded()
-                    || self.entity_type_exists(id)
+                    || self.exported_entity_type_exists(id)
                     || self.res.mob_types().get(id).is_some()
             }) {
                 Some(id) => {
@@ -2462,8 +2475,11 @@ impl Game<'_> {
         };
         let atlas = &self.gui.atlas;
         let (x, y, w, h) = Self::tooltip_geometry(atlas, &lines, at, screen, [0.0; 2]);
-        self.tooltip_box(batch, None, x, y, w, h);
-        Self::tooltip_text(batch, atlas, &lines, x, y);
+        let (scale, offset) = self.tooltip_transform(None, [x, y, w, h], screen);
+        batch.draw_transformed([x, y], scale, offset, |batch| {
+            self.tooltip_box(batch, None, x, y, w, h);
+            Self::tooltip_text(batch, atlas, &lines, x, y);
+        });
     }
     /// A tooltip's lines with their legacy codes resolved and their colours.
     fn resolved<T: Clone + Into<horizon_client::text::Text>>(
@@ -3920,14 +3936,9 @@ mod stonecutter_scroll_tests;
 
 #[cfg(test)]
 mod quirk_tests {
-    use super::{Game, Kind, Station};
-    use std::sync::Arc;
+    use super::{Kind, Station};
+    use crate::game::editbox_quirk_tests::{hold_edit_modifier, test_game};
     use winit::keyboard::KeyCode;
-
-    fn test_game(resources: &mut Option<Arc<crate::game::Resources>>) -> Option<Game<'_>> {
-        std::env::var_os("HORIZON_TEST_RESOURCES")?;
-        Some(crate::game::game_tests::tests::server_game(resources))
-    }
 
     /// `EditBox.keyPressed` on the anvil's rename box word-steps on
     /// `hasControlDownWithQuirk`, so a physically held edit modifier (no
@@ -3944,12 +3955,7 @@ mod quirk_tests {
         station.rename.editable = true;
         station.rename.set_value("hello world");
         game.station = Some(station);
-        game.modifiers = winit::keyboard::ModifiersState::empty();
-        if cfg!(target_os = "macos") {
-            game.physical_keys.insert(KeyCode::SuperLeft);
-        } else {
-            game.physical_keys.insert(KeyCode::ControlLeft);
-        }
+        hold_edit_modifier(&mut game);
         assert!(game.station_key(KeyCode::Backspace));
         assert_eq!(game.station.as_ref().unwrap().rename.value, "hello ");
     }

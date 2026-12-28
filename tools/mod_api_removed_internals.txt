@@ -5,8 +5,13 @@
 # One line per path: the path as internals.json writes it, then the issue, as `path  #issue`. A line for some of a
 # path's entries names their kind, their cfg or both: `path  kind=field  #issue`, `path  kind=fn  cfg=unix  #issue`
 # (`cfg=` alone: the unconditional ones). Lines starting with # are comments.
+# Runtime layout combinations are now owned snapshots, not permanently leaked tables.
+horizon_client::game::runtime_levels::Leaked::tables  kind=field  #30298
+horizon_client::game::runtime_levels::leaked_table  kind=fn  #30298
 # Moved to horizon_hooks::pack_browser::Hit; re-exported at horizon_client_render::pack_browser::Hit (#27811).
 horizon_client_render::pack_browser::Hit  kind=struct  #27811
+# `review_player_placement` returns the reviewed placement, for `place_reviewed` to make that one and no other.
+horizon_client::game::native_hooks::Game<'_>::player_placement_canceled  kind=method  #30041
 horizon_client::game::native_book_backings::Key  kind=struct  #22884
 horizon_client::game::native_teams::color_name  #27314
 horizon_client::game::native_panel_recipes::tab_places  #28064
@@ -19,6 +24,10 @@ horizon_client_render::audio::ModAudioSource  #18600
 horizon_client::game::permission_service::PermissionService::query  #17822
 # Searches the maps of any roll now, held ones too (`search_loot_maps`).
 horizon_client::game::maps::Game<'_>::resolve_pending_map  #27684
+# Maps and compasses use `add_or_drop`, which throws what doesn't fit along the view.
+horizon_client::game::maps::Game<'_>::give_or_drop_stack  #29569
+# `player_team` is the viewer's own team on a server too.
+horizon_client::game::perspective::Game<'_>::own_team  #30403
 # A loot stack keeps its attribute modifiers as the component they are.
 horizon_world::loot::AttributeAddition  #27686
 # Moved into horizon-world, where loot tables test the same item predicates as the commands.
@@ -420,6 +429,7 @@ horizon_client::game::trident::Game<'_>::trident_max_damage  kind=method  #22227
 horizon_client::game::use_hand::Game<'_>::bow_volley  kind=method  #22227
 horizon_client::game::remote_projectiles::Game<'_>::remote_eye  kind=method  #22138
 horizon_client::game::remote_mob_use::dye_color  kind=fn  #22244
+horizon_client::game::sheep_dye::Game<'_>::sheep_would_take_dye  #29790
 horizon_client::game::sulfur_cubes::Game<'_>::burning_arrow_primes  #22447
 horizon_client::game::deflect::attackable  #22416
 horizon_client::game::deflect::redirectable  #22416
@@ -1005,6 +1015,8 @@ horizon_client::game::commands::items::SlotCandidate::limit  #28931
 # A crafter fires `trigger_recipe_crafted`, the player's own path, and `advancements::recipe_crafted` tests it.
 horizon_client::game::machines::crafter::Game<'_>::trigger_crafter_recipe_crafted  kind=method  #28909
 horizon_client::game::machines::crafter::recipe_matches  #28909
+# The present thread takes sets of frames, a mod's or Horizon's own, instead of a pair.
+horizon_client_render::gfx::frame_gen::Pair  #29315
 # The table a kill rolls comes from the body itself, so a roll no longer names its kind.
 horizon_client::game::loot_rolls::KillRoll<'_>::kind  #29142
 # A shown recipe resolves its stacks and wells page by page, so Shown keeps counts and a cache instead.
@@ -1021,3 +1033,29 @@ horizon_client::game::entity_sections::Game<'_>::tick_projectiles  kind=method  
 horizon_client::game::advancements::Game<'_>::player_entity  kind=method  #29227
 # Far terrain builds its generator from the level's own one, not from the preset's name.
 horizon_client_lib::vanillagen::VanillaTerrain::preset  #29058
+# `save_root` finds the vehicle a rider is saved with, and `with_save_index` also drops the index when a save unwinds.
+horizon_client::game::persist::Game<'_>::mob_root  kind=method  #29053
+horizon_client::game::persist::save_index::Game<'_>::begin_save_index  kind=method  #29053
+horizon_client::game::persist::save_index::Game<'_>::end_save_index  kind=method  #29053
+# Placing an armor stand asks for any entity in the way (`entity_in`), not only other stands.
+horizon_client::game::armor_stands::overlaps  kind=fn  #29816
+# Unused `BakedModel::cube` precomputation and `models::cube` removed; `face_shade` is inlined in `models`.
+horizon_client_render::models::cube::CubeStyle  kind=struct  #29829
+# The F3 overlay's copy is drawn with its blend runs (`PaintCache::replay`), not handed out as bare vertices.
+horizon_client_lib::debug_overlay::PaintCache::fresh  kind=method  #29925
+# SDL on macOS moved to `steam_sdl::macos`: one poll a frame answers from a snapshot, never waiting on the worker.
+horizon_client::game::pad::hardware::steam_sdl::ANY_MAPPED  kind=static  #30221
+horizon_client::game::pad::hardware::steam_sdl::GilrsInfo::new  kind=method  cfg=feature = "controllers"  #30221
+horizon_client::game::pad::hardware::steam_sdl::Job  kind=type  #30221
+horizon_client::game::pad::hardware::steam_sdl::WORKER  kind=static  #30221
+horizon_client::game::pad::hardware::steam_sdl::any_mapped  kind=fn  #30221
+horizon_client::game::pad::hardware::steam_sdl::close  kind=fn  cfg=all(feature = "controllers", target_os = "macos")  #30221
+horizon_client::game::pad::hardware::steam_sdl::connected  kind=fn  cfg=feature = "controllers"  #30221
+horizon_client::game::pad::hardware::steam_sdl::forget  kind=fn  cfg=feature = "controllers"  #30221
+horizon_client::game::pad::hardware::steam_sdl::mapped  kind=fn  cfg=feature = "controllers"  #30221
+horizon_client::game::pad::hardware::steam_sdl::pump  kind=fn  cfg=feature = "controllers"  #30221
+horizon_client::game::pad::hardware::steam_sdl::replay  kind=fn  cfg=feature = "controllers"  #30221
+horizon_client::game::pad::hardware::steam_sdl::state_any  kind=fn  cfg=feature = "controllers"  #30221
+horizon_client::game::pad::hardware::steam_sdl::state_for  kind=fn  cfg=feature = "controllers"  #30221
+horizon_client::game::pad::hardware::steam_sdl::with_sdl  kind=fn  cfg=all(feature = "controllers", target_os = "macos")  #30221
+horizon_client::game::server_travel::drop_hook  kind=fn  #30440

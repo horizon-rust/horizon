@@ -1281,7 +1281,7 @@ impl Source for Registry {
         folder: &Path,
         progress: &dyn Fn(f32),
     ) -> Result<PathBuf, String> {
-        fetch(file, folder, &loaded()?.files, progress)
+        fetch(file, folder, &loaded()?.files, progress).map_err(String::from)
     }
 }
 
@@ -1300,7 +1300,7 @@ fn fetch(
     folder: &Path,
     files: &Files,
     progress: &dyn Fn(f32),
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, crate::download_retry::Failure> {
     match file.url.strip_prefix("file://").filter(|_| files.local) {
         Some(path) => {
             let path = local_path(path);
@@ -1394,7 +1394,8 @@ struct InstallPlanner<'a> {
     steps: Vec<InstallStep<'a>>,
     downloads: Option<Downloads<'a>>,
     /// Takes no Wasm build the game can't be compared with ([`wasm::unverified`]), not even the
-    /// newest one.
+    /// newest one. Native replacements must be known to fit too. The update only warns
+    /// about trials of files that were already installed.
     only_compared: bool,
 }
 
@@ -1427,7 +1428,7 @@ struct Downloads<'a> {
     folder: &'a Path,
     progress: &'a dyn Fn(&str, f32),
     paths: HashMap<String, PathBuf>,
-    /// Why a file couldn't be had, when nobody answered for it ([`download::unanswered`]).
+    /// The error to report when no mirror answered for a file.
     unanswered: std::cell::RefCell<Option<String>>,
 }
 
@@ -1443,10 +1444,13 @@ impl Downloads<'_> {
             .keep();
         let line = format!("{} {}", p.name, v.version);
         let file = &version_of(index, p, v).files[0];
-        fetch(file, &folder, self.files, &|f| (self.progress)(&line, f)).inspect_err(|why| {
-            if download::unanswered(why) {
-                self.unanswered.replace(Some(why.clone()));
+        fetch(file, &folder, self.files, &|f| (self.progress)(&line, f)).map_err(|error| {
+            let unanswered = error.unanswered();
+            let message = String::from(error);
+            if unanswered {
+                self.unanswered.replace(Some(message.clone()));
             }
+            message
         })
     }
 }
@@ -1534,7 +1538,10 @@ impl<'a> InstallPlanner<'a> {
         let build = build.ok_or_else(|| fit::not_checked(p))?;
         if let Some(v) = installed.filter(|v| offered.contains(v)) {
             let verdict = fit::fits(p, v, build, || self.checked_file(p, v))?;
-            if verdict.is_some_and(fit::Verdict::installs) {
+            if verdict == Some(fit::Verdict::Fits)
+                || (verdict == Some(fit::Verdict::Untested)
+                    && (!self.only_compared || self.keeps_enabled(p, v)))
+            {
                 return Ok(Some(v));
             }
         }
@@ -1544,7 +1551,7 @@ impl<'a> InstallPlanner<'a> {
         for v in fit::compared(offered) {
             match fit::fits(p, v, build, || self.checked_file(p, v))? {
                 Some(fit::Verdict::Fits) => return Ok(Some(v)),
-                Some(fit::Verdict::Untested) => {
+                Some(fit::Verdict::Untested) if !self.only_compared => {
                     untested.get_or_insert(v);
                 }
                 Some(_) => refused += 1,
@@ -1627,6 +1634,22 @@ impl<'a> InstallPlanner<'a> {
             }
         }
         Ok(why)
+    }
+
+    /// The dependency requires no install step. It is the same enabled file
+    /// that the instance's update check already included in its world warning.
+    fn keeps_enabled(&self, p: &index::Project, v: &index::Version) -> bool {
+        self.installed
+            .find(SourceId::Horizon, &p.id)
+            .is_some_and(|e| {
+                e.version == v.version
+                    && e.checksum.strip_prefix("SHA-256:") == Some(v.file.sha256.as_str())
+                    && !installed::file_missing(self.home, e)
+                    && index::sha256_file(&self.home.join(&e.file))
+                        .is_ok_and(|s| s == v.file.sha256)
+                    && (!matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod)
+                        || java::is_enabled(self.home, &p.id))
+            })
     }
 
     /// The installed version of `dep` when it satisfies `req` (any version when `None`) and
@@ -1785,6 +1808,11 @@ impl<'a> InstallPlanner<'a> {
                             &[("mod", &dep.name), ("version", &dep_version.version)],
                         ));
                     }
+                    // A checksum-pinned dependency bypasses choose(), even when it would
+                    // re-enable a disabled file. Apply the same update rule here too.
+                    if self.only_compared && dep.kind == index::Kind::NativeMod {
+                        self.choose_native(dep, &[dep_version], Some(dep_version))?;
+                    }
                     if let Some(why) = self.probe(dep, dep_version, None)? {
                         return Err(format!("{}: {why}", dep.name));
                     }
@@ -1792,20 +1820,7 @@ impl<'a> InstallPlanner<'a> {
                 self.add(dep, dep_version, true, depth + 1)?;
             }
         }
-        if dependency
-            && self
-                .installed
-                .find(SourceId::Horizon, &p.id)
-                .is_some_and(|e| {
-                    e.version == v.version
-                        && e.checksum.strip_prefix("SHA-256:") == Some(v.file.sha256.as_str())
-                        && !installed::file_missing(self.home, e)
-                        && index::sha256_file(&self.home.join(&e.file))
-                            .is_ok_and(|s| s == v.file.sha256)
-                        && (!matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod)
-                            || java::is_enabled(self.home, &p.id))
-                })
-        {
+        if dependency && self.keeps_enabled(p, v) {
             return Ok(());
         }
         self.steps.push(InstallStep {

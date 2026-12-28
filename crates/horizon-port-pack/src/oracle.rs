@@ -13,13 +13,17 @@ use std::{
 
 #[derive(Debug, Deserialize)]
 pub struct Facts {
+    /// The namespaces the oracle exported, those with no block or item included.
+    #[serde(default)]
+    pub namespaces: BTreeSet<String>,
     pub blocks: BTreeMap<String, Block>,
     pub items: BTreeMap<String, Item>,
     #[serde(default)]
     pub tags: Tags,
-    /// The mods' recipes NeoForge loaded: those whose `neoforge:conditions` passed.
+    /// The mods' recipes NeoForge loaded: those whose `neoforge:conditions` passed. `None` when
+    /// the facts file doesn't say.
     #[serde(default)]
-    pub recipes: BTreeMap<String, serde::de::IgnoredAny>,
+    pub recipes: Option<BTreeMap<String, serde::de::IgnoredAny>>,
     /// The game's items' default components (`items.json`), so item ports leave out what their template has.
     #[serde(skip)]
     pub vanilla_items: BTreeMap<String, Value>,
@@ -276,11 +280,16 @@ impl Block {
     /// (it is abstract); glazed terracotta adds the least to it, and faces the player when placed.
     /// Nor a plain `BaseRailBlock` (abstract too): the plain rail is the one that adds nothing to
     /// it but curves, and only a rail with its states (curves included) matches it.
+    /// Nor a plain `DirectionalBlock` (abstract): it adds nothing to `Block` but the name of its `facing`,
+    /// and every vanilla block on it does something of its own, so a plain block is the template.
     fn template_class(&self) -> String {
         let class = self.vanilla_class();
         match class.strip_prefix(VANILLA_PACKAGE) {
             Some(c) if c.ends_with("HorizontalDirectionalBlock") => {
                 class.replace("HorizontalDirectionalBlock", "GlazedTerracottaBlock")
+            }
+            Some(c) if c.ends_with(".DirectionalBlock") => {
+                class.replace("DirectionalBlock", "Block")
             }
             Some(c) if c.ends_with(".BaseRailBlock") => class.replace("BaseRailBlock", "RailBlock"),
             _ => class.to_owned(),
@@ -504,7 +513,8 @@ impl Facts {
 
     /// The vanilla block that best stands in for `id`: the same vanilla
     /// class and states, then the most states with the same outline and
-    /// collision, then the same sounds, set type, wood type and hardness.
+    /// collision, then the same way of opening, then the same sounds, set type,
+    /// wood type and hardness.
     /// `None` when no vanilla block has its class and states.
     pub fn template(&self, id: &str, allowed: &dyn Fn(&str) -> bool) -> Option<Choice> {
         let block = self.blocks.get(id)?;
@@ -549,7 +559,8 @@ impl Facts {
             let same_set = match (&block.block_set_type, &v.block_set_type) {
                 (Some(a), Some(b)) => {
                     (a.name == b.name) as i64 * 2
-                        + (a.can_open_by_hand == b.can_open_by_hand) as i64 * 8
+                        // Worth more than the same sound (100): it is what the block does.
+                        + (a.can_open_by_hand == b.can_open_by_hand) as i64 * 20
                 }
                 _ => 0,
             };
@@ -566,6 +577,7 @@ impl Facts {
                 + same_set * 10
                 + (block.wood_type.is_some() && block.wood_type == v.wood_type) as i64 * 20
                 + (td.hardness == ours.hardness) as i64 * 5
+                + (td.requires_tool == ours.requires_tool) as i64 * 3
                 + (td.map_color_id == ours.map_color_id) as i64;
             if best.is_none_or(|(s, n, _)| score > s || (score == s && name < n)) {
                 best = Some((score, name, v));
@@ -922,6 +934,35 @@ mod tests {
             .unwrap();
         assert_eq!(tile.template, "minecraft:stone");
         assert_eq!(tile.differences[0], "sounds: no vanilla block has them");
+    }
+
+    /// A metal door that opens by hand sounds like the iron one, which does not: what a hand can do
+    /// comes before the sound, and the sound is then said to differ. A wooden one, which needs no
+    /// pickaxe, is further off than copper.
+    #[test]
+    fn a_door_that_opens_by_hand_is_no_iron_door() {
+        let class = ["net.minecraft.world.level.block.DoorBlock"];
+        let door = |sound: &str, set: &str, by_hand: bool| {
+            let shape = json!([[0, 0, 0, 1, 1, 0.1875]]);
+            let mut b = block(&class, json!({}), json!({"": state(5.0, sound, shape)}));
+            b["block_set_type"] = json!({"name": set, "can_open_by_hand": by_hand});
+            b["states"][""]["requires_tool"] = json!(sound != "wood");
+            b
+        };
+        let facts: Facts = serde_json::from_value(json!({
+            "blocks": {
+                "minecraft:iron_door": door("metal", "iron", false),
+                "minecraft:acacia_door": door("wood", "acacia", true),
+                "minecraft:copper_door": door("copper", "copper", true),
+                "m:door": door("metal", "metal", true),
+                "m:locked_door": door("metal", "gold", false),
+            },
+            "items": {}
+        }))
+        .unwrap();
+        let template = |id: &str| facts.template(id, &|_: &str| true).unwrap().template;
+        assert_eq!(template("m:door"), "minecraft:copper_door");
+        assert_eq!(template("m:locked_door"), "minecraft:iron_door");
     }
 
     /// The oracle runs 1.21.1, whose chain 26.3 renamed: a chain-like block
@@ -1397,6 +1438,9 @@ mod tests {
                 "m:bridge": block(&["m.Bridge", horizontal],
                     json!({"facing": ["north", "south"], "joined": ["false", "true"]}),
                     json!({"facing=north,joined=false": s(1.0), "facing=south,joined=true": s(1.0)})),
+                "m:post": block(&["m.Post", "net.minecraft.world.level.block.DirectionalBlock"],
+                    json!({"facing": ["north", "up"], "waterlogged": ["false", "true"]}),
+                    json!({"facing=north,waterlogged=false": s(3.0), "facing=up,waterlogged=true": s(3.0)})),
                 "m:bad": block(&["m.Bad", ore[0]], json!({"Mode": ["A"]}), json!({"Mode=A": s(3.0)})),
             },
             "items": {}
@@ -1429,6 +1473,17 @@ mod tests {
             json!({"joined": {"type": "boolean"}})
         );
         assert_eq!(bridge.properties["push_reaction"], "PUSH_PULL");
+        // Nor a plain directional one, which faces up and down too.
+        let post = facts.template("m:post", &any).unwrap();
+        assert_eq!(post.template, "minecraft:stone");
+        assert_eq!(
+            Value::Object(post.state_properties),
+            json!({"facing": {"type": "enum", "values": ["north", "up"]}, "waterlogged": {"type": "boolean"}})
+        );
+        assert_eq!(
+            Value::Object(post.default_state),
+            json!({"facing": "north", "waterlogged": "false"})
+        );
         // A name the content format cannot spell is still left out.
         assert_eq!(facts.template("m:bad", &any), None);
     }
