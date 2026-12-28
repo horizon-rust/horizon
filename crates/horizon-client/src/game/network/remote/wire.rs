@@ -15,7 +15,8 @@ impl Game<'_> {
         self.titles.reset_times();
     }
 
-    pub(super) fn send_body(&self, packet: S) {
+    /// Whether this action was queued, including the carried-slot check before the action.
+    pub(super) fn send_body(&self, packet: S) -> bool {
         if self.remote.is_some() {
             // MultiPlayerGameMode's attack, interact, useItem, useItemOn, releaseUsingItem, dropItem and
             // piercingAttack run ensureHasSentCarriedItem before their packet: a slot the number keys
@@ -27,8 +28,9 @@ impl Game<'_> {
             {
                 self.remote_send_carried();
             }
-            self.send_play(packet);
+            return self.send_play(packet);
         }
+        false
     }
     /// `Connection.send` for the game's play packets: a mod may cancel one
     /// (`client_packet_send`), and the server never hears of it. True when queued.

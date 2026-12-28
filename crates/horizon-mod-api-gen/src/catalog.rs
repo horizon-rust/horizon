@@ -142,6 +142,8 @@ pub struct Hook {
     /// and its `HookId` are then known by that name too. If that is the name of a hook that is
     /// still here, this one replaces it: a mod that has both hears this one only.
     pub wire: Option<String>,
+    /// Prefer this subscription over the named hook without changing either wire name.
+    pub replaces: Option<String>,
 }
 
 /// A drawing surface of the game's that drawing hooks get as a trait object (the catalog's
@@ -271,6 +273,7 @@ struct HookEntry {
     prepared: Option<String>,
     stack_count: Option<StackCount>,
     wire: Option<String>,
+    replaces: Option<String>,
     neoforge: Option<serde_json::Value>,
     fabric: Option<serde_json::Value>,
     paper: Option<serde_json::Value>,
@@ -427,6 +430,7 @@ impl Hook {
             prepared: entry.prepared,
             stack_count: entry.stack_count,
             wire: entry.wire,
+            replaces: entry.replaces,
         })
     }
 }
@@ -744,7 +748,23 @@ impl Catalog {
                 Ok((path.display().to_string(), text))
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
-        Self::parse(&files)
+        let catalog = Self::parse(&files)?;
+        // A single declaration file may be parsed alone by source tooling.
+        // Resolve cross-file subscription preferences only in the full catalog.
+        for hook in &catalog.hooks {
+            if let Some(old) = &hook.replaces
+                && (hook.wire.is_some()
+                    || old == &hook.name
+                    || !catalog.hooks.iter().any(|other| &other.name == old))
+            {
+                return Err(CatalogError::InvalidHook {
+                    hook: hook.name.clone(),
+                    error: "replaces needs another existing hook and cannot rename the wire call"
+                        .into(),
+                });
+            }
+        }
+        Ok(catalog)
     }
 
     pub(crate) fn modules(dir: &Path) -> Result<Vec<String>, CatalogError> {
@@ -884,6 +904,7 @@ impl Hook {
             prepared: None,
             stack_count: None,
             wire: None,
+            replaces: None,
         }
     }
 }
