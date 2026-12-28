@@ -1539,7 +1539,8 @@ impl<'a> InstallPlanner<'a> {
         if let Some(v) = installed.filter(|v| offered.contains(v)) {
             let verdict = fit::fits(p, v, build, || self.checked_file(p, v))?;
             if verdict == Some(fit::Verdict::Fits)
-                || (!self.only_compared && verdict.is_some_and(fit::Verdict::installs))
+                || (verdict == Some(fit::Verdict::Untested)
+                    && (!self.only_compared || self.keeps_enabled(p, v)))
             {
                 return Ok(Some(v));
             }
@@ -1633,6 +1634,22 @@ impl<'a> InstallPlanner<'a> {
             }
         }
         Ok(why)
+    }
+
+    /// The dependency requires no install step. It is the same enabled file
+    /// that the instance's update check already included in its world warning.
+    fn keeps_enabled(&self, p: &index::Project, v: &index::Version) -> bool {
+        self.installed
+            .find(SourceId::Horizon, &p.id)
+            .is_some_and(|e| {
+                e.version == v.version
+                    && e.checksum.strip_prefix("SHA-256:") == Some(v.file.sha256.as_str())
+                    && !installed::file_missing(self.home, e)
+                    && index::sha256_file(&self.home.join(&e.file))
+                        .is_ok_and(|s| s == v.file.sha256)
+                    && (!matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod)
+                        || java::is_enabled(self.home, &p.id))
+            })
     }
 
     /// The installed version of `dep` when it satisfies `req` (any version when `None`) and
@@ -1794,7 +1811,7 @@ impl<'a> InstallPlanner<'a> {
                     // A checksum-pinned dependency bypasses choose(), even when it would
                     // re-enable a disabled file. Apply the same update rule here too.
                     if self.only_compared && dep.kind == index::Kind::NativeMod {
-                        self.choose_native(dep, &[dep_version], None)?;
+                        self.choose_native(dep, &[dep_version], Some(dep_version))?;
                     }
                     if let Some(why) = self.probe(dep, dep_version, None)? {
                         return Err(format!("{}: {why}", dep.name));
@@ -1803,20 +1820,7 @@ impl<'a> InstallPlanner<'a> {
                 self.add(dep, dep_version, true, depth + 1)?;
             }
         }
-        if dependency
-            && self
-                .installed
-                .find(SourceId::Horizon, &p.id)
-                .is_some_and(|e| {
-                    e.version == v.version
-                        && e.checksum.strip_prefix("SHA-256:") == Some(v.file.sha256.as_str())
-                        && !installed::file_missing(self.home, e)
-                        && index::sha256_file(&self.home.join(&e.file))
-                            .is_ok_and(|s| s == v.file.sha256)
-                        && (!matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod)
-                            || java::is_enabled(self.home, &p.id))
-                })
-        {
+        if dependency && self.keeps_enabled(p, v) {
             return Ok(());
         }
         self.steps.push(InstallStep {
