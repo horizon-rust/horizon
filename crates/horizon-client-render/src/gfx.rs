@@ -6743,6 +6743,9 @@ impl Renderer {
         if let Some(gpu) = &mut self.gpu_culling {
             gpu.forget();
         }
+        if let Some(flat) = &mut self.flat {
+            flat.forget_origins();
+        }
         if let Some(vis) = &mut self.visbuf {
             vis.forget();
         }
@@ -11395,6 +11398,9 @@ impl Renderer {
             && let Some(flat) = &mut self.flat
         {
             let sections = &self.sections;
+            // Mesh culling scans every resident meshlet. It needs origin.w == 0
+            // for every section outside this frame's visible list.
+            flat.forget_origins();
             let written = flat.write_origins(
                 &self.device,
                 &mut encoder,
