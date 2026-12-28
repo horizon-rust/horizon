@@ -341,7 +341,28 @@ pub fn adopt(
     );
     // `from`'s own, copied along when it adopted its file too.
     let _ = fs::remove_file(&adopted);
-    let Ok(Some(files)) = PreparedFiles::open(from) else {
+    if !usable(from) {
+        return Ok(false);
+    }
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
+        return Ok(false);
+    };
+    let canonical = fs::canonicalize(parent)?.join(name);
+    let canonical = canonical.as_os_str().as_encoded_bytes();
+    let placed = fs::write(&adopted, canonical)
+        .and_then(|()| place(&shared, &file))
+        .and_then(|()| holds_the_files_of(staged, canonical, readers));
+    if !matches!(placed, Ok(true)) {
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(&adopted);
+    }
+    placed
+}
+
+/// Whether the file placed in `staged` holds exactly `staged`'s files. The placed file is read, not
+/// the one it came from, which can be replaced meanwhile: damage in it would reach every version.
+fn holds_the_files_of(staged: &Path, canonical: &[u8], readers: usize) -> io::Result<bool> {
+    let Some(files) = PreparedFiles::open_as(staged, canonical)? else {
         return Ok(false);
     };
     let listed = listed(staged)?;
@@ -353,7 +374,6 @@ pub fn adopt(
     {
         return Ok(false);
     }
-    // The file itself is read, not `from`'s folders: damage in it would reach every version.
     for batch in listed.chunks(READ_BATCH) {
         for ((name, ..), bytes) in batch.iter().zip(read_listed(batch, readers)?) {
             if !matches!(files.read(name), Some(Ok(held)) if held == bytes) {
@@ -361,18 +381,7 @@ pub fn adopt(
             }
         }
     }
-    let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
-        return Ok(false);
-    };
-    let canonical = fs::canonicalize(parent)?.join(name);
-    let canonical = canonical.as_os_str().as_encoded_bytes();
-    let placed = fs::write(&adopted, canonical).and_then(|()| place(&shared, &file));
-    if placed.is_ok() && matches!(PreparedFiles::open_as(staged, canonical), Ok(Some(_))) {
-        return Ok(true);
-    }
-    let _ = fs::remove_file(&file);
-    let _ = fs::remove_file(&adopted);
-    placed.map(|()| false)
+    Ok(true)
 }
 
 /// `root`'s file, opened once per process; `None` when it has no usable one.
@@ -757,6 +766,39 @@ mod tests {
         assert_eq!(open.read(recipe).unwrap().unwrap(), b"{\"stick\":1}");
         drop(open);
         for dir in [&second, &mirror] {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// The first root's file is replaced by a damaged one just as it is placed: the placed one is
+    /// checked, so the version goes without it and reads its own files.
+    #[test]
+    fn a_file_swapped_while_it_is_placed_is_refused() {
+        let (from, staged, to) = (root("swap-from"), root("swap-staged"), root("swap-to"));
+        fs::remove_dir_all(&to).unwrap();
+        write(&from).unwrap();
+        let mut damaged = fs::read(from.join(FILE_NAME)).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        let adopted = adopt(&staged, &to, &from, 2, |shared, file| {
+            let new = shared.with_extension("new");
+            fs::write(&new, &damaged)?;
+            fs::rename(&new, shared)?;
+            fs::hard_link(shared, file)
+        });
+        assert!(usable(&from), "nothing else notices");
+        assert!(!adopted.unwrap());
+        assert!(!staged.join(FILE_NAME).exists() && !staged.join(ADOPTED).exists());
+        fs::rename(&staged, &to).unwrap();
+        for name in [
+            "data/minecraft/recipe/stick.json",
+            "data/minecraft/tags/item/logs.json",
+        ] {
+            assert_eq!(
+                read(&to.join(name)).unwrap(),
+                fs::read(to.join(name)).unwrap()
+            );
+        }
+        for dir in [&from, &to] {
             fs::remove_dir_all(dir).unwrap();
         }
     }
