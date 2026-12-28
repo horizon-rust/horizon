@@ -466,10 +466,12 @@ def sides(name, binary=None):
 VANILLA_ATTEMPTS = 5
 
 
-def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, *, fast=False, exact_steps=()):
+def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, *, fast=False, share=False,
+               exact_steps=()):
     """A harness of one player, Alice: on each server she joins, then runs `script`, a list of (step, client
-    actions) that each last `step_seconds` at the default 20 ticks a second. With fast=True, scripts independent of wall
-    time share the flat template and run those same ticks at 80 ticks a second.
+    actions) that each last `step_seconds` at the default 20 ticks a second. With share=True, each server gets a copy
+    of the run-keyed pristine flat template. With fast=True, scripts independent of wall time share that template and
+    run those same ticks at 80 ticks a second.
     Consecutive `exact_steps` run frozen with exactly that many ticks between actions.
     The lines `shown(transcript)` keeps must match vanilla's exactly, and
     `check(vanilla's shown lines, vanilla's transcript)` returns why vanilla's run is no proof (the script did
@@ -552,7 +554,7 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
         return out.read_text(encoding='utf-8').splitlines()
 
     seen = {}
-    world = generate_world(vanilla_server, build, share=fast)
+    world = generate_world(vanilla_server, build, share=share or fast)
     # Vanilla's run is the specification only when `check` accepts it. On a loaded machine a real-time step can
     # miss its moment (a bobber that lands before the armor stand is there), so a run it rejects is made again,
     # up to VANILLA_ATTEMPTS times, before Horizon's is compared with it; Horizon's run is never retried.

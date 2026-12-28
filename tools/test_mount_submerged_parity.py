@@ -82,7 +82,7 @@ def check(native, all_lines):
 
 
 def main():
-    lines = net.one_player('mount-submerged-parity', SCRIPT, shown, check, __doc__, step_seconds=1.0)
+    lines = net.one_player('mount-submerged-parity', SCRIPT, shown, check, __doc__, step_seconds=1.0, share=True)
     print(f'mount submersion: {len(lines)} passenger observations match vanilla')
 
 

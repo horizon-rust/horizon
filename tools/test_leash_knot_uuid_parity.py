@@ -53,7 +53,8 @@ def check(vanilla, vanilla_all):
 
 def main():
     lines = locator.one_player(NAME, SCRIPT, shown, check, 'A wolf and a boat whose leash names a leash knot by '
-                               'UUID on a dedicated server: the holder they end up tied to.', step_seconds=3.5)
+                               'UUID on a dedicated server: the holder they end up tied to.', step_seconds=3.5,
+                               share=True)
     print(f'leash knot uuid: {len(lines)} lines identical')
 
 
