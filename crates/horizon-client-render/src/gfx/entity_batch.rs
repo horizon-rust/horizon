@@ -812,7 +812,9 @@ impl EntityBatch {
     /// two light bytes are still sky and block. `vs_entity` uses the other two to interpolate
     /// small offsets from the origin instead of coordinates thousands of texels into the atlas.
     pub(super) fn set_hand_uv_origins(&mut self, made_hand_start: usize) {
-        const HAND_UV_ORIGIN: u32 = 1 << 30;
+        // Above SIGN_OFFSET. Native terrain uses the entire high half for its layer,
+        // so this flag is only valid on the two cutout item overlays.
+        const HAND_UV_ORIGIN: u32 = 1 << 31;
         for range in [self.hand.clone(), made_hand_start..self.combined.len()] {
             for quad in self.combined[range].as_chunks_mut::<4>().0 {
                 if quad[0].normal != crate::mesher::CULL_BACK

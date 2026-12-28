@@ -195,7 +195,8 @@ fn world_vertex(bent: bool, position: vec3<f32>, uv: vec2<f32>,
     var out = entity_vertex(position, uv, overlay & 0xffffu, color, light, normal);
     out.uv_glint = vec4(uv, glint_uv);
     out.flat_data.x |= ((overlay >> 16u) & 0xffu) << 17u;
-    if (overlay & 0x40000000u) != 0u {
+    let material = overlay & 0xffffu;
+    if (overlay & 0x80000000u) != 0u && (material == 0u || material == 7u) {
         // HAND_UV_ORIGIN (EntityBatch::set_hand_uv_origins). Keep the original atlas
         // UVs and the glint intact for shaders that read them.
         let size = vec2<f32>(textureDimensions(atlas));
@@ -491,7 +492,7 @@ fn shadow_color(in: Out) -> vec4<f32> {
 // way terrain.wgsl works out a light source's.
 fn hdr_entity_mark(in: Out) -> f32 {
     let overlay = out_overlay(in);
-    var uv = in.uv_glint.xy;
+    var uv = entity_atlas_uv(in);
     if overlay == 6u {
         let wrap = out_wrap(in);
         uv.y = wrap.x + fract(uv.y) * wrap.y;
