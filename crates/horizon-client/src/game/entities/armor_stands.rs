@@ -2909,7 +2909,7 @@ impl Game<'_> {
             };
             // Asked before the cull: a mod may light a stand that terrain hides. None for a
             // stand only the ray scene reaches, which has no outline on screen.
-            let outline = self.stand_outline(a).filter(|_| sight.camera);
+            let outline = self.stand_outline(a.id).filter(|_| sight.camera);
             let culling = self.sighted_decision(sight, || {
                 if outline.is_some() {
                     super::entity_culling::EntityCullDecision::Bypass
@@ -3029,13 +3029,11 @@ impl Game<'_> {
     }
     /// The colour the stand's glowing outline is drawn in (`Entity.isCurrentlyGlowing`, its
     /// team's colour), then what mods made of it.
-    fn stand_outline(&self, a: &ArmorStand) -> Option<u32> {
-        // `Entity.isCurrentlyGlowing`: a server says so with the shared flag; without one, the
-        // `Glowing` tag or the effect (`/effect` may give a stand it).
-        let glows = self.tracked_entity_glowing(a.id)
-            || (self.remote_glowing(a.id).is_none() && a.has_effect("minecraft:glowing"));
-        let vanilla = glows.then(|| super::glowing::team_color(self.stand_team(a.id)));
-        self.entity_outline(a.id, TYPE_ID, vanilla)
+    fn stand_outline(&self, id: u32) -> Option<u32> {
+        let vanilla = self
+            .tracked_entity_glowing(id)
+            .then(|| super::glowing::team_color(self.stand_team(id)));
+        self.entity_outline(id, TYPE_ID, vanilla)
     }
 
     /// Copies what stand `a` drew into the outline pass: the vertices in `out` and the

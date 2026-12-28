@@ -228,23 +228,6 @@ fn a_marker_stand_with_no_model_outlines_no_earlier_posed_draws() {
 
 #[test]
 #[ignore = "daily"]
-fn a_stand_given_the_glowing_effect_is_outlined() {
-    with_client_game(|game| {
-        let mut a = stand(game);
-        set_glowing(game, false);
-        assert!(draw(game, &a).1.is_empty());
-        a.add_effect(
-            "minecraft:glowing",
-            horizon_client::effects::EffectInstance::new("minecraft:glowing", 200, 0),
-        );
-        let (drawn, outlined) = draw(game, &a);
-        assert!(!drawn.is_empty());
-        assert_eq!(outlined.len(), drawn.len());
-    });
-}
-
-#[test]
-#[ignore = "daily"]
 fn a_stand_only_the_ray_scene_sees_has_no_outline() {
     use horizon_client::gfx::Frustum;
     with_client_game(|game| {
