@@ -11,8 +11,10 @@ normal ones again.
 import argparse
 import datetime
 import hashlib
+import http.client
 import json
 import lzma
+import os
 import subprocess
 import sys
 import time
@@ -37,31 +39,38 @@ def download(url: str) -> bytes:
         try:
             with urllib.request.urlopen(url, timeout=120) as answer:
                 return answer.read()
-        except OSError:
+        except (OSError, http.client.HTTPException):
             if attempt == 2:
                 raise
             time.sleep(5)
 
 
-def fetch(system: str, out: Path, stored: dict, rust: str, today: datetime.date) -> str | None:
-    """Write the system's recording to `out`; or why the build has to be a normal one."""
+def fetch(system: str, out: Path, manifest: Path, rust: str, today: datetime.date) -> str | None:
+    """Write the system's recording to `out`; or why the build has to be a normal one, and then there is no `out`."""
+    try:
+        out.unlink(missing_ok=True)
+        return checked(system, out, json.loads(manifest.read_text(encoding="utf-8")), rust, today)
+    except Exception as error:  # a recording only makes the game faster: nothing wrong with one may stop a Nightly
+        out.unlink(missing_ok=True)
+        return f"the stored recording can't be used: {error!r}"
+
+
+def checked(system: str, out: Path, stored: dict, rust: str, today: datetime.date) -> str | None:
     entry = stored.get(system)
     if entry is None:
         return "no recording is stored"
     if entry["rust"] != rust:
         return f"the stored recording is from Rust {entry['rust']}, this build uses {rust}"
-    try:
-        packed = download(RELEASE + entry["file"])
-    except OSError as error:
-        return f"{entry['file']} did not download: {error}"
+    days = (today - datetime.date.fromisoformat(entry["made"])).days
+    packed = download(RELEASE + entry["file"])
     if hashlib.sha256(packed).hexdigest() != entry["sha256"]:
         return f"{entry['file']} is not the file that recordings.json names"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(lzma.decompress(packed))
-    days = (today - datetime.date.fromisoformat(entry["made"])).days
+    recording = lzma.decompress(packed)
     print(f"the recording of {entry['commit'][:10]}, {days} days old")
     if days > OLD_DAYS:
         print(f"::warning::the {system} recording is {days} days old: make a new one (docs/tuned-build.md)")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(recording)
     return None
 
 
@@ -81,14 +90,18 @@ def main() -> int:
     parser.add_argument("system", choices=SYSTEMS)
     parser.add_argument("file", type=Path)
     args = parser.parse_args()
-    stored = json.loads(STORED.read_text(encoding="utf-8"))
     today = datetime.datetime.now(datetime.timezone.utc).date()
     if args.what == "fetch":
-        problem = fetch(args.system, args.file, stored, rust_version(), today)
+        problem = fetch(args.system, args.file, STORED, rust_version(), today)
         if problem:
             print(f"::warning::a normal build, not a tuned one: {problem}")
+        elif output := os.environ.get("GITHUB_OUTPUT"):
+            # The workflow tunes on this word only, not because there is a file.
+            with open(output, "a", encoding="utf-8") as file:
+                file.write("usable=true\n")
         return 0
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    stored = json.loads(STORED.read_text(encoding="utf-8"))
     file, stored[args.system] = pack(args.system, args.file, commit, rust_version(), today)
     STORED.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     print(f"upload {file} to the release `recordings`, and open a pull request with {STORED.relative_to(ROOT)}")

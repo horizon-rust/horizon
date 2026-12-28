@@ -73,8 +73,9 @@ them as a hint. All of 5,929 chunks from one seed had the same blocks and biomes
 
 `game-build.yml` builds Linux x64 and Windows x64 with the recordings that `tools/ci/recordings.json` names. They are files
 of this repository's release `recordings`, and the build only uses one with the right SHA-256. It makes a normal build, and
-says why in a warning, when none is stored, when it is from another version of Rust, when it doesn't download, or when the
-tuned build fails. So a recording can never stop a Nightly. To go back to normal builds, take the entry out.
+says why in a warning, when none is stored, when it is from another version of Rust, when it doesn't download or can't be
+read, or when the tuned build fails. So a recording can never stop a Nightly. To go back to normal builds, take the entry
+out.
 
 To store a new one, on each of the two systems:
 
